@@ -44,9 +44,10 @@ export class PortalService {
     const record = await this.crmStore.getContactAuthRecord(workspaceId, contactId);
     if (!record || !record.contact.portalEnabled) return null;
 
-    const [detail, boot] = await Promise.all([
+    const [detail, boot, branding] = await Promise.all([
       this.crmStore.getCustomer360(workspaceId, record.contact.customerId),
       this.pmStore.getBootstrap(workspaceId, ''),
+      this.billingStore.getBillingBranding(workspaceId).catch(() => null),
     ]);
     if (!detail) return null;
 
@@ -73,6 +74,7 @@ export class PortalService {
         id: boot.workspace.id,
         name: boot.workspace.name,
         brandColor: boot.workspace.brandColor,
+        logoUrl: branding?.logoUrl ?? null,
         defaultCurrency: boot.workspace.defaultCurrency,
       },
     };
@@ -81,9 +83,9 @@ export class PortalService {
   async configureContactPortalAccess(
     workspaceId: string,
     contactId: string,
-    input: { portalEnabled: boolean; password?: string; permissions?: Record<string, boolean> },
+    input: { portalEnabled: boolean; password?: string; passwordHash?: string; permissions?: Record<string, boolean> },
   ) {
-    const passwordHash = input.password ? await hashPassword(input.password) : undefined;
+    const passwordHash = input.passwordHash ?? (input.password ? await hashPassword(input.password) : undefined);
     const permissions = input.permissions ? normalizePortalPermissions(input.permissions) : undefined;
     const updated = await this.crmStore.updateContactPortalAccess(workspaceId, contactId, {
       portalEnabled: input.portalEnabled,
@@ -92,6 +94,31 @@ export class PortalService {
     });
     if (!updated) throw new EngagementError(404, 'CONTACT_NOT_FOUND', 'Contact not found');
     return updated;
+  }
+
+  async issueSessionForContact(
+    workspaceId: string,
+    contactId: string,
+    customerId: string,
+    meta?: { ipAddress?: string; userAgent?: string },
+  ): Promise<{ token: string; session: PortalSessionPayload }> {
+    const token = generateOpaqueToken(32);
+    await this.engagementStore.createPortalSession({
+      workspaceId,
+      contactId,
+      customerId,
+      tokenHash: sha256Hex(token),
+      expiresAt: new Date(Date.now() + PORTAL_SESSION_TTL_MS),
+      ipAddress: meta?.ipAddress,
+      userAgent: meta?.userAgent,
+    });
+    const session = await this.buildSessionPayload(workspaceId, contactId);
+    if (!session) throw new EngagementError(403, 'PORTAL_DISABLED', 'Portal access is disabled for this contact');
+    return { token, session };
+  }
+
+  async findContactByEmailForPortal(email: string) {
+    return this.crmStore.findContactByEmailForPortal(email);
   }
 
   async loginWithPassword(

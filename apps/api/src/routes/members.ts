@@ -1,8 +1,16 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
-import { inviteMemberSchema, updateMemberRoleSchema, updateRolePermissionsSchema } from '@crm-studio/shared';
+import {
+  CUSTOM_ROLE_PRESETS,
+  PERMISSION_CATALOG,
+  createRoleSchema,
+  deleteRoleSchema,
+  inviteMemberSchema,
+  updateMemberRoleSchema,
+  updateRolePermissionsSchema,
+} from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
-import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
+import { createRequireAuth, requireAnyPermission, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import { AuthError, type AuthService } from '../services/auth-service.js';
 import type { NotificationService } from '../services/notification-service.js';
 
@@ -78,19 +86,43 @@ export function createMemberRoutes(authService: AuthService, notificationService
     try {
       const { workspace } = c.get('auth');
       const roles = await authService.listRoles(workspace.id);
-      return c.json({ roles });
+      return c.json({ roles, permissionCatalog: PERMISSION_CATALOG, presets: CUSTOM_ROLE_PRESETS });
     } catch (err) {
       return handleRouteError(c, err);
     }
   });
 
-  router.patch('/roles/:id', requirePermission('members:manage'), async c => {
+  router.post('/roles', requireAnyPermission('roles:manage', 'members:manage'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const body = createRoleSchema.parse(await c.req.json());
+      const role = await authService.createRole(workspace.id, body);
+      return c.json({ role }, 201);
+    } catch (err) {
+      return handleRouteError(c, err);
+    }
+  });
+
+  router.patch('/roles/:id', requireAnyPermission('roles:manage', 'members:manage'), async c => {
     try {
       const { workspace } = c.get('auth');
       const roleId = c.req.param('id');
       const body = updateRolePermissionsSchema.parse(await c.req.json());
       const role = await authService.updateRolePermissions(workspace.id, roleId, body);
       return c.json({ role });
+    } catch (err) {
+      return handleRouteError(c, err);
+    }
+  });
+
+  router.delete('/roles/:id', requireAnyPermission('roles:manage', 'members:manage'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const roleId = c.req.param('id');
+      const rawBody = await c.req.json().catch(() => ({}));
+      const body = deleteRoleSchema.parse(rawBody ?? {});
+      const result = await authService.deleteRole(workspace.id, roleId, body.reassignRoleId);
+      return c.json({ ok: result.deleted, reassignedMembers: result.reassignedMembers });
     } catch (err) {
       return handleRouteError(c, err);
     }

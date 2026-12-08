@@ -1,7 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
+import { renderBillingDocumentHtml } from '@crm-studio/pdf-templates';
 import { applyListQuery, parseListQuery } from '../lib/pagination.js';
 import {
+  PDF_TEMPLATES,
   VALID_DOCUMENT_TYPES,
   acceptEstimateSchema,
   applyCreditNoteSchema,
@@ -27,6 +30,7 @@ import {
   upsertCurrencySchema,
   type BillingDocType,
   type DocumentType,
+  type PdfTemplateKey,
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
@@ -35,6 +39,7 @@ import { BillingError, type BillingStore } from '../services/billing-store.js';
 import type { NotificationService } from '../services/notification-service.js';
 import type { PaymentService } from '../services/payment-service.js';
 import type { PdfService } from '../services/pdf-service.js';
+import type { StorageService } from '../services/storage-service.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handleBillingError(c: Context, err: unknown) {
@@ -61,8 +66,53 @@ export function createPublicBillingRoutes(
   env: Env,
   paymentService?: PaymentService,
   webhookDispatcher?: WebhookDispatcher,
+  storageService?: StorageService,
 ) {
   const router = new Hono();
+
+  // CSP-safe same-origin print toolbar script (works under strict script-src 'self' with zero inline JS)
+  router.get('/print-toolbar.js', () => {
+    const js = `(function(){
+  document.addEventListener('click', function(e){
+    var el = e.target && e.target.closest ? e.target.closest('[data-print-trigger]') : null;
+    if (el) { e.preventDefault(); window.print(); }
+  });
+  try {
+    var params = new URLSearchParams(window.location.search);
+    if (params.get('autoprint') === '1') {
+      window.addEventListener('load', function(){ setTimeout(function(){ window.print(); }, 250); });
+    }
+  } catch (_) {}
+})();`;
+    return new Response(js, {
+      status: 200,
+      headers: {
+        'content-type': 'application/javascript; charset=utf-8',
+        'cache-control': 'public, max-age=86400',
+      },
+    });
+  });
+
+  // Publicly serve uploaded workspace logos for public documents, portal, and print views
+  router.get('/logos/:workspaceId/:filename', async c => {
+    if (!storageService) return c.json({ error: 'Storage unavailable' }, 404);
+    const wsId = c.req.param('workspaceId').replace(/[^a-zA-Z0-9-]/g, '');
+    const file = c.req.param('filename').replace(/[^a-zA-Z0-9._-]/g, '');
+    if (!wsId || !file) return c.json({ error: 'Invalid logo path' }, 400);
+    const bytes = await storageService.getObject(`logos/${wsId}/${file}`);
+    if (!bytes) return c.json({ error: 'Logo not found' }, 404);
+    const ext = file.split('.').pop()?.toLowerCase() ?? 'png';
+    const contentType =
+      ext === 'svg' ? 'image/svg+xml' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
+    return new Response(Buffer.from(bytes), {
+      status: 200,
+      headers: {
+        'content-type': contentType,
+        'cache-control': 'public, max-age=31536000, immutable',
+        'x-content-type-options': 'nosniff',
+      },
+    });
+  });
 
   // Branded Public Invoice JSON
   router.get('/invoice/:token', async c => {
@@ -110,8 +160,23 @@ export function createPublicBillingRoutes(
           await webhookDispatcher.emit(wsRef.workspaceId, 'estimate.accepted', {
             estimateId: result.estimate.id,
             estimateNumber: result.estimate.estimateNumber,
+            customerId: result.estimate.customerId,
+            totalMinor: result.estimate.totalMinor,
+            currency: result.estimate.currency,
+            acceptedByName: result.estimate.acceptedByName,
+            acceptedByEmail: result.estimate.acceptedByEmail,
             convertedInvoiceId: result.convertedInvoice?.id ?? null,
           });
+          if (result.convertedInvoice) {
+            await webhookDispatcher.emit(wsRef.workspaceId, 'invoice.created', {
+              invoiceId: result.convertedInvoice.id,
+              invoiceNumber: result.convertedInvoice.invoiceNumber,
+              customerId: result.convertedInvoice.customerId,
+              totalMinor: result.convertedInvoice.totalMinor,
+              currency: result.convertedInvoice.currency,
+              sourceEstimateId: result.estimate.id,
+            });
+          }
         }
       }
       return c.json(result);
@@ -126,6 +191,17 @@ export function createPublicBillingRoutes(
       const body = declineEstimateSchema.parse(await c.req.json());
       const estimate = await billingStore.declinePublicEstimate(c.req.param('token'), body.reason);
       if (!estimate) return c.json({ error: 'Estimate not found' }, 404);
+      if (webhookDispatcher) {
+        const wsRef = await billingStore.getPublicDocumentRenderEnvelope('estimate', c.req.param('token'), env.APP_URL);
+        if (wsRef?.workspaceId) {
+          await webhookDispatcher.emit(wsRef.workspaceId, 'estimate.declined', {
+            estimateId: estimate.id,
+            estimateNumber: estimate.estimateNumber,
+            customerId: estimate.customerId,
+            reason: body.reason ?? '',
+          });
+        }
+      }
       return c.json({ estimate });
     } catch (err) {
       return handleBillingError(c, err);
@@ -202,6 +278,7 @@ export function createBillingRoutes(
   paymentService?: PaymentService,
   notificationService?: NotificationService,
   webhookDispatcher?: WebhookDispatcher,
+  storageService?: StorageService,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
@@ -263,6 +340,133 @@ export function createBillingRoutes(
     } catch (err) {
       return handleBillingError(c, err);
     }
+  });
+
+  // Upload workspace logo image directly into StorageService
+  router.post('/billing/branding/logo', requirePermission('workspace:manage'), async c => {
+    if (!storageService) return c.json({ error: 'Storage service unavailable' }, 503);
+    try {
+      const { workspace } = c.get('auth');
+      const ct = (c.req.header('content-type') || '').toLowerCase();
+      let bytes: Uint8Array;
+      let mimeType = 'image/png';
+
+      if (ct.includes('multipart/form-data')) {
+        const form = await c.req.formData();
+        const file = form.get('file');
+        if (!(file instanceof File)) return c.json({ error: 'Logo image file is required' }, 400);
+        if (file.size > 2 * 1024 * 1024) return c.json({ error: 'Logo file must be 2 MB or smaller' }, 400);
+        mimeType = file.type || 'image/png';
+        bytes = new Uint8Array(await file.arrayBuffer());
+      } else {
+        const body = z
+          .object({
+            dataUrl: z.string().min(10).max(3_000_000),
+          })
+          .parse(await c.req.json());
+        const m = body.dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp|svg\+xml));base64,([a-zA-Z0-9+/=\s]+)$/i);
+        if (!m?.[1] || !m?.[2]) {
+          return c.json({ error: 'Unsupported image format. Upload PNG, JPG, WebP, or SVG.' }, 400);
+        }
+        mimeType = m[1].toLowerCase();
+        bytes = new Uint8Array(Buffer.from(m[2], 'base64'));
+        if (bytes.byteLength > 2 * 1024 * 1024) return c.json({ error: 'Logo file must be 2 MB or smaller' }, 400);
+      }
+
+      const extMap: Record<string, string> = {
+        'image/png': 'png',
+        'image/jpeg': 'jpg',
+        'image/jpg': 'jpg',
+        'image/webp': 'webp',
+        'image/svg+xml': 'svg',
+      };
+      const ext = extMap[mimeType];
+      if (!ext) {
+        return c.json({ error: 'Logo must be PNG, JPEG, WebP, or SVG.' }, 400);
+      }
+      const fileName = `logo-${randomUUID().slice(0, 10)}.${ext}`;
+      const storageKey = `logos/${workspace.id}/${fileName}`;
+      await storageService.putObject(storageKey, bytes, mimeType);
+      const logoUrl = `/api/v1/public/logos/${workspace.id}/${fileName}`;
+      const branding = await billingStore.updateBillingBranding(workspace.id, { logoUrl });
+      return c.json({ logoUrl, branding }, 201);
+    } catch (err) {
+      return handleBillingError(c, err);
+    }
+  });
+
+  // Live visual template preview (distinct HTML preview of any of the 4 PDF templates)
+  router.get('/billing/templates/:templateKey/preview', async c => {
+    const { workspace } = c.get('auth');
+    const rawKey = c.req.param('templateKey');
+    const templateKey = (PDF_TEMPLATES as readonly string[]).includes(rawKey) ? (rawKey as PdfTemplateKey) : 'studio_minimal';
+    const branding = await billingStore.getBillingBranding(workspace.id);
+    const cur = workspace.defaultCurrency || 'USD';
+    const html = renderBillingDocumentHtml({
+      templateKey,
+      paperSize: branding.paperSize,
+      documentKind: 'INVOICE',
+      documentNumber: 'INV-2026-0042',
+      status: 'sent',
+      watermark: null,
+      issueDate: new Date().toISOString().slice(0, 10),
+      secondaryDateLabel: 'Due Date',
+      secondaryDateValue: new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10),
+      currency: cur,
+      publicUrl: `${env.APP_URL.replace(/\/$/, '')}/p/invoice/sample-preview`,
+      workspace: {
+        name: workspace.name,
+        brandColor: branding.brandColor || workspace.brandColor || '#4b5bd6',
+        logoUrl: branding.logoUrl ?? null,
+        companyAddress: branding.companyAddress || '14 Admiralty Way, Victoria Island, Lagos',
+        taxId: branding.taxId || 'TIN-88410293',
+        bankDetails: branding.bankDetails || 'Bank: Zenith Bank\nAccount Name: ' + workspace.name + '\nAccount Number: 1012345678',
+        footerText: branding.footerText || 'Thank you for your business.',
+      },
+      customer: {
+        companyName: 'Meridian Technologies Ltd',
+        email: 'finance@meridian.example',
+        phone: '+234 809 555 0142',
+        taxId: 'VAT-440219',
+        billingAddress: { street: '28 Broad Street', city: 'Lagos', country: 'Nigeria' },
+      },
+      items: [
+        {
+          name: 'Brand Identity & Design System',
+          description: 'Logo architecture, typography scale, and responsive UI tokens',
+          quantity: 1,
+          unit: 'pkg',
+          unitPriceMinor: 450_000_00,
+          lineSubtotalMinor: 450_000_00,
+          lineTaxMinor: 33_750_00,
+          lineTotalMinor: 483_750_00,
+          taxes: [{ name: 'VAT 7.5%', rateBps: 750 }],
+        },
+        {
+          name: 'Full-Stack Web Platform Implementation',
+          description: 'Customer portal, billing engine, and webhook automation',
+          quantity: 40,
+          unit: 'hrs',
+          unitPriceMinor: 25_000_00,
+          discountBps: 500,
+          lineSubtotalMinor: 950_000_00,
+          lineTaxMinor: 71_250_00,
+          lineTotalMinor: 1_021_250_00,
+          taxes: [{ name: 'VAT 7.5%', rateBps: 750 }],
+        },
+      ],
+      subtotalMinor: 1_400_000_00,
+      discountMinor: 0,
+      taxTotalMinor: 105_000_00,
+      adjustmentMinor: 0,
+      totalMinor: 1_505_000_00,
+      amountPaidMinor: 500_000_00,
+      balanceDueMinor: 1_005_000_00,
+      taxBreakdown: [{ name: 'VAT 7.5%', rateBps: 750, amountMinor: 105_000_00, isCompound: false, isWithholding: false }],
+      notes: 'Thank you for partnering with us on this milestone.',
+      terms: branding.defaultInvoiceTerms || 'Payment due within 14 days of invoice date.',
+    });
+    return c.html(html);
   });
 
   // --- 3.2 Tax Rates, Currencies & Catalog Items ---
@@ -405,9 +609,24 @@ export function createBillingRoutes(
       await webhookDispatcher?.emit(workspace.id, 'invoice.created', {
         invoiceId: invoice.id,
         invoiceNumber: invoice.invoiceNumber,
+        customerId: invoice.customerId,
+        customerName: invoice.customerName,
+        status: invoice.status,
         totalMinor: invoice.totalMinor,
+        balanceDueMinor: invoice.balanceDueMinor,
         currency: invoice.currency,
+        dueDate: invoice.dueDate,
+        publicUrl: `${env.APP_URL.replace(/\/$/, '')}/p/invoice/${invoice.publicToken}`,
       });
+      if (invoice.status === 'sent') {
+        await webhookDispatcher?.emit(workspace.id, 'invoice.sent', {
+          invoiceId: invoice.id,
+          invoiceNumber: invoice.invoiceNumber,
+          customerId: invoice.customerId,
+          totalMinor: invoice.totalMinor,
+          currency: invoice.currency,
+        });
+      }
       return c.json({ invoice }, 201);
     } catch (err) {
       return handleBillingError(c, err);
@@ -420,6 +639,15 @@ export function createBillingRoutes(
       const body = updateInvoiceSchema.parse(await c.req.json());
       const invoice = await billingStore.updateInvoice(workspace.id, c.req.param('id'), body);
       if (!invoice) return c.json({ error: 'Invoice not found' }, 404);
+      await webhookDispatcher?.emit(workspace.id, 'invoice.updated', {
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        customerId: invoice.customerId,
+        status: invoice.status,
+        totalMinor: invoice.totalMinor,
+        balanceDueMinor: invoice.balanceDueMinor,
+        currency: invoice.currency,
+      });
       return c.json({ invoice });
     } catch (err) {
       return handleBillingError(c, err);
@@ -432,6 +660,16 @@ export function createBillingRoutes(
       const invoice = await billingStore.sendInvoice(workspace.id, c.req.param('id'), user.id);
       if (!invoice) return c.json({ error: 'Invoice not found' }, 404);
       const deliveries = notificationService ? await notificationService.notifyInvoice(workspace.id, invoice.id) : [];
+      await webhookDispatcher?.emit(workspace.id, 'invoice.sent', {
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        customerId: invoice.customerId,
+        customerName: invoice.customerName,
+        totalMinor: invoice.totalMinor,
+        currency: invoice.currency,
+        dueDate: invoice.dueDate,
+        publicUrl: `${env.APP_URL.replace(/\/$/, '')}/p/invoice/${invoice.publicToken}`,
+      });
       return c.json({ invoice, deliveries });
     } catch (err) {
       return handleBillingError(c, err);
@@ -443,6 +681,13 @@ export function createBillingRoutes(
       const { user, workspace } = c.get('auth');
       const invoice = await billingStore.voidInvoice(workspace.id, c.req.param('id'), user.id);
       if (!invoice) return c.json({ error: 'Invoice not found' }, 404);
+      await webhookDispatcher?.emit(workspace.id, 'invoice.voided', {
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        customerId: invoice.customerId,
+        totalMinor: invoice.totalMinor,
+        currency: invoice.currency,
+      });
       return c.json({ invoice });
     } catch (err) {
       return handleBillingError(c, err);
@@ -563,6 +808,17 @@ export function createBillingRoutes(
       const { user, workspace } = c.get('auth');
       const body = createEstimateSchema.parse(await c.req.json());
       const estimate = await billingStore.createEstimate(workspace.id, user.id, body);
+      await webhookDispatcher?.emit(workspace.id, 'estimate.created', {
+        estimateId: estimate.id,
+        estimateNumber: estimate.estimateNumber,
+        customerId: estimate.customerId,
+        customerName: estimate.customerName,
+        status: estimate.status,
+        totalMinor: estimate.totalMinor,
+        currency: estimate.currency,
+        expiryDate: estimate.expiryDate,
+        publicUrl: `${env.APP_URL.replace(/\/$/, '')}/p/estimate/${estimate.publicToken}`,
+      });
       return c.json({ estimate }, 201);
     } catch (err) {
       return handleBillingError(c, err);
@@ -575,6 +831,14 @@ export function createBillingRoutes(
       const body = updateEstimateSchema.parse(await c.req.json());
       const estimate = await billingStore.updateEstimate(workspace.id, c.req.param('id'), body);
       if (!estimate) return c.json({ error: 'Estimate not found' }, 404);
+      await webhookDispatcher?.emit(workspace.id, 'estimate.updated', {
+        estimateId: estimate.id,
+        estimateNumber: estimate.estimateNumber,
+        customerId: estimate.customerId,
+        status: estimate.status,
+        totalMinor: estimate.totalMinor,
+        currency: estimate.currency,
+      });
       return c.json({ estimate });
     } catch (err) {
       return handleBillingError(c, err);
@@ -587,6 +851,14 @@ export function createBillingRoutes(
       const estimate = await billingStore.sendEstimate(workspace.id, c.req.param('id'), user.id);
       if (!estimate) return c.json({ error: 'Estimate not found' }, 404);
       const deliveries = notificationService ? await notificationService.notifyEstimate(workspace.id, estimate.id) : [];
+      await webhookDispatcher?.emit(workspace.id, 'estimate.sent', {
+        estimateId: estimate.id,
+        estimateNumber: estimate.estimateNumber,
+        customerId: estimate.customerId,
+        totalMinor: estimate.totalMinor,
+        currency: estimate.currency,
+        publicUrl: `${env.APP_URL.replace(/\/$/, '')}/p/estimate/${estimate.publicToken}`,
+      });
       return c.json({ estimate, deliveries });
     } catch (err) {
       return handleBillingError(c, err);
@@ -598,6 +870,22 @@ export function createBillingRoutes(
       const { user, workspace } = c.get('auth');
       const body = convertEstimateSchema.parse(await c.req.json().catch(() => ({})));
       const res = await billingStore.convertEstimateToInvoice(workspace.id, c.req.param('id'), user.id, body);
+      await webhookDispatcher?.emit(workspace.id, 'estimate.converted', {
+        estimateId: res.estimate.id,
+        estimateNumber: res.estimate.estimateNumber,
+        invoiceId: res.invoice.id,
+        invoiceNumber: res.invoice.invoiceNumber,
+        totalMinor: res.invoice.totalMinor,
+        currency: res.invoice.currency,
+      });
+      await webhookDispatcher?.emit(workspace.id, 'invoice.created', {
+        invoiceId: res.invoice.id,
+        invoiceNumber: res.invoice.invoiceNumber,
+        customerId: res.invoice.customerId,
+        totalMinor: res.invoice.totalMinor,
+        currency: res.invoice.currency,
+        sourceEstimateId: res.estimate.id,
+      });
       return c.json(res, 201);
     } catch (err) {
       return handleBillingError(c, err);
@@ -636,6 +924,16 @@ export function createBillingRoutes(
       const { user, workspace } = c.get('auth');
       const body = createCreditNoteSchema.parse(await c.req.json());
       const creditNote = await billingStore.createCreditNote(workspace.id, user.id, body);
+      await webhookDispatcher?.emit(workspace.id, 'credit_note.created', {
+        creditNoteId: creditNote.id,
+        creditNoteNumber: creditNote.creditNoteNumber,
+        customerId: creditNote.customerId,
+        customerName: creditNote.customerName,
+        totalMinor: creditNote.totalMinor,
+        remainingMinor: creditNote.remainingMinor,
+        currency: creditNote.currency,
+        publicUrl: `${env.APP_URL.replace(/\/$/, '')}/p/credit-note/${creditNote.publicToken}`,
+      });
       return c.json({ creditNote }, 201);
     } catch (err) {
       return handleBillingError(c, err);
@@ -670,6 +968,16 @@ export function createBillingRoutes(
       const { user, workspace } = c.get('auth');
       const body = applyCreditNoteSchema.parse(await c.req.json());
       const res = await billingStore.applyCreditNoteToInvoice(workspace.id, c.req.param('id'), user.id, body);
+      await webhookDispatcher?.emit(workspace.id, 'credit_note.applied', {
+        creditNoteId: res.creditNote.id,
+        creditNoteNumber: res.creditNote.creditNoteNumber,
+        invoiceId: res.invoice.id,
+        invoiceNumber: res.invoice.invoiceNumber,
+        amountMinor: res.allocation.amountMinor,
+        remainingCreditMinor: res.creditNote.remainingMinor,
+        invoiceBalanceDueMinor: res.invoice.balanceDueMinor,
+        currency: res.creditNote.currency,
+      });
       return c.json(res, 201);
     } catch (err) {
       return handleBillingError(c, err);

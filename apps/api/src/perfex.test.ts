@@ -202,4 +202,75 @@ describe('Phase 7.1 — PerfexCRM Migration Engine (Dry-Run, 19-Table Import, Id
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  it('handles after_tax discounts, existing VAT code reuse, draft sentinel numbers, and legacy rounding parity', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'crm-perfex-edge-'));
+    try {
+      const app = createApp({
+        env: loadEnv({ NODE_ENV: 'test', STORAGE_LOCAL_DIR: tmpDir }),
+      });
+
+      const setupRes = await app.request('/api/v1/auth/setup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          workspaceName: 'Edge Case Agency',
+          defaultCurrency: 'NGN',
+          timezone: 'Africa/Lagos',
+          adminName: 'Admin Owner',
+          adminEmail: 'edge@migrated.test',
+          password: 'Password123!',
+        }),
+      });
+      expect(setupRes.status).toBe(201);
+      const cookie = setupRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+
+      const edgeSql = `
+        INSERT INTO \`ichannel_tblcurrencies\` (\`id\`, \`symbol\`, \`name\`, \`isdefault\`) VALUES (3, '₦', 'NGN', 1);
+        INSERT INTO \`ichannel_tblclients\` (\`userid\`, \`company\`, \`default_currency\`, \`active\`) VALUES (10, 'iChannel Client', 3, 1);
+        INSERT INTO \`ichannel_tblinvoices\` (\`id\`, \`clientid\`, \`number\`, \`prefix\`, \`date\`, \`duedate\`, \`currency\`, \`subtotal\`, \`total_tax\`, \`total\`, \`adjustment\`, \`discount_total\`, \`discount_type\`, \`status\`) VALUES
+          (61, 10, 568190, 'INV-', '2026-10-01', '2026-10-15', 3, 105500.00, 7912.50, 110000.00, 0.00, 3412.50, 'after_tax', 2),
+          (67, 10, 1000000000, 'INV-', '2026-10-16', '2026-10-23', 3, 100000.00, 0.00, 100000.00, 0.00, 0.00, '', 6);
+        INSERT INTO \`ichannel_tblitemable\` (\`id\`, \`rel_id\`, \`rel_type\`, \`description\`, \`qty\`, \`rate\`, \`unit\`, \`item_order\`) VALUES
+          (147, 61, 'invoice', 'Setup', 1.00, 15000.00, '', 1),
+          (148, 61, 'invoice', 'Development', 1.00, 90500.00, '', 2),
+          (160, 67, 'invoice', 'Draft Item', 1.00, 100000.00, '', 1);
+        INSERT INTO \`ichannel_tblitem_tax\` (\`id\`, \`itemid\`, \`rel_id\`, \`rel_type\`, \`taxrate\`, \`taxname\`) VALUES
+          (1, 147, 61, 'invoice', 7.50, 'VAT'),
+          (2, 148, 61, 'invoice', 7.50, 'VAT');
+        INSERT INTO \`ichannel_tblinvoicepaymentrecords\` (\`id\`, \`invoiceid\`, \`amount\`, \`paymentmode\`, \`paymentmethod\`, \`date\`, \`transactionid\`, \`note\`) VALUES
+          (70, 61, 110000.00, 'bank', 'Bank Transfer', '2026-10-05', 'TRX-61', 'Paid in full');
+      `;
+
+      const runRes = await app.request('/api/v1/migrations/perfex/run', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({
+          sourceType: 'sql_dump',
+          sqlContent: edgeSql,
+          tablePrefix: 'ichannel_tbl',
+          fileName: 'ichannel_edge.sql',
+        }),
+      });
+      expect(runRes.status).toBe(201);
+      const { job } = (await runRes.json()) as { job: MigrationJobDto };
+      expect(job.status).toBe('completed');
+      expect(job.reconciliation?.parityPassed).toBe(true);
+      expect(job.reconciliation?.totalDiscrepancyMinor).toBe(0);
+      expect(job.reconciliation?.countersFastForwarded.invoice).toBe(568191);
+
+      const invRes = await app.request('/api/v1/invoices', { headers: { cookie } });
+      const { invoices } = (await invRes.json()) as {
+        invoices: Array<{ invoiceNumber: string; totalMinor: number; balanceDueMinor: number; status: string }>;
+      };
+      const inv61 = invoices.find(i => i.invoiceNumber === 'INV-568190');
+      const invDraft = invoices.find(i => i.invoiceNumber === 'INV-DRAFT-67');
+      expect(inv61?.totalMinor).toBe(11_000_000);
+      expect(inv61?.balanceDueMinor).toBe(0);
+      expect(inv61?.status).toBe('paid');
+      expect(invDraft?.status).toBe('draft');
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

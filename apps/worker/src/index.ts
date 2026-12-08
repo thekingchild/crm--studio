@@ -1227,10 +1227,11 @@ export function startWorkers() {
     },
   };
 
-  // Register daily repeatable cron jobs for recurring billing, contract renewals, overdue reminders & 5-minute IMAP inbox polling
+  // Register daily repeatable cron jobs for recurring billing, contract renewals, overdue reminders, hourly backup scheduler & 5-minute IMAP inbox polling
   void billingQueue.upsertJobScheduler('daily-recurring-invoices', { pattern: '0 6 * * *' }, { name: 'billing:run-recurring', data: {} });
   void billingQueue.upsertJobScheduler('daily-contract-renewals', { pattern: '0 7 * * *' }, { name: 'contracts:check-renewals', data: {} });
   void billingQueue.upsertJobScheduler('daily-overdue-reminders', { pattern: '0 8 * * *' }, { name: 'billing:check-overdue', data: {} });
+  void billingQueue.upsertJobScheduler('hourly-backup-scheduler', { pattern: '5 * * * *' }, { name: 'backups:run-scheduled', data: {} });
   void helpdeskQueue.upsertJobScheduler('poll-imap-inboxes', { pattern: '*/5 * * * *' }, { name: 'helpdesk:poll-imap', data: {} });
 
   async function handleJob(queueName: string, job: Job): Promise<unknown> {
@@ -1249,6 +1250,19 @@ export function startWorkers() {
     if (queueName === QUEUE_NAMES.BILLING && job.name === 'contracts:check-renewals') {
       const res = await processContractRenewalsJob(db, (job.data as { asOfDate?: string } | undefined)?.asOfDate, queueHooks, publicAppUrl);
       return { processedAt: new Date().toISOString(), ...res } satisfies BillingCronResult;
+    }
+
+    if (queueName === QUEUE_NAMES.BILLING && job.name === 'backups:run-scheduled') {
+      const ts = String(Date.now());
+      const sig = createHmac('sha256', encryptionKey).update(`backup-cron:${ts}`).digest('hex');
+      const res = await fetch(`${internalApiUrl.replace(/\/+$/, '')}/api/v1/auth/internal/backups/run-scheduled`, {
+        method: 'POST',
+        headers: { 'x-crm-worker-ts': ts, 'x-crm-worker-sig': sig },
+        signal: AbortSignal.timeout(120_000),
+      });
+      const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) throw new Error(String(payload.error || `Scheduled backup trigger HTTP ${res.status}`));
+      return { processedAt: new Date().toISOString(), ...payload };
     }
 
     if (queueName === QUEUE_NAMES.HELPDESK && job.name === 'helpdesk:poll-imap') {

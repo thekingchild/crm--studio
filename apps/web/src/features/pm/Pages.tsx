@@ -9,8 +9,10 @@ import {
   CheckCircle2,
   CreditCard,
   Database,
+  DatabaseBackup,
   FileSpreadsheet,
   FolderKanban,
+  Globe,
   Inbox,
   KeyRound,
   ListChecks,
@@ -57,6 +59,11 @@ const PaymentSettingsSection = lazy(() => import('../payments/PaymentSettingsSec
 const DataTransferSection = lazy(() => import('../platform/DataTransferSection.js').then(m => ({ default: m.DataTransferSection })));
 const DeveloperSettingsSection = lazy(() => import('../platform/DeveloperSettingsSection.js').then(m => ({ default: m.DeveloperSettingsSection })));
 const PerfexMigrationSection = lazy(() => import('../platform/PerfexMigrationSection.js').then(m => ({ default: m.PerfexMigrationSection })));
+const RolesSettingsSection = lazy(() => import('../auth/RolesSettingsSection.js').then(m => ({ default: m.RolesSettingsSection })));
+const SecurityAccessSettingsSection = lazy(() =>
+  import('../auth/SecurityAccessSettingsSection.js').then(m => ({ default: m.SecurityAccessSettingsSection })),
+);
+const BackupRestoreSection = lazy(() => import('../platform/BackupRestoreSection.js').then(m => ({ default: m.BackupRestoreSection })));
 
 export const ACCENT_SWATCHES = [
   { key: 'indigo', label: 'Indigo', l: '#4b5bd6', d: '#8e9af3' },
@@ -600,45 +607,15 @@ export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPay
         ))}
 
       {tab === 'roles' && (
-        <div className="panel" style={{ overflowX: 'auto' }}>
-          <table className="perm-t" style={{ minWidth: 640 }}>
-            <thead>
-              <tr>
-                <th style={{ paddingLeft: 14, textAlign: 'left' }}>Permission Scope</th>
-                {allRoles.map(r => (
-                  <th key={r.id}>{r.name}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {[
-                ['workspace:manage', 'Workspace settings'],
-                ['members:manage', 'Members & roles'],
-                ['projects:write', 'Create & edit projects'],
-                ['tasks:write', 'Create & edit tasks'],
-                ['customers:write', 'Manage CRM customers'],
-                ['leads:write', 'Manage leads pipeline'],
-                ['invoices:write', 'Create & send invoices'],
-                ['payments:write', 'Record & approve payments'],
-              ].map(([perm, label]) => (
-                <tr key={perm}>
-                  <td style={{ paddingLeft: 14, textAlign: 'left' }}>{label}</td>
-                  {allRoles.map(r => (
-                    <td key={r.id}>
-                      {r.key === 'owner' || r.permissions.includes(perm!) ? (
-                        <span style={{ color: 'var(--green)', display: 'inline-flex' }}>
-                          <Check size={15} />
-                        </span>
-                      ) : (
-                        <span className="faint">—</span>
-                      )}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <Suspense
+          fallback={
+            <div className="muted" style={{ padding: 16 }}>
+              Loading roles &amp; permissions…
+            </div>
+          }
+        >
+          <RolesSettingsSection />
+        </Suspense>
       )}
     </div>
   );
@@ -748,16 +725,31 @@ export function ArchivePage({ data }: { data: WorkspaceBootstrapPayload }) {
   );
 }
 
-export type SettingsSectionKey = 'workspace' | 'appearance' | 'security' | 'billing' | 'integrations' | 'notifications' | 'developer' | 'data' | 'migration';
+export type SettingsSectionKey =
+  | 'workspace'
+  | 'appearance'
+  | 'security'
+  | 'access'
+  | 'roles'
+  | 'billing'
+  | 'integrations'
+  | 'notifications'
+  | 'developer'
+  | 'backup'
+  | 'data'
+  | 'migration';
 
 const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionKey>([
   'workspace',
   'appearance',
   'security',
+  'access',
+  'roles',
   'billing',
   'integrations',
   'notifications',
   'developer',
+  'backup',
   'data',
   'migration',
 ]);
@@ -904,7 +896,7 @@ export function SettingsPage({
         <button type="button" className={`sitem ${sec === 'appearance' ? 'on' : ''}`} onClick={() => setSec('appearance')}>
           <Palette size={15} /> Appearance
         </button>
-        <div className="gh">Security</div>
+        <div className="gh">Security &amp; Access</div>
         <button
           type="button"
           className={`sitem ${sec === 'security' ? 'on' : ''}`}
@@ -913,24 +905,33 @@ export function SettingsPage({
             void loadSessions();
           }}
         >
-          <Shield size={15} /> 2FA & Security
+          <Shield size={15} /> 2FA &amp; Sessions
         </button>
-        <div className="gh">CRM & Billing</div>
+        <button type="button" className={`sitem ${sec === 'access' ? 'on' : ''}`} onClick={() => setSec('access')}>
+          <Globe size={15} /> Google, Turnstile &amp; Clients
+        </button>
+        <button type="button" className={`sitem ${sec === 'roles' ? 'on' : ''}`} onClick={() => setSec('roles')}>
+          <ShieldCheck size={15} /> Roles &amp; Permissions
+        </button>
+        <div className="gh">CRM &amp; Billing</div>
         <button type="button" className={`sitem ${sec === 'billing' ? 'on' : ''}`} onClick={() => setSec('billing')}>
-          <Receipt size={15} /> Numbering & PDF
+          <Receipt size={15} /> Numbering &amp; PDF
         </button>
         <button type="button" className={`sitem ${sec === 'integrations' ? 'on' : ''}`} onClick={() => setSec('integrations')}>
-          <CreditCard size={15} /> Payments & Gateways
+          <CreditCard size={15} /> Payments &amp; Gateways
         </button>
         <button type="button" className={`sitem ${sec === 'notifications' ? 'on' : ''}`} onClick={() => setSec('notifications')}>
-          <Bell size={15} /> Email & WhatsApp
+          <Bell size={15} /> Email &amp; WhatsApp
         </button>
-        <div className="gh">Developer & Migration</div>
+        <div className="gh">Developer &amp; Backup</div>
         <button type="button" className={`sitem ${sec === 'developer' ? 'on' : ''}`} onClick={() => setSec('developer')}>
-          <Webhook size={15} /> API, Webhooks & MCP
+          <Webhook size={15} /> API, Webhooks &amp; MCP
+        </button>
+        <button type="button" className={`sitem ${sec === 'backup' ? 'on' : ''}`} onClick={() => setSec('backup')}>
+          <DatabaseBackup size={15} /> Backup &amp; Restore
         </button>
         <button type="button" className={`sitem ${sec === 'data' ? 'on' : ''}`} onClick={() => setSec('data')}>
-          <FileSpreadsheet size={15} /> CSV Import & Export
+          <FileSpreadsheet size={15} /> CSV Import &amp; Export
         </button>
         <button type="button" className={`sitem ${sec === 'migration' ? 'on' : ''}`} onClick={() => setSec('migration')}>
           <Database size={15} /> PerfexCRM Import
@@ -1162,6 +1163,10 @@ export function SettingsPage({
               </div>
             }
           >
+            {sec === 'access' && <SecurityAccessSettingsSection />}
+
+            {sec === 'roles' && <RolesSettingsSection />}
+
             {sec === 'billing' && <BillingSettingsSection />}
 
             {sec === 'integrations' && <PaymentSettingsSection />}
@@ -1169,6 +1174,8 @@ export function SettingsPage({
             {sec === 'notifications' && <NotificationSettingsSection />}
 
             {sec === 'developer' && <DeveloperSettingsSection />}
+
+            {sec === 'backup' && <BackupRestoreSection />}
 
             {sec === 'data' && <DataTransferSection />}
 

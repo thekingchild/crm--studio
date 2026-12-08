@@ -219,7 +219,46 @@ export interface PublicPaymentSummaryDto {
   rejectionReason: string | null;
   receiptPdfUrl: string | null;
   receiptHtmlUrl: string | null;
+  publicReceiptUrl?: string | null;
   createdAt: string;
+}
+
+export interface PublicReceiptPayload {
+  payment: PublicPaymentSummaryDto & {
+    payerEmail: string;
+    providerTransactionId: string | null;
+    notes: string;
+  };
+  invoice: {
+    id: string;
+    invoiceNumber: string;
+    publicToken: string;
+    status: string;
+    issueDate: string;
+    dueDate: string;
+    currency: string;
+    totalMinor: number;
+    amountPaidMinor: number;
+    balanceDueMinor: number;
+  };
+  workspace: {
+    name: string;
+    brandColor: string;
+    logoUrl: string | null;
+    companyAddress: string;
+    taxId: string;
+    footerText: string;
+  };
+  customer: {
+    companyName: string;
+    email: string;
+    phone: string;
+    taxId: string;
+    billingAddress: Record<string, string>;
+  };
+  invoiceUrl: string;
+  pdfUrl: string;
+  htmlUrl: string;
 }
 
 export interface PublicInvoicePaymentOptionsDto {

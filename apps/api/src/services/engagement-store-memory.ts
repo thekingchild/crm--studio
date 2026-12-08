@@ -603,6 +603,7 @@ export class MemoryEngagementStore implements EngagementStore {
       taxRates: taxRates.map(t => ({ id: t.id, name: t.name, rateBps: t.rateBps, taxType: t.taxType })),
       comments,
       pdfUrl: `${appUrl.replace(/\/$/, '')}/api/v1/public/proposal/${row.publicToken}/pdf`,
+      htmlUrl: `${appUrl.replace(/\/$/, '')}/api/v1/public/proposal/${row.publicToken}/html`,
     };
   }
 
@@ -1092,6 +1093,7 @@ export class MemoryEngagementStore implements EngagementStore {
       },
       comments,
       pdfUrl: `${base}/api/v1/public/contract/${row.publicToken}/pdf`,
+      htmlUrl: `${base}/api/v1/public/contract/${row.publicToken}/html`,
       certificatePdfUrl: row.signedAt ? `${base}/api/v1/public/contract/${row.publicToken}/certificate-pdf` : null,
     };
   }

@@ -1,0 +1,215 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { Hono, type Context } from 'hono';
+import { z } from 'zod';
+import { updateBackupSettingsSchema } from '@crm-studio/shared';
+import { createRequireAuth, requireAnyPermission, type AuthContextVariables } from '../middleware/auth.js';
+import type { AuthService } from '../services/auth-service.js';
+import type { BackupService } from '../services/backup-service.js';
+
+const runBackupBodySchema = z.object({
+  includeFiles: z.boolean().optional(),
+  includeSecrets: z.boolean().optional(),
+  migrationPassphrase: z.string().max(256).optional(),
+});
+
+async function extractArchiveFromRequest(c: Context): Promise<{ bytes: Uint8Array; migrationPassphrase?: string }> {
+  const ct = (c.req.header('content-type') || '').toLowerCase();
+  if (ct.includes('multipart/form-data')) {
+    const form = await c.req.formData();
+    const file = form.get('file');
+    const passphraseRaw = form.get('migrationPassphrase');
+    if (!(file instanceof File)) {
+      throw new Error('Backup file is required in multipart form field "file".');
+    }
+    const buf = new Uint8Array(await file.arrayBuffer());
+    return {
+      bytes: buf,
+      migrationPassphrase: typeof passphraseRaw === 'string' && passphraseRaw.trim() ? passphraseRaw.trim() : undefined,
+    };
+  }
+
+  const body = (await c.req.json().catch(() => null)) as {
+    archiveBase64?: string;
+    archiveJson?: string;
+    migrationPassphrase?: string;
+  } | null;
+  if (!body) throw new Error('Backup archive payload is required.');
+  if (body.archiveBase64) {
+    const cleaned = body.archiveBase64.includes(',') ? body.archiveBase64.split(',').pop()! : body.archiveBase64;
+    return {
+      bytes: new Uint8Array(Buffer.from(cleaned, 'base64')),
+      migrationPassphrase: body.migrationPassphrase,
+    };
+  }
+  if (body.archiveJson) {
+    return {
+      bytes: new Uint8Array(Buffer.from(body.archiveJson, 'utf8')),
+      migrationPassphrase: body.migrationPassphrase,
+    };
+  }
+  throw new Error('Provide either a multipart "file" upload, "archiveBase64", or "archiveJson".');
+}
+
+export function createBackupRoutes(authService: AuthService, backupService: BackupService) {
+  const router = new Hono<{ Variables: AuthContextVariables }>();
+  const requireAuth = createRequireAuth(authService);
+  const requireBackupPerm = requireAnyPermission('backups:manage', 'workspace:manage');
+
+  router.use('/backups', requireAuth);
+  router.use('/backups/*', requireAuth);
+
+  router.get('/backups/settings', requireBackupPerm, async c => {
+    const { workspace } = c.get('auth');
+    const settings = await backupService.getSettings(workspace.id);
+    return c.json({ settings });
+  });
+
+  router.put('/backups/settings', requireBackupPerm, async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const body = updateBackupSettingsSchema.parse(await c.req.json());
+      const settings = await backupService.updateSettings(workspace.id, body);
+      return c.json({ settings });
+    } catch (err) {
+      if (err instanceof z.ZodError) {
+        return c.json({ error: err.issues[0]?.message ?? 'Invalid backup settings', code: 'VALIDATION_ERROR' }, 400);
+      }
+      return c.json({ error: err instanceof Error ? err.message : 'Unable to save backup settings' }, 500);
+    }
+  });
+
+  router.get('/backups', requireBackupPerm, async c => {
+    const { workspace } = c.get('auth');
+    const [settings, runs] = await Promise.all([backupService.getSettings(workspace.id), backupService.listRuns(workspace.id)]);
+    return c.json({ settings, runs });
+  });
+
+  router.post('/backups/run', requireBackupPerm, async c => {
+    try {
+      const { workspace, user } = c.get('auth');
+      const raw = await c.req.json().catch(() => ({}));
+      const body = runBackupBodySchema.parse(raw ?? {});
+      const run = await backupService.createBackup(workspace.id, {
+        trigger: 'manual',
+        createdById: user.id,
+        includeFiles: body.includeFiles,
+        includeSecrets: body.includeSecrets,
+        migrationPassphrase: body.migrationPassphrase,
+      });
+      return c.json({ run }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Backup failed' }, 400);
+    }
+  });
+
+  router.get('/backups/:id/download', requireBackupPerm, async c => {
+    const { workspace } = c.get('auth');
+    const found = await backupService.getRunArchive(workspace.id, c.req.param('id'));
+    if (!found) return c.json({ error: 'Backup archive not found' }, 404);
+    return new Response(Buffer.from(found.bytes), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/gzip',
+        'Content-Disposition': `attachment; filename="${found.run.fileName}"`,
+        'X-Backup-Checksum': found.run.checksumSha256,
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  });
+
+  router.delete('/backups/:id', requireBackupPerm, async c => {
+    const { workspace } = c.get('auth');
+    const ok = await backupService.deleteRun(workspace.id, c.req.param('id'));
+    if (!ok) return c.json({ error: 'Backup not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  router.post('/backups/validate', requireBackupPerm, async c => {
+    try {
+      const { bytes, migrationPassphrase } = await extractArchiveFromRequest(c);
+      const result = backupService.validateArchive(bytes, migrationPassphrase);
+      return c.json(result);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Invalid backup archive' }, 400);
+    }
+  });
+
+  router.post('/backups/restore', requireBackupPerm, async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const { bytes, migrationPassphrase } = await extractArchiveFromRequest(c);
+      const result = await backupService.restoreArchive(bytes, {
+        migrationPassphrase,
+        targetWorkspaceId: workspace.id,
+      });
+      return c.json(result);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Backup restore failed' }, 400);
+    }
+  });
+
+  router.post('/backups/retention/run', requireBackupPerm, async c => {
+    const { workspace } = c.get('auth');
+    const res = await backupService.enforceRetention(workspace.id);
+    return c.json(res);
+  });
+
+  return router;
+}
+
+/**
+ * Unauthenticated restore endpoint ONLY active before initial setup (`needsSetup === true`),
+ * enabling direct migration onto a brand-new CRM Studio installation!
+ */
+export function createFreshInstallRestoreRoutes(authService: AuthService, backupService: BackupService, encryptionKey?: string) {
+  const router = new Hono();
+
+  router.post('/setup/restore/validate', async c => {
+    const status = await authService.getSetupStatus();
+    if (!status.needsSetup) {
+      return c.json({ error: 'CRM Studio is already initialized. Sign in as an Owner to restore backups.', code: 'ALREADY_INITIALIZED' }, 403);
+    }
+    try {
+      const { bytes, migrationPassphrase } = await extractArchiveFromRequest(c);
+      const result = backupService.validateArchive(bytes, migrationPassphrase);
+      return c.json(result);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Invalid backup archive' }, 400);
+    }
+  });
+
+  router.post('/setup/restore', async c => {
+    const status = await authService.getSetupStatus();
+    if (!status.needsSetup) {
+      return c.json({ error: 'CRM Studio is already initialized. Sign in as an Owner to restore backups.', code: 'ALREADY_INITIALIZED' }, 403);
+    }
+    try {
+      const { bytes, migrationPassphrase } = await extractArchiveFromRequest(c);
+      const result = await backupService.restoreArchive(bytes, { migrationPassphrase });
+      return c.json(result, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Restore failed' }, 400);
+    }
+  });
+
+  // Internal worker trigger authenticated via HMAC-SHA256 of ENCRYPTION_KEY
+  router.post('/internal/backups/run-scheduled', async c => {
+    if (!encryptionKey) return c.json({ error: 'Not configured' }, 403);
+    const ts = c.req.header('x-crm-worker-ts') || '';
+    const sig = c.req.header('x-crm-worker-sig') || '';
+    const tsNum = Number(ts);
+    if (!Number.isFinite(tsNum) || Math.abs(Date.now() - tsNum) > 5 * 60_000) {
+      return c.json({ error: 'Stale or missing worker timestamp' }, 401);
+    }
+    const expected = createHmac('sha256', encryptionKey).update(`backup-cron:${ts}`).digest('hex');
+    const a = Buffer.from(expected, 'utf8');
+    const b = Buffer.from(sig, 'utf8');
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      return c.json({ error: 'Invalid worker signature' }, 401);
+    }
+    const res = await backupService.runDueScheduledBackups();
+    return c.json(res);
+  });
+
+  return router;
+}

@@ -1,5 +1,5 @@
-import { Check, Coins, FileText, Hash, Palette, Plus, Trash2 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { Check, Coins, Eye, FileText, Hash, Palette, Plus, Trash2, Upload, X } from 'lucide-react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   CURRENCY_META,
   DOCUMENT_TYPE_LABELS,
@@ -16,6 +16,9 @@ import {
   type PdfTemplateKey,
   type TaxType,
 } from '@crm-studio/shared';
+import { useToast } from '../../components/ui.js';
+import { apiFetch } from '../../lib/api.js';
+import { toSameOriginApiUrl } from '../../lib/publicUrl.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useBillingMutations, useBillingNumbering, useCurrencies, useTaxRates } from './useBilling.js';
 
@@ -30,6 +33,7 @@ const PATTERN_TOKENS = ['{PREFIX}', '{YYYY}', '{YY}', '{MM}', '{DD}', '{SEQ:6}',
 
 export function BillingSettingsSection() {
   const { can } = useAuth();
+  const { toast } = useToast();
   const canManage = can('workspace:manage');
   const numberingQuery = useBillingNumbering();
   const taxesQuery = useTaxRates();
@@ -39,6 +43,8 @@ export function BillingSettingsSection() {
   const [subTab, setSubTab] = useState<'numbering' | 'pdf' | 'taxes' | 'currencies'>('numbering');
   const [selectedDocType, setSelectedDocType] = useState<DocumentType>('invoice');
   const [sampleClientCode, setSampleClientCode] = useState('ACME');
+  const [logoUploading, setLogoUploading] = useState(false);
+  const [previewTemplate, setPreviewTemplate] = useState<PdfTemplateKey | null>(null);
 
   // Numbering form state
   const [mode, setMode] = useState<NumberingMode>('serial');
@@ -101,6 +107,31 @@ export function BillingSettingsSection() {
     e.preventDefault();
     if (!branding) return;
     mut.updateBranding.mutate(branding);
+  }
+
+  async function handleLogoUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      toast('Logo file must be 2 MB or smaller');
+      return;
+    }
+    setLogoUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await apiFetch<{ logoUrl: string; branding: BillingBrandingDto }>('/api/v1/billing/branding/logo', {
+        method: 'POST',
+        body: fd,
+      });
+      setBranding(res.branding);
+      toast('Workspace logo uploaded');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Unable to upload logo');
+    } finally {
+      setLogoUploading(false);
+      e.target.value = '';
+    }
   }
 
   function addTax(e: FormEvent) {
@@ -308,22 +339,32 @@ export function BillingSettingsSection() {
                 const meta = TEMPLATE_META[key];
                 const active = branding.defaultTemplate === key;
                 return (
-                  <button
+                  <div
                     key={key}
-                    type="button"
                     className={`tcard ${active ? 'on' : ''}`}
-                    style={{ textAlign: 'left', padding: 12 }}
+                    style={{ textAlign: 'left', padding: 12, cursor: 'pointer' }}
                     onClick={() => setBranding({ ...branding, defaultTemplate: key })}
                   >
                     <div className="row" style={{ gap: 6 }}>
                       <strong>{meta.label}</strong>
                       <span className="sp" />
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                        onClick={e => {
+                          e.stopPropagation();
+                          setPreviewTemplate(key);
+                        }}
+                      >
+                        <Eye size={11} /> Preview
+                      </button>
                       {active && <Check size={14} />}
                     </div>
                     <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
                       {meta.desc}
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -360,14 +401,43 @@ export function BillingSettingsSection() {
                 </div>
               </div>
               <div className="field">
-                <label className="label">Logo URL (optional)</label>
-                <input
-                  className="input"
-                  value={branding.logoUrl ?? ''}
-                  onChange={e => setBranding({ ...branding, logoUrl: e.target.value || null })}
-                  placeholder="https://..."
-                  disabled={!canManage}
-                />
+                <label className="label">Workspace Logo (Public Links &amp; PDFs)</label>
+                <div className="col" style={{ gap: 8 }}>
+                  {branding.logoUrl && (
+                    <div className="row" style={{ gap: 10, padding: 8, borderRadius: 8, background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+                      <img
+                        src={toSameOriginApiUrl(branding.logoUrl)}
+                        alt="Workspace logo"
+                        style={{ maxHeight: 40, maxWidth: 160, objectFit: 'contain', display: 'block' }}
+                      />
+                      <span className="sp" />
+                      {canManage && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => setBranding({ ...branding, logoUrl: null })}
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  <div className="row" style={{ gap: 8 }}>
+                    <input
+                      className="input grow"
+                      value={branding.logoUrl ?? ''}
+                      onChange={e => setBranding({ ...branding, logoUrl: e.target.value || null })}
+                      placeholder="https://... or upload image"
+                      disabled={!canManage}
+                    />
+                    {canManage && (
+                      <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer', flexShrink: 0 }}>
+                        <Upload size={13} /> {logoUploading ? 'Uploading…' : 'Upload'}
+                        <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden onChange={handleLogoUpload} />
+                      </label>
+                    )}
+                  </div>
+                </div>
               </div>
               <div className="field">
                 <label className="label">Company VAT / TIN</label>
@@ -544,6 +614,37 @@ export function BillingSettingsSection() {
               </div>
             ))}
           </section>
+        </div>
+      )}
+      {previewTemplate && (
+        <div className="modal-wrap">
+          <div className="scrim" onClick={() => setPreviewTemplate(null)} />
+          <div className="modal fx-modal" style={{ maxWidth: 920, width: '94vw', height: '88vh', display: 'flex', flexDirection: 'column' }}>
+            <div className="modal-h">
+              <h2>PDF Template Preview — {TEMPLATE_META[previewTemplate].label}</h2>
+              <div className="row" style={{ gap: 8 }}>
+                {PDF_TEMPLATES.map(k => (
+                  <button
+                    key={k}
+                    type="button"
+                    className={`btn btn-sm ${previewTemplate === k ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={() => setPreviewTemplate(k)}
+                  >
+                    {TEMPLATE_META[k].label}
+                  </button>
+                ))}
+                <button type="button" className="ibtn ibtn-sm" onClick={() => setPreviewTemplate(null)}>
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+            <iframe
+              key={previewTemplate}
+              src={`/api/v1/billing/templates/${previewTemplate}/preview`}
+              title={`Template preview: ${previewTemplate}`}
+              style={{ flex: 1, width: '100%', border: 'none', background: '#eef2f6' }}
+            />
+          </div>
         </div>
       )}
     </div>

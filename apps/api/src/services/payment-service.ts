@@ -384,6 +384,7 @@ export class PaymentService {
           rejectionReason: p.rejectionReason,
           receiptPdfUrl: hasReceipt ? `${base}/api/v1/public/invoice/${publicToken}/payments/${p.id}/receipt/pdf` : null,
           receiptHtmlUrl: hasReceipt ? `${base}/api/v1/public/invoice/${publicToken}/payments/${p.id}/receipt/html` : null,
+          publicReceiptUrl: hasReceipt ? `${base}/p/receipt/${publicToken}/${p.id}` : null,
           createdAt: p.createdAt,
         };
       });
@@ -401,6 +402,7 @@ export class PaymentService {
       actorId?: string | null;
       notes?: string;
       appUrl: string;
+      skipPdfRegeneration?: boolean;
     },
   ): Promise<{ payment: PaymentDto; invoice: InvoiceDto; alreadySettled: boolean }> {
     // Serialize concurrent settlements for the same payment (e.g. redirect /verify + gateway webhook race)
@@ -439,6 +441,7 @@ export class PaymentService {
       actorId?: string | null;
       notes?: string;
       appUrl: string;
+      skipPdfRegeneration?: boolean;
     },
   ): Promise<{ payment: PaymentDto; invoice: InvoiceDto; alreadySettled: boolean }> {
 
@@ -498,7 +501,7 @@ export class PaymentService {
     );
 
     // Proactively regenerate cached PAID Invoice PDF & Payment Receipt PDF when PDF engine is available
-    if (this.pdfService) {
+    if (this.pdfService && !opts.skipPdfRegeneration) {
       try {
         const invEnvelope = await this.billingStore.getPrivateDocumentRenderEnvelope(workspaceId, 'invoice', updatedInvoice.id, opts.appUrl);
         if (invEnvelope) {
@@ -1113,6 +1116,7 @@ export class PaymentService {
       payerName?: string;
       payerEmail?: string;
       notes?: string;
+      skipPdfRegeneration?: boolean;
     },
     appUrl: string,
   ): Promise<{ payment: PaymentDto; invoice: InvoiceDto }> {
@@ -1148,6 +1152,7 @@ export class PaymentService {
     const settled = await this.settlePaymentSucceeded(workspaceId, created, {
       actorId,
       appUrl,
+      skipPdfRegeneration: input.skipPdfRegeneration,
     });
     return { payment: settled.payment, invoice: settled.invoice };
   }
@@ -1228,6 +1233,70 @@ export class PaymentService {
     const row = await this.repo.getPayment(found.workspaceId, paymentId);
     if (!row || row.invoiceId !== found.invoice.id) return null;
     return this.getReceiptRenderEnvelope(found.workspaceId, paymentId, appUrl);
+  }
+
+  async getPublicReceiptPayload(invoiceToken: string, paymentId: string, appUrl: string) {
+    const found = await this.billingStore.getInvoiceByPublicToken(invoiceToken);
+    if (!found) return null;
+    const row = await this.repo.getPayment(found.workspaceId, paymentId);
+    if (!row || row.invoiceId !== found.invoice.id) return null;
+    const envp = await this.getReceiptRenderEnvelope(found.workspaceId, paymentId, appUrl);
+    if (!envp) return null;
+    const base = appUrl.replace(/\/$/, '');
+    return {
+      payment: {
+        id: row.id,
+        receiptNumber: row.receiptNumber,
+        provider: row.provider,
+        method: row.method,
+        status: row.status,
+        amountMinor: row.amountMinor,
+        refundedMinor: row.refundedMinor,
+        currency: row.currency,
+        reference: row.reference,
+        paymentDate: row.paymentDate,
+        payerName: row.payerName,
+        payerEmail: row.payerEmail,
+        providerTransactionId: row.providerTransactionId,
+        notes: row.notes,
+        proofFileName: row.proofFileName,
+        rejectionReason: row.rejectionReason,
+        receiptPdfUrl: `${base}/api/v1/public/invoice/${invoiceToken}/payments/${row.id}/receipt/pdf`,
+        receiptHtmlUrl: `${base}/api/v1/public/invoice/${invoiceToken}/payments/${row.id}/receipt/html`,
+        publicReceiptUrl: `${base}/p/receipt/${invoiceToken}/${row.id}`,
+        createdAt: row.createdAt,
+      },
+      invoice: {
+        id: found.invoice.id,
+        invoiceNumber: found.invoice.invoiceNumber,
+        publicToken: invoiceToken,
+        status: found.invoice.status,
+        issueDate: found.invoice.issueDate,
+        dueDate: found.invoice.dueDate,
+        currency: found.invoice.currency,
+        totalMinor: found.invoice.totalMinor,
+        amountPaidMinor: found.invoice.amountPaidMinor,
+        balanceDueMinor: found.invoice.balanceDueMinor,
+      },
+      workspace: {
+        name: envp.renderInput.workspace.name,
+        brandColor: envp.renderInput.workspace.brandColor,
+        logoUrl: envp.renderInput.workspace.logoUrl ?? null,
+        companyAddress: envp.renderInput.workspace.companyAddress ?? '',
+        taxId: envp.renderInput.workspace.taxId ?? '',
+        footerText: envp.renderInput.workspace.footerText ?? '',
+      },
+      customer: {
+        companyName: envp.renderInput.customer.companyName,
+        email: envp.renderInput.customer.email ?? '',
+        phone: envp.renderInput.customer.phone ?? '',
+        taxId: envp.renderInput.customer.taxId ?? '',
+        billingAddress: envp.renderInput.customer.billingAddress ?? {},
+      },
+      invoiceUrl: `${base}/p/invoice/${invoiceToken}`,
+      pdfUrl: `${base}/api/v1/public/invoice/${invoiceToken}/payments/${row.id}/receipt/pdf`,
+      htmlUrl: `${base}/api/v1/public/invoice/${invoiceToken}/payments/${row.id}/receipt/html`,
+    };
   }
 
   async listActivities(workspaceId: string, entityId?: string): Promise<PaymentActivityEntry[]> {

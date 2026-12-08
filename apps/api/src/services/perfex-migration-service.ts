@@ -4,6 +4,8 @@ import path from 'node:path';
 import { and, desc, eq, migrationIdMaps, migrationJobs, type DbClient } from '@crm-studio/db';
 import {
   CURRENCY_META,
+  computeDocumentTotals,
+  formatMoney,
   type DocumentType,
   type MigrationJobDto,
   type MigrationJobStatus,
@@ -13,6 +15,7 @@ import {
   type PerfexReconciliationReport,
   type PerfexSourceType,
   type PerfexTableSummary,
+  type TaxRateDto,
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { hashPassword } from '../lib/crypto.js';
@@ -299,7 +302,12 @@ function toMinorUnits(amountMajor: number, currency: string): number {
 
 function isoDateOnly(v: string | number | null | undefined, fallback?: string): string {
   const s = asStr(v).trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+    const candidate = s.slice(0, 10);
+    if (!candidate.startsWith('0000-') && !candidate.includes('-00')) {
+      return candidate;
+    }
+  }
   return fallback ?? new Date().toISOString().slice(0, 10);
 }
 
@@ -1021,18 +1029,35 @@ export class PerfexMigrationService {
       // 11. Build Tax Rate lookup from tblitem_tax
       const itemTaxRows = dataset.tables.item_tax ?? [];
       const existingTaxes = await this.deps.billingStore.listTaxRates(workspaceId);
-      const taxRateKeyToId = new Map<string, string>(existingTaxes.map(t => [`${t.name.toLowerCase()}:${t.rateBps}`, t.id]));
+      const taxById = new Map<string, TaxRateDto>(existingTaxes.map(t => [t.id, t]));
+      const taxRateKeyToId = new Map<string, string>();
+      const usedTaxCodes = new Set<string>();
+      for (const t of existingTaxes) {
+        taxRateKeyToId.set(`${t.name.toLowerCase()}:${t.rateBps}`, t.id);
+        taxRateKeyToId.set(`${t.code.toLowerCase()}:${t.rateBps}`, t.id);
+        usedTaxCodes.add(t.code.toUpperCase());
+      }
       const taxesByItemId = new Map<string, string[]>();
 
       for (const row of itemTaxRows) {
         const rawName = asStr(row.taxname, 'TAX').split('|')[0]!.trim() || 'TAX';
         const rateBps = Math.round(asNum(row.taxrate) * 100);
         const key = `${rawName.toLowerCase()}:${rateBps}`;
-        let taxId = taxRateKeyToId.get(key);
+        const baseCode = (rawName.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 12) || 'TAX');
+        let taxId = taxRateKeyToId.get(key) ?? taxRateKeyToId.get(`${baseCode.toLowerCase()}:${rateBps}`);
         if (!taxId && rateBps > 0) {
+          let code = baseCode;
+          if (usedTaxCodes.has(code)) {
+            const rateSuffix = String(rateBps / 100).replace(/\.0+$/, '').replace('.', '_');
+            code = `${baseCode.slice(0, Math.max(1, 11 - rateSuffix.length))}_${rateSuffix}`;
+            let n = 2;
+            while (usedTaxCodes.has(code)) {
+              code = `${baseCode.slice(0, 8)}_${n++}`;
+            }
+          }
           const created = await this.deps.billingStore.createTaxRate(workspaceId, {
             name: rawName,
-            code: rawName.toUpperCase().slice(0, 12),
+            code,
             rateBps,
             taxType: 'standard',
             isDefault: false,
@@ -1040,7 +1065,10 @@ export class PerfexMigrationService {
             description: 'Imported from PerfexCRM',
           });
           taxId = created.id;
+          taxById.set(taxId, created);
+          usedTaxCodes.add(code.toUpperCase());
           taxRateKeyToId.set(key, taxId);
+          taxRateKeyToId.set(`${code.toLowerCase()}:${rateBps}`, taxId);
         }
         if (taxId) {
           const itemId = asStr(row.itemid);
@@ -1087,14 +1115,51 @@ export class PerfexMigrationService {
           unitPriceMinor: toMinorUnits(asNum(it.rate), cur),
           discountBps: 0,
           taxRateIds: taxesByItemId.get(asStr(it.id)) ?? [],
-          isOptional: false,
-          isSelected: true,
+          isOptional: asNum(it.is_optional, 0) === 1,
+          isSelected: it.is_selected === undefined || it.is_selected === null ? true : asNum(it.is_selected, 1) === 1,
         }));
+      };
+
+      const reconcileAdjustmentForPerfexTotal = (params: {
+        items: ReturnType<typeof buildLineItems>;
+        discountType: 'none' | 'fixed';
+        discountValue: number;
+        discountTiming: 'before_tax' | 'after_tax';
+        adjustmentMinor: number;
+        srcTotalMinor: number;
+      }): { effectiveAdjustmentMinor: number; deltaMinor: number } => {
+        const computed = computeDocumentTotals({
+          items: params.items.map(it => ({
+            quantity: it.quantity,
+            unitPriceMinor: it.unitPriceMinor,
+            discountBps: it.discountBps,
+            isSelected: it.isSelected,
+            taxes: it.taxRateIds
+              .map(id => taxById.get(id))
+              .filter((t): t is TaxRateDto => Boolean(t))
+              .map(t => ({
+                id: t.id,
+                name: t.name,
+                rateBps: t.rateBps,
+                isCompound: t.taxType === 'compound',
+                isWithholding: t.taxType === 'withholding',
+              })),
+          })),
+          discountType: params.discountType,
+          discountValue: params.discountValue,
+          discountTiming: params.discountTiming,
+          adjustmentMinor: params.adjustmentMinor,
+        });
+        const deltaMinor = params.srcTotalMinor - computed.totalMinor;
+        return {
+          effectiveAdjustmentMinor: params.adjustmentMinor + deltaMinor,
+          deltaMinor,
+        };
       };
 
       const maxSeqByType: Partial<Record<DocumentType, number>> = {};
       const trackSeq = (docType: DocumentType, seq: number) => {
-        if (Number.isFinite(seq) && seq > 0) {
+        if (Number.isFinite(seq) && seq > 0 && seq < 999_999_999) {
           maxSeqByType[docType] = Math.max(maxSeqByType[docType] ?? 0, Math.trunc(seq));
         }
       };
@@ -1108,12 +1173,44 @@ export class PerfexMigrationService {
       for (const row of invoiceRows) {
         const sid = asStr(row.id);
         const seqNum = asNum(row.number, asNum(row.id));
-        trackSeq('invoice', seqNum);
-        const legacyNumber = formatLegacyDocNumber(asStr(row.prefix, 'INV-'), seqNum);
+        const isDraftSentinel = seqNum >= 999_999_999;
+        if (!isDraftSentinel) {
+          trackSeq('invoice', seqNum);
+        }
+        const legacyNumber = isDraftSentinel
+          ? `${asStr(row.prefix, 'INV-')}DRAFT-${sid}`
+          : formatLegacyDocNumber(asStr(row.prefix, 'INV-'), seqNum);
         importedInvoiceNumbersByPerfexId.set(sid, legacyNumber);
+
+        const cur = getCur(row.currency);
+        const srcTotalMinor = toMinorUnits(asNum(row.total), cur);
+        const discountMinor = toMinorUnits(asNum(row.discount_total), cur);
+        const discountType: 'none' | 'fixed' = discountMinor > 0 ? 'fixed' : 'none';
+        const discountTiming: 'before_tax' | 'after_tax' =
+          asStr(row.discount_type).toLowerCase() === 'after_tax' ? 'after_tax' : 'before_tax';
+        const adjustmentMinor = toMinorUnits(asNum(row.adjustment), cur);
+        const items = buildLineItems('invoice', sid, cur, srcTotalMinor, `Perfex Invoice ${legacyNumber}`);
+        const { effectiveAdjustmentMinor, deltaMinor } = reconcileAdjustmentForPerfexTotal({
+          items,
+          discountType,
+          discountValue: discountMinor,
+          discountTiming,
+          adjustmentMinor,
+          srcTotalMinor,
+        });
 
         const existing = await this.deps.repo.getMappedTargetId(workspaceId, 'invoices', sid);
         if (existing) {
+          const existingInv = await this.deps.billingStore.getInvoice(workspaceId, existing);
+          if (existingInv && existingInv.status !== 'void' && existingInv.totalMinor !== srcTotalMinor) {
+            await this.deps.billingStore.updateInvoice(workspaceId, existingInv.id, {
+              discountType,
+              discountValue: discountMinor,
+              discountTiming,
+              adjustmentMinor: effectiveAdjustmentMinor,
+              items,
+            });
+          }
           invoiceMap.set(sid, existing);
           invSkipped += 1;
           continue;
@@ -1124,11 +1221,11 @@ export class PerfexMigrationService {
           invSkipped += 1;
           continue;
         }
-        const cur = getCur(row.currency);
-        const srcTotalMinor = toMinorUnits(asNum(row.total), cur);
-        const discountMinor = toMinorUnits(asNum(row.discount_total), cur);
-        const adjustmentMinor = toMinorUnits(asNum(row.adjustment), cur);
-        const items = buildLineItems('invoice', sid, cur, srcTotalMinor, `Perfex Invoice ${legacyNumber}`);
+        if (Math.abs(deltaMinor) > 5) {
+          warnings.push(
+            `Adjusted Perfex invoice ${legacyNumber} by ${formatMoney(deltaMinor, cur)} to preserve exact legacy Perfex total (${formatMoney(srcTotalMinor, cur)}).`,
+          );
+        }
 
         const created = await this.deps.billingStore.createInvoice(workspaceId, actorId, {
           customerId,
@@ -1136,9 +1233,10 @@ export class PerfexMigrationService {
           issueDate: isoDateOnly(row.date),
           dueDate: isoDateOnly(row.duedate, isoDateOnly(row.date)),
           currency: cur,
-          discountType: discountMinor > 0 ? 'fixed' : 'none',
+          discountType,
           discountValue: discountMinor,
-          adjustmentMinor,
+          discountTiming,
+          adjustmentMinor: effectiveAdjustmentMinor,
           notes: asStr(row.clientnote),
           terms: asStr(row.terms),
           items,
@@ -1164,8 +1262,13 @@ export class PerfexMigrationService {
       for (const row of estimateRows) {
         const sid = asStr(row.id);
         const seqNum = asNum(row.number, asNum(row.id));
-        trackSeq('estimate', seqNum);
-        const legacyNumber = formatLegacyDocNumber(asStr(row.prefix, 'EST-'), seqNum);
+        const isDraftSentinel = seqNum >= 999_999_999;
+        if (!isDraftSentinel) {
+          trackSeq('estimate', seqNum);
+        }
+        const legacyNumber = isDraftSentinel
+          ? `${asStr(row.prefix, 'EST-')}DRAFT-${sid}`
+          : formatLegacyDocNumber(asStr(row.prefix, 'EST-'), seqNum);
         if (await this.deps.repo.getMappedTargetId(workspaceId, 'estimates', sid)) {
           estSkipped += 1;
           continue;
@@ -1177,13 +1280,30 @@ export class PerfexMigrationService {
         }
         const cur = getCur(row.currency);
         const srcTotalMinor = toMinorUnits(asNum(row.total), cur);
+        const discountMinor = toMinorUnits(asNum(row.discount_total), cur);
+        const discountType: 'none' | 'fixed' = discountMinor > 0 ? 'fixed' : 'none';
+        const discountTiming: 'before_tax' | 'after_tax' =
+          asStr(row.discount_type).toLowerCase() === 'after_tax' ? 'after_tax' : 'before_tax';
+        const adjustmentMinor = toMinorUnits(asNum(row.adjustment), cur);
         const items = buildLineItems('estimate', sid, cur, srcTotalMinor, `Perfex Estimate ${legacyNumber}`);
+        const { effectiveAdjustmentMinor } = reconcileAdjustmentForPerfexTotal({
+          items,
+          discountType,
+          discountValue: discountMinor,
+          discountTiming,
+          adjustmentMinor,
+          srcTotalMinor,
+        });
         const created = await this.deps.billingStore.createEstimate(workspaceId, actorId, {
           customerId,
           projectId: projectMap.get(asStr(row.project_id)) ?? null,
           issueDate: isoDateOnly(row.date),
           expiryDate: isoDateOnly(row.expirydate, isoDateOnly(row.date)),
           currency: cur,
+          discountType,
+          discountValue: discountMinor,
+          discountTiming,
+          adjustmentMinor: effectiveAdjustmentMinor,
           notes: asStr(row.clientnote),
           items,
           status: asNum(row.status) === 1 ? 'draft' : 'sent',
@@ -1279,11 +1399,28 @@ export class PerfexMigrationService {
         }
         const cur = getCur(row.currency);
         const srcTotalMinor = toMinorUnits(asNum(row.total), cur);
+        const discountMinor = toMinorUnits(asNum(row.discount_total), cur);
+        const discountType: 'none' | 'fixed' = discountMinor > 0 ? 'fixed' : 'none';
+        const discountTiming: 'before_tax' | 'after_tax' =
+          asStr(row.discount_type).toLowerCase() === 'after_tax' ? 'after_tax' : 'before_tax';
+        const adjustmentMinor = toMinorUnits(asNum(row.adjustment), cur);
         const items = buildLineItems('credit_note', sid, cur, srcTotalMinor, `Perfex Credit Note ${legacyNumber}`);
+        const { effectiveAdjustmentMinor } = reconcileAdjustmentForPerfexTotal({
+          items,
+          discountType,
+          discountValue: discountMinor,
+          discountTiming,
+          adjustmentMinor,
+          srcTotalMinor,
+        });
         const created = await this.deps.billingStore.createCreditNote(workspaceId, actorId, {
           customerId,
           issueDate: isoDateOnly(row.date),
           currency: cur,
+          discountType,
+          discountValue: discountMinor,
+          discountTiming,
+          adjustmentMinor: effectiveAdjustmentMinor,
           notes: asStr(row.clientnote),
           items,
           status: 'open',
@@ -1368,6 +1505,7 @@ export class PerfexMigrationService {
             paymentDate: isoDateOnly(row.date),
             reference: asStr(row.transactionid, `PFX-PAY-${sid}`),
             notes: asStr(row.note, 'Migrated from PerfexCRM'),
+            skipPdfRegeneration: true,
           },
           this.deps.env.APP_URL,
         );

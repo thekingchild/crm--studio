@@ -51,6 +51,7 @@ export const users = pgTable(
     avatarUrl: text('avatar_url'),
     timezone: text('timezone').default('UTC').notNull(),
     status: text('status').default('active').notNull(), // active | invited | deactivated
+    googleSub: text('google_sub'),
     totpSecretEnc: text('totp_secret_enc'),
     totpEnabled: boolean('totp_enabled').default(false).notNull(),
     prefsJson: jsonb('prefs_json').$type<Record<string, unknown>>().default({}).notNull(),
@@ -58,7 +59,7 @@ export const users = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [index('users_workspace_idx').on(table.workspaceId), index('users_role_idx').on(table.roleId)],
+  table => [index('users_workspace_idx').on(table.workspaceId), index('users_role_idx').on(table.roleId), index('users_google_sub_idx').on(table.googleSub)],
 );
 
 export const sessions = pgTable(

@@ -24,9 +24,13 @@ import {
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { CrmStore } from '../services/crm-store.js';
+import { SecurityAccessError, type SecurityAccessService } from '../services/security-access-service.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handleCrmError(c: Context, err: unknown) {
+  if (err instanceof SecurityAccessError) {
+    return c.json({ error: err.message, code: err.code }, err.status);
+  }
   if (err instanceof z.ZodError) {
     return c.json({ error: err.issues[0]?.message ?? 'Validation failed', code: 'VALIDATION_ERROR' }, 400);
   }
@@ -34,7 +38,7 @@ function handleCrmError(c: Context, err: unknown) {
   return c.json({ error: 'Internal server error', code: 'INTERNAL_ERROR' }, 500);
 }
 
-export function createPublicCrmRoutes(crmStore: CrmStore) {
+export function createPublicCrmRoutes(crmStore: CrmStore, securityService?: SecurityAccessService, webhookDispatcher?: WebhookDispatcher) {
   const router = new Hono();
 
   router.get('/forms/:token', async c => {
@@ -46,8 +50,22 @@ export function createPublicCrmRoutes(crmStore: CrmStore) {
   router.post('/forms/:token/submit', async c => {
     try {
       const body = publicWebLeadSubmitSchema.parse(await c.req.json());
+      const ip = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? c.req.header('x-real-ip');
+      if (securityService) {
+        await securityService.assertTurnstileVerified('webToLead', body.turnstileToken, 'web_to_lead', ip);
+      }
       const res = await crmStore.submitPublicWebForm(c.req.param('token'), body);
       if (!res) return c.json({ error: 'Form not found or inactive' }, 404);
+      const wsId = (res.lead as { workspaceId?: string })?.workspaceId;
+      if (wsId && webhookDispatcher) {
+        await webhookDispatcher.emit(wsId, 'lead.created', {
+          leadId: res.lead.id,
+          name: res.lead.name,
+          company: res.lead.company,
+          email: res.lead.email,
+          source: 'web_to_lead',
+        });
+      }
       return c.json(res, 201);
     } catch (err) {
       return handleCrmError(c, err);
@@ -111,6 +129,9 @@ export function createCrmRoutes(authService: AuthService, crmStore: CrmStore, we
       await webhookDispatcher?.emit(workspace.id, 'customer.created', {
         customerId: customer.id,
         companyName: customer.companyName,
+        email: customer.email,
+        phone: customer.phone,
+        type: customer.type,
         currency: customer.currency,
       });
       return c.json({ customer }, 201);
@@ -125,6 +146,12 @@ export function createCrmRoutes(authService: AuthService, crmStore: CrmStore, we
       const body = updateCustomerSchema.parse(await c.req.json());
       const customer = await crmStore.updateCustomer(workspace.id, c.req.param('id'), body);
       if (!customer) return c.json({ error: 'Customer not found' }, 404);
+      await webhookDispatcher?.emit(workspace.id, 'customer.updated', {
+        customerId: customer.id,
+        companyName: customer.companyName,
+        email: customer.email,
+        status: customer.status,
+      });
       return c.json({ customer });
     } catch (err) {
       return handleCrmError(c, err);
@@ -135,6 +162,9 @@ export function createCrmRoutes(authService: AuthService, crmStore: CrmStore, we
     const { workspace } = c.get('auth');
     const ok = await crmStore.deleteCustomer(workspace.id, c.req.param('id'));
     if (!ok) return c.json({ error: 'Customer not found' }, 404);
+    await webhookDispatcher?.emit(workspace.id, 'customer.deleted', {
+      customerId: c.req.param('id'),
+    });
     return c.json({ ok: true });
   });
 
@@ -145,6 +175,15 @@ export function createCrmRoutes(authService: AuthService, crmStore: CrmStore, we
       const body = createContactSchema.parse(await c.req.json());
       const contact = await crmStore.createContact(workspace.id, c.req.param('id'), body);
       if (!contact) return c.json({ error: 'Customer not found' }, 404);
+      await webhookDispatcher?.emit(workspace.id, 'contact.created', {
+        contactId: contact.id,
+        customerId: contact.customerId,
+        firstName: contact.firstName,
+        lastName: contact.lastName,
+        email: contact.email,
+        phone: contact.phone,
+        isPrimary: contact.isPrimary,
+      });
       return c.json({ contact }, 201);
     } catch (err) {
       return handleCrmError(c, err);
@@ -157,6 +196,14 @@ export function createCrmRoutes(authService: AuthService, crmStore: CrmStore, we
       const body = updateContactSchema.parse(await c.req.json());
       const contact = await crmStore.updateContact(workspace.id, c.req.param('id'), body);
       if (!contact) return c.json({ error: 'Contact not found' }, 404);
+      await webhookDispatcher?.emit(workspace.id, 'contact.updated', {
+        contactId: contact.id,
+        customerId: contact.customerId,
+        firstName: contact.firstName,
+        lastName: contact.lastName,
+        email: contact.email,
+        portalEnabled: contact.portalEnabled,
+      });
       return c.json({ contact });
     } catch (err) {
       return handleCrmError(c, err);
@@ -261,6 +308,14 @@ export function createCrmRoutes(authService: AuthService, crmStore: CrmStore, we
       const body = updateLeadSchema.parse(await c.req.json());
       const lead = await crmStore.updateLead(workspace.id, c.req.param('id'), body);
       if (!lead) return c.json({ error: 'Lead not found' }, 404);
+      await webhookDispatcher?.emit(workspace.id, 'lead.updated', {
+        leadId: lead.id,
+        name: lead.name,
+        stageId: lead.stageId,
+        status: lead.status,
+        valueMinor: lead.valueMinor,
+        currency: lead.currency,
+      });
       return c.json({ lead });
     } catch (err) {
       return handleCrmError(c, err);

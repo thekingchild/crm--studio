@@ -15,6 +15,7 @@ import {
   type PublicInvoicePayload,
 } from '@crm-studio/shared';
 import { apiFetch } from '../../lib/api.js';
+import { toSameOriginApiUrl, workspaceMonogram } from '../../lib/publicUrl.js';
 
 export function PublicDocumentPage({ docType, token }: { docType: BillingDocType; token: string }) {
   const [payload, setPayload] = useState<PublicDocumentPayload | null>(null);
@@ -300,7 +301,10 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
     );
   }
 
-  const { workspace, customer, comments, pdfUrl, htmlUrl } = payload;
+  const { workspace, customer, comments } = payload;
+  const pdfUrl = toSameOriginApiUrl(payload.pdfUrl);
+  const htmlUrl = toSameOriginApiUrl(payload.htmlUrl);
+  const logoSrc = toSameOriginApiUrl(workspace.logoUrl);
   const docKind = payload.documentType === 'invoice' ? 'INVOICE' : payload.documentType === 'estimate' ? 'ESTIMATE' : 'CREDIT NOTE';
   const doc = payload.documentType === 'invoice' ? payload.invoice : payload.documentType === 'estimate' ? payload.estimate : payload.creditNote;
   const docNumber =
@@ -340,6 +344,17 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
   return (
     <div className="pub-doc-shell" style={{ minHeight: '100vh', background: 'var(--bg)', padding: '20px 16px 72px' }}>
       <style>{`
+        .pub-bar-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-left: auto; }
+        .pub-sheet-body { padding: 28px 32px; }
+        .pub-sheet-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+        .pub-sheet-head-right { text-align: right; }
+        @media (max-width: 640px) {
+          .pub-doc-shell { padding: 12px 10px 48px !important; }
+          .pub-sheet-body { padding: 18px 14px !important; }
+          .pub-bar-actions { width: 100%; margin-left: 0; }
+          .pub-bar-actions > * { flex: 1 1 auto; justify-content: center; }
+          .pub-sheet-head-right { text-align: left !important; }
+        }
         @media print {
           .pub-doc-shell { background: #ffffff !important; padding: 0 !important; }
           .pub-no-print { display: none !important; }
@@ -364,34 +379,55 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
             flexWrap: 'wrap',
           }}
         >
-          <div className="row" style={{ gap: 10 }}>
-            {workspace.logoUrl && <img src={workspace.logoUrl} alt={workspace.name} style={{ height: 28, borderRadius: 6 }} />}
-            <div>
+          <div className="row" style={{ gap: 10, minWidth: 0 }}>
+            {logoSrc ? (
+              <img src={logoSrc} alt={workspace.name} style={{ maxHeight: 32, maxWidth: 120, objectFit: 'contain', display: 'block' }} />
+            ) : (
+              <span
+                style={{
+                  width: 30,
+                  height: 30,
+                  borderRadius: 7,
+                  background: workspace.brandColor || 'var(--accent)',
+                  color: '#fff',
+                  fontWeight: 700,
+                  fontSize: 12,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                {workspaceMonogram(workspace.name)}
+              </span>
+            )}
+            <div style={{ minWidth: 0 }}>
               <strong style={{ fontSize: 14.5, display: 'block', lineHeight: 1.2 }}>{workspace.name}</strong>
               <span className="faint" style={{ fontSize: 11.5 }}>
                 {docKind} · {docNumber}
               </span>
             </div>
           </div>
-          <span className="sp" />
-          {payload.documentType === 'invoice' && payload.invoice.balanceDueMinor > 0 && payload.invoice.status !== 'void' && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => document.getElementById('pay-invoice-section')?.scrollIntoView({ behavior: 'smooth' })}
-            >
-              <CreditCard size={14} /> Pay {formatMoney(payload.invoice.balanceDueMinor, doc.currency)}
+          <div className="pub-bar-actions">
+            {payload.documentType === 'invoice' && payload.invoice.balanceDueMinor > 0 && payload.invoice.status !== 'void' && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => document.getElementById('pay-invoice-section')?.scrollIntoView({ behavior: 'smooth' })}
+              >
+                <CreditCard size={14} /> Pay {formatMoney(payload.invoice.balanceDueMinor, doc.currency)}
+              </button>
+            )}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
+              <Printer size={14} /> Print
             </button>
-          )}
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
-            <Printer size={14} /> Print
-          </button>
-          <a href={htmlUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
-            <ExternalLink size={14} /> Full Print View
-          </a>
-          <a href={pdfUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
-            <Download size={14} /> PDF
-          </a>
+            <a href={htmlUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+              <ExternalLink size={14} /> Full Print View
+            </a>
+            <a href={pdfUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+              <Download size={14} /> PDF
+            </a>
+          </div>
         </div>
 
         {actionBanner && (
@@ -425,9 +461,18 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
           }}
         >
           <div style={{ height: 5, background: workspace.brandColor || 'var(--accent)' }} />
-          <div style={{ padding: '28px 32px' }}>
-            <div className="row" style={{ alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
+          <div className="pub-sheet-body">
+            <div className="pub-sheet-head">
               <div>
+                {logoSrc && (
+                  <div style={{ marginBottom: 10 }}>
+                    <img
+                      src={logoSrc}
+                      alt={workspace.name}
+                      style={{ maxHeight: 54, maxWidth: 210, width: 'auto', height: 'auto', objectFit: 'contain', display: 'block' }}
+                    />
+                  </div>
+                )}
                 <div className="faint" style={{ fontSize: 10.5, letterSpacing: '0.08em', textTransform: 'uppercase', fontWeight: 700 }}>
                   From
                 </div>
@@ -443,8 +488,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                   </div>
                 )}
               </div>
-              <span className="sp" />
-              <div style={{ textAlign: 'right' }}>
+              <div className="pub-sheet-head-right">
                 <div style={{ fontSize: 24, fontWeight: 800, letterSpacing: '-0.02em', color: workspace.brandColor || 'var(--accent)' }}>{docKind}</div>
                 <div style={{ fontFamily: 'var(--font-mono)', fontSize: 14, fontWeight: 600, marginTop: 2 }}>{docNumber}</div>
                 <div style={{ marginTop: 8 }}>
@@ -921,12 +965,21 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                       <span className="sp" />
                       <strong>{formatMoney(p.amountMinor, p.currency)}</strong>
                       {p.receiptHtmlUrl && (
-                        <button type="button" className="btn btn-secondary btn-sm pub-no-print" onClick={() => setPreviewReceiptUrl(p.receiptHtmlUrl!)}>
-                          <Eye size={12} /> View Receipt
-                        </button>
+                        <>
+                          <a href={`/p/receipt/${token}/${p.id}`} className="btn btn-secondary btn-sm pub-no-print">
+                            <ExternalLink size={12} /> Receipt Link
+                          </a>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm pub-no-print"
+                            onClick={() => setPreviewReceiptUrl(toSameOriginApiUrl(p.receiptHtmlUrl))}
+                          >
+                            <Eye size={12} /> Preview
+                          </button>
+                        </>
                       )}
                       {p.receiptPdfUrl && (
-                        <a href={p.receiptPdfUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm pub-no-print">
+                        <a href={toSameOriginApiUrl(p.receiptPdfUrl)} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm pub-no-print">
                           <Download size={12} /> PDF
                         </a>
                       )}

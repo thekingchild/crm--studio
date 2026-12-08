@@ -1,9 +1,10 @@
-import { CheckCircle2, Download, MessageSquare, Printer, XCircle } from 'lucide-react';
+import { CheckCircle2, Download, ExternalLink, MessageSquare, Printer, XCircle } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { computeDocumentTotals, formatMoney, type ProposalBlock, type PublicProposalPayload } from '@crm-studio/shared';
 import { SafeHtml } from '../../components/SafeHtml.js';
 import { SignaturePad } from '../../components/SignaturePad.js';
 import { apiFetch } from '../../lib/api.js';
+import { toSameOriginApiUrl, workspaceMonogram } from '../../lib/publicUrl.js';
 
 export function PublicProposalPage({ token }: { token: string }) {
   const [payload, setPayload] = useState<PublicProposalPayload | null>(null);
@@ -184,7 +185,10 @@ export function PublicProposalPage({ token }: { token: string }) {
     );
   }
 
-  const { proposal, resolvedBlocks, workspace, customer, comments, pdfUrl } = payload;
+  const { proposal, resolvedBlocks, workspace, customer, comments } = payload;
+  const pdfUrl = toSameOriginApiUrl(payload.pdfUrl);
+  const htmlUrl = toSameOriginApiUrl(payload.htmlUrl ?? `/api/v1/public/proposal/${token}/html`);
+  const logoSrc = toSameOriginApiUrl(workspace.logoUrl);
   const locked = proposal.status === 'accepted' || proposal.status === 'converted' || proposal.status === 'declined';
   const totals = liveTotals ?? {
     subtotalMinor: proposal.subtotalMinor,
@@ -198,9 +202,14 @@ export function PublicProposalPage({ token }: { token: string }) {
     if (block.type === 'cover') {
       const accent = block.accentColor || workspace.brandColor || '#4b5bd6';
       return (
-        <section key={block.id} className="panel" style={{ padding: 28, borderTop: `5px solid ${accent}` }}>
+        <section key={block.id} className="panel pub-prop-card" style={{ padding: 28, borderTop: `5px solid ${accent}` }}>
           <div className="row" style={{ alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
             <div>
+              {logoSrc && (
+                <div style={{ marginBottom: 12 }}>
+                  <img src={logoSrc} alt={workspace.name} style={{ maxHeight: 52, maxWidth: 200, width: 'auto', height: 'auto', objectFit: 'contain', display: 'block' }} />
+                </div>
+              )}
               <span className="badge" style={{ background: `${accent}18`, color: accent, borderColor: 'transparent', fontWeight: 700, marginBottom: 10 }}>
                 {block.badgeText || 'PROPOSAL'}
               </span>
@@ -419,18 +428,68 @@ export function PublicProposalPage({ token }: { token: string }) {
   }
 
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--bg)', padding: '24px 16px 64px' }}>
+    <div className="pub-prop-shell" style={{ minHeight: '100vh', background: 'var(--bg)', padding: '20px 14px 64px' }}>
+      <style>{`
+        .pub-prop-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+        @media (max-width: 640px) {
+          .pub-prop-shell { padding: 12px 10px 48px !important; }
+          .pub-prop-card { padding: 18px 14px !important; }
+          .pub-prop-actions { width: 100%; margin-left: 0; }
+          .pub-prop-actions > * { flex: 1 1 auto; justify-content: center; }
+        }
+        @media print { .pub-no-print { display: none !important; } }
+      `}</style>
       <div style={{ maxWidth: 920, margin: '0 auto' }} className="col">
-        <div className="row" style={{ marginBottom: 16, gap: 8, flexWrap: 'wrap' }}>
-          <strong style={{ fontSize: 15 }}>{workspace.name}</strong>
-          <span className="badge">{proposal.status.toUpperCase()}</span>
-          <span className="sp" />
-          <a className="btn btn-secondary btn-sm" href={pdfUrl} target="_blank" rel="noreferrer">
-            <Download size={13} /> Download PDF
-          </a>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
-            <Printer size={13} /> Print
-          </button>
+        <div
+          className="row pub-no-print"
+          style={{
+            marginBottom: 16,
+            gap: 10,
+            flexWrap: 'wrap',
+            padding: '10px 14px',
+            borderRadius: 12,
+            background: 'var(--surface)',
+            border: '1px solid var(--border)',
+            position: 'sticky',
+            top: 10,
+            zIndex: 20,
+          }}
+        >
+          <div className="row" style={{ gap: 10 }}>
+            {logoSrc ? (
+              <img src={logoSrc} alt={workspace.name} style={{ maxHeight: 30, maxWidth: 120, objectFit: 'contain', display: 'block' }} />
+            ) : (
+              <span
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 7,
+                  background: workspace.brandColor || 'var(--accent)',
+                  color: '#fff',
+                  fontWeight: 700,
+                  fontSize: 11.5,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {workspaceMonogram(workspace.name)}
+              </span>
+            )}
+            <strong style={{ fontSize: 14.5 }}>{workspace.name}</strong>
+            <span className="badge">{proposal.status.toUpperCase()}</span>
+          </div>
+          <div className="pub-prop-actions">
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
+              <Printer size={13} /> Print
+            </button>
+            <a className="btn btn-secondary btn-sm" href={htmlUrl} target="_blank" rel="noreferrer">
+              <ExternalLink size={13} /> Full Print View
+            </a>
+            <a className="btn btn-primary btn-sm" href={pdfUrl} target="_blank" rel="noreferrer">
+              <Download size={13} /> Download PDF
+            </a>
+          </div>
         </div>
 
         {banner && (

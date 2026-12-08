@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { Permission } from './constants.js';
 
 // ============================================================
@@ -7,29 +8,193 @@ import type { Permission } from './constants.js';
 export const WEBHOOK_EVENT_TYPES = [
   'customer.created',
   'customer.updated',
+  'customer.deleted',
+  'contact.created',
+  'contact.updated',
+  'client_registration.submitted',
+  'client_registration.approved',
+  'client_registration.rejected',
   'lead.created',
+  'lead.updated',
   'lead.converted',
   'invoice.created',
+  'invoice.updated',
   'invoice.sent',
   'invoice.paid',
+  'invoice.partially_paid',
   'invoice.overdue',
+  'invoice.voided',
   'estimate.created',
+  'estimate.updated',
+  'estimate.sent',
   'estimate.accepted',
   'estimate.declined',
-  'proposal.accepted',
-  'contract.signed',
-  'payment.succeeded',
-  'payment.refunded',
+  'estimate.converted',
+  'credit_note.created',
   'credit_note.applied',
+  'payment.created',
+  'payment.succeeded',
+  'payment.offline_submitted',
+  'payment.rejected',
+  'payment.refunded',
+  'proposal.created',
+  'proposal.sent',
+  'proposal.accepted',
+  'proposal.declined',
+  'contract.created',
+  'contract.sent',
+  'contract.signed',
   'project.created',
   'task.created',
   'task.completed',
   'ticket.created',
   'ticket.replied',
+  'backup.completed',
   'migration.completed',
 ] as const;
 
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
+
+export const WEBHOOK_EVENT_GROUPS: Array<{ group: string; events: WebhookEventType[] }> = [
+  {
+    group: 'Customers & Contacts',
+    events: [
+      'customer.created',
+      'customer.updated',
+      'customer.deleted',
+      'contact.created',
+      'contact.updated',
+      'client_registration.submitted',
+      'client_registration.approved',
+      'client_registration.rejected',
+    ],
+  },
+  {
+    group: 'Leads Pipeline',
+    events: ['lead.created', 'lead.updated', 'lead.converted'],
+  },
+  {
+    group: 'Invoices',
+    events: ['invoice.created', 'invoice.updated', 'invoice.sent', 'invoice.paid', 'invoice.partially_paid', 'invoice.overdue', 'invoice.voided'],
+  },
+  {
+    group: 'Estimates',
+    events: ['estimate.created', 'estimate.updated', 'estimate.sent', 'estimate.accepted', 'estimate.declined', 'estimate.converted'],
+  },
+  {
+    group: 'Credit Notes',
+    events: ['credit_note.created', 'credit_note.applied'],
+  },
+  {
+    group: 'Payments & Receipts',
+    events: ['payment.created', 'payment.succeeded', 'payment.offline_submitted', 'payment.rejected', 'payment.refunded'],
+  },
+  {
+    group: 'Proposals & Contracts',
+    events: ['proposal.created', 'proposal.sent', 'proposal.accepted', 'proposal.declined', 'contract.created', 'contract.sent', 'contract.signed'],
+  },
+  {
+    group: 'Projects, Tasks & Helpdesk',
+    events: ['project.created', 'task.created', 'task.completed', 'ticket.created', 'ticket.replied'],
+  },
+  {
+    group: 'System & Backups',
+    events: ['backup.completed', 'migration.completed'],
+  },
+];
+
+// ============================================================
+// Full Backup, Migration & Retention Scheduler
+// ============================================================
+
+export const BACKUP_FREQUENCIES = ['hourly', 'daily', 'weekly', 'monthly'] as const;
+export type BackupFrequency = (typeof BACKUP_FREQUENCIES)[number];
+
+export const updateBackupSettingsSchema = z.object({
+  enabled: z.boolean(),
+  frequency: z.enum(BACKUP_FREQUENCIES).default('daily'),
+  hourUtc: z.coerce.number().int().min(0).max(23).default(2),
+  dayOfWeek: z.coerce.number().int().min(0).max(6).default(0), // 0 = Sunday
+  dayOfMonth: z.coerce.number().int().min(1).max(28).default(1),
+  includeFiles: z.boolean().default(true),
+  includeSecrets: z.boolean().default(true),
+  retentionCount: z.coerce.number().int().min(1).max(365).default(14),
+  retentionDays: z.coerce.number().int().min(1).max(3650).default(30),
+  migrationPassphrase: z.string().max(256).optional(),
+});
+
+export interface BackupSettingsDto {
+  enabled: boolean;
+  frequency: BackupFrequency;
+  hourUtc: number;
+  dayOfWeek: number;
+  dayOfMonth: number;
+  includeFiles: boolean;
+  includeSecrets: boolean;
+  retentionCount: number;
+  retentionDays: number;
+  hasMigrationPassphrase: boolean;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  lastStatus: 'succeeded' | 'failed' | null;
+  lastError: string | null;
+}
+
+export interface BackupRunDto {
+  id: string;
+  workspaceId: string;
+  trigger: 'manual' | 'scheduled';
+  status: 'running' | 'completed' | 'failed';
+  fileName: string;
+  storageKey: string;
+  sizeBytes: number;
+  checksumSha256: string;
+  includeFiles: boolean;
+  includeSecrets: boolean;
+  portableEncrypted: boolean;
+  tableCounts: Record<string, number>;
+  filesCount: number;
+  errorMessage: string | null;
+  createdById: string | null;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface BackupArchiveManifest {
+  format: 'crm-studio-backup/v1';
+  appVersion: string;
+  createdAt: string;
+  sourceWorkspaceId: string;
+  sourceWorkspaceName: string;
+  sourceWorkspaceSlug: string;
+  includeFiles: boolean;
+  includeSecrets: boolean;
+  secretsMode: 'passphrase_aes256gcm' | 'raw_encrypted' | 'excluded';
+  tableCounts: Record<string, number>;
+  totalRows: number;
+  filesCount: number;
+  checksumSha256: string;
+}
+
+export interface BackupValidationResultDto {
+  valid: boolean;
+  manifest: BackupArchiveManifest;
+  checksumMatched: boolean;
+  requiresPassphrase: boolean;
+  passphraseValid: boolean | null;
+  warnings: string[];
+}
+
+export interface BackupRestoreResultDto {
+  restored: boolean;
+  workspaceId: string;
+  workspaceName: string;
+  tableCounts: Record<string, number>;
+  totalRowsRestored: number;
+  filesRestored: number;
+  secretsReencrypted: number;
+  warnings: string[];
+}
 
 export interface ApiKeyDto {
   id: string;

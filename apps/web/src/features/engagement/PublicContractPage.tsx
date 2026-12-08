@@ -1,9 +1,10 @@
-import { Award, CheckCircle2, Download, Fingerprint, MessageSquare, Printer, ShieldCheck } from 'lucide-react';
+import { Award, CheckCircle2, Download, ExternalLink, Fingerprint, MessageSquare, Printer, ShieldCheck } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { formatMoney, type PublicContractPayload } from '@crm-studio/shared';
 import { SafeHtml } from '../../components/SafeHtml.js';
 import { SignaturePad } from '../../components/SignaturePad.js';
 import { apiFetch } from '../../lib/api.js';
+import { toSameOriginApiUrl, workspaceMonogram } from '../../lib/publicUrl.js';
 
 export function PublicContractPage({ token }: { token: string }) {
   const [payload, setPayload] = useState<PublicContractPayload | null>(null);
@@ -116,26 +117,79 @@ export function PublicContractPage({ token }: { token: string }) {
     );
   }
 
-  const { contract, workspace, customer, comments, pdfUrl, certificatePdfUrl } = payload;
+  const { contract, workspace, customer, comments } = payload;
+  const pdfUrl = toSameOriginApiUrl(payload.pdfUrl);
+  const htmlUrl = toSameOriginApiUrl(payload.htmlUrl ?? `/api/v1/public/contract/${token}/html`);
+  const certificatePdfUrl = payload.certificatePdfUrl ? toSameOriginApiUrl(payload.certificatePdfUrl) : null;
+  const logoSrc = toSameOriginApiUrl(workspace.logoUrl);
 
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--bg)', padding: '24px 16px 64px' }}>
+    <div className="pub-ctr-shell" style={{ minHeight: '100vh', background: 'var(--bg)', padding: '20px 14px 64px' }}>
+      <style>{`
+        .pub-ctr-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+        @media (max-width: 640px) {
+          .pub-ctr-shell { padding: 12px 10px 48px !important; }
+          .pub-ctr-actions { width: 100%; margin-left: 0; }
+          .pub-ctr-actions > * { flex: 1 1 auto; justify-content: center; }
+        }
+        @media print { .pub-no-print { display: none !important; } }
+      `}</style>
       <div style={{ maxWidth: 880, margin: '0 auto' }} className="col">
-        <div className="row" style={{ marginBottom: 16, gap: 8, flexWrap: 'wrap' }}>
-          <strong style={{ fontSize: 15 }}>{workspace.name}</strong>
-          <span className="badge">{contract.status.replace('_', ' ').toUpperCase()}</span>
-          <span className="sp" />
-          <a className="btn btn-secondary btn-sm" href={pdfUrl} target="_blank" rel="noreferrer">
-            <Download size={13} /> Contract PDF
-          </a>
-          {certificatePdfUrl && (
-            <a className="btn btn-primary btn-sm" href={certificatePdfUrl} target="_blank" rel="noreferrer">
-              <Award size={13} /> Audit Certificate PDF
+        <div
+          className="row pub-no-print"
+          style={{
+            marginBottom: 16,
+            gap: 10,
+            flexWrap: 'wrap',
+            padding: '10px 14px',
+            borderRadius: 12,
+            background: 'var(--surface)',
+            border: '1px solid var(--border)',
+            position: 'sticky',
+            top: 10,
+            zIndex: 20,
+          }}
+        >
+          <div className="row" style={{ gap: 10 }}>
+            {logoSrc ? (
+              <img src={logoSrc} alt={workspace.name} style={{ maxHeight: 30, maxWidth: 120, objectFit: 'contain', display: 'block' }} />
+            ) : (
+              <span
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 7,
+                  background: workspace.brandColor || 'var(--accent)',
+                  color: '#fff',
+                  fontWeight: 700,
+                  fontSize: 11.5,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {workspaceMonogram(workspace.name)}
+              </span>
+            )}
+            <strong style={{ fontSize: 14.5 }}>{workspace.name}</strong>
+            <span className="badge">{contract.status.replace('_', ' ').toUpperCase()}</span>
+          </div>
+          <div className="pub-ctr-actions">
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
+              <Printer size={13} /> Print
+            </button>
+            <a className="btn btn-secondary btn-sm" href={htmlUrl} target="_blank" rel="noreferrer">
+              <ExternalLink size={13} /> Full Print View
             </a>
-          )}
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
-            <Printer size={13} /> Print
-          </button>
+            <a className="btn btn-secondary btn-sm" href={pdfUrl} target="_blank" rel="noreferrer">
+              <Download size={13} /> Contract PDF
+            </a>
+            {certificatePdfUrl && (
+              <a className="btn btn-primary btn-sm" href={certificatePdfUrl} target="_blank" rel="noreferrer">
+                <Award size={13} /> Audit Certificate PDF
+              </a>
+            )}
+          </div>
         </div>
 
         {banner && (
@@ -156,6 +210,11 @@ export function PublicContractPage({ token }: { token: string }) {
           <section className="panel" style={{ padding: 28, borderTop: `4px solid ${workspace.brandColor || '#4b5bd6'}` }}>
             <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
               <div>
+                {logoSrc && (
+                  <div style={{ marginBottom: 10 }}>
+                    <img src={logoSrc} alt={workspace.name} style={{ maxHeight: 48, maxWidth: 190, width: 'auto', height: 'auto', objectFit: 'contain', display: 'block' }} />
+                  </div>
+                )}
                 <div className="muted" style={{ fontSize: 11.5, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
                   {contract.contractType}
                 </div>

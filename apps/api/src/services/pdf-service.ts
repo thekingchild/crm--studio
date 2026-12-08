@@ -68,18 +68,33 @@ export class PdfService {
         }));
   }
 
+  private async resolveLogoForPdf(logoUrl: string | null | undefined): Promise<string | null | undefined> {
+    if (!logoUrl) return logoUrl;
+    const match = logoUrl.match(/\/api\/v1\/public\/logos\/([a-zA-Z0-9-]+)\/([a-zA-Z0-9._-]+)$/);
+    if (!match?.[1] || !match?.[2]) return logoUrl;
+    try {
+      const bytes = await this.storage.getObject(`logos/${match[1]}/${match[2]}`);
+      if (!bytes) return logoUrl;
+      const ext = match[2].split('.').pop()?.toLowerCase() ?? 'png';
+      const mime = ext === 'svg' ? 'image/svg+xml' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
+      return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
+    } catch {
+      return logoUrl;
+    }
+  }
+
   private async renderWithCache(
     cacheKey: string,
     filename: string,
     paperSize: PaperSize,
-    renderHtmlFn: () => string,
+    renderHtmlFn: () => string | Promise<string>,
   ): Promise<{ bytes: Uint8Array; cacheHit: boolean; filename: string; cacheKey: string }> {
     const existing = await this.storage.getObject(`pdfs/${cacheKey}`);
     if (existing) {
       return { bytes: existing, cacheHit: true, filename, cacheKey };
     }
 
-    const html = renderHtmlFn();
+    const html = await renderHtmlFn();
     const dims = getPaperDimensions(paperSize);
     const bytes = await this.renderer({ html, paperWidth: dims.paperWidth, paperHeight: dims.paperHeight });
 
@@ -102,7 +117,13 @@ export class PdfService {
   async renderPdf(envelope: DocumentRenderEnvelope): Promise<{ bytes: Uint8Array; cacheHit: boolean; filename: string; cacheKey: string }> {
     const cacheKey = this.getCacheKey(envelope);
     const filename = `${envelope.documentNumber.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
-    return this.renderWithCache(cacheKey, filename, envelope.paperSize, () => this.renderHtml(envelope));
+    return this.renderWithCache(cacheKey, filename, envelope.paperSize, async () => {
+      const resolvedLogo = await this.resolveLogoForPdf(envelope.renderInput.workspace.logoUrl);
+      return renderBillingDocumentHtml({
+        ...envelope.renderInput,
+        workspace: { ...envelope.renderInput.workspace, logoUrl: resolvedLogo },
+      });
+    });
   }
 
   renderReceiptHtml(envelope: ReceiptRenderEnvelope): string {
@@ -114,7 +135,13 @@ export class PdfService {
     const safeVer = envelope.versionKey.replace(/[^a-zA-Z0-9_-]/g, '');
     const cacheKey = `receipt_${safeId}_${safeVer}_${envelope.templateKey}_${envelope.paperSize}.pdf`;
     const filename = `${envelope.receiptNumber.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
-    return this.renderWithCache(cacheKey, filename, envelope.paperSize, () => this.renderReceiptHtml(envelope));
+    return this.renderWithCache(cacheKey, filename, envelope.paperSize, async () => {
+      const resolvedLogo = await this.resolveLogoForPdf(envelope.renderInput.workspace.logoUrl);
+      return renderPaymentReceiptHtml({
+        ...envelope.renderInput,
+        workspace: { ...envelope.renderInput.workspace, logoUrl: resolvedLogo },
+      });
+    });
   }
 
   renderProposalHtml(envelope: ProposalRenderEnvelope): string {
@@ -125,7 +152,13 @@ export class PdfService {
     const safeId = envelope.proposalId.replace(/[^a-zA-Z0-9-]/g, '');
     const cacheKey = `proposal_${safeId}_v${envelope.pdfVersion}_${envelope.paperSize}.pdf`;
     const filename = `${envelope.proposalNumber.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
-    return this.renderWithCache(cacheKey, filename, envelope.paperSize, () => this.renderProposalHtml(envelope));
+    return this.renderWithCache(cacheKey, filename, envelope.paperSize, async () => {
+      const resolvedLogo = await this.resolveLogoForPdf(envelope.renderInput.workspace.logoUrl);
+      return renderProposalHtml({
+        ...envelope.renderInput,
+        workspace: { ...envelope.renderInput.workspace, logoUrl: resolvedLogo },
+      });
+    });
   }
 
   renderContractHtml(envelope: ContractRenderEnvelope): string {
@@ -136,7 +169,13 @@ export class PdfService {
     const safeId = envelope.contractId.replace(/[^a-zA-Z0-9-]/g, '');
     const cacheKey = `contract_${safeId}_v${envelope.pdfVersion}_${envelope.paperSize}.pdf`;
     const filename = `${envelope.contractNumber.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
-    return this.renderWithCache(cacheKey, filename, envelope.paperSize, () => this.renderContractHtml(envelope));
+    return this.renderWithCache(cacheKey, filename, envelope.paperSize, async () => {
+      const resolvedLogo = await this.resolveLogoForPdf(envelope.renderInput.workspace.logoUrl);
+      return renderContractHtml({
+        ...envelope.renderInput,
+        workspace: { ...envelope.renderInput.workspace, logoUrl: resolvedLogo },
+      });
+    });
   }
 
   renderContractCertificateHtml(envelope: ContractRenderEnvelope): string {

@@ -194,6 +194,29 @@ export function renderProposalHtml(input: PdfProposalRenderInput): string {
   const watermark = resolveWatermark(input.status);
   const qrSvg = input.publicUrl ? renderQrCodeSvg(input.publicUrl, 76) : '';
 
+  const hasCoverBlock = input.blocks.some(b => b.type === 'cover');
+  const fallbackCoverHtml = !hasCoverBlock
+    ? `<section class="cover-card" style="border-top:5px solid ${escapeHtml(accent)};">
+        <div class="cover-top">
+          <div>
+            ${input.workspace.logoUrl ? `<div class="brand-logo-wrap"><img class="brand-logo" src="${escapeHtml(input.workspace.logoUrl)}" alt="${escapeHtml(input.workspace.name)}" /></div>` : ''}
+            <div class="badge" style="color:${escapeHtml(accent)};background:${escapeHtml(accent)}14;">PROPOSAL</div>
+            <h1 class="cover-title">${escapeHtml(input.title)}</h1>
+          </div>
+          <div class="cover-meta">
+            <div class="mono">${escapeHtml(input.proposalNumber)}</div>
+            <div>Issued: ${escapeHtml(input.issueDate)}</div>
+            ${input.expiryDate ? `<div>Valid until: ${escapeHtml(input.expiryDate)}</div>` : ''}
+          </div>
+        </div>
+        <div class="cover-parties">
+          <div><span class="lbl">Prepared for</span><strong>${escapeHtml(input.customer.companyName)}</strong></div>
+          <div><span class="lbl">Prepared by</span><strong>${escapeHtml(input.workspace.name)}</strong></div>
+          <div><span class="lbl">Estimated Investment</span><strong>${escapeHtml(formatMoney(input.totalMinor, input.currency))}</strong></div>
+        </div>
+      </section>`
+    : '';
+
   const renderedBlocks = input.blocks
     .map(block => {
       if (block.type === 'cover') {
@@ -201,6 +224,7 @@ export function renderProposalHtml(input: PdfProposalRenderInput): string {
         return `<section class="cover-card" style="border-top:5px solid ${escapeHtml(coverAccent)};">
           <div class="cover-top">
             <div>
+              ${input.workspace.logoUrl ? `<div class="brand-logo-wrap"><img class="brand-logo" src="${escapeHtml(input.workspace.logoUrl)}" alt="${escapeHtml(input.workspace.name)}" /></div>` : ''}
               <div class="badge" style="color:${escapeHtml(coverAccent)};background:${escapeHtml(coverAccent)}14;">${escapeHtml(block.badgeText || 'PROPOSAL')}</div>
               <h1 class="cover-title">${escapeHtml(block.title || input.title)}</h1>
               ${block.subtitle ? `<p class="cover-sub">${escapeHtml(block.subtitle)}</p>` : ''}
@@ -337,11 +361,30 @@ export function renderProposalHtml(input: PdfProposalRenderInput): string {
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>${escapeHtml(input.proposalNumber)} — ${escapeHtml(input.title)}</title>
+<script src="/api/v1/public/print-toolbar.js" defer></script>
 <style>
   @page { size: ${dims.cssSize}; margin: 0.4in; }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   body { font-family: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1f1d1a; background: #fff; font-size: 11px; line-height: 1.55; margin: 0; position: relative; }
+  .print-toolbar { display: none; }
+  @media screen {
+    body { background: #eef2f6; padding: 20px 14px 48px; }
+    .print-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; max-width: 840px; margin: 0 auto 14px; padding: 10px 16px; background: #fff; border: 1px solid #dbe2ea; border-radius: 10px; }
+    .tb-btn { appearance: none; border: none; background: ${escapeHtml(accent)}; color: #fff; font-size: 12px; font-weight: 600; padding: 7px 14px; border-radius: 7px; cursor: pointer; }
+    .doc { max-width: 840px; margin: 0 auto; background: #fff; padding: 28px 32px; border-radius: 12px; border: 1px solid #dbe2ea; box-shadow: 0 10px 28px rgba(15,23,42,0.07); }
+  }
+  @media print { .print-toolbar { display: none !important; } }
+  @media screen and (max-width: 640px) {
+    .doc { padding: 18px 14px; }
+    .cover-top, .totals-wrap { flex-direction: column; align-items: stretch; }
+    .cover-meta { text-align: left !important; }
+    .cover-parties { grid-template-columns: 1fr !important; }
+    .totals { width: 100% !important; }
+  }
+  .brand-logo-wrap { margin-bottom: 10px; }
+  .brand-logo { max-height: 48px; max-width: 190px; width: auto; height: auto; object-fit: contain; display: block; }
   .wm { position: fixed; top: 44%; left: 50%; transform: translate(-50%,-50%) rotate(-32deg); font-size: 76px; font-weight: 800; letter-spacing: 0.12em; color: rgba(31,29,26,0.05); pointer-events: none; z-index: 0; }
   .doc { position: relative; z-index: 1; }
   .cover-card { border: 1px solid #e6e3dc; border-radius: 10px; padding: 20px; margin-bottom: 18px; background: #faf9f6; }
@@ -400,7 +443,12 @@ export function renderProposalHtml(input: PdfProposalRenderInput): string {
 </head>
 <body>
 ${watermark ? `<div class="wm">${escapeHtml(watermark)}</div>` : ''}
+<div class="print-toolbar">
+  <strong>${escapeHtml(input.proposalNumber)} · ${escapeHtml(input.title)}</strong>
+  <button type="button" class="tb-btn" data-print-trigger="1">Print / Save PDF</button>
+</div>
 <div class="doc">
+  ${fallbackCoverHtml}
   ${renderedBlocks}
   <div class="totals-wrap">
     ${qrSvg ? `<div style="display:flex;align-items:center;gap:10px;">${qrSvg}<div style="font-size:9.5px;color:#6b6760;">Scan to view interactive<br/>proposal online</div></div>` : '<div></div>'}
@@ -431,11 +479,28 @@ export function renderContractHtml(input: PdfContractRenderInput): string {
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>${escapeHtml(input.contractNumber)} — ${escapeHtml(input.title)}</title>
+<script src="/api/v1/public/print-toolbar.js" defer></script>
 <style>
   @page { size: ${dims.cssSize}; margin: 0.45in; }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   body { font-family: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1f1d1a; background: #fff; font-size: 11px; line-height: 1.6; margin: 0; }
+  .print-toolbar { display: none; }
+  .contract-sheet { position: relative; z-index: 1; }
+  .brand-logo { max-height: 44px; max-width: 180px; width: auto; height: auto; object-fit: contain; display: inline-block; margin-bottom: 6px; }
+  @media screen {
+    body { background: #eef2f6; padding: 20px 14px 48px; }
+    .print-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; max-width: 840px; margin: 0 auto 14px; padding: 10px 16px; background: #fff; border: 1px solid #dbe2ea; border-radius: 10px; }
+    .tb-btn { appearance: none; border: none; background: ${escapeHtml(accent)}; color: #fff; font-size: 12px; font-weight: 600; padding: 7px 14px; border-radius: 7px; cursor: pointer; }
+    .contract-sheet { max-width: 840px; margin: 0 auto; background: #fff; padding: 28px 34px; border-radius: 12px; border: 1px solid #dbe2ea; box-shadow: 0 10px 28px rgba(15,23,42,0.07); }
+  }
+  @media print { .print-toolbar { display: none !important; } }
+  @media screen and (max-width: 640px) {
+    .contract-sheet { padding: 18px 14px; }
+    .hdr { flex-direction: column; gap: 10px; }
+    .grid2, .meta-bar, .sig-grid { grid-template-columns: 1fr !important; }
+  }
   .wm { position: fixed; top: 44%; left: 50%; transform: translate(-50%,-50%) rotate(-30deg); font-size: 72px; font-weight: 800; letter-spacing: 0.12em; color: rgba(31,29,26,0.05); pointer-events: none; }
   .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid ${escapeHtml(accent)}; padding-bottom: 12px; margin-bottom: 16px; }
   .kind { font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: ${escapeHtml(accent)}; }
@@ -459,6 +524,11 @@ export function renderContractHtml(input: PdfContractRenderInput): string {
 </head>
 <body>
 ${watermark ? `<div class="wm">${escapeHtml(watermark)}</div>` : ''}
+<div class="print-toolbar">
+  <strong>${escapeHtml(input.contractNumber)} · ${escapeHtml(input.title)}</strong>
+  <button type="button" class="tb-btn" data-print-trigger="1">Print / Save PDF</button>
+</div>
+<div class="contract-sheet">
 <header class="hdr">
   <div>
     <div class="kind">${escapeHtml(input.contractType)}</div>
@@ -466,6 +536,7 @@ ${watermark ? `<div class="wm">${escapeHtml(watermark)}</div>` : ''}
     <div class="mono" style="color:#6b6760;">${escapeHtml(input.contractNumber)}</div>
   </div>
   <div style="text-align:right;color:#5f5b54;font-size:10px;">
+    ${input.workspace.logoUrl ? `<img class="brand-logo" src="${escapeHtml(input.workspace.logoUrl)}" alt="${escapeHtml(input.workspace.name)}" />` : ''}
     <div><strong>${escapeHtml(input.workspace.name)}</strong></div>
     ${input.workspace.companyAddress ? `<div>${escapeHtml(input.workspace.companyAddress)}</div>` : ''}
     ${input.workspace.taxId ? `<div>Tax ID: ${escapeHtml(input.workspace.taxId)}</div>` : ''}
@@ -532,6 +603,7 @@ ${input.terms ? `<section class="terms"><span class="lbl">Additional Terms</span
   </div>
   ${qrSvg ? `<div>${qrSvg}</div>` : ''}
 </section>
+</div>
 </body>
 </html>`;
 }
@@ -567,6 +639,7 @@ export function renderContractCertificateHtml(input: PdfContractRenderInput): st
 </head>
 <body>
 <div class="frame">
+  ${input.workspace.logoUrl ? `<img src="${escapeHtml(input.workspace.logoUrl)}" alt="${escapeHtml(input.workspace.name)}" style="max-height:42px;max-width:170px;object-fit:contain;display:block;margin-bottom:10px;" />` : ''}
   <div class="eyebrow">Certificate of Electronic Execution & Audit Trail</div>
   <h1>${escapeHtml(input.title)}</h1>
   <p class="sub">Contract <strong class="mono">${escapeHtml(input.contractNumber)}</strong> · Issued by ${escapeHtml(input.workspace.name)}</p>

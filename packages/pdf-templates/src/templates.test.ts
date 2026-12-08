@@ -242,4 +242,92 @@ describe('PDF templates & QR generator', () => {
     expect(certHtml).toContain('cert_sha256_hash_value');
     expect(certHtml).toContain('102.89.1.4');
   });
+
+  it('produces visually distinct layouts for all 4 PDF templates, crisp logos, and CSP-safe print toolbar', () => {
+    const sampleLogo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const rendered = Object.fromEntries(
+      PDF_TEMPLATES.map(templateKey => [
+        templateKey,
+        renderBillingDocumentHtml({
+          templateKey,
+          paperSize: 'A4',
+          documentKind: 'INVOICE',
+          documentNumber: 'INV-000100',
+          status: 'sent',
+          issueDate: '2026-12-08',
+          secondaryDateLabel: 'Due Date',
+          secondaryDateValue: '2026-12-22',
+          currency: 'USD',
+          publicUrl: 'https://studio.example.com/p/invoice/tok_100',
+          workspace: { name: 'Studio Alpha', brandColor: '#2563eb', logoUrl: sampleLogo },
+          customer: { companyName: 'Beta Corp' },
+          items: [
+            {
+              name: 'Consulting',
+              quantity: 2,
+              unit: 'hrs',
+              unitPriceMinor: 25_000,
+              lineSubtotalMinor: 50_000,
+              lineTaxMinor: 0,
+              lineTotalMinor: 50_000,
+              taxes: [],
+            },
+          ],
+          subtotalMinor: 50_000,
+          discountMinor: 0,
+          taxTotalMinor: 0,
+          adjustmentMinor: 0,
+          totalMinor: 50_000,
+          amountPaidMinor: 0,
+          creditsAppliedMinor: 0,
+          balanceDueMinor: 50_000,
+          taxBreakdown: [],
+        }),
+      ]),
+    );
+
+    // Distinct structural markers across all 4 designs
+    expect(rendered.bold_brand).toContain('class="bold-hero"');
+    expect(rendered.bold_brand).toContain('class="logo-frame logo-frame-light"');
+    expect(rendered.executive_classic).toContain('class="classic-top-rule"');
+    expect(rendered.executive_classic).toContain('Georgia');
+    expect(rendered.compact).toContain('class="compact-head"');
+    expect(rendered.compact).toContain('class="compact-col"');
+    expect(rendered.studio_minimal).not.toContain('class="bold-hero"');
+    expect(rendered.studio_minimal).not.toContain('class="classic-top-rule"');
+    expect(rendered.studio_minimal).not.toContain('class="compact-head"');
+
+    // Every template renders crisp logo and CSP-safe print toolbar without inline onclick
+    for (const templateKey of PDF_TEMPLATES) {
+      const html = rendered[templateKey]!;
+      expect(html).toContain(sampleLogo);
+      expect(html).toContain('data-print-trigger="1"');
+      expect(html).toContain('src="/api/v1/public/print-toolbar.js"');
+      expect(html).not.toContain('onclick=');
+    }
+
+    // Proposal & Contract also render logo and CSP-safe print toolbar
+    const propWithLogo = renderProposalHtml({
+      proposalNumber: 'PROP-LOGO-1',
+      title: 'Branded Proposal',
+      status: 'sent',
+      issueDate: '2026-12-08',
+      expiryDate: '2026-12-22',
+      currency: 'USD',
+      publicUrl: 'https://studio.example.com/p/proposal/tok_logo',
+      workspace: { name: 'Studio Alpha', brandColor: '#2563eb', logoUrl: sampleLogo },
+      customer: { companyName: 'Beta Corp' },
+      blocks: [],
+      subtotalMinor: 0,
+      discountMinor: 0,
+      taxTotalMinor: 0,
+      adjustmentMinor: 0,
+      totalMinor: 0,
+      taxBreakdown: [],
+    });
+    expect(propWithLogo).toContain(sampleLogo);
+    expect(propWithLogo).toContain('data-print-trigger="1"');
+    expect(propWithLogo).toContain('/api/v1/public/print-toolbar.js');
+    expect(propWithLogo).not.toContain('onclick=');
+  });
 });

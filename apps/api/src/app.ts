@@ -10,6 +10,7 @@ import { createStructuredRequestLogger } from './lib/logger.js';
 import { createIdempotencyMiddleware, createRateLimitMiddleware } from './middleware/platform.js';
 import { createAuthBruteForceMiddleware, createCsrfProtectionMiddleware, createSecurityHeadersMiddleware } from './middleware/security.js';
 import { createAuthRoutes } from './routes/auth.js';
+import { createBackupRoutes, createFreshInstallRestoreRoutes } from './routes/backups.js';
 import { createBillingRoutes, createPublicBillingRoutes } from './routes/billing.js';
 import { createCrmRoutes, createPublicCrmRoutes } from './routes/crm.js';
 import { createDataTransferRoutes } from './routes/data-transfer.js';
@@ -27,8 +28,10 @@ import { createPortalRoutes, createStaffPortalManagementRoutes } from './routes/
 import { createRealtimeBroadcastMiddleware, createRealtimeRoutes } from './routes/realtime.js';
 import { createReportRoutes } from './routes/reports.js';
 import { createSearchRoutes } from './routes/search.js';
+import { createPublicAuthAccessRoutes, createSecurityAdminRoutes } from './routes/security-access.js';
 import { AuthService } from './services/auth-service.js';
 import { DrizzleAuthStore, MemoryAuthStore, type AuthStore } from './services/auth-store.js';
+import { BackupService } from './services/backup-service.js';
 import { DrizzleBillingStore, MemoryBillingStore, type BillingStore } from './services/billing-store.js';
 import { DrizzleCrmStore, MemoryCrmStore, type CrmStore } from './services/crm-store.js';
 import { EmailTransportRegistry } from './services/email-providers.js';
@@ -56,6 +59,11 @@ import { PortalService } from './services/portal-service.js';
 import { createBullMqDispatchers } from './services/queue-producers.js';
 import { RealtimeEventBus } from './services/realtime-bus.js';
 import { ReportService } from './services/report-service.js';
+import {
+  SecurityAccessService,
+  type GoogleCodeExchangerFn,
+  type GoogleIdTokenVerifierFn,
+} from './services/security-access-service.js';
 import { createStorageService, type StorageService } from './services/storage-service.js';
 import { WebhookDispatcher, type WebhookQueueDispatcher } from './services/webhook-dispatcher.js';
 import { MetaWhatsAppProvider, type WhatsAppProviderAdapter } from './services/whatsapp-provider.js';
@@ -89,6 +97,11 @@ export interface AppDependencies {
   webhookDispatcher?: WebhookDispatcher;
   webhookQueueDispatcher?: WebhookQueueDispatcher;
   webhookFetchImpl?: typeof fetch;
+  securityFetchImpl?: typeof fetch;
+  googleCodeExchanger?: GoogleCodeExchangerFn;
+  googleIdTokenVerifier?: GoogleIdTokenVerifierFn;
+  backupService?: BackupService;
+  securityService?: SecurityAccessService;
   migrationRepo?: MigrationRepository;
   migrationService?: PerfexMigrationService;
   migrationQueueDispatcher?: MigrationQueueDispatcher;
@@ -312,6 +325,22 @@ export function createApp(deps: AppDependencies) {
   const realtimeBus = deps.realtimeBus ?? new RealtimeEventBus();
   const portalService =
     deps.portalService ?? new PortalService(engagementStore, crmStore, pmStore, billingStore, paymentService, helpdeskStore, notificationService);
+  const backupService =
+    deps.backupService ?? new BackupService(deps.db, authStore, authService, storageService, deps.env.ENCRYPTION_KEY, webhookDispatcher);
+  const securityService =
+    deps.securityService ??
+    new SecurityAccessService(
+      deps.db,
+      deps.env,
+      authService,
+      crmStore,
+      portalService,
+      notificationService,
+      webhookDispatcher,
+      deps.securityFetchImpl,
+      deps.googleCodeExchanger,
+      deps.googleIdTokenVerifier,
+    );
   const migrationRepo = deps.migrationRepo ?? (deps.db ? new DrizzleMigrationRepository(deps.db) : new MemoryMigrationRepository());
   const migrationService =
     deps.migrationService ??
@@ -344,6 +373,7 @@ export function createApp(deps: AppDependencies) {
   app.use('/api/v1/portal/auth/login', authBruteForce);
   app.use('/api/v1/portal/auth/magic-link', authBruteForce);
   app.use('/api/v1/portal/auth/magic-link/verify', authBruteForce);
+  app.use('/api/v1/auth/client-register', authBruteForce);
 
   // Rate limiting & Idempotency-Key support across /api/v1/* and /mcp
   const rateLimitMiddleware = createRateLimitMiddleware(authService, {
@@ -385,22 +415,26 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/webhooks', createNotificationWebhookRoutes(notificationService));
   app.route('/api/v1/webhooks', createHelpdeskWebhookRoutes(helpdeskStore, notificationService));
   app.route('/api/v1/webhooks', createPaymentWebhookRoutes(paymentService, deps.env));
-  app.route('/api/v1/public', createPublicCrmRoutes(crmStore));
+  app.route('/api/v1/public', createPublicCrmRoutes(crmStore, securityService, webhookDispatcher));
   app.route('/api/v1/public', createPublicKbRoutes(helpdeskStore));
   app.route('/api/v1/public', createPublicEngagementRoutes(engagementStore, pdfService, deps.env, webhookDispatcher));
-  app.route('/api/v1/public', createPublicBillingRoutes(billingStore, pdfService, deps.env, paymentService, webhookDispatcher));
-  app.route('/api/v1/public', createPublicPaymentRoutes(paymentService, pdfService, deps.env));
+  app.route('/api/v1/public', createPublicBillingRoutes(billingStore, pdfService, deps.env, paymentService, webhookDispatcher, storageService));
+  app.route('/api/v1/public', createPublicPaymentRoutes(paymentService, pdfService, deps.env, webhookDispatcher));
   app.route('/api/v1/public', createPublicFileRoutes(billingStore, fileStore, storageService, deps.env));
-  app.route('/api/v1/portal', createPortalRoutes(portalService, deps.env));
-  app.route('/api/v1/auth', createAuthRoutes(authService, deps.env, notificationService));
+  app.route('/api/v1/portal', createPortalRoutes(portalService, deps.env, securityService));
+  app.route('/api/v1/auth', createPublicAuthAccessRoutes(securityService, deps.env));
+  app.route('/api/v1/auth', createFreshInstallRestoreRoutes(authService, backupService, deps.env.ENCRYPTION_KEY));
+  app.route('/api/v1/auth', createAuthRoutes(authService, deps.env, notificationService, securityService));
+  app.route('/api/v1', createBackupRoutes(authService, backupService));
+  app.route('/api/v1', createSecurityAdminRoutes(authService, securityService, deps.env));
   app.route('/api/v1', createMemberRoutes(authService, notificationService, deps.env));
   app.route('/api/v1', createPmRoutes(authService, pmStore, webhookDispatcher));
   app.route('/api/v1', createCrmRoutes(authService, crmStore, webhookDispatcher));
-  app.route('/api/v1', createBillingRoutes(authService, billingStore, pdfService, deps.env, paymentService, notificationService, webhookDispatcher));
+  app.route('/api/v1', createBillingRoutes(authService, billingStore, pdfService, deps.env, paymentService, notificationService, webhookDispatcher, storageService));
   app.route('/api/v1', createPaymentRoutes(authService, paymentService, pdfService, deps.env, notificationService, webhookDispatcher));
-  app.route('/api/v1', createEngagementRoutes(authService, engagementStore, pdfService, deps.env, notificationService));
+  app.route('/api/v1', createEngagementRoutes(authService, engagementStore, pdfService, deps.env, notificationService, webhookDispatcher));
   app.route('/api/v1', createNotificationRoutes(authService, notificationService));
-  app.route('/api/v1', createHelpdeskRoutes(authService, helpdeskStore, notificationService));
+  app.route('/api/v1', createHelpdeskRoutes(authService, helpdeskStore, notificationService, webhookDispatcher));
   app.route('/api/v1', createReportRoutes(authService, reportService, pdfService));
   app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env));
 

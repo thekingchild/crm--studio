@@ -42,6 +42,7 @@ export function createEngagementRoutes(
   pdfService: PdfService,
   env: Env,
   notificationService?: NotificationService,
+  webhookDispatcher?: WebhookDispatcher,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
@@ -112,6 +113,14 @@ export function createEngagementRoutes(
     const auth = c.get('auth');
     try {
       const proposal = await store.createProposal(auth.workspace.id, auth.user.id, parsed.data);
+      await webhookDispatcher?.emit(auth.workspace.id, 'proposal.created', {
+        proposalId: proposal.id,
+        proposalNumber: proposal.proposalNumber,
+        title: proposal.title,
+        customerId: proposal.customerId,
+        totalMinor: proposal.totalMinor,
+        currency: proposal.currency,
+      });
       return c.json({ proposal }, 201);
     } catch (err) {
       return handleEngagementError(c, err);
@@ -143,6 +152,14 @@ export function createEngagementRoutes(
     const proposal = await store.sendProposal(auth.workspace.id, c.req.param('id'), auth.user.id);
     if (!proposal) return c.json({ error: 'Proposal not found' }, 404);
     const deliveries = notificationService ? await notificationService.notifyProposal(auth.workspace.id, proposal.id) : [];
+    await webhookDispatcher?.emit(auth.workspace.id, 'proposal.sent', {
+      proposalId: proposal.id,
+      proposalNumber: proposal.proposalNumber,
+      title: proposal.title,
+      customerId: proposal.customerId,
+      totalMinor: proposal.totalMinor,
+      currency: proposal.currency,
+    });
     return c.json({ proposal, deliveries });
   });
 
@@ -263,6 +280,14 @@ export function createEngagementRoutes(
     const auth = c.get('auth');
     try {
       const contract = await store.createContract(auth.workspace.id, auth.user.id, parsed.data);
+      await webhookDispatcher?.emit(auth.workspace.id, 'contract.created', {
+        contractId: contract.id,
+        contractNumber: contract.contractNumber,
+        title: contract.title,
+        customerId: contract.customerId,
+        valueMinor: contract.valueMinor,
+        currency: contract.currency,
+      });
       return c.json({ contract }, 201);
     } catch (err) {
       return handleEngagementError(c, err);
@@ -294,6 +319,12 @@ export function createEngagementRoutes(
     const contract = await store.sendContract(auth.workspace.id, c.req.param('id'), auth.user.id);
     if (!contract) return c.json({ error: 'Contract not found' }, 404);
     const deliveries = notificationService ? await notificationService.notifyContract(auth.workspace.id, contract.id) : [];
+    await webhookDispatcher?.emit(auth.workspace.id, 'contract.sent', {
+      contractId: contract.id,
+      contractNumber: contract.contractNumber,
+      title: contract.title,
+      customerId: contract.customerId,
+    });
     return c.json({ contract, deliveries });
   });
 
@@ -395,6 +426,17 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
     try {
       const proposal = await store.declinePublicProposal(c.req.param('token'), parsed.data.reason);
       if (!proposal) return c.json({ error: 'Proposal not found' }, 404);
+      if (webhookDispatcher) {
+        const envp = await store.getPublicProposalRenderEnvelope(c.req.param('token'), env.APP_URL);
+        if (envp?.workspaceId) {
+          await webhookDispatcher.emit(envp.workspaceId, 'proposal.declined', {
+            proposalId: proposal.id,
+            proposalNumber: proposal.proposalNumber,
+            title: proposal.title,
+            reason: parsed.data.reason ?? '',
+          });
+        }
+      }
       return c.json({ proposal });
     } catch (err) {
       return handleEngagementError(c, err);
@@ -407,6 +449,12 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
     const comment = await store.addPublicProposalComment(c.req.param('token'), parsed.data);
     if (!comment) return c.json({ error: 'Proposal not found' }, 404);
     return c.json({ comment }, 201);
+  });
+
+  router.get('/proposal/:token/html', async c => {
+    const envp = await store.getPublicProposalRenderEnvelope(c.req.param('token'), env.APP_URL);
+    if (!envp) return c.json({ error: 'Proposal not found' }, 404);
+    return c.html(pdfService.renderProposalHtml(envp));
   });
 
   router.get('/proposal/:token/pdf', async c => {
@@ -470,6 +518,12 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
     const comment = await store.addPublicContractComment(c.req.param('token'), parsed.data);
     if (!comment) return c.json({ error: 'Contract not found' }, 404);
     return c.json({ comment }, 201);
+  });
+
+  router.get('/contract/:token/html', async c => {
+    const envp = await store.getPublicContractRenderEnvelope(c.req.param('token'), env.APP_URL);
+    if (!envp) return c.json({ error: 'Contract not found' }, 404);
+    return c.html(pdfService.renderContractHtml(envp));
   });
 
   router.get('/contract/:token/pdf', async c => {

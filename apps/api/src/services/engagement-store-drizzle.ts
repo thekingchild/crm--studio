@@ -840,6 +840,7 @@ export class DrizzleEngagementStore implements EngagementStore {
       taxRates: taxRates.map(t => ({ id: t.id, name: t.name, rateBps: t.rateBps, taxType: t.taxType })),
       comments,
       pdfUrl: `${appUrl.replace(/\/$/, '')}/api/v1/public/proposal/${current.publicToken}/pdf`,
+      htmlUrl: `${appUrl.replace(/\/$/, '')}/api/v1/public/proposal/${current.publicToken}/html`,
     };
   }
 
@@ -1533,6 +1534,7 @@ export class DrizzleEngagementStore implements EngagementStore {
       },
       comments,
       pdfUrl: `${base}/api/v1/public/contract/${current.publicToken}/pdf`,
+      htmlUrl: `${base}/api/v1/public/contract/${current.publicToken}/html`,
       certificatePdfUrl: current.signedAt ? `${base}/api/v1/public/contract/${current.publicToken}/certificate-pdf` : null,
     };
   }

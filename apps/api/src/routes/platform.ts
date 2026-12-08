@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { PERMISSIONS, WEBHOOK_EVENT_TYPES, type Permission, type WebhookEventType } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { validateWebhookUrlSyntax } from '../lib/ssrf.js';
-import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
+import { createRequireAuth, requireAnyPermission, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { PlatformStore } from '../services/platform-store.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
@@ -94,13 +94,13 @@ export function createPlatformRoutes(authService: AuthService, platformStore: Pl
   });
 
   // ---------- Outgoing Webhooks ----------
-  router.get('/webhooks/endpoints', requirePermission('api_keys:manage'), async c => {
+  router.get('/webhooks/endpoints', requireAnyPermission('webhooks:manage', 'api_keys:manage'), async c => {
     const auth = c.get('auth');
     const endpoints = await platformStore.listWebhookEndpoints(auth.workspace.id);
     return c.json({ endpoints, availableEvents: WEBHOOK_EVENT_TYPES });
   });
 
-  router.post('/webhooks/endpoints', requirePermission('api_keys:manage'), async c => {
+  router.post('/webhooks/endpoints', requireAnyPermission('webhooks:manage', 'api_keys:manage'), async c => {
     const auth = c.get('auth');
     const parsed = createWebhookSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
@@ -129,7 +129,7 @@ export function createPlatformRoutes(authService: AuthService, platformStore: Pl
     return c.json(created, 201);
   });
 
-  router.patch('/webhooks/endpoints/:id', requirePermission('api_keys:manage'), async c => {
+  router.patch('/webhooks/endpoints/:id', requireAnyPermission('webhooks:manage', 'api_keys:manage'), async c => {
     const auth = c.get('auth');
     const parsed = updateWebhookSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
@@ -149,21 +149,21 @@ export function createPlatformRoutes(authService: AuthService, platformStore: Pl
     return c.json({ endpoint: updated });
   });
 
-  router.delete('/webhooks/endpoints/:id', requirePermission('api_keys:manage'), async c => {
+  router.delete('/webhooks/endpoints/:id', requireAnyPermission('webhooks:manage', 'api_keys:manage'), async c => {
     const auth = c.get('auth');
     const deleted = await platformStore.deleteWebhookEndpoint(auth.workspace.id, c.req.param('id'));
     if (!deleted) return c.json({ error: 'Webhook endpoint not found', code: 'NOT_FOUND' }, 404);
     return c.json({ ok: true });
   });
 
-  router.post('/webhooks/endpoints/:id/test', requirePermission('api_keys:manage'), async c => {
+  router.post('/webhooks/endpoints/:id/test', requireAnyPermission('webhooks:manage', 'api_keys:manage'), async c => {
     const auth = c.get('auth');
     const delivery = await webhookDispatcher.sendTestEvent(auth.workspace.id, c.req.param('id'));
     if (!delivery) return c.json({ error: 'Webhook endpoint not found', code: 'NOT_FOUND' }, 404);
     return c.json({ delivery });
   });
 
-  router.get('/webhooks/deliveries', requirePermission('api_keys:manage'), async c => {
+  router.get('/webhooks/deliveries', requireAnyPermission('webhooks:manage', 'api_keys:manage'), async c => {
     const auth = c.get('auth');
     const endpointId = c.req.query('endpointId') || undefined;
     const limit = Math.min(200, Math.max(1, Number(c.req.query('limit') || 50)));
@@ -171,7 +171,7 @@ export function createPlatformRoutes(authService: AuthService, platformStore: Pl
     return c.json({ deliveries });
   });
 
-  router.post('/webhooks/deliveries/:id/retry', requirePermission('api_keys:manage'), async c => {
+  router.post('/webhooks/deliveries/:id/retry', requireAnyPermission('webhooks:manage', 'api_keys:manage'), async c => {
     const auth = c.get('auth');
     const delivery = await webhookDispatcher.retryDelivery(auth.workspace.id, c.req.param('id'));
     if (!delivery) return c.json({ error: 'Webhook delivery not found', code: 'NOT_FOUND' }, 404);

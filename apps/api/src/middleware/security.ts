@@ -10,7 +10,6 @@ export function createSecurityHeadersMiddleware(env: Env) {
   return createMiddleware(async (c, next) => {
     await next();
     c.header('X-Content-Type-Options', 'nosniff');
-    c.header('X-Frame-Options', 'DENY');
     c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
     c.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
 
@@ -18,11 +17,26 @@ export function createSecurityHeadersMiddleware(env: Env) {
       c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
 
-    // Allow Scalar interactive API docs CDN on /api/docs; strict CSP elsewhere
+    const isPrintHtmlPreview =
+      c.req.path.endsWith('/html') ||
+      c.req.path.includes('/templates/') && c.req.path.endsWith('/preview');
+
+    if (isPrintHtmlPreview) {
+      c.header('X-Frame-Options', 'SAMEORIGIN');
+      c.header(
+        'Content-Security-Policy',
+        "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'self'",
+      );
+      return;
+    }
+
+    c.header('X-Frame-Options', 'DENY');
+
+    // Allow Scalar interactive API docs CDN on /api/docs; strict CSP with Cloudflare Turnstile & Google Fonts/OAuth elsewhere
     if (!c.req.path.startsWith('/api/docs')) {
       c.header(
         'Content-Security-Policy',
-        "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'",
+        "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self' https://challenges.cloudflare.com; frame-src 'self' https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; frame-ancestors 'none'",
       );
     }
   });

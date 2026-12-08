@@ -61,7 +61,7 @@ export function createPaymentWebhookRoutes(paymentService: PaymentService, env: 
   return router;
 }
 
-export function createPublicPaymentRoutes(paymentService: PaymentService, pdfService: PdfService, env: Env) {
+export function createPublicPaymentRoutes(paymentService: PaymentService, pdfService: PdfService, env: Env, webhookDispatcher?: WebhookDispatcher) {
   const router = new Hono();
 
   router.post('/invoice/:token/pay/initialize', async c => {
@@ -78,6 +78,38 @@ export function createPublicPaymentRoutes(paymentService: PaymentService, pdfSer
     try {
       const body = verifyOnlinePaymentSchema.parse(await c.req.json());
       const res = await paymentService.verifyPublicOnlinePayment(c.req.param('token'), body, env.APP_URL);
+      if (webhookDispatcher && res.payment.status === 'succeeded') {
+        const envp = await paymentService.getPublicReceiptRenderEnvelope(c.req.param('token'), res.payment.id, env.APP_URL);
+        if (envp?.workspaceId) {
+          await webhookDispatcher.emit(envp.workspaceId, 'payment.succeeded', {
+            paymentId: res.payment.id,
+            receiptNumber: res.payment.receiptNumber,
+            invoiceId: res.payment.invoiceId,
+            invoiceNumber: res.invoice.invoiceNumber,
+            customerId: res.payment.customerId,
+            amountMinor: res.payment.amountMinor,
+            currency: res.payment.currency,
+            provider: res.payment.provider,
+            reference: res.payment.reference,
+          });
+          if (res.invoice.status === 'paid') {
+            await webhookDispatcher.emit(envp.workspaceId, 'invoice.paid', {
+              invoiceId: res.invoice.id,
+              invoiceNumber: res.invoice.invoiceNumber,
+              totalMinor: res.invoice.totalMinor,
+              currency: res.invoice.currency,
+            });
+          } else if (res.invoice.status === 'partially_paid') {
+            await webhookDispatcher.emit(envp.workspaceId, 'invoice.partially_paid', {
+              invoiceId: res.invoice.id,
+              invoiceNumber: res.invoice.invoiceNumber,
+              amountPaidMinor: res.invoice.amountPaidMinor,
+              balanceDueMinor: res.invoice.balanceDueMinor,
+              currency: res.invoice.currency,
+            });
+          }
+        }
+      }
       return c.json(res);
     } catch (err) {
       return handlePaymentError(c, err);
@@ -88,10 +120,31 @@ export function createPublicPaymentRoutes(paymentService: PaymentService, pdfSer
     try {
       const body = reportOfflinePaymentSchema.parse(await c.req.json());
       const res = await paymentService.reportPublicOfflinePayment(c.req.param('token'), body);
+      if (webhookDispatcher) {
+        const envp = await paymentService.getPublicReceiptRenderEnvelope(c.req.param('token'), res.payment.id, env.APP_URL);
+        const wsId = envp?.workspaceId;
+        if (wsId) {
+          await webhookDispatcher.emit(wsId, 'payment.offline_submitted', {
+            paymentId: res.payment.id,
+            invoiceId: res.payment.invoiceId,
+            customerId: res.payment.customerId,
+            amountMinor: res.payment.amountMinor,
+            currency: res.payment.currency,
+            reference: res.payment.reference,
+            payerName: res.payment.payerName,
+          });
+        }
+      }
       return c.json(res, 201);
     } catch (err) {
       return handlePaymentError(c, err);
     }
+  });
+
+  router.get('/invoice/:token/payments/:paymentId/receipt', async c => {
+    const payload = await paymentService.getPublicReceiptPayload(c.req.param('token'), c.req.param('paymentId'), env.APP_URL);
+    if (!payload) return c.json({ error: 'Receipt not found' }, 404);
+    return c.json(payload);
   });
 
   router.get('/invoice/:token/payments/:paymentId/receipt/html', async c => {
@@ -235,9 +288,22 @@ export function createPaymentRoutes(
         await notificationService.notifyPaymentReceipt(workspace.id, res.payment.id);
       }
       if (webhookDispatcher && res.payment.status === 'succeeded') {
+        await webhookDispatcher.emit(workspace.id, 'payment.created', {
+          paymentId: res.payment.id,
+          receiptNumber: res.payment.receiptNumber,
+          invoiceId: res.payment.invoiceId,
+          customerId: res.payment.customerId,
+          amountMinor: res.payment.amountMinor,
+          currency: res.payment.currency,
+          method: res.payment.method,
+          reference: res.payment.reference,
+        });
         await webhookDispatcher.emit(workspace.id, 'payment.succeeded', {
           paymentId: res.payment.id,
+          receiptNumber: res.payment.receiptNumber,
           invoiceId: res.payment.invoiceId,
+          invoiceNumber: res.invoice.invoiceNumber,
+          customerId: res.payment.customerId,
           amountMinor: res.payment.amountMinor,
           currency: res.payment.currency,
         });
@@ -246,6 +312,14 @@ export function createPaymentRoutes(
             invoiceId: res.invoice.id,
             invoiceNumber: res.invoice.invoiceNumber,
             totalMinor: res.invoice.totalMinor,
+            currency: res.invoice.currency,
+          });
+        } else if (res.invoice.status === 'partially_paid') {
+          await webhookDispatcher.emit(workspace.id, 'invoice.partially_paid', {
+            invoiceId: res.invoice.id,
+            invoiceNumber: res.invoice.invoiceNumber,
+            amountPaidMinor: res.invoice.amountPaidMinor,
+            balanceDueMinor: res.invoice.balanceDueMinor,
             currency: res.invoice.currency,
           });
         }
@@ -272,9 +346,22 @@ export function createPaymentRoutes(
         await notificationService.notifyPaymentReceipt(workspace.id, res.payment.id);
       }
       if (webhookDispatcher && res.payment.status === 'succeeded') {
+        await webhookDispatcher.emit(workspace.id, 'payment.created', {
+          paymentId: res.payment.id,
+          receiptNumber: res.payment.receiptNumber,
+          invoiceId: res.payment.invoiceId,
+          customerId: res.payment.customerId,
+          amountMinor: res.payment.amountMinor,
+          currency: res.payment.currency,
+          method: res.payment.method,
+          reference: res.payment.reference,
+        });
         await webhookDispatcher.emit(workspace.id, 'payment.succeeded', {
           paymentId: res.payment.id,
+          receiptNumber: res.payment.receiptNumber,
           invoiceId: res.payment.invoiceId,
+          invoiceNumber: res.invoice.invoiceNumber,
+          customerId: res.payment.customerId,
           amountMinor: res.payment.amountMinor,
           currency: res.payment.currency,
         });
@@ -283,6 +370,14 @@ export function createPaymentRoutes(
             invoiceId: res.invoice.id,
             invoiceNumber: res.invoice.invoiceNumber,
             totalMinor: res.invoice.totalMinor,
+            currency: res.invoice.currency,
+          });
+        } else if (res.invoice.status === 'partially_paid') {
+          await webhookDispatcher.emit(workspace.id, 'invoice.partially_paid', {
+            invoiceId: res.invoice.id,
+            invoiceNumber: res.invoice.invoiceNumber,
+            amountPaidMinor: res.invoice.amountPaidMinor,
+            balanceDueMinor: res.invoice.balanceDueMinor,
             currency: res.invoice.currency,
           });
         }
@@ -298,6 +393,13 @@ export function createPaymentRoutes(
       const { user, workspace } = c.get('auth');
       const body = rejectOfflinePaymentSchema.parse(await c.req.json());
       const res = await paymentService.rejectOfflinePayment(workspace.id, c.req.param('id'), user.id, body.reason);
+      await webhookDispatcher?.emit(workspace.id, 'payment.rejected', {
+        paymentId: res.payment.id,
+        invoiceId: res.payment.invoiceId,
+        amountMinor: res.payment.amountMinor,
+        currency: res.payment.currency,
+        reason: body.reason,
+      });
       return c.json(res);
     } catch (err) {
       return handlePaymentError(c, err);
@@ -309,6 +411,14 @@ export function createPaymentRoutes(
       const { user, workspace } = c.get('auth');
       const body = refundPaymentSchema.parse(await c.req.json().catch(() => ({})));
       const res = await paymentService.refundPayment(workspace.id, c.req.param('id'), user.id, body, env.APP_URL);
+      await webhookDispatcher?.emit(workspace.id, 'payment.refunded', {
+        paymentId: res.payment.id,
+        invoiceId: res.payment.invoiceId,
+        refundedMinor: res.payment.refundedMinor,
+        amountMinor: res.payment.amountMinor,
+        currency: res.payment.currency,
+        status: res.payment.status,
+      });
       return c.json(res);
     } catch (err) {
       return handlePaymentError(c, err);

@@ -19,9 +19,10 @@ import type { AuthService } from '../services/auth-service.js';
 import { EngagementError, type EngagementStore } from '../services/engagement-store.js';
 import type { PmStore } from '../services/pm-store.js';
 import { PORTAL_SESSION_COOKIE_NAME, type PortalService } from '../services/portal-service.js';
+import { SecurityAccessError, type SecurityAccessService } from '../services/security-access-service.js';
 
 function handlePortalError(c: Context, err: unknown) {
-  if (err instanceof EngagementError) {
+  if (err instanceof EngagementError || err instanceof SecurityAccessError) {
     return c.json({ error: err.message, code: err.code }, err.status as 400 | 401 | 403 | 404 | 409 | 500);
   }
   const msg = err instanceof Error ? err.message : 'Unexpected portal error';
@@ -134,7 +135,7 @@ export function createStaffPortalManagementRoutes(
 }
 
 /** Client Portal authentication & authenticated portal views (/api/v1/portal/*). */
-export function createPortalRoutes(portalService: PortalService, env: Env) {
+export function createPortalRoutes(portalService: PortalService, env: Env, securityService?: SecurityAccessService) {
   const router = new Hono();
 
   // ---- Portal Auth (unauthenticated) ----
@@ -142,6 +143,9 @@ export function createPortalRoutes(portalService: PortalService, env: Env) {
     const parsed = portalLoginSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid credentials' }, 400);
     try {
+      if (securityService) {
+        await securityService.assertTurnstileVerified('portalLogin', parsed.data.turnstileToken, 'portal_login', getClientIp(c));
+      }
       const { token, session } = await portalService.loginWithPassword(parsed.data.email, parsed.data.password, {
         ipAddress: getClientIp(c),
         userAgent: c.req.header('user-agent'),
@@ -157,6 +161,9 @@ export function createPortalRoutes(portalService: PortalService, env: Env) {
     const parsed = portalMagicLinkRequestSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Valid email is required' }, 400);
     try {
+      if (securityService) {
+        await securityService.assertTurnstileVerified('portalLogin', parsed.data.turnstileToken, 'portal_login', getClientIp(c));
+      }
       const result = await portalService.requestMagicLink(parsed.data.email, env.APP_URL);
       // Include preview token/link in non-production environments (or when SMTP isn't configured) for frictionless testing/self-hosted dev
       const includeDevPreview = env.NODE_ENV !== 'production';

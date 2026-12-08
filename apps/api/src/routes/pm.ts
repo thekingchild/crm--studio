@@ -58,6 +58,12 @@ export function createPmRoutes(authService: AuthService, pmStore: PmStore, webho
       const { user, workspace } = c.get('auth');
       const body = createProjectSchema.parse(await c.req.json());
       const project = await pmStore.createProject(workspace.id, user.id, body);
+      await webhookDispatcher?.emit(workspace.id, 'project.created', {
+        projectId: project.id,
+        key: project.key,
+        name: project.name,
+        customerId: project.customerId ?? null,
+      });
       return c.json({ project }, 201);
     } catch (err) {
       return handlePmError(c, err);

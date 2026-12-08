@@ -1,4 +1,4 @@
-import { boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import type { PerfexReconciliationReport, PerfexTableSummary } from '@crm-studio/shared';
 import { users, workspaces } from './core.js';
 
@@ -159,6 +159,33 @@ export const migrationIdMaps = pgTable(
   ],
 );
 
+export const backupRuns = pgTable(
+  'backup_runs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    createdById: uuid('created_by_id').references(() => users.id, { onDelete: 'set null' }),
+    trigger: text('trigger').default('manual').notNull(), // manual | scheduled
+    status: text('status').default('running').notNull(), // running | completed | failed
+    fileName: text('file_name').notNull(),
+    storageKey: text('storage_key').notNull(),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }).default(0).notNull(),
+    checksumSha256: text('checksum_sha256').default('').notNull(),
+    includeFiles: boolean('include_files').default(true).notNull(),
+    includeSecrets: boolean('include_secrets').default(true).notNull(),
+    portableEncrypted: boolean('portable_encrypted').default(false).notNull(),
+    tableCountsJson: jsonb('table_counts_json').$type<Record<string, number>>().default({}).notNull(),
+    filesCount: integer('files_count').default(0).notNull(),
+    errorMessage: text('error_message'),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [index('backup_runs_workspace_idx').on(table.workspaceId), index('backup_runs_created_idx').on(table.workspaceId, table.createdAt)],
+);
+
+export type BackupRunRecord = typeof backupRuns.$inferSelect;
 export type ApiKeyRecord = typeof apiKeys.$inferSelect;
 export type IdempotencyKeyRecord = typeof idempotencyKeys.$inferSelect;
 export type WebhookEndpointRecord = typeof webhookEndpoints.$inferSelect;

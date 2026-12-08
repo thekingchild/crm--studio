@@ -79,6 +79,7 @@ const PublicProposalPage = lazy(() => import('./features/engagement/PublicPropos
 const HelpdeskPage = lazy(() => import('./features/helpdesk/HelpdeskPage.js').then(m => ({ default: m.HelpdeskPage })));
 const PublicKbPage = lazy(() => import('./features/helpdesk/PublicKbPage.js').then(m => ({ default: m.PublicKbPage })));
 const PaymentsPage = lazy(() => import('./features/payments/PaymentsPage.js').then(m => ({ default: m.PaymentsPage })));
+const PublicReceiptPage = lazy(() => import('./features/payments/PublicReceiptPage.js').then(m => ({ default: m.PublicReceiptPage })));
 const PortalApp = lazy(() => import('./features/portal/PortalApp.js').then(m => ({ default: m.PortalApp })));
 const ReportsPage = lazy(() => import('./features/reports/ReportsPage.js').then(m => ({ default: m.ReportsPage })));
 const ProjectDetailPage = lazy(() => import('./features/pm/ProjectViews.js').then(m => ({ default: m.ProjectDetailPage })));
@@ -672,6 +673,7 @@ function matchPublicRoute(
   pathname: string,
 ):
   | { kind: 'billing'; docType: 'invoice' | 'estimate' | 'credit_note'; token: string }
+  | { kind: 'receipt'; invoiceToken: string; paymentId: string }
   | { kind: 'proposal'; token: string }
   | { kind: 'contract'; token: string }
   | { kind: 'portal' }
@@ -685,6 +687,8 @@ function matchPublicRoute(
   }
   const kbSlug = pathname.match(/^\/kb\/([^/]+)\/?$/);
   if (kbSlug && kbSlug[1]) return { kind: 'kb', slug: decodeURIComponent(kbSlug[1]) };
+  const rec = pathname.match(/^\/p\/(?:receipt|payment)\/([^/]+)\/([^/]+)\/?$/);
+  if (rec && rec[1] && rec[2]) return { kind: 'receipt', invoiceToken: rec[1], paymentId: rec[2] };
   const prop = pathname.match(/^\/p\/proposal\/([^/]+)\/?$/);
   if (prop && prop[1]) return { kind: 'proposal', token: prop[1] };
   const ctr = pathname.match(/^\/p\/contract\/([^/]+)\/?$/);
@@ -742,6 +746,13 @@ function AppRouter() {
     return (
       <Suspense fallback={<PageLoader />}>
         <PublicContractPage token={publicRoute.token} />
+      </Suspense>
+    );
+  }
+  if (publicRoute?.kind === 'receipt') {
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <PublicReceiptPage invoiceToken={publicRoute.invoiceToken} paymentId={publicRoute.paymentId} />
       </Suspense>
     );
   }

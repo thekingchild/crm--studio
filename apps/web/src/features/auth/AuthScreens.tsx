@@ -1,10 +1,20 @@
-import { AlertCircle, ArrowLeft, CheckCircle2, Eye, EyeOff, KeyRound, MailCheck, Moon, ShieldCheck, Sun } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
-import { APP_NAME, CURRENCY_META, evaluatePasswordStrength, type AuthSessionPayload } from '@crm-studio/shared';
+import { AlertCircle, ArrowLeft, CheckCircle2, DatabaseBackup, Eye, EyeOff, KeyRound, MailCheck, Moon, ShieldCheck, Sun, Upload } from 'lucide-react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  APP_NAME,
+  CURRENCY_META,
+  evaluatePasswordStrength,
+  type AuthSessionPayload,
+  type BackupRestoreResultDto,
+  type BackupValidationResultDto,
+  type PublicAuthConfigDto,
+} from '@crm-studio/shared';
+import { TurnstileWidget } from '../../components/TurnstileWidget.js';
 import { ApiClientError, apiFetch } from '../../lib/api.js';
+import { toSameOriginApiUrl } from '../../lib/publicUrl.js';
 import { useAuth } from './AuthContext.js';
 
-type AuthView = 'login' | 'setup' | 'forgot' | 'forgot-sent' | 'reset' | 'reset-done';
+type AuthView = 'login' | 'setup' | 'setup-restore' | 'forgot' | 'forgot-sent' | 'reset' | 'reset-done';
 
 interface AuthScreensProps {
   theme: 'light' | 'dark';
@@ -54,7 +64,33 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
   const [resetToken, setResetToken] = useState('');
   const [newPassword, setNewPassword] = useState('');
 
+  // Public auth config (Google OAuth, Turnstile, Client Registration, Workspace Logo)
+  const [authCfg, setAuthCfg] = useState<PublicAuthConfigDto | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+
+  // Fresh-install restore from backup state
+  const [backupFile, setBackupFile] = useState<File | null>(null);
+  const [backupPassphrase, setBackupPassphrase] = useState('');
+  const [backupValidation, setBackupValidation] = useState<BackupValidationResultDto | null>(null);
+  const [backupRestored, setBackupRestored] = useState<BackupRestoreResultDto | null>(null);
+
+  useEffect(() => {
+    void apiFetch<PublicAuthConfigDto>('/api/v1/auth/public-config')
+      .then(cfg => setAuthCfg(cfg))
+      .catch(() => null);
+    const params = new URLSearchParams(window.location.search);
+    const oauthErr = params.get('auth_error');
+    if (oauthErr) {
+      setError(oauthErr);
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
+
   const activeView: AuthView = needsSetup && view === 'login' ? 'setup' : view;
+  const brandLogo = toSameOriginApiUrl(authCfg?.workspace?.logoUrl || publicWorkspace?.logoUrl);
+  const loginTurnstileOn = Boolean(authCfg?.turnstile.enabled && authCfg.turnstile.siteKey && authCfg.turnstile.forms.staffLogin);
+  const forgotTurnstileOn = Boolean(authCfg?.turnstile.enabled && authCfg.turnstile.siteKey && authCfg.turnstile.forms.staffForgotPassword);
 
   function clearErrors() {
     setError(null);
@@ -103,10 +139,12 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
           password,
           rememberMe,
           ...(totpRequired && totpCode ? { totpCode } : {}),
+          ...(loginTurnstileOn && turnstileToken ? { turnstileToken } : {}),
         }),
       });
       setSession(session);
     } catch (err) {
+      if (loginTurnstileOn) setTurnstileResetKey(k => k + 1);
       if (err instanceof ApiClientError) {
         if (err.code === 'TOTP_REQUIRED') {
           setTotpRequired(true);
@@ -130,11 +168,15 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
     try {
       const res = await apiFetch<{ ok: boolean; devResetToken?: string }>('/api/v1/auth/forgot-password', {
         method: 'POST',
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({
+          email,
+          ...(forgotTurnstileOn && turnstileToken ? { turnstileToken } : {}),
+        }),
       });
       if (res.devResetToken) setResetToken(res.devResetToken);
       setView('forgot-sent');
     } catch (err) {
+      if (forgotTurnstileOn) setTurnstileResetKey(k => k + 1);
       setError(err instanceof ApiClientError ? err.message : 'Unable to send reset request.');
     } finally {
       setBusy(false);
@@ -163,12 +205,52 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
     }
   }
 
+  async function handleValidateFreshBackup() {
+    if (!backupFile) return;
+    clearErrors();
+    setBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', backupFile);
+      if (backupPassphrase.trim()) fd.append('migrationPassphrase', backupPassphrase.trim());
+      const res = await apiFetch<BackupValidationResultDto>('/api/v1/auth/setup/restore/validate', { method: 'POST', body: fd });
+      setBackupValidation(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to validate backup archive');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleFreshRestore(e: FormEvent) {
+    e.preventDefault();
+    if (!backupFile) return;
+    clearErrors();
+    setBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', backupFile);
+      if (backupPassphrase.trim()) fd.append('migrationPassphrase', backupPassphrase.trim());
+      const res = await apiFetch<BackupRestoreResultDto>('/api/v1/auth/setup/restore', { method: 'POST', body: fd });
+      setBackupRestored(res);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to restore backup archive');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="auth">
       <div className="auth-top">
         <span className="brand">
-          <img src="/favicon.svg" alt="" width={22} height={22} style={{ borderRadius: 5 }} />
-          <span>{publicWorkspace?.name || APP_NAME}</span>
+          {brandLogo ? (
+            <img src={brandLogo} alt={publicWorkspace?.name || APP_NAME} style={{ maxHeight: 26, maxWidth: 120, objectFit: 'contain' }} />
+          ) : (
+            <img src="/favicon.svg" alt="" width={22} height={22} style={{ borderRadius: 5 }} />
+          )}
+          <span>{publicWorkspace?.name || authCfg?.workspace?.name || APP_NAME}</span>
         </span>
         <div className="row" style={{ gap: 8 }}>
           <button type="button" className="ibtn" onClick={onToggleTheme} aria-label="Toggle theme">
@@ -286,13 +368,124 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
             <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy}>
               {busy ? 'Creating workspace…' : 'Complete setup'}
             </button>
+
+            <p className="auth-foot">
+              Migrating from another installation?{' '}
+              <button
+                type="button"
+                className="link"
+                onClick={() => {
+                  clearErrors();
+                  setView('setup-restore');
+                }}
+              >
+                Restore from backup archive
+              </button>
+            </p>
+          </form>
+        )}
+
+        {!apiOffline && activeView === 'setup-restore' && (
+          <form className="auth-card fx-auth" onSubmit={handleFreshRestore} noValidate>
+            <div style={{ display: 'flex', justifyContent: 'center' }}>
+              <span className="ftype" style={{ ['--c' as string]: 'var(--accent)', width: 44, height: 44, borderRadius: 11 }}>
+                <DatabaseBackup size={20} />
+              </span>
+            </div>
+            <h1>Restore Installation</h1>
+            <p className="sub">Migrate an existing CRM Studio workspace archive onto this new installation.</p>
+
+            {error && (
+              <div className="alert danger" role="alert">
+                <AlertCircle size={15} />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {backupRestored ? (
+              <div className="col" style={{ gap: 12 }}>
+                <div style={{ padding: 14, borderRadius: 8, background: 'rgba(61,142,95,0.1)', color: 'var(--green)', fontSize: 13 }}>
+                  <strong>{backupRestored.workspaceName}</strong> restored ({backupRestored.totalRowsRestored.toLocaleString()} rows, {backupRestored.filesRestored} files).
+                </div>
+                <button type="button" className="btn btn-primary btn-lg btn-block" onClick={() => setView('login')}>
+                  Continue to Sign In
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="field">
+                  <label className="label">Backup Archive (.crmbackup.json.gz or .json)</label>
+                  <input
+                    type="file"
+                    accept=".gz,.json,.crmbackup"
+                    className="input"
+                    onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                      setBackupFile(e.target.files?.[0] ?? null);
+                      setBackupValidation(null);
+                    }}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label className="label">Migration Passphrase (if archive was encrypted)</label>
+                  <input
+                    type="password"
+                    className="input input-lg"
+                    placeholder="Optional passphrase"
+                    value={backupPassphrase}
+                    onChange={e => setBackupPassphrase(e.target.value)}
+                  />
+                </div>
+                {backupValidation && (
+                  <div style={{ padding: 10, borderRadius: 8, background: 'var(--surface-2)', fontSize: 12.5 }}>
+                    <strong>{backupValidation.manifest.sourceWorkspaceName}</strong> · {backupValidation.manifest.totalRows.toLocaleString()} rows ·{' '}
+                    {backupValidation.manifest.filesCount} files
+                    {backupValidation.warnings.map((w, i) => (
+                      <div key={i} style={{ color: 'var(--amber)', marginTop: 4 }}>
+                        • {w}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="row" style={{ gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-lg grow"
+                    disabled={!backupFile || busy}
+                    onClick={() => void handleValidateFreshBackup()}
+                  >
+                    Validate
+                  </button>
+                  <button type="submit" className="btn btn-primary btn-lg grow" disabled={!backupFile || busy || (backupValidation !== null && !backupValidation.valid)}>
+                    <Upload size={14} /> {busy ? 'Restoring…' : 'Restore'}
+                  </button>
+                </div>
+                <p className="auth-foot">
+                  <button
+                    type="button"
+                    className="link row"
+                    style={{ display: 'inline-flex', gap: 6 }}
+                    onClick={() => {
+                      clearErrors();
+                      setView('setup');
+                    }}
+                  >
+                    <ArrowLeft size={14} /> Back to fresh setup
+                  </button>
+                </p>
+              </>
+            )}
           </form>
         )}
 
         {!apiOffline && activeView === 'login' && (
           <form className="auth-card fx-auth" onSubmit={handleLogin} noValidate>
             <div style={{ display: 'flex', justifyContent: 'center' }}>
-              <img src="/favicon.svg" alt="" width={34} height={34} style={{ borderRadius: 8 }} />
+              {brandLogo ? (
+                <img src={brandLogo} alt={publicWorkspace?.name || APP_NAME} style={{ maxHeight: 44, maxWidth: 180, objectFit: 'contain' }} />
+              ) : (
+                <img src="/favicon.svg" alt="" width={34} height={34} style={{ borderRadius: 8 }} />
+              )}
             </div>
             <h1>Welcome back</h1>
             <p className="sub">Sign in to {publicWorkspace?.name || APP_NAME}</p>
@@ -387,9 +580,58 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
               Remember me for 30 days
             </label>
 
-            <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy}>
+            {loginTurnstileOn && authCfg && (
+              <TurnstileWidget
+                siteKey={authCfg.turnstile.siteKey}
+                action="staff_login"
+                theme={theme}
+                appearance={authCfg.turnstile.appearance}
+                resetKey={turnstileResetKey}
+                onToken={setTurnstileToken}
+              />
+            )}
+
+            <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy || (loginTurnstileOn && !turnstileToken)}>
               {busy ? 'Signing in…' : 'Sign in'}
             </button>
+
+            {authCfg?.googleAuth.staffEnabled && (
+              <>
+                <div className="row" style={{ gap: 10, margin: '4px 0', color: 'var(--text-3)', fontSize: 12 }}>
+                  <span style={{ flex: 1, height: 1, background: 'var(--border)' }} />
+                  <span>or</span>
+                  <span style={{ flex: 1, height: 1, background: 'var(--border)' }} />
+                </div>
+                <a
+                  href="/api/v1/auth/google/start?audience=staff&mode=login"
+                  className="btn btn-secondary btn-lg btn-block"
+                  style={{ justifyContent: 'center', gap: 10 }}
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+                    <path fill="#4285F4" d="M23.52 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46a5.52 5.52 0 0 1-2.4 3.62v3h3.88c2.27-2.09 3.58-5.17 3.58-8.83z" />
+                    <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.88-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.71-4.95H1.28v3.1A12 12 0 0 0 12 24z" />
+                    <path fill="#FBBC05" d="M5.29 14.3A7.2 7.2 0 0 1 4.91 12c0-.8.14-1.57.38-2.3V6.6H1.28a12 12 0 0 0 0 10.8l4.01-3.1z" />
+                    <path fill="#EA4335" d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.6l4.01 3.1C6.23 6.86 8.88 4.75 12 4.75z" />
+                  </svg>
+                  {authCfg.googleAuth.staffSignupEnabled ? 'Continue with Google' : 'Sign in with Google'}
+                </a>
+              </>
+            )}
+
+            <p className="auth-foot" style={{ marginTop: 8 }}>
+              Are you a client?{' '}
+              <a href="/portal" className="link">
+                Client Portal
+              </a>
+              {authCfg?.clientRegistration.enabled && (
+                <>
+                  {' '}·{' '}
+                  <a href="/portal/register" className="link">
+                    Register Profile
+                  </a>
+                </>
+              )}
+            </p>
           </form>
         )}
 
@@ -414,7 +656,17 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
               </label>
               <input id="f-email" type="email" className="input input-lg" value={email} onChange={e => setEmail(e.target.value)} required />
             </div>
-            <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy}>
+            {forgotTurnstileOn && authCfg && (
+              <TurnstileWidget
+                siteKey={authCfg.turnstile.siteKey}
+                action="forgot_password"
+                theme={theme}
+                appearance={authCfg.turnstile.appearance}
+                resetKey={turnstileResetKey}
+                onToken={setTurnstileToken}
+              />
+            )}
+            <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy || (forgotTurnstileOn && !turnstileToken)}>
               {busy ? 'Sending…' : 'Send reset link'}
             </button>
             <p className="auth-foot">

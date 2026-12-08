@@ -1,4 +1,12 @@
-import { DEFAULT_ROLE_PERMISSIONS, type AuthSessionPayload, type AuthUserSummary, type AuthWorkspaceSummary, type Permission } from '@crm-studio/shared';
+import {
+  DEFAULT_ROLE_PERMISSIONS,
+  PERMISSIONS,
+  type AuthSessionPayload,
+  type AuthUserSummary,
+  type AuthWorkspaceSummary,
+  type Permission,
+  type RoleDto,
+} from '@crm-studio/shared';
 import type { Role, User, Workspace } from '@crm-studio/db';
 import {
   buildOtpAuthUri,
@@ -46,6 +54,7 @@ function toWorkspaceSummary(ws: Workspace): AuthWorkspaceSummary {
     name: ws.name,
     slug: ws.slug,
     brandColor: ws.brandColor,
+    logoUrl: ws.logoUrl ?? null,
     defaultCurrency: ws.defaultCurrency,
     timezone: ws.timezone,
   };
@@ -66,7 +75,7 @@ function toUserSummary(user: User, role: Role): AuthUserSummary {
       id: role.id,
       key: role.key,
       name: role.name,
-      permissions: role.permissions,
+      permissions: role.key === 'owner' ? [...PERMISSIONS] : role.permissions,
     },
   };
 }
@@ -459,11 +468,74 @@ export class AuthService {
     return toUserSummary(updated, newRole);
   }
 
-  async listRoles(workspaceId: string): Promise<Role[]> {
-    return this.store.listRoles(workspaceId);
+  async listRoles(workspaceId: string): Promise<RoleDto[]> {
+    const [rolesList, members] = await Promise.all([this.store.listRoles(workspaceId), this.store.listUsers(workspaceId)]);
+    const countMap = new Map<string, number>();
+    for (const m of members) {
+      countMap.set(m.roleId, (countMap.get(m.roleId) ?? 0) + 1);
+    }
+    return rolesList.map(r => ({
+      id: r.id,
+      workspaceId: r.workspaceId,
+      key: r.key,
+      name: r.name,
+      description: r.description,
+      permissions: (r.key === 'owner' ? [...PERMISSIONS] : r.permissions) as Permission[],
+      isSystem: r.isSystem,
+      memberCount: countMap.get(r.id) ?? 0,
+      createdAt: r.createdAt.toISOString(),
+      updatedAt: r.updatedAt.toISOString(),
+    }));
   }
 
-  async updateRolePermissions(workspaceId: string, roleId: string, patch: { name?: string; description?: string; permissions: Permission[] }): Promise<Role> {
+  async createRole(
+    workspaceId: string,
+    input: { name: string; key?: string; description?: string; permissions: Permission[]; cloneFromRoleId?: string },
+  ): Promise<RoleDto> {
+    const existingRoles = await this.store.listRoles(workspaceId);
+    let key = (input.key || slugify(input.name)).replace(/[^a-z0-9_-]/g, '-').slice(0, 40) || 'custom-role';
+    if (['owner', 'admin', 'member', 'guest'].includes(key)) {
+      key = `${key}-custom`;
+    }
+    let suffix = 1;
+    const baseKey = key;
+    while (existingRoles.some(r => r.key === key)) {
+      suffix += 1;
+      key = `${baseKey}-${suffix}`;
+    }
+
+    let perms = [...new Set(input.permissions)];
+    if (input.cloneFromRoleId && perms.length === 0) {
+      const source = existingRoles.find(r => r.id === input.cloneFromRoleId);
+      if (source) {
+        perms = (source.key === 'owner' ? [...PERMISSIONS] : source.permissions) as Permission[];
+      }
+    }
+
+    const created = await this.store.createRole({
+      workspaceId,
+      key,
+      name: input.name,
+      description: input.description ?? '',
+      permissions: perms,
+      isSystem: false,
+    });
+
+    return {
+      id: created.id,
+      workspaceId: created.workspaceId,
+      key: created.key,
+      name: created.name,
+      description: created.description,
+      permissions: created.permissions as Permission[],
+      isSystem: created.isSystem,
+      memberCount: 0,
+      createdAt: created.createdAt.toISOString(),
+      updatedAt: created.updatedAt.toISOString(),
+    };
+  }
+
+  async updateRolePermissions(workspaceId: string, roleId: string, patch: { name?: string; description?: string; permissions: Permission[] }): Promise<RoleDto> {
     const role = await this.store.getRoleById(roleId);
     if (!role || role.workspaceId !== workspaceId) {
       throw new AuthError(404, 'ROLE_NOT_FOUND', 'Role not found.');
@@ -471,9 +543,152 @@ export class AuthService {
     if (role.key === 'owner') {
       throw new AuthError(403, 'OWNER_ROLE_IMMUTABLE', 'Owner role always retains full permissions.');
     }
-    const updated = await this.store.updateRole(role.id, patch);
+    const updated = await this.store.updateRole(role.id, {
+      ...(role.isSystem ? {} : { name: patch.name }),
+      description: patch.description,
+      permissions: [...new Set(patch.permissions)],
+    });
     if (!updated) throw new AuthError(404, 'ROLE_NOT_FOUND', 'Role not found.');
-    return updated;
+    const members = await this.store.listUsers(workspaceId);
+    const memberCount = members.filter(m => m.roleId === updated.id).length;
+    return {
+      id: updated.id,
+      workspaceId: updated.workspaceId,
+      key: updated.key,
+      name: updated.name,
+      description: updated.description,
+      permissions: updated.permissions as Permission[],
+      isSystem: updated.isSystem,
+      memberCount,
+      createdAt: updated.createdAt.toISOString(),
+      updatedAt: updated.updatedAt.toISOString(),
+    };
+  }
+
+  async deleteRole(workspaceId: string, roleId: string, reassignRoleId?: string): Promise<{ deleted: boolean; reassignedMembers: number }> {
+    const role = await this.store.getRoleById(roleId);
+    if (!role || role.workspaceId !== workspaceId) {
+      throw new AuthError(404, 'ROLE_NOT_FOUND', 'Role not found.');
+    }
+    if (role.isSystem || ['owner', 'admin', 'member', 'guest'].includes(role.key)) {
+      throw new AuthError(403, 'SYSTEM_ROLE_IMMUTABLE', 'Built-in system roles cannot be deleted.');
+    }
+    const members = await this.store.listUsers(workspaceId);
+    const assigned = members.filter(m => m.roleId === role.id);
+    let reassignedMembers = 0;
+
+    if (assigned.length > 0) {
+      if (!reassignRoleId) {
+        throw new AuthError(
+          409,
+          'ROLE_IN_USE',
+          `This role is currently assigned to ${assigned.length} member(s). Select a replacement role before deleting.`,
+        );
+      }
+      if (reassignRoleId === role.id) {
+        throw new AuthError(400, 'INVALID_REASSIGN_ROLE', 'Replacement role must be different from the role being deleted.');
+      }
+      const target = await this.store.getRoleById(reassignRoleId);
+      if (!target || target.workspaceId !== workspaceId) {
+        throw new AuthError(400, 'INVALID_REASSIGN_ROLE', 'Replacement role does not exist in this workspace.');
+      }
+      if (target.key === 'owner') {
+        throw new AuthError(403, 'OWNER_ROLE_RESTRICTED', 'Cannot bulk reassign members into the Owner role.');
+      }
+      reassignedMembers = await this.store.reassignUsersRole(workspaceId, role.id, target.id);
+    }
+
+    const deleted = await this.store.deleteRole(role.id);
+    return { deleted, reassignedMembers };
+  }
+
+  async getFirstWorkspaceRaw(): Promise<Workspace | null> {
+    return this.store.getFirstWorkspace();
+  }
+
+  async getWorkspaceRaw(workspaceId: string): Promise<Workspace | null> {
+    return this.store.getWorkspaceById(workspaceId);
+  }
+
+  async updateWorkspaceSettings(workspaceId: string, updater: (current: Record<string, unknown>) => Record<string, unknown>): Promise<Workspace | null> {
+    return this.store.updateWorkspaceSettings(workspaceId, updater);
+  }
+
+  async loginOrSignupWithGoogle(
+    profile: { sub: string; email: string; name: string; picture?: string | null },
+    options: { allowSignup: boolean; defaultRoleId?: string | null; allowedDomains?: string[] },
+    meta: { ipAddress?: string; userAgent?: string } = {},
+  ): Promise<{ sessionToken: string; expiresAt: Date; session: AuthSessionPayload; created: boolean }> {
+    const email = profile.email.trim().toLowerCase();
+    const ws = await this.store.getFirstWorkspace();
+    if (!ws) {
+      throw new AuthError(400, 'WORKSPACE_NOT_INITIALIZED', 'CRM Studio has not been initialized yet.');
+    }
+
+    let user = (await this.store.getUserByGoogleSub(profile.sub)) ?? (await this.store.getUserByEmail(email));
+    let created = false;
+
+    if (user) {
+      if (user.status === 'deactivated') {
+        throw new AuthError(403, 'ACCOUNT_DEACTIVATED', 'This account has been deactivated. Contact an administrator.');
+      }
+      await this.store.updateUser(user.id, {
+        googleSub: profile.sub,
+        avatarUrl: profile.picture ?? user.avatarUrl,
+        lastActiveAt: new Date(),
+        status: 'active',
+      });
+    } else {
+      if (!options.allowSignup) {
+        throw new AuthError(403, 'GOOGLE_SIGNUP_DISABLED', 'No CRM staff account matches this Google email. Ask an admin to invite you or enable Google signup.');
+      }
+      const allowedDomains = (options.allowedDomains ?? []).map(d => d.toLowerCase().trim()).filter(Boolean);
+      if (allowedDomains.length > 0) {
+        const domain = email.split('@')[1]?.toLowerCase() ?? '';
+        if (!allowedDomains.includes(domain)) {
+          throw new AuthError(403, 'GOOGLE_DOMAIN_NOT_ALLOWED', `Google signup is restricted to approved domains (${allowedDomains.join(', ')}).`);
+        }
+      }
+      const rolesList = await this.store.listRoles(ws.id);
+      const targetRole =
+        (options.defaultRoleId ? rolesList.find(r => r.id === options.defaultRoleId && r.key !== 'owner') : null) ??
+        rolesList.find(r => r.key === 'member') ??
+        rolesList.find(r => r.key !== 'owner');
+      if (!targetRole) {
+        throw new AuthError(400, 'NO_SIGNUP_ROLE', 'No default role available for new Google staff accounts.');
+      }
+      const palette = ['#5A67D8', '#C54B78', '#3B82C4', '#23918A', '#C48A1E', '#8662C9', '#3D8E5F', '#C0612B'];
+      const avatarColor = palette[Math.floor(Math.random() * palette.length)] ?? '#4b5bd6';
+      user = await this.store.createUser({
+        workspaceId: ws.id,
+        roleId: targetRole.id,
+        email,
+        passwordHash: await hashPassword(generateOpaqueToken(24)),
+        name: profile.name || email.split('@')[0] || 'Google User',
+        title: '',
+        avatarColor,
+        avatarUrl: profile.picture ?? null,
+        googleSub: profile.sub,
+        timezone: ws.timezone,
+        status: 'active',
+      });
+      created = true;
+    }
+
+    const role = await this.store.getRoleById(user.roleId);
+    if (!role) {
+      throw new AuthError(500 as 400, 'ACCOUNT_MISCONFIGURED', 'User role not found.');
+    }
+    const { sessionToken, expiresAt } = await this.issueSession(user.id, true, meta);
+    return {
+      sessionToken,
+      expiresAt,
+      created,
+      session: {
+        user: toUserSummary({ ...user, status: 'active' }, role),
+        workspace: toWorkspaceSummary(ws),
+      },
+    };
   }
 
   private async issueSession(userId: string, rememberMe: boolean, meta: { ipAddress?: string; userAgent?: string }) {

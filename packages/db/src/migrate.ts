@@ -33,7 +33,8 @@ export async function runMigrations(databaseUrl: string, migrationsFolder = DEFA
   }
 }
 
-const isEntrypoint = process.argv[1]?.endsWith('migrate.js') || process.argv[1]?.endsWith('migrate.ts');
+const entryBase = process.argv[1] ? path.basename(process.argv[1]) : '';
+const isEntrypoint = entryBase === 'migrate.js' || entryBase === 'migrate.ts';
 if (isEntrypoint && process.env.NODE_ENV !== 'test') {
   const url = process.env.DATABASE_URL;
   if (!url) {

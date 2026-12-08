@@ -29,13 +29,17 @@ export interface AuthStore {
   getFirstWorkspace(): Promise<Workspace | null>;
   getWorkspaceById(id: string): Promise<Workspace | null>;
   createWorkspace(input: { name: string; slug: string; defaultCurrency: string; timezone: string; brandColor?: string }): Promise<Workspace>;
+  updateWorkspaceSettings(workspaceId: string, updater: (current: Record<string, unknown>) => Record<string, unknown>): Promise<Workspace | null>;
 
   listRoles(workspaceId: string): Promise<Role[]>;
   getRoleById(id: string): Promise<Role | null>;
   createRole(input: { workspaceId: string; key: string; name: string; description: string; permissions: string[]; isSystem: boolean }): Promise<Role>;
   updateRole(id: string, patch: { name?: string; description?: string; permissions: string[] }): Promise<Role | null>;
+  deleteRole(id: string): Promise<boolean>;
+  reassignUsersRole(workspaceId: string, fromRoleId: string, toRoleId: string): Promise<number>;
 
   getUserByEmail(email: string): Promise<User | null>;
+  getUserByGoogleSub(googleSub: string): Promise<User | null>;
   getUserById(id: string): Promise<User | null>;
   listUsers(workspaceId: string): Promise<User[]>;
   createUser(input: {
@@ -46,12 +50,14 @@ export interface AuthStore {
     name: string;
     title?: string;
     avatarColor?: string;
+    avatarUrl?: string | null;
+    googleSub?: string | null;
     timezone?: string;
     status?: string;
   }): Promise<User>;
   updateUser(
     id: string,
-    patch: Partial<Pick<User, 'passwordHash' | 'roleId' | 'status' | 'totpSecretEnc' | 'totpEnabled' | 'lastActiveAt' | 'name' | 'title'>>,
+    patch: Partial<Pick<User, 'passwordHash' | 'roleId' | 'status' | 'totpSecretEnc' | 'totpEnabled' | 'lastActiveAt' | 'name' | 'title' | 'googleSub' | 'avatarUrl'>>,
   ): Promise<User | null>;
 
   createSession(input: { userId: string; tokenHash: string; ipAddress?: string; userAgent?: string; expiresAt: Date }): Promise<Session>;
@@ -95,6 +101,18 @@ export class DrizzleAuthStore implements AuthStore {
     return ws;
   }
 
+  async updateWorkspaceSettings(workspaceId: string, updater: (current: Record<string, unknown>) => Record<string, unknown>) {
+    const ws = await this.getWorkspaceById(workspaceId);
+    if (!ws) return null;
+    const nextSettings = updater((ws.settingsJson ?? {}) as Record<string, unknown>);
+    const [updated] = await this.db
+      .update(workspaces)
+      .set({ settingsJson: nextSettings, updatedAt: new Date() })
+      .where(eq(workspaces.id, workspaceId))
+      .returning();
+    return updated ?? null;
+  }
+
   async listRoles(workspaceId: string) {
     return this.db.select().from(roles).where(eq(roles.workspaceId, workspaceId));
   }
@@ -124,8 +142,27 @@ export class DrizzleAuthStore implements AuthStore {
     return role ?? null;
   }
 
+  async deleteRole(id: string) {
+    const deleted = await this.db.delete(roles).where(eq(roles.id, id)).returning({ id: roles.id });
+    return deleted.length > 0;
+  }
+
+  async reassignUsersRole(workspaceId: string, fromRoleId: string, toRoleId: string) {
+    const updated = await this.db
+      .update(users)
+      .set({ roleId: toRoleId, updatedAt: new Date() })
+      .where(and(eq(users.workspaceId, workspaceId), eq(users.roleId, fromRoleId)))
+      .returning({ id: users.id });
+    return updated.length;
+  }
+
   async getUserByEmail(email: string) {
     const [user] = await this.db.select().from(users).where(eq(users.email, email.toLowerCase())).limit(1);
+    return user ?? null;
+  }
+
+  async getUserByGoogleSub(googleSub: string) {
+    const [user] = await this.db.select().from(users).where(eq(users.googleSub, googleSub)).limit(1);
     return user ?? null;
   }
 
@@ -146,6 +183,8 @@ export class DrizzleAuthStore implements AuthStore {
     name: string;
     title?: string;
     avatarColor?: string;
+    avatarUrl?: string | null;
+    googleSub?: string | null;
     timezone?: string;
     status?: string;
   }) {
@@ -159,6 +198,8 @@ export class DrizzleAuthStore implements AuthStore {
         name: input.name,
         title: input.title ?? '',
         avatarColor: input.avatarColor ?? '#4b5bd6',
+        avatarUrl: input.avatarUrl ?? null,
+        googleSub: input.googleSub ?? null,
         timezone: input.timezone ?? 'UTC',
         status: input.status ?? 'active',
       })
@@ -169,7 +210,7 @@ export class DrizzleAuthStore implements AuthStore {
 
   async updateUser(
     id: string,
-    patch: Partial<Pick<User, 'passwordHash' | 'roleId' | 'status' | 'totpSecretEnc' | 'totpEnabled' | 'lastActiveAt' | 'name' | 'title'>>,
+    patch: Partial<Pick<User, 'passwordHash' | 'roleId' | 'status' | 'totpSecretEnc' | 'totpEnabled' | 'lastActiveAt' | 'name' | 'title' | 'googleSub' | 'avatarUrl'>>,
   ) {
     const [user] = await this.db
       .update(users)
@@ -283,6 +324,14 @@ export class MemoryAuthStore implements AuthStore {
     return ws;
   }
 
+  async updateWorkspaceSettings(workspaceId: string, updater: (current: Record<string, unknown>) => Record<string, unknown>) {
+    const ws = this.workspacesList.find(w => w.id === workspaceId);
+    if (!ws) return null;
+    ws.settingsJson = updater((ws.settingsJson ?? {}) as Record<string, unknown>);
+    ws.updatedAt = new Date();
+    return ws;
+  }
+
   async listRoles(workspaceId: string) {
     return this.rolesList.filter(r => r.workspaceId === workspaceId);
   }
@@ -313,8 +362,30 @@ export class MemoryAuthStore implements AuthStore {
     return role;
   }
 
+  async deleteRole(id: string) {
+    const before = this.rolesList.length;
+    this.rolesList = this.rolesList.filter(r => r.id !== id);
+    return this.rolesList.length < before;
+  }
+
+  async reassignUsersRole(workspaceId: string, fromRoleId: string, toRoleId: string) {
+    let count = 0;
+    for (const u of this.usersList) {
+      if (u.workspaceId === workspaceId && u.roleId === fromRoleId) {
+        u.roleId = toRoleId;
+        u.updatedAt = new Date();
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   async getUserByEmail(email: string) {
     return this.usersList.find(u => u.email === email.toLowerCase()) ?? null;
+  }
+
+  async getUserByGoogleSub(googleSub: string) {
+    return this.usersList.find(u => u.googleSub === googleSub) ?? null;
   }
 
   async getUserById(id: string) {
@@ -333,6 +404,8 @@ export class MemoryAuthStore implements AuthStore {
     name: string;
     title?: string;
     avatarColor?: string;
+    avatarUrl?: string | null;
+    googleSub?: string | null;
     timezone?: string;
     status?: string;
   }) {
@@ -346,7 +419,8 @@ export class MemoryAuthStore implements AuthStore {
       name: input.name,
       title: input.title ?? '',
       avatarColor: input.avatarColor ?? '#4b5bd6',
-      avatarUrl: null,
+      avatarUrl: input.avatarUrl ?? null,
+      googleSub: input.googleSub ?? null,
       timezone: input.timezone ?? 'UTC',
       status: input.status ?? 'active',
       totpSecretEnc: null,
@@ -362,7 +436,7 @@ export class MemoryAuthStore implements AuthStore {
 
   async updateUser(
     id: string,
-    patch: Partial<Pick<User, 'passwordHash' | 'roleId' | 'status' | 'totpSecretEnc' | 'totpEnabled' | 'lastActiveAt' | 'name' | 'title'>>,
+    patch: Partial<Pick<User, 'passwordHash' | 'roleId' | 'status' | 'totpSecretEnc' | 'totpEnabled' | 'lastActiveAt' | 'name' | 'title' | 'googleSub' | 'avatarUrl'>>,
   ) {
     const user = this.usersList.find(u => u.id === id);
     if (!user) return null;

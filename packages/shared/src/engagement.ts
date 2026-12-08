@@ -356,6 +356,7 @@ export interface PublicProposalPayload {
   taxRates: Array<{ id: string; name: string; rateBps: number; taxType: string }>;
   comments: EngagementCommentDto[];
   pdfUrl: string;
+  htmlUrl?: string;
 }
 
 // ============================================================================
@@ -501,6 +502,7 @@ export interface PublicContractPayload {
   };
   comments: Array<{ id: string; authorType: 'staff' | 'client'; authorName: string; authorEmail: string; body: string; createdAt: string }>;
   pdfUrl: string;
+  htmlUrl?: string;
   certificatePdfUrl: string | null;
 }
 
@@ -574,10 +576,12 @@ export const updateContactPortalAccessSchema = z.object({
 export const portalLoginSchema = z.object({
   email: z.string().trim().email('Valid email is required').toLowerCase(),
   password: z.string().min(1, 'Password is required'),
+  turnstileToken: z.string().max(2048).optional(),
 });
 
 export const portalMagicLinkRequestSchema = z.object({
   email: z.string().trim().email('Valid email is required').toLowerCase(),
+  turnstileToken: z.string().max(2048).optional(),
 });
 
 export const portalMagicLinkVerifySchema = z.object({
@@ -638,6 +642,7 @@ export interface PortalSessionPayload {
     id: string;
     name: string;
     brandColor: string;
+    logoUrl?: string | null;
     defaultCurrency: string;
   };
 }

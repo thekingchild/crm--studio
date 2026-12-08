@@ -22,11 +22,13 @@ import {
   Send,
   Sparkles,
   Sun,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   APP_NAME,
+  evaluatePasswordStrength,
   formatMoney,
   type ContractDto,
   type CreditNoteDto,
@@ -39,9 +41,12 @@ import {
   type PortalTicketDto,
   type PortalTicketPriority,
   type ProposalDto,
+  type PublicAuthConfigDto,
 } from '@crm-studio/shared';
+import { TurnstileWidget } from '../../components/TurnstileWidget.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
+import { toSameOriginApiUrl } from '../../lib/publicUrl.js';
 import { contractStatusBadge } from '../engagement/ContractsPage.js';
 import { proposalStatusBadge } from '../engagement/ProposalsPage.js';
 
@@ -52,13 +57,29 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
   const [session, setSession] = useState<PortalSessionPayload | null>(null);
   const [loadingAuth, setLoadingAuth] = useState(true);
 
-  // Login state
-  const [authTab, setAuthTab] = useState<'password' | 'magic'>('password');
+  // Login & self-registration state
+  const isRegisterPath = typeof window !== 'undefined' && window.location.pathname.startsWith('/portal/register');
+  const [authTab, setAuthTab] = useState<'password' | 'magic' | 'register'>(isRegisterPath ? 'register' : 'password');
+  const [authCfg, setAuthCfg] = useState<PublicAuthConfigDto | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [authErr, setAuthErr] = useState<string | null>(null);
   const [magicMsg, setMagicMsg] = useState<{ text: string; devMagicUrl?: string } | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+
+  // Client self-registration fields
+  const [regType, setRegType] = useState<'company' | 'individual'>('company');
+  const [regCompany, setRegCompany] = useState('');
+  const [regFirst, setRegFirst] = useState('');
+  const [regLast, setRegLast] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regPhone, setRegPhone] = useState('');
+  const [regWebsite, setRegWebsite] = useState('');
+  const [regNotes, setRegNotes] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regPendingMsg, setRegPendingMsg] = useState<string | null>(null);
 
   // Navigation & data state
   const [route, setRoute] = useState<PortalRoute>('dashboard');
@@ -106,6 +127,21 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
 
   useEffect(() => {
     void refreshSession();
+    void apiFetch<PublicAuthConfigDto>('/api/v1/auth/public-config')
+      .then(cfg => {
+        setAuthCfg(cfg);
+        setRegType(cfg.clientRegistration.defaultCustomerType);
+      })
+      .catch(() => null);
+    const params = new URLSearchParams(window.location.search);
+    const oauthErr = params.get('auth_error');
+    if (oauthErr) {
+      setAuthErr(oauthErr);
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (params.get('registered') === 'pending') {
+      setRegPendingMsg('Your client profile was submitted via Google and is pending administrator approval.');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
   }, []);
 
   async function loadRouteData(target: PortalRoute, activeSession: PortalSessionPayload) {
@@ -145,6 +181,9 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
     void loadRouteData(route, session);
   }, [session, route]);
 
+  const portalLoginTurnstileOn = Boolean(authCfg?.turnstile.enabled && authCfg.turnstile.siteKey && authCfg.turnstile.forms.portalLogin);
+  const clientRegTurnstileOn = Boolean(authCfg?.turnstile.enabled && authCfg.turnstile.siteKey && authCfg.turnstile.forms.clientRegistration);
+
   async function handlePasswordLogin(e: FormEvent) {
     e.preventDefault();
     setAuthBusy(true);
@@ -152,10 +191,15 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
     try {
       const res = await apiFetch<{ session: PortalSessionPayload }>('/api/v1/portal/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email: email.trim(), password }),
+        body: JSON.stringify({
+          email: email.trim(),
+          password,
+          ...(portalLoginTurnstileOn && turnstileToken ? { turnstileToken } : {}),
+        }),
       });
       setSession(res.session);
     } catch (err) {
+      if (portalLoginTurnstileOn) setTurnstileResetKey(k => k + 1);
       setAuthErr(err instanceof Error ? err.message : 'Invalid credentials');
     } finally {
       setAuthBusy(false);
@@ -170,11 +214,52 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
     try {
       const res = await apiFetch<{ message: string; devMagicUrl?: string }>('/api/v1/portal/auth/magic-link', {
         method: 'POST',
-        body: JSON.stringify({ email: email.trim() }),
+        body: JSON.stringify({
+          email: email.trim(),
+          ...(portalLoginTurnstileOn && turnstileToken ? { turnstileToken } : {}),
+        }),
       });
       setMagicMsg({ text: res.message, devMagicUrl: res.devMagicUrl });
     } catch (err) {
+      if (portalLoginTurnstileOn) setTurnstileResetKey(k => k + 1);
       setAuthErr(err instanceof Error ? err.message : 'Unable to send magic link');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleClientRegister(e: FormEvent) {
+    e.preventDefault();
+    setAuthBusy(true);
+    setAuthErr(null);
+    setRegPendingMsg(null);
+    try {
+      const res = await apiFetch<{ status: 'approved' | 'pending'; message: string; session?: PortalSessionPayload }>('/api/v1/auth/client-register', {
+        method: 'POST',
+        body: JSON.stringify({
+          accountType: regType,
+          companyName: regType === 'company' ? regCompany.trim() : `${regFirst.trim()} ${regLast.trim()}`.trim(),
+          firstName: regFirst.trim(),
+          lastName: regLast.trim(),
+          email: regEmail.trim(),
+          phone: regPhone.trim(),
+          website: regWebsite.trim(),
+          notes: regNotes.trim(),
+          password: regPassword,
+          ...(clientRegTurnstileOn && turnstileToken ? { turnstileToken } : {}),
+        }),
+      });
+      if (res.status === 'approved' && res.session) {
+        setSession(res.session);
+        window.history.replaceState({}, '', '/portal');
+        toast(res.message);
+      } else {
+        setRegPendingMsg(res.message);
+        setRegPassword('');
+      }
+    } catch (err) {
+      if (clientRegTurnstileOn) setTurnstileResetKey(k => k + 1);
+      setAuthErr(err instanceof Error ? err.message : 'Registration failed');
     } finally {
       setAuthBusy(false);
     }
@@ -244,15 +329,24 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
     );
   }
 
-  // ---- Portal Login / Magic Link Screen ----
+  // ---- Portal Login / Magic Link / Self-Registration Screen ----
   if (!session) {
+    const portalLogo = toSameOriginApiUrl(authCfg?.workspace?.logoUrl);
+    const pwStrength = evaluatePasswordStrength(regPassword);
+    const canSelfRegister = Boolean(authCfg?.clientRegistration.enabled);
+    const showGooglePortal = Boolean(authCfg?.googleAuth.portalEnabled);
+
     return (
       <div className="auth" style={{ alignItems: 'center', justifyContent: 'center', padding: 20 }}>
-        <div className="panel col" style={{ width: '100%', maxWidth: 420, padding: 28, gap: 16 }}>
+        <div className="panel col" style={{ width: '100%', maxWidth: authTab === 'register' ? 500 : 420, padding: 28, gap: 16 }}>
           <div className="row">
-            <img src="/favicon.svg" alt="" width={26} height={26} style={{ borderRadius: 6 }} />
+            {portalLogo ? (
+              <img src={portalLogo} alt={authCfg?.workspace?.name || APP_NAME} style={{ maxHeight: 34, maxWidth: 130, objectFit: 'contain' }} />
+            ) : (
+              <img src="/favicon.svg" alt="" width={26} height={26} style={{ borderRadius: 6 }} />
+            )}
             <div style={{ marginLeft: 6 }}>
-              <div style={{ fontWeight: 700, fontSize: 16 }}>{APP_NAME} Client Portal</div>
+              <div style={{ fontWeight: 700, fontSize: 16 }}>{authCfg?.workspace?.name || APP_NAME} Client Portal</div>
               <div className="muted" style={{ fontSize: 12 }}>
                 Projects, Proposals, Estimates, Invoices &amp; Contracts
               </div>
@@ -284,13 +378,34 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
             >
               <Sparkles size={13} /> Magic Link
             </button>
+            {canSelfRegister && (
+              <button
+                type="button"
+                className={`btn btn-sm grow ${authTab === 'register' ? 'btn-primary' : 'btn-ghost'}`}
+                onClick={() => {
+                  setAuthTab('register');
+                  setAuthErr(null);
+                }}
+              >
+                <UserPlus size={13} /> Register
+              </button>
+            )}
           </div>
 
           {authErr && (
             <div style={{ padding: '9px 12px', borderRadius: 8, background: 'rgba(178,60,48,0.1)', color: 'var(--red)', fontSize: 13 }}>{authErr}</div>
           )}
 
-          {authTab === 'password' ? (
+          {regPendingMsg && (
+            <div style={{ padding: 14, borderRadius: 10, background: 'rgba(61,142,95,0.1)', border: '1px solid var(--green)', fontSize: 13 }}>
+              <div className="row" style={{ gap: 6, color: 'var(--green)', fontWeight: 700, marginBottom: 4 }}>
+                <CheckCircle2 size={15} /> Registration Submitted
+              </div>
+              <div>{regPendingMsg}</div>
+            </div>
+          )}
+
+          {authTab === 'password' && (
             <form className="col" style={{ gap: 12 }} onSubmit={handlePasswordLogin}>
               <div className="field">
                 <label className="label">Contact Email</label>
@@ -300,17 +415,39 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                 <label className="label">Portal Password</label>
                 <input className="input" type="password" value={password} onChange={e => setPassword(e.target.value)} required />
               </div>
-              <button type="submit" className="btn btn-primary" disabled={authBusy}>
+              {portalLoginTurnstileOn && authCfg && (
+                <TurnstileWidget
+                  siteKey={authCfg.turnstile.siteKey}
+                  action="portal_login"
+                  theme={theme}
+                  appearance={authCfg.turnstile.appearance}
+                  resetKey={turnstileResetKey}
+                  onToken={setTurnstileToken}
+                />
+              )}
+              <button type="submit" className="btn btn-primary" disabled={authBusy || (portalLoginTurnstileOn && !turnstileToken)}>
                 {authBusy ? 'Signing in…' : 'Sign in to Client Portal'}
               </button>
             </form>
-          ) : (
+          )}
+
+          {authTab === 'magic' && (
             <form className="col" style={{ gap: 12 }} onSubmit={handleMagicLinkRequest}>
               <div className="field">
                 <label className="label">Contact Email</label>
                 <input className="input" type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@company.com" required />
               </div>
-              <button type="submit" className="btn btn-primary" disabled={authBusy}>
+              {portalLoginTurnstileOn && authCfg && (
+                <TurnstileWidget
+                  siteKey={authCfg.turnstile.siteKey}
+                  action="portal_login"
+                  theme={theme}
+                  appearance={authCfg.turnstile.appearance}
+                  resetKey={turnstileResetKey}
+                  onToken={setTurnstileToken}
+                />
+              )}
+              <button type="submit" className="btn btn-primary" disabled={authBusy || (portalLoginTurnstileOn && !turnstileToken)}>
                 <Mail size={14} /> {authBusy ? 'Generating link…' : 'Send Magic Sign-In Link'}
               </button>
               {magicMsg && (
@@ -324,6 +461,124 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                 </div>
               )}
             </form>
+          )}
+
+          {authTab === 'register' && (
+            canSelfRegister ? (
+              <form className="col" style={{ gap: 11 }} onSubmit={handleClientRegister}>
+                {authCfg?.clientRegistration.welcomeMessage && (
+                  <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
+                    {authCfg.clientRegistration.welcomeMessage}
+                  </p>
+                )}
+                <div className="row" style={{ gap: 8 }}>
+                  <button
+                    type="button"
+                    className={`btn btn-sm grow ${regType === 'company' ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={() => setRegType('company')}
+                  >
+                    Company / Organization
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm grow ${regType === 'individual' ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={() => setRegType('individual')}
+                  >
+                    Individual Client
+                  </button>
+                </div>
+                {regType === 'company' && (
+                  <div className="field">
+                    <label className="label">Company / Organization Name *</label>
+                    <input className="input" value={regCompany} onChange={e => setRegCompany(e.target.value)} placeholder="Acme Studios Ltd" required />
+                  </div>
+                )}
+                <div className="grid2" style={{ gap: 10 }}>
+                  <div className="field">
+                    <label className="label">First Name *</label>
+                    <input className="input" value={regFirst} onChange={e => setRegFirst(e.target.value)} required />
+                  </div>
+                  <div className="field">
+                    <label className="label">Last Name</label>
+                    <input className="input" value={regLast} onChange={e => setRegLast(e.target.value)} />
+                  </div>
+                </div>
+                <div className="grid2" style={{ gap: 10 }}>
+                  <div className="field">
+                    <label className="label">Email Address *</label>
+                    <input className="input" type="email" value={regEmail} onChange={e => setRegEmail(e.target.value)} required />
+                  </div>
+                  <div className="field">
+                    <label className="label">Phone / WhatsApp</label>
+                    <input className="input" value={regPhone} onChange={e => setRegPhone(e.target.value)} placeholder="+234…" />
+                  </div>
+                </div>
+                {regType === 'company' && (
+                  <div className="field">
+                    <label className="label">Website (optional)</label>
+                    <input className="input" value={regWebsite} onChange={e => setRegWebsite(e.target.value)} placeholder="https://…" />
+                  </div>
+                )}
+                <div className="field">
+                  <label className="label">Password *</label>
+                  <input className="input" type="password" value={regPassword} onChange={e => setRegPassword(e.target.value)} autoComplete="new-password" required />
+                  {regPassword && (
+                    <span className="hint" style={{ color: pwStrength.color }}>
+                      Password strength: {pwStrength.label}
+                    </span>
+                  )}
+                </div>
+                <div className="field">
+                  <label className="label">Project / Inquiry Note (optional)</label>
+                  <textarea className="input" rows={2} value={regNotes} onChange={e => setRegNotes(e.target.value)} placeholder="Tell us briefly how we can help…" />
+                </div>
+                {clientRegTurnstileOn && authCfg && (
+                  <TurnstileWidget
+                    siteKey={authCfg.turnstile.siteKey}
+                    action="client_register"
+                    theme={theme}
+                    appearance={authCfg.turnstile.appearance}
+                    resetKey={turnstileResetKey}
+                    onToken={setTurnstileToken}
+                  />
+                )}
+                <button type="submit" className="btn btn-primary" disabled={authBusy || (clientRegTurnstileOn && !turnstileToken)}>
+                  <UserPlus size={14} />{' '}
+                  {authBusy
+                    ? 'Submitting…'
+                    : authCfg?.clientRegistration.approvalMode === 'auto'
+                      ? 'Create Client Account'
+                      : 'Submit Profile for Approval'}
+                </button>
+              </form>
+            ) : (
+              <div className="muted" style={{ fontSize: 13 }}>
+                Self-registration is currently disabled. Contact your account manager to enable portal access.
+              </div>
+            )
+          )}
+
+          {showGooglePortal && (authTab !== 'register' || authCfg?.clientRegistration.allowGoogleSignup) && (
+            <>
+              <div className="row" style={{ gap: 10, color: 'var(--text-3)', fontSize: 12 }}>
+                <span style={{ flex: 1, height: 1, background: 'var(--border)' }} />
+                <span>or</span>
+                <span style={{ flex: 1, height: 1, background: 'var(--border)' }} />
+              </div>
+              <a
+                href={`/api/v1/auth/google/start?audience=portal&mode=${authTab === 'register' ? 'register' : 'login'}`}
+                className="btn btn-secondary"
+                style={{ justifyContent: 'center', gap: 10 }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="#4285F4" d="M23.52 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46a5.52 5.52 0 0 1-2.4 3.62v3h3.88c2.27-2.09 3.58-5.17 3.58-8.83z" />
+                  <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.88-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.71-4.95H1.28v3.1A12 12 0 0 0 12 24z" />
+                  <path fill="#FBBC05" d="M5.29 14.3A7.2 7.2 0 0 1 4.91 12c0-.8.14-1.57.38-2.3V6.6H1.28a12 12 0 0 0 0 10.8l4.01-3.1z" />
+                  <path fill="#EA4335" d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.6l4.01 3.1C6.23 6.86 8.88 4.75 12 4.75z" />
+                </svg>
+                {authTab === 'register' ? 'Sign up with Google' : 'Continue with Google'}
+              </a>
+            </>
           )}
 
           <div className="muted" style={{ fontSize: 12, textAlign: 'center', paddingTop: 6, borderTop: '1px solid var(--border)' }}>

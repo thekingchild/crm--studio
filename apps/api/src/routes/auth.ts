@@ -6,6 +6,7 @@ import type { Env } from '../config/env.js';
 import { createRequireAuth, extractSessionToken, SESSION_COOKIE_NAME, type AuthContextVariables } from '../middleware/auth.js';
 import { AuthError, type AuthService } from '../services/auth-service.js';
 import type { NotificationService } from '../services/notification-service.js';
+import { SecurityAccessError, type SecurityAccessService } from '../services/security-access-service.js';
 
 function handleRouteError(c: Context, err: unknown) {
   if (err instanceof z.ZodError) {
@@ -16,14 +17,19 @@ function handleRouteError(c: Context, err: unknown) {
     }
     return c.json({ error: err.issues[0]?.message ?? 'Validation failed', code: 'VALIDATION_ERROR', fieldErrors }, 400);
   }
-  if (err instanceof AuthError) {
+  if (err instanceof AuthError || err instanceof SecurityAccessError) {
     return c.json({ error: err.message, code: err.code }, err.status);
   }
   console.error('[crm-studio/api] Unhandled auth error:', err);
   return c.json({ error: 'Internal server error', code: 'INTERNAL_ERROR' }, 500);
 }
 
-export function createAuthRoutes(authService: AuthService, env: Env, notificationService?: NotificationService) {
+export function createAuthRoutes(
+  authService: AuthService,
+  env: Env,
+  notificationService?: NotificationService,
+  securityService?: SecurityAccessService,
+) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
   const isProd = env.NODE_ENV === 'production';
@@ -64,8 +70,12 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
   router.post('/login', async c => {
     try {
       const body = loginSchema.parse(await c.req.json());
+      const clientIp = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? c.req.header('x-real-ip');
+      if (securityService) {
+        await securityService.assertTurnstileVerified('staffLogin', body.turnstileToken, 'staff_login', clientIp);
+      }
       const result = await authService.login(body, {
-        ipAddress: c.req.header('x-forwarded-for') ?? c.req.header('x-real-ip'),
+        ipAddress: clientIp,
         userAgent: c.req.header('user-agent'),
       });
       writeSessionCookie(c, result.sessionToken, result.expiresAt);
@@ -127,6 +137,10 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
   router.post('/forgot-password', async c => {
     try {
       const body = forgotPasswordSchema.parse(await c.req.json());
+      const clientIp = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? c.req.header('x-real-ip');
+      if (securityService) {
+        await securityService.assertTurnstileVerified('staffForgotPassword', body.turnstileToken, 'forgot_password', clientIp);
+      }
       const { resetToken, workspaceId, userName } = await authService.requestPasswordReset(body.email);
       let emailDispatched = false;
       if (resetToken && workspaceId && notificationService) {

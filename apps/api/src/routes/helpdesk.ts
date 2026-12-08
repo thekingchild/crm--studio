@@ -26,6 +26,7 @@ import { createRequireAuth, requirePermission, type AuthContextVariables } from 
 import type { AuthService } from '../services/auth-service.js';
 import { HelpdeskError, type HelpdeskStore } from '../services/helpdesk-store.js';
 import type { NotificationService } from '../services/notification-service.js';
+import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handleHelpdeskError(c: Context, err: unknown) {
   if (err instanceof HelpdeskError) {
@@ -99,7 +100,12 @@ export function createPublicKbRoutes(helpdeskStore: HelpdeskStore) {
   return router;
 }
 
-export function createHelpdeskRoutes(authService: AuthService, helpdeskStore: HelpdeskStore, notificationService?: NotificationService) {
+export function createHelpdeskRoutes(
+  authService: AuthService,
+  helpdeskStore: HelpdeskStore,
+  notificationService?: NotificationService,
+  webhookDispatcher?: WebhookDispatcher,
+) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
 
@@ -220,6 +226,13 @@ export function createHelpdeskRoutes(authService: AuthService, helpdeskStore: He
         contactId: ticket.contactId,
       });
     }
+    await webhookDispatcher?.emit(workspace.id, 'ticket.created', {
+      ticketId: ticket.id,
+      ticketNumber: ticket.ticketNumber,
+      subject: ticket.subject,
+      customerId: ticket.customerId,
+      priority: ticket.priority,
+    });
     return c.json({ ticket }, 201);
   });
 
@@ -281,6 +294,13 @@ export function createHelpdeskRoutes(authService: AuthService, helpdeskStore: He
         });
       }
     }
+
+    await webhookDispatcher?.emit(workspace.id, 'ticket.replied', {
+      ticketId: c.req.param('id'),
+      replyId: reply.id,
+      authorType: reply.authorType,
+      isInternal: parsed.data.isInternal,
+    });
 
     return c.json({ reply }, 201);
   });

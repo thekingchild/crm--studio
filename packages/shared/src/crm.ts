@@ -164,6 +164,7 @@ export const publicWebLeadSubmitSchema = z.object({
   email: z.string().trim().email('Valid email is required'),
   phone: z.string().trim().max(40).optional().default(''),
   notes: z.string().max(4000).optional().default(''),
+  turnstileToken: z.string().max(2048).optional(),
 });
 
 export const startTimerSchema = z.object({

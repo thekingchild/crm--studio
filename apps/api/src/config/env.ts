@@ -22,6 +22,11 @@ const envSchema = z.object({
   AUTO_MIGRATE: booleanEnv.optional(),
   SESSION_SECRET: z.string().default('dev-session-secret-change-in-production'),
   ENCRYPTION_KEY: z.string().default('dev-encryption-key-change-in-production'),
+  GOOGLE_CLIENT_ID: z.string().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().optional(),
+  TURNSTILE_SITE_KEY: z.string().optional(),
+  TURNSTILE_SECRET_KEY: z.string().optional(),
+  TURNSTILE_HOSTNAMES: z.string().optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

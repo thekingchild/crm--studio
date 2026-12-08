@@ -80,6 +80,7 @@ export const contacts = pgTable(
     isPrimary: boolean('is_primary').default(false).notNull(),
     portalEnabled: boolean('portal_enabled').default(false).notNull(),
     portalPasswordHash: text('portal_password_hash'),
+    googleSub: text('google_sub'),
     portalPermissionsJson: jsonb('portal_permissions_json').$type<Record<string, boolean>>().default({}).notNull(),
     emailOptIn: boolean('email_opt_in').default(true).notNull(),
     whatsappOptIn: boolean('whatsapp_opt_in').default(true).notNull(),
@@ -323,6 +324,44 @@ export const expenses = pgTable(
   ],
 );
 
+export const clientRegistrations = pgTable(
+  'client_registrations',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    status: text('status').default('pending').notNull(), // pending | approved | rejected
+    accountType: text('account_type').default('company').notNull(), // company | individual
+    companyName: text('company_name').default('').notNull(),
+    firstName: text('first_name').notNull(),
+    lastName: text('last_name').default('').notNull(),
+    email: text('email').notNull(),
+    phone: text('phone').default('').notNull(),
+    whatsappPhone: text('whatsapp_phone').default('').notNull(),
+    website: text('website').default('').notNull(),
+    taxId: text('tax_id').default('').notNull(),
+    addressJson: jsonb('address_json').$type<Record<string, string>>().default({}).notNull(),
+    notes: text('notes').default('').notNull(),
+    passwordHash: text('password_hash').notNull(),
+    googleSub: text('google_sub'),
+    customerId: uuid('customer_id').references(() => customers.id, { onDelete: 'set null' }),
+    contactId: uuid('contact_id').references(() => contacts.id, { onDelete: 'set null' }),
+    reviewedById: uuid('reviewed_by_id').references(() => users.id, { onDelete: 'set null' }),
+    reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+    rejectionReason: text('rejection_reason'),
+    ipAddress: text('ip_address'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [
+    index('client_registrations_workspace_idx').on(table.workspaceId),
+    index('client_registrations_ws_status_idx').on(table.workspaceId, table.status),
+    index('client_registrations_ws_email_idx').on(table.workspaceId, table.email),
+  ],
+);
+
+export type ClientRegistrationRow = typeof clientRegistrations.$inferSelect;
 export type CustomerGroup = typeof customerGroups.$inferSelect;
 export type Customer = typeof customers.$inferSelect;
 export type Contact = typeof contacts.$inferSelect;

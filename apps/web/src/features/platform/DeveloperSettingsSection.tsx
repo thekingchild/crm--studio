@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Bot, Check, Copy, ExternalLink, KeyRound, Plus, RefreshCw, Send, Trash2, Webhook } from 'lucide-react';
+import { Activity, Bot, Check, Copy, ExternalLink, Eye, KeyRound, Plus, RefreshCw, Send, Trash2, Webhook, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import {
   PERMISSIONS,
+  WEBHOOK_EVENT_GROUPS,
   WEBHOOK_EVENT_TYPES,
   type ApiKeyDto,
   type AuditLogDto,
@@ -47,11 +48,14 @@ const PRESET_SCOPES: Record<string, Permission[]> = {
 
 export function DeveloperSettingsSection() {
   const { can } = useAuth();
-  const canManage = can('api_keys:manage');
+  const canManageKeys = can('api_keys:manage');
+  const canManageWebhooks = can('webhooks:manage') || can('api_keys:manage');
+  const canManage = canManageKeys || canManageWebhooks;
   const { toast } = useToast();
   const qc = useQueryClient();
 
-  const [tab, setTab] = useState<'keys' | 'webhooks' | 'mcp' | 'audit'>('keys');
+  const [tab, setTab] = useState<'keys' | 'webhooks' | 'mcp' | 'audit'>(canManageKeys ? 'keys' : 'webhooks');
+  const [inspectDelivery, setInspectDelivery] = useState<WebhookDeliveryDto | null>(null);
 
   // API Key creation state
   const [keyName, setKeyName] = useState('');
@@ -63,7 +67,16 @@ export function DeveloperSettingsSection() {
   const [whName, setWhName] = useState('');
   const [whUrl, setWhUrl] = useState('');
   const [whDesc, setWhDesc] = useState('');
-  const [whEvents, setWhEvents] = useState<WebhookEventType[]>(['invoice.paid', 'estimate.accepted', 'proposal.accepted', 'lead.created', 'task.completed']);
+  const [whEvents, setWhEvents] = useState<WebhookEventType[]>([
+    'invoice.created',
+    'invoice.paid',
+    'payment.succeeded',
+    'estimate.created',
+    'estimate.accepted',
+    'credit_note.created',
+    'customer.created',
+    'contact.created',
+  ]);
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
 
   const [auditFilter, setAuditFilter] = useState<string>('mcp_agent');
@@ -442,20 +455,56 @@ export function DeveloperSettingsSection() {
                 </div>
               </div>
               <div className="field">
-                <label className="label">Subscribed events (leave empty for all events)</label>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  {WEBHOOK_EVENT_TYPES.map(ev => {
-                    const active = whEvents.includes(ev);
+                <div className="row" style={{ gap: 8, marginBottom: 6 }}>
+                  <label className="label" style={{ margin: 0 }}>
+                    Subscribed events ({whEvents.length === 0 ? 'All events' : `${whEvents.length} selected`})
+                  </label>
+                  <span className="sp" />
+                  <button type="button" className="link" style={{ fontSize: 11.5 }} onClick={() => setWhEvents([...WEBHOOK_EVENT_TYPES])}>
+                    Select all
+                  </button>
+                  <button type="button" className="link" style={{ fontSize: 11.5 }} onClick={() => setWhEvents([])}>
+                    Clear (All events)
+                  </button>
+                </div>
+                <div className="col" style={{ gap: 8 }}>
+                  {WEBHOOK_EVENT_GROUPS.map(grp => {
+                    const allIn = grp.events.every(ev => whEvents.includes(ev));
                     return (
-                      <button
-                        key={ev}
-                        type="button"
-                        onClick={() => toggleEvent(ev)}
-                        className={`badge ${active ? 'green' : ''}`}
-                        style={{ cursor: 'pointer', border: '1px solid var(--border)' }}
-                      >
-                        {active && <Check size={11} />} {ev}
-                      </button>
+                      <div key={grp.group} style={{ padding: '8px 10px', borderRadius: 8, background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+                        <div className="row" style={{ marginBottom: 6 }}>
+                          <strong style={{ fontSize: 11.5 }}>{grp.group}</strong>
+                          <span className="sp" />
+                          <button
+                            type="button"
+                            className="link"
+                            style={{ fontSize: 11 }}
+                            onClick={() =>
+                              setWhEvents(prev =>
+                                allIn ? prev.filter(e => !grp.events.includes(e)) : Array.from(new Set([...prev, ...grp.events])),
+                              )
+                            }
+                          >
+                            {allIn ? 'Clear' : 'All'}
+                          </button>
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                          {grp.events.map(ev => {
+                            const active = whEvents.includes(ev);
+                            return (
+                              <button
+                                key={ev}
+                                type="button"
+                                onClick={() => toggleEvent(ev)}
+                                className={`badge ${active ? 'green' : ''}`}
+                                style={{ cursor: 'pointer', border: '1px solid var(--border)' }}
+                              >
+                                {active && <Check size={11} />} {ev}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
@@ -564,11 +613,16 @@ export function DeveloperSettingsSection() {
                         <span className={`badge ${d.status === 'succeeded' ? 'green' : 'red'}`}>{d.status}</span>
                       </td>
                       <td>
-                        {d.status !== 'succeeded' && (
-                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => retryDeliveryMut.mutate(d.id)}>
-                            <RefreshCw size={12} /> Retry
+                        <div className="row" style={{ gap: 6, justifyContent: 'center' }}>
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setInspectDelivery(d)}>
+                            <Eye size={12} /> Payload
                           </button>
-                        )}
+                          {d.status !== 'succeeded' && (
+                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => retryDeliveryMut.mutate(d.id)}>
+                              <RefreshCw size={12} /> Retry
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -664,6 +718,46 @@ export function DeveloperSettingsSection() {
             </table>
           )}
         </section>
+      )}
+      {inspectDelivery && (
+        <div className="modal-wrap">
+          <div className="scrim" onClick={() => setInspectDelivery(null)} />
+          <div className="modal fx-modal" style={{ maxWidth: 680, width: '92vw' }}>
+            <div className="modal-h">
+              <h2>Webhook Delivery — {inspectDelivery.eventType}</h2>
+              <button type="button" className="ibtn ibtn-sm" onClick={() => setInspectDelivery(null)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="modal-b col" style={{ gap: 12 }}>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap', fontSize: 12.5 }}>
+                <span className={`badge ${inspectDelivery.status === 'succeeded' ? 'green' : 'red'}`}>{inspectDelivery.status}</span>
+                <span>HTTP {inspectDelivery.statusCode ?? '—'}</span>
+                <span className="faint">Attempts: {inspectDelivery.attempts}</span>
+                <span className="faint">Event ID: {inspectDelivery.eventId}</span>
+              </div>
+              {inspectDelivery.errorMessage && (
+                <div style={{ padding: 10, borderRadius: 8, background: 'rgba(178,60,48,0.08)', color: 'var(--red)', fontSize: 12.5 }}>
+                  {inspectDelivery.errorMessage}
+                </div>
+              )}
+              <div>
+                <div className="label">JSON Payload Sent</div>
+                <pre style={{ margin: 0, padding: 12, borderRadius: 8, background: 'var(--surface-2)', fontSize: 12, maxHeight: 280, overflow: 'auto' }}>
+                  {JSON.stringify(inspectDelivery.payloadJson, null, 2)}
+                </pre>
+              </div>
+              {inspectDelivery.responseBody && (
+                <div>
+                  <div className="label">Response Body</div>
+                  <pre style={{ margin: 0, padding: 12, borderRadius: 8, background: 'var(--surface-2)', fontSize: 12, maxHeight: 140, overflow: 'auto' }}>
+                    {inspectDelivery.responseBody}
+                  </pre>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </>
   );

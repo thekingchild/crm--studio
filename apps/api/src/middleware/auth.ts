@@ -1,6 +1,6 @@
 import { getCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
-import { hasPermission, type AuthSessionPayload, type Permission } from '@crm-studio/shared';
+import { hasAnyPermission, hasPermission, type AuthSessionPayload, type Permission } from '@crm-studio/shared';
 import type { AuthService } from '../services/auth-service.js';
 
 export const SESSION_COOKIE_NAME = 'crm_studio_session';
@@ -74,6 +74,27 @@ export function requirePermission(permission: Permission) {
         error: `Missing required permission: ${permission}`,
         code: 'FORBIDDEN',
         requiredPermission: permission,
+      },
+      403,
+    );
+  });
+}
+
+export function requireAnyPermission(...permissions: Permission[]) {
+  return createMiddleware<{ Variables: AuthContextVariables }>(async (c, next) => {
+    const auth = c.get('auth');
+    if (!auth) {
+      return c.json({ error: 'Authentication required', code: 'UNAUTHENTICATED' }, 401);
+    }
+    if (auth.user.role.key === 'owner' || hasAnyPermission(auth.user.role.permissions, permissions)) {
+      await next();
+      return;
+    }
+    return c.json(
+      {
+        error: `Missing required permission: ${permissions.join(' or ')}`,
+        code: 'FORBIDDEN',
+        requiredPermission: permissions[0],
       },
       403,
     );
