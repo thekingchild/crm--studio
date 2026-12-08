@@ -1,5 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
+import { applyListQuery, parseListQuery } from '../lib/pagination.js';
 import {
   PAYMENT_PROVIDERS,
   approveOfflinePaymentSchema,
@@ -199,13 +200,21 @@ export function createPaymentRoutes(
 
   router.get('/payments', requirePermission('payments:read'), async c => {
     const { workspace } = c.get('auth');
-    const payments = await paymentService.listPayments(workspace.id, {
+    const all = await paymentService.listPayments(workspace.id, {
       invoiceId: c.req.query('invoiceId') || undefined,
       customerId: c.req.query('customerId') || undefined,
       status: c.req.query('status') || undefined,
       provider: c.req.query('provider') || undefined,
     });
-    return c.json({ payments });
+    const { items, meta } = applyListQuery(all, parseListQuery(c), {
+      searchFields: p => [p.receiptNumber, p.reference, p.providerTransactionId, p.customerName, p.invoiceNumber, p.provider, p.status],
+      sortAccessors: {
+        paymentDate: p => p.paymentDate,
+        createdAt: p => p.createdAt,
+        amountMinor: p => p.amountMinor,
+      },
+    });
+    return c.json({ payments: items, meta });
   });
 
   router.get('/payments/activity', requirePermission('payments:read'), async c => {

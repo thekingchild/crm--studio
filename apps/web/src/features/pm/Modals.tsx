@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { FolderKanban, Plus, Search, Users, X } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { Building2, FileSignature, FileSpreadsheet, FileText, FolderKanban, LifeBuoy, Plus, Receipt, Search, TrendingUp, Users, X } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   PROJECT_BILLING_TYPES,
   PROJECT_COLORS,
@@ -453,6 +453,32 @@ function InviteMemberModal({ onClose }: { onClose: () => void }) {
   );
 }
 
+interface GlobalSearchItem {
+  id: string;
+  entityType: 'project' | 'task' | 'customer' | 'lead' | 'invoice' | 'estimate' | 'proposal' | 'contract' | 'ticket';
+  title: string;
+  subtitle: string;
+  badge?: string;
+  route: string;
+  params: Record<string, string>;
+}
+
+interface GlobalSearchResponse {
+  query: string;
+  total: number;
+  groups: Record<string, GlobalSearchItem[]>;
+}
+
+const SEARCH_GROUP_META: Array<{ key: string; label: string; icon: typeof Search }> = [
+  { key: 'customers', label: 'Customers', icon: Building2 },
+  { key: 'leads', label: 'Leads', icon: TrendingUp },
+  { key: 'invoices', label: 'Invoices', icon: Receipt },
+  { key: 'estimates', label: 'Estimates', icon: FileSpreadsheet },
+  { key: 'proposals', label: 'Proposals', icon: FileText },
+  { key: 'contracts', label: 'Contracts', icon: FileSignature },
+  { key: 'tickets', label: 'Helpdesk Tickets', icon: LifeBuoy },
+];
+
 export function CommandPalette({
   open,
   data,
@@ -469,6 +495,20 @@ export function CommandPalette({
   onOpenModal: (modal: ActiveModal) => void;
 }) {
   const [q, setQ] = useState('');
+  const [debouncedQ, setDebouncedQ] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQ(q.trim()), 160);
+    return () => clearTimeout(timer);
+  }, [q]);
+
+  const searchQuery = useQuery<GlobalSearchResponse>({
+    queryKey: ['global-search', debouncedQ],
+    queryFn: () => apiFetch(`/api/v1/search?q=${encodeURIComponent(debouncedQ)}&limit=6`),
+    enabled: open && debouncedQ.length >= 1,
+    staleTime: 15_000,
+  });
+
   if (!open) return null;
 
   const query = q.trim().toLowerCase();
@@ -479,8 +519,10 @@ export function CommandPalette({
     .filter(t => !t.isArchived && (!query || t.title.toLowerCase().includes(query) || t.key.toLowerCase().includes(query)))
     .slice(0, 6);
 
+  const remoteGroups = searchQuery.data?.groups ?? {};
+
   return (
-    <div className="modal-wrap" style={{ alignItems: 'flex-start', paddingTop: '12vh' }}>
+    <div className="modal-wrap" style={{ alignItems: 'flex-start', paddingTop: '10vh' }}>
       <div className="scrim" onClick={onClose} />
       <div className="pal fx-modal" role="dialog" aria-label="Command palette">
         <div className="row" style={{ padding: '10px 14px', borderBottom: '1px solid var(--divider)', gap: 8 }}>
@@ -488,48 +530,89 @@ export function CommandPalette({
           <input
             className="input grow"
             style={{ border: 'none', background: 'transparent', padding: 0 }}
-            placeholder="Jump to a project, task, or run a command…"
+            placeholder="Search customers, invoices (INV-…), leads, tickets, projects, tasks…"
             value={q}
             onChange={e => setQ(e.target.value)}
             autoFocus
           />
-          <button type="button" className="ibtn ibtn-xs" onClick={onClose}>
+          {searchQuery.isFetching && (
+            <span className="faint" style={{ fontSize: 11.5 }}>
+              Searching…
+            </span>
+          )}
+          <button type="button" className="ibtn ibtn-xs" onClick={onClose} aria-label="Close search">
             <X size={14} />
           </button>
         </div>
 
-        <div className="col" style={{ maxHeight: 360, overflowY: 'auto', padding: 8, gap: 4 }}>
-          <div className="sgroup-h">Quick actions</div>
-          <button
-            type="button"
-            className="sitem"
-            onClick={() => {
-              onClose();
-              onOpenModal({ type: 'newTask' });
-            }}
-          >
-            <Plus size={15} /> Create new task
-          </button>
-          <button
-            type="button"
-            className="sitem"
-            onClick={() => {
-              onClose();
-              onOpenModal({ type: 'newProject' });
-            }}
-          >
-            <FolderKanban size={15} /> Create new project
-          </button>
-          <button
-            type="button"
-            className="sitem"
-            onClick={() => {
-              onClose();
-              onOpenModal({ type: 'inviteMember' });
-            }}
-          >
-            <Users size={15} /> Invite team member
-          </button>
+        <div className="col" style={{ maxHeight: 440, overflowY: 'auto', padding: 8, gap: 4 }}>
+          {!query && (
+            <>
+              <div className="sgroup-h">Quick actions</div>
+              <button
+                type="button"
+                className="sitem"
+                onClick={() => {
+                  onClose();
+                  onOpenModal({ type: 'newTask' });
+                }}
+              >
+                <Plus size={15} /> Create new task
+              </button>
+              <button
+                type="button"
+                className="sitem"
+                onClick={() => {
+                  onClose();
+                  onOpenModal({ type: 'newProject' });
+                }}
+              >
+                <FolderKanban size={15} /> Create new project
+              </button>
+              <button
+                type="button"
+                className="sitem"
+                onClick={() => {
+                  onClose();
+                  onOpenModal({ type: 'inviteMember' });
+                }}
+              >
+                <Users size={15} /> Invite team member
+              </button>
+            </>
+          )}
+
+          {debouncedQ.length >= 1 &&
+            SEARCH_GROUP_META.map(group => {
+              const items = remoteGroups[group.key] ?? [];
+              if (items.length === 0) return null;
+              const Icon = group.icon;
+              return (
+                <div key={group.key}>
+                  <div className="sgroup-h" style={{ marginTop: 8 }}>
+                    {group.label}
+                  </div>
+                  {items.map(item => (
+                    <button
+                      key={`${item.entityType}-${item.id}`}
+                      type="button"
+                      className="sitem"
+                      onClick={() => {
+                        onNavigate(item.route, item.params);
+                        onClose();
+                      }}
+                    >
+                      <Icon size={14} />
+                      <span className="trunc">{item.title}</span>
+                      <span className="faint trunc" style={{ fontSize: 11.5, marginLeft: 6 }}>
+                        {item.subtitle}
+                      </span>
+                      {item.badge && <span className="ct">{item.badge}</span>}
+                    </button>
+                  ))}
+                </div>
+              );
+            })}
 
           {matchedProjects.length > 0 && (
             <>
@@ -575,6 +658,16 @@ export function CommandPalette({
               ))}
             </>
           )}
+
+          {debouncedQ.length >= 1 &&
+            !searchQuery.isFetching &&
+            matchedProjects.length === 0 &&
+            matchedTasks.length === 0 &&
+            (searchQuery.data?.total ?? 0) === 0 && (
+              <div style={{ padding: '20px 12px', textAlign: 'center', fontSize: 13, color: 'var(--text-3)' }}>
+                No matching customers, invoices, leads, tickets, projects, or tasks for “{debouncedQ}”.
+              </div>
+            )}
         </div>
       </div>
     </div>

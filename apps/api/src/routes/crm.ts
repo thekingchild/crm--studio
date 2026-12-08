@@ -1,5 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
+import { applyListQuery, parseListQuery } from '../lib/pagination.js';
 import {
   convertLeadSchema,
   createContactSchema,
@@ -81,7 +82,16 @@ export function createCrmRoutes(authService: AuthService, crmStore: CrmStore, we
   // Customers & Customer 360
   router.get('/customers', requirePermission('customers:read'), async c => {
     const { workspace } = c.get('auth');
-    return c.json({ customers: await crmStore.listCustomers(workspace.id) });
+    const all = await crmStore.listCustomers(workspace.id);
+    const { items, meta } = applyListQuery(all, parseListQuery(c), {
+      searchFields: r => [r.companyName, r.code, r.email, r.phone, r.whatsappPhone, r.website, r.taxId, r.status, r.notes],
+      sortAccessors: {
+        companyName: r => r.companyName,
+        status: r => r.status,
+        createdAt: r => r.createdAt,
+      },
+    });
+    return c.json({ customers: items, meta });
   });
 
   router.get('/customers/:id', requirePermission('customers:read'), async c => {
@@ -355,7 +365,16 @@ export function createCrmRoutes(authService: AuthService, crmStore: CrmStore, we
     const { workspace } = c.get('auth');
     const projectId = c.req.query('projectId');
     const customerId = c.req.query('customerId');
-    return c.json({ expenses: await crmStore.listExpenses(workspace.id, { projectId, customerId }) });
+    const all = await crmStore.listExpenses(workspace.id, { projectId, customerId });
+    const { items, meta } = applyListQuery(all, parseListQuery(c), {
+      searchFields: e => [e.title, e.reference, e.paymentMode, e.notes, e.currency],
+      sortAccessors: {
+        expenseDate: e => e.expenseDate,
+        amountMinor: e => e.amountMinor,
+        title: e => e.title,
+      },
+    });
+    return c.json({ expenses: items, meta });
   });
 
   router.post('/expenses', requirePermission('expenses:write'), async c => {

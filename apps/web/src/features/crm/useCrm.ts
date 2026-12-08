@@ -36,10 +36,18 @@ export interface PipelineResponse {
   forms: WebToLeadFormDto[];
 }
 
-export function useCustomers() {
-  return useQuery<{ customers: CustomerDto[] }>({
-    queryKey: ['crm-customers'],
-    queryFn: () => apiFetch('/api/v1/customers'),
+export function useCustomers(opts?: { search?: string; page?: number; pageSize?: number }) {
+  const qs = new URLSearchParams();
+  if (opts?.search) qs.set('search', opts.search);
+  if (opts?.page) qs.set('page', String(opts.page));
+  if (opts?.pageSize) qs.set('pageSize', String(opts.pageSize));
+  const query = qs.toString();
+  return useQuery<{
+    customers: CustomerDto[];
+    meta?: { total: number; page: number; pageSize: number; totalPages: number; hasMore: boolean };
+  }>({
+    queryKey: ['crm-customers', opts ?? {}],
+    queryFn: () => apiFetch(`/api/v1/customers${query ? `?${query}` : ''}`),
   });
 }
 

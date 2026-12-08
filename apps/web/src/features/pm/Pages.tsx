@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   CreditCard,
   Database,
+  FileSpreadsheet,
   FolderKanban,
   Inbox,
   KeyRound,
@@ -26,7 +27,7 @@ import {
   Users,
   Webhook,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react';
 import { CURRENCY_META, type WorkspaceBootstrapPayload } from '@crm-studio/shared';
 import {
   Avatar,
@@ -43,14 +44,18 @@ import {
 } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
-import { BillingSettingsSection } from '../billing/BillingSettingsSection.js';
-import { NotificationSettingsSection } from '../notifications/NotificationSettingsSection.js';
-import { PaymentSettingsSection } from '../payments/PaymentSettingsSection.js';
-import { DeveloperSettingsSection } from '../platform/DeveloperSettingsSection.js';
-import { PerfexMigrationSection } from '../platform/PerfexMigrationSection.js';
 import type { ActiveModal } from './Modals.js';
 import { ListView, TableView } from './ProjectViews.js';
 import { BOOTSTRAP_KEY, usePmMutations } from './useWorkspace.js';
+
+const BillingSettingsSection = lazy(() => import('../billing/BillingSettingsSection.js').then(m => ({ default: m.BillingSettingsSection })));
+const NotificationSettingsSection = lazy(() =>
+  import('../notifications/NotificationSettingsSection.js').then(m => ({ default: m.NotificationSettingsSection })),
+);
+const PaymentSettingsSection = lazy(() => import('../payments/PaymentSettingsSection.js').then(m => ({ default: m.PaymentSettingsSection })));
+const DataTransferSection = lazy(() => import('../platform/DataTransferSection.js').then(m => ({ default: m.DataTransferSection })));
+const DeveloperSettingsSection = lazy(() => import('../platform/DeveloperSettingsSection.js').then(m => ({ default: m.DeveloperSettingsSection })));
+const PerfexMigrationSection = lazy(() => import('../platform/PerfexMigrationSection.js').then(m => ({ default: m.PerfexMigrationSection })));
 
 export const ACCENT_SWATCHES = [
   { key: 'indigo', label: 'Indigo', l: '#4b5bd6', d: '#8e9af3' },
@@ -742,25 +747,54 @@ export function ArchivePage({ data }: { data: WorkspaceBootstrapPayload }) {
   );
 }
 
+export type SettingsSectionKey = 'workspace' | 'appearance' | 'security' | 'billing' | 'integrations' | 'notifications' | 'developer' | 'data' | 'migration';
+
+const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionKey>([
+  'workspace',
+  'appearance',
+  'security',
+  'billing',
+  'integrations',
+  'notifications',
+  'developer',
+  'data',
+  'migration',
+]);
+
 export function SettingsPage({
   data,
   theme,
   accent,
+  initialSection,
+  onSectionChange,
   onChangeTheme,
   onChangeAccent,
 }: {
   data: WorkspaceBootstrapPayload;
   theme: ThemeMode;
   accent: AccentKey;
+  initialSection?: string;
+  onSectionChange?: (section: SettingsSectionKey) => void;
   onChangeTheme: (t: ThemeMode) => void;
   onChangeAccent: (a: AccentKey) => void;
 }) {
   const { session, can, refresh } = useAuth();
   const { toast } = useToast();
   const mut = usePmMutations();
-  const [sec, setSec] = useState<'workspace' | 'appearance' | 'security' | 'billing' | 'integrations' | 'notifications' | 'developer' | 'migration'>(
-    'workspace',
-  );
+  const resolvedInitial: SettingsSectionKey =
+    initialSection && VALID_SETTINGS_SECTIONS.has(initialSection as SettingsSectionKey) ? (initialSection as SettingsSectionKey) : 'workspace';
+  const [sec, setSecState] = useState<SettingsSectionKey>(resolvedInitial);
+
+  useEffect(() => {
+    if (initialSection && VALID_SETTINGS_SECTIONS.has(initialSection as SettingsSectionKey)) {
+      setSecState(initialSection as SettingsSectionKey);
+    }
+  }, [initialSection]);
+
+  function setSec(next: SettingsSectionKey) {
+    setSecState(next);
+    onSectionChange?.(next);
+  }
 
   // Workspace form
   const [wsName, setWsName] = useState(data.workspace.name);
@@ -893,6 +927,9 @@ export function SettingsPage({
         <div className="gh">Developer & Migration</div>
         <button type="button" className={`sitem ${sec === 'developer' ? 'on' : ''}`} onClick={() => setSec('developer')}>
           <Webhook size={15} /> API, Webhooks & MCP
+        </button>
+        <button type="button" className={`sitem ${sec === 'data' ? 'on' : ''}`} onClick={() => setSec('data')}>
+          <FileSpreadsheet size={15} /> CSV Import & Export
         </button>
         <button type="button" className={`sitem ${sec === 'migration' ? 'on' : ''}`} onClick={() => setSec('migration')}>
           <Database size={15} /> PerfexCRM Import
@@ -1107,15 +1144,25 @@ export function SettingsPage({
             </>
           )}
 
-          {sec === 'billing' && <BillingSettingsSection />}
+          <Suspense
+            fallback={
+              <div className="muted" style={{ padding: 16 }}>
+                Loading section…
+              </div>
+            }
+          >
+            {sec === 'billing' && <BillingSettingsSection />}
 
-          {sec === 'integrations' && <PaymentSettingsSection />}
+            {sec === 'integrations' && <PaymentSettingsSection />}
 
-          {sec === 'notifications' && <NotificationSettingsSection />}
+            {sec === 'notifications' && <NotificationSettingsSection />}
 
-          {sec === 'developer' && <DeveloperSettingsSection />}
+            {sec === 'developer' && <DeveloperSettingsSection />}
 
-          {sec === 'migration' && <PerfexMigrationSection />}
+            {sec === 'data' && <DataTransferSection />}
+
+            {sec === 'migration' && <PerfexMigrationSection />}
+          </Suspense>
         </div>
       </div>
     </div>

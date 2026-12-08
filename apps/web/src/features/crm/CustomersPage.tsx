@@ -34,6 +34,7 @@ import {
   type NotificationDeliveryLogDto,
   type PortalPermissionsMap,
 } from '@crm-studio/shared';
+import { PaginationBar } from '../../components/PaginationBar.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
@@ -45,11 +46,13 @@ import { useCrmMutations, useCustomer360, useCustomers, useCustomFields } from '
 
 export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCurrency: string; onSelectCustomer: (id: string) => void }) {
   const { can } = useAuth();
-  const customersQuery = useCustomers();
+  const [q, setQ] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const customersQuery = useCustomers({ search: q.trim() || undefined, page, pageSize });
   const customFieldsQuery = useCustomFields('customer');
   const mut = useCrmMutations();
 
-  const [q, setQ] = useState('');
   const [showNew, setShowNew] = useState(false);
   const [showFields, setShowFields] = useState(false);
 
@@ -70,13 +73,8 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
   const [cfKey, setCfKey] = useState('');
   const [cfType, setCfType] = useState<'text' | 'number' | 'date' | 'url'>('text');
 
-  const customers = (customersQuery.data?.customers ?? []).filter(
-    c =>
-      !q ||
-      c.companyName.toLowerCase().includes(q.toLowerCase()) ||
-      c.email.toLowerCase().includes(q.toLowerCase()) ||
-      c.code.toLowerCase().includes(q.toLowerCase()),
-  );
+  const customers = customersQuery.data?.customers ?? [];
+  const meta = customersQuery.data?.meta;
 
   function submitCustomer(e: FormEvent) {
     e.preventDefault();
@@ -132,7 +130,19 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
           <p>{customers.length} client organizations & individuals</p>
         </div>
         <div className="acts">
-          <input className="input" style={{ width: 220 }} placeholder="Search customers…" value={q} onChange={e => setQ(e.target.value)} />
+          <input
+            className="input"
+            style={{ width: 220 }}
+            placeholder="Search customers…"
+            value={q}
+            onChange={e => {
+              setQ(e.target.value);
+              setPage(1);
+            }}
+          />
+          <a href="/api/v1/data/export/customers" download className="btn btn-secondary">
+            <Download size={14} /> Export CSV
+          </a>
           {can('workspace:manage') && (
             <button type="button" className="btn btn-secondary" onClick={() => setShowFields(true)}>
               <SlidersHorizontal size={14} /> Custom fields
@@ -211,6 +221,16 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
               ))}
             </tbody>
           </table>
+          {meta && (
+            <PaginationBar
+              meta={meta}
+              onPageChange={setPage}
+              onPageSizeChange={sz => {
+                setPageSize(sz);
+                setPage(1);
+              }}
+            />
+          )}
         </div>
       )}
 

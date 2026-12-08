@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { applyListQuery, parseListQuery } from '../lib/pagination.js';
 import {
   acceptProposalSchema,
   convertProposalSchema,
@@ -83,11 +84,18 @@ export function createEngagementRoutes(
   // ---- 5.1 Proposals ----
   router.get('/proposals', requirePermission('proposals:read'), async c => {
     const auth = c.get('auth');
-    const proposals = await store.listProposals(auth.workspace.id, {
+    const all = await store.listProposals(auth.workspace.id, {
       customerId: c.req.query('customerId') || undefined,
       status: c.req.query('status') || undefined,
     });
-    return c.json({ proposals });
+    const { items, meta } = applyListQuery(all, parseListQuery(c), {
+      searchFields: p => [p.proposalNumber, p.title, p.customerName, p.status],
+      sortAccessors: {
+        issueDate: p => p.issueDate,
+        totalMinor: p => p.totalMinor,
+      },
+    });
+    return c.json({ proposals: items, meta });
   });
 
   router.get('/proposals/:id', requirePermission('proposals:read'), async c => {
@@ -213,14 +221,22 @@ export function createEngagementRoutes(
   // ---- 5.2 Contracts ----
   router.get('/contracts', requirePermission('contracts:read'), async c => {
     const auth = c.get('auth');
-    const [contracts, renewalAlerts] = await Promise.all([
+    const [all, renewalAlerts] = await Promise.all([
       store.listContracts(auth.workspace.id, {
         customerId: c.req.query('customerId') || undefined,
         status: c.req.query('status') || undefined,
       }),
       store.listContractRenewalAlerts(auth.workspace.id),
     ]);
-    return c.json({ contracts, renewalAlerts });
+    const { items, meta } = applyListQuery(all, parseListQuery(c), {
+      searchFields: ctr => [ctr.contractNumber, ctr.title, ctr.customerName, ctr.contractType, ctr.status],
+      sortAccessors: {
+        startDate: ctr => ctr.startDate,
+        endDate: ctr => ctr.endDate,
+        valueMinor: ctr => ctr.valueMinor,
+      },
+    });
+    return c.json({ contracts: items, renewalAlerts, meta });
   });
 
   router.post('/contracts/check-renewals', requirePermission('contracts:write'), async c => {

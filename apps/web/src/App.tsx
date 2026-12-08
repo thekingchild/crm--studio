@@ -39,26 +39,11 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { APP_NAME, PROJECT_STATUS_META } from '@crm-studio/shared';
 import { Avatar, DynamicIcon, projectColorHex, ToastProvider } from './components/ui.js';
 import { AuthProvider, useAuth } from './features/auth/AuthContext.js';
 import { AuthScreens } from './features/auth/AuthScreens.js';
-import { EstimatesPage } from './features/billing/EstimatesPage.js';
-import { InvoicesPage } from './features/billing/InvoicesPage.js';
-import { PublicDocumentPage } from './features/billing/PublicDocumentPage.js';
-import { Customer360Page, CustomersPage } from './features/crm/CustomersPage.js';
-import { LeadsPage } from './features/crm/LeadsPage.js';
-import { ExpensesPage } from './features/crm/ProjectFinancialsTab.js';
-import { ContractsPage } from './features/engagement/ContractsPage.js';
-import { ProposalsPage } from './features/engagement/ProposalsPage.js';
-import { PublicContractPage } from './features/engagement/PublicContractPage.js';
-import { PublicProposalPage } from './features/engagement/PublicProposalPage.js';
-import { HelpdeskPage } from './features/helpdesk/HelpdeskPage.js';
-import { PublicKbPage } from './features/helpdesk/PublicKbPage.js';
-import { PaymentsPage } from './features/payments/PaymentsPage.js';
-import { PortalApp } from './features/portal/PortalApp.js';
-import { ReportsPage } from './features/reports/ReportsPage.js';
 import { CommandPalette, Modals, type ActiveModal } from './features/pm/Modals.js';
 import {
   ACCENT_SWATCHES,
@@ -74,13 +59,40 @@ import {
   type AccentKey,
   type ThemeMode,
 } from './features/pm/Pages.js';
-import { CalendarView, ProjectDetailPage, TimelineView, type ProjectTab } from './features/pm/ProjectViews.js';
+import type { ProjectTab } from './features/pm/ProjectViews.js';
 import { TaskDrawer } from './features/pm/TaskDrawer.js';
 import { useWorkspaceBootstrap } from './features/pm/useWorkspace.js';
+import { useRealtimeSync } from './lib/realtime.js';
+import { buildWorkspacePath, parseWorkspacePath, type RouteState } from './lib/router.js';
 
-interface RouteState {
-  route: string;
-  params: Record<string, string>;
+const EstimatesPage = lazy(() => import('./features/billing/EstimatesPage.js').then(m => ({ default: m.EstimatesPage })));
+const InvoicesPage = lazy(() => import('./features/billing/InvoicesPage.js').then(m => ({ default: m.InvoicesPage })));
+const PublicDocumentPage = lazy(() => import('./features/billing/PublicDocumentPage.js').then(m => ({ default: m.PublicDocumentPage })));
+const CustomersPage = lazy(() => import('./features/crm/CustomersPage.js').then(m => ({ default: m.CustomersPage })));
+const Customer360Page = lazy(() => import('./features/crm/CustomersPage.js').then(m => ({ default: m.Customer360Page })));
+const LeadsPage = lazy(() => import('./features/crm/LeadsPage.js').then(m => ({ default: m.LeadsPage })));
+const ExpensesPage = lazy(() => import('./features/crm/ProjectFinancialsTab.js').then(m => ({ default: m.ExpensesPage })));
+const ContractsPage = lazy(() => import('./features/engagement/ContractsPage.js').then(m => ({ default: m.ContractsPage })));
+const ProposalsPage = lazy(() => import('./features/engagement/ProposalsPage.js').then(m => ({ default: m.ProposalsPage })));
+const PublicContractPage = lazy(() => import('./features/engagement/PublicContractPage.js').then(m => ({ default: m.PublicContractPage })));
+const PublicProposalPage = lazy(() => import('./features/engagement/PublicProposalPage.js').then(m => ({ default: m.PublicProposalPage })));
+const HelpdeskPage = lazy(() => import('./features/helpdesk/HelpdeskPage.js').then(m => ({ default: m.HelpdeskPage })));
+const PublicKbPage = lazy(() => import('./features/helpdesk/PublicKbPage.js').then(m => ({ default: m.PublicKbPage })));
+const PaymentsPage = lazy(() => import('./features/payments/PaymentsPage.js').then(m => ({ default: m.PaymentsPage })));
+const PortalApp = lazy(() => import('./features/portal/PortalApp.js').then(m => ({ default: m.PortalApp })));
+const ReportsPage = lazy(() => import('./features/reports/ReportsPage.js').then(m => ({ default: m.ReportsPage })));
+const ProjectDetailPage = lazy(() => import('./features/pm/ProjectViews.js').then(m => ({ default: m.ProjectDetailPage })));
+const CalendarView = lazy(() => import('./features/pm/ProjectViews.js').then(m => ({ default: m.CalendarView })));
+const TimelineView = lazy(() => import('./features/pm/ProjectViews.js').then(m => ({ default: m.TimelineView })));
+
+function PageLoader() {
+  return (
+    <div className="page">
+      <div className="panel" style={{ padding: 24 }}>
+        <span className="muted">Loading view…</span>
+      </div>
+    </div>
+  );
 }
 
 const ROUTE_TITLES: Record<string, string> = {
@@ -123,14 +135,48 @@ function WorkspaceShell({
 }) {
   const { session, logout, can } = useAuth();
   const bootQuery = useWorkspaceBootstrap(Boolean(session));
-  const [nav, setNav] = useState<RouteState>({ route: 'home', params: {} });
+  const realtime = useRealtimeSync(Boolean(session));
+  const [nav, setNav] = useState<RouteState>(() => parseWorkspacePath(window.location.pathname, window.location.search));
   const [collapsed, setCollapsed] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
-  const [drawerTaskId, setDrawerTaskId] = useState<string | null>(null);
+  const [drawerTaskId, setDrawerTaskId] = useState<string | null>(() => new URLSearchParams(window.location.search).get('task'));
   const [modal, setModal] = useState<ActiveModal>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
+
+  // Sync browser Back / Forward buttons with workspace navigation
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parseWorkspacePath(window.location.pathname, window.location.search);
+      setNav(parsed);
+      setDrawerTaskId(parsed.params.task ?? null);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Keep browser tab title accurate for deep links & history
+  useEffect(() => {
+    const label = ROUTE_TITLES[nav.route] ?? (nav.route === 'project' ? 'Project' : APP_NAME);
+    document.title = `${label} — ${APP_NAME}`;
+  }, [nav.route]);
+
+  const go = useCallback((route: string, params: Record<string, string> = {}) => {
+    setNav({ route, params });
+    setMobileNav(false);
+    if (params.task) {
+      setDrawerTaskId(params.task);
+    }
+    const targetUrl = buildWorkspacePath(route, params);
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (targetUrl !== currentUrl) {
+      window.history.pushState({ route, params }, '', targetUrl);
+    }
+    if (contentRef.current) {
+      contentRef.current.scrollTop = 0;
+    }
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -158,14 +204,6 @@ function WorkspaceShell({
   const unreadCount = (data?.notifications ?? []).filter(n => !n.isRead).length;
   const myOpenCount = activeTasks.filter(t => t.assigneeId === session.user.id && t.status !== 'done').length;
   const archivedCount = (data?.projects.filter(p => p.isArchived).length ?? 0) + (data?.tasks.filter(t => t.isArchived).length ?? 0);
-
-  function go(route: string, params: Record<string, string> = {}) {
-    setNav({ route, params });
-    setMobileNav(false);
-    if (contentRef.current) {
-      contentRef.current.scrollTop = 0;
-    }
-  }
 
   const currentProject = nav.route === 'project' ? data?.projects.find(p => p.id === nav.params.id) : null;
   const drawerTask = drawerTaskId ? (data?.tasks.find(t => t.id === drawerTaskId) ?? null) : null;
@@ -456,6 +494,28 @@ function WorkspaceShell({
             <span className="lbltxt">Search or jump to…</span>
             <span className="kbd">⌘K</span>
           </button>
+          <span
+            title={realtime.connected ? 'Live workspace sync connected' : 'Connecting to live workspace sync…'}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              fontSize: 11.5,
+              color: 'var(--text-3)',
+              marginRight: 4,
+            }}
+            className="hide-m"
+          >
+            <span
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: '50%',
+                background: realtime.connected ? 'var(--green)' : 'var(--amber)',
+              }}
+            />
+            {realtime.connected ? 'Live' : 'Sync'}
+          </span>
           <button type="button" className="ibtn" onClick={() => go('inbox')} aria-label="Notifications" style={{ position: 'relative' }}>
             <Bell size={16} />
             {unreadCount > 0 && (
@@ -492,7 +552,7 @@ function WorkspaceShell({
               </div>
             </div>
           ) : (
-            <>
+            <Suspense fallback={<PageLoader />}>
               {nav.route === 'home' && <HomePage data={data} onNavigate={go} onOpenTask={setDrawerTaskId} onOpenModal={setModal} />}
               {nav.route === 'inbox' && <InboxPage data={data} />}
               {nav.route === 'mytasks' && <MyTasksPage data={data} onOpenTask={setDrawerTaskId} onOpenModal={setModal} />}
@@ -534,7 +594,15 @@ function WorkspaceShell({
               {nav.route === 'activity' && <ActivityPage data={data} />}
               {nav.route === 'archive' && <ArchivePage data={data} />}
               {nav.route === 'settings' && (
-                <SettingsPage data={data} theme={theme} accent={accent} onChangeTheme={onChangeTheme} onChangeAccent={onChangeAccent} />
+                <SettingsPage
+                  data={data}
+                  theme={theme}
+                  accent={accent}
+                  initialSection={nav.params.section}
+                  onSectionChange={section => go('settings', { section })}
+                  onChangeTheme={onChangeTheme}
+                  onChangeAccent={onChangeAccent}
+                />
               )}
               {nav.route === 'customers' && <CustomersPage defaultCurrency={data.workspace.defaultCurrency} onSelectCustomer={id => go('customer', { id })} />}
               {nav.route === 'customer' && nav.params.id && (
@@ -551,12 +619,12 @@ function WorkspaceShell({
               {nav.route === 'proposals' && <ProposalsPage data={data} onNavigate={go} />}
               {nav.route === 'contracts' && <ContractsPage data={data} />}
               {nav.route === 'estimates' && <EstimatesPage data={data} onOpenInvoices={() => go('invoices')} />}
-              {nav.route === 'invoices' && <InvoicesPage data={data} />}
+              {nav.route === 'invoices' && <InvoicesPage data={data} initialInvoiceId={nav.params.id} />}
               {nav.route === 'payments' && <PaymentsPage data={data} />}
               {nav.route === 'helpdesk' && <HelpdeskPage data={data} initialTab="tickets" onOpenTask={setDrawerTaskId} />}
               {nav.route === 'kb' && <HelpdeskPage data={data} initialTab="kb" onOpenTask={setDrawerTaskId} />}
               {nav.route === 'reports' && <ReportsPage />}
-            </>
+            </Suspense>
           )}
         </div>
 
@@ -650,19 +718,39 @@ function AppRouter() {
   const effectiveTheme: 'light' | 'dark' = theme === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : theme;
 
   if (publicRoute?.kind === 'portal') {
-    return <PortalApp theme={effectiveTheme} onToggleTheme={() => setTheme(effectiveTheme === 'light' ? 'dark' : 'light')} />;
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <PortalApp theme={effectiveTheme} onToggleTheme={() => setTheme(effectiveTheme === 'light' ? 'dark' : 'light')} />
+      </Suspense>
+    );
   }
   if (publicRoute?.kind === 'kb') {
-    return <PublicKbPage initialSlug={publicRoute.slug} />;
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <PublicKbPage initialSlug={publicRoute.slug} />
+      </Suspense>
+    );
   }
   if (publicRoute?.kind === 'proposal') {
-    return <PublicProposalPage token={publicRoute.token} />;
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <PublicProposalPage token={publicRoute.token} />
+      </Suspense>
+    );
   }
   if (publicRoute?.kind === 'contract') {
-    return <PublicContractPage token={publicRoute.token} />;
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <PublicContractPage token={publicRoute.token} />
+      </Suspense>
+    );
   }
   if (publicRoute?.kind === 'billing') {
-    return <PublicDocumentPage docType={publicRoute.docType} token={publicRoute.token} />;
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <PublicDocumentPage docType={publicRoute.docType} token={publicRoute.token} />
+      </Suspense>
+    );
   }
 
   if (loading) {

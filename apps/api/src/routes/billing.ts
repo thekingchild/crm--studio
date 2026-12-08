@@ -1,5 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
+import { applyListQuery, parseListQuery } from '../lib/pagination.js';
 import {
   VALID_DOCUMENT_TYPES,
   acceptEstimateSchema,
@@ -364,12 +365,22 @@ export function createBillingRoutes(
 
   router.get('/invoices', requirePermission('invoices:read'), async c => {
     const { workspace } = c.get('auth');
-    const invoices = await billingStore.listInvoices(workspace.id, {
+    const all = await billingStore.listInvoices(workspace.id, {
       customerId: c.req.query('customerId') || undefined,
       projectId: c.req.query('projectId') || undefined,
       status: c.req.query('status') || undefined,
     });
-    return c.json({ invoices });
+    const { items, meta } = applyListQuery(all, parseListQuery(c), {
+      searchFields: i => [i.invoiceNumber, i.customerName, i.status, i.currency, i.notes],
+      sortAccessors: {
+        issueDate: i => i.issueDate,
+        dueDate: i => i.dueDate,
+        totalMinor: i => i.totalMinor,
+        balanceDueMinor: i => i.balanceDueMinor,
+        invoiceNumber: i => i.invoiceNumber,
+      },
+    });
+    return c.json({ invoices: items, meta });
   });
 
   router.get('/invoices/:id', requirePermission('invoices:read'), async c => {
@@ -523,11 +534,19 @@ export function createBillingRoutes(
 
   router.get('/estimates', requirePermission('estimates:read'), async c => {
     const { workspace } = c.get('auth');
-    const estimates = await billingStore.listEstimates(workspace.id, {
+    const all = await billingStore.listEstimates(workspace.id, {
       customerId: c.req.query('customerId') || undefined,
       status: c.req.query('status') || undefined,
     });
-    return c.json({ estimates });
+    const { items, meta } = applyListQuery(all, parseListQuery(c), {
+      searchFields: e => [e.estimateNumber, e.customerName, e.status, e.notes],
+      sortAccessors: {
+        issueDate: e => e.issueDate,
+        expiryDate: e => e.expiryDate,
+        totalMinor: e => e.totalMinor,
+      },
+    });
+    return c.json({ estimates: items, meta });
   });
 
   router.get('/estimates/:id', requirePermission('estimates:read'), async c => {
@@ -589,11 +608,18 @@ export function createBillingRoutes(
 
   router.get('/credit-notes', requirePermission('credit_notes:read'), async c => {
     const { workspace } = c.get('auth');
-    const creditNotes = await billingStore.listCreditNotes(workspace.id, {
+    const all = await billingStore.listCreditNotes(workspace.id, {
       customerId: c.req.query('customerId') || undefined,
       status: c.req.query('status') || undefined,
     });
-    return c.json({ creditNotes });
+    const { items, meta } = applyListQuery(all, parseListQuery(c), {
+      searchFields: cn => [cn.creditNoteNumber, cn.customerName, cn.status, cn.notes],
+      sortAccessors: {
+        issueDate: cn => cn.issueDate,
+        totalMinor: cn => cn.totalMinor,
+      },
+    });
+    return c.json({ creditNotes: items, meta });
   });
 
   router.get('/credit-notes/:id', requirePermission('credit_notes:read'), async c => {

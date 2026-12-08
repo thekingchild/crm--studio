@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { applyListQuery, parseListQuery } from '../lib/pagination.js';
 import {
   createCannedReplySchema,
   createKbArticleSchema,
@@ -182,15 +183,23 @@ export function createHelpdeskRoutes(authService: AuthService, helpdeskStore: He
   // ---- Support Tickets ----
   router.get('/tickets', requirePermission('tickets:read'), async c => {
     const { workspace } = c.get('auth');
-    const tickets = await helpdeskStore.listTickets(workspace.id, {
+    const all = await helpdeskStore.listTickets(workspace.id, {
       customerId: c.req.query('customerId') || undefined,
       status: c.req.query('status') || undefined,
       priority: c.req.query('priority') || undefined,
       departmentId: c.req.query('departmentId') || undefined,
       assignedToId: c.req.query('assignedToId') || undefined,
-      search: c.req.query('q') || undefined,
+      search: c.req.query('q') || c.req.query('search') || undefined,
     });
-    return c.json({ tickets });
+    const { items, meta } = applyListQuery(all, parseListQuery(c), {
+      searchFields: t => [t.ticketNumber, t.subject, t.customerName, t.department, t.status, t.priority],
+      sortAccessors: {
+        createdAt: t => t.createdAt,
+        updatedAt: t => t.updatedAt,
+        priority: t => t.priority,
+      },
+    });
+    return c.json({ tickets: items, meta });
   });
 
   router.post('/tickets', requirePermission('tickets:write'), async c => {

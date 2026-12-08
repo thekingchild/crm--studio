@@ -12,6 +12,7 @@ import { createAuthBruteForceMiddleware, createCsrfProtectionMiddleware, createS
 import { createAuthRoutes } from './routes/auth.js';
 import { createBillingRoutes, createPublicBillingRoutes } from './routes/billing.js';
 import { createCrmRoutes, createPublicCrmRoutes } from './routes/crm.js';
+import { createDataTransferRoutes } from './routes/data-transfer.js';
 import { createEngagementRoutes, createPublicEngagementRoutes } from './routes/engagement.js';
 import { createFileRoutes, createPublicFileRoutes } from './routes/files.js';
 import { createHelpdeskRoutes, createHelpdeskWebhookRoutes, createPublicKbRoutes } from './routes/helpdesk.js';
@@ -23,7 +24,9 @@ import { createPaymentRoutes, createPaymentWebhookRoutes, createPublicPaymentRou
 import { createPlatformRoutes } from './routes/platform.js';
 import { createPmRoutes } from './routes/pm.js';
 import { createPortalRoutes, createStaffPortalManagementRoutes } from './routes/portal.js';
+import { createRealtimeBroadcastMiddleware, createRealtimeRoutes } from './routes/realtime.js';
 import { createReportRoutes } from './routes/reports.js';
+import { createSearchRoutes } from './routes/search.js';
 import { AuthService } from './services/auth-service.js';
 import { DrizzleAuthStore, MemoryAuthStore, type AuthStore } from './services/auth-store.js';
 import { DrizzleBillingStore, MemoryBillingStore, type BillingStore } from './services/billing-store.js';
@@ -50,6 +53,7 @@ import {
 import { DrizzlePlatformStore, MemoryPlatformStore, type PlatformStore } from './services/platform-store.js';
 import { DrizzlePmStore, MemoryPmStore, type PmStore } from './services/pm-store.js';
 import { PortalService } from './services/portal-service.js';
+import { RealtimeEventBus } from './services/realtime-bus.js';
 import { ReportService } from './services/report-service.js';
 import { createStorageService, type StorageService } from './services/storage-service.js';
 import { WebhookDispatcher } from './services/webhook-dispatcher.js';
@@ -75,6 +79,7 @@ export interface AppDependencies {
   whatsappProvider?: WhatsAppProviderAdapter;
   helpdeskStore?: HelpdeskStore;
   reportService?: ReportService;
+  realtimeBus?: RealtimeEventBus;
   storageService?: StorageService;
   fileStore?: FileStore;
   pdfService?: PdfService;
@@ -287,6 +292,7 @@ export function createApp(deps: AppDependencies) {
   const helpdeskStore =
     deps.helpdeskStore ?? (deps.db ? new DrizzleHelpdeskStore(deps.db, deps.env, crmStore, pmStore) : new MemoryHelpdeskStore(deps.env, crmStore, pmStore));
   const reportService = deps.reportService ?? new ReportService(billingStore, paymentService, crmStore, pmStore, engagementStore);
+  const realtimeBus = deps.realtimeBus ?? new RealtimeEventBus();
   const portalService =
     deps.portalService ?? new PortalService(engagementStore, crmStore, pmStore, billingStore, paymentService, helpdeskStore, notificationService);
   const migrationRepo = deps.migrationRepo ?? (deps.db ? new DrizzleMigrationRepository(deps.db) : new MemoryMigrationRepository());
@@ -328,6 +334,7 @@ export function createApp(deps: AppDependencies) {
     }),
   );
   app.use('/api/v1/*', createIdempotencyMiddleware(platformStore, authService));
+  app.use('/api/v1/*', createRealtimeBroadcastMiddleware(authService, realtimeBus));
 
   // Native Streamable HTTP MCP Server (/mcp)
   app.route(
@@ -350,6 +357,9 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1', createPlatformRoutes(authService, platformStore, webhookDispatcher));
   app.route('/api/v1', createMigrationRoutes(authService, migrationService, deps.migrationQueueDispatcher));
   app.route('/api/v1', createFileRoutes(authService, fileStore, storageService, deps.env));
+  app.route('/api/v1', createSearchRoutes({ authService, pmStore, crmStore, billingStore, engagementStore, helpdeskStore }));
+  app.route('/api/v1', createDataTransferRoutes(authService, crmStore, billingStore));
+  app.route('/api/v1', createRealtimeRoutes(authService, realtimeBus));
 
   // Specific webhook paths mounted BEFORE wildcard /:provider payment webhooks
   app.route('/api/v1/webhooks', createNotificationWebhookRoutes(notificationService));

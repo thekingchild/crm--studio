@@ -34,6 +34,7 @@ import {
   type RecurringFrequency,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
+import { PaginationBar } from '../../components/PaginationBar.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { useCustomers, useProjectFinancials } from '../crm/useCrm.js';
 import { ManualPaymentModal, paymentStatusBadge } from '../payments/PaymentsPage.js';
@@ -48,11 +49,14 @@ function invStatusBadge(status: string): string {
   return '';
 }
 
-export function InvoicesPage({ data }: { data: WorkspaceBootstrapPayload }) {
+export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootstrapPayload; initialInvoiceId?: string }) {
   const { toast } = useToast();
   const [tab, setTab] = useState<'invoices' | 'recurring' | 'credits' | 'catalog'>('invoices');
   const [statusFilter, setStatusFilter] = useState('');
-  const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
+  const [searchText, setSearchText] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(initialInvoiceId ?? null);
 
   // Modals
   const [showNewInvoice, setShowNewInvoice] = useState(false);
@@ -63,7 +67,12 @@ export function InvoicesPage({ data }: { data: WorkspaceBootstrapPayload }) {
   const [manualPaymentInvoiceId, setManualPaymentInvoiceId] = useState<string | null>(null);
   const payMut = usePaymentMutations();
 
-  const invoicesQuery = useInvoices(statusFilter ? { status: statusFilter } : undefined);
+  const invoicesQuery = useInvoices({
+    ...(statusFilter ? { status: statusFilter } : {}),
+    ...(searchText.trim() ? { search: searchText.trim() } : {}),
+    page,
+    pageSize,
+  });
   const allInvoicesQuery = useInvoices();
   const detailQuery = useInvoiceDetail(selectedInvoiceId);
   const recurringQuery = useRecurringInvoices();
@@ -386,17 +395,34 @@ export function InvoicesPage({ data }: { data: WorkspaceBootstrapPayload }) {
 
       {tab === 'invoices' && (
         <>
-          <div className="row" style={{ gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
+          <div className="row" style={{ gap: 6, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
             {(['', 'draft', 'sent', 'viewed', 'partially_paid', 'paid', 'overdue', 'void'] as const).map(st => (
               <button
                 key={st || 'all'}
                 type="button"
                 className={`btn btn-sm ${statusFilter === st ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => setStatusFilter(st)}
+                onClick={() => {
+                  setStatusFilter(st);
+                  setPage(1);
+                }}
               >
                 {st ? st.replace('_', ' ') : 'All'}
               </button>
             ))}
+            <span className="sp" />
+            <input
+              className="input"
+              style={{ width: 200, height: 30, fontSize: 12.5 }}
+              placeholder="Search invoice # or client…"
+              value={searchText}
+              onChange={e => {
+                setSearchText(e.target.value);
+                setPage(1);
+              }}
+            />
+            <a href="/api/v1/data/export/invoices" download className="btn btn-secondary btn-sm">
+              <Download size={13} /> CSV
+            </a>
           </div>
 
           <section className="panel">
@@ -458,6 +484,16 @@ export function InvoicesPage({ data }: { data: WorkspaceBootstrapPayload }) {
                     ))}
                   </tbody>
                 </table>
+                {invoicesQuery.data?.meta && (
+                  <PaginationBar
+                    meta={invoicesQuery.data.meta}
+                    onPageChange={setPage}
+                    onPageSizeChange={sz => {
+                      setPageSize(sz);
+                      setPage(1);
+                    }}
+                  />
+                )}
               </div>
             )}
           </section>

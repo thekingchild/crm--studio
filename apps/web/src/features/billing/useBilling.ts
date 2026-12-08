@@ -46,13 +46,19 @@ export function useCatalogItems() {
   });
 }
 
-export function useInvoices(filters?: { customerId?: string; projectId?: string; status?: string }) {
+export function useInvoices(filters?: { customerId?: string; projectId?: string; status?: string; search?: string; page?: number; pageSize?: number }) {
   const qs = new URLSearchParams();
   if (filters?.customerId) qs.set('customerId', filters.customerId);
   if (filters?.projectId) qs.set('projectId', filters.projectId);
   if (filters?.status) qs.set('status', filters.status);
+  if (filters?.search) qs.set('search', filters.search);
+  if (filters?.page) qs.set('page', String(filters.page));
+  if (filters?.pageSize) qs.set('pageSize', String(filters.pageSize));
   const query = qs.toString();
-  return useQuery<{ invoices: InvoiceDto[] }>({
+  return useQuery<{
+    invoices: InvoiceDto[];
+    meta?: { total: number; page: number; pageSize: number; totalPages: number; hasMore: boolean };
+  }>({
     queryKey: ['billing', 'invoices', filters ?? {}],
     queryFn: () => apiFetch(`/api/v1/invoices${query ? `?${query}` : ''}`),
   });
