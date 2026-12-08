@@ -1,7 +1,14 @@
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
-import { forgotPasswordSchema, loginSchema, resetPasswordSchema, setupWorkspaceSchema } from '@crm-studio/shared';
+import {
+  changeMyPasswordSchema,
+  forgotPasswordSchema,
+  loginSchema,
+  resetPasswordSchema,
+  setupWorkspaceSchema,
+  updateMyProfileSchema,
+} from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { createRequireAuth, extractSessionToken, SESSION_COOKIE_NAME, type AuthContextVariables } from '../middleware/auth.js';
 import { AuthError, type AuthService } from '../services/auth-service.js';
@@ -98,6 +105,44 @@ export function createAuthRoutes(
 
   router.get('/me', requireAuth, c => {
     return c.json(c.get('auth'));
+  });
+
+  router.get('/profile', requireAuth, async c => {
+    try {
+      const auth = c.get('auth');
+      const token = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'));
+      const sessions = await authService.listSessions(auth.user.id, token);
+      return c.json({
+        user: auth.user,
+        workspace: auth.workspace,
+        sessions,
+      });
+    } catch (err) {
+      return handleRouteError(c, err);
+    }
+  });
+
+  router.patch('/profile', requireAuth, async c => {
+    try {
+      const { user } = c.get('auth');
+      const body = updateMyProfileSchema.parse(await c.req.json());
+      const session = await authService.updateMyProfile(user.id, body);
+      return c.json(session);
+    } catch (err) {
+      return handleRouteError(c, err);
+    }
+  });
+
+  router.post('/change-password', requireAuth, async c => {
+    try {
+      const { user } = c.get('auth');
+      const body = changeMyPasswordSchema.parse(await c.req.json());
+      const token = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'));
+      const result = await authService.changeMyPassword(user.id, body, token);
+      return c.json({ ok: true, revokedCount: result.revokedCount });
+    } catch (err) {
+      return handleRouteError(c, err);
+    }
   });
 
   router.get('/sessions', requireAuth, async c => {

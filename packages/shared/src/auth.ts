@@ -289,6 +289,170 @@ export function evaluatePasswordStrength(password: string): { score: 0 | 1 | 2 |
   return { score: clamped, ...labels[clamped] };
 }
 
+export const USER_THEME_MODES = ['light', 'dark', 'system'] as const;
+export type UserThemeMode = (typeof USER_THEME_MODES)[number];
+
+export const USER_ACCENT_KEYS = ['indigo', 'blue', 'violet', 'teal', 'rose', 'graphite'] as const;
+export type UserAccentKey = (typeof USER_ACCENT_KEYS)[number];
+
+export const USER_DENSITIES = ['comfortable', 'compact'] as const;
+export type UserDensity = (typeof USER_DENSITIES)[number];
+
+export const USER_DATE_FORMATS = ['MMM D, YYYY', 'YYYY-MM-DD', 'DD/MM/YYYY', 'MM/DD/YYYY'] as const;
+export type UserDateFormat = (typeof USER_DATE_FORMATS)[number];
+
+export const USER_LANDING_ROUTES = ['home', 'mytasks', 'projects', 'customers', 'leads', 'invoices', 'reports'] as const;
+export type UserLandingRoute = (typeof USER_LANDING_ROUTES)[number];
+
+export interface UserNotificationPrefsDto {
+  emailMentions: boolean;
+  emailTaskAssigned: boolean;
+  emailInvoicePaid: boolean;
+  emailTickets: boolean;
+  dailyDigest: boolean;
+  inAppSounds: boolean;
+}
+
+export interface UserDashboardWidgetsPrefsDto {
+  showRevenue: boolean;
+  showPipeline: boolean;
+  showProjects: boolean;
+  showTasks: boolean;
+  showHelpdesk: boolean;
+  showActivity: boolean;
+}
+
+export interface UserPreferencesDto {
+  theme: UserThemeMode;
+  accent: UserAccentKey;
+  density: UserDensity;
+  sidebarDensity: UserDensity;
+  defaultLanding: UserLandingRoute;
+  dateFormat: UserDateFormat;
+  weekStartsOn: 'monday' | 'sunday';
+  bio: string;
+  phone: string;
+  notifications: UserNotificationPrefsDto;
+  dashboardWidgets: UserDashboardWidgetsPrefsDto;
+}
+
+export const DEFAULT_USER_PREFERENCES: UserPreferencesDto = {
+  theme: 'light',
+  accent: 'indigo',
+  density: 'comfortable',
+  sidebarDensity: 'comfortable',
+  defaultLanding: 'home',
+  dateFormat: 'MMM D, YYYY',
+  weekStartsOn: 'monday',
+  bio: '',
+  phone: '',
+  notifications: {
+    emailMentions: true,
+    emailTaskAssigned: true,
+    emailInvoicePaid: true,
+    emailTickets: true,
+    dailyDigest: false,
+    inAppSounds: false,
+  },
+  dashboardWidgets: {
+    showRevenue: true,
+    showPipeline: true,
+    showProjects: true,
+    showTasks: true,
+    showHelpdesk: true,
+    showActivity: true,
+  },
+};
+
+export function normalizeUserPreferences(raw?: Record<string, unknown> | null): UserPreferencesDto {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const notifSrc = src.notifications && typeof src.notifications === 'object' ? (src.notifications as Record<string, unknown>) : {};
+  const widgetsSrc = src.dashboardWidgets && typeof src.dashboardWidgets === 'object' ? (src.dashboardWidgets as Record<string, unknown>) : {};
+
+  return {
+    theme: USER_THEME_MODES.includes(src.theme as UserThemeMode) ? (src.theme as UserThemeMode) : DEFAULT_USER_PREFERENCES.theme,
+    accent: USER_ACCENT_KEYS.includes(src.accent as UserAccentKey) ? (src.accent as UserAccentKey) : DEFAULT_USER_PREFERENCES.accent,
+    density: USER_DENSITIES.includes(src.density as UserDensity) ? (src.density as UserDensity) : DEFAULT_USER_PREFERENCES.density,
+    sidebarDensity: USER_DENSITIES.includes(src.sidebarDensity as UserDensity)
+      ? (src.sidebarDensity as UserDensity)
+      : DEFAULT_USER_PREFERENCES.sidebarDensity,
+    defaultLanding: USER_LANDING_ROUTES.includes(src.defaultLanding as UserLandingRoute)
+      ? (src.defaultLanding as UserLandingRoute)
+      : DEFAULT_USER_PREFERENCES.defaultLanding,
+    dateFormat: USER_DATE_FORMATS.includes(src.dateFormat as UserDateFormat) ? (src.dateFormat as UserDateFormat) : DEFAULT_USER_PREFERENCES.dateFormat,
+    weekStartsOn: src.weekStartsOn === 'sunday' ? 'sunday' : 'monday',
+    bio: typeof src.bio === 'string' ? src.bio.slice(0, 400) : '',
+    phone: typeof src.phone === 'string' ? src.phone.slice(0, 40) : '',
+    notifications: {
+      emailMentions: typeof notifSrc.emailMentions === 'boolean' ? notifSrc.emailMentions : DEFAULT_USER_PREFERENCES.notifications.emailMentions,
+      emailTaskAssigned:
+        typeof notifSrc.emailTaskAssigned === 'boolean' ? notifSrc.emailTaskAssigned : DEFAULT_USER_PREFERENCES.notifications.emailTaskAssigned,
+      emailInvoicePaid: typeof notifSrc.emailInvoicePaid === 'boolean' ? notifSrc.emailInvoicePaid : DEFAULT_USER_PREFERENCES.notifications.emailInvoicePaid,
+      emailTickets: typeof notifSrc.emailTickets === 'boolean' ? notifSrc.emailTickets : DEFAULT_USER_PREFERENCES.notifications.emailTickets,
+      dailyDigest: typeof notifSrc.dailyDigest === 'boolean' ? notifSrc.dailyDigest : DEFAULT_USER_PREFERENCES.notifications.dailyDigest,
+      inAppSounds: typeof notifSrc.inAppSounds === 'boolean' ? notifSrc.inAppSounds : DEFAULT_USER_PREFERENCES.notifications.inAppSounds,
+    },
+    dashboardWidgets: {
+      showRevenue: typeof widgetsSrc.showRevenue === 'boolean' ? widgetsSrc.showRevenue : DEFAULT_USER_PREFERENCES.dashboardWidgets.showRevenue,
+      showPipeline: typeof widgetsSrc.showPipeline === 'boolean' ? widgetsSrc.showPipeline : DEFAULT_USER_PREFERENCES.dashboardWidgets.showPipeline,
+      showProjects: typeof widgetsSrc.showProjects === 'boolean' ? widgetsSrc.showProjects : DEFAULT_USER_PREFERENCES.dashboardWidgets.showProjects,
+      showTasks: typeof widgetsSrc.showTasks === 'boolean' ? widgetsSrc.showTasks : DEFAULT_USER_PREFERENCES.dashboardWidgets.showTasks,
+      showHelpdesk: typeof widgetsSrc.showHelpdesk === 'boolean' ? widgetsSrc.showHelpdesk : DEFAULT_USER_PREFERENCES.dashboardWidgets.showHelpdesk,
+      showActivity: typeof widgetsSrc.showActivity === 'boolean' ? widgetsSrc.showActivity : DEFAULT_USER_PREFERENCES.dashboardWidgets.showActivity,
+    },
+  };
+}
+
+export const userPreferencesPatchSchema = z.object({
+  theme: z.enum(USER_THEME_MODES).optional(),
+  accent: z.enum(USER_ACCENT_KEYS).optional(),
+  density: z.enum(USER_DENSITIES).optional(),
+  sidebarDensity: z.enum(USER_DENSITIES).optional(),
+  defaultLanding: z.enum(USER_LANDING_ROUTES).optional(),
+  dateFormat: z.enum(USER_DATE_FORMATS).optional(),
+  weekStartsOn: z.enum(['monday', 'sunday']).optional(),
+  bio: z.string().trim().max(400).optional(),
+  phone: z.string().trim().max(40).optional(),
+  notifications: z
+    .object({
+      emailMentions: z.boolean().optional(),
+      emailTaskAssigned: z.boolean().optional(),
+      emailInvoicePaid: z.boolean().optional(),
+      emailTickets: z.boolean().optional(),
+      dailyDigest: z.boolean().optional(),
+      inAppSounds: z.boolean().optional(),
+    })
+    .optional(),
+  dashboardWidgets: z
+    .object({
+      showRevenue: z.boolean().optional(),
+      showPipeline: z.boolean().optional(),
+      showProjects: z.boolean().optional(),
+      showTasks: z.boolean().optional(),
+      showHelpdesk: z.boolean().optional(),
+      showActivity: z.boolean().optional(),
+    })
+    .optional(),
+});
+
+export const updateMyProfileSchema = z.object({
+  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(80).optional(),
+  title: z.string().trim().max(80).optional(),
+  avatarColor: z
+    .string()
+    .trim()
+    .regex(/^#[0-9a-fA-F]{6}$/, 'Avatar color must be a valid hex color')
+    .optional(),
+  timezone: z.string().trim().min(2).max(64).optional(),
+  prefs: userPreferencesPatchSchema.optional(),
+});
+
+export const changeMyPasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Current password is required'),
+  newPassword: passwordSchema,
+  revokeOtherSessions: z.boolean().optional().default(false),
+});
+
 export interface AuthUserSummary {
   id: string;
   workspaceId: string;
@@ -296,9 +460,12 @@ export interface AuthUserSummary {
   name: string;
   title: string;
   avatarColor: string;
+  avatarUrl?: string | null;
   timezone: string;
   status: string;
   totpEnabled: boolean;
+  googleConnected?: boolean;
+  prefs?: UserPreferencesDto;
   role: {
     id: string;
     key: string;

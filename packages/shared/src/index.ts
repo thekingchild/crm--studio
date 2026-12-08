@@ -2,6 +2,7 @@ export * from './auth.js';
 export * from './billing.js';
 export * from './constants.js';
 export * from './crm.js';
+export * from './dashboard.js';
 export * from './engagement.js';
 export * from './money.js';
 export * from './numbering.js';

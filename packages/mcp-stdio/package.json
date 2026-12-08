@@ -1,6 +1,6 @@
 {
   "name": "@crm-studio/mcp-stdio",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Thin stdio MCP CLI bridge connecting desktop AI clients (Claude, Cursor, Antigravity) to a CRM Studio /mcp Streamable HTTP server.",
   "type": "module",
   "main": "./dist/index.js",

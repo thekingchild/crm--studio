@@ -2,6 +2,7 @@ import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
 import {
+  changePortalPasswordSchema,
   createPortalTicketReplySchema,
   createPortalTicketSchema,
   createProjectDiscussionSchema,
@@ -10,6 +11,7 @@ import {
   portalMagicLinkRequestSchema,
   portalMagicLinkVerifySchema,
   updateContactPortalAccessSchema,
+  updatePortalProfileSchema,
   updateProjectPortalVisibilitySchema,
   type PortalSessionPayload,
 } from '@crm-studio/shared';
@@ -204,6 +206,37 @@ export function createPortalRoutes(portalService: PortalService, env: Env, secur
   authed.use('*', createRequirePortalAuth(portalService));
 
   authed.get('/auth/me', c => c.json({ session: c.get('portal') }));
+
+  authed.get('/profile', async c => {
+    try {
+      const profile = await portalService.getProfile(c.get('portal'));
+      return c.json({ profile });
+    } catch (err) {
+      return handlePortalError(c, err);
+    }
+  });
+
+  authed.patch('/profile', async c => {
+    const parsed = updatePortalProfileSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid profile update' }, 400);
+    try {
+      const result = await portalService.updateProfile(c.get('portal'), parsed.data);
+      return c.json(result);
+    } catch (err) {
+      return handlePortalError(c, err);
+    }
+  });
+
+  authed.post('/profile/password', async c => {
+    const parsed = changePortalPasswordSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid password request' }, 400);
+    try {
+      await portalService.changePassword(c.get('portal'), parsed.data);
+      return c.json({ ok: true });
+    } catch (err) {
+      return handlePortalError(c, err);
+    }
+  });
 
   authed.get('/dashboard', async c => {
     try {

@@ -1,0 +1,204 @@
+export type DashboardRangeKey = '30d' | '90d' | 'ytd' | '12m';
+
+export interface StaffDashboardActionItem {
+  id: string;
+  severity: 'info' | 'warning' | 'danger' | 'success';
+  category: 'billing' | 'crm' | 'projects' | 'engagement' | 'helpdesk';
+  title: string;
+  subtitle: string;
+  route: string;
+  routeParams?: Record<string, string>;
+}
+
+export interface StaffDashboardFinanceSection {
+  netCollectedMinor: number;
+  invoicedMinor: number;
+  outstandingArMinor: number;
+  overdueArMinor: number;
+  overdueCount: number;
+  mrrMinor: number;
+  expensesMinor: number;
+  netProfitMinor: number;
+  collectionRatePct: number;
+  monthlyCashflow: Array<{
+    month: string;
+    label: string;
+    invoicedMinor: number;
+    collectedMinor: number;
+    expensesMinor: number;
+  }>;
+  invoiceStatusBreakdown: Array<{
+    status: string;
+    label: string;
+    count: number;
+    amountMinor: number;
+    color: string;
+  }>;
+  upcomingDueInvoices: Array<{
+    id: string;
+    invoiceNumber: string;
+    customerName: string;
+    dueDate: string;
+    status: string;
+    currency: string;
+    balanceDueMinor: number;
+    isOverdue: boolean;
+  }>;
+  recentPayments: Array<{
+    id: string;
+    reference: string;
+    customerName: string;
+    paymentDate: string;
+    method: string;
+    currency: string;
+    amountMinor: number;
+    status: string;
+  }>;
+}
+
+export interface StaffDashboardCrmSection {
+  totalCustomers: number;
+  activeCustomers: number;
+  newCustomersInRange: number;
+  openLeadsCount: number;
+  wonLeadsInRange: number;
+  pipelineValueMinor: number;
+  weightedPipelineMinor: number;
+  winRatePct: number;
+  pendingClientRegistrations: number;
+  pipelineStages: Array<{
+    id: string;
+    name: string;
+    color: string;
+    probability: number;
+    count: number;
+    valueMinor: number;
+    weightedMinor: number;
+  }>;
+  recentLeads: Array<{
+    id: string;
+    name: string;
+    company: string;
+    stageName: string;
+    stageColor: string;
+    valueMinor: number;
+    currency: string;
+    nextFollowUpAt: string | null;
+  }>;
+}
+
+export interface StaffDashboardEngagementSection {
+  openProposals: number;
+  acceptedProposalsInRange: number;
+  proposalValueMinor: number;
+  openEstimates: number;
+  activeContracts: number;
+  expiringContractsCount: number;
+  pendingSignatures: number;
+  recentDocuments: Array<{
+    id: string;
+    kind: 'proposal' | 'estimate' | 'contract';
+    number: string;
+    title: string;
+    customerName: string;
+    status: string;
+    amountMinor: number | null;
+    currency: string;
+    dueOrExpiryDate: string | null;
+  }>;
+}
+
+export interface StaffDashboardProjectsSection {
+  activeProjects: number;
+  onTrackProjects: number;
+  atRiskProjects: number;
+  totalOpenTasks: number;
+  myOpenTasks: number;
+  overdueTasks: number;
+  completedInRange: number;
+  completionRatePct: number;
+  billableHoursInRange: number;
+  taskStatusBreakdown: Array<{
+    status: string;
+    label: string;
+    count: number;
+    color: string;
+  }>;
+  taskPriorityBreakdown: Array<{
+    priority: string;
+    label: string;
+    count: number;
+    color: string;
+  }>;
+  projectHealth: Array<{
+    id: string;
+    key: string;
+    name: string;
+    color: string;
+    icon: string;
+    status: string;
+    dueDate: string | null;
+    totalTasks: number;
+    doneTasks: number;
+    progressPct: number;
+    overdueTasks: number;
+  }>;
+  upcomingTasks: Array<{
+    id: string;
+    key: string;
+    title: string;
+    projectId: string;
+    projectName: string;
+    status: string;
+    priority: string;
+    dueDate: string | null;
+    isOverdue: boolean;
+    assigneeId: string | null;
+  }>;
+}
+
+export interface StaffDashboardHelpdeskSection {
+  openTickets: number;
+  urgentTickets: number;
+  unassignedTickets: number;
+  slaBreachedCount: number;
+  resolvedInRange: number;
+  ticketStatusBreakdown: Array<{
+    status: string;
+    label: string;
+    count: number;
+    color: string;
+  }>;
+  recentTickets: Array<{
+    id: string;
+    ticketNumber: string;
+    subject: string;
+    customerName: string;
+    priority: string;
+    status: string;
+    updatedAt: string;
+  }>;
+}
+
+export interface StaffDashboardSummaryDto {
+  range: {
+    key: DashboardRangeKey;
+    from: string;
+    to: string;
+  };
+  currency: string;
+  generatedAt: string;
+  modules: {
+    finance: boolean;
+    crm: boolean;
+    engagement: boolean;
+    projects: boolean;
+    helpdesk: boolean;
+  };
+  actionCenter: StaffDashboardActionItem[];
+  finance?: StaffDashboardFinanceSection;
+  crm?: StaffDashboardCrmSection;
+  engagement?: StaffDashboardEngagementSection;
+  projects?: StaffDashboardProjectsSection;
+  helpdesk?: StaffDashboardHelpdeskSection;
+}

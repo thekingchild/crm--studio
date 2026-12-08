@@ -1,6 +1,8 @@
 import {
+  normalizeClientPortalPreferences,
   normalizePortalPermissions,
   normalizeProjectPortalVisibility,
+  type ClientPortalPreferencesDto,
   type ContractDto,
   type CreditNoteDto,
   type EstimateDto,
@@ -8,6 +10,7 @@ import {
   type PaymentDto,
   type PortalDashboardPayload,
   type PortalPermissionKey,
+  type PortalProfileDto,
   type PortalProjectDetailDto,
   type PortalSessionPayload,
   type PortalTicketDto,
@@ -40,6 +43,12 @@ export class PortalService {
     private readonly notificationService?: NotificationService,
   ) {}
 
+  private extractContactPrefs(customFields: Record<string, unknown> | undefined, contactId: string): ClientPortalPreferencesDto {
+    const bag = customFields && typeof customFields.__portalPrefs === 'object' && customFields.__portalPrefs ? (customFields.__portalPrefs as Record<string, unknown>) : {};
+    const raw = bag[contactId] && typeof bag[contactId] === 'object' ? (bag[contactId] as Record<string, unknown>) : undefined;
+    return normalizeClientPortalPreferences(raw);
+  }
+
   private async buildSessionPayload(workspaceId: string, contactId: string): Promise<PortalSessionPayload | null> {
     const record = await this.crmStore.getContactAuthRecord(workspaceId, contactId);
     if (!record || !record.contact.portalEnabled) return null;
@@ -52,6 +61,7 @@ export class PortalService {
     if (!detail) return null;
 
     const c = record.contact;
+    const preferences = this.extractContactPrefs(detail.customer.customFields, c.id);
     return {
       contact: {
         id: c.id,
@@ -61,8 +71,14 @@ export class PortalService {
         fullName: `${c.firstName} ${c.lastName}`.trim() || c.email,
         email: c.email,
         title: c.title,
+        phone: c.phone,
+        whatsappPhone: c.whatsappPhone,
         isPrimary: c.isPrimary,
+        emailOptIn: c.emailOptIn,
+        whatsappOptIn: c.whatsappOptIn,
+        hasPassword: Boolean(record.portalPasswordHash),
         permissions: normalizePortalPermissions(c.portalPermissions),
+        preferences,
       },
       customer: {
         id: detail.customer.id,
@@ -78,6 +94,149 @@ export class PortalService {
         defaultCurrency: boot.workspace.defaultCurrency,
       },
     };
+  }
+
+  async getProfile(session: PortalSessionPayload): Promise<PortalProfileDto> {
+    const [record, detail] = await Promise.all([
+      this.crmStore.getContactAuthRecord(session.workspace.id, session.contact.id),
+      this.crmStore.getCustomer360(session.workspace.id, session.customer.id),
+    ]);
+    if (!record || !detail) {
+      throw new EngagementError(404, 'PROFILE_NOT_FOUND', 'Client profile not found');
+    }
+    const c = record.contact;
+    const cust = detail.customer;
+    return {
+      contact: {
+        id: c.id,
+        customerId: c.customerId,
+        firstName: c.firstName,
+        lastName: c.lastName,
+        fullName: `${c.firstName} ${c.lastName}`.trim() || c.email,
+        email: c.email,
+        title: c.title,
+        phone: c.phone,
+        whatsappPhone: c.whatsappPhone,
+        isPrimary: c.isPrimary,
+        emailOptIn: c.emailOptIn,
+        whatsappOptIn: c.whatsappOptIn,
+        hasPassword: Boolean(record.portalPasswordHash),
+        permissions: normalizePortalPermissions(c.portalPermissions),
+      },
+      customer: {
+        id: cust.id,
+        type: cust.type,
+        companyName: cust.companyName,
+        email: cust.email,
+        phone: cust.phone,
+        whatsappPhone: cust.whatsappPhone,
+        website: cust.website,
+        taxId: cust.taxId,
+        currency: cust.currency,
+        billingAddress: cust.billingAddress ?? {},
+        shippingAddress: cust.shippingAddress ?? {},
+      },
+      preferences: this.extractContactPrefs(cust.customFields, c.id),
+    };
+  }
+
+  async updateProfile(
+    session: PortalSessionPayload,
+    input: {
+      firstName?: string;
+      lastName?: string;
+      title?: string;
+      phone?: string;
+      whatsappPhone?: string;
+      emailOptIn?: boolean;
+      whatsappOptIn?: boolean;
+      company?: {
+        companyName?: string;
+        email?: string;
+        phone?: string;
+        whatsappPhone?: string;
+        website?: string;
+        taxId?: string;
+        billingAddress?: Record<string, string | undefined>;
+        shippingAddress?: Record<string, string | undefined>;
+      };
+      preferences?: Partial<ClientPortalPreferencesDto>;
+    },
+  ): Promise<{ profile: PortalProfileDto; session: PortalSessionPayload }> {
+    const wsId = session.workspace.id;
+    const contactPatch: Record<string, unknown> = {};
+    if (input.firstName !== undefined) contactPatch.firstName = input.firstName;
+    if (input.lastName !== undefined) contactPatch.lastName = input.lastName;
+    if (input.title !== undefined) contactPatch.title = input.title;
+    if (input.phone !== undefined) contactPatch.phone = input.phone;
+    if (input.whatsappPhone !== undefined) contactPatch.whatsappPhone = input.whatsappPhone;
+    if (input.emailOptIn !== undefined) contactPatch.emailOptIn = input.emailOptIn;
+    if (input.whatsappOptIn !== undefined) contactPatch.whatsappOptIn = input.whatsappOptIn;
+
+    if (Object.keys(contactPatch).length > 0) {
+      await this.crmStore.updateContact(wsId, session.contact.id, contactPatch);
+    }
+
+    const detail = await this.crmStore.getCustomer360(wsId, session.customer.id);
+    if (!detail) throw new EngagementError(404, 'CUSTOMER_NOT_FOUND', 'Customer account not found');
+
+    const custPatch: Record<string, unknown> = {};
+    if (input.company && session.contact.isPrimary) {
+      if (input.company.companyName !== undefined) custPatch.companyName = input.company.companyName;
+      if (input.company.email !== undefined) custPatch.email = input.company.email;
+      if (input.company.phone !== undefined) custPatch.phone = input.company.phone;
+      if (input.company.whatsappPhone !== undefined) custPatch.whatsappPhone = input.company.whatsappPhone;
+      if (input.company.website !== undefined) custPatch.website = input.company.website;
+      if (input.company.taxId !== undefined) custPatch.taxId = input.company.taxId;
+      if (input.company.billingAddress) {
+        custPatch.billingAddress = {
+          ...(detail.customer.billingAddress ?? {}),
+          ...Object.fromEntries(Object.entries(input.company.billingAddress).filter(([, v]) => v !== undefined)),
+        };
+      }
+      if (input.company.shippingAddress) {
+        custPatch.shippingAddress = {
+          ...(detail.customer.shippingAddress ?? {}),
+          ...Object.fromEntries(Object.entries(input.company.shippingAddress).filter(([, v]) => v !== undefined)),
+        };
+      }
+    }
+
+    if (input.preferences) {
+      const currentPrefs = this.extractContactPrefs(detail.customer.customFields, session.contact.id);
+      const nextPrefs = normalizeClientPortalPreferences({ ...currentPrefs, ...input.preferences });
+      const existingCustom = { ...(detail.customer.customFields ?? {}) };
+      const existingBag =
+        existingCustom.__portalPrefs && typeof existingCustom.__portalPrefs === 'object'
+          ? { ...(existingCustom.__portalPrefs as Record<string, unknown>) }
+          : {};
+      existingBag[session.contact.id] = nextPrefs;
+      custPatch.customFields = { ...existingCustom, __portalPrefs: existingBag };
+    }
+
+    if (Object.keys(custPatch).length > 0) {
+      await this.crmStore.updateCustomer(wsId, session.customer.id, custPatch);
+    }
+
+    const nextSession = await this.buildSessionPayload(wsId, session.contact.id);
+    if (!nextSession) throw new EngagementError(403, 'PORTAL_DISABLED', 'Portal access is disabled');
+    const profile = await this.getProfile(nextSession);
+    return { profile, session: nextSession };
+  }
+
+  async changePassword(session: PortalSessionPayload, input: { currentPassword?: string; newPassword: string }): Promise<void> {
+    const record = await this.crmStore.getContactAuthRecord(session.workspace.id, session.contact.id);
+    if (!record) throw new EngagementError(404, 'CONTACT_NOT_FOUND', 'Contact not found');
+    if (record.portalPasswordHash) {
+      if (!input.currentPassword || !(await verifyPassword(input.currentPassword, record.portalPasswordHash))) {
+        throw new EngagementError(401, 'INVALID_PASSWORD', 'Current portal password is incorrect');
+      }
+    }
+    const newHash = await hashPassword(input.newPassword);
+    await this.crmStore.updateContactPortalAccess(session.workspace.id, session.contact.id, {
+      portalEnabled: record.contact.portalEnabled,
+      portalPasswordHash: newHash,
+    });
   }
 
   async configureContactPortalAccess(
@@ -307,6 +466,176 @@ export class PortalService {
     const outstandingBalanceMinor = unpaidInvoices.reduce((s, i) => s + i.balanceDueMinor, 0);
     const totalPaidMinor = clientInvoices.reduce((s, i) => s + i.amountPaidMinor, 0);
     const availableCreditMinor = creditNotes.filter(cn => cn.status !== 'draft' && cn.status !== 'void').reduce((s, cn) => s + cn.remainingMinor, 0);
+    const todayStr = new Date().toISOString().slice(0, 10);
+
+    // 6-month billing history for interactive chart
+    const monthKeys: string[] = [];
+    const now = new Date();
+    for (let offset = 5; offset >= 0; offset -= 1) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - offset, 1));
+      monthKeys.push(d.toISOString().slice(0, 7));
+    }
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const billingHistory = perms.invoices
+      ? monthKeys.map(ym => {
+          const [, mm] = ym.split('-');
+          const label = monthNames[Math.max(0, Number(mm) - 1)] ?? ym;
+          let invoicedMinor = 0;
+          let paidMinor = 0;
+          for (const inv of clientInvoices) {
+            if (inv.status === 'void') continue;
+            if (inv.issueDate.slice(0, 7) === ym) {
+              invoicedMinor += inv.totalMinor;
+              paidMinor += inv.amountPaidMinor;
+            }
+          }
+          return { month: ym, label, invoicedMinor, paidMinor };
+        })
+      : [];
+
+    // Invoice status breakdown
+    const invStatusMeta: Record<string, { label: string; color: string }> = {
+      paid: { label: 'Paid', color: 'var(--green)' },
+      partially_paid: { label: 'Partial', color: 'var(--blue)' },
+      sent: { label: 'Open', color: 'var(--accent)' },
+      overdue: { label: 'Overdue', color: 'var(--red)' },
+    };
+    const invBuckets = new Map<string, { count: number; amountMinor: number }>();
+    if (perms.invoices) {
+      for (const inv of clientInvoices) {
+        if (inv.status === 'void') continue;
+        const key = inv.balanceDueMinor > 0 && inv.dueDate < todayStr ? 'overdue' : inv.status === 'viewed' ? 'sent' : inv.status;
+        const bucket = invBuckets.get(key) ?? { count: 0, amountMinor: 0 };
+        bucket.count += 1;
+        bucket.amountMinor += inv.totalMinor;
+        invBuckets.set(key, bucket);
+      }
+    }
+    const invoiceStatusBreakdown = Array.from(invBuckets.entries()).map(([status, b]) => ({
+      status,
+      label: invStatusMeta[status]?.label ?? status,
+      count: b.count,
+      amountMinor: b.amountMinor,
+      color: invStatusMeta[status]?.color ?? 'var(--gray)',
+    }));
+
+    // Visible project summaries & upcoming milestones
+    const projectSummaries = perms.projects
+      ? visibleProjects.slice(0, 6).map(p => {
+          const pTasks = (boot?.tasks ?? []).filter(t => t.projectId === p.id && !t.isArchived);
+          const doneTasks = pTasks.filter(t => t.status === 'done').length;
+          const totalMilestones = p.milestones.length;
+          const completedMilestones = p.milestones.filter(m => Boolean(m.completedAt)).length;
+          return {
+            id: p.id,
+            key: p.key,
+            name: p.name,
+            color: p.color,
+            status: p.status,
+            dueDate: p.dueDate,
+            totalTasks: pTasks.length,
+            doneTasks,
+            progressPct: pTasks.length > 0 ? Math.round((doneTasks / pTasks.length) * 100) : 0,
+            completedMilestones,
+            totalMilestones,
+          };
+        })
+      : [];
+
+    const upcomingMilestones = perms.projects
+      ? visibleProjects
+          .flatMap(p => {
+            const vis = normalizeProjectPortalVisibility(p.portalVisibility);
+            if (!vis.showMilestones) return [];
+            return p.milestones
+              .filter(m => !m.completedAt)
+              .map(m => ({ id: m.id, projectId: p.id, projectName: p.name, name: m.name, dueDate: m.dueDate }));
+          })
+          .sort((a, b) => (a.dueDate ?? '9999-12-31').localeCompare(b.dueDate ?? '9999-12-31'))
+          .slice(0, 5)
+      : [];
+
+    // Actionable items for client
+    const actionItems: NonNullable<PortalDashboardPayload['actionItems']> = [];
+    if (perms.invoices) {
+      const overdueInvs = unpaidInvoices.filter(i => i.dueDate < todayStr);
+      if (overdueInvs.length > 0) {
+        actionItems.push({
+          id: 'overdue-invoices',
+          kind: 'invoice',
+          severity: 'danger',
+          title: `${overdueInvs.length} overdue invoice${overdueInvs.length === 1 ? '' : 's'}`,
+          subtitle: `Oldest due ${overdueInvs[0]!.dueDate}`,
+          href: `/p/invoice/${overdueInvs[0]!.publicToken}`,
+          portalRoute: 'invoices',
+        });
+      } else if (unpaidInvoices.length > 0) {
+        actionItems.push({
+          id: 'open-invoices',
+          kind: 'invoice',
+          severity: 'warning',
+          title: `${unpaidInvoices.length} unpaid invoice${unpaidInvoices.length === 1 ? '' : 's'} awaiting payment`,
+          subtitle: `Next due ${unpaidInvoices[0]!.dueDate}`,
+          href: `/p/invoice/${unpaidInvoices[0]!.publicToken}`,
+          portalRoute: 'invoices',
+        });
+      }
+    }
+    if (perms.contracts) {
+      const awaitingSig = clientContracts.filter(c => ['sent', 'viewed'].includes(c.status));
+      if (awaitingSig.length > 0) {
+        actionItems.push({
+          id: 'pending-contracts',
+          kind: 'contract',
+          severity: 'warning',
+          title: `${awaitingSig.length} contract${awaitingSig.length === 1 ? '' : 's'} awaiting your signature`,
+          subtitle: awaitingSig[0]!.title,
+          href: `/p/contract/${awaitingSig[0]!.publicToken}`,
+          portalRoute: 'contracts',
+        });
+      }
+    }
+    if (perms.proposals) {
+      const awaitingProp = clientProposals.filter(p => ['sent', 'viewed'].includes(p.status));
+      if (awaitingProp.length > 0) {
+        actionItems.push({
+          id: 'open-proposals',
+          kind: 'proposal',
+          severity: 'info',
+          title: `${awaitingProp.length} proposal${awaitingProp.length === 1 ? '' : 's'} ready for review`,
+          subtitle: awaitingProp[0]!.title,
+          href: `/p/proposal/${awaitingProp[0]!.publicToken}`,
+          portalRoute: 'proposals',
+        });
+      }
+    }
+    if (perms.estimates) {
+      const awaitingEst = clientEstimates.filter(e => ['sent', 'viewed'].includes(e.status));
+      if (awaitingEst.length > 0) {
+        actionItems.push({
+          id: 'open-estimates',
+          kind: 'estimate',
+          severity: 'info',
+          title: `${awaitingEst.length} estimate${awaitingEst.length === 1 ? '' : 's'} awaiting approval`,
+          subtitle: awaitingEst[0]!.estimateNumber,
+          href: `/p/estimate/${awaitingEst[0]!.publicToken}`,
+          portalRoute: 'estimates',
+        });
+      }
+    }
+    if (perms.tickets) {
+      const answeredTickets = tickets.filter(t => t.status === 'answered');
+      if (answeredTickets.length > 0) {
+        actionItems.push({
+          id: 'answered-tickets',
+          kind: 'ticket',
+          severity: 'info',
+          title: `${answeredTickets.length} support ticket${answeredTickets.length === 1 ? '' : 's'} answered by our team`,
+          subtitle: answeredTickets[0]!.subject,
+          portalRoute: 'tickets',
+        });
+      }
+    }
 
     return {
       summary: {
@@ -351,6 +680,32 @@ export class PortalService {
         startDate: c.startDate,
         endDate: c.endDate,
       })),
+      billingHistory,
+      invoiceStatusBreakdown,
+      projectSummaries,
+      recentEstimates: perms.estimates
+        ? clientEstimates.slice(0, 5).map(e => ({
+            id: e.id,
+            estimateNumber: e.estimateNumber,
+            publicToken: e.publicToken,
+            status: e.status,
+            expiryDate: e.expiryDate,
+            currency: e.currency,
+            totalMinor: e.totalMinor,
+          }))
+        : [],
+      recentTickets: perms.tickets
+        ? tickets.slice(0, 5).map(t => ({
+            id: t.id,
+            ticketNumber: t.ticketNumber,
+            subject: t.subject,
+            priority: t.priority,
+            status: t.status,
+            updatedAt: t.updatedAt,
+          }))
+        : [],
+      upcomingMilestones,
+      actionItems,
     };
   }
 

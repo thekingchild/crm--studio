@@ -1,4 +1,15 @@
 import { z } from 'zod';
+import {
+  passwordSchema,
+  USER_ACCENT_KEYS,
+  USER_DATE_FORMATS,
+  USER_DENSITIES,
+  USER_THEME_MODES,
+  type UserAccentKey,
+  type UserDateFormat,
+  type UserDensity,
+  type UserThemeMode,
+} from './auth.js';
 import type { DiscountTiming, DiscountType, PdfTemplateKey } from './billing.js';
 import type { TaxBreakdownEntry } from './money.js';
 
@@ -620,6 +631,128 @@ export const createPortalTicketReplySchema = z.object({
   body: z.string().trim().min(1, 'Reply message is required').max(6000),
 });
 
+export interface ClientPortalPreferencesDto {
+  theme: UserThemeMode;
+  accent: UserAccentKey;
+  density: UserDensity;
+  timezone: string;
+  dateFormat: UserDateFormat;
+  notifyInvoiceIssued: boolean;
+  notifyProposalSent: boolean;
+  notifyProjectUpdates: boolean;
+  notifyTicketReplies: boolean;
+}
+
+export const DEFAULT_CLIENT_PORTAL_PREFERENCES: ClientPortalPreferencesDto = {
+  theme: 'light',
+  accent: 'indigo',
+  density: 'comfortable',
+  timezone: 'UTC',
+  dateFormat: 'MMM D, YYYY',
+  notifyInvoiceIssued: true,
+  notifyProposalSent: true,
+  notifyProjectUpdates: true,
+  notifyTicketReplies: true,
+};
+
+export function normalizeClientPortalPreferences(raw?: Record<string, unknown> | null): ClientPortalPreferencesDto {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    theme: USER_THEME_MODES.includes(src.theme as UserThemeMode) ? (src.theme as UserThemeMode) : DEFAULT_CLIENT_PORTAL_PREFERENCES.theme,
+    accent: USER_ACCENT_KEYS.includes(src.accent as UserAccentKey) ? (src.accent as UserAccentKey) : DEFAULT_CLIENT_PORTAL_PREFERENCES.accent,
+    density: USER_DENSITIES.includes(src.density as UserDensity) ? (src.density as UserDensity) : DEFAULT_CLIENT_PORTAL_PREFERENCES.density,
+    timezone: typeof src.timezone === 'string' && src.timezone.trim().length >= 2 ? src.timezone.trim().slice(0, 64) : DEFAULT_CLIENT_PORTAL_PREFERENCES.timezone,
+    dateFormat: USER_DATE_FORMATS.includes(src.dateFormat as UserDateFormat)
+      ? (src.dateFormat as UserDateFormat)
+      : DEFAULT_CLIENT_PORTAL_PREFERENCES.dateFormat,
+    notifyInvoiceIssued: typeof src.notifyInvoiceIssued === 'boolean' ? src.notifyInvoiceIssued : DEFAULT_CLIENT_PORTAL_PREFERENCES.notifyInvoiceIssued,
+    notifyProposalSent: typeof src.notifyProposalSent === 'boolean' ? src.notifyProposalSent : DEFAULT_CLIENT_PORTAL_PREFERENCES.notifyProposalSent,
+    notifyProjectUpdates: typeof src.notifyProjectUpdates === 'boolean' ? src.notifyProjectUpdates : DEFAULT_CLIENT_PORTAL_PREFERENCES.notifyProjectUpdates,
+    notifyTicketReplies: typeof src.notifyTicketReplies === 'boolean' ? src.notifyTicketReplies : DEFAULT_CLIENT_PORTAL_PREFERENCES.notifyTicketReplies,
+  };
+}
+
+const portalAddressPatchSchema = z.object({
+  street: z.string().trim().max(160).optional(),
+  city: z.string().trim().max(80).optional(),
+  state: z.string().trim().max(80).optional(),
+  postalCode: z.string().trim().max(32).optional(),
+  country: z.string().trim().max(80).optional(),
+});
+
+export const updatePortalProfileSchema = z.object({
+  firstName: z.string().trim().min(1, 'First name is required').max(80).optional(),
+  lastName: z.string().trim().max(80).optional(),
+  title: z.string().trim().max(80).optional(),
+  phone: z.string().trim().max(40).optional(),
+  whatsappPhone: z.string().trim().max(40).optional(),
+  emailOptIn: z.boolean().optional(),
+  whatsappOptIn: z.boolean().optional(),
+  company: z
+    .object({
+      companyName: z.string().trim().min(1).max(160).optional(),
+      email: z.string().trim().email('Valid company email is required').or(z.literal('')).optional(),
+      phone: z.string().trim().max(40).optional(),
+      whatsappPhone: z.string().trim().max(40).optional(),
+      website: z.string().trim().max(240).optional(),
+      taxId: z.string().trim().max(80).optional(),
+      billingAddress: portalAddressPatchSchema.optional(),
+      shippingAddress: portalAddressPatchSchema.optional(),
+    })
+    .optional(),
+  preferences: z
+    .object({
+      theme: z.enum(USER_THEME_MODES).optional(),
+      accent: z.enum(USER_ACCENT_KEYS).optional(),
+      density: z.enum(USER_DENSITIES).optional(),
+      timezone: z.string().trim().min(2).max(64).optional(),
+      dateFormat: z.enum(USER_DATE_FORMATS).optional(),
+      notifyInvoiceIssued: z.boolean().optional(),
+      notifyProposalSent: z.boolean().optional(),
+      notifyProjectUpdates: z.boolean().optional(),
+      notifyTicketReplies: z.boolean().optional(),
+    })
+    .optional(),
+});
+
+export const changePortalPasswordSchema = z.object({
+  currentPassword: z.string().max(128).optional(),
+  newPassword: passwordSchema,
+});
+
+export interface PortalProfileDto {
+  contact: {
+    id: string;
+    customerId: string;
+    firstName: string;
+    lastName: string;
+    fullName: string;
+    email: string;
+    title: string;
+    phone: string;
+    whatsappPhone: string;
+    isPrimary: boolean;
+    emailOptIn: boolean;
+    whatsappOptIn: boolean;
+    hasPassword: boolean;
+    permissions: PortalPermissionsMap;
+  };
+  customer: {
+    id: string;
+    type: 'company' | 'individual';
+    companyName: string;
+    email: string;
+    phone: string;
+    whatsappPhone: string;
+    website: string;
+    taxId: string;
+    currency: string;
+    billingAddress: Record<string, string>;
+    shippingAddress: Record<string, string>;
+  };
+  preferences: ClientPortalPreferencesDto;
+}
+
 export interface PortalSessionPayload {
   contact: {
     id: string;
@@ -629,8 +762,14 @@ export interface PortalSessionPayload {
     fullName: string;
     email: string;
     title: string;
+    phone?: string;
+    whatsappPhone?: string;
     isPrimary: boolean;
+    emailOptIn?: boolean;
+    whatsappOptIn?: boolean;
+    hasPassword?: boolean;
     permissions: PortalPermissionsMap;
+    preferences?: ClientPortalPreferencesDto;
   };
   customer: {
     id: string;
@@ -741,5 +880,64 @@ export interface PortalDashboardPayload {
     status: ContractStatus;
     startDate: string;
     endDate: string | null;
+  }>;
+  billingHistory?: Array<{
+    month: string;
+    label: string;
+    invoicedMinor: number;
+    paidMinor: number;
+  }>;
+  invoiceStatusBreakdown?: Array<{
+    status: string;
+    label: string;
+    count: number;
+    amountMinor: number;
+    color: string;
+  }>;
+  projectSummaries?: Array<{
+    id: string;
+    key: string;
+    name: string;
+    color: string;
+    status: string;
+    dueDate: string | null;
+    totalTasks: number;
+    doneTasks: number;
+    progressPct: number;
+    completedMilestones: number;
+    totalMilestones: number;
+  }>;
+  recentEstimates?: Array<{
+    id: string;
+    estimateNumber: string;
+    publicToken: string;
+    status: string;
+    expiryDate: string;
+    currency: string;
+    totalMinor: number;
+  }>;
+  recentTickets?: Array<{
+    id: string;
+    ticketNumber: string;
+    subject: string;
+    priority: PortalTicketPriority;
+    status: PortalTicketStatus;
+    updatedAt: string;
+  }>;
+  upcomingMilestones?: Array<{
+    id: string;
+    projectId: string;
+    projectName: string;
+    name: string;
+    dueDate: string | null;
+  }>;
+  actionItems?: Array<{
+    id: string;
+    kind: 'invoice' | 'proposal' | 'contract' | 'estimate' | 'ticket';
+    severity: 'warning' | 'info' | 'danger';
+    title: string;
+    subtitle: string;
+    href?: string;
+    portalRoute?: string;
   }>;
 }

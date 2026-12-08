@@ -57,7 +57,12 @@ export interface AuthStore {
   }): Promise<User>;
   updateUser(
     id: string,
-    patch: Partial<Pick<User, 'passwordHash' | 'roleId' | 'status' | 'totpSecretEnc' | 'totpEnabled' | 'lastActiveAt' | 'name' | 'title' | 'googleSub' | 'avatarUrl'>>,
+    patch: Partial<
+      Pick<
+        User,
+        'passwordHash' | 'roleId' | 'status' | 'totpSecretEnc' | 'totpEnabled' | 'lastActiveAt' | 'name' | 'title' | 'googleSub' | 'avatarUrl' | 'avatarColor' | 'timezone' | 'prefsJson'
+      >
+    >,
   ): Promise<User | null>;
 
   createSession(input: { userId: string; tokenHash: string; ipAddress?: string; userAgent?: string; expiresAt: Date }): Promise<Session>;
@@ -210,7 +215,12 @@ export class DrizzleAuthStore implements AuthStore {
 
   async updateUser(
     id: string,
-    patch: Partial<Pick<User, 'passwordHash' | 'roleId' | 'status' | 'totpSecretEnc' | 'totpEnabled' | 'lastActiveAt' | 'name' | 'title' | 'googleSub' | 'avatarUrl'>>,
+    patch: Partial<
+      Pick<
+        User,
+        'passwordHash' | 'roleId' | 'status' | 'totpSecretEnc' | 'totpEnabled' | 'lastActiveAt' | 'name' | 'title' | 'googleSub' | 'avatarUrl' | 'avatarColor' | 'timezone' | 'prefsJson'
+      >
+    >,
   ) {
     const [user] = await this.db
       .update(users)
@@ -436,7 +446,12 @@ export class MemoryAuthStore implements AuthStore {
 
   async updateUser(
     id: string,
-    patch: Partial<Pick<User, 'passwordHash' | 'roleId' | 'status' | 'totpSecretEnc' | 'totpEnabled' | 'lastActiveAt' | 'name' | 'title' | 'googleSub' | 'avatarUrl'>>,
+    patch: Partial<
+      Pick<
+        User,
+        'passwordHash' | 'roleId' | 'status' | 'totpSecretEnc' | 'totpEnabled' | 'lastActiveAt' | 'name' | 'title' | 'googleSub' | 'avatarUrl' | 'avatarColor' | 'timezone' | 'prefsJson'
+      >
+    >,
   ) {
     const user = this.usersList.find(u => u.id === id);
     if (!user) return null;

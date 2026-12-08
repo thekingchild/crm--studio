@@ -22,6 +22,7 @@ import {
   Send,
   Sparkles,
   Sun,
+  User as UserIcon,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -42,6 +43,9 @@ import {
   type PortalTicketPriority,
   type ProposalDto,
   type PublicAuthConfigDto,
+  type UserAccentKey,
+  type UserDensity,
+  type UserThemeMode,
 } from '@crm-studio/shared';
 import { TurnstileWidget } from '../../components/TurnstileWidget.js';
 import { EmptyState, useToast } from '../../components/ui.js';
@@ -49,10 +53,20 @@ import { apiFetch } from '../../lib/api.js';
 import { toSameOriginApiUrl } from '../../lib/publicUrl.js';
 import { contractStatusBadge } from '../engagement/ContractsPage.js';
 import { proposalStatusBadge } from '../engagement/ProposalsPage.js';
+import { ClientDashboard, type ClientDashboardRoute } from './ClientDashboard.js';
+import { ClientProfilePage } from './ClientProfilePage.js';
 
-type PortalRoute = 'dashboard' | 'projects' | 'proposals' | 'estimates' | 'invoices' | 'credit_notes' | 'contracts' | 'tickets';
+type PortalRoute = ClientDashboardRoute;
 
-export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; onToggleTheme: () => void }) {
+export function PortalApp({
+  theme,
+  onToggleTheme,
+  onApplyAppearance,
+}: {
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
+  onApplyAppearance?: (patch: { theme?: UserThemeMode; accent?: UserAccentKey; density?: UserDensity }) => void;
+}) {
   const { toast } = useToast();
   const [session, setSession] = useState<PortalSessionPayload | null>(null);
   const [loadingAuth, setLoadingAuth] = useState(true);
@@ -178,8 +192,15 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
 
   useEffect(() => {
     if (!session) return;
+    if (session.contact.preferences) {
+      onApplyAppearance?.({
+        theme: session.contact.preferences.theme,
+        accent: session.contact.preferences.accent,
+        density: session.contact.preferences.density,
+      });
+    }
     void loadRouteData(route, session);
-  }, [session, route]);
+  }, [session?.contact.id, route]);
 
   const portalLoginTurnstileOn = Boolean(authCfg?.turnstile.enabled && authCfg.turnstile.siteKey && authCfg.turnstile.forms.portalLogin);
   const clientRegTurnstileOn = Boolean(authCfg?.turnstile.enabled && authCfg.turnstile.siteKey && authCfg.turnstile.forms.clientRegistration);
@@ -671,7 +692,17 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
         </div>
 
         <div className="side-bot">
-          <div className="sitem" style={{ height: 38, cursor: 'default' }}>
+          <button type="button" className={`sitem ${route === 'profile' ? 'on' : ''}`} onClick={() => setRoute('profile')}>
+            <UserIcon size={16} /> <span>Profile &amp; Settings</span>
+          </button>
+          <div
+            className={`sitem ${route === 'profile' ? 'on' : ''}`}
+            style={{ height: 38, cursor: 'pointer' }}
+            onClick={() => setRoute('profile')}
+            role="button"
+            tabIndex={0}
+            title="Open profile & preferences"
+          >
             <div className="col" style={{ gap: 1, minWidth: 0 }}>
               <span className="trunc" style={{ fontWeight: 600, fontSize: 12.5, color: 'var(--text)' }}>
                 {session.contact.fullName}
@@ -680,7 +711,16 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                 {session.contact.email}
               </span>
             </div>
-            <button type="button" className="ibtn ibtn-xs" style={{ marginLeft: 'auto' }} onClick={() => void handleLogout()} title="Sign out">
+            <button
+              type="button"
+              className="ibtn ibtn-xs"
+              style={{ marginLeft: 'auto' }}
+              onClick={e => {
+                e.stopPropagation();
+                void handleLogout();
+              }}
+              title="Sign out"
+            >
               <LogOut size={13} />
             </button>
           </div>
@@ -702,158 +742,32 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
 
         <div className="content">
           {route === 'dashboard' && (
-            <div className="page wide">
-              <div className="ph">
-                <div>
-                  <h1>Welcome back, {session.contact.firstName}</h1>
-                  <p>Account overview for {session.customer.companyName}</p>
-                </div>
-              </div>
+            <ClientDashboard
+              session={session}
+              dashboard={dashboard}
+              onNavigate={next => {
+                setRoute(next);
+                if (next === 'projects') setSelectedProjectId(null);
+                if (next === 'tickets') setSelectedTicketId(null);
+              }}
+              onOpenProject={projectId => {
+                setRoute('projects');
+                setSelectedProjectId(projectId);
+              }}
+              onOpenNewTicket={() => {
+                setRoute('tickets');
+                setSelectedTicketId(null);
+                setShowNewTicket(true);
+              }}
+            />
+          )}
 
-              {dashboard && (
-                <>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: 12, marginBottom: 18 }}>
-                    {perms.invoices && (
-                      <div className="panel" style={{ padding: 16 }}>
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          Outstanding Balance
-                        </div>
-                        <div
-                          style={{
-                            fontSize: 22,
-                            fontWeight: 700,
-                            marginTop: 4,
-                            color: dashboard.summary.outstandingBalanceMinor > 0 ? 'var(--amber)' : 'var(--green)',
-                          }}
-                        >
-                          {formatMoney(dashboard.summary.outstandingBalanceMinor, dashboard.summary.currency)}
-                        </div>
-                        <div className="muted" style={{ fontSize: 11.5 }}>
-                          {dashboard.summary.unpaidInvoicesCount} unpaid invoice(s)
-                        </div>
-                      </div>
-                    )}
-                    {perms.projects && (
-                      <div className="panel" style={{ padding: 16 }}>
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          Active Projects
-                        </div>
-                        <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{dashboard.summary.activeProjects}</div>
-                        <div className="muted" style={{ fontSize: 11.5 }}>
-                          Shared workspace deliverables
-                        </div>
-                      </div>
-                    )}
-                    {perms.proposals && (
-                      <div className="panel" style={{ padding: 16 }}>
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          Open Proposals
-                        </div>
-                        <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{dashboard.summary.openProposals}</div>
-                        <div className="muted" style={{ fontSize: 11.5 }}>
-                          Awaiting review or signature
-                        </div>
-                      </div>
-                    )}
-                    {perms.contracts && (
-                      <div className="panel" style={{ padding: 16 }}>
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          Contracts
-                        </div>
-                        <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{dashboard.summary.activeContracts}</div>
-                        <div className="muted" style={{ fontSize: 11.5 }}>
-                          {dashboard.summary.pendingSignatureContracts} awaiting signature
-                        </div>
-                      </div>
-                    )}
-                    {perms.tickets && (
-                      <div className="panel" style={{ padding: 16 }}>
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          Open Support Tickets
-                        </div>
-                        <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{dashboard.summary.openTickets}</div>
-                        <div className="muted" style={{ fontSize: 11.5 }}>
-                          Active helpdesk threads
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 14 }}>
-                    {perms.invoices && (
-                      <section className="panel" style={{ padding: 16 }}>
-                        <div className="row" style={{ marginBottom: 10 }}>
-                          <h3 style={{ margin: 0 }}>Recent Invoices</h3>
-                          <span className="sp" />
-                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setRoute('invoices')}>
-                            View all
-                          </button>
-                        </div>
-                        {dashboard.recentInvoices.length === 0 ? (
-                          <span className="muted">No invoices yet.</span>
-                        ) : (
-                          <div className="col" style={{ gap: 8 }}>
-                            {dashboard.recentInvoices.map(inv => (
-                              <div key={inv.id} className="row" style={{ padding: '8px 10px', borderRadius: 8, background: 'var(--surface-2)' }}>
-                                <div>
-                                  <div style={{ fontWeight: 600 }}>{inv.invoiceNumber}</div>
-                                  <div className="muted" style={{ fontSize: 11.5 }}>
-                                    Due {inv.dueDate}
-                                  </div>
-                                </div>
-                                <span className="sp" />
-                                <div style={{ textAlign: 'right', marginRight: 10 }}>
-                                  <div style={{ fontWeight: 600 }}>
-                                    {formatMoney(inv.balanceDueMinor > 0 ? inv.balanceDueMinor : inv.totalMinor, inv.currency)}
-                                  </div>
-                                  <span className="badge">{inv.status}</span>
-                                </div>
-                                <a className="btn btn-primary btn-sm" href={`/p/invoice/${inv.publicToken}`} target="_blank" rel="noreferrer">
-                                  {inv.balanceDueMinor > 0 ? 'Pay' : 'View'}
-                                </a>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </section>
-                    )}
-
-                    {perms.proposals && (
-                      <section className="panel" style={{ padding: 16 }}>
-                        <div className="row" style={{ marginBottom: 10 }}>
-                          <h3 style={{ margin: 0 }}>Recent Proposals</h3>
-                          <span className="sp" />
-                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setRoute('proposals')}>
-                            View all
-                          </button>
-                        </div>
-                        {dashboard.recentProposals.length === 0 ? (
-                          <span className="muted">No proposals yet.</span>
-                        ) : (
-                          <div className="col" style={{ gap: 8 }}>
-                            {dashboard.recentProposals.map(p => (
-                              <div key={p.id} className="row" style={{ padding: '8px 10px', borderRadius: 8, background: 'var(--surface-2)' }}>
-                                <div>
-                                  <div style={{ fontWeight: 600 }}>{p.title}</div>
-                                  <div className="muted" style={{ fontSize: 11.5 }}>
-                                    {p.proposalNumber}
-                                  </div>
-                                </div>
-                                <span className="sp" />
-                                {proposalStatusBadge(p.status)}
-                                <a className="btn btn-secondary btn-sm" href={`/p/proposal/${p.publicToken}`} target="_blank" rel="noreferrer">
-                                  Open
-                                </a>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </section>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
+          {route === 'profile' && (
+            <ClientProfilePage
+              session={session}
+              onSessionUpdated={setSession}
+              onApplyPortalAppearance={onApplyAppearance}
+            />
           )}
 
           {route === 'projects' && perms.projects && (

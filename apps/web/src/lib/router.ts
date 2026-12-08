@@ -14,6 +14,7 @@ const STATIC_ROUTE_TO_PATH: Record<string, string> = {
   members: '/members',
   activity: '/activity',
   archive: '/archive',
+  profile: '/profile',
   settings: '/settings',
   customers: '/customers',
   leads: '/leads',
@@ -69,6 +70,11 @@ export function parseWorkspacePath(pathname: string, search = ''): RouteState {
     return { route: 'settings', params: { ...queryParams, section: decodeURIComponent(settingsMatch[1]) } };
   }
 
+  const profileMatch = clean.match(/^\/profile\/([^/]+)$/);
+  if (profileMatch?.[1]) {
+    return { route: 'profile', params: { ...queryParams, section: decodeURIComponent(profileMatch[1]) } };
+  }
+
   const invMatch = clean.match(/^\/invoices\/([^/]+)$/);
   if (invMatch?.[1]) {
     return { route: 'invoices', params: { ...queryParams, id: decodeURIComponent(invMatch[1]) } };
@@ -96,13 +102,15 @@ export function buildWorkspacePath(route: string, params: Record<string, string>
     basePath = `/projects/${encodeURIComponent(params.id)}${tab}`;
   } else if (route === 'settings' && params.section && params.section !== 'workspace') {
     basePath = `/settings/${encodeURIComponent(params.section)}`;
+  } else if (route === 'profile' && params.section && params.section !== 'identity') {
+    basePath = `/profile/${encodeURIComponent(params.section)}`;
   }
 
   for (const [k, v] of Object.entries(params)) {
     if (!v) continue;
     if (route === 'customer' && k === 'id') continue;
     if (route === 'project' && (k === 'id' || k === 'tab')) continue;
-    if (route === 'settings' && k === 'section') continue;
+    if ((route === 'settings' || route === 'profile') && k === 'section') continue;
     extraQuery.set(k, v);
   }
 

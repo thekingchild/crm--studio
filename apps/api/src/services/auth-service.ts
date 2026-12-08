@@ -1,11 +1,13 @@
 import {
   DEFAULT_ROLE_PERMISSIONS,
+  normalizeUserPreferences,
   PERMISSIONS,
   type AuthSessionPayload,
   type AuthUserSummary,
   type AuthWorkspaceSummary,
   type Permission,
   type RoleDto,
+  type UserPreferencesDto,
 } from '@crm-studio/shared';
 import type { Role, User, Workspace } from '@crm-studio/db';
 import {
@@ -68,9 +70,12 @@ function toUserSummary(user: User, role: Role): AuthUserSummary {
     name: user.name,
     title: user.title,
     avatarColor: user.avatarColor,
+    avatarUrl: user.avatarUrl ?? null,
     timezone: user.timezone,
     status: user.status,
     totpEnabled: user.totpEnabled,
+    googleConnected: Boolean(user.googleSub),
+    prefs: normalizeUserPreferences(user.prefsJson),
     role: {
       id: role.id,
       key: role.key,
@@ -393,6 +398,83 @@ export class AuthService {
       throw new AuthError(401, 'INVALID_PASSWORD', 'Current password is incorrect.');
     }
     await this.store.updateUser(user.id, { totpEnabled: false, totpSecretEnc: null });
+  }
+
+  async updateMyProfile(
+    userId: string,
+    patch: {
+      name?: string;
+      title?: string;
+      avatarColor?: string;
+      timezone?: string;
+      prefs?: {
+        theme?: UserPreferencesDto['theme'];
+        accent?: UserPreferencesDto['accent'];
+        density?: UserPreferencesDto['density'];
+        sidebarDensity?: UserPreferencesDto['sidebarDensity'];
+        defaultLanding?: UserPreferencesDto['defaultLanding'];
+        dateFormat?: UserPreferencesDto['dateFormat'];
+        weekStartsOn?: UserPreferencesDto['weekStartsOn'];
+        bio?: string;
+        phone?: string;
+        notifications?: Partial<UserPreferencesDto['notifications']>;
+        dashboardWidgets?: Partial<UserPreferencesDto['dashboardWidgets']>;
+      };
+    },
+  ): Promise<AuthSessionPayload> {
+    const user = await this.store.getUserById(userId);
+    if (!user) throw new AuthError(404, 'USER_NOT_FOUND', 'User not found.');
+
+    const currentPrefs = normalizeUserPreferences(user.prefsJson);
+    const nextPrefs: UserPreferencesDto = patch.prefs
+      ? normalizeUserPreferences({
+          ...currentPrefs,
+          ...patch.prefs,
+          notifications: {
+            ...currentPrefs.notifications,
+            ...(patch.prefs.notifications ?? {}),
+          },
+          dashboardWidgets: {
+            ...currentPrefs.dashboardWidgets,
+            ...(patch.prefs.dashboardWidgets ?? {}),
+          },
+        })
+      : currentPrefs;
+
+    const updated = await this.store.updateUser(user.id, {
+      ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
+      ...(patch.avatarColor !== undefined ? { avatarColor: patch.avatarColor } : {}),
+      ...(patch.timezone !== undefined ? { timezone: patch.timezone } : {}),
+      ...(patch.prefs !== undefined ? { prefsJson: nextPrefs as unknown as Record<string, unknown> } : {}),
+    });
+    if (!updated) throw new AuthError(404, 'USER_NOT_FOUND', 'User not found.');
+
+    const [role, ws] = await Promise.all([this.store.getRoleById(updated.roleId), this.store.getWorkspaceById(updated.workspaceId)]);
+    if (!role || !ws) {
+      throw new AuthError(500 as 400, 'ACCOUNT_MISCONFIGURED', 'User role or workspace not found.');
+    }
+    return {
+      user: toUserSummary(updated, role),
+      workspace: toWorkspaceSummary(ws),
+    };
+  }
+
+  async changeMyPassword(
+    userId: string,
+    input: { currentPassword: string; newPassword: string; revokeOtherSessions?: boolean },
+    currentSessionToken?: string | null,
+  ): Promise<{ revokedCount: number }> {
+    const user = await this.store.getUserById(userId);
+    if (!user || !(await verifyPassword(input.currentPassword, user.passwordHash))) {
+      throw new AuthError(401, 'INVALID_PASSWORD', 'Current password is incorrect.');
+    }
+    await this.store.updateUser(user.id, { passwordHash: await hashPassword(input.newPassword) });
+    let revokedCount = 0;
+    if (input.revokeOtherSessions && currentSessionToken) {
+      revokedCount = await this.store.deleteOtherUserSessions(user.id, sha256Hex(currentSessionToken));
+    }
+    return { revokedCount };
   }
 
   async listMembers(workspaceId: string): Promise<AuthUserSummary[]> {

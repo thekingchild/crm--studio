@@ -35,12 +35,20 @@ import {
   Star,
   Sun,
   TrendingUp,
+  User as UserIcon,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { APP_NAME, PROJECT_STATUS_META } from '@crm-studio/shared';
+import {
+  APP_NAME,
+  normalizeUserPreferences,
+  PROJECT_STATUS_META,
+  type UserAccentKey,
+  type UserDensity,
+  type UserThemeMode,
+} from '@crm-studio/shared';
 import { Avatar, DynamicIcon, projectColorHex, ToastProvider } from './components/ui.js';
 import { AuthProvider, useAuth } from './features/auth/AuthContext.js';
 import { AuthScreens } from './features/auth/AuthScreens.js';
@@ -50,7 +58,6 @@ import {
   ActivityPage,
   AllTasksPage,
   ArchivePage,
-  HomePage,
   InboxPage,
   MembersPage,
   MyTasksPage,
@@ -65,6 +72,8 @@ import { useWorkspaceBootstrap } from './features/pm/useWorkspace.js';
 import { useRealtimeSync } from './lib/realtime.js';
 import { buildWorkspacePath, parseWorkspacePath, type RouteState } from './lib/router.js';
 
+const StaffDashboardPage = lazy(() => import('./features/dashboard/StaffDashboardPage.js').then(m => ({ default: m.StaffDashboardPage })));
+const UserProfilePage = lazy(() => import('./features/profile/UserProfilePage.js').then(m => ({ default: m.UserProfilePage })));
 const EstimatesPage = lazy(() => import('./features/billing/EstimatesPage.js').then(m => ({ default: m.EstimatesPage })));
 const InvoicesPage = lazy(() => import('./features/billing/InvoicesPage.js').then(m => ({ default: m.InvoicesPage })));
 const PublicDocumentPage = lazy(() => import('./features/billing/PublicDocumentPage.js').then(m => ({ default: m.PublicDocumentPage })));
@@ -108,6 +117,7 @@ const ROUTE_TITLES: Record<string, string> = {
   members: 'Members & Teams',
   activity: 'Activity',
   archive: 'Archive',
+  profile: 'My Profile',
   settings: 'Settings',
   customers: 'Customers',
   customer: 'Customer 360°',
@@ -128,11 +138,13 @@ function WorkspaceShell({
   accent,
   onChangeTheme,
   onChangeAccent,
+  onApplyAppearance,
 }: {
   theme: ThemeMode;
   accent: AccentKey;
   onChangeTheme: (t: ThemeMode) => void;
   onChangeAccent: (a: AccentKey) => void;
+  onApplyAppearance: (patch: { theme?: UserThemeMode; accent?: UserAccentKey; density?: UserDensity; sidebarDensity?: UserDensity }) => void;
 }) {
   const { session, logout, can } = useAuth();
   const bootQuery = useWorkspaceBootstrap(Boolean(session));
@@ -452,12 +464,38 @@ function WorkspaceShell({
             <Settings size={16} />
             <span className="trunc">Settings</span>
           </button>
-          <div className="sitem" style={{ height: 36, cursor: 'default' }}>
+          <button type="button" className={`sitem ${nav.route === 'profile' ? 'on' : ''}`} onClick={() => go('profile')}>
+            <UserIcon size={16} />
+            <span className="trunc">My Profile</span>
+          </button>
+          <div
+            className={`sitem ${nav.route === 'profile' ? 'on' : ''}`}
+            style={{ height: 38, cursor: 'pointer' }}
+            onClick={() => go('profile')}
+            role="button"
+            tabIndex={0}
+            title="Open profile & preferences"
+          >
             <Avatar member={session.user} sizeClass="sm" />
-            <span className="trunc" style={{ color: 'var(--text)', fontWeight: 500 }}>
-              {session.user.name}
-            </span>
-            <button type="button" className="ibtn ibtn-xs" onClick={() => void logout()} aria-label="Sign out" title="Sign out" style={{ marginLeft: 'auto' }}>
+            <div className="col grow" style={{ minWidth: 0, gap: 0 }}>
+              <span className="trunc" style={{ color: 'var(--text)', fontWeight: 500, fontSize: 12.5 }}>
+                {session.user.name}
+              </span>
+              <span className="trunc faint" style={{ fontSize: 10.5 }}>
+                {session.user.role.name}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="ibtn ibtn-xs"
+              onClick={e => {
+                e.stopPropagation();
+                void logout();
+              }}
+              aria-label="Sign out"
+              title="Sign out"
+              style={{ marginLeft: 'auto' }}
+            >
               <LogOut size={13} />
             </button>
           </div>
@@ -554,7 +592,14 @@ function WorkspaceShell({
             </div>
           ) : (
             <Suspense fallback={<PageLoader />}>
-              {nav.route === 'home' && <HomePage data={data} onNavigate={go} onOpenTask={setDrawerTaskId} onOpenModal={setModal} />}
+              {nav.route === 'home' && <StaffDashboardPage data={data} onNavigate={go} onOpenTask={setDrawerTaskId} onOpenModal={setModal} />}
+              {nav.route === 'profile' && (
+                <UserProfilePage
+                  initialSection={nav.params.section}
+                  onSectionChange={section => go('profile', { section })}
+                  onApplyAppearance={onApplyAppearance}
+                />
+              )}
               {nav.route === 'inbox' && <InboxPage data={data} />}
               {nav.route === 'mytasks' && <MyTasksPage data={data} onOpenTask={setDrawerTaskId} onOpenModal={setModal} />}
               {nav.route === 'projects' && <ProjectsPage data={data} onNavigate={go} onOpenModal={setModal} />}
@@ -707,6 +752,27 @@ function AppRouter() {
   const { loading, session } = useAuth();
   const [theme, setTheme] = useState<ThemeMode>('light');
   const [accent, setAccent] = useState<AccentKey>('indigo');
+  const [density, setDensity] = useState<UserDensity>('comfortable');
+  const [sidebarDensity, setSidebarDensity] = useState<UserDensity>('comfortable');
+
+  useEffect(() => {
+    if (!session?.user.prefs) return;
+    const p = normalizeUserPreferences(session.user.prefs as unknown as Record<string, unknown>);
+    setTheme(p.theme);
+    setAccent(p.accent);
+    setDensity(p.density);
+    setSidebarDensity(p.sidebarDensity);
+  }, [session?.user.id]);
+
+  const applyAppearance = useCallback(
+    (patch: { theme?: UserThemeMode; accent?: UserAccentKey; density?: UserDensity; sidebarDensity?: UserDensity }) => {
+      if (patch.theme) setTheme(patch.theme);
+      if (patch.accent) setAccent(patch.accent);
+      if (patch.density) setDensity(patch.density);
+      if (patch.sidebarDensity) setSidebarDensity(patch.sidebarDensity);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (theme === 'system') {
@@ -714,17 +780,32 @@ function AppRouter() {
     } else {
       document.documentElement.dataset.theme = theme;
     }
+    document.documentElement.dataset.accent = accent;
+    if (density === 'compact') {
+      document.documentElement.dataset.density = 'compact';
+    } else {
+      delete document.documentElement.dataset.density;
+    }
+    if (sidebarDensity === 'compact') {
+      document.documentElement.dataset.side = 'compact';
+    } else {
+      delete document.documentElement.dataset.side;
+    }
     const acc = ACCENT_SWATCHES.find(a => a.key === accent) ?? ACCENT_SWATCHES[0];
     document.documentElement.style.setProperty('--acc-l', acc.l);
     document.documentElement.style.setProperty('--acc-d', acc.d);
-  }, [theme, accent]);
+  }, [theme, accent, density, sidebarDensity]);
 
   const effectiveTheme: 'light' | 'dark' = theme === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : theme;
 
   if (publicRoute?.kind === 'portal') {
     return (
       <Suspense fallback={<PageLoader />}>
-        <PortalApp theme={effectiveTheme} onToggleTheme={() => setTheme(effectiveTheme === 'light' ? 'dark' : 'light')} />
+        <PortalApp
+          theme={effectiveTheme}
+          onToggleTheme={() => setTheme(effectiveTheme === 'light' ? 'dark' : 'light')}
+          onApplyAppearance={applyAppearance}
+        />
       </Suspense>
     );
   }
@@ -773,7 +854,7 @@ function AppRouter() {
   }
 
   return session ? (
-    <WorkspaceShell theme={theme} accent={accent} onChangeTheme={setTheme} onChangeAccent={setAccent} />
+    <WorkspaceShell theme={theme} accent={accent} onChangeTheme={setTheme} onChangeAccent={setAccent} onApplyAppearance={applyAppearance} />
   ) : (
     <AuthScreens theme={effectiveTheme} onToggleTheme={() => setTheme(effectiveTheme === 'light' ? 'dark' : 'light')} />
   );

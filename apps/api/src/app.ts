@@ -4,7 +4,7 @@ import { logger } from 'hono/logger';
 import { Redis } from 'ioredis';
 import { checkDbHealth, createDb, type DbClient } from '@crm-studio/db';
 import { checkGotenbergHealth } from '@crm-studio/pdf-templates';
-import { APP_DESCRIPTION, APP_NAME } from '@crm-studio/shared';
+import { APP_DESCRIPTION, APP_NAME, APP_VERSION } from '@crm-studio/shared';
 import type { Env } from './config/env.js';
 import { createStructuredRequestLogger } from './lib/logger.js';
 import { createIdempotencyMiddleware, createRateLimitMiddleware } from './middleware/platform.js';
@@ -13,6 +13,7 @@ import { createAuthRoutes } from './routes/auth.js';
 import { createBackupRoutes, createFreshInstallRestoreRoutes } from './routes/backups.js';
 import { createBillingRoutes, createPublicBillingRoutes } from './routes/billing.js';
 import { createCrmRoutes, createPublicCrmRoutes } from './routes/crm.js';
+import { createDashboardRoutes } from './routes/dashboard.js';
 import { createDataTransferRoutes } from './routes/data-transfer.js';
 import { createEngagementRoutes, createPublicEngagementRoutes } from './routes/engagement.js';
 import { createFileRoutes, createPublicFileRoutes } from './routes/files.js';
@@ -34,6 +35,7 @@ import { DrizzleAuthStore, MemoryAuthStore, type AuthStore } from './services/au
 import { BackupService } from './services/backup-service.js';
 import { DrizzleBillingStore, MemoryBillingStore, type BillingStore } from './services/billing-store.js';
 import { DrizzleCrmStore, MemoryCrmStore, type CrmStore } from './services/crm-store.js';
+import { DashboardService } from './services/dashboard-service.js';
 import { EmailTransportRegistry } from './services/email-providers.js';
 import { DrizzleEngagementStore } from './services/engagement-store-drizzle.js';
 import { MemoryEngagementStore } from './services/engagement-store-memory.js';
@@ -88,6 +90,7 @@ export interface AppDependencies {
   whatsappProvider?: WhatsAppProviderAdapter;
   helpdeskStore?: HelpdeskStore;
   reportService?: ReportService;
+  dashboardService?: DashboardService;
   realtimeBus?: RealtimeEventBus;
   storageService?: StorageService;
   fileStore?: FileStore;
@@ -226,7 +229,7 @@ export function createApp(deps: AppDependencies) {
     return c.json({
       name: APP_NAME,
       description: APP_DESCRIPTION,
-      version: '1.0.0',
+      version: APP_VERSION,
       deploymentMode: 'single',
       capabilities: {
         crm: true,
@@ -341,6 +344,9 @@ export function createApp(deps: AppDependencies) {
       deps.googleCodeExchanger,
       deps.googleIdTokenVerifier,
     );
+  const dashboardService =
+    deps.dashboardService ??
+    new DashboardService(billingStore, paymentService, crmStore, pmStore, engagementStore, helpdeskStore, securityService);
   const migrationRepo = deps.migrationRepo ?? (deps.db ? new DrizzleMigrationRepository(deps.db) : new MemoryMigrationRepository());
   const migrationService =
     deps.migrationService ??
@@ -436,6 +442,7 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1', createNotificationRoutes(authService, notificationService));
   app.route('/api/v1', createHelpdeskRoutes(authService, helpdeskStore, notificationService, webhookDispatcher));
   app.route('/api/v1', createReportRoutes(authService, reportService, pdfService));
+  app.route('/api/v1', createDashboardRoutes(authService, dashboardService));
   app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env));
 
   app.notFound(c => c.json({ error: 'Not found', path: c.req.path }, 404));
