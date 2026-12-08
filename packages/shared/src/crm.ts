@@ -61,6 +61,7 @@ export const createContactSchema = z.object({
   title: z.string().trim().max(80).optional().default(''),
   isPrimary: z.boolean().optional().default(false),
   portalEnabled: z.boolean().optional().default(false),
+  portalPermissions: z.record(z.boolean()).optional(),
   emailOptIn: z.boolean().optional().default(true),
   whatsappOptIn: z.boolean().optional().default(true),
 });
@@ -203,6 +204,8 @@ export interface ContactDto {
   title: string;
   isPrimary: boolean;
   portalEnabled: boolean;
+  portalPermissions?: Record<string, boolean>;
+  hasPortalPassword?: boolean;
   emailOptIn: boolean;
   whatsappOptIn: boolean;
   createdAt: string;

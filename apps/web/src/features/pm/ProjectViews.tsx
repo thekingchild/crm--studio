@@ -20,6 +20,8 @@ import {
 import { useState, type DragEvent } from 'react';
 import {
   LABEL_META,
+  normalizeProjectPortalVisibility,
+  PROJECT_PORTAL_VISIBILITY_KEYS,
   PROJECT_STATUSES,
   PROJECT_STATUS_META,
   TASK_STATUSES,
@@ -43,6 +45,7 @@ import {
   StatusIcon,
 } from '../../components/ui.js';
 import { ProjectFinancialsTab, ProjectTimesheetsTab } from '../crm/ProjectFinancialsTab.js';
+import { useEngagementMutations, useProjectDiscussions } from '../engagement/useEngagement.js';
 import type { ActiveModal } from './Modals.js';
 import { usePmMutations } from './useWorkspace.js';
 
@@ -484,6 +487,10 @@ export function ProjectDetailPage({
   onOpenModal: (modal: ActiveModal) => void;
 }) {
   const mut = usePmMutations();
+  const engMut = useEngagementMutations();
+  const discussionsQuery = useProjectDiscussions(project.id, tab === 'overview' && Boolean(project.customerId));
+  const [discBody, setDiscBody] = useState('');
+  const portalVis = normalizeProjectPortalVisibility(project.portalVisibility);
   const memberMap = new Map(data.members.map(m => [m.id, m]));
   const projectTasks = data.tasks.filter(t => t.projectId === project.id && !t.isArchived);
   const doneCount = projectTasks.filter(t => t.status === 'done').length;
@@ -601,31 +608,91 @@ export function ProjectDetailPage({
                 </section>
               </div>
 
-              <section className="panel" style={{ alignSelf: 'start' }}>
-                <div className="panel-h">
-                  <h2>Project Members</h2>
-                  <span className="faint">{project.memberIds.length}</span>
-                </div>
-                <div className="panel-b col" style={{ gap: 10 }}>
-                  {project.memberIds.map(id => {
-                    const m = memberMap.get(id);
-                    if (!m) return null;
-                    return (
-                      <div key={id} className="row" style={{ gap: 10 }}>
-                        <Avatar member={m} sizeClass="md" />
-                        <div className="col">
-                          <strong style={{ fontWeight: 500 }}>{m.name}</strong>
-                          <span className="faint" style={{ fontSize: 12 }}>
-                            {m.title || m.email}
-                          </span>
+              <div className="stack" style={{ alignSelf: 'start' }}>
+                <section className="panel">
+                  <div className="panel-h">
+                    <h2>Project Members</h2>
+                    <span className="faint">{project.memberIds.length}</span>
+                  </div>
+                  <div className="panel-b col" style={{ gap: 10 }}>
+                    {project.memberIds.map(id => {
+                      const m = memberMap.get(id);
+                      if (!m) return null;
+                      return (
+                        <div key={id} className="row" style={{ gap: 10 }}>
+                          <Avatar member={m} sizeClass="md" />
+                          <div className="col">
+                            <strong style={{ fontWeight: 500 }}>{m.name}</strong>
+                            <span className="faint" style={{ fontSize: 12 }}>
+                              {m.title || m.email}
+                            </span>
+                          </div>
+                          <span className="sp" />
+                          <span className="badge">{m.role.name}</span>
                         </div>
-                        <span className="sp" />
-                        <span className="badge">{m.role.name}</span>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                {project.customerId && (
+                  <section className="panel">
+                    <div className="panel-h">
+                      <h2>Client Portal Visibility</h2>
+                    </div>
+                    <div className="panel-b col" style={{ gap: 8 }}>
+                      {PROJECT_PORTAL_VISIBILITY_KEYS.map(key => (
+                        <label key={key} className="row" style={{ gap: 8, fontSize: 13 }}>
+                          <input
+                            type="checkbox"
+                            checked={portalVis[key]}
+                            onChange={e =>
+                              engMut.updateProjectPortalVisibility.mutate({
+                                projectId: project.id,
+                                body: { [key]: e.target.checked },
+                              })
+                            }
+                          />
+                          <span>{key.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase())}</span>
+                        </label>
+                      ))}
+                      <div style={{ paddingTop: 10, marginTop: 6, borderTop: '1px solid var(--border)' }} className="col">
+                        <strong style={{ fontSize: 12.5, marginBottom: 6 }}>Client Portal Discussions ({discussionsQuery.data?.discussions.length ?? 0})</strong>
+                        <div className="col" style={{ gap: 6, marginBottom: 8 }}>
+                          {(discussionsQuery.data?.discussions ?? []).map(d => (
+                            <div key={d.id} style={{ padding: '6px 8px', borderRadius: 6, background: 'var(--surface-2)', fontSize: 12.5 }}>
+                              <strong>{d.authorName}</strong> <span className="badge">{d.authorType}</span>
+                              <div style={{ marginTop: 2 }}>{d.body}</div>
+                            </div>
+                          ))}
+                        </div>
+                        <form
+                          className="row"
+                          style={{ gap: 6 }}
+                          onSubmit={e => {
+                            e.preventDefault();
+                            if (!discBody.trim()) return;
+                            engMut.postProjectDiscussion.mutate(
+                              { projectId: project.id, body: discBody.trim(), visibleToClient: true },
+                              { onSuccess: () => setDiscBody('') },
+                            );
+                          }}
+                        >
+                          <input
+                            className="input grow"
+                            placeholder="Post a client-visible update…"
+                            value={discBody}
+                            onChange={e => setDiscBody(e.target.value)}
+                          />
+                          <button type="submit" className="btn btn-secondary btn-sm">
+                            Post
+                          </button>
+                        </form>
                       </div>
-                    );
-                  })}
-                </div>
-              </section>
+                    </div>
+                  </section>
+                )}
+              </div>
             </div>
           </div>
         )}

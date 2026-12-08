@@ -1,0 +1,464 @@
+import { Hono, type Context } from 'hono';
+import {
+  acceptProposalSchema,
+  convertProposalSchema,
+  countersignContractSchema,
+  createContractSchema,
+  createContractTemplateSchema,
+  createDocumentCommentSchema,
+  createProposalSchema,
+  createProposalTemplateSchema,
+  declineProposalSchema,
+  signContractSchema,
+  updateContractSchema,
+  updateContractTemplateSchema,
+  updateProposalSchema,
+  updateProposalTemplateSchema,
+} from '@crm-studio/shared';
+import type { Env } from '../config/env.js';
+import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
+import type { AuthService } from '../services/auth-service.js';
+import { EngagementError, type EngagementStore } from '../services/engagement-store.js';
+import type { PdfService } from '../services/pdf-service.js';
+
+function handleEngagementError(c: Context, err: unknown) {
+  if (err instanceof EngagementError) {
+    return c.json({ error: err.message, code: err.code }, err.status as 400 | 401 | 403 | 404 | 409 | 500);
+  }
+  const msg = err instanceof Error ? err.message : 'Unexpected engagement error';
+  return c.json({ error: msg, code: 'ENGAGEMENT_ERROR' }, 500);
+}
+
+function getClientIp(c: Context): string | undefined {
+  return c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || undefined;
+}
+
+export function createEngagementRoutes(authService: AuthService, store: EngagementStore, pdfService: PdfService, env: Env) {
+  const router = new Hono<{ Variables: AuthContextVariables }>();
+  router.use('*', createRequireAuth(authService));
+
+  // ---- 5.1 Proposal Templates ----
+  router.get('/proposal-templates', requirePermission('proposals:read'), async c => {
+    const auth = c.get('auth');
+    const templates = await store.listProposalTemplates(auth.workspace.id);
+    return c.json({ templates });
+  });
+
+  router.post('/proposal-templates', requirePermission('proposals:write'), async c => {
+    const parsed = createProposalTemplateSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid template payload' }, 400);
+    const auth = c.get('auth');
+    try {
+      const template = await store.createProposalTemplate(auth.workspace.id, auth.user.id, parsed.data);
+      return c.json({ template }, 201);
+    } catch (err) {
+      return handleEngagementError(c, err);
+    }
+  });
+
+  router.patch('/proposal-templates/:id', requirePermission('proposals:write'), async c => {
+    const parsed = updateProposalTemplateSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid update payload' }, 400);
+    const auth = c.get('auth');
+    const template = await store.updateProposalTemplate(auth.workspace.id, c.req.param('id'), parsed.data);
+    if (!template) return c.json({ error: 'Proposal template not found' }, 404);
+    return c.json({ template });
+  });
+
+  router.delete('/proposal-templates/:id', requirePermission('proposals:write'), async c => {
+    const auth = c.get('auth');
+    const ok = await store.deleteProposalTemplate(auth.workspace.id, c.req.param('id'));
+    if (!ok) return c.json({ error: 'Proposal template not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  // ---- 5.1 Proposals ----
+  router.get('/proposals', requirePermission('proposals:read'), async c => {
+    const auth = c.get('auth');
+    const proposals = await store.listProposals(auth.workspace.id, {
+      customerId: c.req.query('customerId') || undefined,
+      status: c.req.query('status') || undefined,
+    });
+    return c.json({ proposals });
+  });
+
+  router.get('/proposals/:id', requirePermission('proposals:read'), async c => {
+    const auth = c.get('auth');
+    const proposal = await store.getProposal(auth.workspace.id, c.req.param('id'));
+    if (!proposal) return c.json({ error: 'Proposal not found' }, 404);
+    const comments = await store.listEngagementComments(auth.workspace.id, 'proposal', proposal.id);
+    return c.json({ proposal, comments });
+  });
+
+  router.post('/proposals', requirePermission('proposals:write'), async c => {
+    const parsed = createProposalSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid proposal payload' }, 400);
+    const auth = c.get('auth');
+    try {
+      const proposal = await store.createProposal(auth.workspace.id, auth.user.id, parsed.data);
+      return c.json({ proposal }, 201);
+    } catch (err) {
+      return handleEngagementError(c, err);
+    }
+  });
+
+  router.patch('/proposals/:id', requirePermission('proposals:write'), async c => {
+    const parsed = updateProposalSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid proposal update' }, 400);
+    const auth = c.get('auth');
+    try {
+      const proposal = await store.updateProposal(auth.workspace.id, c.req.param('id'), parsed.data);
+      if (!proposal) return c.json({ error: 'Proposal not found' }, 404);
+      return c.json({ proposal });
+    } catch (err) {
+      return handleEngagementError(c, err);
+    }
+  });
+
+  router.delete('/proposals/:id', requirePermission('proposals:write'), async c => {
+    const auth = c.get('auth');
+    const ok = await store.deleteProposal(auth.workspace.id, c.req.param('id'));
+    if (!ok) return c.json({ error: 'Proposal not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  router.post('/proposals/:id/send', requirePermission('proposals:write'), async c => {
+    const auth = c.get('auth');
+    const proposal = await store.sendProposal(auth.workspace.id, c.req.param('id'), auth.user.id);
+    if (!proposal) return c.json({ error: 'Proposal not found' }, 404);
+    return c.json({ proposal });
+  });
+
+  router.post('/proposals/:id/duplicate', requirePermission('proposals:write'), async c => {
+    const auth = c.get('auth');
+    try {
+      const proposal = await store.duplicateProposal(auth.workspace.id, c.req.param('id'), auth.user.id);
+      if (!proposal) return c.json({ error: 'Proposal not found' }, 404);
+      return c.json({ proposal }, 201);
+    } catch (err) {
+      return handleEngagementError(c, err);
+    }
+  });
+
+  router.post('/proposals/:id/convert', requirePermission('proposals:write'), async c => {
+    const parsed = convertProposalSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid conversion options' }, 400);
+    const auth = c.get('auth');
+    try {
+      const result = await store.convertProposal(auth.workspace.id, c.req.param('id'), auth.user.id, parsed.data);
+      return c.json(result, 201);
+    } catch (err) {
+      return handleEngagementError(c, err);
+    }
+  });
+
+  router.get('/proposals/:id/pdf', requirePermission('proposals:read'), async c => {
+    const auth = c.get('auth');
+    const envp = await store.getProposalRenderEnvelope(auth.workspace.id, c.req.param('id'), env.APP_URL);
+    if (!envp) return c.json({ error: 'Proposal not found' }, 404);
+    if (c.req.query('format') === 'html') {
+      return c.html(pdfService.renderProposalHtml(envp));
+    }
+    const { bytes, filename, cacheHit } = await pdfService.renderProposalPdf(envp);
+    return new Response(Buffer.from(bytes), {
+      status: 200,
+      headers: {
+        'content-type': 'application/pdf',
+        'content-disposition': `inline; filename="${filename}"`,
+        'x-pdf-cache': cacheHit ? 'hit' : 'miss',
+      },
+    });
+  });
+
+  // ---- 5.2 Contract Templates ----
+  router.get('/contract-templates', requirePermission('contracts:read'), async c => {
+    const auth = c.get('auth');
+    const templates = await store.listContractTemplates(auth.workspace.id);
+    return c.json({ templates });
+  });
+
+  router.post('/contract-templates', requirePermission('contracts:write'), async c => {
+    const parsed = createContractTemplateSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid template payload' }, 400);
+    const auth = c.get('auth');
+    const template = await store.createContractTemplate(auth.workspace.id, auth.user.id, parsed.data);
+    return c.json({ template }, 201);
+  });
+
+  router.patch('/contract-templates/:id', requirePermission('contracts:write'), async c => {
+    const parsed = updateContractTemplateSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid update payload' }, 400);
+    const auth = c.get('auth');
+    const template = await store.updateContractTemplate(auth.workspace.id, c.req.param('id'), parsed.data);
+    if (!template) return c.json({ error: 'Contract template not found' }, 404);
+    return c.json({ template });
+  });
+
+  router.delete('/contract-templates/:id', requirePermission('contracts:write'), async c => {
+    const auth = c.get('auth');
+    const ok = await store.deleteContractTemplate(auth.workspace.id, c.req.param('id'));
+    if (!ok) return c.json({ error: 'Contract template not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  // ---- 5.2 Contracts ----
+  router.get('/contracts', requirePermission('contracts:read'), async c => {
+    const auth = c.get('auth');
+    const [contracts, renewalAlerts] = await Promise.all([
+      store.listContracts(auth.workspace.id, {
+        customerId: c.req.query('customerId') || undefined,
+        status: c.req.query('status') || undefined,
+      }),
+      store.listContractRenewalAlerts(auth.workspace.id),
+    ]);
+    return c.json({ contracts, renewalAlerts });
+  });
+
+  router.post('/contracts/check-renewals', requirePermission('contracts:write'), async c => {
+    const body = (await c.req.json().catch(() => ({}))) as { asOfDate?: string };
+    const auth = c.get('auth');
+    const res = await store.checkContractRenewals(auth.workspace.id, body.asOfDate);
+    return c.json(res);
+  });
+
+  router.get('/contracts/:id', requirePermission('contracts:read'), async c => {
+    const auth = c.get('auth');
+    const contract = await store.getContract(auth.workspace.id, c.req.param('id'));
+    if (!contract) return c.json({ error: 'Contract not found' }, 404);
+    const [comments, alerts] = await Promise.all([
+      store.listEngagementComments(auth.workspace.id, 'contract', contract.id),
+      store.listContractRenewalAlerts(auth.workspace.id, contract.id),
+    ]);
+    return c.json({ contract, comments, renewalAlerts: alerts });
+  });
+
+  router.post('/contracts', requirePermission('contracts:write'), async c => {
+    const parsed = createContractSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid contract payload' }, 400);
+    const auth = c.get('auth');
+    try {
+      const contract = await store.createContract(auth.workspace.id, auth.user.id, parsed.data);
+      return c.json({ contract }, 201);
+    } catch (err) {
+      return handleEngagementError(c, err);
+    }
+  });
+
+  router.patch('/contracts/:id', requirePermission('contracts:write'), async c => {
+    const parsed = updateContractSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid contract update' }, 400);
+    const auth = c.get('auth');
+    try {
+      const contract = await store.updateContract(auth.workspace.id, c.req.param('id'), parsed.data);
+      if (!contract) return c.json({ error: 'Contract not found' }, 404);
+      return c.json({ contract });
+    } catch (err) {
+      return handleEngagementError(c, err);
+    }
+  });
+
+  router.delete('/contracts/:id', requirePermission('contracts:write'), async c => {
+    const auth = c.get('auth');
+    const ok = await store.deleteContract(auth.workspace.id, c.req.param('id'));
+    if (!ok) return c.json({ error: 'Contract not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  router.post('/contracts/:id/send', requirePermission('contracts:write'), async c => {
+    const auth = c.get('auth');
+    const contract = await store.sendContract(auth.workspace.id, c.req.param('id'), auth.user.id);
+    if (!contract) return c.json({ error: 'Contract not found' }, 404);
+    return c.json({ contract });
+  });
+
+  router.post('/contracts/:id/countersign', requirePermission('contracts:write'), async c => {
+    const parsed = countersignContractSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid countersign payload' }, 400);
+    const auth = c.get('auth');
+    const contract = await store.countersignContract(auth.workspace.id, c.req.param('id'), auth.user.id, parsed.data);
+    if (!contract) return c.json({ error: 'Contract not found' }, 404);
+    return c.json({ contract });
+  });
+
+  router.post('/contracts/:id/terminate', requirePermission('contracts:write'), async c => {
+    const auth = c.get('auth');
+    const contract = await store.terminateContract(auth.workspace.id, c.req.param('id'), auth.user.id);
+    if (!contract) return c.json({ error: 'Contract not found' }, 404);
+    return c.json({ contract });
+  });
+
+  router.get('/contracts/:id/pdf', requirePermission('contracts:read'), async c => {
+    const auth = c.get('auth');
+    const envp = await store.getContractRenderEnvelope(auth.workspace.id, c.req.param('id'), env.APP_URL);
+    if (!envp) return c.json({ error: 'Contract not found' }, 404);
+    if (c.req.query('format') === 'html') {
+      return c.html(pdfService.renderContractHtml(envp));
+    }
+    const { bytes, filename, cacheHit } = await pdfService.renderContractPdf(envp);
+    return new Response(Buffer.from(bytes), {
+      status: 200,
+      headers: {
+        'content-type': 'application/pdf',
+        'content-disposition': `inline; filename="${filename}"`,
+        'x-pdf-cache': cacheHit ? 'hit' : 'miss',
+      },
+    });
+  });
+
+  router.get('/contracts/:id/certificate-pdf', requirePermission('contracts:read'), async c => {
+    const auth = c.get('auth');
+    const envp = await store.getContractRenderEnvelope(auth.workspace.id, c.req.param('id'), env.APP_URL);
+    if (!envp) return c.json({ error: 'Contract not found' }, 404);
+    if (c.req.query('format') === 'html') {
+      return c.html(pdfService.renderContractCertificateHtml(envp));
+    }
+    const { bytes, filename, cacheHit } = await pdfService.renderContractCertificatePdf(envp);
+    return new Response(Buffer.from(bytes), {
+      status: 200,
+      headers: {
+        'content-type': 'application/pdf',
+        'content-disposition': `inline; filename="${filename}"`,
+        'x-pdf-cache': cacheHit ? 'hit' : 'miss',
+      },
+    });
+  });
+
+  return router;
+}
+
+export function createPublicEngagementRoutes(store: EngagementStore, pdfService: PdfService, env: Env) {
+  const router = new Hono();
+
+  // ---- Public Proposal URLs ----
+  router.get('/proposal/:token', async c => {
+    const track = c.req.query('track') !== '0';
+    const payload = await store.getPublicProposal(c.req.param('token'), env.APP_URL, track);
+    if (!payload) return c.json({ error: 'Proposal not found' }, 404);
+    return c.json(payload);
+  });
+
+  router.post('/proposal/:token/accept', async c => {
+    const parsed = acceptProposalSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid acceptance details' }, 400);
+    try {
+      const proposal = await store.acceptPublicProposal(c.req.param('token'), {
+        ...parsed.data,
+        ipAddress: getClientIp(c),
+        userAgent: c.req.header('user-agent'),
+      });
+      if (!proposal) return c.json({ error: 'Proposal not found' }, 404);
+      return c.json({ proposal });
+    } catch (err) {
+      return handleEngagementError(c, err);
+    }
+  });
+
+  router.post('/proposal/:token/decline', async c => {
+    const parsed = declineProposalSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid decline payload' }, 400);
+    try {
+      const proposal = await store.declinePublicProposal(c.req.param('token'), parsed.data.reason);
+      if (!proposal) return c.json({ error: 'Proposal not found' }, 404);
+      return c.json({ proposal });
+    } catch (err) {
+      return handleEngagementError(c, err);
+    }
+  });
+
+  router.post('/proposal/:token/comments', async c => {
+    const parsed = createDocumentCommentSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid comment' }, 400);
+    const comment = await store.addPublicProposalComment(c.req.param('token'), parsed.data);
+    if (!comment) return c.json({ error: 'Proposal not found' }, 404);
+    return c.json({ comment }, 201);
+  });
+
+  router.get('/proposal/:token/pdf', async c => {
+    const envp = await store.getPublicProposalRenderEnvelope(c.req.param('token'), env.APP_URL);
+    if (!envp) return c.json({ error: 'Proposal not found' }, 404);
+    if (c.req.query('format') === 'html') {
+      return c.html(pdfService.renderProposalHtml(envp));
+    }
+    const { bytes, filename, cacheHit } = await pdfService.renderProposalPdf(envp);
+    return new Response(Buffer.from(bytes), {
+      status: 200,
+      headers: {
+        'content-type': 'application/pdf',
+        'content-disposition': `inline; filename="${filename}"`,
+        'x-pdf-cache': cacheHit ? 'hit' : 'miss',
+      },
+    });
+  });
+
+  // ---- Public Contract URLs ----
+  router.get('/contract/:token', async c => {
+    const track = c.req.query('track') !== '0';
+    const payload = await store.getPublicContract(c.req.param('token'), env.APP_URL, track);
+    if (!payload) return c.json({ error: 'Contract not found' }, 404);
+    return c.json(payload);
+  });
+
+  router.post('/contract/:token/sign', async c => {
+    const parsed = signContractSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid signature payload' }, 400);
+    try {
+      const contract = await store.signPublicContract(c.req.param('token'), {
+        signerName: parsed.data.signerName,
+        signerEmail: parsed.data.signerEmail,
+        signerTitle: parsed.data.signerTitle,
+        signatureType: parsed.data.signatureType,
+        signatureData: parsed.data.signatureData,
+        ipAddress: getClientIp(c),
+        userAgent: c.req.header('user-agent'),
+      });
+      if (!contract) return c.json({ error: 'Contract not found' }, 404);
+      return c.json({ contract });
+    } catch (err) {
+      return handleEngagementError(c, err);
+    }
+  });
+
+  router.post('/contract/:token/comments', async c => {
+    const parsed = createDocumentCommentSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid comment' }, 400);
+    const comment = await store.addPublicContractComment(c.req.param('token'), parsed.data);
+    if (!comment) return c.json({ error: 'Contract not found' }, 404);
+    return c.json({ comment }, 201);
+  });
+
+  router.get('/contract/:token/pdf', async c => {
+    const envp = await store.getPublicContractRenderEnvelope(c.req.param('token'), env.APP_URL);
+    if (!envp) return c.json({ error: 'Contract not found' }, 404);
+    if (c.req.query('format') === 'html') {
+      return c.html(pdfService.renderContractHtml(envp));
+    }
+    const { bytes, filename, cacheHit } = await pdfService.renderContractPdf(envp);
+    return new Response(Buffer.from(bytes), {
+      status: 200,
+      headers: {
+        'content-type': 'application/pdf',
+        'content-disposition': `inline; filename="${filename}"`,
+        'x-pdf-cache': cacheHit ? 'hit' : 'miss',
+      },
+    });
+  });
+
+  router.get('/contract/:token/certificate-pdf', async c => {
+    const envp = await store.getPublicContractRenderEnvelope(c.req.param('token'), env.APP_URL);
+    if (!envp) return c.json({ error: 'Contract not found' }, 404);
+    if (c.req.query('format') === 'html') {
+      return c.html(pdfService.renderContractCertificateHtml(envp));
+    }
+    const { bytes, filename, cacheHit } = await pdfService.renderContractCertificatePdf(envp);
+    return new Response(Buffer.from(bytes), {
+      status: 200,
+      headers: {
+        'content-type': 'application/pdf',
+        'content-disposition': `inline; filename="${filename}"`,
+        'x-pdf-cache': cacheHit ? 'hit' : 'miss',
+      },
+    });
+  });
+
+  return router;
+}

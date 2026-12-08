@@ -53,6 +53,16 @@ describe('CRM Studio Drizzle core schema', () => {
       schema.offlinePaymentMethods,
       schema.payments,
       schema.paymentWebhookEvents,
+      schema.proposalTemplates,
+      schema.proposals,
+      schema.contractTemplates,
+      schema.contracts,
+      schema.contractRenewalAlerts,
+      schema.portalSessions,
+      schema.portalMagicLinks,
+      schema.projectDiscussions,
+      schema.portalTickets,
+      schema.portalTicketReplies,
     ];
 
     const names = tables.map(t => getTableConfig(t).name);
@@ -105,6 +115,16 @@ describe('CRM Studio Drizzle core schema', () => {
       'offline_payment_methods',
       'payments',
       'payment_webhook_events',
+      'proposal_templates',
+      'proposals',
+      'contract_templates',
+      'contracts',
+      'contract_renewal_alerts',
+      'portal_sessions',
+      'portal_magic_links',
+      'project_discussions',
+      'portal_tickets',
+      'portal_ticket_replies',
     ]);
   });
 
@@ -152,6 +172,16 @@ describe('CRM Studio Drizzle core schema', () => {
       schema.offlinePaymentMethods,
       schema.payments,
       schema.paymentWebhookEvents,
+      schema.proposalTemplates,
+      schema.proposals,
+      schema.contractTemplates,
+      schema.contracts,
+      schema.contractRenewalAlerts,
+      schema.portalSessions,
+      schema.portalMagicLinks,
+      schema.projectDiscussions,
+      schema.portalTickets,
+      schema.portalTicketReplies,
     ];
 
     for (const table of scopedTables) {

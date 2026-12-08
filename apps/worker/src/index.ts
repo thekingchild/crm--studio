@@ -2,7 +2,20 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Queue, Worker, type Job } from 'bullmq';
 import { Redis } from 'ioredis';
-import { and, billingReminders, createDb, eq, inArray, invoices, lt, lte, recurringInvoices, type DbClient } from '@crm-studio/db';
+import {
+  and,
+  billingReminders,
+  contractRenewalAlerts,
+  contracts,
+  createDb,
+  eq,
+  inArray,
+  invoices,
+  lt,
+  lte,
+  recurringInvoices,
+  type DbClient,
+} from '@crm-studio/db';
 import { getPaperDimensions, renderBillingDocumentHtml, renderHtmlToPdf, type PdfDocumentRenderInput } from '@crm-studio/pdf-templates';
 import type { PaperSize, RecurringFrequency } from '@crm-studio/shared';
 
@@ -25,6 +38,9 @@ export interface BillingCronResult {
   dueRecurringChecked?: number;
   overdueFlagged?: number;
   remindersQueued?: number;
+  contractsExpiring?: number;
+  contractsExpired?: number;
+  renewalAlertsQueued?: number;
 }
 
 function advanceDate(dateIso: string, frequency: RecurringFrequency, intervalCount = 1): string {
@@ -100,6 +116,55 @@ export async function processRecurringScanJob(
   return { dueRecurringChecked: due.length, triggeredViaApi: false };
 }
 
+export async function processContractRenewalsJob(
+  db: DbClient,
+  asOfDate?: string,
+): Promise<{ contractsExpiring: number; contractsExpired: number; renewalAlertsQueued: number }> {
+  const today = asOfDate || new Date().toISOString().slice(0, 10);
+  const activeContracts = await db
+    .select()
+    .from(contracts)
+    .where(inArray(contracts.status, ['signed', 'active', 'expiring_soon']));
+
+  let contractsExpiring = 0;
+  let contractsExpired = 0;
+  let renewalAlertsQueued = 0;
+
+  for (const row of activeContracts) {
+    if (!row.endDate) continue;
+    const daysRemaining = Math.round((Date.parse(`${row.endDate}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
+    if (daysRemaining < 0) {
+      await db.update(contracts).set({ status: 'expired', updatedAt: new Date() }).where(eq(contracts.id, row.id));
+      contractsExpired += 1;
+    } else if (daysRemaining <= row.renewalNoticeDays) {
+      await db
+        .update(contracts)
+        .set({ status: 'expiring_soon', renewalAlertSentAt: new Date(), updatedAt: new Date() })
+        .where(eq(contracts.id, row.id));
+      contractsExpiring += 1;
+
+      const existing = await db
+        .select({ id: contractRenewalAlerts.id })
+        .from(contractRenewalAlerts)
+        .where(and(eq(contractRenewalAlerts.contractId, row.id), inArray(contractRenewalAlerts.status, ['queued', 'sent'])))
+        .limit(1);
+      if (existing.length === 0) {
+        await db.insert(contractRenewalAlerts).values({
+          workspaceId: row.workspaceId,
+          contractId: row.id,
+          daysBeforeExpiry: daysRemaining,
+          status: 'queued',
+          message: `Automated renewal alert: Contract ${row.contractNumber} ("${row.title}") expires in ${daysRemaining} day(s) on ${row.endDate}.`,
+          scheduledAt: new Date(),
+        });
+        renewalAlertsQueued += 1;
+      }
+    }
+  }
+
+  return { contractsExpiring, contractsExpired, renewalAlertsQueued };
+}
+
 export async function processPdfRenderJob(
   data: PdfRenderJobData,
   gotenbergUrl: string,
@@ -132,8 +197,9 @@ export function startWorkers() {
 
   const billingQueue = new Queue(QUEUE_NAMES.BILLING, { connection });
 
-  // Register daily repeatable cron jobs for recurring billing & overdue reminders
+  // Register daily repeatable cron jobs for recurring billing, contract renewals & overdue reminders
   void billingQueue.upsertJobScheduler('daily-recurring-invoices', { pattern: '0 6 * * *' }, { name: 'billing:run-recurring', data: {} });
+  void billingQueue.upsertJobScheduler('daily-contract-renewals', { pattern: '0 7 * * *' }, { name: 'contracts:check-renewals', data: {} });
   void billingQueue.upsertJobScheduler('daily-overdue-reminders', { pattern: '0 8 * * *' }, { name: 'billing:check-overdue', data: {} });
 
   async function handleJob(queueName: string, job: Job): Promise<unknown> {
@@ -146,6 +212,11 @@ export function startWorkers() {
 
     if (queueName === QUEUE_NAMES.BILLING && job.name === 'billing:run-recurring') {
       const res = await processRecurringScanJob(db, apiUrl, (job.data as { asOfDate?: string } | undefined)?.asOfDate);
+      return { processedAt: new Date().toISOString(), ...res } satisfies BillingCronResult;
+    }
+
+    if (queueName === QUEUE_NAMES.BILLING && job.name === 'contracts:check-renewals') {
+      const res = await processContractRenewalsJob(db, (job.data as { asOfDate?: string } | undefined)?.asOfDate);
       return { processedAt: new Date().toISOString(), ...res } satisfies BillingCronResult;
     }
 

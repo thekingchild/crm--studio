@@ -9,6 +9,8 @@ import {
   CircleCheck,
   CreditCard,
   Ellipsis,
+  ExternalLink,
+  FileSignature,
   FileSpreadsheet,
   FileText,
   FolderKanban,
@@ -44,14 +46,18 @@ import { PublicDocumentPage } from './features/billing/PublicDocumentPage.js';
 import { Customer360Page, CustomersPage } from './features/crm/CustomersPage.js';
 import { LeadsPage } from './features/crm/LeadsPage.js';
 import { ExpensesPage } from './features/crm/ProjectFinancialsTab.js';
+import { ContractsPage } from './features/engagement/ContractsPage.js';
+import { ProposalsPage } from './features/engagement/ProposalsPage.js';
+import { PublicContractPage } from './features/engagement/PublicContractPage.js';
+import { PublicProposalPage } from './features/engagement/PublicProposalPage.js';
 import { PaymentsPage } from './features/payments/PaymentsPage.js';
+import { PortalApp } from './features/portal/PortalApp.js';
 import { CommandPalette, Modals, type ActiveModal } from './features/pm/Modals.js';
 import {
   ACCENT_SWATCHES,
   ActivityPage,
   AllTasksPage,
   ArchivePage,
-  CrmModulePreviewPage,
   HomePage,
   InboxPage,
   MembersPage,
@@ -88,6 +94,7 @@ const ROUTE_TITLES: Record<string, string> = {
   leads: 'Leads Pipeline',
   proposals: 'Proposals',
   estimates: 'Estimates',
+  contracts: 'Contracts',
   invoices: 'Invoices & Credits',
   payments: 'Payments',
   expenses: 'Expenses',
@@ -212,6 +219,12 @@ function WorkspaceShell({
                 <button type="button" className={`sitem ${nav.route === 'estimates' ? 'on' : ''}`} onClick={() => go('estimates')}>
                   <FileSpreadsheet size={16} />
                   <span className="trunc">Estimates</span>
+                </button>
+              )}
+              {can('contracts:read') && (
+                <button type="button" className={`sitem ${nav.route === 'contracts' ? 'on' : ''}`} onClick={() => go('contracts')}>
+                  <FileSignature size={16} />
+                  <span className="trunc">Contracts</span>
                 </button>
               )}
               {can('invoices:read') && (
@@ -344,6 +357,10 @@ function WorkspaceShell({
         </div>
 
         <div className="side-bot">
+          <a href="/portal" target="_blank" rel="noreferrer" className="sitem">
+            <ExternalLink size={16} />
+            <span className="trunc">Client Portal</span>
+          </a>
           <button type="button" className={`sitem ${nav.route === 'settings' ? 'on' : ''}`} onClick={() => go('settings')}>
             <Settings size={16} />
             <span className="trunc">Settings</span>
@@ -487,13 +504,8 @@ function WorkspaceShell({
                 />
               )}
               {nav.route === 'expenses' && <ExpensesPage data={data} />}
-              {nav.route === 'proposals' && (
-                <CrmModulePreviewPage
-                  title="Proposals"
-                  phase="Phase 5.1"
-                  summary="Block-based visual proposal designer with interactive pricing, public URLs, e-signatures, and conversion to estimates/invoices."
-                />
-              )}
+              {nav.route === 'proposals' && <ProposalsPage data={data} onNavigate={go} />}
+              {nav.route === 'contracts' && <ContractsPage data={data} />}
               {nav.route === 'estimates' && <EstimatesPage data={data} onOpenInvoices={() => go('invoices')} />}
               {nav.route === 'invoices' && <InvoicesPage data={data} />}
               {nav.route === 'payments' && <PaymentsPage data={data} />}
@@ -541,18 +553,32 @@ function WorkspaceShell({
   );
 }
 
-function matchPublicDocumentPath(pathname: string): { docType: 'invoice' | 'estimate' | 'credit_note'; token: string } | null {
+function matchPublicRoute(
+  pathname: string,
+):
+  | { kind: 'billing'; docType: 'invoice' | 'estimate' | 'credit_note'; token: string }
+  | { kind: 'proposal'; token: string }
+  | { kind: 'contract'; token: string }
+  | { kind: 'portal' }
+  | null {
+  if (pathname === '/portal' || pathname.startsWith('/portal/')) {
+    return { kind: 'portal' };
+  }
+  const prop = pathname.match(/^\/p\/proposal\/([^/]+)\/?$/);
+  if (prop && prop[1]) return { kind: 'proposal', token: prop[1] };
+  const ctr = pathname.match(/^\/p\/contract\/([^/]+)\/?$/);
+  if (ctr && ctr[1]) return { kind: 'contract', token: ctr[1] };
   const m = pathname.match(/^\/p\/(invoice|estimate|credit-note)\/([^/]+)\/?$/);
   if (!m) return null;
   const rawType = m[1];
   const token = m[2];
   if (!token) return null;
   const docType = rawType === 'credit-note' ? 'credit_note' : (rawType as 'invoice' | 'estimate');
-  return { docType, token };
+  return { kind: 'billing', docType, token };
 }
 
 function AppRouter() {
-  const publicDoc = matchPublicDocumentPath(window.location.pathname);
+  const publicRoute = matchPublicRoute(window.location.pathname);
   const { loading, session } = useAuth();
   const [theme, setTheme] = useState<ThemeMode>('light');
   const [accent, setAccent] = useState<AccentKey>('indigo');
@@ -568,8 +594,19 @@ function AppRouter() {
     document.documentElement.style.setProperty('--acc-d', acc.d);
   }, [theme, accent]);
 
-  if (publicDoc) {
-    return <PublicDocumentPage docType={publicDoc.docType} token={publicDoc.token} />;
+  const effectiveTheme: 'light' | 'dark' = theme === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : theme;
+
+  if (publicRoute?.kind === 'portal') {
+    return <PortalApp theme={effectiveTheme} onToggleTheme={() => setTheme(effectiveTheme === 'light' ? 'dark' : 'light')} />;
+  }
+  if (publicRoute?.kind === 'proposal') {
+    return <PublicProposalPage token={publicRoute.token} />;
+  }
+  if (publicRoute?.kind === 'contract') {
+    return <PublicContractPage token={publicRoute.token} />;
+  }
+  if (publicRoute?.kind === 'billing') {
+    return <PublicDocumentPage docType={publicRoute.docType} token={publicRoute.token} />;
   }
 
   if (loading) {
@@ -579,8 +616,6 @@ function AppRouter() {
       </div>
     );
   }
-
-  const effectiveTheme: 'light' | 'dark' = theme === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : theme;
 
   return session ? (
     <WorkspaceShell theme={theme} accent={accent} onChangeTheme={setTheme} onChangeAccent={setAccent} />

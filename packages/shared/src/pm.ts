@@ -231,6 +231,7 @@ export interface PmProjectDto {
   sortOrder: number;
   memberIds: string[];
   milestones: PmMilestoneDto[];
+  portalVisibility?: Record<string, boolean>;
 }
 
 export interface PmTeamDto {

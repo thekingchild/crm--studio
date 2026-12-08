@@ -12,18 +12,29 @@ import {
   Phone,
   Plus,
   Receipt,
+  Shield,
   SlidersHorizontal,
+  Sparkles,
   Star,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import { CURRENCY_META, formatMoney, type CustomerType } from '@crm-studio/shared';
+import {
+  CURRENCY_META,
+  formatMoney,
+  normalizePortalPermissions,
+  PORTAL_PERMISSION_KEYS,
+  type ContactDto,
+  type CustomerType,
+  type PortalPermissionsMap,
+} from '@crm-studio/shared';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useCreditNotes, useEstimates, useInvoices } from '../billing/useBilling.js';
+import { useContracts, useEngagementMutations, useProposals } from '../engagement/useEngagement.js';
 import { paymentStatusBadge } from '../payments/PaymentsPage.js';
 import { usePayments } from '../payments/usePayments.js';
 import { useCrmMutations, useCustomer360, useCustomers, useCustomFields } from './useCrm.js';
@@ -350,8 +361,18 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
   const estimatesQuery = useEstimates({ customerId });
   const creditsQuery = useCreditNotes({ customerId });
   const paymentsQuery = usePayments({ customerId });
+  const proposalsQuery = useProposals({ customerId });
+  const contractsQuery = useContracts({ customerId });
   const mut = useCrmMutations();
+  const engMut = useEngagementMutations();
   const [tab, setTab] = useState<'overview' | 'contacts' | 'projects' | 'sales' | 'payments' | 'expenses' | 'vault'>('overview');
+
+  // Portal Access modal state
+  const [portalContact, setPortalContact] = useState<ContactDto | null>(null);
+  const [pEnabled, setPEnabled] = useState(false);
+  const [pPassword, setPPassword] = useState('');
+  const [pPerms, setPPerms] = useState<PortalPermissionsMap>(() => normalizePortalPermissions());
+  const [generatedMagicUrl, setGeneratedMagicUrl] = useState<string | null>(null);
 
   // Add contact state
   const [cFirst, setCFirst] = useState('');
@@ -588,6 +609,20 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                       {ct.email} {ct.whatsappPhone ? `· WA: ${ct.whatsappPhone}` : ''}
                     </span>
                   </div>
+                  {ct.portalEnabled && <span className="badge green">Portal Active</span>}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setPortalContact(ct);
+                      setPEnabled(ct.portalEnabled);
+                      setPPassword('');
+                      setPPerms(normalizePortalPermissions(ct.portalPermissions));
+                      setGeneratedMagicUrl(null);
+                    }}
+                  >
+                    <Shield size={12} /> Portal Access
+                  </button>
                   <button
                     type="button"
                     className="ibtn ibtn-xs"
@@ -709,6 +744,50 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
               ))
             )}
           </section>
+
+          <section className="panel">
+            <div className="panel-h">
+              <h2>Proposals ({proposalsQuery.data?.proposals.length ?? 0})</h2>
+            </div>
+            {(proposalsQuery.data?.proposals.length ?? 0) === 0 ? (
+              <EmptyState icon={<Receipt size={18} />} title="No proposals yet" text="Visual proposals prepared for this customer appear here." />
+            ) : (
+              (proposalsQuery.data?.proposals ?? []).map(prop => (
+                <div key={prop.id} className="mini" style={{ padding: '10px 14px' }}>
+                  <code style={{ fontWeight: 600 }}>{prop.proposalNumber}</code>
+                  <span>{prop.title}</span>
+                  <span className="badge">{prop.status}</span>
+                  <span className="sp" />
+                  <strong>{formatMoney(prop.totalMinor, prop.currency)}</strong>
+                  <a href={`/p/proposal/${prop.publicToken}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                    Public Link
+                  </a>
+                </div>
+              ))
+            )}
+          </section>
+
+          <section className="panel">
+            <div className="panel-h">
+              <h2>Contracts ({contractsQuery.data?.contracts.length ?? 0})</h2>
+            </div>
+            {(contractsQuery.data?.contracts.length ?? 0) === 0 ? (
+              <EmptyState icon={<Receipt size={18} />} title="No contracts yet" text="Legal agreements and signed contracts appear here." />
+            ) : (
+              (contractsQuery.data?.contracts ?? []).map(ctr => (
+                <div key={ctr.id} className="mini" style={{ padding: '10px 14px' }}>
+                  <code style={{ fontWeight: 600 }}>{ctr.contractNumber}</code>
+                  <span>{ctr.title}</span>
+                  <span className="badge">{ctr.status.replace('_', ' ')}</span>
+                  <span className="sp" />
+                  <strong>{formatMoney(ctr.valueMinor, ctr.currency)}</strong>
+                  <a href={`/p/contract/${ctr.publicToken}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                    Signing Link
+                  </a>
+                </div>
+              ))
+            )}
+          </section>
         </div>
       )}
 
@@ -805,6 +884,100 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
               ))
             )}
           </div>
+        </div>
+      )}
+
+      {portalContact && (
+        <div className="modal-wrap">
+          <div className="scrim" onClick={() => setPortalContact(null)} />
+          <form
+            className="modal fx-modal"
+            onSubmit={e => {
+              e.preventDefault();
+              engMut.configureContactPortal.mutate(
+                {
+                  contactId: portalContact.id,
+                  body: {
+                    portalEnabled: pEnabled,
+                    ...(pPassword.trim() ? { password: pPassword.trim() } : {}),
+                    permissions: pPerms,
+                  },
+                },
+                { onSuccess: () => setPortalContact(null) },
+              );
+            }}
+          >
+            <div className="modal-h">
+              <h2>Client Portal Access · {portalContact.firstName}</h2>
+              <button type="button" className="ibtn ibtn-sm" onClick={() => setPortalContact(null)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="modal-b col" style={{ gap: 12 }}>
+              <label className="row" style={{ gap: 8, fontWeight: 600 }}>
+                <input type="checkbox" checked={pEnabled} onChange={e => setPEnabled(e.target.checked)} />
+                Enable Client Portal sign-in for {portalContact.email}
+              </label>
+
+              <div className="field">
+                <label className="label">Set / Reset Portal Password (optional, min 8 chars)</label>
+                <input
+                  className="input"
+                  type="password"
+                  value={pPassword}
+                  onChange={e => setPPassword(e.target.value)}
+                  placeholder={portalContact.hasPortalPassword ? 'Leave blank to keep existing password' : 'Set initial portal password'}
+                />
+              </div>
+
+              <div className="col" style={{ gap: 6 }}>
+                <label className="label">Per-Contact Portal Permissions</label>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  {PORTAL_PERMISSION_KEYS.map(key => (
+                    <label key={key} className="row" style={{ gap: 6, fontSize: 13, padding: '6px 8px', borderRadius: 6, background: 'var(--surface-2)' }}>
+                      <input
+                        type="checkbox"
+                        checked={pPerms[key]}
+                        onChange={e => setPPerms(prev => ({ ...prev, [key]: e.target.checked }))}
+                      />
+                      <span style={{ textTransform: 'capitalize' }}>{key.replace('_', ' ')}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {portalContact.portalEnabled && (
+                <div style={{ paddingTop: 8, borderTop: '1px solid var(--border)' }} className="col">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      engMut.generateContactMagicLink.mutate(portalContact.id, {
+                        onSuccess: res => {
+                          setGeneratedMagicUrl(res.magicUrl);
+                          void navigator.clipboard.writeText(res.magicUrl);
+                          toast('Magic login link copied to clipboard');
+                        },
+                      });
+                    }}
+                  >
+                    <Sparkles size={13} /> Generate &amp; Copy 1-Time Magic Login Link
+                  </button>
+                  {generatedMagicUrl && (
+                    <code style={{ fontSize: 11, marginTop: 6, wordBreak: 'break-all', color: 'var(--accent)' }}>{generatedMagicUrl}</code>
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="modal-f">
+              <button type="button" className="btn btn-secondary" onClick={() => setPortalContact(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={engMut.configureContactPortal.isPending}>
+                Save Portal Access
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

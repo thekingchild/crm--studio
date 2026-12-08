@@ -1,0 +1,765 @@
+import { z } from 'zod';
+import type { DiscountTiming, DiscountType, PdfTemplateKey } from './billing.js';
+import type { TaxBreakdownEntry } from './money.js';
+
+// ============================================================================
+// Merge Fields Engine (Proposals & Contracts)
+// ============================================================================
+
+export interface MergeFieldDefinition {
+  token: string;
+  label: string;
+  category: 'Customer' | 'Workspace' | 'Document' | 'Contract';
+  example: string;
+}
+
+export const MERGE_FIELD_DEFINITIONS: MergeFieldDefinition[] = [
+  { token: '{{customer.company_name}}', label: 'Customer Company', category: 'Customer', example: 'Acme Studios Ltd' },
+  { token: '{{customer.email}}', label: 'Customer Email', category: 'Customer', example: 'billing@acmestudios.com' },
+  { token: '{{customer.phone}}', label: 'Customer Phone', category: 'Customer', example: '+234 801 234 5678' },
+  { token: '{{customer.address}}', label: 'Customer Address', category: 'Customer', example: '12 Victoria Island, Lagos, Nigeria' },
+  { token: '{{customer.tax_id}}', label: 'Customer Tax ID', category: 'Customer', example: 'TIN-1029384' },
+  { token: '{{contact.name}}', label: 'Primary Contact Name', category: 'Customer', example: 'Adaeze Okafor' },
+  { token: '{{contact.email}}', label: 'Primary Contact Email', category: 'Customer', example: 'adaeze@acmestudios.com' },
+  { token: '{{workspace.name}}', label: 'Workspace / Agency Name', category: 'Workspace', example: 'CRM Studio' },
+  { token: '{{document.number}}', label: 'Document Number', category: 'Document', example: 'PROP-2026-0001' },
+  { token: '{{document.title}}', label: 'Document Title', category: 'Document', example: 'Brand & Web Platform Redesign' },
+  { token: '{{document.date}}', label: 'Issue Date', category: 'Document', example: '2026-12-08' },
+  { token: '{{document.expiry_date}}', label: 'Valid Until / Expiry', category: 'Document', example: '2026-12-22' },
+  { token: '{{document.total}}', label: 'Total Value', category: 'Document', example: '₦1,500,000.00' },
+  { token: '{{contract.start_date}}', label: 'Contract Start Date', category: 'Contract', example: '2027-01-01' },
+  { token: '{{contract.end_date}}', label: 'Contract End Date', category: 'Contract', example: '2027-12-31' },
+  { token: '{{contract.value}}', label: 'Contract Value', category: 'Contract', example: '₦6,000,000.00' },
+];
+
+export interface MergeFieldContext {
+  customer?: {
+    companyName?: string;
+    email?: string;
+    phone?: string;
+    address?: string;
+    taxId?: string;
+  };
+  contact?: {
+    name?: string;
+    email?: string;
+  };
+  workspace?: {
+    name?: string;
+  };
+  document?: {
+    number?: string;
+    title?: string;
+    date?: string;
+    expiryDate?: string;
+    total?: string;
+  };
+  contract?: {
+    startDate?: string;
+    endDate?: string;
+    value?: string;
+  };
+}
+
+export function resolveMergeFields(template: string, ctx: MergeFieldContext): string {
+  if (!template || !template.includes('{{')) return template;
+  const map: Record<string, string> = {
+    'customer.company_name': ctx.customer?.companyName ?? '',
+    'customer.email': ctx.customer?.email ?? '',
+    'customer.phone': ctx.customer?.phone ?? '',
+    'customer.address': ctx.customer?.address ?? '',
+    'customer.tax_id': ctx.customer?.taxId ?? '',
+    'contact.name': ctx.contact?.name ?? '',
+    'contact.email': ctx.contact?.email ?? '',
+    'workspace.name': ctx.workspace?.name ?? '',
+    'document.number': ctx.document?.number ?? '',
+    'document.title': ctx.document?.title ?? '',
+    'document.date': ctx.document?.date ?? '',
+    'document.expiry_date': ctx.document?.expiryDate ?? '',
+    'document.total': ctx.document?.total ?? '',
+    'contract.start_date': ctx.contract?.startDate ?? '',
+    'contract.end_date': ctx.contract?.endDate ?? '',
+    'contract.value': ctx.contract?.value ?? '',
+  };
+  return template.replace(/\{\{\s*([a-z0-9_.]+)\s*\}\}/gi, (match, key: string) => {
+    const k = key.toLowerCase();
+    return Object.prototype.hasOwnProperty.call(map, k) ? (map[k] ?? '') : match;
+  });
+}
+
+// ============================================================================
+// 5.1 Block-Based Proposals & Templates
+// ============================================================================
+
+export const PROPOSAL_STATUSES = ['draft', 'sent', 'viewed', 'accepted', 'declined', 'expired', 'converted'] as const;
+export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number];
+
+export const PROPOSAL_BLOCK_TYPES = [
+  'cover',
+  'rich_text',
+  'pricing_table',
+  'milestones',
+  'image_gallery',
+  'terms',
+  'signature',
+] as const;
+export type ProposalBlockType = (typeof PROPOSAL_BLOCK_TYPES)[number];
+
+export const proposalPricingItemSchema = z.object({
+  id: z.string().min(1),
+  catalogItemId: z.string().uuid().nullable().optional(),
+  name: z.string().trim().min(1).max(200),
+  description: z.string().max(2000).optional().default(''),
+  quantity: z.number().positive().default(1),
+  minQuantity: z.number().positive().optional().default(1),
+  maxQuantity: z.number().positive().optional().default(100),
+  unit: z.string().max(32).optional().default('unit'),
+  unitPriceMinor: z.number().int().min(0).default(0),
+  discountBps: z.number().int().min(0).max(10_000).optional().default(0),
+  taxRateIds: z.array(z.string()).optional().default([]),
+  isOptional: z.boolean().optional().default(false),
+  isSelected: z.boolean().optional().default(true),
+  allowQuantityChange: z.boolean().optional().default(false),
+});
+export type ProposalPricingItem = z.infer<typeof proposalPricingItemSchema>;
+
+export const proposalCoverBlockSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal('cover'),
+  title: z.string().max(240).default('Project Proposal'),
+  subtitle: z.string().max(400).default('Prepared exclusively for {{customer.company_name}}'),
+  preparedFor: z.string().max(200).default('{{customer.company_name}}'),
+  preparedBy: z.string().max(200).default('{{workspace.name}}'),
+  badgeText: z.string().max(80).optional().default('PROPOSAL'),
+  coverImageUrl: z.string().max(1000).optional().default(''),
+  accentColor: z.string().max(24).optional().default('#4b5bd6'),
+});
+
+export const proposalRichTextBlockSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal('rich_text'),
+  heading: z.string().max(200).optional().default('Executive Summary'),
+  html: z.string().max(50_000).default('<p>Describe the scope, goals, and approach for {{customer.company_name}}.</p>'),
+});
+
+export const proposalPricingTableBlockSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal('pricing_table'),
+  heading: z.string().max(200).optional().default('Investment & Options'),
+  description: z.string().max(1000).optional().default('Toggle optional add-ons or adjust quantities to customize your package.'),
+  allowQuantityEdit: z.boolean().optional().default(true),
+  items: z.array(proposalPricingItemSchema).default([]),
+});
+
+export const proposalMilestoneItemSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().trim().min(1).max(200),
+  description: z.string().max(1000).optional().default(''),
+  durationLabel: z.string().max(80).optional().default('Week 1'),
+  dueDate: z.string().nullable().optional(),
+  deliverable: z.string().max(200).optional().default(''),
+});
+
+export const proposalMilestonesBlockSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal('milestones'),
+  heading: z.string().max(200).optional().default('Project Timeline & Milestones'),
+  items: z.array(proposalMilestoneItemSchema).default([]),
+});
+
+export const proposalImageItemSchema = z.object({
+  id: z.string().min(1),
+  url: z.string().max(1000),
+  caption: z.string().max(240).optional().default(''),
+});
+
+export const proposalImageGalleryBlockSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal('image_gallery'),
+  heading: z.string().max(200).optional().default('Visual Showcase'),
+  columns: z.union([z.literal(2), z.literal(3)]).optional().default(2),
+  images: z.array(proposalImageItemSchema).default([]),
+});
+
+export const proposalTermsBlockSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal('terms'),
+  heading: z.string().max(200).optional().default('Terms & Conditions'),
+  html: z
+    .string()
+    .max(50_000)
+    .default('<p>50% deposit due upon acceptance. Remaining balance due upon completion. Valid until {{document.expiry_date}}.</p>'),
+});
+
+export const proposalSignatureBlockSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal('signature'),
+  heading: z.string().max(200).optional().default('Approval & E-Signature'),
+  prompt: z.string().max(400).optional().default('Sign below to accept this proposal and authorize commencement of work.'),
+  requireTypedName: z.boolean().optional().default(true),
+  allowDrawnSignature: z.boolean().optional().default(true),
+  showDate: z.boolean().optional().default(true),
+});
+
+export const proposalBlockSchema = z.discriminatedUnion('type', [
+  proposalCoverBlockSchema,
+  proposalRichTextBlockSchema,
+  proposalPricingTableBlockSchema,
+  proposalMilestonesBlockSchema,
+  proposalImageGalleryBlockSchema,
+  proposalTermsBlockSchema,
+  proposalSignatureBlockSchema,
+]);
+export type ProposalBlock = z.infer<typeof proposalBlockSchema>;
+
+export const createProposalTemplateSchema = z.object({
+  name: z.string().trim().min(1, 'Template name is required').max(160),
+  description: z.string().max(500).optional().default(''),
+  category: z.string().max(80).optional().default('General'),
+  currency: z.string().trim().length(3).optional().default('NGN'),
+  blocks: z.array(proposalBlockSchema).min(1, 'At least one block is required'),
+});
+export const updateProposalTemplateSchema = createProposalTemplateSchema.partial();
+
+export interface ProposalTemplateDto {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  currency: string;
+  blocks: ProposalBlock[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const createProposalSchema = z.object({
+  customerId: z.string().uuid('Customer is required'),
+  leadId: z.string().uuid().nullable().optional(),
+  projectId: z.string().uuid().nullable().optional(),
+  templateId: z.string().uuid().nullable().optional(),
+  title: z.string().trim().min(1, 'Proposal title is required').max(200),
+  issueDate: z.string().optional(),
+  expiryDate: z.string().optional(),
+  currency: z.string().trim().length(3).optional().default('NGN'),
+  discountType: z.enum(['none', 'percent', 'fixed']).optional().default('none'),
+  discountValue: z.number().int().min(0).optional().default(0),
+  discountTiming: z.enum(['before_tax', 'after_tax']).optional().default('before_tax'),
+  adjustmentMinor: z.number().int().optional().default(0),
+  notes: z.string().max(4000).optional().default(''),
+  templateKey: z.enum(['studio_minimal', 'executive_classic', 'bold_brand', 'compact']).optional().default('studio_minimal'),
+  blocks: z.array(proposalBlockSchema).min(1, 'At least one block is required'),
+  status: z.enum(['draft', 'sent']).optional().default('draft'),
+});
+export const updateProposalSchema = createProposalSchema.partial();
+
+export const acceptProposalSchema = z.object({
+  signerName: z.string().trim().min(2, 'Full name is required').max(140),
+  signerEmail: z.string().trim().email('Valid email is required'),
+  signerTitle: z.string().trim().max(120).optional().default(''),
+  signatureType: z.enum(['drawn', 'typed']).optional().default('typed'),
+  signatureData: z.string().trim().min(2, 'Signature is required').max(150_000),
+  selectedPricingSelections: z
+    .array(
+      z.object({
+        blockId: z.string(),
+        itemId: z.string(),
+        isSelected: z.boolean(),
+        quantity: z.number().positive(),
+      }),
+    )
+    .optional(),
+});
+
+export const declineProposalSchema = z.object({
+  reason: z.string().max(1500).optional().default(''),
+});
+
+export const convertProposalSchema = z.object({
+  createEstimate: z.boolean().optional().default(false),
+  createInvoice: z.boolean().optional().default(false),
+  createContract: z.boolean().optional().default(false),
+  createProject: z.boolean().optional().default(false),
+  projectName: z.string().trim().max(120).optional(),
+  projectKey: z.string().trim().max(8).optional(),
+  invoiceDueDays: z.number().int().min(0).max(365).optional().default(14),
+  contractStartDate: z.string().optional(),
+  contractEndDate: z.string().optional(),
+  contractTitle: z.string().trim().max(200).optional(),
+});
+
+export interface ProposalDto {
+  id: string;
+  customerId: string;
+  customerName: string;
+  leadId: string | null;
+  projectId: string | null;
+  templateId: string | null;
+  proposalNumber: string;
+  publicToken: string;
+  title: string;
+  status: ProposalStatus;
+  issueDate: string;
+  expiryDate: string;
+  currency: string;
+  subtotalMinor: number;
+  discountType: DiscountType;
+  discountValue: number;
+  discountTiming: DiscountTiming;
+  discountMinor: number;
+  taxTotalMinor: number;
+  adjustmentMinor: number;
+  totalMinor: number;
+  taxBreakdown: TaxBreakdownEntry[];
+  notes: string;
+  templateKey: PdfTemplateKey;
+  blocks: ProposalBlock[];
+  acceptedAt: string | null;
+  acceptedByName: string | null;
+  acceptedByEmail: string | null;
+  acceptedByTitle: string | null;
+  signatureType: 'drawn' | 'typed' | null;
+  signatureData: string | null;
+  acceptedIp: string | null;
+  acceptedUserAgent: string | null;
+  documentHash: string | null;
+  declinedAt: string | null;
+  declineReason: string | null;
+  convertedEstimateId: string | null;
+  convertedInvoiceId: string | null;
+  convertedContractId: string | null;
+  convertedProjectId: string | null;
+  sentAt: string | null;
+  viewedAt: string | null;
+  viewCount: number;
+  pdfVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EngagementCommentDto {
+  id: string;
+  authorType: 'staff' | 'client';
+  authorName: string;
+  authorEmail: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface PublicProposalPayload {
+  proposal: ProposalDto;
+  resolvedBlocks: ProposalBlock[];
+  workspace: {
+    name: string;
+    brandColor: string;
+    logoUrl: string | null;
+    companyAddress: string;
+    footerText: string;
+  };
+  customer: {
+    companyName: string;
+    email: string;
+    phone: string;
+    billingAddress: Record<string, string>;
+  };
+  taxRates: Array<{ id: string; name: string; rateBps: number; taxType: string }>;
+  comments: EngagementCommentDto[];
+  pdfUrl: string;
+}
+
+// ============================================================================
+// 5.2 Contracts & Legal E-Signatures
+// ============================================================================
+
+export const CONTRACT_STATUSES = [
+  'draft',
+  'sent',
+  'viewed',
+  'signed',
+  'active',
+  'expiring_soon',
+  'expired',
+  'terminated',
+] as const;
+export type ContractStatus = (typeof CONTRACT_STATUSES)[number];
+
+export const CONTRACT_TYPES = ['Master Services Agreement', 'Retainer', 'Statement of Work', 'NDA', 'Service Level Agreement', 'Custom'] as const;
+
+export const createContractTemplateSchema = z.object({
+  name: z.string().trim().min(1, 'Template name is required').max(160),
+  contractType: z.string().trim().max(80).optional().default('Master Services Agreement'),
+  description: z.string().max(500).optional().default(''),
+  bodyHtml: z.string().min(1, 'Contract body is required').max(100_000),
+  defaultTerms: z.string().max(10_000).optional().default(''),
+  defaultRenewalNoticeDays: z.number().int().min(1).max(365).optional().default(30),
+});
+export const updateContractTemplateSchema = createContractTemplateSchema.partial();
+
+export interface ContractTemplateDto {
+  id: string;
+  name: string;
+  contractType: string;
+  description: string;
+  bodyHtml: string;
+  defaultTerms: string;
+  defaultRenewalNoticeDays: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const createContractSchema = z.object({
+  customerId: z.string().uuid('Customer is required'),
+  projectId: z.string().uuid().nullable().optional(),
+  sourceProposalId: z.string().uuid().nullable().optional(),
+  templateId: z.string().uuid().nullable().optional(),
+  title: z.string().trim().min(1, 'Contract title is required').max(200),
+  contractType: z.string().trim().max(80).optional().default('Master Services Agreement'),
+  startDate: z.string().min(8, 'Start date is required'),
+  endDate: z.string().nullable().optional(),
+  autoRenew: z.boolean().optional().default(false),
+  renewalNoticeDays: z.number().int().min(1).max(365).optional().default(30),
+  valueMinor: z.number().int().min(0).optional().default(0),
+  currency: z.string().trim().length(3).optional().default('NGN'),
+  bodyHtml: z.string().min(1, 'Contract content is required').max(100_000),
+  terms: z.string().max(10_000).optional().default(''),
+  notes: z.string().max(4000).optional().default(''),
+  status: z.enum(['draft', 'sent']).optional().default('draft'),
+});
+export const updateContractSchema = createContractSchema.partial();
+
+export const signContractSchema = z.object({
+  signerName: z.string().trim().min(2, 'Full legal name is required').max(140),
+  signerEmail: z.string().trim().email('Valid email is required'),
+  signerTitle: z.string().trim().max(120).optional().default(''),
+  signatureType: z.enum(['drawn', 'typed']).default('typed'),
+  signatureData: z.string().trim().min(2, 'Signature is required').max(150_000),
+  agreedToTerms: z.boolean().refine(v => v === true, 'You must confirm agreement to the contract terms'),
+});
+
+export const countersignContractSchema = z.object({
+  signerName: z.string().trim().min(2).max(140),
+  signerTitle: z.string().trim().max(120).optional().default('Authorized Representative'),
+  signatureType: z.enum(['drawn', 'typed']).optional().default('typed'),
+  signatureData: z.string().trim().min(2).max(150_000),
+});
+
+export interface ContractRenewalAlertDto {
+  id: string;
+  contractId: string;
+  contractNumber: string;
+  contractTitle: string;
+  daysBeforeExpiry: number;
+  status: 'queued' | 'sent' | 'dismissed';
+  message: string;
+  scheduledAt: string;
+  sentAt: string | null;
+}
+
+export interface ContractDto {
+  id: string;
+  customerId: string;
+  customerName: string;
+  projectId: string | null;
+  sourceProposalId: string | null;
+  templateId: string | null;
+  contractNumber: string;
+  publicToken: string;
+  title: string;
+  contractType: string;
+  status: ContractStatus;
+  startDate: string;
+  endDate: string | null;
+  autoRenew: boolean;
+  renewalNoticeDays: number;
+  valueMinor: number;
+  currency: string;
+  bodyHtml: string;
+  resolvedBodyHtml: string;
+  terms: string;
+  notes: string;
+  documentHash: string;
+  signedAt: string | null;
+  signedByName: string | null;
+  signedByEmail: string | null;
+  signedByTitle: string | null;
+  signatureType: 'drawn' | 'typed' | null;
+  signatureData: string | null;
+  signedIp: string | null;
+  signedUserAgent: string | null;
+  certificateHash: string | null;
+  countersignedByName: string | null;
+  countersignedByTitle: string | null;
+  countersignedAt: string | null;
+  countersignatureData: string | null;
+  renewalAlertSentAt: string | null;
+  sentAt: string | null;
+  viewedAt: string | null;
+  viewCount: number;
+  pdfVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicContractPayload {
+  contract: ContractDto;
+  workspace: {
+    name: string;
+    brandColor: string;
+    logoUrl: string | null;
+    companyAddress: string;
+    taxId: string;
+    footerText: string;
+  };
+  customer: {
+    companyName: string;
+    email: string;
+    phone: string;
+    taxId: string;
+    billingAddress: Record<string, string>;
+  };
+  comments: Array<{ id: string; authorType: 'staff' | 'client'; authorName: string; authorEmail: string; body: string; createdAt: string }>;
+  pdfUrl: string;
+  certificatePdfUrl: string | null;
+}
+
+// ============================================================================
+// 5.3 Authenticated Client Portal (/portal)
+// ============================================================================
+
+export const PORTAL_PERMISSION_KEYS = [
+  'projects',
+  'proposals',
+  'estimates',
+  'invoices',
+  'credit_notes',
+  'contracts',
+  'tickets',
+] as const;
+export type PortalPermissionKey = (typeof PORTAL_PERMISSION_KEYS)[number];
+
+export type PortalPermissionsMap = Record<PortalPermissionKey, boolean>;
+
+export const DEFAULT_PORTAL_PERMISSIONS: PortalPermissionsMap = {
+  projects: true,
+  proposals: true,
+  estimates: true,
+  invoices: true,
+  credit_notes: true,
+  contracts: true,
+  tickets: true,
+};
+
+export const PROJECT_PORTAL_VISIBILITY_KEYS = [
+  'visibleInPortal',
+  'showTasks',
+  'showMilestones',
+  'showFiles',
+  'showDiscussions',
+  'allowClientComments',
+] as const;
+export type ProjectPortalVisibilityKey = (typeof PROJECT_PORTAL_VISIBILITY_KEYS)[number];
+export type ProjectPortalVisibility = Record<ProjectPortalVisibilityKey, boolean>;
+
+export const DEFAULT_PROJECT_PORTAL_VISIBILITY: ProjectPortalVisibility = {
+  visibleInPortal: true,
+  showTasks: true,
+  showMilestones: true,
+  showFiles: true,
+  showDiscussions: true,
+  allowClientComments: true,
+};
+
+export function normalizePortalPermissions(raw?: Record<string, boolean> | null): PortalPermissionsMap {
+  const out = { ...DEFAULT_PORTAL_PERMISSIONS };
+  if (!raw) return out;
+  for (const key of PORTAL_PERMISSION_KEYS) {
+    if (typeof raw[key] === 'boolean') {
+      out[key] = raw[key];
+    }
+  }
+  return out;
+}
+
+export function normalizeProjectPortalVisibility(raw?: Record<string, boolean> | null): ProjectPortalVisibility {
+  const out = { ...DEFAULT_PROJECT_PORTAL_VISIBILITY };
+  if (!raw) return out;
+  for (const key of PROJECT_PORTAL_VISIBILITY_KEYS) {
+    if (typeof raw[key] === 'boolean') {
+      out[key] = raw[key];
+    }
+  }
+  return out;
+}
+
+export const updateContactPortalAccessSchema = z.object({
+  portalEnabled: z.boolean(),
+  password: z.string().min(8, 'Password must be at least 8 characters').max(128).optional(),
+  permissions: z.record(z.boolean()).optional(),
+});
+
+export const portalLoginSchema = z.object({
+  email: z.string().trim().email('Valid email is required').toLowerCase(),
+  password: z.string().min(1, 'Password is required'),
+});
+
+export const portalMagicLinkRequestSchema = z.object({
+  email: z.string().trim().email('Valid email is required').toLowerCase(),
+});
+
+export const portalMagicLinkVerifySchema = z.object({
+  token: z.string().min(16, 'Invalid magic link token'),
+});
+
+export const updateProjectPortalVisibilitySchema = z.object({
+  visibleInPortal: z.boolean().optional(),
+  showTasks: z.boolean().optional(),
+  showMilestones: z.boolean().optional(),
+  showFiles: z.boolean().optional(),
+  showDiscussions: z.boolean().optional(),
+  allowClientComments: z.boolean().optional(),
+});
+
+export const createProjectDiscussionSchema = z.object({
+  body: z.string().trim().min(1, 'Message is required').max(4000),
+  visibleToClient: z.boolean().optional().default(true),
+});
+
+export const PORTAL_TICKET_STATUSES = ['open', 'in_progress', 'answered', 'on_hold', 'closed'] as const;
+export type PortalTicketStatus = (typeof PORTAL_TICKET_STATUSES)[number];
+
+export const PORTAL_TICKET_PRIORITIES = ['low', 'medium', 'high', 'urgent'] as const;
+export type PortalTicketPriority = (typeof PORTAL_TICKET_PRIORITIES)[number];
+
+export const createPortalTicketSchema = z.object({
+  subject: z.string().trim().min(2, 'Subject is required').max(200),
+  department: z.string().trim().max(80).optional().default('General Support'),
+  priority: z.enum(PORTAL_TICKET_PRIORITIES).optional().default('medium'),
+  projectId: z.string().uuid().nullable().optional(),
+  description: z.string().trim().min(2, 'Please describe your request').max(8000),
+});
+
+export const createPortalTicketReplySchema = z.object({
+  body: z.string().trim().min(1, 'Reply message is required').max(6000),
+});
+
+export interface PortalSessionPayload {
+  contact: {
+    id: string;
+    customerId: string;
+    firstName: string;
+    lastName: string;
+    fullName: string;
+    email: string;
+    title: string;
+    isPrimary: boolean;
+    permissions: PortalPermissionsMap;
+  };
+  customer: {
+    id: string;
+    companyName: string;
+    email: string;
+    currency: string;
+  };
+  workspace: {
+    id: string;
+    name: string;
+    brandColor: string;
+    defaultCurrency: string;
+  };
+}
+
+export interface ProjectDiscussionDto {
+  id: string;
+  projectId: string;
+  authorType: 'staff' | 'client';
+  authorName: string;
+  body: string;
+  visibleToClient: boolean;
+  createdAt: string;
+}
+
+export interface PortalProjectDetailDto {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  color: string;
+  status: string;
+  startDate: string | null;
+  dueDate: string | null;
+  visibility: ProjectPortalVisibility;
+  taskProgress: { total: number; done: number };
+  tasks: Array<{ id: string; key: string; title: string; status: string; priority: string; dueDate: string | null }>;
+  milestones: Array<{ id: string; name: string; dueDate: string | null; completedAt: string | null }>;
+  files: Array<{ id: string; name: string; mimeType: string; sizeBytes: number; createdAt: string }>;
+  discussions: ProjectDiscussionDto[];
+}
+
+export interface PortalTicketReplyDto {
+  id: string;
+  ticketId: string;
+  authorType: 'staff' | 'client';
+  authorName: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface PortalTicketDto {
+  id: string;
+  ticketNumber: string;
+  customerId: string;
+  contactId: string | null;
+  projectId: string | null;
+  subject: string;
+  department: string;
+  priority: PortalTicketPriority;
+  status: PortalTicketStatus;
+  description: string;
+  replies: PortalTicketReplyDto[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PortalDashboardPayload {
+  summary: {
+    activeProjects: number;
+    openProposals: number;
+    openEstimates: number;
+    unpaidInvoicesCount: number;
+    outstandingBalanceMinor: number;
+    totalPaidMinor: number;
+    availableCreditMinor: number;
+    activeContracts: number;
+    pendingSignatureContracts: number;
+    openTickets: number;
+    currency: string;
+  };
+  recentInvoices: Array<{
+    id: string;
+    invoiceNumber: string;
+    publicToken: string;
+    status: string;
+    dueDate: string;
+    currency: string;
+    totalMinor: number;
+    balanceDueMinor: number;
+  }>;
+  recentProposals: Array<{
+    id: string;
+    proposalNumber: string;
+    publicToken: string;
+    title: string;
+    status: ProposalStatus;
+    totalMinor: number;
+    currency: string;
+    expiryDate: string;
+  }>;
+  recentContracts: Array<{
+    id: string;
+    contractNumber: string;
+    publicToken: string;
+    title: string;
+    status: ContractStatus;
+    startDate: string;
+    endDate: string | null;
+  }>;
+}

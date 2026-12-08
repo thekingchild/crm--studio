@@ -78,6 +78,18 @@ export interface CrmStore {
   createContact(workspaceId: string, customerId: string, input: Omit<ContactDto, 'id' | 'customerId' | 'createdAt'>): Promise<ContactDto | null>;
   updateContact(workspaceId: string, contactId: string, patch: Partial<ContactDto>): Promise<ContactDto | null>;
   deleteContact(workspaceId: string, contactId: string): Promise<boolean>;
+  getContactAuthRecord(
+    workspaceId: string,
+    contactId: string,
+  ): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null>;
+  findContactByEmailForPortal(
+    email: string,
+  ): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null>;
+  updateContactPortalAccess(
+    workspaceId: string,
+    contactId: string,
+    input: { portalEnabled: boolean; portalPasswordHash?: string; portalPermissions?: Record<string, boolean> },
+  ): Promise<ContactDto | null>;
 
   createVaultItem(
     workspaceId: string,
@@ -398,6 +410,8 @@ export class DrizzleCrmStore implements CrmStore {
         title: c.title,
         isPrimary: c.isPrimary,
         portalEnabled: c.portalEnabled,
+        portalPermissions: c.portalPermissionsJson ?? {},
+        hasPortalPassword: Boolean(c.portalPasswordHash),
         emailOptIn: c.emailOptIn,
         whatsappOptIn: c.whatsappOptIn,
         createdAt: c.createdAt.toISOString(),
@@ -556,9 +570,15 @@ export class DrizzleCrmStore implements CrmStore {
         .where(and(eq(contacts.workspaceId, workspaceId), eq(contacts.customerId, customerId)));
     }
 
+    const { portalPermissions, hasPortalPassword: _hp, ...restInput } = input;
     const [c] = await this.db
       .insert(contacts)
-      .values({ workspaceId, customerId, ...input })
+      .values({
+        workspaceId,
+        customerId,
+        ...restInput,
+        ...(portalPermissions ? { portalPermissionsJson: portalPermissions } : {}),
+      })
       .returning();
     if (!c) return null;
     return {
@@ -572,6 +592,8 @@ export class DrizzleCrmStore implements CrmStore {
       title: c.title,
       isPrimary: c.isPrimary,
       portalEnabled: c.portalEnabled,
+      portalPermissions: c.portalPermissionsJson ?? {},
+      hasPortalPassword: Boolean(c.portalPasswordHash),
       emailOptIn: c.emailOptIn,
       whatsappOptIn: c.whatsappOptIn,
       createdAt: c.createdAt.toISOString(),
@@ -593,10 +615,14 @@ export class DrizzleCrmStore implements CrmStore {
         .where(and(eq(contacts.workspaceId, workspaceId), eq(contacts.customerId, existing.customerId)));
     }
 
-    const { id: _id, customerId: _cid, createdAt: _ca, ...safePatch } = patch;
+    const { id: _id, customerId: _cid, createdAt: _ca, portalPermissions, hasPortalPassword: _hp, ...safePatch } = patch;
     const [c] = await this.db
       .update(contacts)
-      .set({ ...safePatch, updatedAt: new Date() })
+      .set({
+        ...safePatch,
+        ...(portalPermissions !== undefined ? { portalPermissionsJson: portalPermissions } : {}),
+        updatedAt: new Date(),
+      })
       .where(and(eq(contacts.id, contactId), eq(contacts.workspaceId, workspaceId)))
       .returning();
     if (!c) return null;
@@ -611,6 +637,8 @@ export class DrizzleCrmStore implements CrmStore {
       title: c.title,
       isPrimary: c.isPrimary,
       portalEnabled: c.portalEnabled,
+      portalPermissions: c.portalPermissionsJson ?? {},
+      hasPortalPassword: Boolean(c.portalPasswordHash),
       emailOptIn: c.emailOptIn,
       whatsappOptIn: c.whatsappOptIn,
       createdAt: c.createdAt.toISOString(),
@@ -623,6 +651,103 @@ export class DrizzleCrmStore implements CrmStore {
       .where(and(eq(contacts.id, contactId), eq(contacts.workspaceId, workspaceId)))
       .returning({ id: contacts.id });
     return del.length > 0;
+  }
+
+  async getContactAuthRecord(
+    workspaceId: string,
+    contactId: string,
+  ): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null> {
+    const [c] = await this.db
+      .select()
+      .from(contacts)
+      .where(and(eq(contacts.workspaceId, workspaceId), eq(contacts.id, contactId)))
+      .limit(1);
+    if (!c) return null;
+    return {
+      workspaceId: c.workspaceId,
+      portalPasswordHash: c.portalPasswordHash,
+      contact: {
+        id: c.id,
+        customerId: c.customerId,
+        firstName: c.firstName,
+        lastName: c.lastName,
+        email: c.email,
+        phone: c.phone,
+        whatsappPhone: c.whatsappPhone,
+        title: c.title,
+        isPrimary: c.isPrimary,
+        portalEnabled: c.portalEnabled,
+        portalPermissions: c.portalPermissionsJson ?? {},
+        hasPortalPassword: Boolean(c.portalPasswordHash),
+        emailOptIn: c.emailOptIn,
+        whatsappOptIn: c.whatsappOptIn,
+        createdAt: c.createdAt.toISOString(),
+      },
+    };
+  }
+
+  async findContactByEmailForPortal(
+    email: string,
+  ): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null> {
+    const normalized = email.trim().toLowerCase();
+    const [c] = await this.db.select().from(contacts).where(eq(contacts.email, normalized)).limit(1);
+    if (!c) return null;
+    return {
+      workspaceId: c.workspaceId,
+      portalPasswordHash: c.portalPasswordHash,
+      contact: {
+        id: c.id,
+        customerId: c.customerId,
+        firstName: c.firstName,
+        lastName: c.lastName,
+        email: c.email,
+        phone: c.phone,
+        whatsappPhone: c.whatsappPhone,
+        title: c.title,
+        isPrimary: c.isPrimary,
+        portalEnabled: c.portalEnabled,
+        portalPermissions: c.portalPermissionsJson ?? {},
+        hasPortalPassword: Boolean(c.portalPasswordHash),
+        emailOptIn: c.emailOptIn,
+        whatsappOptIn: c.whatsappOptIn,
+        createdAt: c.createdAt.toISOString(),
+      },
+    };
+  }
+
+  async updateContactPortalAccess(
+    workspaceId: string,
+    contactId: string,
+    input: { portalEnabled: boolean; portalPasswordHash?: string; portalPermissions?: Record<string, boolean> },
+  ): Promise<ContactDto | null> {
+    const [c] = await this.db
+      .update(contacts)
+      .set({
+        portalEnabled: input.portalEnabled,
+        ...(input.portalPasswordHash !== undefined ? { portalPasswordHash: input.portalPasswordHash } : {}),
+        ...(input.portalPermissions !== undefined ? { portalPermissionsJson: input.portalPermissions } : {}),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(contacts.id, contactId), eq(contacts.workspaceId, workspaceId)))
+      .returning();
+    if (!c) return null;
+    return {
+      id: c.id,
+      customerId: c.customerId,
+      firstName: c.firstName,
+      lastName: c.lastName,
+      email: c.email,
+      phone: c.phone,
+      whatsappPhone: c.whatsappPhone,
+      title: c.title,
+      isPrimary: c.isPrimary,
+      portalEnabled: c.portalEnabled,
+      portalPermissions: c.portalPermissionsJson ?? {},
+      hasPortalPassword: Boolean(c.portalPasswordHash),
+      emailOptIn: c.emailOptIn,
+      whatsappOptIn: c.whatsappOptIn,
+      createdAt: c.createdAt.toISOString(),
+    };
   }
 
   async createVaultItem(
@@ -1533,7 +1658,7 @@ export class DrizzleCrmStore implements CrmStore {
 export class MemoryCrmStore implements CrmStore {
   private groups: Array<CustomerGroupDto & { workspaceId: string }> = [];
   private custs: Array<CustomerDto & { workspaceId: string }> = [];
-  private contactsList: Array<ContactDto & { workspaceId: string }> = [];
+  private contactsList: Array<ContactDto & { workspaceId: string; portalPasswordHash: string | null }> = [];
   private vaultList: Array<CustomerVaultItemDto & { workspaceId: string; secretEnc: string }> = [];
   private customFields: Array<CustomFieldDefinitionDto & { workspaceId: string }> = [];
   private pipelines: Array<{ id: string; workspaceId: string; name: string }> = [];
@@ -1579,7 +1704,13 @@ export class MemoryCrmStore implements CrmStore {
     const boot = await this.pmStore.getBootstrap(workspaceId, '');
     return {
       customer,
-      contacts: this.contactsList.filter(c => c.workspaceId === workspaceId && c.customerId === customerId).map(({ workspaceId: _w, ...c }) => c),
+      contacts: this.contactsList
+        .filter(c => c.workspaceId === workspaceId && c.customerId === customerId)
+        .map(({ workspaceId: _w, portalPasswordHash, ...c }) => ({
+          ...c,
+          portalPermissions: c.portalPermissions ?? {},
+          hasPortalPassword: Boolean(portalPasswordHash),
+        })),
       vaultItems: this.vaultList.filter(v => v.workspaceId === workspaceId && v.customerId === customerId).map(({ workspaceId: _w, secretEnc: _s, ...v }) => v),
       projects: boot.projects
         .filter(p => p.customerId === customerId)
@@ -1636,9 +1767,19 @@ export class MemoryCrmStore implements CrmStore {
     if (input.isPrimary) {
       for (const ct of this.contactsList) if (ct.customerId === customerId) ct.isPrimary = false;
     }
-    const c = { id: randomUUID(), workspaceId, customerId, ...input, createdAt: new Date().toISOString() };
+    const c = {
+      id: randomUUID(),
+      workspaceId,
+      customerId,
+      ...input,
+      email: input.email.trim().toLowerCase(),
+      portalPermissions: input.portalPermissions ?? {},
+      portalPasswordHash: null as string | null,
+      hasPortalPassword: false,
+      createdAt: new Date().toISOString(),
+    };
     this.contactsList.push(c);
-    const { workspaceId: _w, ...dto } = c;
+    const { workspaceId: _w, portalPasswordHash: _ph, ...dto } = c;
     return dto;
   }
 
@@ -1649,14 +1790,50 @@ export class MemoryCrmStore implements CrmStore {
       for (const ct of this.contactsList) if (ct.customerId === c.customerId) ct.isPrimary = false;
     }
     Object.assign(c, patch);
-    const { workspaceId: _w, ...dto } = c;
-    return dto;
+    if (patch.email) c.email = patch.email.trim().toLowerCase();
+    const { workspaceId: _w, portalPasswordHash, ...dto } = c;
+    return { ...dto, hasPortalPassword: Boolean(portalPasswordHash) };
   }
 
   async deleteContact(workspaceId: string, contactId: string) {
     const before = this.contactsList.length;
     this.contactsList = this.contactsList.filter(c => !(c.id === contactId && c.workspaceId === workspaceId));
     return this.contactsList.length < before;
+  }
+
+  async getContactAuthRecord(
+    workspaceId: string,
+    contactId: string,
+  ): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null> {
+    const c = this.contactsList.find(x => x.workspaceId === workspaceId && x.id === contactId);
+    if (!c) return null;
+    const { workspaceId: wsId, portalPasswordHash, ...dto } = c;
+    return { workspaceId: wsId, portalPasswordHash, contact: { ...dto, hasPortalPassword: Boolean(portalPasswordHash) } };
+  }
+
+  async findContactByEmailForPortal(
+    email: string,
+  ): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null> {
+    const normalized = email.trim().toLowerCase();
+    const c = this.contactsList.find(x => x.email.toLowerCase() === normalized);
+    if (!c) return null;
+    const { workspaceId: wsId, portalPasswordHash, ...dto } = c;
+    return { workspaceId: wsId, portalPasswordHash, contact: { ...dto, hasPortalPassword: Boolean(portalPasswordHash) } };
+  }
+
+  async updateContactPortalAccess(
+    workspaceId: string,
+    contactId: string,
+    input: { portalEnabled: boolean; portalPasswordHash?: string; portalPermissions?: Record<string, boolean> },
+  ): Promise<ContactDto | null> {
+    const c = this.contactsList.find(x => x.workspaceId === workspaceId && x.id === contactId);
+    if (!c) return null;
+    c.portalEnabled = input.portalEnabled;
+    if (input.portalPasswordHash !== undefined) c.portalPasswordHash = input.portalPasswordHash;
+    if (input.portalPermissions !== undefined) c.portalPermissions = input.portalPermissions;
+    c.hasPortalPassword = Boolean(c.portalPasswordHash);
+    const { workspaceId: _w, portalPasswordHash: _ph, ...dto } = c;
+    return dto;
   }
 
   async createVaultItem(

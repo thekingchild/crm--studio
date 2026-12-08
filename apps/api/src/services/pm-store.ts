@@ -83,9 +83,11 @@ export interface PmStore {
       isFavorite: boolean;
       isPrivate: boolean;
       isArchived: boolean;
+      portalVisibility: Record<string, boolean>;
     }>,
   ): Promise<PmProjectDto | null>;
   deleteProject(workspaceId: string, projectId: string): Promise<boolean>;
+  createMilestone(workspaceId: string, projectId: string, input: { name: string; dueDate?: string | null }): Promise<{ id: string; name: string; dueDate: string | null } | null>;
 
   createTask(
     workspaceId: string,
@@ -280,6 +282,7 @@ export class DrizzlePmStore implements PmStore {
             completedAt: ms.completedAt?.toISOString() ?? null,
             sortOrder: ms.sortOrder,
           })),
+        portalVisibility: p.portalVisibilityJson ?? {},
       })),
       tasks: taskRows.map(t => ({
         id: t.id,
@@ -463,11 +466,17 @@ export class DrizzlePmStore implements PmStore {
       isFavorite: boolean;
       isPrivate: boolean;
       isArchived: boolean;
+      portalVisibility: Record<string, boolean>;
     }>,
   ): Promise<PmProjectDto | null> {
+    const { portalVisibility, ...restPatch } = patch;
     const [p] = await this.db
       .update(projects)
-      .set({ ...patch, updatedAt: new Date() })
+      .set({
+        ...restPatch,
+        ...(portalVisibility !== undefined ? { portalVisibilityJson: portalVisibility } : {}),
+        updatedAt: new Date(),
+      })
       .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
       .returning();
     if (!p) return null;
@@ -517,6 +526,7 @@ export class DrizzlePmStore implements PmStore {
         completedAt: ms.completedAt?.toISOString() ?? null,
         sortOrder: ms.sortOrder,
       })),
+      portalVisibility: p.portalVisibilityJson ?? {},
     };
   }
 
@@ -526,6 +536,15 @@ export class DrizzlePmStore implements PmStore {
       .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
       .returning({ id: projects.id });
     return deleted.length > 0;
+  }
+
+  async createMilestone(workspaceId: string, projectId: string, input: { name: string; dueDate?: string | null }) {
+    const [m] = await this.db
+      .insert(projectMilestones)
+      .values({ workspaceId, projectId, name: input.name, dueDate: input.dueDate ?? null })
+      .returning();
+    if (!m) return null;
+    return { id: m.id, name: m.name, dueDate: m.dueDate };
   }
 
   async createTask(
@@ -1001,6 +1020,7 @@ export class MemoryPmStore implements PmStore {
       isFavorite: boolean;
       isPrivate: boolean;
       isArchived: boolean;
+      portalVisibility: Record<string, boolean>;
     }>,
   ): Promise<PmProjectDto | null> {
     const p = this.projectsList.find(x => x.id === projectId && x.workspaceId === workspaceId);
@@ -1027,6 +1047,21 @@ export class MemoryPmStore implements PmStore {
     this.projectsList = this.projectsList.filter(p => !(p.id === projectId && p.workspaceId === workspaceId));
     this.tasksList = this.tasksList.filter(t => !(t.projectId === projectId && t.workspaceId === workspaceId));
     return this.projectsList.length < before;
+  }
+
+  async createMilestone(workspaceId: string, projectId: string, input: { name: string; dueDate?: string | null }) {
+    const p = this.projectsList.find(x => x.id === projectId && x.workspaceId === workspaceId);
+    if (!p) return null;
+    const ms = {
+      id: randomUUID(),
+      projectId,
+      name: input.name,
+      dueDate: input.dueDate ?? null,
+      completedAt: null,
+      sortOrder: p.milestones.length,
+    };
+    p.milestones.push(ms);
+    return { id: ms.id, name: ms.name, dueDate: ms.dueDate };
   }
 
   async createTask(

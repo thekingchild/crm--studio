@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { PDF_TEMPLATES } from '@crm-studio/shared';
-import { renderBillingDocumentHtml, renderPaymentReceiptHtml, renderQrCodeSvg } from './index.js';
+import {
+  renderBillingDocumentHtml,
+  renderContractCertificateHtml,
+  renderContractHtml,
+  renderPaymentReceiptHtml,
+  renderProposalHtml,
+  renderQrCodeSvg,
+} from './index.js';
 
 describe('PDF templates & QR generator', () => {
   it('generates a crisp SVG QR code for public document URLs', () => {
@@ -99,5 +106,136 @@ describe('PDF templates & QR generator', () => {
     expect(receiptHtml).toContain('<div class="watermark">PAID</div>');
     expect(receiptHtml).toContain('PSK_REF_001');
     expect(receiptHtml).toContain('₦');
+  });
+
+  it('renders block-based proposals and legal contract signature audit certificates safely', () => {
+    const proposalHtml = renderProposalHtml({
+      proposalNumber: 'PROP-2026-0001',
+      title: 'Digital Platform Redesign',
+      status: 'accepted',
+      issueDate: '2026-12-08',
+      expiryDate: '2026-12-22',
+      currency: 'NGN',
+      publicUrl: 'https://studio.example.com/p/proposal/tok_p1',
+      workspace: { name: 'CRM Studio Agency', brandColor: '#4b5bd6' },
+      customer: { companyName: 'Acme Africa Ltd', email: 'ops@acme.africa' },
+      blocks: [
+        {
+          id: 'b1',
+          type: 'cover',
+          title: 'Digital Platform Redesign',
+          subtitle: 'Prepared for Acme Africa Ltd',
+          preparedFor: 'Acme Africa Ltd',
+          preparedBy: 'CRM Studio Agency',
+          badgeText: 'PROPOSAL',
+          coverImageUrl: '',
+          accentColor: '#4b5bd6',
+        },
+        {
+          id: 'b2',
+          type: 'rich_text',
+          heading: 'Scope',
+          html: '<p>Modern architecture</p><script>alert(1)</script>',
+        },
+        {
+          id: 'b3',
+          type: 'pricing_table',
+          heading: 'Pricing',
+          description: 'Select options',
+          allowQuantityEdit: true,
+          items: [
+            {
+              id: 'i1',
+              name: 'Core Build',
+              description: 'Full stack build',
+              quantity: 1,
+              minQuantity: 1,
+              maxQuantity: 10,
+              unit: 'project',
+              unitPriceMinor: 100_000_000,
+              discountBps: 0,
+              taxRateIds: [],
+              isOptional: false,
+              isSelected: true,
+              allowQuantityChange: false,
+            },
+          ],
+        },
+        {
+          id: 'b4',
+          type: 'milestones',
+          heading: 'Timeline',
+          items: [{ id: 'm1', title: 'Discovery', description: 'Workshops', durationLabel: 'Week 1', deliverable: 'Spec' }],
+        },
+        {
+          id: 'b5',
+          type: 'signature',
+          heading: 'Approval',
+          prompt: 'Sign below',
+          requireTypedName: true,
+          allowDrawnSignature: true,
+          showDate: true,
+        },
+      ],
+      subtotalMinor: 100_000_000,
+      discountMinor: 0,
+      taxTotalMinor: 7_500_000,
+      adjustmentMinor: 0,
+      totalMinor: 107_500_000,
+      taxBreakdown: [{ name: 'VAT 7.5%', rateBps: 750, amountMinor: 7_500_000, isCompound: false, isWithholding: false }],
+      signature: {
+        name: 'Adaeze Okafor',
+        email: 'adaeze@acme.africa',
+        title: 'CTO',
+        signedAt: '2026-12-08T10:00:00Z',
+        signatureType: 'typed',
+        signatureData: 'Adaeze Okafor',
+        ipAddress: '102.89.1.4',
+        documentHash: 'abc123def456',
+      },
+    });
+
+    expect(proposalHtml).toContain('PROP-2026-0001');
+    expect(proposalHtml).toContain('ELECTRONICALLY ACCEPTED');
+    expect(proposalHtml).not.toContain('<script>');
+    expect(proposalHtml).toContain('₦');
+
+    const contractInput = {
+      contractNumber: 'CTR-2026-0001',
+      title: 'Master Services Agreement',
+      contractType: 'Master Services Agreement',
+      status: 'signed',
+      startDate: '2027-01-01',
+      endDate: '2027-12-31',
+      autoRenew: true,
+      valueMinor: 600_000_000,
+      currency: 'NGN',
+      publicUrl: 'https://studio.example.com/p/contract/tok_c1',
+      workspace: { name: 'CRM Studio Agency', brandColor: '#4b5bd6' },
+      customer: { companyName: 'Acme Africa Ltd', email: 'ops@acme.africa' },
+      bodyHtml: '<h2>1. Services</h2><p>Provider agrees to deliver software.</p>',
+      terms: 'Governed by applicable law.',
+      documentHash: 'doc_sha256_hash_value',
+      certificateHash: 'cert_sha256_hash_value',
+      signature: {
+        name: 'Adaeze Okafor',
+        email: 'adaeze@acme.africa',
+        title: 'CTO',
+        signedAt: '2026-12-08T11:00:00Z',
+        signatureType: 'drawn' as const,
+        signatureData: 'data:image/png;base64,iVBORw0KGgo=',
+        ipAddress: '102.89.1.4',
+        userAgent: 'Mozilla/5.0',
+      },
+    };
+
+    const contractHtml = renderContractHtml(contractInput);
+    const certHtml = renderContractCertificateHtml(contractInput);
+
+    expect(contractHtml).toContain('CTR-2026-0001');
+    expect(contractHtml).toContain('doc_sha256_hash_value');
+    expect(certHtml).toContain('Certificate of Electronic Execution');
+    expect(certHtml).toContain('cert_sha256_hash_value');
+    expect(certHtml).toContain('102.89.1.4');
   });
 });

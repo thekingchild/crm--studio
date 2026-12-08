@@ -52,6 +52,7 @@ export async function checkGotenbergHealth(gotenbergUrl: string): Promise<{ ok: 
   }
 }
 
+export * from './engagement-templates.js';
 export * from './qr.js';
 export * from './studio-minimal.js';
 export * from './templates.js';
