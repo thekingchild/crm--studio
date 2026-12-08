@@ -5,6 +5,7 @@ import { forgotPasswordSchema, loginSchema, resetPasswordSchema, setupWorkspaceS
 import type { Env } from '../config/env.js';
 import { createRequireAuth, extractSessionToken, SESSION_COOKIE_NAME, type AuthContextVariables } from '../middleware/auth.js';
 import { AuthError, type AuthService } from '../services/auth-service.js';
+import type { NotificationService } from '../services/notification-service.js';
 
 function handleRouteError(c: Context, err: unknown) {
   if (err instanceof z.ZodError) {
@@ -22,7 +23,7 @@ function handleRouteError(c: Context, err: unknown) {
   return c.json({ error: 'Internal server error', code: 'INTERNAL_ERROR' }, 500);
 }
 
-export function createAuthRoutes(authService: AuthService, env: Env) {
+export function createAuthRoutes(authService: AuthService, env: Env, notificationService?: NotificationService) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
   const isProd = env.NODE_ENV === 'production';
@@ -89,14 +90,64 @@ export function createAuthRoutes(authService: AuthService, env: Env) {
     return c.json(c.get('auth'));
   });
 
+  router.get('/sessions', requireAuth, async c => {
+    try {
+      const { user } = c.get('auth');
+      const token = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'));
+      const sessions = await authService.listSessions(user.id, token);
+      return c.json({ sessions });
+    } catch (err) {
+      return handleRouteError(c, err);
+    }
+  });
+
+  router.delete('/sessions/:id', requireAuth, async c => {
+    try {
+      const { user } = c.get('auth');
+      const revoked = await authService.revokeSession(user.id, c.req.param('id'));
+      if (!revoked) return c.json({ error: 'Session not found', code: 'SESSION_NOT_FOUND' }, 404);
+      return c.json({ ok: true });
+    } catch (err) {
+      return handleRouteError(c, err);
+    }
+  });
+
+  router.post('/sessions/revoke-others', requireAuth, async c => {
+    try {
+      const { user } = c.get('auth');
+      const token = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'));
+      if (!token) return c.json({ error: 'Active session token required', code: 'SESSION_REQUIRED' }, 400);
+      const revokedCount = await authService.revokeOtherSessions(user.id, token);
+      return c.json({ ok: true, revokedCount });
+    } catch (err) {
+      return handleRouteError(c, err);
+    }
+  });
+
   router.post('/forgot-password', async c => {
     try {
       const body = forgotPasswordSchema.parse(await c.req.json());
-      const { resetToken } = await authService.requestPasswordReset(body.email);
+      const { resetToken, workspaceId, userName } = await authService.requestPasswordReset(body.email);
+      let emailDispatched = false;
+      if (resetToken && workspaceId && notificationService) {
+        const resetUrl = `${env.APP_URL.replace(/\/$/, '')}/reset-password?token=${encodeURIComponent(resetToken)}`;
+        const safeName = (userName || 'there').replace(/[<>&"]/g, '');
+        const log = await notificationService
+          .sendTransactionalEmail(workspaceId, {
+            eventType: 'auth.password_reset',
+            to: body.email,
+            subject: `Reset your ${env.APP_NAME} password`,
+            html: `<p>Hi ${safeName},</p><p>We received a request to reset your ${env.APP_NAME} password. Click the button below within 30 minutes to choose a new password:</p><p><a href="${resetUrl}" style="display:inline-block;padding:10px 18px;background:#4b5bd6;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">Reset Password</a></p><p style="color:#666;font-size:12px">Or copy this link: ${resetUrl}</p><p style="color:#666;font-size:12px">If you did not request this, you can safely ignore this email.</p>`,
+            text: `Hi ${safeName},\n\nReset your ${env.APP_NAME} password within 30 minutes using this link:\n${resetUrl}\n\nIf you did not request this, you can safely ignore this email.`,
+            publicUrl: resetUrl,
+          })
+          .catch(() => null);
+        emailDispatched = Boolean(log && (log.status === 'sent' || log.status === 'queued'));
+      }
       return c.json({
         ok: true,
+        emailDispatched,
         message: 'If an account matches that email, a password reset link has been issued.',
-        // Only expose raw token in non-production environments until Phase 6 email queue is wired
         ...(env.NODE_ENV !== 'production' && resetToken ? { devResetToken: resetToken } : {}),
       });
     } catch (err) {

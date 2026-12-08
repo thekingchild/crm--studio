@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import {
   and,
+  desc,
   eq,
+  ne,
   passwordResetTokens,
   roles,
   sessions,
@@ -54,6 +56,9 @@ export interface AuthStore {
 
   createSession(input: { userId: string; tokenHash: string; ipAddress?: string; userAgent?: string; expiresAt: Date }): Promise<Session>;
   getSessionByTokenHash(tokenHash: string): Promise<Session | null>;
+  listUserSessions(userId: string): Promise<Session[]>;
+  deleteSessionById(userId: string, sessionId: string): Promise<boolean>;
+  deleteOtherUserSessions(userId: string, keepTokenHash: string): Promise<number>;
   deleteSessionByTokenHash(tokenHash: string): Promise<void>;
   deleteAllUserSessions(userId: string): Promise<void>;
 
@@ -192,6 +197,26 @@ export class DrizzleAuthStore implements AuthStore {
   async getSessionByTokenHash(tokenHash: string) {
     const [session] = await this.db.select().from(sessions).where(eq(sessions.tokenHash, tokenHash)).limit(1);
     return session ?? null;
+  }
+
+  async listUserSessions(userId: string) {
+    return this.db.select().from(sessions).where(eq(sessions.userId, userId)).orderBy(desc(sessions.createdAt));
+  }
+
+  async deleteSessionById(userId: string, sessionId: string) {
+    const deleted = await this.db
+      .delete(sessions)
+      .where(and(eq(sessions.userId, userId), eq(sessions.id, sessionId)))
+      .returning({ id: sessions.id });
+    return deleted.length > 0;
+  }
+
+  async deleteOtherUserSessions(userId: string, keepTokenHash: string) {
+    const deleted = await this.db
+      .delete(sessions)
+      .where(and(eq(sessions.userId, userId), ne(sessions.tokenHash, keepTokenHash)))
+      .returning({ id: sessions.id });
+    return deleted.length;
   }
 
   async deleteSessionByTokenHash(tokenHash: string) {
@@ -361,6 +386,22 @@ export class MemoryAuthStore implements AuthStore {
 
   async getSessionByTokenHash(tokenHash: string) {
     return this.sessionsList.find(s => s.tokenHash === tokenHash) ?? null;
+  }
+
+  async listUserSessions(userId: string) {
+    return this.sessionsList.filter(s => s.userId === userId).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  }
+
+  async deleteSessionById(userId: string, sessionId: string) {
+    const before = this.sessionsList.length;
+    this.sessionsList = this.sessionsList.filter(s => !(s.userId === userId && s.id === sessionId));
+    return this.sessionsList.length < before;
+  }
+
+  async deleteOtherUserSessions(userId: string, keepTokenHash: string) {
+    const before = this.sessionsList.length;
+    this.sessionsList = this.sessionsList.filter(s => !(s.userId === userId && s.tokenHash !== keepTokenHash));
+    return before - this.sessionsList.length;
   }
 
   async deleteSessionByTokenHash(tokenHash: string) {

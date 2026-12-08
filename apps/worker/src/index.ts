@@ -1,4 +1,4 @@
-import { createDecipheriv, createHash, createHmac } from 'node:crypto';
+import { createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Queue, Worker, type Job } from 'bullmq';
@@ -6,9 +6,13 @@ import { Redis } from 'ioredis';
 import {
   and,
   billingReminders,
+  contacts,
   contractRenewalAlerts,
   contracts,
   createDb,
+  customers,
+  documentLineItems,
+  documentNumberingConfigs,
   emailProviderConfigs,
   eq,
   inArray,
@@ -18,22 +22,41 @@ import {
   migrationJobs,
   notificationDeliveryLogs,
   recurringInvoices,
+  taxRates,
   webhookDeliveries,
   webhookEndpoints,
   whatsappConfigs,
   type DbClient,
 } from '@crm-studio/db';
 import { getPaperDimensions, renderBillingDocumentHtml, renderHtmlToPdf, type PdfDocumentRenderInput } from '@crm-studio/pdf-templates';
-import type { PaperSize, RecurringFrequency } from '@crm-studio/shared';
+import {
+  computeDocumentTotals,
+  formatDocumentNumber,
+  formatMoney,
+  getResetPeriodKey,
+  shouldResetCounter,
+  type DocumentLineItemInput,
+  type NumberingConfig,
+  type NumberingResetCycle,
+  type PaperSize,
+  type RecurringFrequency,
+} from '@crm-studio/shared';
+import { processImapPipingJob } from './imap-poller.js';
 
 export const QUEUE_NAMES = {
   EMAIL: 'crm-email',
   WHATSAPP: 'crm-whatsapp',
   PDF: 'crm-pdf',
   BILLING: 'crm-billing',
+  HELPDESK: 'crm-helpdesk',
   MIGRATIONS: 'crm-migrations',
   WEBHOOKS: 'crm-webhooks',
 } as const;
+
+export interface NotificationQueueHooks {
+  enqueueEmail(workspaceId: string, logId: string): Promise<void>;
+  enqueueWhatsapp(workspaceId: string, logId: string): Promise<void>;
+}
 
 export interface PdfRenderJobData {
   cacheKey: string;
@@ -44,6 +67,9 @@ export interface PdfRenderJobData {
 export interface BillingCronResult {
   processedAt: string;
   dueRecurringChecked?: number;
+  invoicesGenerated?: number;
+  completedSchedules?: number;
+  notificationsQueued?: number;
   overdueFlagged?: number;
   remindersQueued?: number;
   contractsExpiring?: number;
@@ -62,7 +88,150 @@ function advanceDate(dateIso: string, frequency: RecurringFrequency, intervalCou
   return d.toISOString().slice(0, 10);
 }
 
-export async function processOverdueInvoicesJob(db: DbClient, asOfDate?: string): Promise<{ overdueFlagged: number; remindersQueued: number }> {
+function addDays(dateIso: string, days: number): string {
+  const d = new Date(`${dateIso.slice(0, 10)}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+async function resolveCustomerRecipient(
+  db: DbClient,
+  workspaceId: string,
+  customerId: string,
+): Promise<{
+  companyName: string;
+  code: string;
+  contactId: string | null;
+  contactName: string;
+  email: string;
+  phone: string;
+}> {
+  const [cust] = await db
+    .select()
+    .from(customers)
+    .where(and(eq(customers.workspaceId, workspaceId), eq(customers.id, customerId)))
+    .limit(1);
+  const custContacts = await db
+    .select()
+    .from(contacts)
+    .where(and(eq(contacts.workspaceId, workspaceId), eq(contacts.customerId, customerId)));
+  const primary = custContacts.find(c => c.isPrimary) ?? custContacts[0];
+  return {
+    companyName: cust?.companyName ?? 'Customer',
+    code: cust?.code ?? 'CLI',
+    contactId: primary?.id ?? null,
+    contactName: primary ? `${primary.firstName} ${primary.lastName}`.trim() || primary.email : (cust?.companyName ?? 'Customer'),
+    email: primary?.email || cust?.email || '',
+    phone: primary?.phone || cust?.phone || '',
+  };
+}
+
+async function allocateInvoiceNumberInWorker(db: DbClient, workspaceId: string, clientCode: string): Promise<string> {
+  const [cfgRow] = await db
+    .select()
+    .from(documentNumberingConfigs)
+    .where(and(eq(documentNumberingConfigs.workspaceId, workspaceId), eq(documentNumberingConfigs.documentType, 'invoice')))
+    .limit(1);
+
+  const now = new Date();
+  if (!cfgRow) {
+    const fallbackSeq = Math.floor(Date.now() % 1_000_000);
+    return `INV-${String(fallbackSeq).padStart(6, '0')}`;
+  }
+
+  const cycle = cfgRow.resetCycle as NumberingResetCycle;
+  const reset = shouldResetCounter(cycle, cfgRow.lastResetPeriod, now);
+  const seq = reset ? 1 : cfgRow.nextSequence;
+  const periodKey = getResetPeriodKey(cycle, now);
+
+  const numberingConfig: NumberingConfig = {
+    mode: cfgRow.mode as NumberingConfig['mode'],
+    prefix: cfgRow.prefix,
+    suffix: cfgRow.suffix,
+    padding: cfgRow.padding,
+    randomLength: cfgRow.randomLength,
+    customPattern: cfgRow.customPattern,
+    resetCycle: cycle,
+  };
+  const formatted = formatDocumentNumber(numberingConfig, { date: now, sequenceNumber: seq, clientCode });
+
+  await db
+    .update(documentNumberingConfigs)
+    .set({
+      nextSequence: seq + 1,
+      lastResetPeriod: periodKey,
+      updatedAt: now,
+    })
+    .where(eq(documentNumberingConfigs.id, cfgRow.id));
+
+  return formatted;
+}
+
+async function enqueueNotificationLog(
+  db: DbClient,
+  queues: NotificationQueueHooks | undefined,
+  params: {
+    workspaceId: string;
+    customerId: string;
+    contactId: string | null;
+    channel: 'email' | 'whatsapp';
+    eventType: string;
+    documentType: 'invoice' | 'contract';
+    documentId: string;
+    recipient: string;
+    subject: string;
+    html?: string;
+    text: string;
+    publicUrl: string;
+  },
+): Promise<boolean> {
+  if (!params.recipient) return false;
+  const [log] = await db
+    .insert(notificationDeliveryLogs)
+    .values({
+      workspaceId: params.workspaceId,
+      customerId: params.customerId,
+      contactId: params.contactId,
+      channel: params.channel,
+      provider: params.channel === 'email' ? 'smtp' : 'meta_whatsapp',
+      eventType: params.eventType,
+      documentType: params.documentType,
+      documentId: params.documentId,
+      recipient: params.recipient,
+      subject: params.subject,
+      bodyPreview: params.text.slice(0, 260),
+      status: 'queued',
+      publicUrl: params.publicUrl,
+      payloadJson:
+        params.channel === 'email'
+          ? {
+              to: params.recipient,
+              subject: params.subject,
+              html: params.html ?? `<p>${params.text}</p>`,
+              text: params.text,
+            }
+          : {
+              toPhone: params.recipient,
+              fallbackText: params.text,
+              ctaUrl: params.publicUrl,
+            },
+      metadataJson: { eventType: params.eventType, automated: true },
+    })
+    .returning();
+
+  if (log && queues) {
+    if (params.channel === 'email') await queues.enqueueEmail(params.workspaceId, log.id);
+    else await queues.enqueueWhatsapp(params.workspaceId, log.id);
+  }
+  return Boolean(log);
+}
+
+export async function processOverdueInvoicesJob(
+  db: DbClient,
+  asOfDate?: string,
+  queues?: NotificationQueueHooks,
+  appUrl = 'http://localhost:5173',
+): Promise<{ overdueFlagged: number; remindersQueued: number; notificationsQueued: number }> {
   const today = asOfDate || new Date().toISOString().slice(0, 10);
   const rows = await db
     .select()
@@ -71,6 +240,7 @@ export async function processOverdueInvoicesJob(db: DbClient, asOfDate?: string)
 
   let overdueFlagged = 0;
   let remindersQueued = 0;
+  let notificationsQueued = 0;
 
   for (const row of rows) {
     if (row.balanceDueMinor <= 0) continue;
@@ -98,36 +268,251 @@ export async function processOverdueInvoicesJob(db: DbClient, asOfDate?: string)
       scheduledAt: new Date(),
     });
     remindersQueued += 1;
+
+    const recipient = await resolveCustomerRecipient(db, row.workspaceId, row.customerId);
+    const amountFmt = formatMoney(row.balanceDueMinor, row.currency);
+    const publicUrl = `${appUrl.replace(/\/+$/, '')}/p/invoice/${row.publicToken}`;
+    const text = `Hi ${recipient.contactName}, Invoice ${row.invoiceNumber} (${amountFmt} balance due) is ${daysOverdue} day(s) overdue. View & pay online: ${publicUrl}`;
+
+    if (recipient.email) {
+      const ok = await enqueueNotificationLog(db, queues, {
+        workspaceId: row.workspaceId,
+        customerId: row.customerId,
+        contactId: recipient.contactId,
+        channel: 'email',
+        eventType: 'invoice.overdue',
+        documentType: 'invoice',
+        documentId: row.id,
+        recipient: recipient.email,
+        subject: `Payment Reminder: Invoice ${row.invoiceNumber} (${amountFmt}) is overdue`,
+        html: `<p>Hi ${recipient.contactName},</p><p>Invoice <strong>${row.invoiceNumber}</strong> with balance due <strong>${amountFmt}</strong> is now ${daysOverdue} day(s) past due (due ${row.dueDate}).</p><p><a href="${publicUrl}" style="display:inline-block;padding:10px 18px;background:#4b5bd6;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">View & Pay Invoice</a></p>`,
+        text,
+        publicUrl,
+      });
+      if (ok) notificationsQueued += 1;
+    }
+
+    if (recipient.phone) {
+      const ok = await enqueueNotificationLog(db, queues, {
+        workspaceId: row.workspaceId,
+        customerId: row.customerId,
+        contactId: recipient.contactId,
+        channel: 'whatsapp',
+        eventType: 'invoice.overdue',
+        documentType: 'invoice',
+        documentId: row.id,
+        recipient: recipient.phone,
+        subject: `invoice.overdue`,
+        text,
+        publicUrl,
+      });
+      if (ok) notificationsQueued += 1;
+    }
   }
 
-  return { overdueFlagged, remindersQueued };
+  return { overdueFlagged, remindersQueued, notificationsQueued };
 }
 
 export async function processRecurringScanJob(
   db: DbClient,
-  apiUrl: string,
+  appUrl: string,
   asOfDate?: string,
-): Promise<{ dueRecurringChecked: number; triggeredViaApi: boolean }> {
+  queues?: NotificationQueueHooks,
+): Promise<{ dueRecurringChecked: number; invoicesGenerated: number; completedSchedules: number; notificationsQueued: number }> {
   const today = asOfDate || new Date().toISOString().slice(0, 10);
   const due = await db
     .select()
     .from(recurringInvoices)
     .where(and(eq(recurringInvoices.status, 'active'), lte(recurringInvoices.nextRunDate, today)));
 
-  if (due.length === 0) return { dueRecurringChecked: 0, triggeredViaApi: false };
-
-  // Record next_run_date advancement or trigger API webhook if internal key configured
-  for (const rec of due) {
-    const nextDate = advanceDate(rec.nextRunDate, rec.frequency as RecurringFrequency, rec.intervalCount);
-    console.log(`[crm-studio/worker] Recurring schedule "${rec.title}" due (${rec.nextRunDate}); next scheduled run ${nextDate} (api=${apiUrl})`);
+  if (due.length === 0) {
+    return { dueRecurringChecked: 0, invoicesGenerated: 0, completedSchedules: 0, notificationsQueued: 0 };
   }
-  return { dueRecurringChecked: due.length, triggeredViaApi: false };
+
+  let invoicesGenerated = 0;
+  let completedSchedules = 0;
+  let notificationsQueued = 0;
+
+  for (const rec of due) {
+    const recipient = await resolveCustomerRecipient(db, rec.workspaceId, rec.customerId);
+    const wsTaxRates = await db.select().from(taxRates).where(eq(taxRates.workspaceId, rec.workspaceId));
+    const taxMap = new Map(wsTaxRates.map(t => [t.id, t]));
+
+    const rawItems: DocumentLineItemInput[] = Array.isArray(rec.itemsJson) ? rec.itemsJson : [];
+    const calcInputItems = rawItems.map(item => ({
+      quantity: item.quantity,
+      unitPriceMinor: item.unitPriceMinor,
+      discountBps: item.discountBps ?? 0,
+      isSelected: item.isSelected ?? true,
+      taxes: (item.taxRateIds ?? [])
+        .map(id => taxMap.get(id))
+        .filter((t): t is NonNullable<typeof t> => Boolean(t))
+        .map(t => ({
+          id: t.id,
+          name: t.name,
+          rateBps: t.rateBps,
+          isCompound: t.taxType === 'compound',
+          isWithholding: t.taxType === 'withholding',
+        })),
+    }));
+
+    const totals = computeDocumentTotals({
+      items: calcInputItems,
+      discountType: (rec.discountType as 'none' | 'percent' | 'fixed') ?? 'none',
+      discountValue: rec.discountValue ?? 0,
+      discountTiming: (rec.discountTiming as 'before_tax' | 'after_tax') ?? 'before_tax',
+      adjustmentMinor: rec.adjustmentMinor ?? 0,
+    });
+
+    const invoiceNumber = await allocateInvoiceNumberInWorker(db, rec.workspaceId, recipient.code);
+    const publicToken = randomBytes(24).toString('base64url');
+    const issueDate = today;
+    const dueDate = addDays(issueDate, rec.dueDays ?? 14);
+    const now = new Date();
+    const initialStatus = rec.autoSend ? 'sent' : 'draft';
+
+    const [createdInvoice] = await db
+      .insert(invoices)
+      .values({
+        workspaceId: rec.workspaceId,
+        customerId: rec.customerId,
+        projectId: rec.projectId ?? null,
+        invoiceNumber,
+        publicToken,
+        status: initialStatus,
+        issueDate,
+        dueDate,
+        currency: rec.currency,
+        subtotalMinor: totals.subtotalMinor,
+        discountType: rec.discountType,
+        discountValue: rec.discountValue,
+        discountTiming: rec.discountTiming,
+        discountMinor: totals.discountMinor,
+        taxTotalMinor: totals.taxTotalMinor,
+        adjustmentMinor: totals.adjustmentMinor,
+        totalMinor: totals.totalMinor,
+        amountPaidMinor: 0,
+        creditsAppliedMinor: 0,
+        balanceDueMinor: totals.totalMinor,
+        taxBreakdownJson: totals.taxBreakdown,
+        notes: rec.notes,
+        terms: rec.terms,
+        templateKey: rec.templateKey,
+        recurringScheduleId: rec.id,
+        sentAt: rec.autoSend ? now : null,
+        createdById: rec.createdById ?? null,
+      })
+      .returning();
+
+    if (createdInvoice && rawItems.length > 0) {
+      await db.insert(documentLineItems).values(
+        rawItems.map((item, idx) => {
+          const lineNet = totals.lineTotalsMinor[idx] ?? Math.round(item.quantity * item.unitPriceMinor);
+          const lineTax = totals.lineTaxTotalsMinor[idx] ?? 0;
+          const appliedTaxes = (item.taxRateIds ?? [])
+            .map(id => taxMap.get(id))
+            .filter((t): t is NonNullable<typeof t> => Boolean(t))
+            .map(t => ({
+              id: t.id,
+              name: t.name,
+              rateBps: t.rateBps,
+              isCompound: t.taxType === 'compound',
+              isWithholding: t.taxType === 'withholding',
+            }));
+          return {
+            workspaceId: rec.workspaceId,
+            documentType: 'invoice',
+            documentId: createdInvoice.id,
+            catalogItemId: item.catalogItemId ?? null,
+            sortOrder: idx,
+            name: item.name,
+            description: item.description ?? '',
+            quantity: item.quantity,
+            unit: item.unit ?? 'unit',
+            unitPriceMinor: item.unitPriceMinor,
+            discountBps: item.discountBps ?? 0,
+            taxRateIdsJson: item.taxRateIds ?? [],
+            taxesJson: appliedTaxes,
+            lineSubtotalMinor: lineNet,
+            lineTaxMinor: lineTax,
+            lineTotalMinor: lineNet + lineTax,
+            isOptional: item.isOptional ?? false,
+            isSelected: item.isSelected ?? true,
+          };
+        }),
+      );
+    }
+
+    const nextOccurrences = rec.occurrencesGenerated + 1;
+    const nextRunDate = advanceDate(rec.nextRunDate, rec.frequency as RecurringFrequency, rec.intervalCount);
+    const reachedMax = Boolean(rec.maxOccurrences && nextOccurrences >= rec.maxOccurrences);
+    const passedEnd = Boolean(rec.endDate && nextRunDate > rec.endDate);
+    const nextStatus = reachedMax || passedEnd ? 'completed' : 'active';
+
+    await db
+      .update(recurringInvoices)
+      .set({
+        occurrencesGenerated: nextOccurrences,
+        nextRunDate,
+        status: nextStatus,
+        lastGeneratedInvoiceId: createdInvoice?.id ?? rec.lastGeneratedInvoiceId,
+        lastRunAt: now,
+        updatedAt: now,
+      })
+      .where(eq(recurringInvoices.id, rec.id));
+
+    invoicesGenerated += 1;
+    if (nextStatus === 'completed') completedSchedules += 1;
+
+    if (rec.autoSend && createdInvoice) {
+      const publicUrl = `${appUrl.replace(/\/+$/, '')}/p/invoice/${createdInvoice.publicToken}`;
+      const amountFmt = formatMoney(createdInvoice.totalMinor, createdInvoice.currency);
+      const text = `Hi ${recipient.contactName}, your recurring invoice ${createdInvoice.invoiceNumber} (${amountFmt}) is ready. Due ${dueDate}. View & pay: ${publicUrl}`;
+      if (recipient.email) {
+        const ok = await enqueueNotificationLog(db, queues, {
+          workspaceId: rec.workspaceId,
+          customerId: rec.customerId,
+          contactId: recipient.contactId,
+          channel: 'email',
+          eventType: 'invoice.sent',
+          documentType: 'invoice',
+          documentId: createdInvoice.id,
+          recipient: recipient.email,
+          subject: `Invoice ${createdInvoice.invoiceNumber} (${amountFmt}) — ${rec.title}`,
+          html: `<p>Hi ${recipient.contactName},</p><p>Your recurring invoice <strong>${createdInvoice.invoiceNumber}</strong> for <strong>${amountFmt}</strong> has been generated (due ${dueDate}).</p><p><a href="${publicUrl}" style="display:inline-block;padding:10px 18px;background:#4b5bd6;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">View & Pay Invoice</a></p>`,
+          text,
+          publicUrl,
+        });
+        if (ok) notificationsQueued += 1;
+      }
+      if (recipient.phone) {
+        const ok = await enqueueNotificationLog(db, queues, {
+          workspaceId: rec.workspaceId,
+          customerId: rec.customerId,
+          contactId: recipient.contactId,
+          channel: 'whatsapp',
+          eventType: 'invoice.sent',
+          documentType: 'invoice',
+          documentId: createdInvoice.id,
+          recipient: recipient.phone,
+          subject: 'invoice.sent',
+          text,
+          publicUrl,
+        });
+        if (ok) notificationsQueued += 1;
+      }
+    }
+  }
+
+  return { dueRecurringChecked: due.length, invoicesGenerated, completedSchedules, notificationsQueued };
 }
 
 export async function processContractRenewalsJob(
   db: DbClient,
   asOfDate?: string,
-): Promise<{ contractsExpiring: number; contractsExpired: number; renewalAlertsQueued: number }> {
+  queues?: NotificationQueueHooks,
+  appUrl = 'http://localhost:5173',
+): Promise<{ contractsExpiring: number; contractsExpired: number; renewalAlertsQueued: number; notificationsQueued: number }> {
   const today = asOfDate || new Date().toISOString().slice(0, 10);
   const activeContracts = await db
     .select()
@@ -137,6 +522,7 @@ export async function processContractRenewalsJob(
   let contractsExpiring = 0;
   let contractsExpired = 0;
   let renewalAlertsQueued = 0;
+  let notificationsQueued = 0;
 
   for (const row of activeContracts) {
     if (!row.endDate) continue;
@@ -163,11 +549,31 @@ export async function processContractRenewalsJob(
           scheduledAt: new Date(),
         });
         renewalAlertsQueued += 1;
+
+        const recipient = await resolveCustomerRecipient(db, row.workspaceId, row.customerId);
+        const publicUrl = `${appUrl.replace(/\/+$/, '')}/p/contract/${row.publicToken}`;
+        if (recipient.email) {
+          const ok = await enqueueNotificationLog(db, queues, {
+            workspaceId: row.workspaceId,
+            customerId: row.customerId,
+            contactId: recipient.contactId,
+            channel: 'email',
+            eventType: 'contract.renewal_alert',
+            documentType: 'contract',
+            documentId: row.id,
+            recipient: recipient.email,
+            subject: `Renewal Notice: Contract ${row.contractNumber} expires in ${daysRemaining} day(s)`,
+            html: `<p>Hi ${recipient.contactName},</p><p>Contract <strong>${row.contractNumber}</strong> ("${row.title}") is scheduled to expire on <strong>${row.endDate}</strong> (${daysRemaining} day(s) remaining).</p><p><a href="${publicUrl}" style="display:inline-block;padding:10px 18px;background:#4b5bd6;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">Review Contract</a></p>`,
+            text: `Contract ${row.contractNumber} ("${row.title}") expires in ${daysRemaining} day(s) on ${row.endDate}. Review: ${publicUrl}`,
+            publicUrl,
+          });
+          if (ok) notificationsQueued += 1;
+        }
       }
     }
   }
 
-  return { contractsExpiring, contractsExpired, renewalAlertsQueued };
+  return { contractsExpiring, contractsExpired, renewalAlertsQueued, notificationsQueued };
 }
 
 export async function processPdfRenderJob(
@@ -533,28 +939,46 @@ export function startWorkers() {
   const { db, queryClient } = createDb(databaseUrl);
 
   const billingQueue = new Queue(QUEUE_NAMES.BILLING, { connection });
+  const helpdeskQueue = new Queue(QUEUE_NAMES.HELPDESK, { connection });
+  const emailQueue = new Queue(QUEUE_NAMES.EMAIL, { connection });
+  const whatsappQueue = new Queue(QUEUE_NAMES.WHATSAPP, { connection });
 
-  // Register daily repeatable cron jobs for recurring billing, contract renewals & overdue reminders
+  const queueHooks: NotificationQueueHooks = {
+    async enqueueEmail(workspaceId, logId) {
+      await emailQueue.add('email:send', { workspaceId, logId }, { attempts: 3, backoff: { type: 'exponential', delay: 5000 } });
+    },
+    async enqueueWhatsapp(workspaceId, logId) {
+      await whatsappQueue.add('whatsapp:send', { workspaceId, logId }, { attempts: 3, backoff: { type: 'exponential', delay: 5000 } });
+    },
+  };
+
+  // Register daily repeatable cron jobs for recurring billing, contract renewals, overdue reminders & 5-minute IMAP inbox polling
   void billingQueue.upsertJobScheduler('daily-recurring-invoices', { pattern: '0 6 * * *' }, { name: 'billing:run-recurring', data: {} });
   void billingQueue.upsertJobScheduler('daily-contract-renewals', { pattern: '0 7 * * *' }, { name: 'contracts:check-renewals', data: {} });
   void billingQueue.upsertJobScheduler('daily-overdue-reminders', { pattern: '0 8 * * *' }, { name: 'billing:check-overdue', data: {} });
+  void helpdeskQueue.upsertJobScheduler('poll-imap-inboxes', { pattern: '*/5 * * * *' }, { name: 'helpdesk:poll-imap', data: {} });
 
   async function handleJob(queueName: string, job: Job): Promise<unknown> {
     console.log(`[crm-studio/worker] Processing ${queueName}:${job.name} (id=${job.id})`);
 
     if (queueName === QUEUE_NAMES.BILLING && job.name === 'billing:check-overdue') {
-      const res = await processOverdueInvoicesJob(db, (job.data as { asOfDate?: string } | undefined)?.asOfDate);
+      const res = await processOverdueInvoicesJob(db, (job.data as { asOfDate?: string } | undefined)?.asOfDate, queueHooks, apiUrl);
       return { processedAt: new Date().toISOString(), ...res } satisfies BillingCronResult;
     }
 
     if (queueName === QUEUE_NAMES.BILLING && job.name === 'billing:run-recurring') {
-      const res = await processRecurringScanJob(db, apiUrl, (job.data as { asOfDate?: string } | undefined)?.asOfDate);
+      const res = await processRecurringScanJob(db, apiUrl, (job.data as { asOfDate?: string } | undefined)?.asOfDate, queueHooks);
       return { processedAt: new Date().toISOString(), ...res } satisfies BillingCronResult;
     }
 
     if (queueName === QUEUE_NAMES.BILLING && job.name === 'contracts:check-renewals') {
-      const res = await processContractRenewalsJob(db, (job.data as { asOfDate?: string } | undefined)?.asOfDate);
+      const res = await processContractRenewalsJob(db, (job.data as { asOfDate?: string } | undefined)?.asOfDate, queueHooks, apiUrl);
       return { processedAt: new Date().toISOString(), ...res } satisfies BillingCronResult;
+    }
+
+    if (queueName === QUEUE_NAMES.HELPDESK && job.name === 'helpdesk:poll-imap') {
+      const res = await processImapPipingJob(db, encryptionKey);
+      return { processedAt: new Date().toISOString(), ...res };
     }
 
     if (queueName === QUEUE_NAMES.PDF && job.name === 'pdf:render-document') {
@@ -601,7 +1025,7 @@ export function startWorkers() {
   async function shutdown(signal: string) {
     console.log(`[crm-studio/worker] Received ${signal}, closing workers...`);
     await Promise.all(workers.map(w => w.close()));
-    await billingQueue.close();
+    await Promise.all([billingQueue.close(), helpdeskQueue.close(), emailQueue.close(), whatsappQueue.close()]);
     connection.disconnect();
     await queryClient.end({ timeout: 5 });
     process.exit(0);

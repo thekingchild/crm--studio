@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+const booleanEnv = z.union([z.boolean(), z.string()]).transform(v => (typeof v === 'boolean' ? v : ['1', 'true', 'yes', 'on'].includes(v.toLowerCase())));
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   APP_NAME: z.string().default('CRM Studio'),
@@ -12,6 +14,12 @@ const envSchema = z.object({
   STORAGE_LOCAL_DIR: z.string().default('./uploads'),
   S3_ENDPOINT: z.string().optional(),
   S3_BUCKET: z.string().optional(),
+  S3_REGION: z.string().default('auto'),
+  S3_ACCESS_KEY_ID: z.string().optional(),
+  S3_SECRET_ACCESS_KEY: z.string().optional(),
+  S3_PUBLIC_BASE_URL: z.string().optional(),
+  MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(200).default(25),
+  AUTO_MIGRATE: booleanEnv.optional(),
   SESSION_SECRET: z.string().default('dev-session-secret-change-in-production'),
   ENCRYPTION_KEY: z.string().default('dev-encryption-key-change-in-production'),
 });
@@ -20,4 +28,29 @@ export type Env = z.infer<typeof envSchema>;
 
 export function loadEnv(raw: Record<string, string | undefined> = process.env): Env {
   return envSchema.parse(raw);
+}
+
+const WEAK_SECRET_PATTERNS = [/changeme/i, /replace-with/i, /^dev-/i, /example/i, /secret123/i];
+
+/**
+ * Refuses to boot in NODE_ENV=production if SESSION_SECRET or ENCRYPTION_KEY are weak or default placeholders.
+ */
+export function assertProductionSecrets(env: Env): void {
+  if (env.NODE_ENV !== 'production') return;
+
+  const check = (name: 'SESSION_SECRET' | 'ENCRYPTION_KEY', val: string) => {
+    if (!val || val.trim().length < 32) {
+      throw new Error(`[crm-studio/security] ${name} must be at least 32 characters in production. Generate with: openssl rand -hex 32`);
+    }
+    for (const pat of WEAK_SECRET_PATTERNS) {
+      if (pat.test(val)) {
+        throw new Error(
+          `[crm-studio/security] ${name} appears to be a default placeholder. Replace it with a strong random secret before running in production.`,
+        );
+      }
+    }
+  };
+
+  check('SESSION_SECRET', env.SESSION_SECRET);
+  check('ENCRYPTION_KEY', env.ENCRYPTION_KEY);
 }

@@ -13,6 +13,15 @@ import {
 } from '../lib/crypto.js';
 import type { AuthStore } from './auth-store.js';
 
+export interface ActiveSessionSummary {
+  id: string;
+  ipAddress: string | null;
+  userAgent: string | null;
+  createdAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
 export class AuthError extends Error {
   constructor(
     public readonly status: 400 | 401 | 403 | 404 | 409,
@@ -282,10 +291,34 @@ export class AuthService {
     };
   }
 
-  async requestPasswordReset(email: string): Promise<{ resetToken: string | null }> {
+  async listSessions(userId: string, currentSessionToken?: string | null): Promise<ActiveSessionSummary[]> {
+    const currentHash = currentSessionToken ? sha256Hex(currentSessionToken) : null;
+    const now = Date.now();
+    const rows = await this.store.listUserSessions(userId);
+    return rows
+      .filter(s => s.expiresAt.getTime() > now)
+      .map(s => ({
+        id: s.id,
+        ipAddress: s.ipAddress,
+        userAgent: s.userAgent,
+        createdAt: s.createdAt.toISOString(),
+        expiresAt: s.expiresAt.toISOString(),
+        isCurrent: Boolean(currentHash && s.tokenHash === currentHash),
+      }));
+  }
+
+  async revokeSession(userId: string, sessionId: string): Promise<boolean> {
+    return this.store.deleteSessionById(userId, sessionId);
+  }
+
+  async revokeOtherSessions(userId: string, currentSessionToken: string): Promise<number> {
+    return this.store.deleteOtherUserSessions(userId, sha256Hex(currentSessionToken));
+  }
+
+  async requestPasswordReset(email: string): Promise<{ resetToken: string | null; workspaceId: string | null; userName: string | null }> {
     const user = await this.store.getUserByEmail(email);
     if (!user || user.status === 'deactivated') {
-      return { resetToken: null };
+      return { resetToken: null, workspaceId: null, userName: null };
     }
     const rawToken = generateOpaqueToken(32);
     const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
@@ -294,7 +327,7 @@ export class AuthService {
       tokenHash: sha256Hex(rawToken),
       expiresAt,
     });
-    return { resetToken: rawToken };
+    return { resetToken: rawToken, workspaceId: user.workspaceId, userName: user.name };
   }
 
   async resetPassword(rawToken: string, newPassword: string): Promise<void> {

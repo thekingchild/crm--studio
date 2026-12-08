@@ -1,5 +1,3 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
@@ -10,10 +8,12 @@ import { APP_DESCRIPTION, APP_NAME } from '@crm-studio/shared';
 import type { Env } from './config/env.js';
 import { createStructuredRequestLogger } from './lib/logger.js';
 import { createIdempotencyMiddleware, createRateLimitMiddleware } from './middleware/platform.js';
+import { createAuthBruteForceMiddleware, createCsrfProtectionMiddleware, createSecurityHeadersMiddleware } from './middleware/security.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createBillingRoutes, createPublicBillingRoutes } from './routes/billing.js';
 import { createCrmRoutes, createPublicCrmRoutes } from './routes/crm.js';
 import { createEngagementRoutes, createPublicEngagementRoutes } from './routes/engagement.js';
+import { createFileRoutes, createPublicFileRoutes } from './routes/files.js';
 import { createHelpdeskRoutes, createHelpdeskWebhookRoutes, createPublicKbRoutes } from './routes/helpdesk.js';
 import { createMemberRoutes } from './routes/members.js';
 import { createMigrationRoutes, type MigrationQueueDispatcher } from './routes/migrations.js';
@@ -32,6 +32,7 @@ import { EmailTransportRegistry } from './services/email-providers.js';
 import { DrizzleEngagementStore } from './services/engagement-store-drizzle.js';
 import { MemoryEngagementStore } from './services/engagement-store-memory.js';
 import type { EngagementStore } from './services/engagement-store.js';
+import { DrizzleFileStore, MemoryFileStore, type FileStore } from './services/file-store.js';
 import { DrizzleHelpdeskStore, MemoryHelpdeskStore, type HelpdeskStore } from './services/helpdesk-store.js';
 import { createMcpRoutes } from './services/mcp-server.js';
 import { NotificationService, type NotificationQueueDispatcher } from './services/notification-service.js';
@@ -50,6 +51,7 @@ import { DrizzlePlatformStore, MemoryPlatformStore, type PlatformStore } from '.
 import { DrizzlePmStore, MemoryPmStore, type PmStore } from './services/pm-store.js';
 import { PortalService } from './services/portal-service.js';
 import { ReportService } from './services/report-service.js';
+import { createStorageService, type StorageService } from './services/storage-service.js';
 import { WebhookDispatcher } from './services/webhook-dispatcher.js';
 import { MetaWhatsAppProvider, type WhatsAppProviderAdapter } from './services/whatsapp-provider.js';
 
@@ -73,6 +75,8 @@ export interface AppDependencies {
   whatsappProvider?: WhatsAppProviderAdapter;
   helpdeskStore?: HelpdeskStore;
   reportService?: ReportService;
+  storageService?: StorageService;
+  fileStore?: FileStore;
   pdfService?: PdfService;
   pdfRenderer?: PdfRendererFn;
   platformStore?: PlatformStore;
@@ -82,6 +86,7 @@ export interface AppDependencies {
   migrationService?: PerfexMigrationService;
   migrationQueueDispatcher?: MigrationQueueDispatcher;
   rateLimitDefaultPerMin?: number;
+  authBruteForceMaxAttempts?: number;
   close?: () => Promise<void>;
 }
 
@@ -101,29 +106,6 @@ async function checkRedisHealth(redis: Redis | undefined): Promise<{ ok: boolean
     return {
       ok: false,
       latencyMs: Math.round(performance.now() - start),
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
-}
-
-async function checkStorageHealth(env: Env): Promise<{ ok: boolean; driver: string; error?: string }> {
-  if (env.STORAGE_DRIVER === 's3') {
-    const configured = Boolean(env.S3_BUCKET && env.S3_ENDPOINT);
-    return {
-      ok: configured,
-      driver: 's3',
-      ...(configured ? {} : { error: 'Missing S3_ENDPOINT or S3_BUCKET' }),
-    };
-  }
-  try {
-    const dir = path.resolve(env.STORAGE_LOCAL_DIR);
-    await fs.mkdir(dir, { recursive: true });
-    await fs.access(dir, fs.constants.W_OK);
-    return { ok: true, driver: 'local' };
-  } catch (err) {
-    return {
-      ok: false,
-      driver: 'local',
       error: err instanceof Error ? err.message : String(err),
     };
   }
@@ -153,8 +135,10 @@ export function createRuntimeDeps(env: Env): AppDependencies {
 
 export function createApp(deps: AppDependencies) {
   const app = new Hono();
+  const storageService = deps.storageService ?? createStorageService(deps.env);
 
   app.use('*', createStructuredRequestLogger('crm-studio/api'));
+  app.use('*', createSecurityHeadersMiddleware(deps.env));
   if (process.env.LOG_FORMAT !== 'json' && deps.env.NODE_ENV !== 'production') {
     app.use('*', logger());
   }
@@ -165,6 +149,7 @@ export function createApp(deps: AppDependencies) {
       credentials: true,
     }),
   );
+  app.use('*', createCsrfProtectionMiddleware(deps.env));
 
   // Fast container liveness probe (Coolify / Easypanel / Docker HEALTHCHECK)
   app.get('/health/live', c => {
@@ -182,7 +167,7 @@ export function createApp(deps: AppDependencies) {
       deps.db ? checkDbHealth(deps.db) : Promise.resolve({ ok: false, latencyMs: 0, error: 'DB not configured' }),
       checkRedisHealth(deps.redis),
       checkGotenbergHealth(deps.env.GOTENBERG_URL),
-      checkStorageHealth(deps.env),
+      storageService.checkHealth(),
     ]);
 
     const ready = dbHealth.ok && redisHealth.ok && gotenbergHealth.ok && storageHealth.ok;
@@ -277,7 +262,8 @@ export function createApp(deps: AppDependencies) {
     deps.crmStore ?? (deps.db ? new DrizzleCrmStore(deps.db, pmStore, deps.env.ENCRYPTION_KEY) : new MemoryCrmStore(pmStore, deps.env.ENCRYPTION_KEY));
 
   const billingStore = deps.billingStore ?? (deps.db ? new DrizzleBillingStore(deps.db, crmStore, pmStore) : new MemoryBillingStore(crmStore, pmStore));
-  const pdfService = deps.pdfService ?? new PdfService(deps.env, deps.pdfRenderer);
+  const fileStore = deps.fileStore ?? (deps.db ? new DrizzleFileStore(deps.db) : new MemoryFileStore());
+  const pdfService = deps.pdfService ?? new PdfService(deps.env, deps.pdfRenderer, storageService);
   const paymentRepo = deps.paymentRepo ?? (deps.db ? new DrizzlePaymentRepository(deps.db) : new MemoryPaymentRepository());
   const paymentGateways = deps.paymentGateways ?? new PaymentGatewayRegistry();
   const paymentService = deps.paymentService ?? new PaymentService(paymentRepo, billingStore, crmStore, deps.env, paymentGateways, pdfService);
@@ -323,6 +309,16 @@ export function createApp(deps: AppDependencies) {
   // OpenAPI 3.1 spec + Scalar interactive API reference
   app.route('/api', createOpenApiRoutes(deps.env));
 
+  // Brute-force protection on authentication & password-reset endpoints
+  const authBruteForce = createAuthBruteForceMiddleware({
+    redis: deps.redis,
+    maxAttempts: deps.authBruteForceMaxAttempts ?? 10,
+  });
+  app.use('/api/v1/auth/login', authBruteForce);
+  app.use('/api/v1/auth/forgot-password', authBruteForce);
+  app.use('/api/v1/portal/auth/login', authBruteForce);
+  app.use('/api/v1/portal/auth/magic-link', authBruteForce);
+
   // Rate limiting & Idempotency-Key support across /api/v1/*
   app.use(
     '/api/v1/*',
@@ -353,6 +349,7 @@ export function createApp(deps: AppDependencies) {
   // Platform routes (API Keys, Outgoing Webhooks, Audit Logs) mounted BEFORE wildcard /:provider payment webhooks
   app.route('/api/v1', createPlatformRoutes(authService, platformStore, webhookDispatcher));
   app.route('/api/v1', createMigrationRoutes(authService, migrationService, deps.migrationQueueDispatcher));
+  app.route('/api/v1', createFileRoutes(authService, fileStore, storageService, deps.env));
 
   // Specific webhook paths mounted BEFORE wildcard /:provider payment webhooks
   app.route('/api/v1/webhooks', createNotificationWebhookRoutes(notificationService));
@@ -363,9 +360,10 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/public', createPublicEngagementRoutes(engagementStore, pdfService, deps.env, webhookDispatcher));
   app.route('/api/v1/public', createPublicBillingRoutes(billingStore, pdfService, deps.env, paymentService, webhookDispatcher));
   app.route('/api/v1/public', createPublicPaymentRoutes(paymentService, pdfService, deps.env));
+  app.route('/api/v1/public', createPublicFileRoutes(billingStore, fileStore, storageService, deps.env));
   app.route('/api/v1/portal', createPortalRoutes(portalService, deps.env));
-  app.route('/api/v1/auth', createAuthRoutes(authService, deps.env));
-  app.route('/api/v1', createMemberRoutes(authService));
+  app.route('/api/v1/auth', createAuthRoutes(authService, deps.env, notificationService));
+  app.route('/api/v1', createMemberRoutes(authService, notificationService, deps.env));
   app.route('/api/v1', createPmRoutes(authService, pmStore, webhookDispatcher));
   app.route('/api/v1', createCrmRoutes(authService, crmStore, webhookDispatcher));
   app.route('/api/v1', createBillingRoutes(authService, billingStore, pdfService, deps.env, paymentService, notificationService, webhookDispatcher));

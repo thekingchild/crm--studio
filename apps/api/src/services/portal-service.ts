@@ -139,21 +139,23 @@ export class PortalService {
     const magicUrl = `${appUrl.replace(/\/$/, '')}/portal?magic_token=${encodeURIComponent(rawToken)}`;
     if (this.notificationService) {
       const boot = await this.pmStore.getBootstrap(record.workspaceId, '').catch(() => null);
-      void this.notificationService.dispatch({
-        workspaceId: record.workspaceId,
-        eventType: 'portal.magic_link',
-        channels: ['email'],
-        customerId: record.contact.customerId,
-        contactId: record.contact.id,
-        recipientEmail: record.contact.email,
-        publicUrl: magicUrl,
-        attachPdf: false,
-        variables: {
-          workspace_name: boot?.workspace.name || 'CRM Studio',
-          contact_name: `${record.contact.firstName} ${record.contact.lastName}`.trim() || record.contact.email,
-          public_url: magicUrl,
-        },
-      });
+      await this.notificationService
+        .dispatch({
+          workspaceId: record.workspaceId,
+          eventType: 'portal.magic_link',
+          channels: ['email'],
+          customerId: record.contact.customerId,
+          contactId: record.contact.id,
+          recipientEmail: record.contact.email,
+          publicUrl: magicUrl,
+          attachPdf: false,
+          variables: {
+            workspace_name: boot?.workspace.name || 'CRM Studio',
+            contact_name: `${record.contact.firstName} ${record.contact.lastName}`.trim() || record.contact.email,
+            public_url: magicUrl,
+          },
+        })
+        .catch(() => null);
     }
     return { sent: true, magicToken: rawToken, magicUrl };
   }
@@ -176,9 +178,30 @@ export class PortalService {
       tokenHash: sha256Hex(rawToken),
       expiresAt,
     });
+    const magicUrl = `${appUrl.replace(/\/$/, '')}/portal?magic_token=${encodeURIComponent(rawToken)}`;
+    if (this.notificationService && record.contact.email) {
+      const boot = await this.pmStore.getBootstrap(workspaceId, '').catch(() => null);
+      await this.notificationService
+        .dispatch({
+          workspaceId,
+          eventType: 'portal.magic_link',
+          channels: ['email'],
+          customerId: record.contact.customerId,
+          contactId: record.contact.id,
+          recipientEmail: record.contact.email,
+          publicUrl: magicUrl,
+          attachPdf: false,
+          variables: {
+            workspace_name: boot?.workspace.name || 'CRM Studio',
+            contact_name: `${record.contact.firstName} ${record.contact.lastName}`.trim() || record.contact.email,
+            public_url: magicUrl,
+          },
+        })
+        .catch(() => null);
+    }
     return {
       magicToken: rawToken,
-      magicUrl: `${appUrl.replace(/\/$/, '')}/portal?magic_token=${encodeURIComponent(rawToken)}`,
+      magicUrl,
       expiresAt: expiresAt.toISOString(),
     };
   }

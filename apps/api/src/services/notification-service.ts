@@ -13,6 +13,7 @@ import {
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
+import { sanitizeHtml } from '../lib/sanitize.js';
 import type { BillingStore } from './billing-store.js';
 import type { CrmStore } from './crm-store.js';
 import { EmailTransportRegistry, type DecryptedEmailConfig, type EmailAttachment } from './email-providers.js';
@@ -265,7 +266,65 @@ export class NotificationService {
   }
 
   async upsertTemplate(workspaceId: string, data: Omit<NotificationTemplateDto, 'id' | 'updatedAt'>): Promise<NotificationTemplateDto> {
-    return this.store.upsertTemplate(workspaceId, data);
+    return this.store.upsertTemplate(workspaceId, {
+      ...data,
+      bodyHtml: data.bodyHtml ? sanitizeHtml(data.bodyHtml) : data.bodyHtml,
+    });
+  }
+
+  /**
+   * Sends a transactional system email (e.g., password reset, staff invite, portal magic link)
+   * using the workspace's configured email provider and records a full delivery audit entry.
+   */
+  async sendTransactionalEmail(
+    workspaceId: string,
+    input: {
+      eventType: NotificationEventType;
+      to: string;
+      subject: string;
+      html: string;
+      text: string;
+      publicUrl?: string | null;
+      customerId?: string | null;
+      contactId?: string | null;
+    },
+  ): Promise<NotificationDeliveryLogDto> {
+    const emailCfg = await this.getDecryptedEmailConfig(workspaceId);
+    const providerName = emailCfg?.provider ?? 'smtp';
+    const safeHtml = sanitizeHtml(input.html);
+    const created = await this.store.createDeliveryLog({
+      workspaceId,
+      customerId: input.customerId ?? null,
+      contactId: input.contactId ?? null,
+      channel: 'email',
+      provider: providerName,
+      eventType: input.eventType,
+      documentType: null,
+      documentId: null,
+      recipient: input.to.trim(),
+      subject: input.subject,
+      bodyPreview: input.text.slice(0, 260),
+      status: 'queued',
+      attachmentName: null,
+      publicUrl: input.publicUrl ?? null,
+      payloadJson: {
+        to: input.to.trim(),
+        subject: input.subject,
+        html: safeHtml,
+        text: input.text,
+      },
+      metadataJson: { eventType: input.eventType, transactional: true },
+    });
+
+    if (this.deps.queueDispatcher) {
+      await this.deps.queueDispatcher.enqueue('email', 'email:send', {
+        workspaceId,
+        logId: created.dto.id,
+      });
+      return created.dto;
+    }
+
+    return this.executeEmailDelivery(workspaceId, created.dto.id, emailCfg);
   }
 
   async previewTemplate(

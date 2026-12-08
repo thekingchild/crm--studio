@@ -1,8 +1,10 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { inviteMemberSchema, updateMemberRoleSchema, updateRolePermissionsSchema } from '@crm-studio/shared';
+import type { Env } from '../config/env.js';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import { AuthError, type AuthService } from '../services/auth-service.js';
+import type { NotificationService } from '../services/notification-service.js';
 
 function handleRouteError(c: Context, err: unknown) {
   if (err instanceof z.ZodError) {
@@ -15,7 +17,7 @@ function handleRouteError(c: Context, err: unknown) {
   return c.json({ error: 'Internal server error', code: 'INTERNAL_ERROR' }, 500);
 }
 
-export function createMemberRoutes(authService: AuthService) {
+export function createMemberRoutes(authService: AuthService, notificationService?: NotificationService, env?: Env) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
 
@@ -33,10 +35,28 @@ export function createMemberRoutes(authService: AuthService) {
 
   router.post('/members/invite', requirePermission('members:manage'), async c => {
     try {
-      const { workspace } = c.get('auth');
+      const { workspace, user: inviter } = c.get('auth');
       const body = inviteMemberSchema.parse(await c.req.json());
       const result = await authService.inviteMember(workspace.id, body);
-      return c.json(result, 201);
+      let inviteEmailSent = false;
+      if (notificationService) {
+        const loginUrl = `${(env?.APP_URL ?? 'http://localhost:5173').replace(/\/$/, '')}/login`;
+        const safeName = result.member.name.replace(/[<>&"]/g, '');
+        const safeWs = workspace.name.replace(/[<>&"]/g, '');
+        const safeInviter = inviter.name.replace(/[<>&"]/g, '');
+        const log = await notificationService
+          .sendTransactionalEmail(workspace.id, {
+            eventType: 'auth.staff_invite',
+            to: result.member.email,
+            subject: `You're invited to ${workspace.name}`,
+            html: `<p>Hi ${safeName},</p><p>${safeInviter} invited you to join <strong>${safeWs}</strong> as <strong>${result.member.role.name}</strong>.</p><p><strong>Sign-in email:</strong> ${result.member.email}<br/><strong>Temporary password:</strong> <code>${result.temporaryPassword}</code></p><p><a href="${loginUrl}" style="display:inline-block;padding:10px 18px;background:#4b5bd6;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">Sign In to ${safeWs}</a></p><p style="color:#666;font-size:12px">Please change your password or enable 2FA after signing in.</p>`,
+            text: `Hi ${safeName},\n\n${safeInviter} invited you to join ${workspace.name} as ${result.member.role.name}.\n\nSign in at: ${loginUrl}\nEmail: ${result.member.email}\nTemporary password: ${result.temporaryPassword}\n`,
+            publicUrl: loginUrl,
+          })
+          .catch(() => null);
+        inviteEmailSent = Boolean(log && (log.status === 'sent' || log.status === 'queued'));
+      }
+      return c.json({ ...result, inviteEmailSent }, 201);
     } catch (err) {
       return handleRouteError(c, err);
     }

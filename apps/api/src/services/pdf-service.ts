@@ -1,5 +1,3 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import {
   getPaperDimensions,
   renderBillingDocumentHtml,
@@ -17,6 +15,7 @@ import {
 import type { PaperSize, PdfTemplateKey } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import type { DocumentRenderEnvelope } from './billing-store.js';
+import { createStorageService, type StorageService } from './storage-service.js';
 
 export interface ReceiptRenderEnvelope {
   workspaceId: string;
@@ -49,11 +48,11 @@ export interface ContractRenderEnvelope {
 export type PdfRendererFn = (opts: { html: string; paperWidth: string; paperHeight: string }) => Promise<Uint8Array>;
 
 export class PdfService {
-  private readonly cacheDir: string;
+  private readonly storage: StorageService;
   private readonly renderer: PdfRendererFn;
 
-  constructor(env: Env, customRenderer?: PdfRendererFn) {
-    this.cacheDir = path.resolve(env.STORAGE_LOCAL_DIR, 'pdfs');
+  constructor(env: Env, customRenderer?: PdfRendererFn, storage?: StorageService) {
+    this.storage = storage ?? createStorageService(env);
     this.renderer =
       customRenderer ??
       (async ({ html, paperWidth, paperHeight }) =>
@@ -69,6 +68,28 @@ export class PdfService {
         }));
   }
 
+  private async renderWithCache(
+    cacheKey: string,
+    filename: string,
+    paperSize: PaperSize,
+    renderHtmlFn: () => string,
+  ): Promise<{ bytes: Uint8Array; cacheHit: boolean; filename: string; cacheKey: string }> {
+    const existing = await this.storage.getObject(`pdfs/${cacheKey}`);
+    if (existing) {
+      return { bytes: existing, cacheHit: true, filename, cacheKey };
+    }
+
+    const html = renderHtmlFn();
+    const dims = getPaperDimensions(paperSize);
+    const bytes = await this.renderer({ html, paperWidth: dims.paperWidth, paperHeight: dims.paperHeight });
+
+    await this.storage.putObject(`pdfs/${cacheKey}`, bytes, 'application/pdf').catch(err => {
+      console.warn('[crm-studio/pdf] Unable to write PDF cache object:', err instanceof Error ? err.message : String(err));
+    });
+
+    return { bytes, cacheHit: false, filename, cacheKey };
+  }
+
   getCacheKey(envelope: DocumentRenderEnvelope): string {
     const safeId = envelope.documentId.replace(/[^a-zA-Z0-9-]/g, '');
     return `${envelope.documentType}_${safeId}_v${envelope.pdfVersion}_${envelope.templateKey}_${envelope.paperSize}.pdf`;
@@ -80,28 +101,8 @@ export class PdfService {
 
   async renderPdf(envelope: DocumentRenderEnvelope): Promise<{ bytes: Uint8Array; cacheHit: boolean; filename: string; cacheKey: string }> {
     const cacheKey = this.getCacheKey(envelope);
-    const cachePath = path.join(this.cacheDir, cacheKey);
     const filename = `${envelope.documentNumber.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
-
-    try {
-      const existing = await fs.readFile(cachePath);
-      return { bytes: new Uint8Array(existing), cacheHit: true, filename, cacheKey };
-    } catch {
-      // Cache miss — render fresh PDF via Gotenberg
-    }
-
-    const html = this.renderHtml(envelope);
-    const dims = getPaperDimensions(envelope.paperSize);
-    const bytes = await this.renderer({ html, paperWidth: dims.paperWidth, paperHeight: dims.paperHeight });
-
-    try {
-      await fs.mkdir(this.cacheDir, { recursive: true });
-      await fs.writeFile(cachePath, bytes);
-    } catch (err) {
-      console.warn('[crm-studio/pdf] Unable to write PDF cache file:', err instanceof Error ? err.message : String(err));
-    }
-
-    return { bytes, cacheHit: false, filename, cacheKey };
+    return this.renderWithCache(cacheKey, filename, envelope.paperSize, () => this.renderHtml(envelope));
   }
 
   renderReceiptHtml(envelope: ReceiptRenderEnvelope): string {
@@ -112,28 +113,8 @@ export class PdfService {
     const safeId = envelope.paymentId.replace(/[^a-zA-Z0-9-]/g, '');
     const safeVer = envelope.versionKey.replace(/[^a-zA-Z0-9_-]/g, '');
     const cacheKey = `receipt_${safeId}_${safeVer}_${envelope.templateKey}_${envelope.paperSize}.pdf`;
-    const cachePath = path.join(this.cacheDir, cacheKey);
     const filename = `${envelope.receiptNumber.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
-
-    try {
-      const existing = await fs.readFile(cachePath);
-      return { bytes: new Uint8Array(existing), cacheHit: true, filename, cacheKey };
-    } catch {
-      // Cache miss
-    }
-
-    const html = this.renderReceiptHtml(envelope);
-    const dims = getPaperDimensions(envelope.paperSize);
-    const bytes = await this.renderer({ html, paperWidth: dims.paperWidth, paperHeight: dims.paperHeight });
-
-    try {
-      await fs.mkdir(this.cacheDir, { recursive: true });
-      await fs.writeFile(cachePath, bytes);
-    } catch (err) {
-      console.warn('[crm-studio/pdf] Unable to write receipt PDF cache file:', err instanceof Error ? err.message : String(err));
-    }
-
-    return { bytes, cacheHit: false, filename, cacheKey };
+    return this.renderWithCache(cacheKey, filename, envelope.paperSize, () => this.renderReceiptHtml(envelope));
   }
 
   renderProposalHtml(envelope: ProposalRenderEnvelope): string {
@@ -143,28 +124,8 @@ export class PdfService {
   async renderProposalPdf(envelope: ProposalRenderEnvelope): Promise<{ bytes: Uint8Array; cacheHit: boolean; filename: string; cacheKey: string }> {
     const safeId = envelope.proposalId.replace(/[^a-zA-Z0-9-]/g, '');
     const cacheKey = `proposal_${safeId}_v${envelope.pdfVersion}_${envelope.paperSize}.pdf`;
-    const cachePath = path.join(this.cacheDir, cacheKey);
     const filename = `${envelope.proposalNumber.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
-
-    try {
-      const existing = await fs.readFile(cachePath);
-      return { bytes: new Uint8Array(existing), cacheHit: true, filename, cacheKey };
-    } catch {
-      // Cache miss
-    }
-
-    const html = this.renderProposalHtml(envelope);
-    const dims = getPaperDimensions(envelope.paperSize);
-    const bytes = await this.renderer({ html, paperWidth: dims.paperWidth, paperHeight: dims.paperHeight });
-
-    try {
-      await fs.mkdir(this.cacheDir, { recursive: true });
-      await fs.writeFile(cachePath, bytes);
-    } catch (err) {
-      console.warn('[crm-studio/pdf] Unable to write proposal PDF cache file:', err instanceof Error ? err.message : String(err));
-    }
-
-    return { bytes, cacheHit: false, filename, cacheKey };
+    return this.renderWithCache(cacheKey, filename, envelope.paperSize, () => this.renderProposalHtml(envelope));
   }
 
   renderContractHtml(envelope: ContractRenderEnvelope): string {
@@ -174,28 +135,8 @@ export class PdfService {
   async renderContractPdf(envelope: ContractRenderEnvelope): Promise<{ bytes: Uint8Array; cacheHit: boolean; filename: string; cacheKey: string }> {
     const safeId = envelope.contractId.replace(/[^a-zA-Z0-9-]/g, '');
     const cacheKey = `contract_${safeId}_v${envelope.pdfVersion}_${envelope.paperSize}.pdf`;
-    const cachePath = path.join(this.cacheDir, cacheKey);
     const filename = `${envelope.contractNumber.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
-
-    try {
-      const existing = await fs.readFile(cachePath);
-      return { bytes: new Uint8Array(existing), cacheHit: true, filename, cacheKey };
-    } catch {
-      // Cache miss
-    }
-
-    const html = this.renderContractHtml(envelope);
-    const dims = getPaperDimensions(envelope.paperSize);
-    const bytes = await this.renderer({ html, paperWidth: dims.paperWidth, paperHeight: dims.paperHeight });
-
-    try {
-      await fs.mkdir(this.cacheDir, { recursive: true });
-      await fs.writeFile(cachePath, bytes);
-    } catch (err) {
-      console.warn('[crm-studio/pdf] Unable to write contract PDF cache file:', err instanceof Error ? err.message : String(err));
-    }
-
-    return { bytes, cacheHit: false, filename, cacheKey };
+    return this.renderWithCache(cacheKey, filename, envelope.paperSize, () => this.renderContractHtml(envelope));
   }
 
   renderContractCertificateHtml(envelope: ContractRenderEnvelope): string {
@@ -205,28 +146,8 @@ export class PdfService {
   async renderContractCertificatePdf(envelope: ContractRenderEnvelope): Promise<{ bytes: Uint8Array; cacheHit: boolean; filename: string; cacheKey: string }> {
     const safeId = envelope.contractId.replace(/[^a-zA-Z0-9-]/g, '');
     const cacheKey = `contract_cert_${safeId}_v${envelope.pdfVersion}_${envelope.paperSize}.pdf`;
-    const cachePath = path.join(this.cacheDir, cacheKey);
     const filename = `${envelope.contractNumber.replace(/[^a-zA-Z0-9._-]/g, '_')}_Certificate.pdf`;
-
-    try {
-      const existing = await fs.readFile(cachePath);
-      return { bytes: new Uint8Array(existing), cacheHit: true, filename, cacheKey };
-    } catch {
-      // Cache miss
-    }
-
-    const html = this.renderContractCertificateHtml(envelope);
-    const dims = getPaperDimensions(envelope.paperSize);
-    const bytes = await this.renderer({ html, paperWidth: dims.paperWidth, paperHeight: dims.paperHeight });
-
-    try {
-      await fs.mkdir(this.cacheDir, { recursive: true });
-      await fs.writeFile(cachePath, bytes);
-    } catch (err) {
-      console.warn('[crm-studio/pdf] Unable to write contract certificate PDF cache file:', err instanceof Error ? err.message : String(err));
-    }
-
-    return { bytes, cacheHit: false, filename, cacheKey };
+    return this.renderWithCache(cacheKey, filename, envelope.paperSize, () => this.renderContractCertificateHtml(envelope));
   }
 
   renderReportHtml(input: PdfReportRenderInput): string {

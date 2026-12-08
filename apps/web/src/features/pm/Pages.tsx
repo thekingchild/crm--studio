@@ -773,6 +773,50 @@ export function SettingsPage({
   const [totpCode, setTotpCode] = useState('');
   const [disablePw, setDisablePw] = useState('');
 
+  // Active Sessions state
+  interface ActiveSessionRow {
+    id: string;
+    ipAddress: string | null;
+    userAgent: string | null;
+    createdAt: string;
+    expiresAt: string;
+    isCurrent: boolean;
+  }
+  const [sessions, setSessions] = useState<ActiveSessionRow[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+
+  async function loadSessions() {
+    setSessionsLoading(true);
+    try {
+      const res = await apiFetch<{ sessions: ActiveSessionRow[] }>('/api/v1/auth/sessions');
+      setSessions(res.sessions);
+    } catch {
+      /* ignore */
+    } finally {
+      setSessionsLoading(false);
+    }
+  }
+
+  async function revokeSession(id: string) {
+    try {
+      await apiFetch(`/api/v1/auth/sessions/${id}`, { method: 'DELETE' });
+      setSessions(prev => prev.filter(s => s.id !== id));
+      toast('Session revoked');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Unable to revoke session');
+    }
+  }
+
+  async function revokeOtherSessions() {
+    try {
+      const res = await apiFetch<{ revokedCount: number }>('/api/v1/auth/sessions/revoke-others', { method: 'POST' });
+      await loadSessions();
+      toast(res.revokedCount > 0 ? `Signed out ${res.revokedCount} other session(s)` : 'No other active sessions');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Unable to revoke sessions');
+    }
+  }
+
   async function saveWorkspace(e: FormEvent) {
     e.preventDefault();
     await mut.updateWorkspace.mutateAsync({ name: wsName, defaultCurrency: wsCurrency, timezone: wsTimezone });
@@ -826,7 +870,14 @@ export function SettingsPage({
           <Palette size={15} /> Appearance
         </button>
         <div className="gh">Security</div>
-        <button type="button" className={`sitem ${sec === 'security' ? 'on' : ''}`} onClick={() => setSec('security')}>
+        <button
+          type="button"
+          className={`sitem ${sec === 'security' ? 'on' : ''}`}
+          onClick={() => {
+            setSec('security');
+            void loadSessions();
+          }}
+        >
           <Shield size={15} /> 2FA & Security
         </button>
         <div className="gh">CRM & Billing</div>
@@ -977,6 +1028,80 @@ export function SettingsPage({
                   <button type="button" className="btn btn-primary" onClick={() => void startTotp()}>
                     <KeyRound size={14} /> Set up Authenticator App (2FA)
                   </button>
+                )}
+              </div>
+
+              <div className="sblock" style={{ marginTop: 20 }}>
+                <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                  <div>
+                    <h2 style={{ margin: 0, fontSize: 15 }}>Active Sessions</h2>
+                    <p style={{ margin: '3px 0 0', fontSize: 12.5, color: 'var(--text-3)' }}>Devices and browsers currently signed in to your account.</p>
+                  </div>
+                  <div className="row" style={{ gap: 8 }}>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadSessions()} disabled={sessionsLoading}>
+                      Refresh
+                    </button>
+                    {sessions.some(s => !s.isCurrent) && (
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => void revokeOtherSessions()}>
+                        Sign out all other devices
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {sessionsLoading && sessions.length === 0 ? (
+                  <p style={{ fontSize: 13, color: 'var(--text-3)', margin: 0 }}>Loading active sessions…</p>
+                ) : sessions.length === 0 ? (
+                  <p style={{ fontSize: 13, color: 'var(--text-3)', margin: 0 }}>No active sessions found.</p>
+                ) : (
+                  <div className="col" style={{ gap: 8 }}>
+                    {sessions.map(s => (
+                      <div
+                        key={s.id}
+                        className="row"
+                        style={{
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '10px 12px',
+                          borderRadius: 8,
+                          border: '1px solid var(--border)',
+                          background: 'var(--surface-2)',
+                          gap: 12,
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                            <strong style={{ fontSize: 13 }}>{s.ipAddress || 'Local / Unknown IP'}</strong>
+                            {s.isCurrent && (
+                              <span className="badge" style={{ background: 'var(--green-soft)', color: 'var(--green)' }}>
+                                Current session
+                              </span>
+                            )}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: 12,
+                              color: 'var(--text-3)',
+                              marginTop: 2,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              maxWidth: 460,
+                            }}
+                          >
+                            {s.userAgent || 'Unknown browser / client'}
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--text-3)', marginTop: 2 }}>
+                            Signed in {new Date(s.createdAt).toLocaleString()} · Expires {new Date(s.expiresAt).toLocaleDateString()}
+                          </div>
+                        </div>
+                        {!s.isCurrent && (
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void revokeSession(s.id)}>
+                            Revoke
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             </>

@@ -45,6 +45,7 @@ import {
   StatusIcon,
 } from '../../components/ui.js';
 import { ProjectFinancialsTab, ProjectTimesheetsTab } from '../crm/ProjectFinancialsTab.js';
+import { ProjectFilesTab } from './ProjectFilesTab.js';
 import { useEngagementMutations, useProjectDiscussions } from '../engagement/useEngagement.js';
 import type { ActiveModal } from './Modals.js';
 import { usePmMutations } from './useWorkspace.js';
@@ -495,7 +496,6 @@ export function ProjectDetailPage({
   const projectTasks = data.tasks.filter(t => t.projectId === project.id && !t.isArchived);
   const doneCount = projectTasks.filter(t => t.status === 'done').length;
   const pct = projectTasks.length ? Math.round((doneCount / projectTasks.length) * 100) : 0;
-  const projectFiles = data.files.filter(f => f.projectId === project.id);
   const projectActivity = data.activity.filter(a => a.projectId === project.id);
 
   return (
@@ -728,28 +728,7 @@ export function ProjectDetailPage({
         {tab === 'timesheets' && <ProjectTimesheetsTab project={project} data={data} />}
         {tab === 'financials' && <ProjectFinancialsTab project={project} data={data} />}
 
-        {tab === 'files' && (
-          <div className="page" style={{ paddingTop: 8 }}>
-            {projectFiles.length === 0 ? (
-              <EmptyState
-                icon={<Paperclip size={20} />}
-                title="No files attached yet"
-                text="Project deliverables, contracts, and invoice PDFs will appear here."
-              />
-            ) : (
-              <div className="pgrid">
-                {projectFiles.map(f => (
-                  <div key={f.id} className="pcard">
-                    <strong>{f.name}</strong>
-                    <span className="faint" style={{ fontSize: 12 }}>
-                      {Math.round(f.sizeBytes / 1024)} KB
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+        {tab === 'files' && <ProjectFilesTab projectId={project.id} />}
 
         {tab === 'activity' && (
           <div className="page" style={{ paddingTop: 8 }}>

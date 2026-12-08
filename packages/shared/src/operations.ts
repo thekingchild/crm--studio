@@ -25,6 +25,9 @@ export const NOTIFICATION_EVENT_TYPES = [
   'ticket.created',
   'ticket.replied',
   'portal.magic_link',
+  'auth.password_reset',
+  'auth.staff_invite',
+  'contract.renewal_alert',
   'custom',
 ] as const;
 export type NotificationEventType = (typeof NOTIFICATION_EVENT_TYPES)[number];

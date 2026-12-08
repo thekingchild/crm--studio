@@ -41,6 +41,11 @@ services:
       STORAGE_LOCAL_DIR: /app/uploads
       S3_ENDPOINT: ${S3_ENDPOINT:-}
       S3_BUCKET: ${S3_BUCKET:-}
+      S3_REGION: ${S3_REGION:-auto}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:-}
+      AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
       SESSION_SECRET: ${SESSION_SECRET:-changeme_generate_64_hex_secret}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-changeme_generate_64_hex_key}
     volumes:

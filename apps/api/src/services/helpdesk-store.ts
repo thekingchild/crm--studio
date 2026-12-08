@@ -40,6 +40,7 @@ import {
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
+import { sanitizeHtml } from '../lib/sanitize.js';
 import type { CrmStore } from './crm-store.js';
 import type { PmStore } from './pm-store.js';
 
@@ -1094,7 +1095,7 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
       title: data.title,
       slug,
       summary: data.summary ?? '',
-      bodyHtml: data.bodyHtml,
+      bodyHtml: sanitizeHtml(data.bodyHtml),
       visibility: data.visibility ?? 'public',
       status,
       tags: data.tags ?? [],
@@ -1131,7 +1132,7 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
     if (patch.title !== undefined) item.title = patch.title;
     if (patch.slug !== undefined) item.slug = slugifyText(patch.slug);
     if (patch.summary !== undefined) item.summary = patch.summary;
-    if (patch.bodyHtml !== undefined) item.bodyHtml = patch.bodyHtml;
+    if (patch.bodyHtml !== undefined) item.bodyHtml = sanitizeHtml(patch.bodyHtml);
     if (patch.visibility !== undefined) item.visibility = patch.visibility;
     if (patch.status !== undefined) {
       item.status = patch.status;
@@ -1855,7 +1856,7 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
         title: data.title,
         slug,
         summary: data.summary ?? '',
-        bodyHtml: data.bodyHtml,
+        bodyHtml: sanitizeHtml(data.bodyHtml),
         visibility: data.visibility ?? 'public',
         status,
         tagsJson: data.tags ?? [],
@@ -1894,7 +1895,7 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
         ...(patch.title !== undefined ? { title: patch.title } : {}),
         ...(patch.slug !== undefined ? { slug: slugifyText(patch.slug) } : {}),
         ...(patch.summary !== undefined ? { summary: patch.summary } : {}),
-        ...(patch.bodyHtml !== undefined ? { bodyHtml: patch.bodyHtml } : {}),
+        ...(patch.bodyHtml !== undefined ? { bodyHtml: sanitizeHtml(patch.bodyHtml) } : {}),
         ...(patch.visibility !== undefined ? { visibility: patch.visibility } : {}),
         ...(patch.status !== undefined
           ? { status: patch.status, ...(patch.status === 'published' && !existing.publishedAt ? { publishedAt: new Date() } : {}) }

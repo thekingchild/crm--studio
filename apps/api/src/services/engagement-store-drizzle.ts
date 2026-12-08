@@ -47,6 +47,7 @@ import {
   type PublicProposalPayload,
 } from '@crm-studio/shared';
 import { generateOpaqueToken } from '../lib/crypto.js';
+import { sanitizeHtml, sanitizeProposalBlocks } from '../lib/sanitize.js';
 import type { BillingStore } from './billing-store.js';
 import type { CrmStore } from './crm-store.js';
 import {
@@ -312,7 +313,7 @@ export class DrizzleEngagementStore implements EngagementStore {
         description: input.description,
         category: input.category,
         currency: input.currency.toUpperCase(),
-        blocksJson: input.blocks,
+        blocksJson: sanitizeProposalBlocks(input.blocks),
         createdById: actorId,
       })
       .returning();
@@ -341,7 +342,7 @@ export class DrizzleEngagementStore implements EngagementStore {
         ...(patch.description !== undefined ? { description: patch.description } : {}),
         ...(patch.category !== undefined ? { category: patch.category } : {}),
         ...(patch.currency !== undefined ? { currency: patch.currency.toUpperCase() } : {}),
-        ...(patch.blocks !== undefined ? { blocksJson: patch.blocks } : {}),
+        ...(patch.blocks !== undefined ? { blocksJson: sanitizeProposalBlocks(patch.blocks) } : {}),
         updatedAt: new Date(),
       })
       .where(and(eq(proposalTemplates.workspaceId, workspaceId), eq(proposalTemplates.id, templateId)))
@@ -408,7 +409,8 @@ export class DrizzleEngagementStore implements EngagementStore {
     const discountValue = input.discountValue ?? 0;
     const discountTiming = input.discountTiming ?? 'before_tax';
     const adjustmentMinor = input.adjustmentMinor ?? 0;
-    const totals = calculateProposalTotals(input.blocks, taxRates, { discountType, discountValue, discountTiming, adjustmentMinor });
+    const safeBlocks = sanitizeProposalBlocks(input.blocks);
+    const totals = calculateProposalTotals(safeBlocks, taxRates, { discountType, discountValue, discountTiming, adjustmentMinor });
     const proposalNumber = await this.billingStore.allocateDocumentNumber(workspaceId, 'proposal', {
       clientCode: detail.customer.code,
     });
@@ -419,7 +421,7 @@ export class DrizzleEngagementStore implements EngagementStore {
       customerId: input.customerId,
       currency,
       totalMinor: totals.totalMinor,
-      blocks: input.blocks,
+      blocks: safeBlocks,
     });
 
     const [row] = await this.db
@@ -448,7 +450,7 @@ export class DrizzleEngagementStore implements EngagementStore {
         taxBreakdownJson: totals.taxBreakdown,
         notes: input.notes ?? '',
         templateKey: input.templateKey ?? 'studio_minimal',
-        blocksJson: input.blocks,
+        blocksJson: safeBlocks,
         documentHash: docHash,
         sentAt: status === 'sent' ? new Date() : null,
         createdById: actorId,
@@ -469,7 +471,7 @@ export class DrizzleEngagementStore implements EngagementStore {
       throw new EngagementError(409, 'PROPOSAL_LOCKED', 'Accepted or converted proposals cannot be modified');
     }
 
-    const nextBlocks = patch.blocks ?? existing.blocksJson ?? [];
+    const nextBlocks = patch.blocks ? sanitizeProposalBlocks(patch.blocks) : (existing.blocksJson ?? []);
     const nextCurrency = (patch.currency ?? existing.currency).toUpperCase();
     const nextTitle = patch.title ?? existing.title;
     const discountType = (patch.discountType ?? existing.discountType) as DiscountType;
@@ -1044,7 +1046,7 @@ export class DrizzleEngagementStore implements EngagementStore {
   ): Promise<ContractTemplateDto> {
     const [r] = await this.db
       .insert(contractTemplates)
-      .values({ workspaceId, ...input, createdById: actorId })
+      .values({ workspaceId, ...input, bodyHtml: sanitizeHtml(input.bodyHtml), createdById: actorId })
       .returning();
     if (!r) throw new EngagementError(500, 'CREATE_FAILED', 'Unable to create contract template');
     return {
@@ -1067,7 +1069,7 @@ export class DrizzleEngagementStore implements EngagementStore {
   ): Promise<ContractTemplateDto | null> {
     const [r] = await this.db
       .update(contractTemplates)
-      .set({ ...patch, updatedAt: new Date() })
+      .set({ ...patch, ...(patch.bodyHtml !== undefined ? { bodyHtml: sanitizeHtml(patch.bodyHtml) } : {}), updatedAt: new Date() })
       .where(and(eq(contractTemplates.workspaceId, workspaceId), eq(contractTemplates.id, templateId)))
       .returning();
     if (!r) return null;
@@ -1136,7 +1138,8 @@ export class DrizzleEngagementStore implements EngagementStore {
       endDate: endDate ?? 'Open-ended',
       value: formatContractValueForMerge(valueMinor, currency),
     });
-    const resolvedBodyHtml = resolveMergeFields(input.bodyHtml, ctx);
+    const safeBodyHtml = sanitizeHtml(input.bodyHtml);
+    const resolvedBodyHtml = resolveMergeFields(safeBodyHtml, ctx);
     const terms = input.terms ?? '';
     const contractType = input.contractType ?? 'Master Services Agreement';
     const documentHash = computeContractDocumentHash({
@@ -1172,7 +1175,7 @@ export class DrizzleEngagementStore implements EngagementStore {
         renewalNoticeDays: input.renewalNoticeDays ?? 30,
         valueMinor,
         currency,
-        bodyHtml: input.bodyHtml,
+        bodyHtml: safeBodyHtml,
         terms,
         notes: input.notes ?? '',
         documentHash,
@@ -1201,7 +1204,7 @@ export class DrizzleEngagementStore implements EngagementStore {
     const nextEnd = patch.endDate !== undefined ? patch.endDate : existing.endDate;
     const nextValue = patch.valueMinor ?? existing.valueMinor;
     const nextCurrency = (patch.currency ?? existing.currency).toUpperCase();
-    const nextBody = patch.bodyHtml ?? existing.bodyHtml;
+    const nextBody = patch.bodyHtml !== undefined ? sanitizeHtml(patch.bodyHtml) : existing.bodyHtml;
     const nextTerms = patch.terms ?? existing.terms;
 
     const { ctx } = await this.buildMergeContext(workspaceId, existing.customerId, {

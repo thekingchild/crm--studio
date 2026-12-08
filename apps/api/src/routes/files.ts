@@ -1,0 +1,219 @@
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { Hono, type Context } from 'hono';
+import { z } from 'zod';
+import type { Env } from '../config/env.js';
+import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
+import type { AuthService } from '../services/auth-service.js';
+import type { BillingStore } from '../services/billing-store.js';
+import type { FileStore } from '../services/file-store.js';
+import type { StorageService } from '../services/storage-service.js';
+
+const ALLOWED_MIME_PREFIXES = ['image/', 'application/pdf', 'text/plain', 'text/csv', 'application/zip', 'application/json'];
+const ALLOWED_EXACT_MIMES = new Set([
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/octet-stream',
+]);
+
+const DISALLOWED_EXTENSIONS = new Set(['.exe', '.bat', '.cmd', '.sh', '.msi', '.dll', '.js', '.mjs', '.html', '.htm', '.svg', '.php']);
+
+function sanitizeFileName(raw: string): string {
+  const base = path.basename(raw || 'upload.bin').replace(/[^a-zA-Z0-9._ -]/g, '_');
+  return base.slice(0, 160) || 'upload.bin';
+}
+
+function validateUpload(name: string, mimeType: string, sizeBytes: number, maxMb: number): string | null {
+  const maxBytes = maxMb * 1024 * 1024;
+  if (sizeBytes <= 0) return 'Uploaded file is empty.';
+  if (sizeBytes > maxBytes) return `File exceeds maximum allowed size of ${maxMb} MB.`;
+  const ext = path.extname(name).toLowerCase();
+  if (DISALLOWED_EXTENSIONS.has(ext)) {
+    return `File extension "${ext}" is not permitted for security reasons.`;
+  }
+  const normalizedMime = (mimeType || 'application/octet-stream').toLowerCase().split(';')[0]!.trim();
+  const mimeAllowed = ALLOWED_EXACT_MIMES.has(normalizedMime) || ALLOWED_MIME_PREFIXES.some(p => normalizedMime.startsWith(p));
+  if (!mimeAllowed) {
+    return `File type "${normalizedMime}" is not allowed.`;
+  }
+  return null;
+}
+
+const jsonUploadSchema = z.object({
+  name: z.string().trim().min(1).max(160),
+  mimeType: z.string().trim().default('application/octet-stream'),
+  dataBase64: z.string().min(1),
+  projectId: z.string().uuid().nullable().optional(),
+  taskId: z.string().uuid().nullable().optional(),
+});
+
+async function extractUploadFromRequest(c: Context): Promise<{
+  name: string;
+  mimeType: string;
+  bytes: Uint8Array;
+  projectId: string | null;
+  taskId: string | null;
+}> {
+  const ct = c.req.header('content-type') || '';
+  if (ct.includes('multipart/form-data')) {
+    const form = await c.req.formData();
+    const entry = form.get('file');
+    if (!(entry instanceof File)) {
+      throw new Error('Missing multipart "file" field.');
+    }
+    const bytes = new Uint8Array(await entry.arrayBuffer());
+    const projectId = typeof form.get('projectId') === 'string' && form.get('projectId') ? String(form.get('projectId')) : null;
+    const taskId = typeof form.get('taskId') === 'string' && form.get('taskId') ? String(form.get('taskId')) : null;
+    return {
+      name: sanitizeFileName(entry.name),
+      mimeType: entry.type || 'application/octet-stream',
+      bytes,
+      projectId,
+      taskId,
+    };
+  }
+
+  const parsed = jsonUploadSchema.parse(await c.req.json().catch(() => ({})));
+  const cleanB64 = parsed.dataBase64.replace(/^data:[^;]+;base64,/, '');
+  const bytes = new Uint8Array(Buffer.from(cleanB64, 'base64'));
+  return {
+    name: sanitizeFileName(parsed.name),
+    mimeType: parsed.mimeType,
+    bytes,
+    projectId: parsed.projectId ?? null,
+    taskId: parsed.taskId ?? null,
+  };
+}
+
+export function createFileRoutes(authService: AuthService, fileStore: FileStore, storage: StorageService, env: Env) {
+  const router = new Hono<{ Variables: AuthContextVariables }>();
+  const requireAuth = createRequireAuth(authService);
+  router.use('/files', requireAuth);
+  router.use('/files/*', requireAuth);
+
+  router.get('/files', async c => {
+    const { workspace } = c.get('auth');
+    const items = await fileStore.listFiles(workspace.id, {
+      projectId: c.req.query('projectId') || undefined,
+      taskId: c.req.query('taskId') || undefined,
+    });
+    return c.json({ files: items });
+  });
+
+  router.post('/files', async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const upload = await extractUploadFromRequest(c);
+      const errMsg = validateUpload(upload.name, upload.mimeType, upload.bytes.byteLength, env.MAX_UPLOAD_MB);
+      if (errMsg) return c.json({ error: errMsg, code: 'INVALID_UPLOAD' }, 400);
+
+      const storageKey = `workspaces/${workspace.id}/files/${randomUUID()}_${upload.name}`;
+      const stored = await storage.putObject(storageKey, upload.bytes, upload.mimeType);
+      const record = await fileStore.createFile({
+        workspaceId: workspace.id,
+        projectId: upload.projectId,
+        taskId: upload.taskId,
+        uploadedById: user.id,
+        name: upload.name,
+        mimeType: upload.mimeType,
+        sizeBytes: stored.sizeBytes,
+        storageDriver: stored.driver,
+        storageKey: stored.key,
+      });
+      return c.json({ file: record }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'File upload failed', code: 'UPLOAD_ERROR' }, 400);
+    }
+  });
+
+  router.post('/files/logo', requirePermission('workspace:manage'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const upload = await extractUploadFromRequest(c);
+      if (!upload.mimeType.startsWith('image/') || upload.mimeType.includes('svg')) {
+        return c.json({ error: 'Workspace logo must be a PNG, JPEG, or WebP image.', code: 'INVALID_LOGO' }, 400);
+      }
+      const errMsg = validateUpload(upload.name, upload.mimeType, upload.bytes.byteLength, 5);
+      if (errMsg) return c.json({ error: errMsg, code: 'INVALID_UPLOAD' }, 400);
+
+      const storageKey = `workspaces/${workspace.id}/branding/logo_${randomUUID()}_${upload.name}`;
+      const stored = await storage.putObject(storageKey, upload.bytes, upload.mimeType);
+      const record = await fileStore.createFile({
+        workspaceId: workspace.id,
+        uploadedById: user.id,
+        name: upload.name,
+        mimeType: upload.mimeType,
+        sizeBytes: stored.sizeBytes,
+        storageDriver: stored.driver,
+        storageKey: stored.key,
+      });
+      return c.json({ file: record, logoUrl: stored.publicUrl ?? record.downloadUrl }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Logo upload failed', code: 'UPLOAD_ERROR' }, 400);
+    }
+  });
+
+  router.get('/files/:id/download', async c => {
+    const { workspace } = c.get('auth');
+    const record = await fileStore.getFile(workspace.id, c.req.param('id'));
+    if (!record) return c.json({ error: 'File not found', code: 'NOT_FOUND' }, 404);
+    const bytes = await storage.getObject(record.storageKey);
+    if (!bytes) return c.json({ error: 'Stored file object missing', code: 'STORAGE_MISSING' }, 404);
+
+    return new Response(Buffer.from(bytes), {
+      status: 200,
+      headers: {
+        'Content-Type': record.mimeType || 'application/octet-stream',
+        'Content-Disposition': `attachment; filename="${record.name.replace(/"/g, '')}"`,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, max-age=300',
+      },
+    });
+  });
+
+  router.delete('/files/:id', async c => {
+    const { workspace } = c.get('auth');
+    const deleted = await fileStore.deleteFile(workspace.id, c.req.param('id'));
+    if (!deleted) return c.json({ error: 'File not found', code: 'NOT_FOUND' }, 404);
+    await storage.deleteObject(deleted.storageKey);
+    return c.json({ ok: true });
+  });
+
+  return router;
+}
+
+export function createPublicFileRoutes(billingStore: BillingStore, fileStore: FileStore, storage: StorageService, env: Env) {
+  const router = new Hono();
+
+  // Allows clients on /p/invoice/:token to upload proof-of-payment receipts safely
+  router.post('/invoice/:token/proof-upload', async c => {
+    try {
+      const ref = await billingStore.getInvoiceByPublicToken(c.req.param('token'));
+      if (!ref) return c.json({ error: 'Invoice not found', code: 'NOT_FOUND' }, 404);
+      const upload = await extractUploadFromRequest(c);
+      const errMsg = validateUpload(upload.name, upload.mimeType, upload.bytes.byteLength, Math.min(10, env.MAX_UPLOAD_MB));
+      if (errMsg) return c.json({ error: errMsg, code: 'INVALID_UPLOAD' }, 400);
+
+      const storageKey = `workspaces/${ref.workspaceId}/payment-proofs/${ref.invoice.id}/${randomUUID()}_${upload.name}`;
+      const stored = await storage.putObject(storageKey, upload.bytes, upload.mimeType);
+      const record = await fileStore.createFile({
+        workspaceId: ref.workspaceId,
+        projectId: ref.invoice.projectId,
+        name: upload.name,
+        mimeType: upload.mimeType,
+        sizeBytes: stored.sizeBytes,
+        storageDriver: stored.driver,
+        storageKey: stored.key,
+      });
+      return c.json({ file: record, proofFileUrl: stored.publicUrl ?? record.downloadUrl }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Proof upload failed', code: 'UPLOAD_ERROR' }, 400);
+    }
+  });
+
+  return router;
+}

@@ -22,6 +22,7 @@ import {
   type PublicProposalPayload,
 } from '@crm-studio/shared';
 import { generateOpaqueToken } from '../lib/crypto.js';
+import { sanitizeHtml, sanitizeProposalBlocks } from '../lib/sanitize.js';
 import type { BillingStore } from './billing-store.js';
 import type { CrmStore } from './crm-store.js';
 import {
@@ -199,7 +200,7 @@ export class MemoryEngagementStore implements EngagementStore {
       description: input.description,
       category: input.category,
       currency: input.currency.toUpperCase(),
-      blocks: structuredClone(input.blocks),
+      blocks: sanitizeProposalBlocks(structuredClone(input.blocks)),
       createdAt: now,
       updatedAt: now,
     };
@@ -219,7 +220,7 @@ export class MemoryEngagementStore implements EngagementStore {
     if (patch.description !== undefined) row.description = patch.description;
     if (patch.category !== undefined) row.category = patch.category;
     if (patch.currency !== undefined) row.currency = patch.currency.toUpperCase();
-    if (patch.blocks !== undefined) row.blocks = structuredClone(patch.blocks);
+    if (patch.blocks !== undefined) row.blocks = sanitizeProposalBlocks(structuredClone(patch.blocks));
     row.updatedAt = new Date().toISOString();
     const { workspaceId: _w, ...dto } = row;
     return structuredClone(dto);
@@ -260,7 +261,7 @@ export class MemoryEngagementStore implements EngagementStore {
     const discountValue = input.discountValue ?? 0;
     const discountTiming = input.discountTiming ?? 'before_tax';
     const adjustmentMinor = input.adjustmentMinor ?? 0;
-    const blocks = structuredClone(input.blocks);
+    const blocks = sanitizeProposalBlocks(structuredClone(input.blocks));
     const totals = calculateProposalTotals(blocks, taxRates, { discountType, discountValue, discountTiming, adjustmentMinor });
     const proposalNumber = await this.billingStore.allocateDocumentNumber(workspaceId, 'proposal', {
       clientCode: detail.customer.code,
@@ -347,7 +348,7 @@ export class MemoryEngagementStore implements EngagementStore {
     if (patch.notes !== undefined) row.notes = patch.notes;
     if (patch.templateKey !== undefined) row.templateKey = patch.templateKey;
     if (patch.projectId !== undefined) row.projectId = patch.projectId ?? null;
-    if (patch.blocks !== undefined) row.blocks = structuredClone(patch.blocks);
+    if (patch.blocks !== undefined) row.blocks = sanitizeProposalBlocks(structuredClone(patch.blocks));
 
     const taxRates = await this.billingStore.listTaxRates(workspaceId);
     const totals = calculateProposalTotals(row.blocks, taxRates, {
@@ -786,7 +787,7 @@ export class MemoryEngagementStore implements EngagementStore {
     input: { name: string; contractType: string; description: string; bodyHtml: string; defaultTerms: string; defaultRenewalNoticeDays: number },
   ): Promise<ContractTemplateDto> {
     const now = new Date().toISOString();
-    const row = { id: randomUUID(), workspaceId, ...input, createdAt: now, updatedAt: now };
+    const row = { id: randomUUID(), workspaceId, ...input, bodyHtml: sanitizeHtml(input.bodyHtml), createdAt: now, updatedAt: now };
     this.contractTemplatesList.unshift(row);
     const { workspaceId: _w, ...dto } = row;
     return structuredClone(dto);
@@ -799,7 +800,7 @@ export class MemoryEngagementStore implements EngagementStore {
   ): Promise<ContractTemplateDto | null> {
     const row = this.contractTemplatesList.find(t => t.workspaceId === workspaceId && t.id === templateId);
     if (!row) return null;
-    Object.assign(row, patch, { updatedAt: new Date().toISOString() });
+    Object.assign(row, patch, ...(patch.bodyHtml !== undefined ? [{ bodyHtml: sanitizeHtml(patch.bodyHtml) }] : []), { updatedAt: new Date().toISOString() });
     const { workspaceId: _w, ...dto } = row;
     return structuredClone(dto);
   }
@@ -844,7 +845,8 @@ export class MemoryEngagementStore implements EngagementStore {
       endDate: endDate ?? 'Open-ended',
       value: formatContractValueForMerge(valueMinor, currency),
     });
-    const resolvedBodyHtml = resolveMergeFields(input.bodyHtml, ctx);
+    const safeBodyHtml = sanitizeHtml(input.bodyHtml);
+    const resolvedBodyHtml = resolveMergeFields(safeBodyHtml, ctx);
     const terms = input.terms ?? '';
     const contractType = input.contractType ?? 'Master Services Agreement';
     const documentHash = computeContractDocumentHash({
@@ -881,7 +883,7 @@ export class MemoryEngagementStore implements EngagementStore {
       renewalNoticeDays: input.renewalNoticeDays ?? 30,
       valueMinor,
       currency,
-      bodyHtml: input.bodyHtml,
+      bodyHtml: safeBodyHtml,
       resolvedBodyHtml,
       terms,
       notes: input.notes ?? '',
@@ -926,7 +928,7 @@ export class MemoryEngagementStore implements EngagementStore {
     if (patch.renewalNoticeDays !== undefined) row.renewalNoticeDays = patch.renewalNoticeDays;
     if (patch.valueMinor !== undefined) row.valueMinor = patch.valueMinor;
     if (patch.currency !== undefined) row.currency = patch.currency.toUpperCase();
-    if (patch.bodyHtml !== undefined) row.bodyHtml = patch.bodyHtml;
+    if (patch.bodyHtml !== undefined) row.bodyHtml = sanitizeHtml(patch.bodyHtml);
     if (patch.terms !== undefined) row.terms = patch.terms;
     if (patch.notes !== undefined) row.notes = patch.notes;
     if (patch.projectId !== undefined) row.projectId = patch.projectId ?? null;
