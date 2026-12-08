@@ -46,8 +46,10 @@ export function createSearchRoutes(deps: {
     const limit = Math.min(15, Math.max(1, Number.parseInt(c.req.query('limit') || '6', 10) || 6));
     const perms = user.role.permissions;
 
+    const canReadProjects = hasPermission(perms, 'projects:read');
+    const canReadTasks = hasPermission(perms, 'tasks:read');
     const [boot, customers, pipeline, invoices, estimates, proposals, contracts, tickets] = await Promise.all([
-      deps.pmStore.getBootstrap(workspace.id, user.id).catch(() => null),
+      canReadProjects || canReadTasks ? deps.pmStore.getBootstrap(workspace.id, user.id).catch(() => null) : Promise.resolve(null),
       hasPermission(perms, 'customers:read') ? deps.crmStore.listCustomers(workspace.id).catch(() => []) : Promise.resolve([]),
       hasPermission(perms, 'leads:read') ? deps.crmStore.getPipelineBootstrap(workspace.id).catch(() => null) : Promise.resolve(null),
       hasPermission(perms, 'invoices:read') ? deps.billingStore.listInvoices(workspace.id).catch(() => []) : Promise.resolve([]),
@@ -142,7 +144,7 @@ export function createSearchRoutes(deps: {
           route: 'helpdesk',
           params: { id: t.id },
         })),
-      projects: (boot?.projects ?? [])
+      projects: (canReadProjects ? (boot?.projects ?? []) : [])
         .filter(p => !p.isArchived && matchesQuery(q, p.name, p.key, p.description))
         .slice(0, limit)
         .map(p => ({
@@ -154,7 +156,7 @@ export function createSearchRoutes(deps: {
           route: 'project',
           params: { id: p.id, tab: 'board' },
         })),
-      tasks: (boot?.tasks ?? [])
+      tasks: (canReadTasks ? (boot?.tasks ?? []) : [])
         .filter(t => !t.isArchived && matchesQuery(q, t.key, t.title, t.description, ...(t.labels ?? [])))
         .slice(0, limit)
         .map(t => ({

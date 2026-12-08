@@ -4,6 +4,7 @@ import { useState, type ChangeEvent, type FormEvent } from 'react';
 import { formatMoney, type MigrationJobDto, type PerfexSourceType } from '@crm-studio/shared';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
+import { queryKeys } from '../../lib/queryKeys.js';
 import { useAuth } from '../auth/AuthContext.js';
 
 export function PerfexMigrationSection() {
@@ -16,7 +17,7 @@ export function PerfexMigrationSection() {
   const [tablePrefix, setTablePrefix] = useState('tbl');
   const [sqlContent, setSqlContent] = useState('');
   const [fileName, setFileName] = useState<string | null>(null);
-  const [uploadsZipBase64, setUploadsZipBase64] = useState<string | null>(null);
+  const [uploadsZipFile, setUploadsZipFile] = useState<File | null>(null);
   const [uploadsZipName, setUploadsZipName] = useState<string | null>(null);
 
   // MySQL read-only fields
@@ -44,9 +45,9 @@ export function PerfexMigrationSection() {
     },
   });
 
-  function buildPayload() {
+  function buildRequestBody(): BodyInit {
     if (sourceType === 'mysql') {
-      return {
+      return JSON.stringify({
         sourceType: 'mysql' as const,
         mysql: {
           host: mysqlHost,
@@ -56,23 +57,29 @@ export function PerfexMigrationSection() {
           database: mysqlDatabase,
           tablePrefix,
         },
-      };
+      });
     }
-    return {
+    // Use multipart/form-data when a binary uploads ZIP is attached to avoid browser Base64 memory bloat
+    if (uploadsZipFile) {
+      const form = new FormData();
+      form.append('sqlFile', new Blob([sqlContent], { type: 'text/plain' }), fileName || 'perfex-export.sql');
+      form.append('uploadsZip', uploadsZipFile, uploadsZipFile.name);
+      if (tablePrefix) form.append('tablePrefix', tablePrefix);
+      return form;
+    }
+    return JSON.stringify({
       sourceType: 'sql_dump' as const,
       sqlContent,
       tablePrefix,
       fileName,
-      uploadsZipBase64,
-      uploadsZipName,
-    };
+    });
   }
 
   const dryRunMut = useMutation({
     mutationFn: () =>
       apiFetch<{ job: MigrationJobDto }>('/api/v1/migrations/perfex/dry-run', {
         method: 'POST',
-        body: JSON.stringify(buildPayload()),
+        body: buildRequestBody(),
       }),
     onSuccess: res => {
       setActiveJob(res.job);
@@ -86,12 +93,14 @@ export function PerfexMigrationSection() {
     mutationFn: () =>
       apiFetch<{ job: MigrationJobDto }>('/api/v1/migrations/perfex/run', {
         method: 'POST',
-        body: JSON.stringify(buildPayload()),
+        body: buildRequestBody(),
       }),
     onSuccess: res => {
       setActiveJob(res.job);
-      void qc.invalidateQueries({ queryKey: ['migrations', 'jobs'] });
-      void qc.invalidateQueries({ queryKey: ['workspace', 'bootstrap'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.migrations.jobs });
+      void qc.invalidateQueries({ queryKey: queryKeys.workspace.bootstrap });
+      void qc.invalidateQueries({ queryKey: queryKeys.crm.customers });
+      void qc.invalidateQueries({ queryKey: queryKeys.billing.all });
       toast(
         res.job.reconciliation?.parityPassed
           ? 'PerfexCRM migration completed with 100% financial balance parity!'
@@ -108,14 +117,11 @@ export function PerfexMigrationSection() {
     setSqlContent(await file.text());
   }
 
-  async function onZipFileSelected(e: ChangeEvent<HTMLInputElement>) {
+  function onZipFileSelected(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadsZipName(file.name);
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    let binary = '';
-    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!);
-    setUploadsZipBase64(btoa(binary));
+    setUploadsZipFile(file);
   }
 
   function handleDryRun(e: FormEvent) {

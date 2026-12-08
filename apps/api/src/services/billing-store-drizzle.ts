@@ -15,14 +15,17 @@ import {
   documentNumberingConfigs,
   eq,
   estimates,
+  expenses,
   inArray,
   invoices,
+  isNull,
   lt,
   lte,
   notifications,
   recurringInvoices,
   sql,
   taxRates,
+  timeEntries,
   users,
   workspaceCurrencies,
   workspaces,
@@ -949,13 +952,20 @@ export class DrizzleBillingStore implements BillingStore {
     const invoiceId = randomUUID();
 
     const combinedItems: DocumentLineItemInput[] = [...(input.items ?? [])];
+    const importedTimeEntryIds: string[] = [];
+    const importedExpenseIds: string[] = [];
+
     if (input.importTimeEntryIds?.length) {
-      const billedEntries = await this.crmStore.markTimeEntriesBilled(workspaceId, input.importTimeEntryIds, invoiceId);
-      for (const te of billedEntries) {
+      const unbilledEntries = await this.db
+        .select()
+        .from(timeEntries)
+        .where(and(eq(timeEntries.workspaceId, workspaceId), inArray(timeEntries.id, input.importTimeEntryIds), isNull(timeEntries.billedInvoiceId)));
+      for (const te of unbilledEntries) {
+        importedTimeEntryIds.push(te.id);
         const hours = Number((te.durationMinutes / 60).toFixed(2)) || 0.02;
         combinedItems.push({
           name: te.description || 'Billable Time Entry',
-          description: `Logged ${te.durationMinutes} mins (${te.startedAt.slice(0, 10)})`,
+          description: `Logged ${te.durationMinutes} mins (${te.startedAt.toISOString().slice(0, 10)})`,
           quantity: hours,
           unit: 'hr',
           unitPriceMinor: te.hourlyRateMinor ?? 0,
@@ -968,8 +978,12 @@ export class DrizzleBillingStore implements BillingStore {
       }
     }
     if (input.importExpenseIds?.length) {
-      const billedExpenses = await this.crmStore.markExpensesBilled(workspaceId, input.importExpenseIds, invoiceId);
-      for (const exp of billedExpenses) {
+      const unbilledExpenses = await this.db
+        .select()
+        .from(expenses)
+        .where(and(eq(expenses.workspaceId, workspaceId), inArray(expenses.id, input.importExpenseIds), isNull(expenses.billedInvoiceId)));
+      for (const exp of unbilledExpenses) {
+        importedExpenseIds.push(exp.id);
         combinedItems.push({
           name: exp.title,
           description: exp.notes || `Billable expense (${exp.expenseDate})`,
@@ -1007,56 +1021,101 @@ export class DrizzleBillingStore implements BillingStore {
       }));
 
     const status = input.status === 'sent' ? 'sent' : 'draft';
-    const [row] = await this.db
-      .insert(invoices)
-      .values({
-        id: invoiceId,
-        workspaceId,
-        customerId: customer.id,
-        projectId: input.projectId ?? null,
-        invoiceNumber,
-        publicToken: generateOpaqueToken(24),
-        status,
-        issueDate,
-        dueDate,
-        currency,
-        exchangeRateMicros,
-        subtotalMinor: totals.subtotalMinor,
-        discountType: input.discountType ?? 'none',
-        discountValue: input.discountValue ?? 0,
-        discountTiming: input.discountTiming ?? 'before_tax',
-        discountMinor: totals.discountMinor,
-        taxTotalMinor: totals.taxTotalMinor,
-        adjustmentMinor: totals.adjustmentMinor,
-        totalMinor: totals.totalMinor,
-        amountPaidMinor: 0,
-        creditsAppliedMinor: 0,
-        balanceDueMinor: totals.totalMinor,
-        taxBreakdownJson: totals.taxBreakdown,
-        paymentScheduleJson: (input.paymentSchedule ?? []).map(s => ({ ...s, id: s.id || randomUUID(), status: s.status ?? 'pending' })),
-        notes: input.notes ?? '',
-        terms: input.terms ?? branding.defaultInvoiceTerms,
-        internalNotes: input.internalNotes ?? '',
-        templateKey: input.templateKey ?? branding.defaultTemplate,
-        allowedPaymentMethodsJson: input.allowedPaymentMethods ?? ['paystack', 'flutterwave', 'offline'],
-        sourceEstimateId: input.sourceEstimateId ?? null,
-        recurringScheduleId: input.recurringScheduleId ?? null,
-        sentAt: status === 'sent' ? new Date() : null,
-        legacyPerfexId: input.legacyPerfexId ?? null,
-        createdById: actorId,
-      })
-      .returning();
+    const row = await this.db.transaction(async tx => {
+      const [inserted] = await tx
+        .insert(invoices)
+        .values({
+          id: invoiceId,
+          workspaceId,
+          customerId: customer.id,
+          projectId: input.projectId ?? null,
+          invoiceNumber,
+          publicToken: generateOpaqueToken(24),
+          status,
+          issueDate,
+          dueDate,
+          currency,
+          exchangeRateMicros,
+          subtotalMinor: totals.subtotalMinor,
+          discountType: input.discountType ?? 'none',
+          discountValue: input.discountValue ?? 0,
+          discountTiming: input.discountTiming ?? 'before_tax',
+          discountMinor: totals.discountMinor,
+          taxTotalMinor: totals.taxTotalMinor,
+          adjustmentMinor: totals.adjustmentMinor,
+          totalMinor: totals.totalMinor,
+          amountPaidMinor: 0,
+          creditsAppliedMinor: 0,
+          balanceDueMinor: totals.totalMinor,
+          taxBreakdownJson: totals.taxBreakdown,
+          paymentScheduleJson: (input.paymentSchedule ?? []).map(s => ({ ...s, id: s.id || randomUUID(), status: s.status ?? 'pending' })),
+          notes: input.notes ?? '',
+          terms: input.terms ?? branding.defaultInvoiceTerms,
+          internalNotes: input.internalNotes ?? '',
+          templateKey: input.templateKey ?? branding.defaultTemplate,
+          allowedPaymentMethodsJson: input.allowedPaymentMethods ?? ['paystack', 'flutterwave', 'offline'],
+          sourceEstimateId: input.sourceEstimateId ?? null,
+          recurringScheduleId: input.recurringScheduleId ?? null,
+          sentAt: status === 'sent' ? new Date() : null,
+          legacyPerfexId: input.legacyPerfexId ?? null,
+          createdById: actorId,
+        })
+        .returning();
 
-    if (!row) throw new BillingError(500, 'INVOICE_CREATE_FAILED', 'Failed to create invoice');
-    await this.replaceLineItems(workspaceId, 'invoice', row.id, lineDtos);
-    await this.db.insert(activityLogs).values({
-      workspaceId,
-      actorId,
-      actorType: actorId ? 'user' : 'system',
-      verb: 'created invoice',
-      entityType: 'invoice',
-      entityId: row.id,
-      metadataJson: { name: row.invoiceNumber, customer: customer.companyName },
+      if (!inserted) throw new BillingError(500, 'INVOICE_CREATE_FAILED', 'Failed to create invoice');
+
+      if (lineDtos.length > 0) {
+        await tx.insert(documentLineItems).values(
+          lineDtos.map(it => ({
+            id: it.id,
+            workspaceId,
+            documentType: 'invoice',
+            documentId: inserted.id,
+            catalogItemId: it.catalogItemId,
+            sortOrder: it.sortOrder,
+            name: it.name,
+            description: it.description,
+            quantity: it.quantity,
+            unit: it.unit,
+            unitPriceMinor: it.unitPriceMinor,
+            discountBps: it.discountBps,
+            taxRateIdsJson: it.taxRateIds,
+            taxesJson: it.taxes,
+            lineSubtotalMinor: it.lineSubtotalMinor,
+            lineTaxMinor: it.lineTaxMinor,
+            lineTotalMinor: it.lineTotalMinor,
+            isOptional: it.isOptional,
+            isSelected: it.isSelected,
+            sourceTimeEntryId: it.sourceTimeEntryId,
+            sourceExpenseId: it.sourceExpenseId,
+          })),
+        );
+      }
+
+      if (importedTimeEntryIds.length > 0) {
+        await tx
+          .update(timeEntries)
+          .set({ billedInvoiceId: inserted.id, updatedAt: new Date() })
+          .where(and(eq(timeEntries.workspaceId, workspaceId), inArray(timeEntries.id, importedTimeEntryIds), isNull(timeEntries.billedInvoiceId)));
+      }
+      if (importedExpenseIds.length > 0) {
+        await tx
+          .update(expenses)
+          .set({ billedInvoiceId: inserted.id, updatedAt: new Date() })
+          .where(and(eq(expenses.workspaceId, workspaceId), inArray(expenses.id, importedExpenseIds), isNull(expenses.billedInvoiceId)));
+      }
+
+      await tx.insert(activityLogs).values({
+        workspaceId,
+        actorId,
+        actorType: actorId ? 'user' : 'system',
+        verb: 'created invoice',
+        entityType: 'invoice',
+        entityId: inserted.id,
+        metadataJson: { name: inserted.invoiceNumber, customer: customer.companyName },
+      });
+
+      return inserted;
     });
 
     return this.mapInvoiceRow(row, lineDtos, customer.companyName);

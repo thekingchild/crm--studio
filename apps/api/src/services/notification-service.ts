@@ -13,7 +13,7 @@ import {
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
-import { sanitizeHtml } from '../lib/sanitize.js';
+import { escapeHtmlText, sanitizeHtml } from '../lib/sanitize.js';
 import type { BillingStore } from './billing-store.js';
 import type { CrmStore } from './crm-store.js';
 import { EmailTransportRegistry, type DecryptedEmailConfig, type EmailAttachment } from './email-providers.js';
@@ -317,11 +317,15 @@ export class NotificationService {
     });
 
     if (this.deps.queueDispatcher) {
-      await this.deps.queueDispatcher.enqueue('email', 'email:send', {
-        workspaceId,
-        logId: created.dto.id,
-      });
-      return created.dto;
+      try {
+        await this.deps.queueDispatcher.enqueue('email', 'email:send', {
+          workspaceId,
+          logId: created.dto.id,
+        });
+        return created.dto;
+      } catch {
+        // Fallback to inline delivery when Redis queue is temporarily unavailable
+      }
     }
 
     return this.executeEmailDelivery(workspaceId, created.dto.id, emailCfg);
@@ -410,8 +414,8 @@ export class NotificationService {
         const emailCfg = await this.getDecryptedEmailConfig(input.workspaceId);
         const providerName = emailCfg?.provider ?? 'smtp';
         const subject = renderNotificationTemplate(template?.subject || `Update from ${this.env.APP_NAME}`, input.variables);
-        const rawHtml = renderNotificationTemplate(template?.bodyHtml || '<p>{{document_title}}</p>', input.variables);
-        const html = input.customMessage ? `<p>${input.customMessage}</p>${rawHtml}` : rawHtml;
+        const rawHtml = sanitizeHtml(renderNotificationTemplate(template?.bodyHtml || '<p>{{document_title}}</p>', input.variables));
+        const html = input.customMessage ? `<p>${escapeHtmlText(input.customMessage)}</p>${rawHtml}` : rawHtml;
         const rawText = renderNotificationTemplate(template?.bodyText || subject, input.variables);
         const text = input.customMessage ? `${input.customMessage}\n\n${rawText}` : rawText;
         const shouldAttach = input.attachPdf ?? template?.attachPdf ?? false;
@@ -445,15 +449,19 @@ export class NotificationService {
         });
 
         if (this.deps.queueDispatcher) {
-          await this.deps.queueDispatcher.enqueue('email', 'email:send', {
-            workspaceId: input.workspaceId,
-            logId: created.dto.id,
-          });
-          results.push(created.dto);
-        } else {
-          const delivered = await this.executeEmailDelivery(input.workspaceId, created.dto.id, emailCfg);
-          results.push(delivered);
+          try {
+            await this.deps.queueDispatcher.enqueue('email', 'email:send', {
+              workspaceId: input.workspaceId,
+              logId: created.dto.id,
+            });
+            results.push(created.dto);
+            continue;
+          } catch {
+            // Fallback to inline delivery when Redis queue is temporarily unavailable
+          }
         }
+        const delivered = await this.executeEmailDelivery(input.workspaceId, created.dto.id, emailCfg);
+        results.push(delivered);
       }
 
       if (channel === 'whatsapp') {
@@ -506,15 +514,19 @@ export class NotificationService {
         });
 
         if (this.deps.queueDispatcher) {
-          await this.deps.queueDispatcher.enqueue('whatsapp', 'whatsapp:send', {
-            workspaceId: input.workspaceId,
-            logId: created.dto.id,
-          });
-          results.push(created.dto);
-        } else {
-          const delivered = await this.executeWhatsappDelivery(input.workspaceId, created.dto.id, waCfg);
-          results.push(delivered);
+          try {
+            await this.deps.queueDispatcher.enqueue('whatsapp', 'whatsapp:send', {
+              workspaceId: input.workspaceId,
+              logId: created.dto.id,
+            });
+            results.push(created.dto);
+            continue;
+          } catch {
+            // Fallback to inline delivery when Redis queue is temporarily unavailable
+          }
         }
+        const delivered = await this.executeWhatsappDelivery(input.workspaceId, created.dto.id, waCfg);
+        results.push(delivered);
       }
     }
 
@@ -716,14 +728,30 @@ export class NotificationService {
     const events = this.whatsappProvider.parseStatusWebhook(parsed);
     const updatedIds: string[] = [];
 
-    // Verify signature against matching workspace config if any config defines an appSecret
+    // Verify signature BEFORE processing events, matching the payload's phone_number_id when available
     const allConfigs = await this.store.listAllWhatsappConfigs();
-    const secretsToCheck = allConfigs.map(c => this.decryptSafe(c.appSecretEnc)).filter(Boolean);
+    const payloadPhoneNumberIds = new Set<string>();
+    const entries = (parsed as { entry?: Array<{ changes?: Array<{ value?: { metadata?: { phone_number_id?: string } } }> }> })?.entry ?? [];
+    for (const entry of entries) {
+      for (const ch of entry?.changes ?? []) {
+        const pid = ch?.value?.metadata?.phone_number_id;
+        if (pid) payloadPhoneNumberIds.add(pid);
+      }
+    }
+
+    const matchingConfigs =
+      payloadPhoneNumberIds.size > 0 ? allConfigs.filter(c => payloadPhoneNumberIds.has(c.phoneNumberId)) : allConfigs;
+    const secretsToCheck = (matchingConfigs.length > 0 ? matchingConfigs : allConfigs)
+      .map(c => this.decryptSafe(c.appSecretEnc))
+      .filter(Boolean);
+
     if (secretsToCheck.length > 0) {
       const valid = secretsToCheck.some(sec => this.whatsappProvider.verifyWebhookSignature(rawBody, signatureHeader, sec));
       if (!valid) {
         throw new NotificationError(401, 'INVALID_SIGNATURE', 'Invalid Meta WhatsApp webhook signature');
       }
+    } else if (this.env.NODE_ENV === 'production') {
+      throw new NotificationError(401, 'WEBHOOK_SECRET_MISSING', 'WhatsApp webhook app secret is not configured');
     }
 
     for (const evt of events) {
@@ -1126,7 +1154,7 @@ export class NotificationService {
 
     const baseUrl = this.env.APP_URL.replace(/\/$/, '');
     const publicUrl = `${baseUrl}/p/invoice/${invoice.publicToken}`;
-    const pdfLinkUrl = `${baseUrl}/api/v1/public/invoice/${invoice.publicToken}/payments/${payment.id}/receipt.pdf`;
+    const pdfLinkUrl = `${baseUrl}/api/v1/public/invoice/${invoice.publicToken}/payments/${payment.id}/receipt/pdf`;
 
     let attachment: EmailAttachment | null = null;
     if (this.deps.pdfService && opts?.attachPdf !== false) {

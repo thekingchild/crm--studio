@@ -1,6 +1,7 @@
 import type { PdfReportRenderInput } from '@crm-studio/pdf-templates';
 import {
   computeDocumentTotals,
+  convertMinorUnits,
   formatMoney,
   toCsv,
   type ArAgingReportDto,
@@ -56,18 +57,37 @@ export class ReportService {
   ) {}
 
   private async getWorkspaceInfo(workspaceId: string) {
-    const boot = await this.pmStore.getBootstrap(workspaceId, '');
+    const [boot, currencies] = await Promise.all([
+      this.pmStore.getBootstrap(workspaceId, ''),
+      this.billingStore.listCurrencies(workspaceId).catch(() => []),
+    ]);
+    const currency = (boot.workspace.defaultCurrency || 'NGN').toUpperCase();
+    const rateMap = new Map<string, number>();
+    for (const c of currencies) {
+      if (c.code && c.exchangeRateMicros > 0) {
+        rateMap.set(c.code.toUpperCase(), c.exchangeRateMicros);
+      }
+    }
+    const baseRateMicros = rateMap.get(currency) ?? 1_000_000;
+    const toBaseMinor = (amountMinor: number, sourceCurrency?: string | null): number => {
+      const src = (sourceCurrency || currency).toUpperCase();
+      if (src === currency || amountMinor === 0) return amountMinor;
+      const srcRate = rateMap.get(src);
+      if (!srcRate || srcRate <= 0) return amountMinor;
+      return convertMinorUnits(amountMinor, srcRate, baseRateMicros);
+    };
     return {
       workspaceName: boot.workspace.name,
       brandColor: boot.workspace.brandColor,
-      currency: boot.workspace.defaultCurrency || 'NGN',
+      currency,
       boot,
+      toBaseMinor,
     };
   }
 
   async getRevenueMrrReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<RevenueMrrReportDto> {
     const range = defaultRange(opts?.from, opts?.to);
-    const [{ currency }, invoices, payments, recurring, taxRates, customers] = await Promise.all([
+    const [{ currency, toBaseMinor }, invoices, payments, recurring, taxRates, customers] = await Promise.all([
       this.getWorkspaceInfo(workspaceId),
       this.billingStore.listInvoices(workspaceId),
       this.paymentService.listPayments(workspaceId),
@@ -94,9 +114,10 @@ export class ReportService {
     for (const inv of invoices) {
       if (inv.status === 'draft' || inv.status === 'void') continue;
       if (!inRange(inv.issueDate, range)) continue;
-      invoicedMinor += inv.totalMinor;
+      const amt = toBaseMinor(inv.totalMinor, inv.currency);
+      invoicedMinor += amt;
       invoicesIssuedCount += 1;
-      touchMonth(inv.issueDate.slice(0, 7)).invoicedMinor += inv.totalMinor;
+      touchMonth(inv.issueDate.slice(0, 7)).invoicedMinor += amt;
     }
 
     let collectedMinor = 0;
@@ -104,11 +125,13 @@ export class ReportService {
     for (const p of payments) {
       if (!['succeeded', 'refunded', 'partially_refunded'].includes(p.status)) continue;
       if (!inRange(p.paymentDate, range)) continue;
-      collectedMinor += p.amountMinor;
-      refundedMinor += p.refundedMinor;
+      const paid = toBaseMinor(p.amountMinor, p.currency);
+      const ref = toBaseMinor(p.refundedMinor, p.currency);
+      collectedMinor += paid;
+      refundedMinor += ref;
       const m = touchMonth(p.paymentDate.slice(0, 7));
-      m.collectedMinor += p.amountMinor;
-      m.refundedMinor += p.refundedMinor;
+      m.collectedMinor += paid;
+      m.refundedMinor += ref;
     }
 
     const recurringBreakdown: RevenueMrrReportDto['recurringBreakdown'] = [];
@@ -139,7 +162,7 @@ export class ReportService {
       });
       const cycleAmountMinor = calc.totalMinor;
       const itemMrr = normalizeToMrrMinor(cycleAmountMinor, rec.frequency, rec.intervalCount);
-      mrrMinor += itemMrr;
+      mrrMinor += toBaseMinor(itemMrr, rec.currency);
       recurringBreakdown.push({
         id: rec.id,
         title: rec.title,
@@ -185,7 +208,7 @@ export class ReportService {
     const asOfDate = opts?.asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(opts.asOfDate) ? opts.asOfDate : new Date().toISOString().slice(0, 10);
     const asOfMs = Date.parse(`${asOfDate}T00:00:00Z`);
 
-    const [{ currency }, invoices, customers] = await Promise.all([
+    const [{ currency, toBaseMinor }, invoices, customers] = await Promise.all([
       this.getWorkspaceInfo(workspaceId),
       this.billingStore.listInvoices(workspaceId),
       this.crmStore.listCustomers(workspaceId),
@@ -224,7 +247,7 @@ export class ReportService {
       const bucket: 'current' | '1_30' | '31_60' | '61_90' | '90_plus' =
         daysPastDue <= 0 ? 'current' : daysPastDue <= 30 ? '1_30' : daysPastDue <= 60 ? '31_60' : daysPastDue <= 90 ? '61_90' : '90_plus';
 
-      const bal = inv.balanceDueMinor;
+      const bal = toBaseMinor(inv.balanceDueMinor, inv.currency);
       totals.totalOutstandingMinor += bal;
       if (bucket === 'current') totals.currentMinor += bal;
       else if (bucket === '1_30') totals.days1To30Minor += bal;
@@ -266,7 +289,7 @@ export class ReportService {
         daysPastDue: Math.max(0, daysPastDue),
         bucket,
         totalMinor: inv.totalMinor,
-        balanceDueMinor: bal,
+        balanceDueMinor: inv.balanceDueMinor,
         currency: inv.currency,
         status: inv.status,
       });
@@ -286,7 +309,7 @@ export class ReportService {
 
   async getTaxSummaryReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<TaxSummaryReportDto> {
     const range = defaultRange(opts?.from, opts?.to);
-    const [{ currency }, invoices, taxRates] = await Promise.all([
+    const [{ currency, toBaseMinor }, invoices, taxRates] = await Promise.all([
       this.getWorkspaceInfo(workspaceId),
       this.billingStore.listInvoices(workspaceId),
       this.billingStore.listTaxRates(workspaceId),
@@ -316,10 +339,11 @@ export class ReportService {
       if (inv.status === 'draft' || inv.status === 'void') continue;
       if (!inRange(inv.issueDate, range)) continue;
       invoiceCount += 1;
-      const invTaxable = inv.subtotalMinor - inv.discountMinor;
+      const invTaxable = toBaseMinor(inv.subtotalMinor - inv.discountMinor, inv.currency);
       taxableSalesMinor += invTaxable;
 
       for (const entry of inv.taxBreakdown) {
+        const entryAmt = toBaseMinor(entry.amountMinor, inv.currency);
         const taxType: 'standard' | 'compound' | 'withholding' = entry.isWithholding ? 'withholding' : entry.isCompound ? 'compound' : 'standard';
         const key = entry.id || `${entry.name}:${entry.rateBps}:${taxType}`;
         const code =
@@ -344,13 +368,13 @@ export class ReportService {
           taxMap.set(key, agg);
         }
         agg.taxableMinor += invTaxable;
-        agg.taxAmountMinor += entry.amountMinor;
+        agg.taxAmountMinor += entryAmt;
         agg.invoiceIds.add(inv.id);
 
         if (entry.isWithholding) {
-          withholdingTaxMinor += Math.abs(entry.amountMinor);
+          withholdingTaxMinor += Math.abs(entryAmt);
         } else {
-          standardTaxMinor += entry.amountMinor;
+          standardTaxMinor += entryAmt;
         }
       }
     }
@@ -384,7 +408,7 @@ export class ReportService {
 
   async getIncomeVsExpensesReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<IncomeVsExpensesReportDto> {
     const range = defaultRange(opts?.from, opts?.to);
-    const [{ currency }, payments, expenses, categories] = await Promise.all([
+    const [{ currency, toBaseMinor }, payments, expenses, categories] = await Promise.all([
       this.getWorkspaceInfo(workspaceId),
       this.paymentService.listPayments(workspaceId),
       this.crmStore.listExpenses(workspaceId),
@@ -406,7 +430,7 @@ export class ReportService {
     for (const p of payments) {
       if (!['succeeded', 'refunded', 'partially_refunded'].includes(p.status)) continue;
       if (!inRange(p.paymentDate, range)) continue;
-      const net = p.amountMinor - p.refundedMinor;
+      const net = toBaseMinor(p.amountMinor - p.refundedMinor, p.currency);
       incomeMinor += net;
       touch(p.paymentDate.slice(0, 7)).incomeMinor += net;
     }
@@ -418,10 +442,11 @@ export class ReportService {
 
     for (const e of expenses) {
       if (!inRange(e.expenseDate, range)) continue;
-      expensesMinor += e.amountMinor;
-      if (e.isBillable) billableExpensesMinor += e.amountMinor;
-      else nonBillableExpensesMinor += e.amountMinor;
-      touch(e.expenseDate.slice(0, 7)).expensesMinor += e.amountMinor;
+      const expAmt = toBaseMinor(e.amountMinor, e.currency);
+      expensesMinor += expAmt;
+      if (e.isBillable) billableExpensesMinor += expAmt;
+      else nonBillableExpensesMinor += expAmt;
+      touch(e.expenseDate.slice(0, 7)).expensesMinor += expAmt;
 
       const key = e.categoryId || 'uncategorized';
       let catAgg = byCat.get(key);
@@ -434,7 +459,7 @@ export class ReportService {
         };
         byCat.set(key, catAgg);
       }
-      catAgg.totalMinor += e.amountMinor;
+      catAgg.totalMinor += expAmt;
       catAgg.count += 1;
     }
 
@@ -466,7 +491,7 @@ export class ReportService {
 
   async getProjectProfitabilityReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<ProjectProfitabilityReportDto> {
     const range = defaultRange(opts?.from, opts?.to);
-    const [{ currency, boot }, invoices, payments, timeEntries, expenses, customers] = await Promise.all([
+    const [{ currency, boot, toBaseMinor }, invoices, payments, timeEntries, expenses, customers] = await Promise.all([
       this.getWorkspaceInfo(workspaceId),
       this.billingStore.listInvoices(workspaceId),
       this.paymentService.listPayments(workspaceId),
@@ -487,13 +512,13 @@ export class ReportService {
 
     for (const proj of boot.projects) {
       const projInvoices = invoices.filter(i => i.projectId === proj.id && i.status !== 'draft' && i.status !== 'void' && inRange(i.issueDate, range));
-      const invoicedMinor = projInvoices.reduce((s, i) => s + i.totalMinor, 0);
+      const invoicedMinor = projInvoices.reduce((s, i) => s + toBaseMinor(i.totalMinor, i.currency), 0);
 
       const projPayments = payments.filter(
         p =>
           ['succeeded', 'refunded', 'partially_refunded'].includes(p.status) && invoiceProjectMap.get(p.invoiceId) === proj.id && inRange(p.paymentDate, range),
       );
-      const collectedMinor = projPayments.reduce((s, p) => s + (p.amountMinor - p.refundedMinor), 0);
+      const collectedMinor = projPayments.reduce((s, p) => s + toBaseMinor(p.amountMinor - p.refundedMinor, p.currency), 0);
 
       const projTime = timeEntries.filter(t => t.projectId === proj.id && inRange(t.startedAt, range));
       const billableMins = projTime.filter(t => t.isBillable).reduce((s, t) => s + t.durationMinutes, 0);
@@ -504,7 +529,7 @@ export class ReportService {
       }, 0);
 
       const projExp = expenses.filter(e => e.projectId === proj.id && inRange(e.expenseDate, range));
-      const expensesMinor = projExp.reduce((s, e) => s + e.amountMinor, 0);
+      const expensesMinor = projExp.reduce((s, e) => s + toBaseMinor(e.amountMinor, e.currency), 0);
 
       const revenueBasis = collectedMinor > 0 ? collectedMinor : invoicedMinor;
       const netProfitMinor = revenueBasis - expensesMinor;

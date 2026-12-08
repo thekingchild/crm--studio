@@ -1,12 +1,17 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { describe, expect, it } from 'vitest';
+import { toCsv } from '@crm-studio/shared';
 import { createApp } from './app.js';
 import { assertProductionSecrets, loadEnv } from './config/env.js';
+import { decryptSecret, encryptSecret, generateTotpCode, hashPassword, verifyPassword } from './lib/crypto.js';
 import { sanitizeHtml, sanitizeProposalBlocks } from './lib/sanitize.js';
 import { MemoryAuthStore } from './services/auth-store.js';
 import { EmailTransportRegistry, type DecryptedEmailConfig, type EmailSendRequest, type EmailTransportAdapter } from './services/email-providers.js';
+import { FlutterwaveGatewayAdapter, PaystackGatewayAdapter } from './services/payment-gateways.js';
+import { parsePerfexSqlDump } from './services/perfex-parser.js';
 import { LocalStorageService, S3StorageService } from './services/storage-service.js';
 
 function extractCookie(res: Response): string {
@@ -73,37 +78,50 @@ describe('Production Readiness Hardening', () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
 
-    // S3StorageService with mock fetch verifies AWS4-HMAC-SHA256 signing headers
-    const capturedCalls: Array<{ url: string; method: string; auth: string; amzDate: string; payloadHash: string }> = [];
+    // S3StorageService backed by @aws-sdk/client-s3 + @aws-sdk/s3-request-presigner
     const bucketStore = new Map<string, Uint8Array>();
-    const mockFetch: typeof fetch = async (input, init) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      const method = init?.method ?? 'GET';
-      const headers = new Headers(init?.headers);
-      capturedCalls.push({
-        url,
-        method,
-        auth: headers.get('authorization') ?? '',
-        amzDate: headers.get('x-amz-date') ?? '',
-        payloadHash: headers.get('x-amz-content-sha256') ?? '',
-      });
-      if (method === 'PUT') {
-        bucketStore.set(url, new Uint8Array(init?.body as Buffer));
-        return new Response('', { status: 200 });
-      }
-      if (method === 'GET') {
-        const data = bucketStore.get(url);
-        return data ? new Response(Buffer.from(data), { status: 200 }) : new Response('Not Found', { status: 404 });
-      }
-      if (method === 'DELETE') {
-        bucketStore.delete(url);
-        return new Response(null, { status: 204 });
-      }
-      if (method === 'HEAD') {
-        return new Response('', { status: 200 });
-      }
-      return new Response('', { status: 405 });
-    };
+    const sentCommands: string[] = [];
+    const realS3Client = new S3Client({
+      endpoint: 'https://r2.example.com',
+      region: 'auto',
+      forcePathStyle: true,
+      credentials: { accessKeyId: 'AKIA_TEST_KEY', secretAccessKey: 'SECRET_TEST_KEY' },
+    });
+    const mockS3Client = Object.assign(Object.create(realS3Client) as S3Client, {
+      config: realS3Client.config,
+      middlewareStack: realS3Client.middlewareStack,
+      async send(command: unknown) {
+        if (command instanceof PutObjectCommand) {
+          sentCommands.push('PutObject');
+          bucketStore.set(command.input.Key!, new Uint8Array(command.input.Body as Uint8Array));
+          return {};
+        }
+        if (command instanceof GetObjectCommand) {
+          sentCommands.push('GetObject');
+          const data = bucketStore.get(command.input.Key!);
+          if (!data) {
+            const err = new Error('NoSuchKey');
+            err.name = 'NoSuchKey';
+            throw err;
+          }
+          return {
+            Body: {
+              transformToByteArray: async () => data,
+            },
+          };
+        }
+        if (command instanceof DeleteObjectCommand) {
+          sentCommands.push('DeleteObject');
+          bucketStore.delete(command.input.Key!);
+          return {};
+        }
+        if (command instanceof HeadBucketCommand) {
+          sentCommands.push('HeadBucket');
+          return {};
+        }
+        throw new Error('Unexpected S3 command');
+      },
+    });
 
     const s3 = new S3StorageService(
       {
@@ -114,18 +132,21 @@ describe('Production Readiness Hardening', () => {
         secretAccessKey: 'SECRET_TEST_KEY',
         publicBaseUrl: 'https://cdn.example.com',
       },
-      mockFetch,
+      mockS3Client,
     );
 
     const s3Put = await s3.putObject('docs/invoice.pdf', new Uint8Array([1, 2, 3, 4]), 'application/pdf');
     expect(s3Put.driver).toBe('s3');
     expect(s3Put.publicUrl).toBe('https://cdn.example.com/docs/invoice.pdf');
-    expect(capturedCalls[0]?.auth).toMatch(/^AWS4-HMAC-SHA256 Credential=AKIA_TEST_KEY\/\d{8}\/auto\/s3\/aws4_request/);
-    expect(capturedCalls[0]?.amzDate).toMatch(/^\d{8}T\d{6}Z$/);
+    expect(sentCommands).toContain('PutObject');
 
     const s3Got = await s3.getObject('docs/invoice.pdf');
     expect(Array.from(s3Got!)).toEqual([1, 2, 3, 4]);
     expect((await s3.checkHealth()).ok).toBe(true);
+
+    const presigned = await s3.getPresignedDownloadUrl('docs/invoice.pdf', 120);
+    expect(presigned).toContain('X-Amz-Algorithm=AWS4-HMAC-SHA256');
+    expect(presigned).toContain('docs/invoice.pdf');
 
     await s3.deleteObject('docs/invoice.pdf');
     expect(await s3.getObject('docs/invoice.pdf')).toBeNull();
@@ -362,5 +383,177 @@ describe('Production Readiness Hardening', () => {
     expect(sentEmails.length).toBe(2);
     expect(sentEmails[1]?.to).toBe('designer@prodco.test');
     expect(sentEmails[1]?.text).toContain(inviteBody.temporaryPassword);
+  });
+
+  it('hardens HTML sanitization, Argon2id/HKDF crypto, TOTP replay defense, Portal CSRF, webhook SSRF, SVG spoof, and RBAC', async () => {
+    // 1. Advanced XSS bypass attempts stripped by sanitize-html allowlist
+    const trickyXss =
+      '<img/onerror=alert(1) src=x><svg onload=alert(2)></svg><a href="java&#x3a;script:alert(3)">x</a><img src="data:image/svg+xml;base64,PHN2Zz4=" /><style>body{background:url(javascript:alert(4))}</style><p>Safe</p>';
+    const clean = sanitizeHtml(trickyXss);
+    expect(clean).toContain('<p>Safe</p>');
+    expect(clean).not.toMatch(/onerror|onload|<svg|<style|javascript:|svg\+xml/i);
+
+    // 2. Async Argon2id password hashing + HKDF v2 secret encryption
+    const argonHash = await hashPassword('MySecretPass9!');
+    expect(argonHash.startsWith('$argon2id$')).toBe(true);
+    expect(await verifyPassword('MySecretPass9!', argonHash)).toBe(true);
+    expect(await verifyPassword('WrongPass9!', argonHash)).toBe(false);
+
+    const encV2 = encryptSecret('top-secret-token', 'master-key-32-chars-minimum-value!!');
+    expect(encV2.startsWith('aes256gcm:v2:')).toBe(true);
+    expect(decryptSecret(encV2, 'master-key-32-chars-minimum-value!!')).toBe('top-secret-token');
+
+    // 3. Production CSRF blocks Portal session cookie cross-origin & missing Origin/Referer
+    const prodEnv = loadEnv({
+      NODE_ENV: 'production',
+      APP_URL: 'https://crm.prodco.test',
+      SESSION_SECRET: 's'.repeat(48),
+      ENCRYPTION_KEY: 'e'.repeat(48),
+    });
+    const prodApp = createApp({ env: prodEnv, authStore: new MemoryAuthStore() });
+    const { cookie: ownerCookie } = await setupWorkspace(prodApp);
+
+    const portalCsrfBlocked = await prodApp.request('/api/v1/portal/tickets', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: 'crm_studio_portal_session=fake-portal-token',
+        origin: 'https://evil.example',
+      },
+      body: JSON.stringify({ subject: 'Spoofed' }),
+    });
+    expect(portalCsrfBlocked.status).toBe(403);
+    expect(((await portalCsrfBlocked.json()) as { code: string }).code).toBe('CSRF_ORIGIN_MISMATCH');
+
+    const missingOriginBlocked = await prodApp.request('/api/v1/auth/logout', {
+      method: 'POST',
+      headers: { cookie: ownerCookie },
+    });
+    expect(missingOriginBlocked.status).toBe(403);
+
+    // 4. Webhook SSRF protection rejects private/loopback/metadata/internal hosts & HTTP in production
+    for (const unsafeUrl of [
+      'http://127.0.0.1:4000/hook',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://gotenberg:3000/forms/chromium/convert/html',
+      'https://[::1]/hook',
+      'http://hooks.partner.example/webhook', // non-HTTPS blocked in production
+    ]) {
+      const hookRes = await prodApp.request('/api/v1/webhooks/endpoints', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: ownerCookie, origin: 'https://crm.prodco.test' },
+        body: JSON.stringify({ name: 'Bad Hook', url: unsafeUrl, events: ['invoice.paid'] }),
+      });
+      expect(hookRes.status).toBe(400);
+      expect(((await hookRes.json()) as { code: string }).code).toBe('INVALID_WEBHOOK_URL');
+    }
+
+    // 5. SVG MIME spoof blocked even with .png extension
+    const svgSpoof = await prodApp.request('/api/v1/files', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: ownerCookie, origin: 'https://crm.prodco.test' },
+      body: JSON.stringify({
+        name: 'avatar.png',
+        mimeType: 'image/svg+xml',
+        dataBase64: Buffer.from('<svg onload=alert(1)></svg>').toString('base64'),
+      }),
+    });
+    expect(svgSpoof.status).toBe(400);
+
+    // 6. RBAC blocks guest role from data exports, file uploads, and audit logs
+    const rolesRes = await prodApp.request('/api/v1/roles', { headers: { cookie: ownerCookie } });
+    const { roles } = (await rolesRes.json()) as { roles: Array<{ id: string; key: string }> };
+    const guestRole = roles.find(r => r.key === 'guest')!;
+    const guestInvite = await prodApp.request('/api/v1/members/invite', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: ownerCookie, origin: 'https://crm.prodco.test' },
+      body: JSON.stringify({ email: 'guest@prodco.test', name: 'Guest User', roleId: guestRole.id }),
+    });
+    expect(guestInvite.status).toBe(201);
+    const { temporaryPassword: guestPass } = (await guestInvite.json()) as { temporaryPassword: string };
+
+    const guestLogin = await prodApp.request('/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'guest@prodco.test', password: guestPass }),
+    });
+    const guestCookie = extractCookie(guestLogin);
+
+    expect((await prodApp.request('/api/v1/data/export/customers', { headers: { cookie: guestCookie } })).status).toBe(403);
+    expect((await prodApp.request('/api/v1/audit-logs', { headers: { cookie: guestCookie } })).status).toBe(403);
+    expect(
+      (
+        await prodApp.request('/api/v1/files', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie: guestCookie, origin: 'https://crm.prodco.test' },
+          body: JSON.stringify({ name: 'doc.txt', mimeType: 'text/plain', dataBase64: Buffer.from('hi').toString('base64') }),
+        })
+      ).status,
+    ).toBe(403);
+
+    // 7. TOTP replay protection rejects re-using the same login code within the same window
+    const setup2fa = await prodApp.request('/api/v1/auth/2fa/setup', {
+      method: 'POST',
+      headers: { cookie: ownerCookie, origin: 'https://crm.prodco.test' },
+    });
+    const { secret } = (await setup2fa.json()) as { secret: string };
+    const code = generateTotpCode(secret);
+    expect(
+      (
+        await prodApp.request('/api/v1/auth/2fa/confirm', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie: ownerCookie, origin: 'https://crm.prodco.test' },
+          body: JSON.stringify({ code }),
+        })
+      ).status,
+    ).toBe(200);
+
+    const firstTotpLogin = await prodApp.request('/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'owner@prodco.test', password: 'StrongPassword1!', totpCode: code }),
+    });
+    expect(firstTotpLogin.status).toBe(200);
+
+    const replayedTotpLogin = await prodApp.request('/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'owner@prodco.test', password: 'StrongPassword1!', totpCode: code }),
+    });
+    expect(replayedTotpLogin.status).toBe(401);
+    expect(((await replayedTotpLogin.json()) as { code: string }).code).toBe('TOTP_REPLAYED');
+
+    // 8. Disguised SVG payload with image/png MIME is blocked by content inspection
+    const disguisedSvg = await prodApp.request('/api/v1/files', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: ownerCookie, origin: 'https://crm.prodco.test' },
+      body: JSON.stringify({
+        name: 'logo.png',
+        mimeType: 'image/png',
+        dataBase64: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>').toString('base64'),
+      }),
+    });
+    expect(disguisedSvg.status).toBe(400);
+
+    // 9. Payment webhook adapters verify signature BEFORE parsing JSON (no SyntaxError on malformed body)
+    const paystack = new PaystackGatewayAdapter();
+    const badPsk = await paystack.verifyWebhook({ secretKey: 'sk_test', webhookSecret: 'whsec_test', publicKey: '', mode: 'test' }, { rawBody: '{not-valid-json', headers: { 'x-paystack-signature': 'bad' } });
+    expect(badPsk.valid).toBe(false);
+
+    const flw = new FlutterwaveGatewayAdapter();
+    const badFlw = await flw.verifyWebhook({ secretKey: 'sk_test', webhookSecret: 'whsec_test', publicKey: '', mode: 'test' }, { rawBody: '{not-valid-json', headers: { 'verif-hash': 'wrong' } });
+    expect(badFlw.valid).toBe(false);
+
+    // 10. CSV export neutralizes OWASP formula injection while keeping pure signed numbers intact
+    const csv = toCsv(['Name', 'Amount'], [['=CMD|\' /C calc\'!A0', '-125.50']]);
+    expect(csv).toContain("'=CMD");
+    expect(csv).toContain('-125.50');
+    expect(csv).not.toContain("'-125.50");
+
+    // 11. Perfex SQL parser handles consecutive backslashes & REPLACE INTO
+    const parsedSql = parsePerfexSqlDump(
+      "REPLACE INTO `tblclients` (`userid`, `company`) VALUES (1, 'C:\\\\Path\\\\;Next');",
+    );
+    expect(parsedSql.tables.clients?.[0]?.company).toBe('C:\\Path\\;Next');
   });
 });

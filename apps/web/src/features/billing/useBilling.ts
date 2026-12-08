@@ -17,6 +17,7 @@ import type {
 } from '@crm-studio/shared';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
+import { queryKeys } from '../../lib/queryKeys.js';
 
 export function useBillingNumbering() {
   return useQuery<{ configs: DocumentNumberingConfigDto[]; branding: BillingBrandingDto }>({
@@ -162,8 +163,11 @@ export function useBillingMutations() {
   const qc = useQueryClient();
   const { toast } = useToast();
   const invalidateAll = () => {
-    void qc.invalidateQueries({ queryKey: ['billing'] });
-    void qc.invalidateQueries({ queryKey: ['crm'] });
+    void qc.invalidateQueries({ queryKey: queryKeys.billing.all });
+    void qc.invalidateQueries({ queryKey: queryKeys.crm.customers });
+    void qc.invalidateQueries({ queryKey: queryKeys.crm.customer360() });
+    void qc.invalidateQueries({ queryKey: queryKeys.crm.projectFinancials });
+    void qc.invalidateQueries({ queryKey: queryKeys.reports.all });
   };
   const onError = (err: unknown) => toast(err instanceof Error ? err.message : 'Action failed');
 

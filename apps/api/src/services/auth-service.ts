@@ -9,7 +9,7 @@ import {
   hashPassword,
   sha256Hex,
   verifyPassword,
-  verifyTotpCode,
+  verifyTotpCodeWithStep,
 } from '../lib/crypto.js';
 import type { AuthStore } from './auth-store.js';
 
@@ -85,6 +85,8 @@ export interface ApiKeyResolverFn {
 
 export class AuthService {
   private apiKeyResolver: ApiKeyResolverFn | null = null;
+  // RFC 6238 §5.2 replay protection: tracks last accepted TOTP time step per user on login
+  private readonly lastAcceptedTotpStep = new Map<string, number>();
 
   constructor(
     private readonly store: AuthStore,
@@ -205,7 +207,7 @@ export class AuthService {
       workspaceId: ws.id,
       roleId: ownerRole.id,
       email: input.adminEmail,
-      passwordHash: hashPassword(input.password),
+      passwordHash: await hashPassword(input.password),
       name: input.adminName,
       title: 'Workspace Owner',
       avatarColor: '#4b5bd6',
@@ -229,7 +231,7 @@ export class AuthService {
     meta: { ipAddress?: string; userAgent?: string } = {},
   ): Promise<{ sessionToken: string; expiresAt: Date; session: AuthSessionPayload }> {
     const user = await this.store.getUserByEmail(input.email);
-    if (!user || !verifyPassword(input.password, user.passwordHash)) {
+    if (!user || !(await verifyPassword(input.password, user.passwordHash))) {
       throw new AuthError(401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
     }
 
@@ -242,8 +244,18 @@ export class AuthService {
         throw new AuthError(401, 'TOTP_REQUIRED', 'Two-factor authentication code is required.');
       }
       const secret = decryptSecret(user.totpSecretEnc, this.encryptionKey);
-      if (!verifyTotpCode(secret, input.totpCode)) {
+      const matchedStep = verifyTotpCodeWithStep(secret, input.totpCode);
+      if (matchedStep === null) {
         throw new AuthError(401, 'INVALID_TOTP', 'Invalid two-factor authentication code.');
+      }
+      const prevStep = this.lastAcceptedTotpStep.get(user.id);
+      if (prevStep !== undefined && matchedStep <= prevStep) {
+        throw new AuthError(401, 'TOTP_REPLAYED', 'This two-factor authentication code has already been used. Wait for the next code.');
+      }
+      this.lastAcceptedTotpStep.set(user.id, matchedStep);
+      if (this.lastAcceptedTotpStep.size > 5000) {
+        const oldestKey = this.lastAcceptedTotpStep.keys().next().value;
+        if (oldestKey) this.lastAcceptedTotpStep.delete(oldestKey);
       }
     }
 
@@ -335,7 +347,7 @@ export class AuthService {
     if (!record || record.usedAt || record.expiresAt.getTime() <= Date.now()) {
       throw new AuthError(400, 'INVALID_RESET_TOKEN', 'Reset link is invalid or has expired.');
     }
-    await this.store.updateUser(record.userId, { passwordHash: hashPassword(newPassword) });
+    await this.store.updateUser(record.userId, { passwordHash: await hashPassword(newPassword) });
     await this.store.markPasswordResetUsed(record.id);
     await this.store.deleteAllUserSessions(record.userId);
   }
@@ -360,7 +372,7 @@ export class AuthService {
       throw new AuthError(400, 'TOTP_NOT_STARTED', 'Two-factor setup has not been started.');
     }
     const secret = decryptSecret(user.totpSecretEnc, this.encryptionKey);
-    if (!verifyTotpCode(secret, code)) {
+    if (verifyTotpCodeWithStep(secret, code) === null) {
       throw new AuthError(400, 'INVALID_TOTP', 'Verification code did not match.');
     }
     await this.store.updateUser(user.id, { totpEnabled: true });
@@ -368,7 +380,7 @@ export class AuthService {
 
   async disableTotp(userId: string, password: string): Promise<void> {
     const user = await this.store.getUserById(userId);
-    if (!user || !verifyPassword(password, user.passwordHash)) {
+    if (!user || !(await verifyPassword(password, user.passwordHash))) {
       throw new AuthError(401, 'INVALID_PASSWORD', 'Current password is incorrect.');
     }
     await this.store.updateUser(user.id, { totpEnabled: false, totpSecretEnc: null });
@@ -417,7 +429,7 @@ export class AuthService {
       workspaceId,
       roleId: role.id,
       email: input.email,
-      passwordHash: hashPassword(temporaryPassword),
+      passwordHash: await hashPassword(temporaryPassword),
       name: input.name,
       title: input.title ?? '',
       avatarColor,

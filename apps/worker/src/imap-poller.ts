@@ -1,7 +1,18 @@
-import { createDecipheriv, createHash } from 'node:crypto';
-import net from 'node:net';
-import tls from 'node:tls';
-import { and, contacts, customers, desc, emailPipingConfigs, eq, portalTicketReplies, portalTickets, ticketDepartments, type DbClient } from '@crm-studio/db';
+import { createDecipheriv, createHash, hkdfSync } from 'node:crypto';
+import { ImapFlow } from 'imapflow';
+import { simpleParser } from 'mailparser';
+import {
+  and,
+  contacts,
+  customers,
+  desc,
+  emailPipingConfigs,
+  eq,
+  portalTicketReplies,
+  portalTickets,
+  ticketDepartments,
+  type DbClient,
+} from '@crm-studio/db';
 
 export interface ImapMessage {
   uid: string;
@@ -31,23 +42,26 @@ export interface ImapConnectionConfig {
 
 export type ImapClientFactory = (cfg: ImapConnectionConfig) => ImapClient;
 
+const HKDF_SECRET_INFO = Buffer.from('crm-studio:secret:v2', 'utf8');
+
 function decryptSecret(ciphertext: string | null, encryptionKey: string): string {
   if (!ciphertext) return '';
-  try {
-    const parts = ciphertext.split(':');
-    if (parts.length !== 4 || parts[0] !== 'aes256gcm') return '';
+  const parts = ciphertext.split(':');
+  if (parts.length === 6 && parts[0] === 'aes256gcm' && parts[1] === 'v2') {
+    const [, , saltB64, ivB64, tagB64, dataB64] = parts;
+    const key = Buffer.from(hkdfSync('sha256', Buffer.from(encryptionKey, 'utf8'), Buffer.from(saltB64!, 'base64url'), HKDF_SECRET_INFO, 32));
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64!, 'base64url'));
+    decipher.setAuthTag(Buffer.from(tagB64!, 'base64url'));
+    return Buffer.concat([decipher.update(Buffer.from(dataB64!, 'base64url')), decipher.final()]).toString('utf8');
+  }
+  if (parts.length === 4 && parts[0] === 'aes256gcm') {
     const [, ivB64, tagB64, dataB64] = parts;
     const key = createHash('sha256').update(encryptionKey).digest();
     const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64!, 'base64url'));
     decipher.setAuthTag(Buffer.from(tagB64!, 'base64url'));
     return Buffer.concat([decipher.update(Buffer.from(dataB64!, 'base64url')), decipher.final()]).toString('utf8');
-  } catch {
-    return '';
   }
-}
-
-function decodeQuotedPrintable(input: string): string {
-  return input.replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  throw new Error('Unsupported encrypted payload format in IMAP poller');
 }
 
 function stripHtml(html: string): string {
@@ -59,243 +73,98 @@ function stripHtml(html: string): string {
     .trim();
 }
 
-function parseAddress(rawFrom: string): { email: string; name: string } {
-  const angleMatch = rawFrom.match(/^(.*?)<([^>]+)>/);
-  if (angleMatch) {
-    const name = (angleMatch[1] ?? '').replace(/^["'\s]+|["'\s]+$/g, '');
-    const email = (angleMatch[2] ?? '').trim().toLowerCase();
-    return { email, name: name || email };
-  }
-  const clean = rawFrom.trim().toLowerCase();
-  return { email: clean, name: clean };
+export function extractTicketNumber(subject: string): string | null {
+  const m = subject.match(/\[#?(TKT-\d+)\]/i) ?? subject.match(/\b(TKT-\d{3,})\b/i);
+  return m ? m[1]!.toUpperCase() : null;
 }
 
 /**
- * Parses an RFC 822 / MIME email payload into structured fields for helpdesk ticket piping.
+ * Standard RFC 822 / MIME email parser backed by `mailparser` (`simpleParser`).
+ * Handles RFC 2047 UTF-8 encoded headers, nested multipart structures, charsets, and quoted-printable/base64 decoding.
  */
-export function parseRawEmailMessage(raw: string): Omit<ImapMessage, 'uid'> {
-  const normalized = raw.replace(/\r\n/g, '\n');
-  const splitIdx = normalized.indexOf('\n\n');
-  const headerBlock = splitIdx >= 0 ? normalized.slice(0, splitIdx) : normalized;
-  const bodyBlock = splitIdx >= 0 ? normalized.slice(splitIdx + 2) : '';
-
-  // Unfold continuation lines
-  const unfolded = headerBlock.replace(/\n[ \t]+/g, ' ');
-  const headers = new Map<string, string>();
-  for (const line of unfolded.split('\n')) {
-    const colon = line.indexOf(':');
-    if (colon <= 0) continue;
-    const key = line.slice(0, colon).trim().toLowerCase();
-    const val = line.slice(colon + 1).trim();
-    if (!headers.has(key)) headers.set(key, val);
-  }
-
-  const fromParsed = parseAddress(headers.get('from') ?? 'unknown@sender.local');
-  const subject = headers.get('subject') || '(No subject)';
-  const messageId = headers.get('message-id') ?? null;
-  const inReplyTo = headers.get('in-reply-to') ?? null;
-  const contentType = headers.get('content-type') ?? 'text/plain';
-  const transferEnc = (headers.get('content-transfer-encoding') ?? '').toLowerCase();
-
-  let bodyText = '';
-  let bodyHtml = '';
-
-  const boundaryMatch = contentType.match(/boundary="?([^";\s]+)"?/i);
-  if (boundaryMatch?.[1]) {
-    const boundary = boundaryMatch[1];
-    const parts = bodyBlock.split(`--${boundary}`);
-    for (const part of parts) {
-      const trimmed = part.trim();
-      if (!trimmed || trimmed === '--') continue;
-      const pSplit = trimmed.indexOf('\n\n');
-      if (pSplit < 0) continue;
-      const pHeaders = trimmed.slice(0, pSplit).toLowerCase();
-      let pBody = trimmed.slice(pSplit + 2).trim();
-      if (pHeaders.includes('content-transfer-encoding: base64')) {
-        pBody = Buffer.from(pBody.replace(/\s+/g, ''), 'base64').toString('utf8');
-      } else if (pHeaders.includes('content-transfer-encoding: quoted-printable')) {
-        pBody = decodeQuotedPrintable(pBody);
-      }
-      if (pHeaders.includes('text/plain') && !bodyText) {
-        bodyText = pBody;
-      } else if (pHeaders.includes('text/html') && !bodyHtml) {
-        bodyHtml = pBody;
-      }
-    }
-  } else {
-    let decoded = bodyBlock;
-    if (transferEnc.includes('base64')) {
-      decoded = Buffer.from(bodyBlock.replace(/\s+/g, ''), 'base64').toString('utf8');
-    } else if (transferEnc.includes('quoted-printable')) {
-      decoded = decodeQuotedPrintable(bodyBlock);
-    }
-    if (contentType.toLowerCase().includes('text/html')) {
-      bodyHtml = decoded.trim();
-    } else {
-      bodyText = decoded.trim();
-    }
-  }
-
-  if (!bodyText && bodyHtml) {
-    bodyText = stripHtml(bodyHtml);
-  }
+export async function parseRawEmailMessage(raw: string | Buffer): Promise<Omit<ImapMessage, 'uid'>> {
+  const parsed = await simpleParser(raw);
+  const firstFrom = parsed.from?.value?.[0];
+  const fromEmail = (firstFrom?.address || 'unknown@sender.local').trim().toLowerCase();
+  const fromName = (firstFrom?.name || fromEmail.split('@')[0] || 'Customer').trim();
+  const subject = (parsed.subject || '(No Subject)').trim();
+  const messageId = parsed.messageId ? parsed.messageId.trim() : null;
+  const inReplyTo = parsed.inReplyTo ? parsed.inReplyTo.trim() : null;
+  const bodyHtml = typeof parsed.html === 'string' ? parsed.html : '';
+  const bodyText = (parsed.text || stripHtml(bodyHtml)).trim();
 
   return {
-    fromEmail: fromParsed.email,
-    fromName: fromParsed.name,
+    fromEmail,
+    fromName,
     subject,
     messageId,
     inReplyTo,
-    bodyText: bodyText.slice(0, 8000),
-    bodyHtml: bodyHtml.slice(0, 16000),
+    bodyText,
+    bodyHtml,
   };
 }
 
-export function extractTicketNumber(subject: string): string | null {
-  const m = subject.match(/\[?#?(TKT-\d+)\]?/i);
-  return m?.[1]?.toUpperCase() ?? null;
-}
-
 /**
- * Dependency-free TLS/TCP IMAP4rev1 client for polling UNSEEN support inbox messages.
+ * Standard IMAP4rev1 client backed by `imapflow` (supports TLS, STARTTLS, binary literal framing,
+ * mailbox locking, and safe UID-based unseen message fetching).
  */
-export class TlsImapClient implements ImapClient {
-  private socket: net.Socket | tls.TLSSocket | null = null;
-  private buffer = '';
-  private tagCounter = 0;
+export class ImapFlowClient implements ImapClient {
+  private client: ImapFlow | null = null;
+  private lock: { release: () => void } | null = null;
 
   constructor(private readonly cfg: ImapConnectionConfig) {}
 
-  private quote(val: string): string {
-    return `"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-  }
-
-  private waitForResponse(tag: string, timeoutMs = 15_000): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const sock = this.socket;
-      if (!sock) return reject(new Error('IMAP socket not connected'));
-
-      const timer = setTimeout(() => {
-        cleanup();
-        reject(new Error(`IMAP command ${tag} timed out`));
-      }, timeoutMs);
-
-      const onData = (chunk: Buffer) => {
-        this.buffer += chunk.toString('utf8');
-        const re = new RegExp(`(^|\\r?\\n)${tag} (OK|NO|BAD)[^\\r\\n]*\\r?\\n`);
-        const match = this.buffer.match(re);
-        if (match && match.index !== undefined) {
-          const endIdx = match.index + match[0].length;
-          const response = this.buffer.slice(0, endIdx);
-          this.buffer = this.buffer.slice(endIdx);
-          cleanup();
-          if (match[2] !== 'OK') {
-            reject(new Error(`IMAP ${match[2]}: ${match[0].trim()}`));
-          } else {
-            resolve(response);
-          }
-        }
-      };
-
-      const onError = (err: Error) => {
-        cleanup();
-        reject(err);
-      };
-
-      const onClose = () => {
-        cleanup();
-        reject(new Error('IMAP connection closed unexpectedly'));
-      };
-
-      const cleanup = () => {
-        clearTimeout(timer);
-        sock.off('data', onData);
-        sock.off('error', onError);
-        sock.off('close', onClose);
-      };
-
-      sock.on('data', onData);
-      sock.on('error', onError);
-      sock.on('close', onClose);
-    });
-  }
-
-  private async sendCommand(cmd: string): Promise<string> {
-    if (!this.socket) throw new Error('IMAP socket not connected');
-    const tag = `A${String(++this.tagCounter).padStart(4, '0')}`;
-    const promise = this.waitForResponse(tag);
-    this.socket.write(`${tag} ${cmd}\r\n`);
-    return promise;
-  }
-
   async connect(): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      const onConnect = () => resolve();
-      const sock = this.cfg.secure
-        ? tls.connect({ host: this.cfg.host, port: this.cfg.port, servername: this.cfg.host, timeout: 15_000 }, onConnect)
-        : net.connect({ host: this.cfg.host, port: this.cfg.port, timeout: 15_000 }, onConnect);
-      sock.once('error', reject);
-      this.socket = sock;
+    this.client = new ImapFlow({
+      host: this.cfg.host,
+      port: this.cfg.port || (this.cfg.secure ? 993 : 143),
+      secure: this.cfg.secure,
+      auth: {
+        user: this.cfg.user,
+        pass: this.cfg.password,
+      },
+      logger: false,
+      connectionTimeout: 15_000,
+      greetingTimeout: 15_000,
+      socketTimeout: 30_000,
     });
-
-    // Wait for server greeting (* OK ...)
-    await new Promise<void>((resolve, reject) => {
-      const sock = this.socket!;
-      const timer = setTimeout(() => reject(new Error('IMAP greeting timed out')), 10_000);
-      const onData = (chunk: Buffer) => {
-        this.buffer += chunk.toString('utf8');
-        if (this.buffer.includes('\n')) {
-          clearTimeout(timer);
-          sock.off('data', onData);
-          this.buffer = '';
-          resolve();
-        }
-      };
-      sock.on('data', onData);
-    });
-
-    await this.sendCommand(`LOGIN ${this.quote(this.cfg.user)} ${this.quote(this.cfg.password)}`);
-    await this.sendCommand('SELECT INBOX');
+    await this.client.connect();
+    this.lock = await this.client.getMailboxLock('INBOX');
   }
 
   async listUnseen(): Promise<ImapMessage[]> {
-    const searchRes = await this.sendCommand('UID SEARCH UNSEEN');
-    const searchLine = searchRes
-      .split(/\r?\n/)
-      .find(l => l.startsWith('* SEARCH'))
-      ?.replace(/^\* SEARCH\s*/, '')
-      .trim();
-    if (!searchLine) return [];
+    if (!this.client) throw new Error('IMAP client is not connected');
+    const searchResult = await this.client.search({ seen: false }, { uid: true });
+    const uids = Array.isArray(searchResult) ? searchResult.slice(-25) : [];
+    if (uids.length === 0) return [];
 
-    const uids = searchLine.split(/\s+/).filter(Boolean).slice(0, 25);
     const messages: ImapMessage[] = [];
-    for (const uid of uids) {
-      const fetchRes = await this.sendCommand(`UID FETCH ${uid} (BODY.PEEK[])`);
-      const literalMatch = fetchRes.match(/\{(\d+)\}\r?\n/);
-      if (!literalMatch || literalMatch.index === undefined) continue;
-      const byteLen = parseInt(literalMatch[1]!, 10);
-      const start = literalMatch.index + literalMatch[0].length;
-      const rawEmail = fetchRes.slice(start, start + byteLen);
+    for await (const msg of this.client.fetch(uids, { uid: true, source: true }, { uid: true })) {
+      if (!msg.source) continue;
+      const parsed = await parseRawEmailMessage(msg.source);
       messages.push({
-        uid,
-        ...parseRawEmailMessage(rawEmail),
+        uid: String(msg.uid),
+        ...parsed,
       });
     }
     return messages;
   }
 
   async markSeen(uid: string): Promise<void> {
-    await this.sendCommand(`UID STORE ${uid} +FLAGS (\\Seen)`);
+    if (!this.client) throw new Error('IMAP client is not connected');
+    await this.client.messageFlagsAdd(uid, ['\\Seen'], { uid: true });
   }
 
   async logout(): Promise<void> {
     try {
-      if (this.socket && !this.socket.destroyed) {
-        await this.sendCommand('LOGOUT').catch(() => undefined);
-        this.socket.destroy();
+      this.lock?.release();
+      this.lock = null;
+      if (this.client) {
+        await this.client.logout().catch(() => undefined);
       }
     } finally {
-      this.socket = null;
+      this.client = null;
+      this.lock = null;
     }
   }
 }
@@ -305,6 +174,7 @@ export interface ImapPollResult {
   messagesProcessed: number;
   ticketsCreated: number;
   repliesAdded: number;
+  unmatchedSkipped: number;
   errors: string[];
 }
 
@@ -315,13 +185,14 @@ export interface ImapPollResult {
 export async function processImapPipingJob(
   db: DbClient,
   encryptionKey: string,
-  clientFactory: ImapClientFactory = cfg => new TlsImapClient(cfg),
+  clientFactory: ImapClientFactory = cfg => new ImapFlowClient(cfg),
 ): Promise<ImapPollResult> {
   const configs = await db.select().from(emailPipingConfigs).where(eq(emailPipingConfigs.enabled, true));
   let workspacesChecked = 0;
   let messagesProcessed = 0;
   let ticketsCreated = 0;
   let repliesAdded = 0;
+  let unmatchedSkipped = 0;
   const errors: string[] = [];
 
   for (const cfg of configs) {
@@ -367,10 +238,11 @@ export async function processImapPipingJob(
         }
 
         const matchedContact = wsContacts.find(c => c.email.toLowerCase() === msg.fromEmail.toLowerCase());
+        // Never fall back to an arbitrary customer (wsCustomers[0]) for unrecognized senders
         const matchedCustomer =
           (matchedContact ? wsCustomers.find(c => c.id === matchedContact.customerId) : undefined) ??
           wsCustomers.find(c => c.email.toLowerCase() === msg.fromEmail.toLowerCase()) ??
-          wsCustomers[0];
+          null;
 
         if (matched) {
           await db.insert(portalTicketReplies).values({
@@ -413,6 +285,8 @@ export async function processImapPipingJob(
             .returning();
           if (created) existingTickets.unshift(created);
           ticketsCreated += 1;
+        } else {
+          unmatchedSkipped += 1;
         }
 
         await client.markSeen(msg.uid);
@@ -427,5 +301,5 @@ export async function processImapPipingJob(
     }
   }
 
-  return { workspacesChecked, messagesProcessed, ticketsCreated, repliesAdded, errors };
+  return { workspacesChecked, messagesProcessed, ticketsCreated, repliesAdded, unmatchedSkipped, errors };
 }

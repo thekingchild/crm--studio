@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { fileTypeFromBuffer } from 'file-type';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import type { Env } from '../config/env.js';
@@ -21,13 +22,28 @@ const ALLOWED_EXACT_MIMES = new Set([
 ]);
 
 const DISALLOWED_EXTENSIONS = new Set(['.exe', '.bat', '.cmd', '.sh', '.msi', '.dll', '.js', '.mjs', '.html', '.htm', '.svg', '.php']);
+const DISALLOWED_DETECTED_MIMES = new Set([
+  'application/x-msdownload',
+  'application/x-dosexec',
+  'application/x-executable',
+  'application/x-elf',
+  'application/x-mach-binary',
+  'application/x-sh',
+  'application/x-msi',
+  'text/html',
+  'image/svg+xml',
+  'application/xhtml+xml',
+  'application/javascript',
+  'text/javascript',
+]);
 
 function sanitizeFileName(raw: string): string {
   const base = path.basename(raw || 'upload.bin').replace(/[^a-zA-Z0-9._ -]/g, '_');
   return base.slice(0, 160) || 'upload.bin';
 }
 
-function validateUpload(name: string, mimeType: string, sizeBytes: number, maxMb: number): string | null {
+async function validateUpload(name: string, mimeType: string, bytes: Uint8Array, maxMb: number): Promise<string | null> {
+  const sizeBytes = bytes.byteLength;
   const maxBytes = maxMb * 1024 * 1024;
   if (sizeBytes <= 0) return 'Uploaded file is empty.';
   if (sizeBytes > maxBytes) return `File exceeds maximum allowed size of ${maxMb} MB.`;
@@ -36,10 +52,28 @@ function validateUpload(name: string, mimeType: string, sizeBytes: number, maxMb
     return `File extension "${ext}" is not permitted for security reasons.`;
   }
   const normalizedMime = (mimeType || 'application/octet-stream').toLowerCase().split(';')[0]!.trim();
+  if (normalizedMime === 'image/svg+xml' || normalizedMime.includes('svg')) {
+    return `File type "${normalizedMime}" is not permitted for security reasons.`;
+  }
   const mimeAllowed = ALLOWED_EXACT_MIMES.has(normalizedMime) || ALLOWED_MIME_PREFIXES.some(p => normalizedMime.startsWith(p));
   if (!mimeAllowed) {
     return `File type "${normalizedMime}" is not allowed.`;
   }
+
+  // Magic-byte inspection via `file-type` to block executables/scripts/HTML/SVG disguised with safe extensions
+  const detected = await fileTypeFromBuffer(bytes);
+  if (detected && DISALLOWED_DETECTED_MIMES.has(detected.mime)) {
+    return `Detected file signature "${detected.mime}" is not permitted for security reasons.`;
+  }
+
+  // Reject disguised SVG / HTML / script payloads masquerading as raster images
+  if (normalizedMime.startsWith('image/')) {
+    const head = Buffer.from(bytes.subarray(0, 512)).toString('utf8').trimStart().toLowerCase();
+    if (head.startsWith('<svg') || head.startsWith('<?xml') || head.startsWith('<!doctype html') || head.startsWith('<html') || head.includes('<script')) {
+      return 'Image payload contains disallowed active markup (SVG/HTML).';
+    }
+  }
+
   return null;
 }
 
@@ -95,7 +129,7 @@ export function createFileRoutes(authService: AuthService, fileStore: FileStore,
   router.use('/files', requireAuth);
   router.use('/files/*', requireAuth);
 
-  router.get('/files', async c => {
+  router.get('/files', requirePermission('projects:read'), async c => {
     const { workspace } = c.get('auth');
     const items = await fileStore.listFiles(workspace.id, {
       projectId: c.req.query('projectId') || undefined,
@@ -104,11 +138,11 @@ export function createFileRoutes(authService: AuthService, fileStore: FileStore,
     return c.json({ files: items });
   });
 
-  router.post('/files', async c => {
+  router.post('/files', requirePermission('projects:write'), async c => {
     try {
       const { user, workspace } = c.get('auth');
       const upload = await extractUploadFromRequest(c);
-      const errMsg = validateUpload(upload.name, upload.mimeType, upload.bytes.byteLength, env.MAX_UPLOAD_MB);
+      const errMsg = await validateUpload(upload.name, upload.mimeType, upload.bytes, env.MAX_UPLOAD_MB);
       if (errMsg) return c.json({ error: errMsg, code: 'INVALID_UPLOAD' }, 400);
 
       const storageKey = `workspaces/${workspace.id}/files/${randomUUID()}_${upload.name}`;
@@ -137,7 +171,7 @@ export function createFileRoutes(authService: AuthService, fileStore: FileStore,
       if (!upload.mimeType.startsWith('image/') || upload.mimeType.includes('svg')) {
         return c.json({ error: 'Workspace logo must be a PNG, JPEG, or WebP image.', code: 'INVALID_LOGO' }, 400);
       }
-      const errMsg = validateUpload(upload.name, upload.mimeType, upload.bytes.byteLength, 5);
+      const errMsg = await validateUpload(upload.name, upload.mimeType, upload.bytes, 5);
       if (errMsg) return c.json({ error: errMsg, code: 'INVALID_UPLOAD' }, 400);
 
       const storageKey = `workspaces/${workspace.id}/branding/logo_${randomUUID()}_${upload.name}`;
@@ -157,7 +191,7 @@ export function createFileRoutes(authService: AuthService, fileStore: FileStore,
     }
   });
 
-  router.get('/files/:id/download', async c => {
+  router.get('/files/:id/download', requirePermission('projects:read'), async c => {
     const { workspace } = c.get('auth');
     const record = await fileStore.getFile(workspace.id, c.req.param('id'));
     if (!record) return c.json({ error: 'File not found', code: 'NOT_FOUND' }, 404);
@@ -175,7 +209,7 @@ export function createFileRoutes(authService: AuthService, fileStore: FileStore,
     });
   });
 
-  router.delete('/files/:id', async c => {
+  router.delete('/files/:id', requirePermission('projects:write'), async c => {
     const { workspace } = c.get('auth');
     const deleted = await fileStore.deleteFile(workspace.id, c.req.param('id'));
     if (!deleted) return c.json({ error: 'File not found', code: 'NOT_FOUND' }, 404);
@@ -195,7 +229,7 @@ export function createPublicFileRoutes(billingStore: BillingStore, fileStore: Fi
       const ref = await billingStore.getInvoiceByPublicToken(c.req.param('token'));
       if (!ref) return c.json({ error: 'Invoice not found', code: 'NOT_FOUND' }, 404);
       const upload = await extractUploadFromRequest(c);
-      const errMsg = validateUpload(upload.name, upload.mimeType, upload.bytes.byteLength, Math.min(10, env.MAX_UPLOAD_MB));
+      const errMsg = await validateUpload(upload.name, upload.mimeType, upload.bytes, Math.min(10, env.MAX_UPLOAD_MB));
       if (errMsg) return c.json({ error: errMsg, code: 'INVALID_UPLOAD' }, 400);
 
       const storageKey = `workspaces/${ref.workspaceId}/payment-proofs/${ref.invoice.id}/${randomUUID()}_${upload.name}`;

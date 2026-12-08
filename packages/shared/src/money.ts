@@ -24,8 +24,15 @@ export function convertMinorUnits(amountMinor: number, fromRateMicros: number, t
   if (fromRateMicros <= 0 || toRateMicros <= 0) {
     throw new Error('Exchange rates must be positive integers');
   }
-  if (fromRateMicros === toRateMicros) return amountMinor;
-  return Math.round((amountMinor * fromRateMicros) / toRateMicros);
+  if (fromRateMicros === toRateMicros || amountMinor === 0) return amountMinor;
+  // Use BigInt intermediate arithmetic to avoid Number.MAX_SAFE_INTEGER overflow on large FX conversions
+  const amount = BigInt(Math.round(amountMinor));
+  const from = BigInt(Math.round(fromRateMicros));
+  const to = BigInt(Math.round(toRateMicros));
+  const sign = amount < 0n ? -1n : 1n;
+  const absNum = (amount < 0n ? -amount : amount) * from;
+  const rounded = (absNum + to / 2n) / to;
+  return Number(sign * rounded);
 }
 
 /** Format integer minor units into localized currency string (e.g. "₦150,000.00"). */

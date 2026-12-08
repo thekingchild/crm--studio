@@ -967,9 +967,16 @@ export interface SalesPipelineReportDto {
   }>;
 }
 
+const CSV_FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/;
+const PURE_SIGNED_NUMBER_RE = /^[+-]?\d+(?:\.\d+)?$/;
+
 export function escapeCsvCell(value: string | number | boolean | null | undefined): string {
   if (value === null || value === undefined) return '';
-  const str = String(value);
+  let str = String(value);
+  // Neutralize OWASP CSV/Spreadsheet Formula Injection while keeping pure numeric literals intact
+  if (typeof value === 'string' && CSV_FORMULA_TRIGGER_RE.test(str) && !PURE_SIGNED_NUMBER_RE.test(str.trim())) {
+    str = `'${str}`;
+  }
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

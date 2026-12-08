@@ -11,6 +11,7 @@ import {
   type NotificationTemplateDto,
   type WhatsappConfigDto,
 } from '@crm-studio/shared';
+import { SafeHtml } from '../../components/SafeHtml.js';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
@@ -830,7 +831,7 @@ export function NotificationSettingsSection() {
                     </div>
                     {previewOut.subject && <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 13 }}>Subject: {previewOut.subject}</div>}
                     {previewOut.bodyHtml && activeTpl.channel === 'email' ? (
-                      <div style={{ fontSize: 12.5 }} dangerouslySetInnerHTML={{ __html: previewOut.bodyHtml }} />
+                      <SafeHtml style={{ fontSize: 12.5 }} html={previewOut.bodyHtml} />
                     ) : (
                       <div style={{ fontSize: 12.5, whiteSpace: 'pre-wrap' }}>{previewOut.bodyText}</div>
                     )}

@@ -116,6 +116,7 @@ export class MetaWhatsAppProvider implements WhatsAppProviderAdapter {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(primaryBody),
+      signal: AbortSignal.timeout(15_000),
     });
 
     const primaryData = (await primaryRes.json().catch(() => ({}))) as {
@@ -142,6 +143,7 @@ export class MetaWhatsAppProvider implements WhatsAppProviderAdapter {
           method: 'POST',
           headers: { Authorization: `Bearer ${config.accessToken}` },
           body: form,
+          signal: AbortSignal.timeout(20_000),
         });
         const uploadData = (await uploadRes.json().catch(() => ({}))) as { id?: string };
         if (uploadRes.ok && uploadData.id) {
@@ -168,6 +170,7 @@ export class MetaWhatsAppProvider implements WhatsAppProviderAdapter {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(docPayload),
+          signal: AbortSignal.timeout(15_000),
         });
         const docData = (await docRes.json().catch(() => ({}))) as { messages?: Array<{ id?: string }> };
         if (docRes.ok) {
@@ -184,7 +187,7 @@ export class MetaWhatsAppProvider implements WhatsAppProviderAdapter {
   }
 
   verifyWebhookSignature(rawBody: string, signatureHeader: string | undefined, appSecret: string): boolean {
-    if (!appSecret) return true;
+    if (!appSecret) return false;
     if (!signatureHeader || !signatureHeader.startsWith('sha256=')) return false;
     const providedHex = signatureHeader.slice('sha256='.length).trim();
     const expectedHex = createHmac('sha256', appSecret).update(rawBody, 'utf8').digest('hex');

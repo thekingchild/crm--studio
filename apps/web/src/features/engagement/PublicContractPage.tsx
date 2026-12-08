@@ -1,15 +1,9 @@
 import { Award, CheckCircle2, Download, Fingerprint, MessageSquare, Printer, ShieldCheck } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { formatMoney, type PublicContractPayload } from '@crm-studio/shared';
+import { SafeHtml } from '../../components/SafeHtml.js';
 import { SignaturePad } from '../../components/SignaturePad.js';
 import { apiFetch } from '../../lib/api.js';
-
-function sanitizeDisplayHtml(html: string): string {
-  return html
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript:/gi, '');
-}
 
 export function PublicContractPage({ token }: { token: string }) {
   const [payload, setPayload] = useState<PublicContractPayload | null>(null);
@@ -216,10 +210,7 @@ export function PublicContractPage({ token }: { token: string }) {
               </div>
             </div>
 
-            <div
-              style={{ marginTop: 22, fontSize: 14, lineHeight: 1.7 }}
-              dangerouslySetInnerHTML={{ __html: sanitizeDisplayHtml(contract.resolvedBodyHtml) }}
-            />
+            <SafeHtml style={{ marginTop: 22, fontSize: 14, lineHeight: 1.7 }} html={contract.resolvedBodyHtml} />
 
             {contract.terms && (
               <div style={{ marginTop: 20, padding: 14, borderRadius: 8, background: 'var(--surface-2)', fontSize: 13 }}>

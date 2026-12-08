@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
+import { queryKeys } from './queryKeys.js';
 
 export interface RealtimeUpdateEvent {
   id: string;
@@ -11,21 +12,33 @@ export interface RealtimeUpdateEvent {
   timestamp: string;
 }
 
-const CHANNEL_QUERY_PREFIXES: Record<RealtimeUpdateEvent['channel'], string[][]> = {
-  pm: [['workspace'], ['task-comments']],
-  crm: [['crm-customers'], ['crm-customer-360'], ['crm-leads-pipeline'], ['crm-expenses'], ['crm-time-entries'], ['crm-project-financials']],
-  billing: [['billing'], ['invoices'], ['estimates']],
-  payments: [['payments'], ['billing']],
-  engagement: [['proposals'], ['contracts'], ['project-discussions']],
-  helpdesk: [['helpdesk'], ['staff-tickets']],
-  notifications: [['workspace'], ['notifications']],
-  files: [['files'], ['workspace']],
+const CHANNEL_QUERY_PREFIXES: Record<RealtimeUpdateEvent['channel'], ReadonlyArray<readonly string[]>> = {
+  pm: [queryKeys.workspace.bootstrap, queryKeys.workspace.taskComments()],
+  crm: [
+    queryKeys.crm.customers,
+    queryKeys.crm.customer360(),
+    queryKeys.crm.leadsPipeline,
+    queryKeys.crm.expenses,
+    queryKeys.crm.timeEntries,
+    queryKeys.crm.projectFinancials,
+  ],
+  billing: [queryKeys.billing.all, queryKeys.crm.customer360(), queryKeys.crm.projectFinancials, queryKeys.reports.all],
+  payments: [queryKeys.payments.all, queryKeys.billing.all, queryKeys.crm.customer360(), queryKeys.reports.all],
+  engagement: [
+    queryKeys.engagement.proposals,
+    queryKeys.engagement.contracts,
+    queryKeys.engagement.projectDiscussions,
+    queryKeys.crm.customer360(),
+  ],
+  helpdesk: [queryKeys.helpdesk.all, queryKeys.helpdesk.staffTickets, queryKeys.helpdesk.kb],
+  notifications: [queryKeys.workspace.bootstrap, queryKeys.notifications.all],
+  files: [queryKeys.files.all, queryKeys.workspace.bootstrap],
 };
 
 /**
  * Connects to `/api/v1/events/stream` via Server-Sent Events (SSE) and automatically
  * invalidates matching TanStack Query caches whenever any teammate or background job
- * mutates data in the workspace.
+ * mutates data in the workspace. Re-syncs stale caches when recovering from reconnect or tab wake.
  */
 export function useRealtimeSync(enabled: boolean): { connected: boolean; lastEventAt: string | null } {
   const qc = useQueryClient();
@@ -38,15 +51,23 @@ export function useRealtimeSync(enabled: boolean): { connected: boolean; lastEve
       return;
     }
 
+    let hasConnectedOnce = false;
     const es = new EventSource('/api/v1/events/stream', { withCredentials: true });
 
-    const onConnected = () => setConnected(true);
+    const onConnected = () => {
+      setConnected(true);
+      // On reconnect after a drop, refresh active queries so missed events are reconciled
+      if (hasConnectedOnce) {
+        void qc.invalidateQueries({ queryKey: queryKeys.workspace.bootstrap });
+      }
+      hasConnectedOnce = true;
+    };
     const onError = () => setConnected(false);
     const onUpdate = (e: MessageEvent) => {
       try {
         const evt = JSON.parse(String(e.data)) as RealtimeUpdateEvent;
         setLastEventAt(evt.timestamp);
-        const prefixes = CHANNEL_QUERY_PREFIXES[evt.channel] ?? [['workspace']];
+        const prefixes = CHANNEL_QUERY_PREFIXES[evt.channel] ?? [queryKeys.workspace.bootstrap];
         for (const key of prefixes) {
           void qc.invalidateQueries({ queryKey: key });
         }

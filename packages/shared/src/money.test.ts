@@ -60,10 +60,18 @@ describe('money math', () => {
     expect(res.taxBreakdown.find(t => t.id === 'wht')?.amountMinor).toBe(-5_000);
   });
 
-  it('converts currencies cleanly using exchange rate micros without float drift', () => {
+  it('converts currencies cleanly using exchange rate micros without float drift or safe-integer overflow', () => {
     // 1 USD = 1,600 NGN -> fromRateMicros = 1_600_000_000 (relative to NGN base 1_000_000)
     const ngnMinor = convertMinorUnits(10_000, 1_600_000_000, 1_000_000); // $100 -> ₦160,000
     expect(ngnMinor).toBe(16_000_000);
     expect(convertMinorUnits(50_000, 1_000_000, 1_000_000)).toBe(50_000);
+
+    // Large amount that would overflow JS Number.MAX_SAFE_INTEGER (9.007e15) when multiplied by micros
+    // $100,000.00 = 10_000_000 cents; 10_000_000 * 1_600_000_000 = 1.6e16 > Number.MAX_SAFE_INTEGER!
+    expect(convertMinorUnits(10_000_000, 1_600_000_000, 1_000_000)).toBe(16_000_000_000);
+    // Negative amounts round symmetrically half-away-from-zero
+    expect(convertMinorUnits(-10_000_000, 1_600_000_000, 1_000_000)).toBe(-16_000_000_000);
+    expect(convertMinorUnits(1, 1_500_000, 1_000_000)).toBe(2);
+    expect(convertMinorUnits(-1, 1_500_000, 1_000_000)).toBe(-2);
   });
 });

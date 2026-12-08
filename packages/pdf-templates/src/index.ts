@@ -23,7 +23,7 @@ export async function renderHtmlToPdf(options: GotenbergPdfOptions): Promise<Uin
   form.append('marginRight', options.marginRight ?? '0.4');
 
   const endpoint = `${options.gotenbergUrl.replace(/\/$/, '')}/forms/chromium/convert/html`;
-  const response = await fetch(endpoint, { method: 'POST', body: form });
+  const response = await fetch(endpoint, { method: 'POST', body: form, signal: AbortSignal.timeout(30_000) });
   if (!response.ok) {
     const body = await response.text().catch(() => '');
     throw new Error(`Gotenberg PDF rendering failed (${response.status}): ${body}`);

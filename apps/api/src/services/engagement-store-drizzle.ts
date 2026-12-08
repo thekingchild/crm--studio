@@ -1,6 +1,7 @@
 import {
   and,
   asc,
+  contacts,
   contractRenewalAlerts,
   contracts,
   contractTemplates,
@@ -8,7 +9,9 @@ import {
   desc,
   documentComments,
   eq,
+  gt,
   inArray,
+  isNull,
   portalMagicLinks,
   portalSessions,
   portalTicketReplies,
@@ -16,6 +19,7 @@ import {
   projectDiscussions,
   proposals,
   proposalTemplates,
+  workspaces,
   type ContractRow,
   type DbClient,
   type ProposalRow,
@@ -106,29 +110,63 @@ export class DrizzleEngagementStore implements EngagementStore {
     workspaceId: string,
     customerId: string,
     doc: { number: string; title: string; date: string; expiryDate?: string; total?: string; startDate?: string; endDate?: string; value?: string },
+    preloaded?: {
+      workspaceName: string;
+      workspaceBrandColor: string;
+      branding: Awaited<ReturnType<BillingStore['getBillingBranding']>>;
+      customerRow?: typeof customers.$inferSelect;
+      primaryContact?: { firstName: string; lastName: string; email: string } | null;
+    },
   ): Promise<{
     ctx: MergeFieldContext;
     workspace: { name: string; brandColor: string; logoUrl: string | null; companyAddress: string; taxId: string; footerText: string };
     customer: { companyName: string; code: string; email: string; phone: string; taxId: string; billingAddress: Record<string, string> };
   }> {
-    const [detail, branding, boot] = await Promise.all([
-      this.crmStore.getCustomer360(workspaceId, customerId),
-      this.billingStore.getBillingBranding(workspaceId),
-      this.pmStore.getBootstrap(workspaceId, ''),
-    ]);
-    const cust = detail?.customer;
-    const primaryContact = detail?.contacts.find(c => c.isPrimary) ?? detail?.contacts[0];
-    const customer = {
-      companyName: cust?.companyName ?? 'Client',
-      code: cust?.code ?? 'CLI',
-      email: cust?.email ?? '',
-      phone: cust?.phone ?? '',
-      taxId: cust?.taxId ?? '',
-      billingAddress: (cust?.billingAddress ?? {}) as Record<string, string>,
-    };
+    let customer: { companyName: string; code: string; email: string; phone: string; taxId: string; billingAddress: Record<string, string> };
+    let primaryContact: { firstName: string; lastName: string; email: string } | null | undefined;
+    let workspaceName: string;
+    let workspaceBrandColor: string;
+    let branding: Awaited<ReturnType<BillingStore['getBillingBranding']>>;
+
+    if (preloaded) {
+      const cust = preloaded.customerRow;
+      customer = {
+        companyName: cust?.companyName ?? 'Client',
+        code: cust?.code ?? 'CLI',
+        email: cust?.email ?? '',
+        phone: cust?.phone ?? '',
+        taxId: cust?.taxId ?? '',
+        billingAddress: (cust?.billingAddressJson ?? {}) as Record<string, string>,
+      };
+      primaryContact = preloaded.primaryContact;
+      workspaceName = preloaded.workspaceName;
+      workspaceBrandColor = preloaded.workspaceBrandColor;
+      branding = preloaded.branding;
+    } else {
+      // Targeted 3-query fetch instead of 14-query pmStore.getBootstrap
+      const [detail, fetchedBranding, [wsRow]] = await Promise.all([
+        this.crmStore.getCustomer360(workspaceId, customerId),
+        this.billingStore.getBillingBranding(workspaceId),
+        this.db.select({ name: workspaces.name, brandColor: workspaces.brandColor }).from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1),
+      ]);
+      const cust = detail?.customer;
+      primaryContact = detail?.contacts.find(c => c.isPrimary) ?? detail?.contacts[0];
+      customer = {
+        companyName: cust?.companyName ?? 'Client',
+        code: cust?.code ?? 'CLI',
+        email: cust?.email ?? '',
+        phone: cust?.phone ?? '',
+        taxId: cust?.taxId ?? '',
+        billingAddress: (cust?.billingAddress ?? {}) as Record<string, string>,
+      };
+      workspaceName = wsRow?.name || 'CRM Studio';
+      workspaceBrandColor = wsRow?.brandColor || '#4b5bd6';
+      branding = fetchedBranding;
+    }
+
     const workspace = {
-      name: boot.workspace.name || 'CRM Studio',
-      brandColor: branding.brandColor || boot.workspace.brandColor || '#4b5bd6',
+      name: workspaceName || 'CRM Studio',
+      brandColor: branding.brandColor || workspaceBrandColor || '#4b5bd6',
       logoUrl: branding.logoUrl ?? null,
       companyAddress: branding.companyAddress || '',
       taxId: branding.taxId || '',
@@ -213,15 +251,30 @@ export class DrizzleEngagementStore implements EngagementStore {
     };
   }
 
-  private async mapContract(row: ContractRow, customerName?: string): Promise<ContractDto> {
-    const { ctx, customer } = await this.buildMergeContext(row.workspaceId, row.customerId, {
-      number: row.contractNumber,
-      title: row.title,
-      date: row.startDate,
-      startDate: row.startDate,
-      endDate: row.endDate ?? 'Open-ended',
-      value: formatContractValueForMerge(row.valueMinor, row.currency),
-    });
+  private async mapContract(
+    row: ContractRow,
+    customerName?: string,
+    preloaded?: {
+      workspaceName: string;
+      workspaceBrandColor: string;
+      branding: Awaited<ReturnType<BillingStore['getBillingBranding']>>;
+      customerRow?: typeof customers.$inferSelect;
+      primaryContact?: { firstName: string; lastName: string; email: string } | null;
+    },
+  ): Promise<ContractDto> {
+    const { ctx, customer } = await this.buildMergeContext(
+      row.workspaceId,
+      row.customerId,
+      {
+        number: row.contractNumber,
+        title: row.title,
+        date: row.startDate,
+        startDate: row.startDate,
+        endDate: row.endDate ?? 'Open-ended',
+        value: formatContractValueForMerge(row.valueMinor, row.currency),
+      },
+      preloaded,
+    );
     return {
       id: row.id,
       customerId: row.customerId,
@@ -1099,16 +1152,39 @@ export class DrizzleEngagementStore implements EngagementStore {
     if (filters?.customerId) conditions.push(eq(contracts.customerId, filters.customerId));
     if (filters?.status) conditions.push(eq(contracts.status, filters.status));
 
-    const [rows, custRows] = await Promise.all([
+    const [rows, custRows, contactRows, [wsRow], branding] = await Promise.all([
       this.db
         .select()
         .from(contracts)
         .where(and(...conditions))
         .orderBy(desc(contracts.createdAt)),
-      this.db.select({ id: customers.id, companyName: customers.companyName }).from(customers).where(eq(customers.workspaceId, workspaceId)),
+      this.db.select().from(customers).where(eq(customers.workspaceId, workspaceId)),
+      this.db.select().from(contacts).where(eq(contacts.workspaceId, workspaceId)).orderBy(desc(contacts.isPrimary), asc(contacts.firstName)),
+      this.db.select({ name: workspaces.name, brandColor: workspaces.brandColor }).from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1),
+      this.billingStore.getBillingBranding(workspaceId),
     ]);
-    const cMap = new Map(custRows.map(c => [c.id, c.companyName]));
-    return Promise.all(rows.map(r => this.mapContract(r, cMap.get(r.customerId) ?? 'Client')));
+    const custMap = new Map(custRows.map(c => [c.id, c]));
+    const primaryContactMap = new Map<string, { firstName: string; lastName: string; email: string }>();
+    for (const ct of contactRows) {
+      if (!primaryContactMap.has(ct.customerId)) {
+        primaryContactMap.set(ct.customerId, { firstName: ct.firstName, lastName: ct.lastName, email: ct.email });
+      }
+    }
+    const workspaceName = wsRow?.name || 'CRM Studio';
+    const workspaceBrandColor = wsRow?.brandColor || '#4b5bd6';
+
+    return Promise.all(
+      rows.map(r => {
+        const custRow = custMap.get(r.customerId);
+        return this.mapContract(r, custRow?.companyName ?? 'Client', {
+          workspaceName,
+          workspaceBrandColor,
+          branding,
+          customerRow: custRow,
+          primaryContact: primaryContactMap.get(r.customerId) ?? null,
+        });
+      }),
+    );
   }
 
   async getContract(workspaceId: string, contractId: string): Promise<ContractDto | null> {
@@ -1676,17 +1752,21 @@ export class DrizzleEngagementStore implements EngagementStore {
   }
 
   async consumePortalMagicLink(tokenHash: string): Promise<StoredPortalMagicLink | null> {
-    const [row] = await this.db.select().from(portalMagicLinks).where(eq(portalMagicLinks.tokenHash, tokenHash)).limit(1);
-    if (!row || row.usedAt || row.expiresAt.getTime() <= Date.now()) return null;
-    const [upd] = await this.db.update(portalMagicLinks).set({ usedAt: new Date() }).where(eq(portalMagicLinks.id, row.id)).returning();
-    const final = upd ?? row;
+    // Atomic single-statement consumption eliminates TOCTOU concurrent redemption race
+    const now = new Date();
+    const [consumed] = await this.db
+      .update(portalMagicLinks)
+      .set({ usedAt: now })
+      .where(and(eq(portalMagicLinks.tokenHash, tokenHash), isNull(portalMagicLinks.usedAt), gt(portalMagicLinks.expiresAt, now)))
+      .returning();
+    if (!consumed) return null;
     return {
-      id: final.id,
-      workspaceId: final.workspaceId,
-      contactId: final.contactId,
-      tokenHash: final.tokenHash,
-      expiresAt: final.expiresAt.toISOString(),
-      usedAt: final.usedAt?.toISOString() ?? null,
+      id: consumed.id,
+      workspaceId: consumed.workspaceId,
+      contactId: consumed.contactId,
+      tokenHash: consumed.tokenHash,
+      expiresAt: consumed.expiresAt.toISOString(),
+      usedAt: consumed.usedAt?.toISOString() ?? null,
     };
   }
 

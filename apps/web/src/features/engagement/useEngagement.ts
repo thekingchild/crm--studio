@@ -13,6 +13,7 @@ import type {
 } from '@crm-studio/shared';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
+import { queryKeys } from '../../lib/queryKeys.js';
 
 export function useProposals(filters?: { customerId?: string; status?: string }) {
   const qs = new URLSearchParams();
@@ -154,9 +155,10 @@ export function useEngagementMutations() {
     onSuccess: () => {
       invalidateProposals();
       invalidateContracts();
-      void qc.invalidateQueries({ queryKey: ['invoices'] });
-      void qc.invalidateQueries({ queryKey: ['estimates'] });
-      void qc.invalidateQueries({ queryKey: ['workspace'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.billing.invoices });
+      void qc.invalidateQueries({ queryKey: queryKeys.billing.estimates });
+      void qc.invalidateQueries({ queryKey: queryKeys.workspace.bootstrap });
+      void qc.invalidateQueries({ queryKey: queryKeys.crm.customer360() });
       toast('Proposal converted successfully');
     },
     onError: (e: Error) => toast(e.message),
@@ -245,7 +247,7 @@ export function useEngagementMutations() {
     mutationFn: ({ contactId, body }: { contactId: string; body: { portalEnabled: boolean; password?: string; permissions?: Record<string, boolean> } }) =>
       apiFetch<{ contact: ContactDto }>(`/api/v1/contacts/${contactId}/portal`, { method: 'PUT', body: JSON.stringify(body) }),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['customer-360'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.crm.customer360() });
       toast('Client portal access updated');
     },
     onError: (e: Error) => toast(e.message),
@@ -263,7 +265,7 @@ export function useEngagementMutations() {
     mutationFn: ({ projectId, body }: { projectId: string; body: Record<string, boolean> }) =>
       apiFetch(`/api/v1/projects/${projectId}/portal-visibility`, { method: 'PATCH', body: JSON.stringify(body) }),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['workspace'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.workspace.bootstrap });
       toast('Project portal visibility updated');
     },
     onError: (e: Error) => toast(e.message),

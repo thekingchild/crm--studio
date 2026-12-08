@@ -64,6 +64,7 @@ export interface GatewayWebhookEvent {
   rawEventType: string;
   reference: string;
   providerTransactionId?: string;
+  refundId?: string;
   amountMinor?: number;
   feeMinor?: number;
   currency?: string;
@@ -147,6 +148,7 @@ export class PaystackGatewayAdapter implements PaymentGatewayAdapter {
           ...(input.metadata ?? {}),
         },
       }),
+      signal: AbortSignal.timeout(15_000),
     });
 
     const json = (await res.json().catch(() => ({}))) as {
@@ -177,6 +179,7 @@ export class PaystackGatewayAdapter implements PaymentGatewayAdapter {
       headers: {
         authorization: `Bearer ${creds.secretKey}`,
       },
+      signal: AbortSignal.timeout(15_000),
     });
 
     const json = (await res.json().catch(() => ({}))) as {
@@ -216,34 +219,48 @@ export class PaystackGatewayAdapter implements PaymentGatewayAdapter {
   async verifyWebhook(creds: GatewayCredentials, input: GatewayWebhookVerifyInput): Promise<GatewayWebhookEvent> {
     const signature = getHeader(input.headers, 'x-paystack-signature') || '';
     const signingSecret = creds.webhookSecret || creds.secretKey;
-    const rawPayload = JSON.parse(input.rawBody || '{}') as Record<string, unknown>;
-    const rawEventType = String(rawPayload.event || '');
-    const data = (rawPayload.data ?? {}) as Record<string, unknown>;
 
     if (!signature || !signingSecret) {
       return {
         valid: false,
         webhookEventId: '',
         eventType: 'ignored',
-        rawEventType,
+        rawEventType: '',
         reference: '',
-        rawPayload,
+        rawPayload: {},
       };
     }
 
+    // Verify HMAC signature BEFORE parsing JSON to avoid unauthenticated JSON.parse exceptions
     const expected = createHmac('sha512', signingSecret).update(input.rawBody, 'utf8').digest('hex');
     const valid = safeEqualStrings(signature.toLowerCase(), expected.toLowerCase());
-
     if (!valid) {
       return {
         valid: false,
         webhookEventId: '',
         eventType: 'ignored',
-        rawEventType,
+        rawEventType: '',
         reference: '',
-        rawPayload,
+        rawPayload: {},
       };
     }
+
+    let rawPayload: Record<string, unknown>;
+    try {
+      rawPayload = JSON.parse(input.rawBody || '{}') as Record<string, unknown>;
+    } catch {
+      return {
+        valid: false,
+        webhookEventId: '',
+        eventType: 'ignored',
+        rawEventType: '',
+        reference: '',
+        rawPayload: {},
+      };
+    }
+
+    const rawEventType = String(rawPayload.event || '');
+    const data = (rawPayload.data ?? {}) as Record<string, unknown>;
 
     if (rawEventType === 'charge.success') {
       const ref = String(data.reference || '');
@@ -273,6 +290,7 @@ export class PaystackGatewayAdapter implements PaymentGatewayAdapter {
         rawEventType,
         reference: ref,
         providerTransactionId: txId,
+        refundId,
         amountMinor: Math.round(Number(data.amount ?? 0)),
         currency: String(data.currency || 'NGN').toUpperCase(),
         rawPayload,
@@ -307,6 +325,7 @@ export class PaystackGatewayAdapter implements PaymentGatewayAdapter {
         currency: input.currency.toUpperCase(),
         merchant_note: input.reason || 'Refund initiated via CRM Studio',
       }),
+      signal: AbortSignal.timeout(15_000),
     });
 
     const json = (await res.json().catch(() => ({}))) as {
@@ -361,6 +380,7 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
           title: 'CRM Studio Invoice Payment',
         },
       }),
+      signal: AbortSignal.timeout(15_000),
     });
 
     const json = (await res.json().catch(() => ({}))) as {
@@ -394,6 +414,7 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
       headers: {
         authorization: `Bearer ${creds.secretKey}`,
       },
+      signal: AbortSignal.timeout(15_000),
     });
 
     const json = (await res.json().catch(() => ({}))) as {
@@ -434,20 +455,35 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
   async verifyWebhook(creds: GatewayCredentials, input: GatewayWebhookVerifyInput): Promise<GatewayWebhookEvent> {
     const signature = getHeader(input.headers, 'verif-hash') || '';
     const expectedSecret = creds.webhookSecret || '';
-    const rawPayload = JSON.parse(input.rawBody || '{}') as Record<string, unknown>;
-    const rawEventType = String(rawPayload.event || rawPayload['event.type'] || '');
-    const data = (rawPayload.data ?? {}) as Record<string, unknown>;
 
+    // Verify verif-hash secret BEFORE parsing JSON
     if (!signature || !expectedSecret || !safeEqualStrings(signature, expectedSecret)) {
       return {
         valid: false,
         webhookEventId: '',
         eventType: 'ignored',
-        rawEventType,
+        rawEventType: '',
         reference: '',
-        rawPayload,
+        rawPayload: {},
       };
     }
+
+    let rawPayload: Record<string, unknown>;
+    try {
+      rawPayload = JSON.parse(input.rawBody || '{}') as Record<string, unknown>;
+    } catch {
+      return {
+        valid: false,
+        webhookEventId: '',
+        eventType: 'ignored',
+        rawEventType: '',
+        reference: '',
+        rawPayload: {},
+      };
+    }
+
+    const rawEventType = String(rawPayload.event || rawPayload['event.type'] || '');
+    const data = (rawPayload.data ?? {}) as Record<string, unknown>;
 
     const currency = String(data.currency || 'NGN').toUpperCase();
     const ref = String(data.tx_ref || data.flw_ref || '');
@@ -492,6 +528,7 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
         rawEventType,
         reference: ref,
         providerTransactionId: String(data.transaction_id ?? txId),
+        refundId: txId,
         amountMinor: toMinorUnits(Number(data.amount_refunded ?? data.amount ?? 0), currency),
         currency,
         rawPayload,
@@ -527,6 +564,7 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
         amount: fromMinorUnits(input.amountMinor, currency),
         comments: input.reason || 'Refund initiated via CRM Studio',
       }),
+      signal: AbortSignal.timeout(15_000),
     });
 
     const json = (await res.json().catch(() => ({}))) as {

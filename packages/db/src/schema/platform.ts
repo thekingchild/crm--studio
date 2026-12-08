@@ -43,6 +43,7 @@ export const idempotencyKeys = pgTable(
   table => [
     uniqueIndex('idempotency_keys_ws_key_method_path_uidx').on(table.workspaceId, table.idempotencyKey, table.method, table.path),
     index('idempotency_keys_workspace_idx').on(table.workspaceId),
+    index('idempotency_keys_expires_idx').on(table.expiresAt),
   ],
 );
 

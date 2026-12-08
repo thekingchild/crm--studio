@@ -6,6 +6,8 @@ import {
   eq,
   notificationDeliveryLogs,
   notificationTemplates,
+  or,
+  sql,
   whatsappConfigs,
   type DbClient,
   type EmailProviderConfigRow,
@@ -538,7 +540,16 @@ export class DrizzleNotificationStore implements NotificationStore {
   }
 
   async findDeliveryLogByProviderMessageId(providerMessageId: string): Promise<DeliveryLogWithPayload | null> {
-    const [row] = await this.db.select().from(notificationDeliveryLogs).where(eq(notificationDeliveryLogs.providerMessageId, providerMessageId)).limit(1);
+    const [row] = await this.db
+      .select()
+      .from(notificationDeliveryLogs)
+      .where(
+        or(
+          eq(notificationDeliveryLogs.providerMessageId, providerMessageId),
+          sql`${notificationDeliveryLogs.metadataJson}->>'documentMessageId' = ${providerMessageId}`,
+        ),
+      )
+      .limit(1);
     return row ? mapLogRow(row) : null;
   }
 

@@ -1,8 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   and,
   asc,
   cannedReplies,
+  contacts,
+  customers,
   desc,
   emailPipingConfigs,
   eq,
@@ -12,6 +14,7 @@ import {
   kbCategories,
   portalTicketReplies,
   portalTickets,
+  sql,
   ticketDepartments,
   type CannedReplyRow,
   type DbClient,
@@ -1388,14 +1391,37 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     for (const row of rows) {
       if (!row.enabled) continue;
       const expected = this.decryptSafe(row.webhookSecretEnc);
-      if (expected && expected === secret) return row.workspaceId;
+      if (!expected) continue;
+      const a = Buffer.from(expected, 'utf8');
+      const b = Buffer.from(secret, 'utf8');
+      if (a.length === b.length && timingSafeEqual(a, b)) return row.workspaceId;
     }
     return null;
   }
 
-  private async hydrateTicketRow(t: PortalTicketRow, replies: PortalTicketReplyRow[], excludeInternal = false): Promise<HelpdeskTicketDto> {
-    const detail = await this.crmStore.getCustomer360(t.workspaceId, t.customerId).catch(() => null);
-    const contact = t.contactId ? (detail?.contacts.find(c => c.id === t.contactId) ?? null) : null;
+  private async hydrateTicketRow(
+    t: PortalTicketRow,
+    replies: PortalTicketReplyRow[],
+    excludeInternal = false,
+    preloaded?: {
+      customerName?: string;
+      customerEmail?: string | null;
+      contactName?: string | null;
+      contactEmail?: string | null;
+    },
+  ): Promise<HelpdeskTicketDto> {
+    let customerName = preloaded?.customerName;
+    let contactName = preloaded?.contactName ?? null;
+    let contactEmail = preloaded?.contactEmail ?? preloaded?.customerEmail ?? null;
+
+    if (!preloaded) {
+      const detail = await this.crmStore.getCustomer360(t.workspaceId, t.customerId).catch(() => null);
+      const contact = t.contactId ? (detail?.contacts.find(c => c.id === t.contactId) ?? null) : null;
+      customerName = detail?.customer.companyName ?? 'Customer';
+      contactName = contact ? `${contact.firstName} ${contact.lastName}`.trim() : null;
+      contactEmail = contact?.email ?? detail?.customer.email ?? null;
+    }
+
     const mappedReplies: HelpdeskTicketReplyDto[] = replies
       .filter(r => (!excludeInternal ? true : !r.isInternal))
       .map(r => ({
@@ -1423,10 +1449,10 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       id: t.id,
       ticketNumber: t.ticketNumber,
       customerId: t.customerId,
-      customerName: detail?.customer.companyName ?? 'Customer',
+      customerName: customerName ?? 'Customer',
       contactId: t.contactId,
-      contactName: contact ? `${contact.firstName} ${contact.lastName}`.trim() : null,
-      contactEmail: contact?.email ?? detail?.customer.email ?? null,
+      contactName,
+      contactEmail,
       projectId: t.projectId,
       departmentId: t.departmentId,
       department: t.department,
@@ -1494,23 +1520,52 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       ? rows.filter(r => r.subject.toLowerCase().includes(q) || r.ticketNumber.toLowerCase().includes(q) || r.description.toLowerCase().includes(q))
       : rows;
     if (filtered.length === 0) return [];
-    const replyRows = await this.db
-      .select()
-      .from(portalTicketReplies)
-      .where(
-        inArray(
-          portalTicketReplies.ticketId,
-          filtered.map(r => r.id),
-        ),
-      )
-      .orderBy(asc(portalTicketReplies.createdAt));
+    const customerIds = [...new Set(filtered.map(r => r.customerId))];
+    const contactIds = [...new Set(filtered.map(r => r.contactId).filter((id): id is string => Boolean(id)))];
+    const [replyRows, custRows, contactRows] = await Promise.all([
+      this.db
+        .select()
+        .from(portalTicketReplies)
+        .where(
+          inArray(
+            portalTicketReplies.ticketId,
+            filtered.map(r => r.id),
+          ),
+        )
+        .orderBy(asc(portalTicketReplies.createdAt)),
+      customerIds.length > 0
+        ? this.db
+            .select({ id: customers.id, companyName: customers.companyName, email: customers.email })
+            .from(customers)
+            .where(and(eq(customers.workspaceId, workspaceId), inArray(customers.id, customerIds)))
+        : Promise.resolve([]),
+      contactIds.length > 0
+        ? this.db
+            .select({ id: contacts.id, firstName: contacts.firstName, lastName: contacts.lastName, email: contacts.email })
+            .from(contacts)
+            .where(and(eq(contacts.workspaceId, workspaceId), inArray(contacts.id, contactIds)))
+        : Promise.resolve([]),
+    ]);
     const replyMap = new Map<string, PortalTicketReplyRow[]>();
     for (const rr of replyRows) {
       const list = replyMap.get(rr.ticketId) ?? [];
       list.push(rr);
       replyMap.set(rr.ticketId, list);
     }
-    return Promise.all(filtered.map(r => this.hydrateTicketRow(r, replyMap.get(r.id) ?? [], Boolean(filter?.excludeInternalReplies))));
+    const custMap = new Map(custRows.map(c => [c.id, c]));
+    const contactMap = new Map(contactRows.map(c => [c.id, c]));
+    return Promise.all(
+      filtered.map(r => {
+        const cust = custMap.get(r.customerId);
+        const ct = r.contactId ? contactMap.get(r.contactId) : undefined;
+        return this.hydrateTicketRow(r, replyMap.get(r.id) ?? [], Boolean(filter?.excludeInternalReplies), {
+          customerName: cust?.companyName ?? 'Customer',
+          customerEmail: cust?.email ?? null,
+          contactName: ct ? `${ct.firstName} ${ct.lastName}`.trim() : null,
+          contactEmail: ct?.email ?? cust?.email ?? null,
+        });
+      }),
+    );
   }
 
   async getTicket(workspaceId: string, ticketId: string, opts?: { excludeInternalReplies?: boolean }): Promise<HelpdeskTicketDto | null> {
@@ -1807,7 +1862,7 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     if (opts?.incrementViews) {
       const [inc] = await this.db
         .update(kbArticles)
-        .set({ viewCount: row.viewCount + 1 })
+        .set({ viewCount: sql`${kbArticles.viewCount} + 1` })
         .where(eq(kbArticles.id, row.id))
         .returning();
       if (inc) finalRow = inc;

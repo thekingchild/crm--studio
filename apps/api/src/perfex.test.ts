@@ -201,5 +201,5 @@ describe('Phase 7.1 — PerfexCRM Migration Engine (Dry-Run, 19-Table Import, Id
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 });

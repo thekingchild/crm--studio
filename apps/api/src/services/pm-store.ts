@@ -6,11 +6,13 @@ import {
   desc,
   eq,
   files,
+  inArray,
   notifications,
   projectMembers,
   projectMilestones,
   projects,
   roles,
+  sql,
   subtasks,
   taskComments,
   tasks,
@@ -173,9 +175,7 @@ export class DrizzlePmStore implements PmStore {
       memberRows,
       roleRows,
       teamRows,
-      teamMemberRows,
       projectRows,
-      projectMemberRows,
       milestoneRows,
       taskRows,
       subtaskRows,
@@ -188,9 +188,7 @@ export class DrizzlePmStore implements PmStore {
       this.db.select().from(users).where(eq(users.workspaceId, workspaceId)).orderBy(asc(users.name)),
       this.db.select().from(roles).where(eq(roles.workspaceId, workspaceId)),
       this.db.select().from(teams).where(eq(teams.workspaceId, workspaceId)).orderBy(asc(teams.name)),
-      this.db.select().from(teamMembers),
       this.db.select().from(projects).where(eq(projects.workspaceId, workspaceId)).orderBy(asc(projects.sortOrder), asc(projects.createdAt)),
-      this.db.select().from(projectMembers),
       this.db.select().from(projectMilestones).where(eq(projectMilestones.workspaceId, workspaceId)).orderBy(asc(projectMilestones.sortOrder)),
       this.db.select().from(tasks).where(eq(tasks.workspaceId, workspaceId)).orderBy(asc(tasks.sortOrder), desc(tasks.createdAt)),
       this.db.select().from(subtasks).where(eq(subtasks.workspaceId, workspaceId)).orderBy(asc(subtasks.sortOrder)),
@@ -208,6 +206,14 @@ export class DrizzlePmStore implements PmStore {
     ]);
 
     if (!ws) throw new Error('Workspace not found');
+
+    // Scope join-table lookups strictly to this workspace's teams and projects (no cross-tenant full-table scan)
+    const teamIds = teamRows.map(t => t.id);
+    const projectIds = projectRows.map(p => p.id);
+    const [teamMemberRows, projectMemberRows] = await Promise.all([
+      teamIds.length > 0 ? this.db.select().from(teamMembers).where(inArray(teamMembers.teamId, teamIds)) : Promise.resolve([]),
+      projectIds.length > 0 ? this.db.select().from(projectMembers).where(inArray(projectMembers.projectId, projectIds)) : Promise.resolve([]),
+    ]);
 
     const roleMap = new Map(roleRows.map(r => [r.id, r]));
     const commentCountByTask = new Map<string, number>();
@@ -572,15 +578,15 @@ export class DrizzlePmStore implements PmStore {
       labels: string[];
     },
   ): Promise<PmTaskDto | null> {
+    // Atomically increment project sequence counter to prevent duplicate task keys under concurrency
     const [proj] = await this.db
-      .select()
-      .from(projects)
+      .update(projects)
+      .set({ seqCounter: sql`${projects.seqCounter} + 1` })
       .where(and(eq(projects.id, input.projectId), eq(projects.workspaceId, workspaceId)))
-      .limit(1);
+      .returning({ id: projects.id, key: projects.key, seqCounter: projects.seqCounter });
     if (!proj) return null;
 
-    const nextSeq = proj.seqCounter + 1;
-    await this.db.update(projects).set({ seqCounter: nextSeq }).where(eq(projects.id, proj.id));
+    const nextSeq = proj.seqCounter;
 
     const [t] = await this.db
       .insert(tasks)

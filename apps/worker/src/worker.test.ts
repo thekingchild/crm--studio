@@ -8,17 +8,29 @@ import {
   documentLineItems,
   documentNumberingConfigs,
   emailPipingConfigs,
+  emailProviderConfigs,
   invoices,
+  migrationJobs,
   notificationDeliveryLogs,
   portalTicketReplies,
   portalTickets,
   recurringInvoices,
   taxRates,
   ticketDepartments,
+  webhookDeliveries,
+  webhookEndpoints,
   type DbClient,
 } from '@crm-studio/db';
 import { extractTicketNumber, parseRawEmailMessage, processImapPipingJob, type ImapClient, type ImapMessage } from './imap-poller.js';
-import { processContractRenewalsJob, processOverdueInvoicesJob, processRecurringScanJob, type NotificationQueueHooks } from './index.js';
+import {
+  processContractRenewalsJob,
+  processEmailNotificationJob,
+  processOutgoingWebhookJob,
+  processOverdueInvoicesJob,
+  processPerfexMigrationJob,
+  processRecurringScanJob,
+  type NotificationQueueHooks,
+} from './index.js';
 
 /** Minimal Drizzle-compatible query mock for deterministic unit testing of worker jobs without live Postgres. */
 function createMockDb(seed: Record<string, unknown[]>) {
@@ -43,10 +55,14 @@ function createMockDb(seed: Record<string, unknown[]>) {
   register(contracts, 'contracts');
   register(contractRenewalAlerts, 'contractRenewalAlerts');
   register(notificationDeliveryLogs, 'notificationDeliveryLogs');
+  register(emailProviderConfigs, 'emailProviderConfigs');
   register(emailPipingConfigs, 'emailPipingConfigs');
   register(portalTickets, 'portalTickets');
   register(portalTicketReplies, 'portalTicketReplies');
   register(ticketDepartments, 'ticketDepartments');
+  register(webhookDeliveries, 'webhookDeliveries');
+  register(webhookEndpoints, 'webhookEndpoints');
+  register(migrationJobs, 'migrationJobs');
 
   const db = {
     select: () => ({
@@ -87,7 +103,7 @@ function createMockDb(seed: Record<string, unknown[]>) {
 }
 
 describe('CRM Studio Background Worker Execution', () => {
-  it('parses RFC 822 plain, HTML, and multipart MIME messages and extracts ticket numbers', () => {
+  it('parses RFC 822 plain, HTML, and multipart MIME messages and extracts ticket numbers', async () => {
     expect(extractTicketNumber('Re: [#TKT-00042] Cannot download PDF')).toBe('TKT-00042');
     expect(extractTicketNumber('New billing inquiry')).toBeNull();
 
@@ -109,7 +125,7 @@ describe('CRM Studio Background Worker Execution', () => {
       '--bnd123--',
     ].join('\r\n');
 
-    const parsed = parseRawEmailMessage(rawMultipart);
+    const parsed = await parseRawEmailMessage(rawMultipart);
     expect(parsed.fromEmail).toBe('ada@client.test');
     expect(parsed.fromName).toBe('Ada Client');
     expect(parsed.subject).toBe('Re: [TKT-00019] Invoice adjustment');
@@ -344,5 +360,103 @@ describe('CRM Studio Background Worker Execution', () => {
     expect(seenUids).toEqual(['101', '102']);
     expect((inserted.get(portalTicketReplies) ?? []).length).toBe(1);
     expect(((inserted.get(portalTickets) ?? [])[0] as { ticketNumber: string }).ticketNumber).toBe('TKT-00002');
+  });
+
+  it('delivers SMTP via nodemailer sender, blocks webhook SSRF & retries non-2xx, and refuses no-op Perfex migration jobs', async () => {
+    // 1. SMTP email invokes smtpSender instead of silently faking "sent"
+    const smtpCalls: Array<{ host: string; to: string; subject: string }> = [];
+    const { db: emailDb } = createMockDb({
+      notificationDeliveryLogs: [
+        {
+          id: 'log-smtp-1',
+          workspaceId: 'ws-1',
+          recipient: 'client@acme.test',
+          subject: 'Invoice Ready',
+          bodyPreview: 'Your invoice is ready',
+          attempts: 0,
+          payloadJson: { to: 'client@acme.test', subject: 'Invoice Ready', html: '<p>Ready</p>', text: 'Ready' },
+        },
+      ],
+      emailProviderConfigs: [
+        {
+          id: 'ecfg-1',
+          workspaceId: 'ws-1',
+          provider: 'smtp',
+          enabled: true,
+          fromName: 'CRM Studio',
+          fromEmail: 'billing@crm.test',
+          smtpHost: 'smtp.example.com',
+          smtpPort: 587,
+          smtpSecure: false,
+          smtpUser: 'mailer',
+          smtpPassEnc: null,
+        },
+      ],
+    });
+    const smtpRes = await processEmailNotificationJob(
+      emailDb,
+      { workspaceId: 'ws-1', logId: 'log-smtp-1' },
+      'test-key',
+      fetch,
+      async opts => {
+        smtpCalls.push({ host: opts.host, to: opts.to, subject: opts.subject });
+        return { messageId: '<smtp-real-123@example.com>' };
+      },
+    );
+    expect(smtpRes.status).toBe('sent');
+    expect(smtpRes.providerMessageId).toBe('<smtp-real-123@example.com>');
+    expect(smtpCalls).toEqual([{ host: 'smtp.example.com', to: 'client@acme.test', subject: 'Invoice Ready' }]);
+
+    // 2. Outgoing webhook blocks private SSRF target and throws on HTTP 500 for BullMQ retry
+    const { db: hookDb } = createMockDb({
+      webhookDeliveries: [
+        {
+          id: 'del-ssrf',
+          workspaceId: 'ws-1',
+          endpointId: 'ep-ssrf',
+          eventType: 'invoice.paid',
+          eventId: 'evt_1',
+          payloadJson: { ok: true },
+          attempts: 0,
+          maxAttempts: 5,
+        },
+      ],
+      webhookEndpoints: [
+        {
+          id: 'ep-ssrf',
+          workspaceId: 'ws-1',
+          url: 'http://127.0.0.1:4000/internal',
+          secretEnc: null,
+          isActive: true,
+          failureCount: 0,
+          lastTriggeredAt: null,
+        },
+      ],
+    });
+    await expect(
+      processOutgoingWebhookJob(hookDb, { workspaceId: 'ws-1', deliveryId: 'del-ssrf' }, 'test-key', async () => new Response('ok')),
+    ).rejects.toThrow(/SSRF_BLOCKED/);
+
+    // 3. Perfex migration worker fails loudly without API credentials instead of faking completed
+    const { db: migDb, updated: migUpdated } = createMockDb({
+      migrationJobs: [{ id: 'mig-1', workspaceId: 'ws-1', status: 'running' }],
+    });
+    await expect(
+      processPerfexMigrationJob(migDb, { workspaceId: 'ws-1', jobId: 'mig-1', sourceType: 'sql_dump' }, 'http://api:4000'),
+    ).rejects.toThrow(/missing API credentials/i);
+    expect(migUpdated.get(migrationJobs)?.[0]).toMatchObject({ status: 'failed' });
+
+    // 4. mailparser decodes RFC 2047 UTF-8 headers & quoted-printable UTF-8 cleanly
+    const utf8Mime = [
+      'From: =?UTF-8?B?QWRhIEzDvHY=?= <ada@client.test>',
+      'Subject: =?UTF-8?Q?Invoice_=E2=82=AC500?=',
+      'Content-Type: text/plain; charset=utf-8',
+      'Content-Transfer-Encoding: quoted-printable',
+      '',
+      'Total due is =E2=82=AC500.',
+    ].join('\r\n');
+    const parsedUtf8 = await parseRawEmailMessage(utf8Mime);
+    expect(parsedUtf8.subject).toBe('Invoice €500');
+    expect(parsedUtf8.bodyText).toContain('€500');
   });
 });

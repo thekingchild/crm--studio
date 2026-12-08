@@ -1,4 +1,4 @@
-import { randomBytes, scryptSync } from 'node:crypto';
+import { hash as argon2Hash } from '@node-rs/argon2';
 import { eq } from 'drizzle-orm';
 import { PERMISSIONS } from '@crm-studio/shared';
 import { createDb } from './client.js';
@@ -17,10 +17,13 @@ import {
   workspaces,
 } from './schema/index.js';
 
-function hashPassword(password: string): string {
-  const salt = randomBytes(16).toString('hex');
-  const hash = scryptSync(password, salt, 64).toString('hex');
-  return `scrypt:${salt}:${hash}`;
+async function hashPassword(password: string): Promise<string> {
+  return argon2Hash(password, {
+    algorithm: 2 as const, // Argon2id (numeric literal for isolatedModules compatibility)
+    memoryCost: 19_456,
+    timeCost: 2,
+    parallelism: 1,
+  });
 }
 
 function isoOffset(daysOffset: number): string {
@@ -113,7 +116,7 @@ async function seed() {
     const adminRole = roleByKey.admin!;
     const memberRole = roleByKey.member!;
 
-    const defaultPasswordHash = hashPassword(process.env.SEED_ADMIN_PASSWORD || 'Admin@12345!');
+    const defaultPasswordHash = await hashPassword(process.env.SEED_ADMIN_PASSWORD || 'Admin@12345!');
 
     const userRows = await db
       .insert(users)

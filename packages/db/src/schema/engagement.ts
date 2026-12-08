@@ -1,8 +1,22 @@
-import { bigint, boolean, date, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import {
+  bigint,
+  boolean,
+  date,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+  type AnyPgColumn,
+} from 'drizzle-orm/pg-core';
 import type { ProposalBlock, TaxBreakdownEntry } from '@crm-studio/shared';
 import { estimates, invoices } from './billing.js';
 import { users, workspaces } from './core.js';
 import { contacts, customers, leads } from './crm.js';
+import { ticketDepartments } from './operations.js';
 import { projects, tasks } from './pm.js';
 
 export const proposalTemplates = pgTable(
@@ -69,7 +83,7 @@ export const proposals = pgTable(
     declineReason: text('decline_reason'),
     convertedEstimateId: uuid('converted_estimate_id').references(() => estimates.id, { onDelete: 'set null' }),
     convertedInvoiceId: uuid('converted_invoice_id').references(() => invoices.id, { onDelete: 'set null' }),
-    convertedContractId: uuid('converted_contract_id'),
+    convertedContractId: uuid('converted_contract_id').references((): AnyPgColumn => contracts.id, { onDelete: 'set null' }),
     convertedProjectId: uuid('converted_project_id').references(() => projects.id, { onDelete: 'set null' }),
     sentAt: timestamp('sent_at', { withTimezone: true }),
     viewedAt: timestamp('viewed_at', { withTimezone: true }),
@@ -259,7 +273,7 @@ export const portalTickets = pgTable(
       .references(() => customers.id, { onDelete: 'cascade' }),
     contactId: uuid('contact_id').references(() => contacts.id, { onDelete: 'set null' }),
     projectId: uuid('project_id').references(() => projects.id, { onDelete: 'set null' }),
-    departmentId: uuid('department_id'),
+    departmentId: uuid('department_id').references((): AnyPgColumn => ticketDepartments.id, { onDelete: 'set null' }),
     assignedToId: uuid('assigned_to_id').references(() => users.id, { onDelete: 'set null' }),
     linkedTaskId: uuid('linked_task_id').references(() => tasks.id, { onDelete: 'set null' }),
     ticketNumber: text('ticket_number').notNull(),
@@ -283,6 +297,7 @@ export const portalTickets = pgTable(
     uniqueIndex('portal_tickets_workspace_number_uidx').on(table.workspaceId, table.ticketNumber),
     index('portal_tickets_workspace_idx').on(table.workspaceId),
     index('portal_tickets_customer_idx').on(table.customerId),
+    index('portal_tickets_assigned_idx').on(table.assignedToId),
   ],
 );
 

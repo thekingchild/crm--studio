@@ -336,42 +336,51 @@ export class DrizzleCrmStore implements CrmStore {
     const pCounts = new Map<string, number>();
     for (const p of projRows) if (p.customerId) pCounts.set(p.customerId, (pCounts.get(p.customerId) ?? 0) + 1);
 
-    return custRows.map(c => {
-      const cf = { ...(c.customFieldsJson ?? {}) };
-      const joinedDate =
-        typeof cf.__joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(cf.__joinedDate) ? cf.__joinedDate : c.createdAt.toISOString().slice(0, 10);
-      delete cf.__joinedDate;
-      return {
-        id: c.id,
-        type: c.type as CustomerType,
-        companyName: c.companyName,
-        code: c.code,
-        email: c.email,
-        phone: c.phone,
-        whatsappPhone: c.whatsappPhone,
-        website: c.website,
-        taxId: c.taxId,
-        currency: c.currency,
-        groupId: c.groupId,
-        billingAddress: c.billingAddressJson as AddressDto,
-        shippingAddress: c.shippingAddressJson as AddressDto,
-        notes: c.notes,
-        status: c.status as CustomerStatus,
-        joinedDate,
-        customFields: cf,
-        contactCount: cCounts.get(c.id) ?? 0,
-        projectCount: pCounts.get(c.id) ?? 0,
-        createdAt: c.createdAt.toISOString(),
-      };
-    });
+    return custRows.map(c => this.mapCustomerRow(c, cCounts.get(c.id) ?? 0, pCounts.get(c.id) ?? 0));
+  }
+
+  private mapCustomerRow(c: typeof customers.$inferSelect, contactCount: number, projectCount: number): CustomerDto {
+    const rawCf = (c.customFieldsJson ?? {}) as Record<string, unknown>;
+    const legacyJoined =
+      typeof rawCf.__joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawCf.__joinedDate)
+        ? rawCf.__joinedDate
+        : null;
+    const joinedDate = c.joinedDate ?? legacyJoined ?? c.createdAt.toISOString().slice(0, 10);
+    const cf: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rawCf)) {
+      if (k !== '__joinedDate') cf[k] = v;
+    }
+    return {
+      id: c.id,
+      type: c.type as CustomerType,
+      companyName: c.companyName,
+      code: c.code,
+      email: c.email,
+      phone: c.phone,
+      whatsappPhone: c.whatsappPhone,
+      website: c.website,
+      taxId: c.taxId,
+      currency: c.currency,
+      groupId: c.groupId,
+      billingAddress: c.billingAddressJson as AddressDto,
+      shippingAddress: c.shippingAddressJson as AddressDto,
+      notes: c.notes,
+      status: c.status as CustomerStatus,
+      joinedDate,
+      customFields: cf,
+      contactCount,
+      projectCount,
+      createdAt: c.createdAt.toISOString(),
+    };
   }
 
   async getCustomer360(workspaceId: string, customerId: string): Promise<Customer360Payload | null> {
-    const all = await this.listCustomers(workspaceId);
-    const customer = all.find(c => c.id === customerId);
-    if (!customer) return null;
-
-    const [contactRows, vaultRows, projRows, expRows, actRows] = await Promise.all([
+    const [[custRow], contactRows, vaultRows, projRows, expRows, actRows] = await Promise.all([
+      this.db
+        .select()
+        .from(customers)
+        .where(and(eq(customers.workspaceId, workspaceId), eq(customers.id, customerId)))
+        .limit(1),
       this.db
         .select()
         .from(contacts)
@@ -398,6 +407,8 @@ export class DrizzleCrmStore implements CrmStore {
         .orderBy(desc(activityLogs.createdAt))
         .limit(30),
     ]);
+    if (!custRow) return null;
+    const customer = this.mapCustomerRow(custRow, contactRows.length, projRows.length);
 
     return {
       customer,
@@ -465,6 +476,11 @@ export class DrizzleCrmStore implements CrmStore {
   }
 
   async createCustomer(workspaceId: string, actorId: string, input: Partial<CustomerDto> & { companyName: string }): Promise<CustomerDto> {
+    const joinedDateVal =
+      typeof input.joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.joinedDate) ? input.joinedDate : null;
+    const cleanCf: Record<string, unknown> = { ...(input.customFields ?? {}) };
+    delete cleanCf.__joinedDate;
+
     const [c] = await this.db
       .insert(customers)
       .values({
@@ -483,10 +499,8 @@ export class DrizzleCrmStore implements CrmStore {
         shippingAddressJson: (input.shippingAddress ?? {}) as Record<string, string>,
         notes: input.notes ?? '',
         status: input.status ?? 'active',
-        customFieldsJson: {
-          ...(input.customFields ?? {}),
-          ...(input.joinedDate ? { __joinedDate: input.joinedDate } : {}),
-        },
+        joinedDate: joinedDateVal,
+        customFieldsJson: cleanCf,
       })
       .returning();
     if (!c) throw new Error('Failed to create customer');
@@ -501,40 +515,12 @@ export class DrizzleCrmStore implements CrmStore {
       metadataJson: { name: c.companyName, code: c.code },
     });
 
-    const createdCf = { ...(c.customFieldsJson ?? {}) };
-    const createdJoinedDate =
-      typeof createdCf.__joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(createdCf.__joinedDate)
-        ? createdCf.__joinedDate
-        : c.createdAt.toISOString().slice(0, 10);
-    delete createdCf.__joinedDate;
-
-    return {
-      id: c.id,
-      type: c.type as CustomerType,
-      companyName: c.companyName,
-      code: c.code,
-      email: c.email,
-      phone: c.phone,
-      whatsappPhone: c.whatsappPhone,
-      website: c.website,
-      taxId: c.taxId,
-      currency: c.currency,
-      groupId: c.groupId,
-      billingAddress: c.billingAddressJson as AddressDto,
-      shippingAddress: c.shippingAddressJson as AddressDto,
-      notes: c.notes,
-      status: c.status as CustomerStatus,
-      joinedDate: createdJoinedDate,
-      customFields: createdCf,
-      contactCount: 0,
-      projectCount: 0,
-      createdAt: c.createdAt.toISOString(),
-    };
+    return this.mapCustomerRow(c, 0, 0);
   }
 
   async updateCustomer(workspaceId: string, customerId: string, patch: Partial<CustomerDto>): Promise<CustomerDto | null> {
     let nextCustomFields: Record<string, unknown> | undefined;
-    if (patch.customFields !== undefined || patch.joinedDate !== undefined) {
+    if (patch.customFields !== undefined) {
       const [existing] = await this.db
         .select({ customFieldsJson: customers.customFieldsJson })
         .from(customers)
@@ -543,10 +529,20 @@ export class DrizzleCrmStore implements CrmStore {
       if (!existing) return null;
       nextCustomFields = {
         ...(existing.customFieldsJson ?? {}),
-        ...(patch.customFields ?? {}),
-        ...(patch.joinedDate !== undefined ? { __joinedDate: patch.joinedDate } : {}),
+        ...patch.customFields,
       };
+      delete nextCustomFields.__joinedDate;
     }
+
+    const joinedDatePatch =
+      patch.joinedDate !== undefined
+        ? {
+            joinedDate:
+              typeof patch.joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(patch.joinedDate)
+                ? patch.joinedDate
+                : null,
+          }
+        : {};
 
     const [c] = await this.db
       .update(customers)
@@ -565,14 +561,24 @@ export class DrizzleCrmStore implements CrmStore {
         ...(patch.shippingAddress !== undefined ? { shippingAddressJson: patch.shippingAddress as Record<string, string> } : {}),
         ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
         ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...joinedDatePatch,
         ...(nextCustomFields !== undefined ? { customFieldsJson: nextCustomFields } : {}),
         updatedAt: new Date(),
       })
       .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
       .returning();
     if (!c) return null;
-    const list = await this.listCustomers(workspaceId);
-    return list.find(x => x.id === c.id) ?? null;
+    const [cRows, pRows] = await Promise.all([
+      this.db
+        .select({ id: contacts.id })
+        .from(contacts)
+        .where(and(eq(contacts.workspaceId, workspaceId), eq(contacts.customerId, c.id))),
+      this.db
+        .select({ id: projects.id })
+        .from(projects)
+        .where(and(eq(projects.workspaceId, workspaceId), eq(projects.customerId, c.id))),
+    ]);
+    return this.mapCustomerRow(c, cRows.length, pRows.length);
   }
 
   async deleteCustomer(workspaceId: string, customerId: string): Promise<boolean> {
@@ -605,6 +611,7 @@ export class DrizzleCrmStore implements CrmStore {
         workspaceId,
         customerId,
         ...restInput,
+        email: restInput.email.trim().toLowerCase(),
         ...(portalPermissions ? { portalPermissionsJson: portalPermissions } : {}),
       })
       .returning();
@@ -1605,32 +1612,7 @@ export class DrizzleCrmStore implements CrmStore {
       .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
       .limit(1);
     if (!c) return null;
-    const cf = { ...(c.customFieldsJson ?? {}) };
-    const joinedDate =
-      typeof cf.__joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(cf.__joinedDate) ? cf.__joinedDate : c.createdAt.toISOString().slice(0, 10);
-    delete cf.__joinedDate;
-    return {
-      id: c.id,
-      type: c.type as CustomerType,
-      companyName: c.companyName,
-      code: c.code,
-      email: c.email,
-      phone: c.phone,
-      whatsappPhone: c.whatsappPhone,
-      website: c.website,
-      taxId: c.taxId,
-      currency: c.currency,
-      groupId: c.groupId,
-      billingAddress: c.billingAddressJson as AddressDto,
-      shippingAddress: c.shippingAddressJson as AddressDto,
-      notes: c.notes,
-      status: c.status as CustomerStatus,
-      joinedDate,
-      customFields: cf,
-      contactCount: 0,
-      projectCount: 0,
-      createdAt: c.createdAt.toISOString(),
-    };
+    return this.mapCustomerRow(c, 0, 0);
   }
 
   async markTimeEntriesBilled(workspaceId: string, entryIds: string[], invoiceId: string): Promise<TimeEntryDto[]> {

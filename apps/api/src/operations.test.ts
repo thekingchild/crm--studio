@@ -582,4 +582,120 @@ describe('Phase 6 — Notifications (Email + Meta WhatsApp), Helpdesk/KB & Repor
 
     expect(setupBody.user.id).toBeTruthy();
   });
+
+  it('converts foreign-currency invoices, payments, and expenses into workspace base currency across financial reports', async () => {
+    const env = loadEnv({
+      NODE_ENV: 'test',
+      APP_URL: 'https://studio.crm.test',
+      ENCRYPTION_KEY: 'fx-report-test-encryption-key-32b!',
+    });
+    const app = createApp({ env });
+
+    const setupRes = await app.request('/api/v1/auth/setup', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        workspaceName: 'FX Studio',
+        defaultCurrency: 'NGN',
+        timezone: 'Africa/Lagos',
+        adminName: 'Amina CFO',
+        adminEmail: 'amina@fxstudio.test',
+        password: 'Password123!',
+      }),
+    });
+    expect(setupRes.status).toBe(201);
+    const cookie = extractCookie(setupRes);
+    const authHeaders = { 'content-type': 'application/json', cookie };
+
+    // Configure USD exchange rate: 1 USD = 1,500 NGN (1_500_000_000 micros)
+    const currRes = await app.request('/api/v1/billing/currencies', {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        code: 'USD',
+        name: 'US Dollar',
+        symbol: '$',
+        exchangeRateMicros: 1_500_000_000,
+        isBase: false,
+      }),
+    });
+    expect(currRes.status).toBe(200);
+
+    const custRes = await app.request('/api/v1/customers', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ companyName: 'Global Client Inc', email: 'ap@global.test', currency: 'USD' }),
+    });
+    expect(custRes.status).toBe(201);
+    const { customer } = (await custRes.json()) as { customer: { id: string } };
+
+    // Create a $100.00 (10_000 cents) USD invoice -> equals ₦150,000.00 (15_000_000 kobo)
+    const invRes = await app.request('/api/v1/invoices', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        customerId: customer.id,
+        currency: 'USD',
+        exchangeRateMicros: 1_500_000_000,
+        status: 'sent',
+        issueDate: '2026-10-01',
+        dueDate: '2026-10-15',
+        items: [{ name: 'Advisory Retainer', quantity: 1, unitPriceMinor: 10_000, taxRateIds: [] }],
+      }),
+    });
+    expect(invRes.status).toBe(201);
+    const { invoice } = (await invRes.json()) as { invoice: { id: string; totalMinor: number } };
+    expect(invoice.totalMinor).toBe(10_000);
+
+    // Create a $20.00 (2_000 cents) USD expense -> equals ₦30,000.00 (3_000_000 kobo)
+    const expRes = await app.request('/api/v1/expenses', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        customerId: customer.id,
+        title: 'Cloud Hosting',
+        amountMinor: 2_000,
+        currency: 'USD',
+        expenseDate: '2026-10-05',
+      }),
+    });
+    expect(expRes.status).toBe(201);
+
+    // Revenue & MRR report converts USD invoice into NGN base currency
+    const revRes = await app.request('/api/v1/reports/revenue-mrr?from=2026-01-01&to=2026-12-31', { headers: authHeaders });
+    expect(revRes.status).toBe(200);
+    const { report: rev } = (await revRes.json()) as { report: { currency: string; totals: { invoicedMinor: number } } };
+    expect(rev.currency).toBe('NGN');
+    expect(rev.totals.invoicedMinor).toBe(15_000_000);
+
+    // AR Aging report converts USD outstanding balance into NGN
+    const arRes = await app.request('/api/v1/reports/ar-aging?asOfDate=2026-10-20', { headers: authHeaders });
+    expect(arRes.status).toBe(200);
+    const { report: ar } = (await arRes.json()) as { report: { totals: { totalOutstandingMinor: number } } };
+    expect(ar.totals.totalOutstandingMinor).toBe(15_000_000);
+
+    // Record a $100.00 manual payment and verify P&L converts both income & expense to NGN
+    const payRes = await app.request('/api/v1/payments/manual', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        invoiceId: invoice.id,
+        amountMinor: 10_000,
+        method: 'bank_transfer',
+        paymentDate: '2026-10-10',
+        reference: 'WIRE-USD-001',
+      }),
+    });
+    expect(payRes.status).toBe(201);
+
+    const pnlRes = await app.request('/api/v1/reports/income-expenses?from=2026-01-01&to=2026-12-31', { headers: authHeaders });
+    expect(pnlRes.status).toBe(200);
+    const { report: pnl } = (await pnlRes.json()) as {
+      report: { currency: string; totals: { incomeMinor: number; expensesMinor: number; netProfitMinor: number } };
+    };
+    expect(pnl.currency).toBe('NGN');
+    expect(pnl.totals.incomeMinor).toBe(15_000_000);
+    expect(pnl.totals.expensesMinor).toBe(3_000_000);
+    expect(pnl.totals.netProfitMinor).toBe(12_000_000);
+  });
 });

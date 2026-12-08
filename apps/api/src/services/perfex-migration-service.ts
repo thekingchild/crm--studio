@@ -638,7 +638,7 @@ export class PerfexMigrationService {
             workspaceId,
             roleId: asNum(row.admin) === 1 && adminRole ? adminRole.id : memberRole.id,
             email,
-            passwordHash: hashPassword(`PerfexMigrated#${randomUUID().slice(0, 8)}`),
+            passwordHash: await hashPassword(`PerfexMigrated#${randomUUID().slice(0, 8)}`),
             name,
             title: 'Imported Staff',
             status: asNum(row.active, 1) === 1 ? 'active' : 'deactivated',
@@ -1496,7 +1496,7 @@ export class PerfexMigrationService {
       const fileRows = dataset.tables.files ?? [];
       let filesImported = 0;
       let filesSkipped = 0;
-      const zipEntries = input.uploadsZipBase64 ? extractZipEntries(Buffer.from(input.uploadsZipBase64, 'base64')) : [];
+      const zipEntries = input.uploadsZipBase64 ? await extractZipEntries(Buffer.from(input.uploadsZipBase64, 'base64')) : [];
       const zipByBasename = new Map(zipEntries.map(e => [path.basename(e.filename).toLowerCase(), e]));
 
       for (const row of fileRows) {

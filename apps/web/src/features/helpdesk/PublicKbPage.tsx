@@ -1,6 +1,7 @@
 import { ArrowLeft, BookOpen, ExternalLink, Search, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { APP_NAME, type KbArticleDto, type KbCategoryDto } from '@crm-studio/shared';
+import { SafeHtml } from '../../components/SafeHtml.js';
 import { apiFetch } from '../../lib/api.js';
 
 export function PublicKbPage({ initialSlug }: { initialSlug?: string }) {
@@ -100,7 +101,7 @@ export function PublicKbPage({ initialSlug }: { initialSlug?: string }) {
                   {activeArticle.summary}
                 </p>
               )}
-              <div style={{ fontSize: 14.5, lineHeight: 1.7, color: 'var(--text)' }} dangerouslySetInnerHTML={{ __html: activeArticle.bodyHtml }} />
+              <SafeHtml style={{ fontSize: 14.5, lineHeight: 1.7, color: 'var(--text)' }} html={activeArticle.bodyHtml} />
 
               <div
                 style={{

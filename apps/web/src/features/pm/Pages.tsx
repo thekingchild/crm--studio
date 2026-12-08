@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { QRCodeSVG } from 'qrcode.react';
 import {
   Activity,
   Archive,
@@ -1038,14 +1039,24 @@ export function SettingsPage({
                 ) : totpSecret ? (
                   <form onSubmit={confirmTotp} className="col" style={{ gap: 12, maxWidth: 460 }}>
                     <p style={{ margin: 0, fontSize: 13, color: 'var(--text-2)' }}>
-                      Add this Base32 key in your authenticator app, then enter the 6-digit code to activate:
+                      Scan this QR code in your authenticator app (Google Authenticator, 1Password, Authy) or enter the Base32 key manually, then enter the 6-digit code to activate:
                     </p>
-                    <code style={{ padding: 10, borderRadius: 6, background: 'var(--surface-2)', userSelect: 'all' }}>{totpSecret}</code>
                     {totpUri && (
-                      <span className="faint" style={{ fontSize: 11.5, wordBreak: 'break-all' }}>
-                        {totpUri}
-                      </span>
+                      <div
+                        style={{
+                          background: '#ffffff',
+                          padding: 12,
+                          borderRadius: 8,
+                          border: '1px solid var(--border)',
+                          width: 'fit-content',
+                        }}
+                      >
+                        <QRCodeSVG value={totpUri} size={160} level="M" />
+                      </div>
                     )}
+                    <code style={{ padding: 10, borderRadius: 6, background: 'var(--surface-2)', userSelect: 'all', fontSize: 12.5 }}>
+                      {totpSecret}
+                    </code>
                     <div className="row" style={{ gap: 8 }}>
                       <input
                         className="input"

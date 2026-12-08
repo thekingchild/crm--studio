@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
+import { streamSSE } from 'hono/streaming';
 import { createRequireAuth, extractSessionToken, SESSION_COOKIE_NAME, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import { inferRealtimeChannel, type RealtimeEventBus } from '../services/realtime-bus.js';
@@ -19,11 +20,10 @@ export function createRealtimeBroadcastMiddleware(authService: AuthService, bus:
     const channel = inferRealtimeChannel(c.req.path);
     if (!channel) return;
 
-    const token = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'));
+    const token = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'), c.req.header('x-api-key'));
     if (!token) return;
 
-    const session = await authService.resolveSession(token).catch(() => null);
-    if (!session) {
+    if (token.startsWith('crm_live_')) {
       const apiKeyRes = await authService.resolveApiKeySession(token).catch(() => null);
       if (!apiKeyRes) return;
       bus.publish({
@@ -35,6 +35,9 @@ export function createRealtimeBroadcastMiddleware(authService: AuthService, bus:
       });
       return;
     }
+
+    const session = await authService.resolveSession(token).catch(() => null);
+    if (!session) return;
 
     bus.publish({
       workspaceId: session.workspace.id,
@@ -48,7 +51,7 @@ export function createRealtimeBroadcastMiddleware(authService: AuthService, bus:
 
 /**
  * Authenticated Server-Sent Events (SSE) endpoint (`GET /api/v1/events/stream`)
- * pushing workspace updates in real time to connected browser clients.
+ * using Hono's standard `streamSSE` helper with `Last-Event-ID` reconnect replay and abort cleanup.
  */
 export function createRealtimeRoutes(authService: AuthService, bus: RealtimeEventBus) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
@@ -57,52 +60,75 @@ export function createRealtimeRoutes(authService: AuthService, bus: RealtimeEven
 
   router.get('/events/stream', c => {
     const { workspace, user } = c.get('auth');
-    const encoder = new TextEncoder();
-    let unsubscribe: (() => void) | null = null;
-    let heartbeat: ReturnType<typeof setInterval> | null = null;
+    const lastEventId = c.req.header('last-event-id')?.trim() || c.req.query('lastEventId')?.trim() || '';
 
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        const send = (eventName: string, payload: unknown) => {
-          try {
-            controller.enqueue(encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`));
-          } catch {
-            /* stream already closed */
-          }
-        };
+    c.header('X-Accel-Buffering', 'no');
+    c.header('Cache-Control', 'no-cache, no-transform');
 
-        send('connected', {
+    return streamSSE(c, async stream => {
+      let closed = false;
+      let unsubscribe: (() => void) | null = null;
+      let heartbeat: ReturnType<typeof setInterval> | null = null;
+
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (heartbeat) {
+          clearInterval(heartbeat);
+          heartbeat = null;
+        }
+        if (unsubscribe) {
+          unsubscribe();
+          unsubscribe = null;
+        }
+      };
+
+      stream.onAbort(cleanup);
+
+      await stream.writeSSE({
+        event: 'connected',
+        data: JSON.stringify({
           workspaceId: workspace.id,
           userId: user.id,
           timestamp: new Date().toISOString(),
+        }),
+      });
+
+      // Replay any missed events when the client reconnects with Last-Event-ID
+      if (lastEventId) {
+        for (const missed of bus.getEventsSince(workspace.id, lastEventId)) {
+          if (closed) break;
+          await stream.writeSSE({
+            id: missed.id,
+            event: 'update',
+            data: JSON.stringify(missed),
+          });
+        }
+      }
+
+      unsubscribe = bus.subscribe(workspace.id, evt => {
+        if (closed) return;
+        void stream
+          .writeSSE({
+            id: evt.id,
+            event: 'update',
+            data: JSON.stringify(evt),
+          })
+          .catch(cleanup);
+      });
+
+      heartbeat = setInterval(() => {
+        if (closed) return;
+        void stream.writeln(`: ping ${Date.now()}`).catch(cleanup);
+      }, 25_000);
+
+      // Keep the SSE stream alive until the client disconnects
+      await new Promise<void>(resolve => {
+        stream.onAbort(() => {
+          cleanup();
+          resolve();
         });
-
-        unsubscribe = bus.subscribe(workspace.id, evt => {
-          send('update', evt);
-        });
-
-        heartbeat = setInterval(() => {
-          try {
-            controller.enqueue(encoder.encode(`: ping ${Date.now()}\n\n`));
-          } catch {
-            if (heartbeat) clearInterval(heartbeat);
-          }
-        }, 25_000);
-      },
-      cancel() {
-        if (heartbeat) clearInterval(heartbeat);
-        if (unsubscribe) unsubscribe();
-      },
-    });
-
-    return new Response(stream, {
-      status: 200,
-      headers: {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
-        Connection: 'keep-alive',
-        'X-Accel-Buffering': 'no',
-      },
+      });
     });
   });
 

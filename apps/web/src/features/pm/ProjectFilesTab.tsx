@@ -3,6 +3,7 @@ import { Download, Paperclip, Trash2, Upload } from 'lucide-react';
 import { useRef, type ChangeEvent } from 'react';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
+import { queryKeys } from '../../lib/queryKeys.js';
 
 interface ProjectFileItem {
   id: string;
@@ -38,8 +39,8 @@ export function ProjectFilesTab({ projectId }: { projectId: string }) {
       return json.file!;
     },
     onSuccess: f => {
-      void qc.invalidateQueries({ queryKey: ['files', projectId] });
-      void qc.invalidateQueries({ queryKey: ['workspace', 'bootstrap'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.files.byProject(projectId) });
+      void qc.invalidateQueries({ queryKey: queryKeys.workspace.bootstrap });
       toast(`Uploaded ${f.name}`);
     },
     onError: err => toast(err instanceof Error ? err.message : 'File upload failed'),
@@ -48,8 +49,8 @@ export function ProjectFilesTab({ projectId }: { projectId: string }) {
   const deleteMut = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/files/${id}`, { method: 'DELETE' }),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['files', projectId] });
-      void qc.invalidateQueries({ queryKey: ['workspace', 'bootstrap'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.files.byProject(projectId) });
+      void qc.invalidateQueries({ queryKey: queryKeys.workspace.bootstrap });
       toast('File deleted');
     },
   });

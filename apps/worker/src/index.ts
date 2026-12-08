@@ -1,8 +1,12 @@
-import { createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
+import { createDecipheriv, createHash, createHmac, hkdfSync, randomBytes } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { Queue, Worker, type Job } from 'bullmq';
-import { Redis } from 'ioredis';
+import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
+import { Queue, Worker, type ConnectionOptions, type Job } from 'bullmq';
+import ipaddr from 'ipaddr.js';
+import nodemailer from 'nodemailer';
 import {
   and,
   billingReminders,
@@ -589,6 +593,25 @@ export async function processPdfRenderJob(
     paperWidth: dims.paperWidth,
     paperHeight: dims.paperHeight,
   });
+
+  if (process.env.STORAGE_DRIVER === 's3' && process.env.S3_BUCKET) {
+    const s3 = new S3Client({
+      region: process.env.S3_REGION || 'auto',
+      endpoint: process.env.S3_ENDPOINT || undefined,
+      forcePathStyle: Boolean(process.env.S3_ENDPOINT),
+      credentials:
+        process.env.S3_ACCESS_KEY_ID && process.env.S3_SECRET_ACCESS_KEY
+          ? {
+              accessKeyId: process.env.S3_ACCESS_KEY_ID,
+              secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
+            }
+          : undefined,
+    });
+    const key = `pdfs/${data.cacheKey.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    await s3.send(new PutObjectCommand({ Bucket: process.env.S3_BUCKET, Key: key, Body: bytes, ContentType: 'application/pdf' }));
+    return { cachePath: `s3://${process.env.S3_BUCKET}/${key}`, bytes: bytes.byteLength };
+  }
+
   const dir = path.resolve(storageLocalDir, 'pdfs');
   await fs.mkdir(dir, { recursive: true });
   const cachePath = path.join(dir, data.cacheKey);
@@ -601,26 +624,133 @@ export interface NotificationJobData {
   logId: string;
 }
 
-function decryptSecretWorker(ciphertext: string | null, encryptionKey: string): string {
-  if (!ciphertext) return '';
+const HKDF_SECRET_INFO = Buffer.from('crm-studio:secret:v2', 'utf8');
+const WORKER_BLOCKED_HOSTS = new Set([
+  'localhost',
+  'localhost.localdomain',
+  'metadata.google.internal',
+  'metadata.goog',
+  'instance-data',
+  'postgres',
+  'redis',
+  'gotenberg',
+  'api',
+  'worker',
+  'web',
+]);
+
+function isPublicUnicastIp(rawIp: string): boolean {
+  const cleaned = rawIp.trim().replace(/^\[|\]$/g, '');
+  if (!ipaddr.isValid(cleaned)) return false;
   try {
-    const parts = ciphertext.split(':');
-    if (parts.length !== 4 || parts[0] !== 'aes256gcm') return '';
+    return ipaddr.process(cleaned).range() === 'unicast';
+  } catch {
+    return false;
+  }
+}
+
+async function assertSafeWorkerWebhookUrl(rawUrl: string, resolveDns: boolean): Promise<void> {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('SSRF_BLOCKED: Webhook URL must use http or https.');
+  }
+  if (process.env.NODE_ENV === 'production' && parsed.protocol !== 'https:') {
+    throw new Error('SSRF_BLOCKED: Webhook URL must use HTTPS in production.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('SSRF_BLOCKED: Webhook URL must not include credentials.');
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (
+    !host ||
+    WORKER_BLOCKED_HOSTS.has(host) ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    throw new Error(`SSRF_BLOCKED: Host "${host}" is not permitted.`);
+  }
+  const unbracketed = host.replace(/^\[|\]$/g, '');
+  if (ipaddr.isValid(unbracketed)) {
+    if (!isPublicUnicastIp(unbracketed)) {
+      throw new Error(`SSRF_BLOCKED: IP "${unbracketed}" is in a private or reserved range.`);
+    }
+    return;
+  }
+  if (!host.includes('.')) {
+    throw new Error(`SSRF_BLOCKED: Host "${host}" must be a fully qualified domain name.`);
+  }
+  if (!resolveDns) return;
+  const records = await lookup(host, { all: true, verbatim: true });
+  if (!records.length) throw new Error(`SSRF_BLOCKED: Host "${host}" did not resolve.`);
+  for (const rec of records) {
+    if (!isPublicUnicastIp(rec.address)) {
+      throw new Error(`SSRF_BLOCKED: Host "${host}" resolved to private IP "${rec.address}".`);
+    }
+  }
+}
+
+export function decryptSecretWorker(ciphertext: string | null, encryptionKey: string): string {
+  if (!ciphertext) return '';
+  const parts = ciphertext.split(':');
+  if (parts.length === 6 && parts[0] === 'aes256gcm' && parts[1] === 'v2') {
+    const [, , saltB64, ivB64, tagB64, dataB64] = parts;
+    const key = Buffer.from(hkdfSync('sha256', Buffer.from(encryptionKey, 'utf8'), Buffer.from(saltB64!, 'base64url'), HKDF_SECRET_INFO, 32));
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64!, 'base64url'));
+    decipher.setAuthTag(Buffer.from(tagB64!, 'base64url'));
+    return Buffer.concat([decipher.update(Buffer.from(dataB64!, 'base64url')), decipher.final()]).toString('utf8');
+  }
+  if (parts.length === 4 && parts[0] === 'aes256gcm') {
     const [, ivB64, tagB64, dataB64] = parts;
     const key = createHash('sha256').update(encryptionKey).digest();
     const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64!, 'base64url'));
     decipher.setAuthTag(Buffer.from(tagB64!, 'base64url'));
     return Buffer.concat([decipher.update(Buffer.from(dataB64!, 'base64url')), decipher.final()]).toString('utf8');
-  } catch {
-    return '';
   }
+  throw new Error('Unsupported encrypted payload format in worker');
 }
+
+export type WorkerSmtpSender = (opts: {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  from: string;
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+  attachments?: Array<{ filename: string; content: Buffer; contentType: string }>;
+}) => Promise<{ messageId: string }>;
+
+const defaultSmtpSender: WorkerSmtpSender = async opts => {
+  const transporter = nodemailer.createTransport({
+    host: opts.host,
+    port: opts.port,
+    secure: opts.secure || opts.port === 465,
+    auth: opts.user ? { user: opts.user, pass: opts.pass } : undefined,
+    connectionTimeout: 15_000,
+    greetingTimeout: 15_000,
+    socketTimeout: 20_000,
+  });
+  const info = await transporter.sendMail({
+    from: opts.from,
+    to: opts.to,
+    subject: opts.subject,
+    html: opts.html,
+    text: opts.text,
+    attachments: opts.attachments,
+  });
+  return { messageId: info.messageId || `smtp_${Date.now()}` };
+};
 
 export async function processEmailNotificationJob(
   db: DbClient,
   data: NotificationJobData,
   encryptionKey: string,
   fetchImpl: typeof fetch = fetch,
+  smtpSender: WorkerSmtpSender = defaultSmtpSender,
 ): Promise<{ status: string; providerMessageId?: string | null; error?: string }> {
   const [log] = await db
     .select()
@@ -650,47 +780,123 @@ export async function processEmailNotificationJob(
   };
 
   try {
-    let providerMessageId = `worker_email_${Date.now()}`;
+    let providerMessageId = '';
+    const recipient = payload.to || log.recipient;
+    const subject = payload.subject || log.subject;
+    const html = payload.html || log.bodyPreview;
+    const text = payload.text || log.bodyPreview;
+    const fromHeader = `${cfg.fromName} <${cfg.fromEmail}>`;
+
     if (cfg.provider === 'resend') {
       const apiKey = decryptSecretWorker(cfg.apiKeyEnc, encryptionKey);
       const res = await fetchImpl('https://api.resend.com/emails', {
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          from: `${cfg.fromName} <${cfg.fromEmail}>`,
-          to: [payload.to || log.recipient],
-          subject: payload.subject || log.subject,
-          html: payload.html || log.bodyPreview,
-          text: payload.text || log.bodyPreview,
+          from: fromHeader,
+          to: [recipient],
+          subject,
+          html,
+          text,
           attachments:
             payload.attachmentFilename && payload.attachmentBase64
               ? [{ filename: payload.attachmentFilename, content: payload.attachmentBase64, content_type: payload.attachmentContentType || 'application/pdf' }]
               : [],
         }),
+        signal: AbortSignal.timeout(15_000),
       });
       const json = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
       if (!res.ok) throw new Error(json.message || `Resend HTTP ${res.status}`);
-      if (json.id) providerMessageId = json.id;
+      providerMessageId = json.id || `resend_${Date.now()}`;
     } else if (cfg.provider === 'postmark') {
       const apiKey = decryptSecretWorker(cfg.apiKeyEnc, encryptionKey);
       const res = await fetchImpl('https://api.postmarkapp.com/email', {
         method: 'POST',
         headers: { 'X-Postmark-Server-Token': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
-          From: `${cfg.fromName} <${cfg.fromEmail}>`,
-          To: payload.to || log.recipient,
-          Subject: payload.subject || log.subject,
-          HtmlBody: payload.html || log.bodyPreview,
-          TextBody: payload.text || log.bodyPreview,
+          From: fromHeader,
+          To: recipient,
+          Subject: subject,
+          HtmlBody: html,
+          TextBody: text,
           Attachments:
             payload.attachmentFilename && payload.attachmentBase64
               ? [{ Name: payload.attachmentFilename, Content: payload.attachmentBase64, ContentType: payload.attachmentContentType || 'application/pdf' }]
               : [],
         }),
+        signal: AbortSignal.timeout(15_000),
       });
       const json = (await res.json().catch(() => ({}))) as { MessageID?: string; Message?: string };
       if (!res.ok) throw new Error(json.Message || `Postmark HTTP ${res.status}`);
-      if (json.MessageID) providerMessageId = json.MessageID;
+      providerMessageId = json.MessageID || `postmark_${Date.now()}`;
+    } else if (cfg.provider === 'smtp') {
+      if (!cfg.smtpHost) throw new Error('SMTP host is not configured');
+      const smtpPass = decryptSecretWorker(cfg.smtpPassEnc, encryptionKey);
+      const sent = await smtpSender({
+        host: cfg.smtpHost,
+        port: cfg.smtpPort || 587,
+        secure: Boolean(cfg.smtpSecure),
+        user: cfg.smtpUser || '',
+        pass: smtpPass,
+        from: fromHeader,
+        to: recipient,
+        subject,
+        html,
+        text,
+        attachments:
+          payload.attachmentFilename && payload.attachmentBase64
+            ? [
+                {
+                  filename: payload.attachmentFilename,
+                  content: Buffer.from(payload.attachmentBase64, 'base64'),
+                  contentType: payload.attachmentContentType || 'application/pdf',
+                },
+              ]
+            : undefined,
+      });
+      providerMessageId = sent.messageId;
+    } else if (cfg.provider === 'ses') {
+      const region = cfg.sesRegion || 'us-east-1';
+      const accessKeyId = cfg.sesAccessKeyId || '';
+      const secretAccessKey = decryptSecretWorker(cfg.sesSecretAccessKeyEnc, encryptionKey);
+      if (!accessKeyId || !secretAccessKey) {
+        throw new Error('AWS SES credentials are not configured');
+      }
+      const sesClient = new SESv2Client({
+        region,
+        credentials: { accessKeyId, secretAccessKey },
+        maxAttempts: 3,
+      });
+      const mimeTransporter = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' });
+      const compiled = await mimeTransporter.sendMail({
+        from: fromHeader,
+        to: recipient,
+        subject,
+        html,
+        text,
+        attachments:
+          payload.attachmentFilename && payload.attachmentBase64
+            ? [
+                {
+                  filename: payload.attachmentFilename,
+                  content: Buffer.from(payload.attachmentBase64, 'base64'),
+                  contentType: payload.attachmentContentType || 'application/pdf',
+                },
+              ]
+            : undefined,
+      });
+      const rawMime = Buffer.isBuffer(compiled.message) ? compiled.message : Buffer.from(String(compiled.message), 'utf8');
+      const sesRes = await sesClient.send(
+        new SendEmailCommand({
+          FromEmailAddress: fromHeader,
+          Destination: { ToAddresses: [recipient] },
+          Content: { Raw: { Data: new Uint8Array(rawMime) } },
+        }),
+        { abortSignal: AbortSignal.timeout(15_000) },
+      );
+      providerMessageId = sesRes.MessageId || `ses_${Date.now()}`;
+    } else {
+      throw new Error(`Unsupported email provider configured: ${String(cfg.provider)}`);
     }
 
     await db
@@ -789,6 +995,7 @@ export async function processWhatsappNotificationJob(
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
     });
     const json = (await res.json().catch(() => ({}))) as { messages?: Array<{ id?: string }>; error?: { message?: string } };
     if (!res.ok) throw new Error(json.error?.message || `Meta WhatsApp HTTP ${res.status}`);
@@ -853,8 +1060,11 @@ export async function processOutgoingWebhookJob(
   const attempts = delivery.attempts + 1;
 
   try {
+    await assertSafeWorkerWebhookUrl(ep.url, fetchImpl === fetch);
+
     const res = await fetchImpl(ep.url, {
       method: 'POST',
+      redirect: 'manual',
       headers: {
         'Content-Type': 'application/json',
         'User-Agent': 'CRM-Studio-Webhooks/1.0',
@@ -864,27 +1074,56 @@ export async function processOutgoingWebhookJob(
         'X-CRM-Signature-256': signature,
       },
       body: rawBody,
+      signal: AbortSignal.timeout(10_000),
     });
-    const bodyText = (await res.text().catch(() => '')).slice(0, 1000);
+
+    const isRedirect = res.status >= 300 && res.status < 400;
+    const succeeded = res.ok && !isRedirect;
+    const bodyText = isRedirect ? '' : (await res.text().catch(() => '')).slice(0, 1000);
+    const errorMessage = isRedirect ? `Webhook redirect blocked (HTTP ${res.status})` : succeeded ? null : `HTTP ${res.status}`;
+
     await db
       .update(webhookDeliveries)
       .set({
-        status: res.ok ? 'succeeded' : 'failed',
+        status: succeeded ? 'succeeded' : 'failed',
         statusCode: res.status,
         responseBody: bodyText,
-        errorMessage: res.ok ? null : `HTTP ${res.status}`,
+        errorMessage,
         attempts,
         signature,
-        deliveredAt: res.ok ? new Date() : null,
+        deliveredAt: succeeded ? new Date() : null,
+        nextRetryAt: !succeeded && attempts < delivery.maxAttempts ? new Date(Date.now() + Math.pow(2, attempts) * 60_000) : null,
         updatedAt: new Date(),
       })
       .where(eq(webhookDeliveries.id, delivery.id));
-    return { status: res.ok ? 'succeeded' : 'failed', statusCode: res.status };
+
+    await db
+      .update(webhookEndpoints)
+      .set({
+        lastStatusCode: res.status,
+        lastTriggeredAt: new Date(),
+        failureCount: succeeded ? 0 : (ep.failureCount ?? 0) + 1,
+        updatedAt: new Date(),
+      })
+      .where(eq(webhookEndpoints.id, ep.id));
+
+    if (!succeeded) {
+      // Throw so BullMQ schedules automatic exponential-backoff retries
+      throw new Error(errorMessage || `Webhook delivery failed with HTTP ${res.status}`);
+    }
+
+    return { status: 'succeeded', statusCode: res.status };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     await db
       .update(webhookDeliveries)
-      .set({ status: 'failed', errorMessage: msg, attempts, updatedAt: new Date() })
+      .set({
+        status: 'failed',
+        errorMessage: msg,
+        attempts,
+        nextRetryAt: attempts < delivery.maxAttempts ? new Date(Date.now() + Math.pow(2, attempts) * 60_000) : null,
+        updatedAt: new Date(),
+      })
       .where(eq(webhookDeliveries.id, delivery.id));
     throw err;
   }
@@ -897,34 +1136,66 @@ export async function processPerfexMigrationJob(
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ status: string; jobId?: string }> {
   const targetUrl = `${(data.apiUrl || fallbackApiUrl).replace(/\/+$/, '')}/api/v1/migrations/perfex/run`;
-  if (data.apiKey) {
-    const res = await fetchImpl(targetUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${data.apiKey}`,
-      },
-      body: JSON.stringify({
-        sourceType: data.sourceType,
-        sqlContent: data.sqlContent,
-        tablePrefix: data.tablePrefix,
-        fileName: data.fileName,
-        uploadsZipBase64: data.uploadsZipBase64,
-        async: false,
-      }),
-    });
-    const payload = (await res.json().catch(() => ({}))) as { job?: { id?: string; status?: string }; error?: string };
-    if (!res.ok) throw new Error(payload.error || `Perfex migration worker HTTP ${res.status}`);
-    return { status: payload.job?.status ?? 'completed', jobId: payload.job?.id };
+  if (!data.apiKey) {
+    const errMsg = 'Perfex migration worker job missing API credentials; refusing to mark migration completed without execution.';
+    if (data.jobId) {
+      await db
+        .update(migrationJobs)
+        .set({ status: 'failed', errorMessage: errMsg, completedAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(migrationJobs.workspaceId, data.workspaceId), eq(migrationJobs.id, data.jobId)));
+    }
+    throw new Error(errMsg);
   }
 
-  if (data.jobId) {
-    await db
-      .update(migrationJobs)
-      .set({ status: 'completed', completedAt: new Date(), updatedAt: new Date() })
-      .where(and(eq(migrationJobs.workspaceId, data.workspaceId), eq(migrationJobs.id, data.jobId)));
+  const res = await fetchImpl(targetUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${data.apiKey}`,
+    },
+    body: JSON.stringify({
+      sourceType: data.sourceType,
+      sqlContent: data.sqlContent,
+      tablePrefix: data.tablePrefix,
+      fileName: data.fileName,
+      uploadsZipBase64: data.uploadsZipBase64,
+      async: false,
+    }),
+    signal: AbortSignal.timeout(300_000),
+  });
+  const payload = (await res.json().catch(() => ({}))) as { job?: { id?: string; status?: string }; error?: string };
+  if (!res.ok) throw new Error(payload.error || `Perfex migration worker HTTP ${res.status}`);
+  return { status: payload.job?.status ?? 'completed', jobId: payload.job?.id };
+}
+
+function parseWorkerRedisConnection(redisUrl: string): ConnectionOptions {
+  const parsed = new URL(redisUrl);
+  const dbPath = parsed.pathname.replace(/^\//, '');
+  const db = dbPath ? Number.parseInt(dbPath, 10) : 0;
+  return {
+    host: parsed.hostname || '127.0.0.1',
+    port: parsed.port ? Number.parseInt(parsed.port, 10) : 6379,
+    username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
+    password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
+    db: Number.isFinite(db) ? db : 0,
+    tls: parsed.protocol === 'rediss:' ? {} : undefined,
+    maxRetriesPerRequest: null,
+    retryStrategy: (times: number) => Math.min(times * 250, 5000),
+  };
+}
+
+function assertWorkerProductionSecrets(encryptionKey: string): void {
+  if (process.env.NODE_ENV !== 'production') return;
+  const insecure =
+    !encryptionKey ||
+    encryptionKey.length < 32 ||
+    encryptionKey.includes('change-in-production') ||
+    encryptionKey.startsWith('changeme_');
+  if (insecure) {
+    throw new Error(
+      'CRITICAL: ENCRYPTION_KEY must be set to a strong >=32-character secret in production (matching the API service).',
+    );
   }
-  return { status: 'completed', jobId: data.jobId };
 }
 
 export function startWorkers() {
@@ -932,16 +1203,20 @@ export function startWorkers() {
   const databaseUrl = process.env.DATABASE_URL || 'postgresql://crmstudio:crmstudio_dev_pass@localhost:5432/crmstudio';
   const gotenbergUrl = process.env.GOTENBERG_URL || 'http://localhost:3000';
   const storageLocalDir = process.env.STORAGE_LOCAL_DIR || './data/storage';
-  const apiUrl = process.env.APP_URL || 'http://localhost:4000';
+  const publicAppUrl = process.env.APP_URL || 'http://localhost:8080';
+  const internalApiUrl = process.env.INTERNAL_API_URL || 'http://localhost:4000';
   const encryptionKey = process.env.ENCRYPTION_KEY || 'dev-encryption-key-change-in-production';
 
-  const connection = new Redis(redisUrl, { maxRetriesPerRequest: null });
+  assertWorkerProductionSecrets(encryptionKey);
+
+  // Pass plain ConnectionOptions so each BullMQ Worker & Queue owns its own isolated Redis connection
+  const connectionOptions = parseWorkerRedisConnection(redisUrl);
   const { db, queryClient } = createDb(databaseUrl);
 
-  const billingQueue = new Queue(QUEUE_NAMES.BILLING, { connection });
-  const helpdeskQueue = new Queue(QUEUE_NAMES.HELPDESK, { connection });
-  const emailQueue = new Queue(QUEUE_NAMES.EMAIL, { connection });
-  const whatsappQueue = new Queue(QUEUE_NAMES.WHATSAPP, { connection });
+  const billingQueue = new Queue(QUEUE_NAMES.BILLING, { connection: connectionOptions });
+  const helpdeskQueue = new Queue(QUEUE_NAMES.HELPDESK, { connection: connectionOptions });
+  const emailQueue = new Queue(QUEUE_NAMES.EMAIL, { connection: connectionOptions });
+  const whatsappQueue = new Queue(QUEUE_NAMES.WHATSAPP, { connection: connectionOptions });
 
   const queueHooks: NotificationQueueHooks = {
     async enqueueEmail(workspaceId, logId) {
@@ -962,17 +1237,17 @@ export function startWorkers() {
     console.log(`[crm-studio/worker] Processing ${queueName}:${job.name} (id=${job.id})`);
 
     if (queueName === QUEUE_NAMES.BILLING && job.name === 'billing:check-overdue') {
-      const res = await processOverdueInvoicesJob(db, (job.data as { asOfDate?: string } | undefined)?.asOfDate, queueHooks, apiUrl);
+      const res = await processOverdueInvoicesJob(db, (job.data as { asOfDate?: string } | undefined)?.asOfDate, queueHooks, publicAppUrl);
       return { processedAt: new Date().toISOString(), ...res } satisfies BillingCronResult;
     }
 
     if (queueName === QUEUE_NAMES.BILLING && job.name === 'billing:run-recurring') {
-      const res = await processRecurringScanJob(db, apiUrl, (job.data as { asOfDate?: string } | undefined)?.asOfDate, queueHooks);
+      const res = await processRecurringScanJob(db, publicAppUrl, (job.data as { asOfDate?: string } | undefined)?.asOfDate, queueHooks);
       return { processedAt: new Date().toISOString(), ...res } satisfies BillingCronResult;
     }
 
     if (queueName === QUEUE_NAMES.BILLING && job.name === 'contracts:check-renewals') {
-      const res = await processContractRenewalsJob(db, (job.data as { asOfDate?: string } | undefined)?.asOfDate, queueHooks, apiUrl);
+      const res = await processContractRenewalsJob(db, (job.data as { asOfDate?: string } | undefined)?.asOfDate, queueHooks, publicAppUrl);
       return { processedAt: new Date().toISOString(), ...res } satisfies BillingCronResult;
     }
 
@@ -1002,7 +1277,7 @@ export function startWorkers() {
     }
 
     if (queueName === QUEUE_NAMES.MIGRATIONS && job.name === 'migrations:perfex-run') {
-      const res = await processPerfexMigrationJob(db, job.data as PerfexMigrationWorkerJobData, apiUrl);
+      const res = await processPerfexMigrationJob(db, job.data as PerfexMigrationWorkerJobData, internalApiUrl);
       return { processedAt: new Date().toISOString(), ...res };
     }
 
@@ -1011,7 +1286,7 @@ export function startWorkers() {
 
   const workers = Object.values(QUEUE_NAMES).map(name => {
     const worker = new Worker(name, job => handleJob(name, job), {
-      connection,
+      connection: connectionOptions,
       concurrency: 5,
     });
     worker.on('failed', (job, err) => {
@@ -1026,7 +1301,6 @@ export function startWorkers() {
     console.log(`[crm-studio/worker] Received ${signal}, closing workers...`);
     await Promise.all(workers.map(w => w.close()));
     await Promise.all([billingQueue.close(), helpdeskQueue.close(), emailQueue.close(), whatsappQueue.close()]);
-    connection.disconnect();
     await queryClient.end({ timeout: 5 });
     process.exit(0);
   }

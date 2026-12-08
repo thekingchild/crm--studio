@@ -1,4 +1,4 @@
-import { boolean, index, jsonb, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { boolean, index, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 export const workspaces = pgTable('workspaces', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -30,7 +30,7 @@ export const roles = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [index('roles_workspace_idx').on(table.workspaceId)],
+  table => [uniqueIndex('roles_workspace_key_uidx').on(table.workspaceId, table.key), index('roles_workspace_idx').on(table.workspaceId)],
 );
 
 export const users = pgTable(
@@ -74,7 +74,7 @@ export const sessions = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [index('sessions_user_idx').on(table.userId)],
+  table => [index('sessions_user_idx').on(table.userId), index('sessions_expires_idx').on(table.expiresAt)],
 );
 
 export const passwordResetTokens = pgTable(
@@ -89,7 +89,7 @@ export const passwordResetTokens = pgTable(
     usedAt: timestamp('used_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [index('password_reset_user_idx').on(table.userId)],
+  table => [index('password_reset_user_idx').on(table.userId), index('password_reset_expires_idx').on(table.expiresAt)],
 );
 
 export const teams = pgTable(
@@ -107,7 +107,7 @@ export const teams = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [index('teams_workspace_idx').on(table.workspaceId)],
+  table => [uniqueIndex('teams_workspace_slug_uidx').on(table.workspaceId, table.slug), index('teams_workspace_idx').on(table.workspaceId)],
 );
 
 export const teamMembers = pgTable(

@@ -1,5 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { WebhookDeliveryDto, WebhookEventType } from '@crm-studio/shared';
+import { assertSafeOutboundUrl } from '../lib/ssrf.js';
 import type { PlatformStore, WebhookEndpointWithSecret } from './platform-store.js';
 
 export function signWebhookPayload(secret: string, timestamp: string, rawBody: string): string {
@@ -15,11 +16,27 @@ export function verifyWebhookSignature(secret: string, timestamp: string, rawBod
   return timingSafeEqual(a, b);
 }
 
+export interface WebhookQueueDispatcher {
+  enqueueWebhookDelivery(workspaceId: string, deliveryId: string): Promise<void>;
+}
+
+export interface WebhookDispatcherOptions {
+  requireHttps?: boolean;
+  queueDispatcher?: WebhookQueueDispatcher;
+}
+
 export class WebhookDispatcher {
+  private readonly requireHttps: boolean;
+  private readonly queueDispatcher?: WebhookQueueDispatcher;
+
   constructor(
     private readonly store: PlatformStore,
     private readonly fetchImpl: typeof fetch = fetch,
-  ) {}
+    opts: WebhookDispatcherOptions = {},
+  ) {
+    this.requireHttps = opts.requireHttps ?? false;
+    this.queueDispatcher = opts.queueDispatcher;
+  }
 
   async emit(workspaceId: string, eventType: WebhookEventType | string, data: Record<string, unknown>): Promise<WebhookDeliveryDto[]> {
     const endpoints = await this.store.listActiveWebhookEndpointsForEvent(workspaceId, eventType);
@@ -36,7 +53,9 @@ export class WebhookDispatcher {
 
     const deliveries: WebhookDeliveryDto[] = [];
     for (const ep of endpoints) {
-      const delivery = await this.deliverToEndpoint(ep, eventType, eventId, envelope);
+      const delivery = this.queueDispatcher
+        ? await this.enqueueOrFallbackEndpoint(ep, eventType, eventId, envelope)
+        : await this.deliverToEndpoint(ep, eventType, eventId, envelope);
       deliveries.push(delivery);
     }
     return deliveries;
@@ -85,6 +104,53 @@ export class WebhookDispatcher {
     });
   }
 
+  private async enqueueOrFallbackEndpoint(
+    ep: WebhookEndpointWithSecret,
+    eventType: string,
+    eventId: string,
+    payloadJson: Record<string, unknown>,
+  ): Promise<WebhookDeliveryDto> {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const rawBody = JSON.stringify(payloadJson);
+    const signature = signWebhookPayload(ep.signingSecret, timestamp, rawBody);
+
+    const pending = await this.store.createWebhookDelivery({
+      workspaceId: ep.workspaceId,
+      endpointId: ep.id,
+      eventType,
+      eventId,
+      payloadJson,
+      signature,
+      status: 'pending',
+      statusCode: null,
+      responseBody: '',
+      errorMessage: null,
+      attempts: 0,
+      maxAttempts: 5,
+      deliveredAt: null,
+      nextRetryAt: new Date(),
+    });
+
+    try {
+      await this.queueDispatcher!.enqueueWebhookDelivery(ep.workspaceId, pending.id);
+      return pending;
+    } catch {
+      // Fallback to synchronous delivery if Redis queue is temporarily unavailable
+      const outcome = await this.executeHttpPost(ep.url, eventType, eventId, timestamp, signature, rawBody);
+      await this.store.recordWebhookEndpointOutcome(ep.workspaceId, ep.id, outcome.statusCode, outcome.ok);
+      const updated = await this.store.updateWebhookDelivery(ep.workspaceId, pending.id, {
+        status: outcome.ok ? 'succeeded' : 'failed',
+        statusCode: outcome.statusCode,
+        responseBody: outcome.responseBody,
+        errorMessage: outcome.errorMessage,
+        attempts: 1,
+        deliveredAt: outcome.ok ? new Date() : null,
+        nextRetryAt: outcome.ok ? null : new Date(Date.now() + 60_000),
+      });
+      return updated ?? pending;
+    }
+  }
+
   private async deliverToEndpoint(
     ep: WebhookEndpointWithSecret,
     eventType: string,
@@ -125,8 +191,15 @@ export class WebhookDispatcher {
     rawBody: string,
   ): Promise<{ ok: boolean; statusCode: number | null; responseBody: string; errorMessage: string | null }> {
     try {
+      // Enforce SSRF protection before every outbound request (DNS check enabled for real network calls)
+      await assertSafeOutboundUrl(url, {
+        requireHttps: this.requireHttps,
+        resolveDns: this.fetchImpl === fetch,
+      });
+
       const res = await this.fetchImpl(url, {
         method: 'POST',
+        redirect: 'manual',
         headers: {
           'Content-Type': 'application/json',
           'User-Agent': 'CRM-Studio-Webhooks/1.0',
@@ -138,6 +211,16 @@ export class WebhookDispatcher {
         body: rawBody,
         signal: AbortSignal.timeout(10_000),
       });
+
+      if (res.status >= 300 && res.status < 400) {
+        return {
+          ok: false,
+          statusCode: res.status,
+          responseBody: '',
+          errorMessage: `Webhook redirect blocked (HTTP ${res.status})`,
+        };
+      }
+
       const text = (await res.text().catch(() => '')).slice(0, 1000);
       return {
         ok: res.ok,

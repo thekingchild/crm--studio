@@ -20,8 +20,14 @@ export async function runMigrations(databaseUrl: string, migrationsFolder = DEFA
     },
   });
   try {
-    const db = drizzle(sql);
-    await migrate(db, { migrationsFolder });
+    // Serialize concurrent replica startups with a session-level PostgreSQL advisory lock
+    await sql`SELECT pg_advisory_lock(hashtext('crm_studio_migrations'))`;
+    try {
+      const db = drizzle(sql);
+      await migrate(db, { migrationsFolder });
+    } finally {
+      await sql`SELECT pg_advisory_unlock(hashtext('crm_studio_migrations'))`.catch(() => {});
+    }
   } finally {
     await sql.end({ timeout: 5 });
   }

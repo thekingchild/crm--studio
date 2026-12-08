@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { activityLogs, and, apiKeys, desc, eq, idempotencyKeys, isNull, webhookDeliveries, webhookEndpoints, type DbClient } from '@crm-studio/db';
+import { activityLogs, and, apiKeys, desc, eq, idempotencyKeys, isNull, sql, webhookDeliveries, webhookEndpoints, type DbClient } from '@crm-studio/db';
 import type {
   ApiKeyDto,
   AuditLogDto,
@@ -535,7 +535,10 @@ export class DrizzlePlatformStore implements PlatformStore {
       )
       .limit(1);
     if (!row) return null;
-    if (row.expiresAt.getTime() < Date.now()) return null;
+    if (row.expiresAt.getTime() < Date.now()) {
+      await this.db.delete(idempotencyKeys).where(eq(idempotencyKeys.id, row.id));
+      return null;
+    }
     return {
       workspaceId: row.workspaceId,
       idempotencyKey: row.idempotencyKey,
@@ -561,7 +564,16 @@ export class DrizzlePlatformStore implements PlatformStore {
         responseBodyJson: record.responseBody,
         expiresAt: record.expiresAt,
       })
-      .onConflictDoNothing();
+      .onConflictDoUpdate({
+        target: [idempotencyKeys.workspaceId, idempotencyKeys.idempotencyKey, idempotencyKeys.method, idempotencyKeys.path],
+        set: {
+          requestHash: record.requestHash,
+          statusCode: record.statusCode,
+          responseBodyJson: record.responseBody,
+          expiresAt: record.expiresAt,
+        },
+        setWhere: sql`${idempotencyKeys.expiresAt} <= NOW()`,
+      });
   }
 
   async listWebhookEndpoints(workspaceId: string): Promise<WebhookEndpointDto[]> {
@@ -639,21 +651,15 @@ export class DrizzlePlatformStore implements PlatformStore {
   }
 
   async recordWebhookEndpointOutcome(workspaceId: string, endpointId: string, statusCode: number | null, succeeded: boolean): Promise<void> {
-    const [existing] = await this.db
-      .select({ failureCount: webhookEndpoints.failureCount })
-      .from(webhookEndpoints)
-      .where(and(eq(webhookEndpoints.workspaceId, workspaceId), eq(webhookEndpoints.id, endpointId)))
-      .limit(1);
-    if (!existing) return;
     await this.db
       .update(webhookEndpoints)
       .set({
         lastTriggeredAt: new Date(),
         lastStatusCode: statusCode,
-        failureCount: succeeded ? 0 : existing.failureCount + 1,
+        failureCount: succeeded ? 0 : sql`${webhookEndpoints.failureCount} + 1`,
         updatedAt: new Date(),
       })
-      .where(eq(webhookEndpoints.id, endpointId));
+      .where(and(eq(webhookEndpoints.workspaceId, workspaceId), eq(webhookEndpoints.id, endpointId)));
   }
 
   async listWebhookDeliveries(workspaceId: string, endpointId?: string, limit = 100): Promise<WebhookDeliveryDto[]> {

@@ -1,64 +1,35 @@
+import { parse as parseCsvSync } from 'csv-parse/sync';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { fromMinorUnits, toCsv, toMinorUnits } from '@crm-studio/shared';
-import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
+import { fromMinorUnits, hasPermission, toCsv, toMinorUnits, type Permission } from '@crm-studio/shared';
+import { createRequireAuth, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { BillingStore } from '../services/billing-store.js';
 import type { CrmStore } from '../services/crm-store.js';
 
-/** RFC 4180 CSV parser supporting quoted fields, embedded commas, escaped quotes (""), and CRLF/LF. */
+/** Standard RFC 4180 CSV parser backed by `csv-parse/sync` (BOM, quotes, embedded commas/newlines, CRLF/LF). */
 export function parseCsvText(raw: string): { headers: string[]; rows: Record<string, string>[] } {
-  const input = raw.replace(/^\uFEFF/, '');
-  const records: string[][] = [];
-  let row: string[] = [];
-  let field = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i]!;
-    if (inQuotes) {
-      if (ch === '"') {
-        if (input[i + 1] === '"') {
-          field += '"';
-          i += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        field += ch;
-      }
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ',') {
-      row.push(field.trim());
-      field = '';
-    } else if (ch === '\r') {
-      if (input[i + 1] === '\n') i += 1;
-      row.push(field.trim());
-      if (row.some(cell => cell.length > 0)) records.push(row);
-      row = [];
-      field = '';
-    } else if (ch === '\n') {
-      row.push(field.trim());
-      if (row.some(cell => cell.length > 0)) records.push(row);
-      row = [];
-      field = '';
-    } else {
-      field += ch;
-    }
-  }
-  row.push(field.trim());
-  if (row.some(cell => cell.length > 0)) records.push(row);
+  if (!raw || !raw.trim()) return { headers: [], rows: [] };
+  const records = parseCsvSync(raw, {
+    bom: true,
+    skip_empty_lines: true,
+    trim: true,
+    relax_column_count: true,
+    relax_quotes: true,
+  }) as string[][];
 
   if (records.length === 0) return { headers: [], rows: [] };
-  const headers = records[0]!.map((h, idx) => h || `column_${idx + 1}`);
-  const rows = records.slice(1).map(cols => {
-    const obj: Record<string, string> = {};
-    headers.forEach((h, idx) => {
-      obj[h] = cols[idx] ?? '';
+  const headers = records[0]!.map((h, idx) => h.trim() || `column_${idx + 1}`);
+  const rows = records
+    .slice(1)
+    .filter(cols => cols.some(cell => cell.length > 0))
+    .map(cols => {
+      const obj: Record<string, string> = {};
+      headers.forEach((h, idx) => {
+        obj[h] = cols[idx] ?? '';
+      });
+      return obj;
     });
-    return obj;
-  });
   return { headers, rows };
 }
 
@@ -133,10 +104,32 @@ export function createDataTransferRoutes(authService: AuthService, crmStore: Crm
   const requireAuth = createRequireAuth(authService);
   router.use('/data/*', requireAuth);
 
+  const EXPORT_PERMISSION_MAP: Record<string, Permission> = {
+    customers: 'customers:read',
+    leads: 'leads:read',
+    catalog: 'invoices:read',
+    expenses: 'expenses:read',
+    invoices: 'invoices:read',
+  };
+
+  const IMPORT_PERMISSION_MAP: Record<string, Permission> = {
+    customers: 'customers:write',
+    leads: 'leads:write',
+    catalog: 'invoices:write',
+    expenses: 'expenses:write',
+  };
+
   // ---- CSV Export ----
   router.get('/data/export/:entity', async c => {
-    const { workspace } = c.get('auth');
+    const { user, workspace } = c.get('auth');
     const entity = c.req.param('entity').toLowerCase();
+    const requiredExportPerm = EXPORT_PERMISSION_MAP[entity];
+    if (!requiredExportPerm) {
+      return c.json({ error: `Unsupported export entity "${entity}". Use customers, leads, catalog, expenses, or invoices.` }, 400);
+    }
+    if (!hasPermission(user.role.permissions, requiredExportPerm)) {
+      return c.json({ error: `Missing permission: ${requiredExportPerm}`, code: 'FORBIDDEN' }, 403);
+    }
     const today = new Date().toISOString().slice(0, 10);
     let csv = '';
 
@@ -226,11 +219,15 @@ export function createDataTransferRoutes(authService: AuthService, crmStore: Crm
   });
 
   // ---- CSV Import (Dry-Run Validation + Live Bulk Create) ----
-  router.post('/data/import/:entity', requirePermission('customers:write'), async c => {
+  router.post('/data/import/:entity', async c => {
     const { user, workspace } = c.get('auth');
     const entity = c.req.param('entity').toLowerCase();
-    if (!['customers', 'leads', 'catalog', 'expenses'].includes(entity)) {
+    const requiredImportPerm = IMPORT_PERMISSION_MAP[entity];
+    if (!requiredImportPerm) {
       return c.json({ error: `Unsupported import entity "${entity}". Use customers, leads, catalog, or expenses.` }, 400);
+    }
+    if (!hasPermission(user.role.permissions, requiredImportPerm)) {
+      return c.json({ error: `Missing permission: ${requiredImportPerm}`, code: 'FORBIDDEN' }, 403);
     }
 
     const parsedBody = importRequestSchema.safeParse(await c.req.json().catch(() => null));
@@ -380,6 +377,8 @@ export function createDataTransferRoutes(authService: AuthService, crmStore: Crm
       suggestedMapping,
       appliedMapping: mapping,
       totalRows: limitRows.length,
+      totalCsvRows: rows.length,
+      truncated: rows.length > limitRows.length,
       validRows: limitRows.length - errors.length,
       importedCount,
       skippedCount: errors.length,

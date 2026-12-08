@@ -1,15 +1,94 @@
+import sanitizeHtmlLib from 'sanitize-html';
 import { formatMoney, type PaperSize, type ProposalBlock, type TaxBreakdownEntry } from '@crm-studio/shared';
 import { renderQrCodeSvg } from './qr.js';
 import { escapeHtml } from './studio-minimal.js';
 import { getPaperDimensions, resolveWatermark } from './templates.js';
 
+const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+$/i;
+const PRIVATE_HOST_RE =
+  /^(?:localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.0\.0\.0|\[::1\]|::1|.*\.local|.*\.internal)$/i;
+
+function isSafePdfImageSrc(raw: string): boolean {
+  const src = raw.trim();
+  if (!src) return false;
+  if (src.toLowerCase().startsWith('data:')) {
+    return SAFE_DATA_IMAGE_RE.test(src);
+  }
+  try {
+    const parsed = new URL(src);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (PRIVATE_HOST_RE.test(parsed.hostname)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function sanitizeRichHtml(raw: string): string {
   if (!raw) return '';
-  return raw
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript:/gi, '');
+  return sanitizeHtmlLib(raw, {
+    allowedTags: [
+      'h1',
+      'h2',
+      'h3',
+      'h4',
+      'h5',
+      'h6',
+      'p',
+      'br',
+      'hr',
+      'blockquote',
+      'pre',
+      'code',
+      'ul',
+      'ol',
+      'li',
+      'strong',
+      'b',
+      'em',
+      'i',
+      'u',
+      's',
+      'del',
+      'sub',
+      'sup',
+      'small',
+      'mark',
+      'span',
+      'div',
+      'a',
+      'img',
+      'table',
+      'thead',
+      'tbody',
+      'tfoot',
+      'tr',
+      'th',
+      'td',
+    ],
+    disallowedTagsMode: 'discard',
+    allowedAttributes: {
+      '*': ['class', 'title'],
+      a: ['href', 'name', 'target', 'rel'],
+      img: ['src', 'alt', 'width', 'height'],
+      th: ['colspan', 'rowspan', 'align'],
+      td: ['colspan', 'rowspan', 'align'],
+    },
+    allowedSchemes: ['http', 'https', 'mailto', 'tel'],
+    allowedSchemesByTag: {
+      img: ['http', 'https', 'data'],
+    },
+    allowProtocolRelative: false,
+    transformTags: {
+      img: (tagName, attribs) => {
+        const next = { ...attribs };
+        if (!isSafePdfImageSrc(next.src ?? '')) {
+          delete next.src;
+        }
+        return { tagName, attribs: next };
+      },
+    },
+  });
 }
 
 export interface PdfProposalRenderInput {

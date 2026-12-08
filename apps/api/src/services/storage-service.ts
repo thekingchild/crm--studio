@@ -1,6 +1,7 @@
-import { createHash, createHmac } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { Env } from '../config/env.js';
 
 export interface StoredObjectMeta {
@@ -15,6 +16,8 @@ export interface StorageService {
   putObject(key: string, bytes: Uint8Array, contentType?: string): Promise<StoredObjectMeta>;
   getObject(key: string): Promise<Uint8Array | null>;
   deleteObject(key: string): Promise<boolean>;
+  getPresignedDownloadUrl?(key: string, expiresInSec?: number): Promise<string | null>;
+  getPresignedUploadUrl?(key: string, contentType?: string, expiresInSec?: number): Promise<string | null>;
   checkHealth(): Promise<{ ok: boolean; driver: 'local' | 's3'; error?: string }>;
 }
 
@@ -81,6 +84,14 @@ export class LocalStorageService implements StorageService {
     }
   }
 
+  async getPresignedDownloadUrl(): Promise<string | null> {
+    return null;
+  }
+
+  async getPresignedUploadUrl(): Promise<string | null> {
+    return null;
+  }
+
   async checkHealth(): Promise<{ ok: boolean; driver: 'local'; error?: string }> {
     try {
       await fs.mkdir(this.rootDir, { recursive: true });
@@ -97,103 +108,56 @@ export class LocalStorageService implements StorageService {
 }
 
 export interface S3StorageConfig {
-  endpoint: string;
+  endpoint?: string;
   bucket: string;
   region: string;
-  accessKeyId: string;
-  secretAccessKey: string;
+  accessKeyId?: string;
+  secretAccessKey?: string;
   publicBaseUrl?: string;
-}
-
-function sha256HexBytes(data: Uint8Array | string): string {
-  return createHash('sha256').update(data).digest('hex');
-}
-
-function hmacSha256(key: Buffer | string, data: string): Buffer {
-  return createHmac('sha256', key).update(data).digest();
-}
-
-function encodeRfc3986Path(pathStr: string): string {
-  return pathStr
-    .split('/')
-    .map(seg => encodeURIComponent(seg).replace(/[!'()*]/g, ch => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`))
-    .join('/');
+  forcePathStyle?: boolean;
 }
 
 /**
- * Dependency-free S3-compatible object storage driver using AWS Signature V4.
- * Works natively with Cloudflare R2, MinIO, AWS S3, DigitalOcean Spaces, and Backblaze B2.
+ * Standard S3-compatible object storage driver powered by `@aws-sdk/client-s3`
+ * and `@aws-sdk/s3-request-presigner`. Supports AWS S3, Cloudflare R2, MinIO,
+ * DigitalOcean Spaces, and Backblaze B2 with automatic retries, IAM roles, and presigned URLs.
  */
 export class S3StorageService implements StorageService {
   readonly driver = 's3' as const;
+  private readonly client: S3Client;
 
   constructor(
     private readonly cfg: S3StorageConfig,
-    private readonly fetchImpl: typeof fetch = fetch,
-  ) {}
-
-  private buildObjectUrl(key?: string): URL {
-    const base = this.cfg.endpoint.replace(/\/+$/, '');
-    const bucketPath = `/${encodeURIComponent(this.cfg.bucket)}`;
-    const objectPath = key ? `/${encodeRfc3986Path(sanitizeStorageKey(key))}` : '';
-    return new URL(`${base}${bucketPath}${objectPath}`);
-  }
-
-  private signRequest(method: string, url: URL, body: Uint8Array | null, contentType?: string): Record<string, string> {
-    const now = new Date();
-    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
-    const dateStamp = amzDate.slice(0, 8);
-    const payloadHash = sha256HexBytes(body ?? '');
-    const host = url.host;
-
-    const canonicalHeadersMap: Record<string, string> = {
-      host,
-      'x-amz-content-sha256': payloadHash,
-      'x-amz-date': amzDate,
-    };
-    if (contentType) {
-      canonicalHeadersMap['content-type'] = contentType;
-    }
-
-    const sortedKeys = Object.keys(canonicalHeadersMap).sort();
-    const canonicalHeaders = sortedKeys.map(k => `${k}:${canonicalHeadersMap[k]}\n`).join('');
-    const signedHeaders = sortedKeys.join(';');
-
-    const canonicalRequest = [method.toUpperCase(), url.pathname, url.search ? url.search.slice(1) : '', canonicalHeaders, signedHeaders, payloadHash].join(
-      '\n',
-    );
-
-    const credentialScope = `${dateStamp}/${this.cfg.region}/s3/aws4_request`;
-    const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256HexBytes(canonicalRequest)].join('\n');
-
-    const kDate = hmacSha256(`AWS4${this.cfg.secretAccessKey}`, dateStamp);
-    const kRegion = hmacSha256(kDate, this.cfg.region);
-    const kService = hmacSha256(kRegion, 's3');
-    const kSigning = hmacSha256(kService, 'aws4_request');
-    const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex');
-
-    const headers: Record<string, string> = {
-      'x-amz-content-sha256': payloadHash,
-      'x-amz-date': amzDate,
-      Authorization: `AWS4-HMAC-SHA256 Credential=${this.cfg.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
-    };
-    if (contentType) headers['content-type'] = contentType;
-    return headers;
+    customClient?: S3Client,
+  ) {
+    this.client =
+      customClient ??
+      new S3Client({
+        region: cfg.region || 'auto',
+        ...(cfg.endpoint ? { endpoint: cfg.endpoint.replace(/\/+$/, '') } : {}),
+        forcePathStyle: cfg.forcePathStyle ?? Boolean(cfg.endpoint),
+        ...(cfg.accessKeyId && cfg.secretAccessKey
+          ? {
+              credentials: {
+                accessKeyId: cfg.accessKeyId,
+                secretAccessKey: cfg.secretAccessKey,
+              },
+            }
+          : {}),
+        maxAttempts: 3,
+      });
   }
 
   async putObject(key: string, bytes: Uint8Array, contentType = 'application/octet-stream'): Promise<StoredObjectMeta> {
     const cleanKey = sanitizeStorageKey(key);
-    const url = this.buildObjectUrl(cleanKey);
-    const headers = this.signRequest('PUT', url, bytes, contentType);
-    const res = await this.fetchImpl(url.toString(), {
-      method: 'PUT',
-      headers,
-      body: Buffer.from(bytes),
-    });
-    if (!res.ok) {
-      const errText = (await res.text().catch(() => '')).slice(0, 300);
-      throw new Error(`S3 PUT failed (${res.status}): ${errText}`);
-    }
+    await this.client.send(
+      new PutObjectCommand({
+        Bucket: this.cfg.bucket,
+        Key: cleanKey,
+        Body: bytes,
+        ContentType: contentType,
+      }),
+    );
     const publicUrl = this.cfg.publicBaseUrl ? `${this.cfg.publicBaseUrl.replace(/\/+$/, '')}/${cleanKey}` : null;
     return {
       key: cleanKey,
@@ -205,33 +169,79 @@ export class S3StorageService implements StorageService {
 
   async getObject(key: string): Promise<Uint8Array | null> {
     const cleanKey = sanitizeStorageKey(key);
-    const url = this.buildObjectUrl(cleanKey);
-    const headers = this.signRequest('GET', url, null);
-    const res = await this.fetchImpl(url.toString(), { method: 'GET', headers });
-    if (res.status === 404) return null;
-    if (!res.ok) {
-      throw new Error(`S3 GET failed (${res.status})`);
+    try {
+      const res = await this.client.send(
+        new GetObjectCommand({
+          Bucket: this.cfg.bucket,
+          Key: cleanKey,
+        }),
+      );
+      if (!res.Body) return null;
+      if (typeof res.Body.transformToByteArray === 'function') {
+        return await res.Body.transformToByteArray();
+      }
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of res.Body as AsyncIterable<Uint8Array | Buffer>) {
+        chunks.push(new Uint8Array(chunk));
+      }
+      return new Uint8Array(Buffer.concat(chunks));
+    } catch (err) {
+      const code = (err as { name?: string; $metadata?: { httpStatusCode?: number } })?.name;
+      const status = (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+      if (code === 'NoSuchKey' || code === 'NotFound' || status === 404) return null;
+      throw err;
     }
-    return new Uint8Array(await res.arrayBuffer());
   }
 
   async deleteObject(key: string): Promise<boolean> {
     const cleanKey = sanitizeStorageKey(key);
-    const url = this.buildObjectUrl(cleanKey);
-    const headers = this.signRequest('DELETE', url, null);
-    const res = await this.fetchImpl(url.toString(), { method: 'DELETE', headers });
-    return res.ok || res.status === 404;
+    try {
+      await this.client.send(
+        new DeleteObjectCommand({
+          Bucket: this.cfg.bucket,
+          Key: cleanKey,
+        }),
+      );
+      return true;
+    } catch (err) {
+      const status = (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+      if (status === 404) return true;
+      return false;
+    }
+  }
+
+  async getPresignedDownloadUrl(key: string, expiresInSec = 300): Promise<string | null> {
+    const cleanKey = sanitizeStorageKey(key);
+    return getSignedUrl(
+      this.client,
+      new GetObjectCommand({
+        Bucket: this.cfg.bucket,
+        Key: cleanKey,
+      }),
+      { expiresIn: expiresInSec },
+    );
+  }
+
+  async getPresignedUploadUrl(key: string, contentType = 'application/octet-stream', expiresInSec = 300): Promise<string | null> {
+    const cleanKey = sanitizeStorageKey(key);
+    return getSignedUrl(
+      this.client,
+      new PutObjectCommand({
+        Bucket: this.cfg.bucket,
+        Key: cleanKey,
+        ContentType: contentType,
+      }),
+      { expiresIn: expiresInSec },
+    );
   }
 
   async checkHealth(): Promise<{ ok: boolean; driver: 's3'; error?: string }> {
-    if (!this.cfg.endpoint || !this.cfg.bucket || !this.cfg.accessKeyId || !this.cfg.secretAccessKey) {
-      return { ok: false, driver: 's3', error: 'Missing S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, or S3_SECRET_ACCESS_KEY' };
+    if (!this.cfg.bucket) {
+      return { ok: false, driver: 's3', error: 'Missing S3_BUCKET configuration' };
     }
     try {
-      const url = this.buildObjectUrl();
-      const headers = this.signRequest('HEAD', url, null);
-      const res = await this.fetchImpl(url.toString(), { method: 'HEAD', headers, signal: AbortSignal.timeout(5000) });
-      return res.ok ? { ok: true, driver: 's3' } : { ok: false, driver: 's3', error: `S3 HEAD bucket returned HTTP ${res.status}` };
+      await this.client.send(new HeadBucketCommand({ Bucket: this.cfg.bucket }), { abortSignal: AbortSignal.timeout(5000) });
+      return { ok: true, driver: 's3' };
     } catch (err) {
       return {
         ok: false,
@@ -242,19 +252,16 @@ export class S3StorageService implements StorageService {
   }
 }
 
-export function createStorageService(env: Env, fetchImpl: typeof fetch = fetch): StorageService {
+export function createStorageService(env: Env): StorageService {
   if (env.STORAGE_DRIVER === 's3') {
-    return new S3StorageService(
-      {
-        endpoint: env.S3_ENDPOINT ?? '',
-        bucket: env.S3_BUCKET ?? '',
-        region: env.S3_REGION ?? 'auto',
-        accessKeyId: env.S3_ACCESS_KEY_ID ?? '',
-        secretAccessKey: env.S3_SECRET_ACCESS_KEY ?? '',
-        publicBaseUrl: env.S3_PUBLIC_BASE_URL,
-      },
-      fetchImpl,
-    );
+    return new S3StorageService({
+      endpoint: env.S3_ENDPOINT || undefined,
+      bucket: env.S3_BUCKET ?? '',
+      region: env.S3_REGION || 'auto',
+      accessKeyId: env.S3_ACCESS_KEY_ID || undefined,
+      secretAccessKey: env.S3_SECRET_ACCESS_KEY || undefined,
+      publicBaseUrl: env.S3_PUBLIC_BASE_URL || undefined,
+    });
   }
   return new LocalStorageService(env.STORAGE_LOCAL_DIR);
 }

@@ -1,15 +1,9 @@
 import { CheckCircle2, Download, MessageSquare, Printer, XCircle } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { computeDocumentTotals, formatMoney, type ProposalBlock, type PublicProposalPayload } from '@crm-studio/shared';
+import { SafeHtml } from '../../components/SafeHtml.js';
 import { SignaturePad } from '../../components/SignaturePad.js';
 import { apiFetch } from '../../lib/api.js';
-
-function sanitizeDisplayHtml(html: string): string {
-  return html
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript:/gi, '');
-}
 
 export function PublicProposalPage({ token }: { token: string }) {
   const [payload, setPayload] = useState<PublicProposalPayload | null>(null);
@@ -267,7 +261,7 @@ export function PublicProposalPage({ token }: { token: string }) {
       return (
         <section key={block.id} className="panel" style={{ padding: 24 }}>
           {block.heading && <h2 style={{ marginTop: 0, fontSize: 18 }}>{block.heading}</h2>}
-          <div style={{ fontSize: 14, lineHeight: 1.65 }} dangerouslySetInnerHTML={{ __html: sanitizeDisplayHtml(block.html) }} />
+          <SafeHtml style={{ fontSize: 14, lineHeight: 1.65 }} html={block.html} />
         </section>
       );
     }

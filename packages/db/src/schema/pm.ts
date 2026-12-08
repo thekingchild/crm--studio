@@ -1,5 +1,20 @@
-import { bigint, boolean, date, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import {
+  bigint,
+  boolean,
+  date,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+  type AnyPgColumn,
+} from 'drizzle-orm/pg-core';
 import { teams, users, workspaces } from './core.js';
+import { customers } from './crm.js';
 
 export const projects = pgTable(
   'projects',
@@ -8,8 +23,7 @@ export const projects = pgTable(
     workspaceId: uuid('workspace_id')
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
-    // Linked to customers table in Phase 2 (kept nullable for internal projects)
-    customerId: uuid('customer_id'),
+    customerId: uuid('customer_id').references((): AnyPgColumn => customers.id, { onDelete: 'set null' }),
     key: text('key').notNull(),
     name: text('name').notNull(),
     description: text('description').default('').notNull(),
@@ -32,7 +46,11 @@ export const projects = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [index('projects_workspace_idx').on(table.workspaceId), index('projects_customer_idx').on(table.customerId)],
+  table => [
+    uniqueIndex('projects_workspace_key_uidx').on(table.workspaceId, table.key),
+    index('projects_workspace_idx').on(table.workspaceId),
+    index('projects_customer_idx').on(table.customerId),
+  ],
 );
 
 export const projectMembers = pgTable(
@@ -98,6 +116,7 @@ export const tasks = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   table => [
+    uniqueIndex('tasks_workspace_key_uidx').on(table.workspaceId, table.key),
     index('tasks_workspace_idx').on(table.workspaceId),
     index('tasks_project_idx').on(table.projectId),
     index('tasks_assignee_idx').on(table.assigneeId),

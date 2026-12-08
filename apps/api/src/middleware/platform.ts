@@ -1,13 +1,9 @@
 import { createMiddleware } from 'hono/factory';
 import type { Redis } from 'ioredis';
+import { RateLimiterMemory, RateLimiterRedis, RateLimiterRes } from 'rate-limiter-flexible';
 import { sha256Hex } from '../lib/crypto.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { PlatformStore } from '../services/platform-store.js';
-
-interface MemoryBucket {
-  count: number;
-  resetAtMs: number;
-}
 
 export interface RateLimiterOptions {
   redis?: Redis;
@@ -16,17 +12,53 @@ export interface RateLimiterOptions {
 }
 
 /**
- * Redis-backed fixed-window rate limiter with seamless in-memory fallback.
+ * Standard rate-limiter-flexible API rate limiter (atomic Redis Lua scripts with
+ * automatic TTL-evicting in-memory insurance fallback).
  * Enforces per-API-key rate limits (if Bearer/X-API-Key is present) or per-IP limits.
  */
 export function createRateLimitMiddleware(authService: AuthService, opts: RateLimiterOptions = {}) {
   const defaultLimit = opts.defaultLimitPerMin ?? 240;
-  const windowMs = opts.windowMs ?? 60_000;
-  const memBuckets = new Map<string, MemoryBucket>();
+  const durationSec = Math.max(1, Math.ceil((opts.windowMs ?? 60_000) / 1000));
+
+  // Cache limiters per distinct `points` budget (bounded) so per-API-key quotas stay atomic
+  const memLimiters = new Map<number, RateLimiterMemory>();
+  const redisLimiters = new Map<number, RateLimiterRedis>();
+
+  function getLimiterPair(points: number): { mem: RateLimiterMemory; redis: RateLimiterRedis | null } {
+    let mem = memLimiters.get(points);
+    if (!mem) {
+      if (memLimiters.size > 200) {
+        memLimiters.clear();
+        redisLimiters.clear();
+      }
+      mem = new RateLimiterMemory({
+        keyPrefix: `rl_${points}`,
+        points,
+        duration: durationSec,
+      });
+      memLimiters.set(points, mem);
+    }
+
+    let redisLim: RateLimiterRedis | null = null;
+    if (opts.redis) {
+      redisLim = redisLimiters.get(points) ?? null;
+      if (!redisLim) {
+        redisLim = new RateLimiterRedis({
+          storeClient: opts.redis,
+          keyPrefix: `rl_${points}`,
+          points,
+          duration: durationSec,
+          insuranceLimiter: mem,
+        });
+        redisLimiters.set(points, redisLim);
+      }
+    }
+    return { mem, redis: redisLim };
+  }
 
   return createMiddleware(async (c, next) => {
     const path = c.req.path;
-    if (path === '/health' || path === '/health/live' || path === '/api/openapi.json' || path === '/api/docs') {
+    if (path === '/health' || path === '/health/live' || path === '/health/ready' || path === '/api/openapi.json' || path === '/api/docs') {
       await next();
       return;
     }
@@ -35,7 +67,11 @@ export function createRateLimitMiddleware(authService: AuthService, opts: RateLi
     const apiKeyHeader = c.req.header('x-api-key');
     const rawKey = apiKeyHeader?.trim() || (authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '');
 
-    let bucketKey = `ip:${c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || 'local'}`;
+    const xRealIp = c.req.header('x-real-ip')?.trim();
+    const xff = c.req.header('x-forwarded-for');
+    const clientIp = xRealIp || (xff ? xff.split(',')[0]?.trim() : '') || 'local';
+
+    let bucketKey = `ip:${clientIp}`;
     let limit = defaultLimit;
 
     if (rawKey.startsWith('crm_live_')) {
@@ -46,49 +82,24 @@ export function createRateLimitMiddleware(authService: AuthService, opts: RateLi
       }
     }
 
-    const now = Date.now();
-    const windowSlot = Math.floor(now / windowMs);
-    const resetAtSec = Math.ceil(((windowSlot + 1) * windowMs) / 1000);
-    let count = 0;
+    const { mem, redis } = getLimiterPair(limit);
+    const activeLimiter = redis && opts.redis?.status === 'ready' ? redis : mem;
 
-    let usedRedis = false;
-    if (opts.redis && opts.redis.status === 'ready') {
-      try {
-        const rKey = `rl:${bucketKey}:${windowSlot}`;
-        count = await opts.redis.incr(rKey);
-        if (count === 1) {
-          await opts.redis.pexpire(rKey, windowMs);
-        }
-        usedRedis = true;
-      } catch {
-        usedRedis = false;
-      }
-    }
-
-    if (!usedRedis) {
-      const mKey = `${bucketKey}:${windowSlot}`;
-      let bucket = memBuckets.get(mKey);
-      if (!bucket || bucket.resetAtMs <= now) {
-        bucket = { count: 0, resetAtMs: (windowSlot + 1) * windowMs };
-        memBuckets.set(mKey, bucket);
-        // Periodic sweep to keep map bounded
-        if (memBuckets.size > 2000) {
-          for (const [k, v] of memBuckets.entries()) {
-            if (v.resetAtMs <= now) memBuckets.delete(k);
-          }
-        }
-      }
-      bucket.count += 1;
-      count = bucket.count;
-    }
-
-    const remaining = Math.max(0, limit - count);
-    c.header('X-RateLimit-Limit', String(limit));
-    c.header('X-RateLimit-Remaining', String(remaining));
-    c.header('X-RateLimit-Reset', String(resetAtSec));
-
-    if (count > limit) {
-      c.header('Retry-After', String(Math.max(1, resetAtSec - Math.floor(now / 1000))));
+    try {
+      const res = await activeLimiter.consume(bucketKey, 1);
+      const resetAtSec = Math.ceil((Date.now() + res.msBeforeNext) / 1000);
+      c.header('X-RateLimit-Limit', String(limit));
+      c.header('X-RateLimit-Remaining', String(Math.max(0, res.remainingPoints)));
+      c.header('X-RateLimit-Reset', String(resetAtSec));
+    } catch (rej) {
+      const rlRes = rej instanceof RateLimiterRes ? rej : null;
+      const msBeforeNext = rlRes?.msBeforeNext ?? durationSec * 1000;
+      const resetAtSec = Math.ceil((Date.now() + msBeforeNext) / 1000);
+      const retryAfterSec = Math.max(1, Math.ceil(msBeforeNext / 1000));
+      c.header('X-RateLimit-Limit', String(limit));
+      c.header('X-RateLimit-Remaining', '0');
+      c.header('X-RateLimit-Reset', String(resetAtSec));
+      c.header('Retry-After', String(retryAfterSec));
       return c.json(
         {
           error: 'Rate limit exceeded. Please retry after the current window resets.',

@@ -645,10 +645,14 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       mimeType: 'application/json',
     },
     async uri => {
+      const canReadProjects = hasPermission(actor.scopes, 'projects:read');
+      const canReadTasks = hasPermission(actor.scopes, 'tasks:read');
+      const canReadCustomers = hasPermission(actor.scopes, 'customers:read');
+      const canReadBilling = hasPermission(actor.scopes, 'invoices:read') || hasPermission(actor.scopes, 'estimates:read');
       const [boot, customers, currencies] = await Promise.all([
-        deps.pmStore.getBootstrap(actor.workspaceId, actor.actorId),
-        hasPermission(actor.scopes, 'customers:read') ? deps.crmStore.listCustomers(actor.workspaceId) : Promise.resolve([]),
-        deps.billingStore.listCurrencies(actor.workspaceId),
+        canReadProjects || canReadTasks ? deps.pmStore.getBootstrap(actor.workspaceId, actor.actorId) : Promise.resolve(null),
+        canReadCustomers ? deps.crmStore.listCustomers(actor.workspaceId) : Promise.resolve([]),
+        canReadBilling ? deps.billingStore.listCurrencies(actor.workspaceId) : Promise.resolve([]),
       ]);
       await audit('mcp:read_resource', 'resource', null, { uri: uri.href });
       return {
@@ -658,11 +662,11 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
             mimeType: 'application/json',
             text: JSON.stringify(
               {
-                workspace: boot.workspace,
-                projectsCount: boot.projects.length,
-                tasksCount: boot.tasks.length,
-                customersCount: customers.length,
-                currencies: currencies.map(c => c.code),
+                workspace: boot?.workspace ?? { id: actor.workspaceId },
+                projectsCount: canReadProjects ? (boot?.projects.length ?? 0) : null,
+                tasksCount: canReadTasks ? (boot?.tasks.length ?? 0) : null,
+                customersCount: canReadCustomers ? customers.length : null,
+                currencies: canReadBilling ? currencies.map(c => c.code) : [],
               },
               null,
               2,

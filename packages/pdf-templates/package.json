@@ -17,6 +17,12 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "@crm-studio/shared": "workspace:*"
+    "@crm-studio/shared": "workspace:*",
+    "qrcode": "^1.5.4",
+    "sanitize-html": "^2.18.2"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.6",
+    "@types/sanitize-html": "^2.16.2"
   }
 }

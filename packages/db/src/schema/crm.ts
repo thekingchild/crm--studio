@@ -1,4 +1,18 @@
-import { bigint, boolean, date, index, integer, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import {
+  bigint,
+  boolean,
+  date,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+  type AnyPgColumn,
+} from 'drizzle-orm/pg-core';
+import { invoices } from './billing.js';
 import { users, workspaces } from './core.js';
 import { projects, tasks } from './pm.js';
 
@@ -38,6 +52,7 @@ export const customers = pgTable(
     shippingAddressJson: jsonb('shipping_address_json').$type<Record<string, string>>().default({}).notNull(),
     notes: text('notes').default('').notNull(),
     status: text('status').default('active').notNull(), // active | inactive
+    joinedDate: date('joined_date'),
     customFieldsJson: jsonb('custom_fields_json').$type<Record<string, unknown>>().default({}).notNull(),
     legacyPerfexId: integer('legacy_perfex_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
@@ -71,7 +86,11 @@ export const contacts = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [index('contacts_workspace_idx').on(table.workspaceId), index('contacts_customer_idx').on(table.customerId)],
+  table => [
+    index('contacts_workspace_idx').on(table.workspaceId),
+    index('contacts_customer_idx').on(table.customerId),
+    index('contacts_workspace_email_idx').on(table.workspaceId, table.email),
+  ],
 );
 
 export const customerVaultItems = pgTable(
@@ -113,7 +132,10 @@ export const customFieldDefinitions = pgTable(
     sortOrder: integer('sort_order').default(0).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [index('custom_fields_workspace_entity_idx').on(table.workspaceId, table.entityType)],
+  table => [
+    uniqueIndex('custom_fields_workspace_entity_key_uidx').on(table.workspaceId, table.entityType, table.key),
+    index('custom_fields_workspace_entity_idx').on(table.workspaceId, table.entityType),
+  ],
 );
 
 export const leadPipelines = pgTable(
@@ -245,11 +267,15 @@ export const timeEntries = pgTable(
     isBillable: boolean('is_billable').default(true).notNull(),
     hourlyRateMinor: bigint('hourly_rate_minor', { mode: 'number' }),
     currency: text('currency').default('NGN').notNull(),
-    billedInvoiceId: uuid('billed_invoice_id'),
+    billedInvoiceId: uuid('billed_invoice_id').references((): AnyPgColumn => invoices.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [index('time_entries_workspace_idx').on(table.workspaceId), index('time_entries_project_idx').on(table.projectId)],
+  table => [
+    index('time_entries_workspace_idx').on(table.workspaceId),
+    index('time_entries_project_idx').on(table.projectId),
+    index('time_entries_user_idx').on(table.userId),
+  ],
 );
 
 export const expenseCategories = pgTable(
@@ -285,7 +311,7 @@ export const expenses = pgTable(
     paymentMode: text('payment_mode').default('bank_transfer').notNull(),
     reference: text('reference').default('').notNull(),
     isBillable: boolean('is_billable').default(false).notNull(),
-    billedInvoiceId: uuid('billed_invoice_id'),
+    billedInvoiceId: uuid('billed_invoice_id').references((): AnyPgColumn => invoices.id, { onDelete: 'set null' }),
     receiptFileName: text('receipt_file_name'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),

@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { PERMISSIONS, WEBHOOK_EVENT_TYPES, type Permission, type WebhookEventType } from '@crm-studio/shared';
+import type { Env } from '../config/env.js';
+import { validateWebhookUrlSyntax } from '../lib/ssrf.js';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { PlatformStore } from '../services/platform-store.js';
@@ -32,8 +34,9 @@ const updateWebhookSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
-export function createPlatformRoutes(authService: AuthService, platformStore: PlatformStore, webhookDispatcher: WebhookDispatcher) {
+export function createPlatformRoutes(authService: AuthService, platformStore: PlatformStore, webhookDispatcher: WebhookDispatcher, env?: Env) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
+  const requireHttps = env?.NODE_ENV === 'production';
   const requireAuth = createRequireAuth(authService);
   router.use('/api-keys', requireAuth);
   router.use('/api-keys/*', requireAuth);
@@ -103,6 +106,10 @@ export function createPlatformRoutes(authService: AuthService, platformStore: Pl
     if (!parsed.success) {
       return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid webhook payload', code: 'VALIDATION_ERROR' }, 400);
     }
+    const urlError = validateWebhookUrlSyntax(parsed.data.url, { requireHttps });
+    if (urlError) {
+      return c.json({ error: urlError, code: 'INVALID_WEBHOOK_URL' }, 400);
+    }
     const created = await platformStore.createWebhookEndpoint(auth.workspace.id, auth.user.id, {
       name: parsed.data.name,
       url: parsed.data.url,
@@ -127,6 +134,12 @@ export function createPlatformRoutes(authService: AuthService, platformStore: Pl
     const parsed = updateWebhookSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) {
       return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid update payload', code: 'VALIDATION_ERROR' }, 400);
+    }
+    if (parsed.data.url) {
+      const urlError = validateWebhookUrlSyntax(parsed.data.url, { requireHttps });
+      if (urlError) {
+        return c.json({ error: urlError, code: 'INVALID_WEBHOOK_URL' }, 400);
+      }
     }
     const updated = await platformStore.updateWebhookEndpoint(auth.workspace.id, c.req.param('id'), {
       ...parsed.data,
@@ -166,7 +179,7 @@ export function createPlatformRoutes(authService: AuthService, platformStore: Pl
   });
 
   // ---------- Audit Logs (User / API Key / MCP Agent) ----------
-  router.get('/audit-logs', async c => {
+  router.get('/audit-logs', requirePermission('api_keys:manage'), async c => {
     const auth = c.get('auth');
     const actorType = c.req.query('actorType') || undefined;
     const entityType = c.req.query('entityType') || undefined;

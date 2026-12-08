@@ -1,10 +1,11 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import { normalizePhoneE164 } from '@crm-studio/shared';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { parseCsvText } from './routes/data-transfer.js';
 import { MemoryAuthStore } from './services/auth-store.js';
-import { RealtimeEventBus } from './services/realtime-bus.js';
+import { inferRealtimeChannel, RealtimeEventBus, type RealtimeWorkspaceEvent } from './services/realtime-bus.js';
 
 function extractCookie(res: Response): string {
   return (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
@@ -324,5 +325,109 @@ describe('Tier 2 — Pagination, Global Search, CSV Transfer & Real-Time SSE', (
     expect(estEdited.estimate.status).toBe('sent');
     expect(estEdited.estimate.totalMinor).toBe(100_000);
     expect(estEdited.estimate.notes).toBe('Expanded timeline');
+  });
+
+  it('supports SSE Last-Event-ID replay, notifications channel mapping, and multi-replica Redis Pub/Sub fan-out', async () => {
+    expect(inferRealtimeChannel('/api/v1/notifications/email-config')).toBe('notifications');
+    expect(inferRealtimeChannel('/api/v1/customers')).toBe('crm');
+    expect(inferRealtimeChannel('/api/v1/kb/articles')).toBe('helpdesk');
+
+    // Mock Redis Pub/Sub broker connecting two independent RealtimeEventBus replicas
+    const broker = new EventEmitter();
+    const makePair = () => {
+      const subEmitter = new EventEmitter();
+      const subscriber = {
+        psubscribe: async (_pattern: string) => 1,
+        on: (event: string, listener: (...args: unknown[]) => void) => {
+          subEmitter.on(event, listener);
+          return subscriber;
+        },
+        disconnect: () => undefined,
+      };
+      broker.on('pub', (channel: string, payload: string) => {
+        subEmitter.emit('pmessage', 'crm:realtime:*', channel, payload);
+      });
+      const publisher = {
+        status: 'ready' as const,
+        publish: async (channel: string, payload: string) => {
+          broker.emit('pub', channel, payload);
+          return 1;
+        },
+        disconnect: () => undefined,
+      };
+      return { publisher, subscriber };
+    };
+
+    const busA = new RealtimeEventBus({ ...makePair(), instanceId: 'replica-a' } as never);
+    const busB = new RealtimeEventBus({ ...makePair(), instanceId: 'replica-b' } as never);
+
+    const receivedOnA: RealtimeWorkspaceEvent[] = [];
+    const receivedOnB: RealtimeWorkspaceEvent[] = [];
+    busA.subscribe('ws-1', ev => receivedOnA.push(ev));
+    busB.subscribe('ws-1', ev => receivedOnB.push(ev));
+
+    const firstEv = busA.publish({
+      workspaceId: 'ws-1',
+      channel: 'billing',
+      action: 'POST',
+      actorId: 'u-1',
+      path: '/api/v1/invoices',
+    });
+    const secondEv = busA.publish({
+      workspaceId: 'ws-1',
+      channel: 'notifications',
+      action: 'POST',
+      actorId: 'u-1',
+      path: '/api/v1/notifications/send',
+    });
+
+    // Replica A should NOT duplicate its own published events; Replica B receives both via Pub/Sub
+    expect(receivedOnA).toHaveLength(2);
+    expect(receivedOnB).toHaveLength(2);
+    expect(receivedOnB.map(e => e.id)).toEqual([firstEv.id, secondEv.id]);
+
+    // Ring buffer replay returns only events strictly after Last-Event-ID
+    expect(busB.getEventsSince('ws-1', firstEv.id).map(e => e.id)).toEqual([secondEv.id]);
+
+    // End-to-end Last-Event-ID replay over HTTP SSE stream
+    const env = loadEnv({ NODE_ENV: 'test' });
+    const appBus = new RealtimeEventBus();
+    const app = createApp({ env, authStore: new MemoryAuthStore(), realtimeBus: appBus });
+    const { cookie, session } = await initWorkspace(app);
+
+    const ev1 = appBus.publish({
+      workspaceId: session.workspace.id,
+      channel: 'crm',
+      action: 'POST',
+      actorId: session.user.id,
+      path: '/api/v1/customers',
+    });
+    const ev2 = appBus.publish({
+      workspaceId: session.workspace.id,
+      channel: 'billing',
+      action: 'POST',
+      actorId: session.user.id,
+      path: '/api/v1/invoices',
+    });
+
+    const replayRes = await app.request('/api/v1/events/stream', {
+      headers: { cookie, 'last-event-id': ev1.id },
+    });
+    expect(replayRes.status).toBe(200);
+    const reader = replayRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let collected = '';
+    for (let i = 0; i < 3; i += 1) {
+      const chunk = await reader.read();
+      if (chunk.value) collected += decoder.decode(chunk.value);
+      if (collected.includes(ev2.id)) break;
+    }
+    expect(collected).toContain('event: connected');
+    expect(collected).toContain(`id: ${ev2.id}`);
+    expect(collected).not.toContain(`id: ${ev1.id}`);
+    await reader.cancel();
+    busA.close();
+    busB.close();
+    appBus.close();
   });
 });

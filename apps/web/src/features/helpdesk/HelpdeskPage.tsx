@@ -36,6 +36,7 @@ import {
 } from '@crm-studio/shared';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
+import { queryKeys } from '../../lib/queryKeys.js';
 import { useAuth } from '../auth/AuthContext.js';
 
 function slaBadge(state: 'met' | 'on_track' | 'at_risk' | 'breached' | 'none', mins: number | null, label: string) {
@@ -108,7 +109,7 @@ export function HelpdeskPage({
   });
 
   const customersQuery = useQuery({
-    queryKey: ['customers'],
+    queryKey: queryKeys.crm.customers,
     queryFn: () => apiFetch<{ customers: CustomerDto[] }>('/api/v1/customers'),
   });
 
@@ -229,8 +230,8 @@ export function HelpdeskPage({
     mutationFn: ({ id, projectId }: { id: string; projectId: string }) =>
       apiFetch<{ taskId: string; taskKey: string }>(`/api/v1/tickets/${id}/link-task`, { method: 'POST', body: JSON.stringify({ projectId }) }),
     onSuccess: res => {
-      void qc.invalidateQueries({ queryKey: ['helpdesk', 'tickets'] });
-      void qc.invalidateQueries({ queryKey: ['bootstrap'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.helpdesk.tickets });
+      void qc.invalidateQueries({ queryKey: queryKeys.workspace.bootstrap });
       toast(`Created & linked task ${res.taskKey}`);
     },
     onError: (err: Error) => toast(err.message),

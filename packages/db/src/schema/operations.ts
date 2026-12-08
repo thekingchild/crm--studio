@@ -242,7 +242,11 @@ export const kbArticleVotes = pgTable(
     helpful: boolean('helpful').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [index('kb_article_votes_workspace_idx').on(table.workspaceId), index('kb_article_votes_article_idx').on(table.articleId)],
+  table => [
+    uniqueIndex('kb_article_votes_article_voter_uidx').on(table.articleId, table.voterFingerprint),
+    index('kb_article_votes_workspace_idx').on(table.workspaceId),
+    index('kb_article_votes_article_idx').on(table.articleId),
+  ],
 );
 
 export type EmailProviderConfigRow = typeof emailProviderConfigs.$inferSelect;

@@ -83,7 +83,7 @@ export class PortalService {
     contactId: string,
     input: { portalEnabled: boolean; password?: string; permissions?: Record<string, boolean> },
   ) {
-    const passwordHash = input.password ? hashPassword(input.password) : undefined;
+    const passwordHash = input.password ? await hashPassword(input.password) : undefined;
     const permissions = input.permissions ? normalizePortalPermissions(input.permissions) : undefined;
     const updated = await this.crmStore.updateContactPortalAccess(workspaceId, contactId, {
       portalEnabled: input.portalEnabled,
@@ -103,7 +103,7 @@ export class PortalService {
     if (!record || !record.contact.portalEnabled || !record.portalPasswordHash) {
       throw new EngagementError(401, 'INVALID_CREDENTIALS', 'Invalid portal email or password');
     }
-    if (!verifyPassword(password, record.portalPasswordHash)) {
+    if (!(await verifyPassword(password, record.portalPasswordHash))) {
       throw new EngagementError(401, 'INVALID_CREDENTIALS', 'Invalid portal email or password');
     }
 

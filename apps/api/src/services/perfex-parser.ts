@@ -1,4 +1,4 @@
-import { inflateRawSync } from 'node:zlib';
+import yauzl from 'yauzl';
 import type { PerfexMysqlConnectionInput } from '@crm-studio/shared';
 
 export type PerfexRow = Record<string, string | number | null>;
@@ -152,6 +152,7 @@ function splitSqlStatements(sql: string): string[] {
   let current = '';
   let inSingle = false;
   let inDouble = false;
+  let escaped = false;
   let inLineComment = false;
   let inBlockComment = false;
 
@@ -188,32 +189,53 @@ function splitSqlStatements(sql: string): string[] {
       }
     }
 
-    if (ch === "'" && !inDouble) {
-      if (inSingle && sql[i - 1] === '\\' && sql[i - 2] !== '\\') {
+    if (inSingle || inDouble) {
+      if (escaped) {
+        current += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        current += ch;
+        escaped = true;
+        continue;
+      }
+      if (inSingle && ch === "'") {
+        if (next === "'") {
+          current += "''";
+          i++;
+          continue;
+        }
+        inSingle = false;
         current += ch;
         continue;
       }
-      if (inSingle && next === "'") {
-        current += "''";
-        i++;
+      if (inDouble && ch === '"') {
+        if (next === '"') {
+          current += '""';
+          i++;
+          continue;
+        }
+        inDouble = false;
+        current += ch;
         continue;
       }
-      inSingle = !inSingle;
       current += ch;
       continue;
     }
 
-    if (ch === '"' && !inSingle) {
-      if (inDouble && sql[i - 1] === '\\') {
-        current += ch;
-        continue;
-      }
-      inDouble = !inDouble;
+    if (ch === "'") {
+      inSingle = true;
+      current += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
       current += ch;
       continue;
     }
 
-    if (ch === ';' && !inSingle && !inDouble) {
+    if (ch === ';') {
       const trimmed = current.trim();
       if (trimmed) statements.push(trimmed);
       current = '';
@@ -270,7 +292,7 @@ export function parsePerfexSqlDump(sqlContent: string, explicitPrefix?: string):
       continue;
     }
 
-    const insertMatch = stmt.match(/^INSERT\s+(?:IGNORE\s+)?INTO\s+(?:`[^`]+`\.)?`?([a-zA-Z0-9_]+)`?\s*(?:\(([^)]+)\))?\s*VALUES\s*([\s\S]+)$/i);
+    const insertMatch = stmt.match(/^(?:INSERT|REPLACE)\s+(?:IGNORE\s+)?INTO\s+(?:`[^`]+`\.)?`?([a-zA-Z0-9_]+)`?\s*(?:\(([^)]+)\))?\s*VALUES\s*([\s\S]+)$/i);
     if (!insertMatch) continue;
 
     const rawTableName = insertMatch[1]!.toLowerCase();
@@ -323,7 +345,7 @@ export async function extractPerfexFromMysql(config: PerfexMysqlConnectionInput)
     user: config.user,
     password: config.password,
     database: config.database,
-    ssl: config.ssl ? { rejectUnauthorized: false } : undefined,
+    ssl: config.ssl ? { rejectUnauthorized: true } : undefined,
     connectTimeout: 10_000,
   });
 
@@ -371,60 +393,110 @@ export interface ExtractedZipEntry {
   data: Buffer;
 }
 
+export interface ZipExtractionLimits {
+  maxEntries?: number;
+  maxEntryBytes?: number;
+  maxTotalBytes?: number;
+}
+
+const DEFAULT_ZIP_MAX_ENTRIES = 2_000;
+const DEFAULT_ZIP_MAX_ENTRY_BYTES = 25 * 1024 * 1024; // 25 MB per file
+const DEFAULT_ZIP_MAX_TOTAL_BYTES = 150 * 1024 * 1024; // 150 MB total uncompressed
+
 /**
- * Pure-Node ZIP reader supporting stored (method 0) and deflate (method 8) entries
- * for extracting PerfexCRM `uploads/` attachment archives.
+ * Standard streaming ZIP reader backed by `yauzl` (supports ZIP64, CRC32 verification,
+ * stored/deflate compression, path-traversal protection, and strict zip-bomb size caps).
  */
-export function extractZipEntries(zipBuffer: Buffer): ExtractedZipEntry[] {
-  const entries: ExtractedZipEntry[] = [];
-  // Locate End of Central Directory (EOCD) signature 0x06054b50
-  let eocdOffset = -1;
-  for (let i = zipBuffer.length - 22; i >= Math.max(0, zipBuffer.length - 65_557); i--) {
-    if (zipBuffer.readUInt32LE(i) === 0x06054b50) {
-      eocdOffset = i;
-      break;
-    }
-  }
-  if (eocdOffset === -1) {
-    return entries;
-  }
+export async function extractZipEntries(zipBuffer: Buffer, limits: ZipExtractionLimits = {}): Promise<ExtractedZipEntry[]> {
+  if (!zipBuffer || zipBuffer.byteLength < 22) return [];
+  const maxEntries = limits.maxEntries ?? DEFAULT_ZIP_MAX_ENTRIES;
+  const maxEntryBytes = limits.maxEntryBytes ?? DEFAULT_ZIP_MAX_ENTRY_BYTES;
+  const maxTotalBytes = limits.maxTotalBytes ?? DEFAULT_ZIP_MAX_TOTAL_BYTES;
 
-  const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10);
-  const centralDirOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
-  let pos = centralDirOffset;
+  return new Promise((resolve, reject) => {
+    yauzl.fromBuffer(zipBuffer, { lazyEntries: true, autoClose: true, validateEntrySizes: true }, (openErr, zipfile) => {
+      if (openErr || !zipfile) {
+        return reject(new Error(`Invalid ZIP archive: ${openErr?.message ?? 'unable to open'}`));
+      }
 
-  for (let idx = 0; idx < totalEntries && pos + 46 <= zipBuffer.length; idx++) {
-    if (zipBuffer.readUInt32LE(pos) !== 0x02014b50) break;
-    const compressionMethod = zipBuffer.readUInt16LE(pos + 10);
-    const compressedSize = zipBuffer.readUInt32LE(pos + 20);
-    const fileNameLen = zipBuffer.readUInt16LE(pos + 28);
-    const extraLen = zipBuffer.readUInt16LE(pos + 30);
-    const commentLen = zipBuffer.readUInt16LE(pos + 32);
-    const localHeaderOffset = zipBuffer.readUInt32LE(pos + 42);
-    const filename = zipBuffer.subarray(pos + 46, pos + 46 + fileNameLen).toString('utf8');
-    pos += 46 + fileNameLen + extraLen + commentLen;
+      const entries: ExtractedZipEntry[] = [];
+      let totalBytes = 0;
+      let aborted = false;
 
-    if (filename.endsWith('/')) continue; // skip directories
-    if (localHeaderOffset + 30 > zipBuffer.length) continue;
-    if (zipBuffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) continue;
+      const fail = (err: Error) => {
+        if (aborted) return;
+        aborted = true;
+        try {
+          zipfile.close();
+        } catch {
+          /* ignore */
+        }
+        reject(err);
+      };
 
-    const localNameLen = zipBuffer.readUInt16LE(localHeaderOffset + 26);
-    const localExtraLen = zipBuffer.readUInt16LE(localHeaderOffset + 28);
-    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-    const compressed = zipBuffer.subarray(dataStart, dataStart + compressedSize);
+      zipfile.on('error', err => fail(err instanceof Error ? err : new Error(String(err))));
+      zipfile.on('end', () => {
+        if (!aborted) resolve(entries);
+      });
 
-    let data: Buffer;
-    if (compressionMethod === 0) {
-      data = Buffer.from(compressed);
-    } else if (compressionMethod === 8) {
-      data = inflateRawSync(compressed);
-    } else {
-      continue;
-    }
-    entries.push({ filename, data });
-  }
+      zipfile.on('entry', (entry: yauzl.Entry) => {
+        if (aborted) return;
+        const filename = String(entry.fileName).replace(/\\/g, '/');
 
-  return entries;
+        // Skip directory entries
+        if (filename.endsWith('/')) {
+          zipfile.readEntry();
+          return;
+        }
+
+        // Block path traversal segments
+        if (filename.startsWith('/') || filename.split('/').some((seg: string) => seg === '..')) {
+          return fail(new Error(`ZIP_UNSAFE_PATH: Unsafe entry path "${filename}" rejected.`));
+        }
+
+        if (entries.length >= maxEntries) {
+          return fail(new Error(`ZIP_LIMIT_EXCEEDED: Archive exceeds maximum entry count (${maxEntries}).`));
+        }
+
+        if (entry.uncompressedSize > maxEntryBytes) {
+          return fail(new Error(`ZIP_LIMIT_EXCEEDED: Entry "${filename}" exceeds maximum uncompressed size (${maxEntryBytes} bytes).`));
+        }
+
+        if (totalBytes + entry.uncompressedSize > maxTotalBytes) {
+          return fail(new Error(`ZIP_LIMIT_EXCEEDED: Archive exceeds maximum total uncompressed size (${maxTotalBytes} bytes).`));
+        }
+
+        zipfile.openReadStream(entry, (streamErr, readStream) => {
+          if (streamErr || !readStream) {
+            return fail(streamErr instanceof Error ? streamErr : new Error('Failed to read ZIP entry stream'));
+          }
+
+          const chunks: Buffer[] = [];
+          let entryReadBytes = 0;
+
+          readStream.on('data', (chunk: Buffer) => {
+            if (aborted) return;
+            entryReadBytes += chunk.byteLength;
+            totalBytes += chunk.byteLength;
+            if (entryReadBytes > maxEntryBytes || totalBytes > maxTotalBytes) {
+              readStream.destroy();
+              return fail(new Error(`ZIP_LIMIT_EXCEEDED: Uncompressed stream exceeded safety limit for "${filename}".`));
+            }
+            chunks.push(chunk);
+          });
+
+          readStream.on('error', err => fail(err instanceof Error ? err : new Error(String(err))));
+          readStream.on('end', () => {
+            if (aborted) return;
+            entries.push({ filename, data: Buffer.concat(chunks) });
+            zipfile.readEntry();
+          });
+        });
+      });
+
+      zipfile.readEntry();
+    });
+  });
 }
 
 /**

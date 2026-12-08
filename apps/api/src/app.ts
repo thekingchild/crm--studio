@@ -53,10 +53,11 @@ import {
 import { DrizzlePlatformStore, MemoryPlatformStore, type PlatformStore } from './services/platform-store.js';
 import { DrizzlePmStore, MemoryPmStore, type PmStore } from './services/pm-store.js';
 import { PortalService } from './services/portal-service.js';
+import { createBullMqDispatchers } from './services/queue-producers.js';
 import { RealtimeEventBus } from './services/realtime-bus.js';
 import { ReportService } from './services/report-service.js';
 import { createStorageService, type StorageService } from './services/storage-service.js';
-import { WebhookDispatcher } from './services/webhook-dispatcher.js';
+import { WebhookDispatcher, type WebhookQueueDispatcher } from './services/webhook-dispatcher.js';
 import { MetaWhatsAppProvider, type WhatsAppProviderAdapter } from './services/whatsapp-provider.js';
 
 export interface AppDependencies {
@@ -86,6 +87,7 @@ export interface AppDependencies {
   pdfRenderer?: PdfRendererFn;
   platformStore?: PlatformStore;
   webhookDispatcher?: WebhookDispatcher;
+  webhookQueueDispatcher?: WebhookQueueDispatcher;
   webhookFetchImpl?: typeof fetch;
   migrationRepo?: MigrationRepository;
   migrationService?: PerfexMigrationService;
@@ -119,19 +121,29 @@ async function checkRedisHealth(redis: Redis | undefined): Promise<{ ok: boolean
 export function createRuntimeDeps(env: Env): AppDependencies {
   const { db, queryClient } = createDb(env.DATABASE_URL);
   const redis = new Redis(env.REDIS_URL, {
-    lazyConnect: true,
     maxRetriesPerRequest: 1,
     connectTimeout: 2500,
-    retryStrategy: () => null,
+    enableOfflineQueue: false,
+    retryStrategy: times => Math.min(times * 250, 5000),
   });
   redis.on('error', () => {
-    /* Handled gracefully in health & queue callers */
+    /* Handled gracefully in health, rate-limiter, and queue callers */
   });
+
+  const queues = createBullMqDispatchers(env);
+  const realtimeBus = new RealtimeEventBus({ redisUrl: env.REDIS_URL });
+
   return {
     env,
     db,
     redis,
+    realtimeBus,
+    notificationQueueDispatcher: queues.notificationQueueDispatcher,
+    webhookQueueDispatcher: queues.webhookQueueDispatcher,
+    migrationQueueDispatcher: queues.migrationQueueDispatcher,
     close: async () => {
+      await realtimeBus.close();
+      await queues.close();
       redis.disconnect();
       await queryClient.end({ timeout: 5 });
     },
@@ -150,7 +162,7 @@ export function createApp(deps: AppDependencies) {
   app.use(
     '*',
     cors({
-      origin: [deps.env.APP_URL, 'http://localhost:5173', 'http://127.0.0.1:5173'],
+      origin: deps.env.NODE_ENV === 'production' ? [deps.env.APP_URL] : [deps.env.APP_URL, 'http://localhost:5173', 'http://127.0.0.1:5173'],
       credentials: true,
     }),
   );
@@ -223,7 +235,12 @@ export function createApp(deps: AppDependencies) {
   const authService = new AuthService(authStore, deps.env.ENCRYPTION_KEY, deps.env.APP_NAME);
   const platformStore = deps.platformStore ?? (deps.db ? new DrizzlePlatformStore(deps.db, deps.env.ENCRYPTION_KEY) : new MemoryPlatformStore());
   authService.setApiKeyResolver(key => platformStore.resolveApiKey(key));
-  const webhookDispatcher = deps.webhookDispatcher ?? new WebhookDispatcher(platformStore, deps.webhookFetchImpl);
+  const webhookDispatcher =
+    deps.webhookDispatcher ??
+    new WebhookDispatcher(platformStore, deps.webhookFetchImpl, {
+      requireHttps: deps.env.NODE_ENV === 'production',
+      queueDispatcher: deps.webhookQueueDispatcher,
+    });
 
   const pmStore =
     deps.pmStore ??
@@ -271,7 +288,7 @@ export function createApp(deps: AppDependencies) {
   const pdfService = deps.pdfService ?? new PdfService(deps.env, deps.pdfRenderer, storageService);
   const paymentRepo = deps.paymentRepo ?? (deps.db ? new DrizzlePaymentRepository(deps.db) : new MemoryPaymentRepository());
   const paymentGateways = deps.paymentGateways ?? new PaymentGatewayRegistry();
-  const paymentService = deps.paymentService ?? new PaymentService(paymentRepo, billingStore, crmStore, deps.env, paymentGateways, pdfService);
+  const paymentService = deps.paymentService ?? new PaymentService(paymentRepo, billingStore, crmStore, deps.env, paymentGateways, pdfService, storageService);
   const engagementStore =
     deps.engagementStore ??
     (deps.db ? new DrizzleEngagementStore(deps.db, billingStore, crmStore, pmStore) : new MemoryEngagementStore(billingStore, crmStore, pmStore));
@@ -321,18 +338,21 @@ export function createApp(deps: AppDependencies) {
     maxAttempts: deps.authBruteForceMaxAttempts ?? 10,
   });
   app.use('/api/v1/auth/login', authBruteForce);
+  app.use('/api/v1/auth/setup', authBruteForce);
   app.use('/api/v1/auth/forgot-password', authBruteForce);
+  app.use('/api/v1/auth/reset-password', authBruteForce);
   app.use('/api/v1/portal/auth/login', authBruteForce);
   app.use('/api/v1/portal/auth/magic-link', authBruteForce);
+  app.use('/api/v1/portal/auth/magic-link/verify', authBruteForce);
 
-  // Rate limiting & Idempotency-Key support across /api/v1/*
-  app.use(
-    '/api/v1/*',
-    createRateLimitMiddleware(authService, {
-      redis: deps.redis,
-      defaultLimitPerMin: deps.rateLimitDefaultPerMin ?? 300,
-    }),
-  );
+  // Rate limiting & Idempotency-Key support across /api/v1/* and /mcp
+  const rateLimitMiddleware = createRateLimitMiddleware(authService, {
+    redis: deps.redis,
+    defaultLimitPerMin: deps.rateLimitDefaultPerMin ?? 300,
+  });
+  app.use('/api/v1/*', rateLimitMiddleware);
+  app.use('/mcp', rateLimitMiddleware);
+  app.use('/mcp/*', rateLimitMiddleware);
   app.use('/api/v1/*', createIdempotencyMiddleware(platformStore, authService));
   app.use('/api/v1/*', createRealtimeBroadcastMiddleware(authService, realtimeBus));
 
@@ -354,7 +374,7 @@ export function createApp(deps: AppDependencies) {
   );
 
   // Platform routes (API Keys, Outgoing Webhooks, Audit Logs) mounted BEFORE wildcard /:provider payment webhooks
-  app.route('/api/v1', createPlatformRoutes(authService, platformStore, webhookDispatcher));
+  app.route('/api/v1', createPlatformRoutes(authService, platformStore, webhookDispatcher, deps.env));
   app.route('/api/v1', createMigrationRoutes(authService, migrationService, deps.migrationQueueDispatcher));
   app.route('/api/v1', createFileRoutes(authService, fileStore, storageService, deps.env));
   app.route('/api/v1', createSearchRoutes({ authService, pmStore, crmStore, billingStore, engagementStore, helpdeskStore }));

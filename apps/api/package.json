@@ -12,18 +12,35 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1186.0",
+    "@aws-sdk/client-sesv2": "^3.1186.0",
+    "@aws-sdk/s3-request-presigner": "^3.1186.0",
     "@crm-studio/db": "workspace:*",
     "@crm-studio/pdf-templates": "workspace:*",
     "@crm-studio/shared": "workspace:*",
     "@hono/node-server": "^1.14.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@node-rs/argon2": "^2.2.2",
+    "bullmq": "^5.81.6",
+    "csv-parse": "^7.0.3",
+    "file-type": "^22.3.0",
     "hono": "^4.7.8",
     "ioredis": "^5.6.1",
+    "ipaddr.js": "^2.5.0",
     "mysql2": "^3.26.1",
+    "nodemailer": "^10.6.4",
+    "otpauth": "^9.6.0",
+    "rate-limiter-flexible": "^11.7.1",
+    "resend": "^6.42.0",
+    "sanitize-html": "^2.18.2",
+    "yauzl": "^3.4.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {
     "@types/node": "^22.15.3",
+    "@types/nodemailer": "^8.0.2",
+    "@types/sanitize-html": "^2.16.2",
+    "@types/yauzl": "^3.4.0",
     "tsx": "^4.19.3"
   }
 }

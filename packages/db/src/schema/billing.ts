@@ -1,7 +1,21 @@
-import { bigint, boolean, date, doublePrecision, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import {
+  bigint,
+  boolean,
+  date,
+  doublePrecision,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+  type AnyPgColumn,
+} from 'drizzle-orm/pg-core';
 import type { AppliedLineTaxDto, DocumentLineItemInput, InvoicePaymentMethodKey, PaymentScheduleItemDto, TaxBreakdownEntry } from '@crm-studio/shared';
 import { users, workspaces } from './core.js';
-import { customers } from './crm.js';
+import { customers, expenses, timeEntries } from './crm.js';
 import { projects } from './pm.js';
 
 export const documentNumberingConfigs = pgTable(
@@ -46,7 +60,7 @@ export const taxRates = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [index('tax_rates_workspace_idx').on(table.workspaceId)],
+  table => [uniqueIndex('tax_rates_workspace_code_uidx').on(table.workspaceId, table.code), index('tax_rates_workspace_idx').on(table.workspaceId)],
 );
 
 export const workspaceCurrencies = pgTable(
@@ -123,7 +137,7 @@ export const recurringInvoices = pgTable(
     notes: text('notes').default('').notNull(),
     terms: text('terms').default('').notNull(),
     itemsJson: jsonb('items_json').$type<DocumentLineItemInput[]>().default([]).notNull(),
-    lastGeneratedInvoiceId: uuid('last_generated_invoice_id'),
+    lastGeneratedInvoiceId: uuid('last_generated_invoice_id').references((): AnyPgColumn => invoices.id, { onDelete: 'set null' }),
     lastRunAt: timestamp('last_run_at', { withTimezone: true }),
     createdById: uuid('created_by_id').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
@@ -171,7 +185,7 @@ export const invoices = pgTable(
       .$type<InvoicePaymentMethodKey[]>()
       .default(['paystack', 'flutterwave', 'offline'])
       .notNull(),
-    sourceEstimateId: uuid('source_estimate_id'),
+    sourceEstimateId: uuid('source_estimate_id').references((): AnyPgColumn => estimates.id, { onDelete: 'set null' }),
     recurringScheduleId: uuid('recurring_schedule_id').references(() => recurringInvoices.id, { onDelete: 'set null' }),
     sentAt: timestamp('sent_at', { withTimezone: true }),
     viewedAt: timestamp('viewed_at', { withTimezone: true }),
@@ -192,6 +206,7 @@ export const invoices = pgTable(
     uniqueIndex('invoices_workspace_number_uidx').on(table.workspaceId, table.invoiceNumber),
     index('invoices_workspace_idx').on(table.workspaceId),
     index('invoices_customer_idx').on(table.customerId),
+    index('invoices_project_idx').on(table.projectId),
     index('invoices_status_due_idx').on(table.workspaceId, table.status, table.dueDate),
   ],
 );
@@ -331,8 +346,8 @@ export const documentLineItems = pgTable(
     lineTotalMinor: bigint('line_total_minor', { mode: 'number' }).default(0).notNull(),
     isOptional: boolean('is_optional').default(false).notNull(),
     isSelected: boolean('is_selected').default(true).notNull(),
-    sourceTimeEntryId: uuid('source_time_entry_id'),
-    sourceExpenseId: uuid('source_expense_id'),
+    sourceTimeEntryId: uuid('source_time_entry_id').references((): AnyPgColumn => timeEntries.id, { onDelete: 'set null' }),
+    sourceExpenseId: uuid('source_expense_id').references((): AnyPgColumn => expenses.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   table => [index('doc_line_items_workspace_idx').on(table.workspaceId), index('doc_line_items_doc_idx').on(table.documentType, table.documentId)],

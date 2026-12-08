@@ -1,4 +1,3 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import {
@@ -32,6 +31,7 @@ import type {
   StoredPayment,
 } from './payment-repo.js';
 import type { PdfService, ReceiptRenderEnvelope } from './pdf-service.js';
+import { createStorageService, type StorageService } from './storage-service.js';
 
 export class PaymentError extends Error {
   constructor(
@@ -76,7 +76,8 @@ function generatePaymentReference(provider: PaymentProvider, invoiceNumber: stri
 }
 
 export class PaymentService {
-  private readonly proofDir: string;
+  private readonly storage: StorageService;
+  private readonly settlingLocks = new Map<string, Promise<{ payment: PaymentDto; invoice: InvoiceDto; alreadySettled: boolean }>>();
 
   constructor(
     private readonly repo: PaymentRepository,
@@ -85,8 +86,9 @@ export class PaymentService {
     private readonly env: Env,
     private readonly gateways: PaymentGatewayRegistry = new PaymentGatewayRegistry(),
     private readonly pdfService?: PdfService,
+    storageService?: StorageService,
   ) {
-    this.proofDir = path.resolve(env.STORAGE_LOCAL_DIR, 'payment-proofs');
+    this.storage = storageService ?? createStorageService(env);
     this.billingStore.setOfflineMethodsProvider((workspaceId, currency) => this.repo.listOfflineMethods(workspaceId, { currency, activeOnly: true }));
   }
 
@@ -401,11 +403,44 @@ export class PaymentService {
       appUrl: string;
     },
   ): Promise<{ payment: PaymentDto; invoice: InvoiceDto; alreadySettled: boolean }> {
-    if (payment.status === 'succeeded' || payment.status === 'partially_refunded' || payment.status === 'refunded') {
-      const inv = await this.billingStore.getInvoice(workspaceId, payment.invoiceId);
-      if (!inv) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
-      return { payment: await this.enrichPayment(workspaceId, payment), invoice: inv, alreadySettled: true };
+    // Serialize concurrent settlements for the same payment (e.g. redirect /verify + gateway webhook race)
+    const lockKey = `${workspaceId}:${payment.id}`;
+    const inFlight = this.settlingLocks.get(lockKey);
+    if (inFlight) {
+      const res = await inFlight;
+      return { ...res, alreadySettled: true };
     }
+
+    const work = (async () => {
+      const latest = (await this.repo.getPayment(workspaceId, payment.id)) ?? payment;
+      if (latest.status === 'succeeded' || latest.status === 'partially_refunded' || latest.status === 'refunded') {
+        const inv = await this.billingStore.getInvoice(workspaceId, latest.invoiceId);
+        if (!inv) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
+        return { payment: await this.enrichPayment(workspaceId, latest), invoice: inv, alreadySettled: true };
+      }
+      return this.executePaymentSettlement(workspaceId, latest, opts);
+    })();
+
+    this.settlingLocks.set(lockKey, work);
+    try {
+      return await work;
+    } finally {
+      this.settlingLocks.delete(lockKey);
+    }
+  }
+
+  private async executePaymentSettlement(
+    workspaceId: string,
+    payment: StoredPayment,
+    opts: {
+      providerTransactionId?: string | null;
+      feeMinor?: number;
+      webhookEventId?: string | null;
+      actorId?: string | null;
+      notes?: string;
+      appUrl: string;
+    },
+  ): Promise<{ payment: PaymentDto; invoice: InvoiceDto; alreadySettled: boolean }> {
 
     const invoice = await this.billingStore.getInvoice(workspaceId, payment.invoiceId);
     if (!invoice) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
@@ -770,24 +805,39 @@ export class PaymentService {
           : null);
 
       if (payment && ['succeeded', 'partially_refunded'].includes(payment.status)) {
-        const remaining = Math.max(0, payment.amountMinor - payment.refundedMinor);
-        const refundAmt = Math.min(remaining, verifiedEvent.amountMinor ?? remaining);
-        if (refundAmt > 0) {
-          const nextRefunded = payment.refundedMinor + refundAmt;
-          const nextStatus = nextRefunded >= payment.amountMinor ? 'refunded' : 'partially_refunded';
-          await this.repo.updatePayment(matchedWorkspaceId, payment.id, {
-            refundedMinor: nextRefunded,
-            status: nextStatus,
-            refundedAt: new Date().toISOString(),
-          });
-          await this.billingStore.applyInvoicePaymentDelta(matchedWorkspaceId, payment.invoiceId, -refundAmt, {
-            activityVerb: `refund processed via ${provider}`,
-            metadata: { paymentId: payment.id, refundAmountMinor: refundAmt, webhookEventId: verifiedEvent.webhookEventId },
-          });
-          await this.repo.logActivity(matchedWorkspaceId, null, `payment refunded via ${provider} webhook`, 'payment', payment.id, {
-            refundAmountMinor: refundAmt,
-            status: nextStatus,
-          });
+        // Deduplicate against refunds already applied synchronously via POST /payments/:id/refund
+        const processedRefundIds = Array.isArray(payment.metadata?.processedRefundIds)
+          ? (payment.metadata.processedRefundIds as string[])
+          : payment.metadata?.gatewayRefundId
+            ? [String(payment.metadata.gatewayRefundId)]
+            : [];
+        const incomingRefundId = verifiedEvent.refundId || verifiedEvent.webhookEventId;
+        const alreadyApplied = Boolean(incomingRefundId && processedRefundIds.includes(incomingRefundId));
+
+        if (!alreadyApplied) {
+          const remaining = Math.max(0, payment.amountMinor - payment.refundedMinor);
+          const refundAmt = Math.min(remaining, verifiedEvent.amountMinor ?? remaining);
+          if (refundAmt > 0) {
+            const nextRefunded = payment.refundedMinor + refundAmt;
+            const nextStatus = nextRefunded >= payment.amountMinor ? 'refunded' : 'partially_refunded';
+            await this.repo.updatePayment(matchedWorkspaceId, payment.id, {
+              refundedMinor: nextRefunded,
+              status: nextStatus,
+              refundedAt: new Date().toISOString(),
+              metadata: {
+                ...payment.metadata,
+                processedRefundIds: [...processedRefundIds, incomingRefundId],
+              },
+            });
+            await this.billingStore.applyInvoicePaymentDelta(matchedWorkspaceId, payment.invoiceId, -refundAmt, {
+              activityVerb: `refund processed via ${provider}`,
+              metadata: { paymentId: payment.id, refundAmountMinor: refundAmt, webhookEventId: verifiedEvent.webhookEventId },
+            });
+            await this.repo.logActivity(matchedWorkspaceId, null, `payment refunded via ${provider} webhook`, 'payment', payment.id, {
+              refundAmountMinor: refundAmt,
+              status: nextStatus,
+            });
+          }
         }
       }
 
@@ -864,6 +914,13 @@ export class PaymentService {
       gatewayRefundId = res.refundId;
     }
 
+    const existingRefundIds = Array.isArray(payment.metadata?.processedRefundIds)
+      ? (payment.metadata.processedRefundIds as string[])
+      : payment.metadata?.gatewayRefundId
+        ? [String(payment.metadata.gatewayRefundId)]
+        : [];
+    const nextProcessedRefundIds = gatewayRefundId ? [...new Set([...existingRefundIds, gatewayRefundId])] : existingRefundIds;
+
     const nextRefunded = payment.refundedMinor + refundAmount;
     const nextStatus = nextRefunded >= payment.amountMinor ? 'refunded' : 'partially_refunded';
     const updatedRow = await this.repo.updatePayment(workspaceId, payment.id, {
@@ -874,6 +931,7 @@ export class PaymentService {
         ...payment.metadata,
         lastRefundReason: input.reason || '',
         ...(gatewayRefundId ? { gatewayRefundId } : {}),
+        processedRefundIds: nextProcessedRefundIds,
       },
     });
 
@@ -954,9 +1012,9 @@ export class PaymentService {
       }
       proofFileName = sanitizeFilename(input.proofFileName || 'receipt.png');
       proofFileMime = input.proofFileMime || 'application/octet-stream';
-      proofFileKey = `${Date.now()}_${randomBytes(6).toString('hex')}_${proofFileName}`;
-      await fs.mkdir(this.proofDir, { recursive: true });
-      await fs.writeFile(path.join(this.proofDir, proofFileKey), buf);
+      const storageKey = `payment-proofs/${Date.now()}_${randomBytes(6).toString('hex')}_${proofFileName}`;
+      await this.storage.putObject(storageKey, new Uint8Array(buf), proofFileMime);
+      proofFileKey = storageKey;
     }
 
     const created = await this.repo.createPayment({
@@ -1109,18 +1167,14 @@ export class PaymentService {
   async getPaymentProofFile(workspaceId: string, paymentId: string): Promise<{ bytes: Uint8Array; filename: string; mime: string } | null> {
     const row = await this.repo.getPayment(workspaceId, paymentId);
     if (!row || !row.proofFileKey) return null;
-    const safeKey = path.basename(row.proofFileKey);
-    const fullPath = path.join(this.proofDir, safeKey);
-    try {
-      const data = await fs.readFile(fullPath);
-      return {
-        bytes: new Uint8Array(data),
-        filename: row.proofFileName || safeKey,
-        mime: row.proofFileMime || 'application/octet-stream',
-      };
-    } catch {
-      return null;
-    }
+    const lookupKey = row.proofFileKey.includes('/') ? row.proofFileKey : `payment-proofs/${path.basename(row.proofFileKey)}`;
+    const bytes = await this.storage.getObject(lookupKey);
+    if (!bytes) return null;
+    return {
+      bytes,
+      filename: row.proofFileName || path.basename(row.proofFileKey),
+      mime: row.proofFileMime || 'application/octet-stream',
+    };
   }
 
   async getReceiptRenderEnvelope(workspaceId: string, paymentId: string, appUrl: string): Promise<ReceiptRenderEnvelope | null> {

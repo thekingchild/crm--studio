@@ -1,5 +1,6 @@
 import { createMiddleware } from 'hono/factory';
 import type { Redis } from 'ioredis';
+import { RateLimiterMemory, RateLimiterRedis, RateLimiterRes } from 'rate-limiter-flexible';
 import type { Env } from '../config/env.js';
 
 /**
@@ -37,14 +38,21 @@ function extractOrigin(urlOrOrigin: string | undefined): string | null {
 }
 
 /**
- * Verifies Origin/Referer on cookie-authenticated state-changing requests (POST/PUT/PATCH/DELETE)
- * to defend against Cross-Site Request Forgery (CSRF).
- * Allows Bearer/X-API-Key clients, public webhooks, and same-origin browser requests cleanly.
+ * Verifies Origin/Referer/Sec-Fetch-Site on cookie-authenticated state-changing requests
+ * (POST/PUT/PATCH/DELETE) for both Staff and Client Portal sessions to defend against CSRF.
  */
 export function createCsrfProtectionMiddleware(env: Env) {
-  const allowedOrigins = new Set<string>(['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:4000', 'http://127.0.0.1:4000']);
+  const allowedOrigins = new Set<string>();
   const appOrigin = extractOrigin(env.APP_URL);
   if (appOrigin) allowedOrigins.add(appOrigin);
+
+  // Only allow localhost origins in non-production environments
+  if (env.NODE_ENV !== 'production') {
+    allowedOrigins.add('http://localhost:5173');
+    allowedOrigins.add('http://127.0.0.1:5173');
+    allowedOrigins.add('http://localhost:4000');
+    allowedOrigins.add('http://127.0.0.1:4000');
+  }
 
   return createMiddleware(async (c, next) => {
     const method = c.req.method.toUpperCase();
@@ -66,27 +74,54 @@ export function createCsrfProtectionMiddleware(env: Env) {
     }
 
     const cookie = c.req.header('cookie') || '';
-    const hasSessionCookie = cookie.includes('crm_studio_session=') || cookie.includes('crm_portal_session=');
+    const hasSessionCookie =
+      cookie.includes('crm_studio_session=') || cookie.includes('crm_studio_portal_session=') || cookie.includes('crm_portal_session=');
     if (!hasSessionCookie) {
       await next();
       return;
     }
 
+    // Reject explicit cross-site Fetch Metadata headers immediately
+    const secFetchSite = (c.req.header('sec-fetch-site') || '').trim().toLowerCase();
+    if (secFetchSite === 'cross-site') {
+      return c.json(
+        {
+          error: 'Cross-origin request rejected by CSRF protection.',
+          code: 'CSRF_ORIGIN_MISMATCH',
+        },
+        403,
+      );
+    }
+
     const reqOrigin = extractOrigin(c.req.header('origin')) ?? extractOrigin(c.req.header('referer'));
-    // If browser supplied an Origin or Referer, it MUST match our trusted origins or request Host
-    if (reqOrigin) {
-      const host = c.req.header('x-forwarded-host') || c.req.header('host');
-      const proto = c.req.header('x-forwarded-proto') || 'http';
-      const selfOrigin = host ? `${proto}://${host}`.toLowerCase() : null;
-      if (!allowedOrigins.has(reqOrigin) && reqOrigin !== selfOrigin) {
+
+    // In production, cookie-authenticated state-changing requests MUST provide Origin/Referer or safe Sec-Fetch-Site
+    if (!reqOrigin) {
+      if (env.NODE_ENV === 'production' && secFetchSite !== 'same-origin' && secFetchSite !== 'same-site' && secFetchSite !== 'none') {
         return c.json(
           {
-            error: 'Cross-origin request rejected by CSRF protection.',
+            error: 'Missing Origin or Referer header on authenticated request.',
             code: 'CSRF_ORIGIN_MISMATCH',
           },
           403,
         );
       }
+      await next();
+      return;
+    }
+
+    // Derive self-origin strictly from Host (never blindly from spoofable x-forwarded-host)
+    const host = c.req.header('host');
+    const proto = env.NODE_ENV === 'production' ? 'https' : c.req.header('x-forwarded-proto') || 'http';
+    const selfOrigin = host ? `${proto}://${host}`.toLowerCase() : null;
+    if (!allowedOrigins.has(reqOrigin) && reqOrigin !== selfOrigin) {
+      return c.json(
+        {
+          error: 'Cross-origin request rejected by CSRF protection.',
+          code: 'CSRF_ORIGIN_MISMATCH',
+        },
+        403,
+      );
     }
 
     await next();
@@ -100,12 +135,28 @@ export interface AuthBruteForceOptions {
 }
 
 /**
- * Strict brute-force rate limiter for authentication & password-reset endpoints.
+ * Standard rate-limiter-flexible brute-force limiter for authentication & password-reset endpoints.
+ * Uses atomic Redis Lua scripts when Redis is ready, with automatic TTL-evicting in-memory insurance fallback.
  */
 export function createAuthBruteForceMiddleware(opts: AuthBruteForceOptions = {}) {
   const maxAttempts = opts.maxAttempts ?? 10;
-  const windowMs = opts.windowMs ?? 15 * 60_000;
-  const memBuckets = new Map<string, { count: number; resetAtMs: number }>();
+  const durationSec = Math.max(1, Math.ceil((opts.windowMs ?? 15 * 60_000) / 1000));
+
+  const memLimiter = new RateLimiterMemory({
+    keyPrefix: 'authbf',
+    points: maxAttempts,
+    duration: durationSec,
+  });
+
+  const redisLimiter = opts.redis
+    ? new RateLimiterRedis({
+        storeClient: opts.redis,
+        keyPrefix: 'authbf',
+        points: maxAttempts,
+        duration: durationSec,
+        insuranceLimiter: memLimiter,
+      })
+    : null;
 
   return createMiddleware(async (c, next) => {
     if (c.req.method.toUpperCase() !== 'POST') {
@@ -113,7 +164,11 @@ export function createAuthBruteForceMiddleware(opts: AuthBruteForceOptions = {})
       return;
     }
 
-    const ip = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || 'local';
+    // Prefer X-Real-IP (set by trusted reverse proxy) or rightmost forwarded hop / first value fallback
+    const xRealIp = c.req.header('x-real-ip')?.trim();
+    const xff = c.req.header('x-forwarded-for');
+    const ip = xRealIp || (xff ? xff.split(',')[0]?.trim() : '') || 'local';
+
     let emailPart = '';
     try {
       const body = (await c.req.raw.clone().json()) as { email?: string };
@@ -122,37 +177,15 @@ export function createAuthBruteForceMiddleware(opts: AuthBruteForceOptions = {})
       /* ignore non-JSON */
     }
 
-    const bucketKey = `authbf:${c.req.path}:${ip}:${emailPart || 'any'}`;
-    const now = Date.now();
-    const slot = Math.floor(now / windowMs);
-    const resetAtSec = Math.ceil(((slot + 1) * windowMs) / 1000);
-    let count = 0;
+    const bucketKey = `${c.req.path}:${ip}:${emailPart || 'any'}`;
+    const activeLimiter = redisLimiter && opts.redis?.status === 'ready' ? redisLimiter : memLimiter;
 
-    let usedRedis = false;
-    if (opts.redis && opts.redis.status === 'ready') {
-      try {
-        const rKey = `${bucketKey}:${slot}`;
-        count = await opts.redis.incr(rKey);
-        if (count === 1) await opts.redis.pexpire(rKey, windowMs);
-        usedRedis = true;
-      } catch {
-        usedRedis = false;
-      }
-    }
-
-    if (!usedRedis) {
-      const mKey = `${bucketKey}:${slot}`;
-      let b = memBuckets.get(mKey);
-      if (!b || b.resetAtMs <= now) {
-        b = { count: 0, resetAtMs: (slot + 1) * windowMs };
-        memBuckets.set(mKey, b);
-      }
-      b.count += 1;
-      count = b.count;
-    }
-
-    if (count > maxAttempts) {
-      c.header('Retry-After', String(Math.max(1, resetAtSec - Math.floor(now / 1000))));
+    try {
+      await activeLimiter.consume(bucketKey, 1);
+    } catch (rej) {
+      const rlRes = rej instanceof RateLimiterRes ? rej : null;
+      const retryAfterSec = rlRes ? Math.max(1, Math.ceil(rlRes.msBeforeNext / 1000)) : durationSec;
+      c.header('Retry-After', String(retryAfterSec));
       return c.json(
         {
           error: 'Too many authentication attempts. Please wait before trying again.',
