@@ -1,4 +1,4 @@
-import type { NumberingMode } from './constants.js';
+import type { DocumentType, NumberingMode, NumberingResetCycle } from './constants.js';
 
 const ALNUM_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // Excludes ambiguous 0/O/1/I
 const NUMERIC_ALPHABET = '0123456789';
@@ -10,6 +10,82 @@ export interface NumberingConfig {
   padding?: number;
   randomLength?: number;
   customPattern?: string;
+  resetCycle?: NumberingResetCycle;
+}
+
+export const DEFAULT_NUMBERING_CONFIGS: Record<
+  DocumentType,
+  Required<Pick<NumberingConfig, 'mode' | 'prefix' | 'suffix' | 'padding' | 'randomLength' | 'customPattern' | 'resetCycle'>>
+> = {
+  invoice: {
+    mode: 'serial',
+    prefix: 'INV-',
+    suffix: '',
+    padding: 6,
+    randomLength: 6,
+    customPattern: '{PREFIX}{YYYY}-{SEQ:6}{SUFFIX}',
+    resetCycle: 'never',
+  },
+  estimate: {
+    mode: 'date_serial',
+    prefix: 'EST-',
+    suffix: '',
+    padding: 4,
+    randomLength: 6,
+    customPattern: '{PREFIX}{YYYY}{MM}-{SEQ:4}{SUFFIX}',
+    resetCycle: 'monthly',
+  },
+  proposal: {
+    mode: 'date_serial',
+    prefix: 'PROP-',
+    suffix: '',
+    padding: 4,
+    randomLength: 6,
+    customPattern: '{PREFIX}{YYYY}-{SEQ:4}{SUFFIX}',
+    resetCycle: 'yearly',
+  },
+  credit_note: {
+    mode: 'serial',
+    prefix: 'CN-',
+    suffix: '',
+    padding: 6,
+    randomLength: 6,
+    customPattern: '{PREFIX}{YYYY}-{SEQ:6}{SUFFIX}',
+    resetCycle: 'never',
+  },
+  contract: {
+    mode: 'date_serial',
+    prefix: 'CTR-',
+    suffix: '',
+    padding: 4,
+    randomLength: 6,
+    customPattern: '{PREFIX}{YYYY}-{SEQ:4}{SUFFIX}',
+    resetCycle: 'yearly',
+  },
+  payment_receipt: {
+    mode: 'serial',
+    prefix: 'RCP-',
+    suffix: '',
+    padding: 6,
+    randomLength: 6,
+    customPattern: '{PREFIX}{YYYY}-{SEQ:6}{SUFFIX}',
+    resetCycle: 'never',
+  },
+};
+
+export function getResetPeriodKey(cycle: NumberingResetCycle, date: Date = new Date()): string | null {
+  if (cycle === 'never') return null;
+  const yyyy = String(date.getUTCFullYear());
+  if (cycle === 'yearly') return yyyy;
+  const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
+  return `${yyyy}-${mm}`;
+}
+
+export function shouldResetCounter(cycle: NumberingResetCycle, lastResetPeriod: string | null | undefined, date: Date = new Date()): boolean {
+  const current = getResetPeriodKey(cycle, date);
+  if (!current) return false;
+  if (!lastResetPeriod) return false;
+  return lastResetPeriod !== current;
 }
 
 export interface NumberingContext {

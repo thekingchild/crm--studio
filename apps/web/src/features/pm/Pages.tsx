@@ -26,7 +26,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import { CURRENCY_META, formatDocumentNumber, formatMoney, type WorkspaceBootstrapPayload } from '@crm-studio/shared';
+import { CURRENCY_META, type WorkspaceBootstrapPayload } from '@crm-studio/shared';
 import {
   Avatar,
   AvatarStack,
@@ -42,6 +42,7 @@ import {
 } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
+import { BillingSettingsSection } from '../billing/BillingSettingsSection.js';
 import type { ActiveModal } from './Modals.js';
 import { ListView, TableView } from './ProjectViews.js';
 import { BOOTSTRAP_KEY, usePmMutations } from './useWorkspace.js';
@@ -964,36 +965,7 @@ export function SettingsPage({
             </>
           )}
 
-          {sec === 'billing' && (
-            <>
-              <h1>Document Numbering & PDF Templates</h1>
-              <p className="lead">Core numbering engine is ready in `@crm-studio/shared`; full interactive settings arrive in Phase 3.1.</p>
-              <div className="panel" style={{ padding: 16 }}>
-                <div className="col" style={{ gap: 10 }}>
-                  <div className="row">
-                    <span className="muted">Serial Invoice preview</span>
-                    <span className="sp" />
-                    <code>{formatDocumentNumber({ mode: 'serial', prefix: 'INV-', padding: 6 }, { sequenceNumber: 1 })}</code>
-                  </div>
-                  <div className="row">
-                    <span className="muted">Date-Serial Estimate preview</span>
-                    <span className="sp" />
-                    <code>{formatDocumentNumber({ mode: 'date_serial', prefix: 'EST-', padding: 4 }, { sequenceNumber: 12 })}</code>
-                  </div>
-                  <div className="row">
-                    <span className="muted">Random Credit Note preview</span>
-                    <span className="sp" />
-                    <code>{formatDocumentNumber({ mode: 'random_alnum', prefix: 'CN-', randomLength: 6 })}</code>
-                  </div>
-                  <div className="row">
-                    <span className="muted">Formatted sample amount</span>
-                    <span className="sp" />
-                    <strong>{formatMoney(15000000, data.workspace.defaultCurrency)}</strong>
-                  </div>
-                </div>
-              </div>
-            </>
-          )}
+          {sec === 'billing' && <BillingSettingsSection />}
 
           {sec === 'integrations' && (
             <>

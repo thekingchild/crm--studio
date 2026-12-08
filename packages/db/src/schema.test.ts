@@ -36,6 +36,19 @@ describe('CRM Studio Drizzle core schema', () => {
       schema.timeEntries,
       schema.expenseCategories,
       schema.expenses,
+      schema.documentNumberingConfigs,
+      schema.taxRates,
+      schema.workspaceCurrencies,
+      schema.catalogItems,
+      schema.recurringInvoices,
+      schema.invoices,
+      schema.estimates,
+      schema.creditNotes,
+      schema.documentLineItems,
+      schema.creditAllocations,
+      schema.creditRefunds,
+      schema.documentComments,
+      schema.billingReminders,
     ];
 
     const names = tables.map(t => getTableConfig(t).name);
@@ -71,6 +84,19 @@ describe('CRM Studio Drizzle core schema', () => {
       'time_entries',
       'expense_categories',
       'expenses',
+      'document_numbering_configs',
+      'tax_rates',
+      'workspace_currencies',
+      'catalog_items',
+      'recurring_invoices',
+      'invoices',
+      'estimates',
+      'credit_notes',
+      'document_line_items',
+      'credit_allocations',
+      'credit_refunds',
+      'document_comments',
+      'billing_reminders',
     ]);
   });
 
@@ -101,6 +127,19 @@ describe('CRM Studio Drizzle core schema', () => {
       schema.timeEntries,
       schema.expenseCategories,
       schema.expenses,
+      schema.documentNumberingConfigs,
+      schema.taxRates,
+      schema.workspaceCurrencies,
+      schema.catalogItems,
+      schema.recurringInvoices,
+      schema.invoices,
+      schema.estimates,
+      schema.creditNotes,
+      schema.documentLineItems,
+      schema.creditAllocations,
+      schema.creditRefunds,
+      schema.documentComments,
+      schema.billingReminders,
     ];
 
     for (const table of scopedTables) {

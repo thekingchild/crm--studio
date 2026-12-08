@@ -1,7 +1,8 @@
 import { Clock, Play, Plus, Receipt, Square, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { CURRENCY_META, formatMoney, toMinorUnits, type PmProjectDto, type WorkspaceBootstrapPayload } from '@crm-studio/shared';
-import { EmptyState } from '../../components/ui.js';
+import { EmptyState, useToast } from '../../components/ui.js';
+import { useBillingMutations } from '../billing/useBilling.js';
 import { useCrmMutations, useCustomers, useExpenseCategories, useExpenses, useProjectFinancials, useTimeEntries } from './useCrm.js';
 
 function formatHours(minutes: number): string {
@@ -148,10 +149,12 @@ export function ProjectTimesheetsTab({ project, data }: { project: PmProjectDto;
 }
 
 export function ProjectFinancialsTab({ project, data }: { project: PmProjectDto; data: WorkspaceBootstrapPayload }) {
+  const { toast } = useToast();
   const finQuery = useProjectFinancials(project.id);
   const expQuery = useExpenses({ projectId: project.id });
   const catsQuery = useExpenseCategories();
   const mut = useCrmMutations();
+  const billingMut = useBillingMutations();
 
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
@@ -215,6 +218,40 @@ export function ProjectFinancialsTab({ project, data }: { project: PmProjectDto;
               <div style={{ fontSize: 22, fontWeight: 600, marginTop: 4, color: summary.estimatedMarginMinor >= 0 ? 'var(--green)' : 'var(--red)' }}>
                 {formatMoney(summary.estimatedMarginMinor, currency)}
               </div>
+            </div>
+          </div>
+        )}
+
+        {summary && (summary.unbilledTimeEntries.length > 0 || summary.unbilledExpenses.length > 0) && (
+          <div className="panel" style={{ padding: 14, background: 'var(--surface-2)' }}>
+            <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
+              <div className="col">
+                <strong>Ready to Bill Unbilled Work</strong>
+                <span className="faint" style={{ fontSize: 12 }}>
+                  {summary.unbilledTimeEntries.length} time entry(ies) + {summary.unbilledExpenses.length} billable expense(s) ready to convert into an invoice
+                </span>
+              </div>
+              <span className="sp" />
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={billingMut.createInvoice.isPending}
+                onClick={() => {
+                  if (!project.customerId) {
+                    toast('Link this project to a customer first to generate an invoice.');
+                    return;
+                  }
+                  billingMut.createInvoice.mutate({
+                    customerId: project.customerId,
+                    projectId: project.id,
+                    currency,
+                    importTimeEntryIds: summary.unbilledTimeEntries.map(t => t.id),
+                    importExpenseIds: summary.unbilledExpenses.map(e => e.id),
+                  });
+                }}
+              >
+                <Receipt size={13} /> Bill Unbilled Time & Expenses
+              </button>
             </div>
           </div>
         )}

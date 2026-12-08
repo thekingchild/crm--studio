@@ -21,6 +21,7 @@ import { CURRENCY_META, formatMoney, type CustomerType } from '@crm-studio/share
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
+import { useCreditNotes, useEstimates, useInvoices } from '../billing/useBilling.js';
 import { useCrmMutations, useCustomer360, useCustomers, useCustomFields } from './useCrm.js';
 
 export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCurrency: string; onSelectCustomer: (id: string) => void }) {
@@ -341,8 +342,11 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
 export function Customer360Page({ customerId, onBack, onOpenProject }: { customerId: string; onBack: () => void; onOpenProject: (projectId: string) => void }) {
   const { toast } = useToast();
   const detailQuery = useCustomer360(customerId);
+  const invoicesQuery = useInvoices({ customerId });
+  const estimatesQuery = useEstimates({ customerId });
+  const creditsQuery = useCreditNotes({ customerId });
   const mut = useCrmMutations();
-  const [tab, setTab] = useState<'overview' | 'contacts' | 'projects' | 'expenses' | 'vault'>('overview');
+  const [tab, setTab] = useState<'overview' | 'contacts' | 'projects' | 'sales' | 'expenses' | 'vault'>('overview');
 
   // Add contact state
   const [cFirst, setCFirst] = useState('');
@@ -456,6 +460,11 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
             ['overview', 'Overview', Building2],
             ['contacts', `Contacts (${contacts.length})`, Users],
             ['projects', `Projects (${projects.length})`, FolderKanban],
+            [
+              'sales',
+              `Sales (${(invoicesQuery.data?.invoices.length ?? 0) + (estimatesQuery.data?.estimates.length ?? 0) + (creditsQuery.data?.creditNotes.length ?? 0)})`,
+              Receipt,
+            ],
             ['expenses', `Expenses (${expenses.length})`, Receipt],
             ['vault', `Vault (${vaultItems.length})`, KeyRound],
           ] as const
@@ -628,6 +637,73 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
             ))
           )}
         </section>
+      )}
+
+      {tab === 'sales' && (
+        <div className="stack">
+          <section className="panel">
+            <div className="panel-h">
+              <h2>Invoices ({invoicesQuery.data?.invoices.length ?? 0})</h2>
+            </div>
+            {(invoicesQuery.data?.invoices.length ?? 0) === 0 ? (
+              <EmptyState icon={<Receipt size={18} />} title="No invoices yet" text="Invoices issued to this customer appear here." />
+            ) : (
+              (invoicesQuery.data?.invoices ?? []).map(inv => (
+                <div key={inv.id} className="mini" style={{ padding: '10px 14px' }}>
+                  <code style={{ fontWeight: 600 }}>{inv.invoiceNumber}</code>
+                  <span className="badge">{inv.status.replace('_', ' ')}</span>
+                  <span className="faint" style={{ fontSize: 12 }}>
+                    Due {inv.dueDate}
+                  </span>
+                  <span className="sp" />
+                  <strong>{formatMoney(inv.balanceDueMinor, inv.currency)} due</strong>
+                  <a href={`/p/invoice/${inv.publicToken}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                    Public Link
+                  </a>
+                </div>
+              ))
+            )}
+          </section>
+
+          <section className="panel">
+            <div className="panel-h">
+              <h2>Estimates ({estimatesQuery.data?.estimates.length ?? 0})</h2>
+            </div>
+            {(estimatesQuery.data?.estimates.length ?? 0) === 0 ? (
+              <EmptyState icon={<Receipt size={18} />} title="No estimates yet" text="Estimates shared with this customer appear here." />
+            ) : (
+              (estimatesQuery.data?.estimates ?? []).map(est => (
+                <div key={est.id} className="mini" style={{ padding: '10px 14px' }}>
+                  <code style={{ fontWeight: 600 }}>{est.estimateNumber}</code>
+                  <span className="badge">{est.status}</span>
+                  <span className="sp" />
+                  <strong>{formatMoney(est.totalMinor, est.currency)}</strong>
+                  <a href={`/p/estimate/${est.publicToken}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                    Public Link
+                  </a>
+                </div>
+              ))
+            )}
+          </section>
+
+          <section className="panel">
+            <div className="panel-h">
+              <h2>Credit Notes ({creditsQuery.data?.creditNotes.length ?? 0})</h2>
+            </div>
+            {(creditsQuery.data?.creditNotes.length ?? 0) === 0 ? (
+              <EmptyState icon={<Receipt size={18} />} title="No credit notes" text="Issued customer credits and remaining balances appear here." />
+            ) : (
+              (creditsQuery.data?.creditNotes ?? []).map(cn => (
+                <div key={cn.id} className="mini" style={{ padding: '10px 14px' }}>
+                  <code style={{ fontWeight: 600 }}>{cn.creditNoteNumber}</code>
+                  <span className="badge">{cn.status.replace('_', ' ')}</span>
+                  <span className="sp" />
+                  <strong>{formatMoney(cn.remainingMinor, cn.currency)} remaining</strong>
+                </div>
+              ))
+            )}
+          </section>
+        </div>
       )}
 
       {tab === 'vault' && (

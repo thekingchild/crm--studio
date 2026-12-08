@@ -37,6 +37,9 @@ import { APP_NAME, PROJECT_STATUS_META } from '@crm-studio/shared';
 import { Avatar, DynamicIcon, projectColorHex, ToastProvider } from './components/ui.js';
 import { AuthProvider, useAuth } from './features/auth/AuthContext.js';
 import { AuthScreens } from './features/auth/AuthScreens.js';
+import { EstimatesPage } from './features/billing/EstimatesPage.js';
+import { InvoicesPage } from './features/billing/InvoicesPage.js';
+import { PublicDocumentPage } from './features/billing/PublicDocumentPage.js';
 import { Customer360Page, CustomersPage } from './features/crm/CustomersPage.js';
 import { LeadsPage } from './features/crm/LeadsPage.js';
 import { ExpensesPage } from './features/crm/ProjectFinancialsTab.js';
@@ -482,20 +485,8 @@ function WorkspaceShell({
                   summary="Block-based visual proposal designer with interactive pricing, public URLs, e-signatures, and conversion to estimates/invoices."
                 />
               )}
-              {nav.route === 'estimates' && (
-                <CrmModulePreviewPage
-                  title="Estimates"
-                  phase="Phase 3.4"
-                  summary="Branded estimates with public acceptance URLs, e-signatures, and 1-click/auto conversion to invoices."
-                />
-              )}
-              {nav.route === 'invoices' && (
-                <CrmModulePreviewPage
-                  title="Invoices & Credit Notes"
-                  phase="Phase 3.3–3.6"
-                  summary="Configurable numbering (prefix/serial/random), Gotenberg PDFs, public URLs, Paystack & Flutterwave checkout, offline receipts, and credit notes."
-                />
-              )}
+              {nav.route === 'estimates' && <EstimatesPage data={data} onOpenInvoices={() => go('invoices')} />}
+              {nav.route === 'invoices' && <InvoicesPage data={data} />}
             </>
           )}
         </div>
@@ -540,7 +531,18 @@ function WorkspaceShell({
   );
 }
 
+function matchPublicDocumentPath(pathname: string): { docType: 'invoice' | 'estimate' | 'credit_note'; token: string } | null {
+  const m = pathname.match(/^\/p\/(invoice|estimate|credit-note)\/([^/]+)\/?$/);
+  if (!m) return null;
+  const rawType = m[1];
+  const token = m[2];
+  if (!token) return null;
+  const docType = rawType === 'credit-note' ? 'credit_note' : (rawType as 'invoice' | 'estimate');
+  return { docType, token };
+}
+
 function AppRouter() {
+  const publicDoc = matchPublicDocumentPath(window.location.pathname);
   const { loading, session } = useAuth();
   const [theme, setTheme] = useState<ThemeMode>('light');
   const [accent, setAccent] = useState<AccentKey>('indigo');
@@ -555,6 +557,10 @@ function AppRouter() {
     document.documentElement.style.setProperty('--acc-l', acc.l);
     document.documentElement.style.setProperty('--acc-d', acc.d);
   }, [theme, accent]);
+
+  if (publicDoc) {
+    return <PublicDocumentPage docType={publicDoc.docType} token={publicDoc.token} />;
+  }
 
   if (loading) {
     return (

@@ -12,6 +12,8 @@ import {
   eq,
   expenseCategories,
   expenses,
+  inArray,
+  isNull,
   leadPipelines,
   leads,
   leadSources,
@@ -192,6 +194,9 @@ export interface CrmStore {
   deleteExpense(workspaceId: string, expenseId: string): Promise<boolean>;
 
   getProjectFinancials(workspaceId: string, projectId: string): Promise<ProjectFinancialSummaryDto | null>;
+  getCustomerById(workspaceId: string, customerId: string): Promise<CustomerDto | null>;
+  markTimeEntriesBilled(workspaceId: string, entryIds: string[], invoiceId: string): Promise<TimeEntryDto[]>;
+  markExpensesBilled(workspaceId: string, expenseIds: string[], invoiceId: string): Promise<ExpenseDto[]>;
 }
 
 const DEFAULT_STAGES = [
@@ -1441,6 +1446,87 @@ export class DrizzleCrmStore implements CrmStore {
     if (!proj) return null;
     return computeFinancials(proj, ws?.defaultCurrency ?? 'NGN', entries, expList);
   }
+
+  async getCustomerById(workspaceId: string, customerId: string): Promise<CustomerDto | null> {
+    const [c] = await this.db
+      .select()
+      .from(customers)
+      .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
+      .limit(1);
+    if (!c) return null;
+    return {
+      id: c.id,
+      type: c.type as CustomerType,
+      companyName: c.companyName,
+      code: c.code,
+      email: c.email,
+      phone: c.phone,
+      whatsappPhone: c.whatsappPhone,
+      website: c.website,
+      taxId: c.taxId,
+      currency: c.currency,
+      groupId: c.groupId,
+      billingAddress: c.billingAddressJson as AddressDto,
+      shippingAddress: c.shippingAddressJson as AddressDto,
+      notes: c.notes,
+      status: c.status as CustomerStatus,
+      customFields: c.customFieldsJson,
+      contactCount: 0,
+      projectCount: 0,
+      createdAt: c.createdAt.toISOString(),
+    };
+  }
+
+  async markTimeEntriesBilled(workspaceId: string, entryIds: string[], invoiceId: string): Promise<TimeEntryDto[]> {
+    if (entryIds.length === 0) return [];
+    const updated = await this.db
+      .update(timeEntries)
+      .set({ billedInvoiceId: invoiceId, updatedAt: new Date() })
+      .where(and(eq(timeEntries.workspaceId, workspaceId), inArray(timeEntries.id, entryIds), isNull(timeEntries.billedInvoiceId)))
+      .returning();
+    return updated.map(e => ({
+      id: e.id,
+      projectId: e.projectId,
+      taskId: e.taskId,
+      userId: e.userId,
+      description: e.description,
+      startedAt: e.startedAt.toISOString(),
+      endedAt: e.endedAt?.toISOString() ?? null,
+      durationMinutes: e.durationMinutes,
+      isBillable: e.isBillable,
+      hourlyRateMinor: e.hourlyRateMinor,
+      currency: e.currency,
+      billedInvoiceId: e.billedInvoiceId,
+      createdAt: e.createdAt.toISOString(),
+    }));
+  }
+
+  async markExpensesBilled(workspaceId: string, expenseIds: string[], invoiceId: string): Promise<ExpenseDto[]> {
+    if (expenseIds.length === 0) return [];
+    const updated = await this.db
+      .update(expenses)
+      .set({ billedInvoiceId: invoiceId, updatedAt: new Date() })
+      .where(and(eq(expenses.workspaceId, workspaceId), inArray(expenses.id, expenseIds), isNull(expenses.billedInvoiceId)))
+      .returning();
+    return updated.map(e => ({
+      id: e.id,
+      categoryId: e.categoryId,
+      customerId: e.customerId,
+      projectId: e.projectId,
+      userId: e.userId,
+      title: e.title,
+      notes: e.notes,
+      amountMinor: e.amountMinor,
+      currency: e.currency,
+      expenseDate: e.expenseDate,
+      paymentMode: e.paymentMode,
+      reference: e.reference,
+      isBillable: e.isBillable,
+      billedInvoiceId: e.billedInvoiceId,
+      receiptFileName: e.receiptFileName,
+      createdAt: e.createdAt.toISOString(),
+    }));
+  }
 }
 
 /** Deterministic in-memory CrmStore for fast API integration testing. */
@@ -2013,5 +2099,38 @@ export class MemoryCrmStore implements CrmStore {
     const entries = await this.listTimeEntries(workspaceId, projectId);
     const expList = await this.listExpenses(workspaceId, { projectId });
     return computeFinancials(proj, boot.workspace.defaultCurrency, entries, expList);
+  }
+
+  async getCustomerById(workspaceId: string, customerId: string): Promise<CustomerDto | null> {
+    const found = this.custs.find(c => c.id === customerId && c.workspaceId === workspaceId);
+    if (!found) return null;
+    const { workspaceId: _w, ...dto } = found;
+    return dto;
+  }
+
+  async markTimeEntriesBilled(workspaceId: string, entryIds: string[], invoiceId: string): Promise<TimeEntryDto[]> {
+    const idSet = new Set(entryIds);
+    const billed: TimeEntryDto[] = [];
+    for (const entry of this.timesList) {
+      if (entry.workspaceId === workspaceId && idSet.has(entry.id) && !entry.billedInvoiceId) {
+        entry.billedInvoiceId = invoiceId;
+        const { workspaceId: _w, ...dto } = entry;
+        billed.push(dto);
+      }
+    }
+    return billed;
+  }
+
+  async markExpensesBilled(workspaceId: string, expenseIds: string[], invoiceId: string): Promise<ExpenseDto[]> {
+    const idSet = new Set(expenseIds);
+    const billed: ExpenseDto[] = [];
+    for (const exp of this.expList) {
+      if (exp.workspaceId === workspaceId && idSet.has(exp.id) && !exp.billedInvoiceId) {
+        exp.billedInvoiceId = invoiceId;
+        const { workspaceId: _w, ...dto } = exp;
+        billed.push(dto);
+      }
+    }
+    return billed;
   }
 }

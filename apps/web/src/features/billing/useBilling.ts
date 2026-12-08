@@ -1,0 +1,322 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type {
+  BillingBrandingDto,
+  BillingReminderDto,
+  CatalogItemDto,
+  CreditAllocationDto,
+  CreditNoteDto,
+  DocumentCommentDto,
+  DocumentNumberingConfigDto,
+  DocumentType,
+  EstimateDto,
+  InvoiceDto,
+  RecurringInvoiceDto,
+  TaxRateDto,
+  WorkspaceCurrencyDto,
+} from '@crm-studio/shared';
+import { useToast } from '../../components/ui.js';
+import { apiFetch } from '../../lib/api.js';
+
+export function useBillingNumbering() {
+  return useQuery<{ configs: DocumentNumberingConfigDto[]; branding: BillingBrandingDto }>({
+    queryKey: ['billing', 'numbering'],
+    queryFn: () => apiFetch('/api/v1/billing/numbering'),
+  });
+}
+
+export function useTaxRates() {
+  return useQuery<{ taxes: TaxRateDto[] }>({
+    queryKey: ['billing', 'taxes'],
+    queryFn: () => apiFetch('/api/v1/billing/taxes'),
+  });
+}
+
+export function useCurrencies() {
+  return useQuery<{ currencies: WorkspaceCurrencyDto[] }>({
+    queryKey: ['billing', 'currencies'],
+    queryFn: () => apiFetch('/api/v1/billing/currencies'),
+  });
+}
+
+export function useCatalogItems() {
+  return useQuery<{ items: CatalogItemDto[] }>({
+    queryKey: ['billing', 'catalog'],
+    queryFn: () => apiFetch('/api/v1/billing/catalog'),
+  });
+}
+
+export function useInvoices(filters?: { customerId?: string; projectId?: string; status?: string }) {
+  const qs = new URLSearchParams();
+  if (filters?.customerId) qs.set('customerId', filters.customerId);
+  if (filters?.projectId) qs.set('projectId', filters.projectId);
+  if (filters?.status) qs.set('status', filters.status);
+  const query = qs.toString();
+  return useQuery<{ invoices: InvoiceDto[] }>({
+    queryKey: ['billing', 'invoices', filters ?? {}],
+    queryFn: () => apiFetch(`/api/v1/invoices${query ? `?${query}` : ''}`),
+  });
+}
+
+export function useInvoiceDetail(invoiceId: string | null) {
+  return useQuery<{
+    invoice: InvoiceDto;
+    allocations: CreditAllocationDto[];
+    comments: DocumentCommentDto[];
+    reminders: BillingReminderDto[];
+  }>({
+    queryKey: ['billing', 'invoice', invoiceId],
+    queryFn: () => apiFetch(`/api/v1/invoices/${invoiceId}`),
+    enabled: Boolean(invoiceId),
+  });
+}
+
+export function useRecurringInvoices() {
+  return useQuery<{ schedules: RecurringInvoiceDto[] }>({
+    queryKey: ['billing', 'recurring'],
+    queryFn: () => apiFetch('/api/v1/billing/recurring'),
+  });
+}
+
+export function useEstimates(filters?: { customerId?: string; status?: string }) {
+  const qs = new URLSearchParams();
+  if (filters?.customerId) qs.set('customerId', filters.customerId);
+  if (filters?.status) qs.set('status', filters.status);
+  const query = qs.toString();
+  return useQuery<{ estimates: EstimateDto[] }>({
+    queryKey: ['billing', 'estimates', filters ?? {}],
+    queryFn: () => apiFetch(`/api/v1/estimates${query ? `?${query}` : ''}`),
+  });
+}
+
+export function useEstimateDetail(estimateId: string | null) {
+  return useQuery<{ estimate: EstimateDto; comments: DocumentCommentDto[] }>({
+    queryKey: ['billing', 'estimate', estimateId],
+    queryFn: () => apiFetch(`/api/v1/estimates/${estimateId}`),
+    enabled: Boolean(estimateId),
+  });
+}
+
+export function useCreditNotes(filters?: { customerId?: string; status?: string }) {
+  const qs = new URLSearchParams();
+  if (filters?.customerId) qs.set('customerId', filters.customerId);
+  if (filters?.status) qs.set('status', filters.status);
+  const query = qs.toString();
+  return useQuery<{ creditNotes: CreditNoteDto[] }>({
+    queryKey: ['billing', 'credit-notes', filters ?? {}],
+    queryFn: () => apiFetch(`/api/v1/credit-notes${query ? `?${query}` : ''}`),
+  });
+}
+
+export function useBillingMutations() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const invalidateAll = () => {
+    void qc.invalidateQueries({ queryKey: ['billing'] });
+    void qc.invalidateQueries({ queryKey: ['crm'] });
+  };
+  const onError = (err: unknown) => toast(err instanceof Error ? err.message : 'Action failed');
+
+  return {
+    updateNumbering: useMutation({
+      mutationFn: ({ documentType, body }: { documentType: DocumentType; body: Record<string, unknown> }) =>
+        apiFetch(`/api/v1/billing/numbering/${documentType}`, { method: 'PATCH', body: JSON.stringify(body) }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Numbering format saved');
+      },
+      onError,
+    }),
+    updateBranding: useMutation({
+      mutationFn: (body: Partial<BillingBrandingDto>) => apiFetch('/api/v1/billing/branding', { method: 'PATCH', body: JSON.stringify(body) }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('PDF & branding settings saved');
+      },
+      onError,
+    }),
+    createTaxRate: useMutation({
+      mutationFn: (body: Record<string, unknown>) => apiFetch('/api/v1/billing/taxes', { method: 'POST', body: JSON.stringify(body) }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Tax rate added');
+      },
+      onError,
+    }),
+    deleteTaxRate: useMutation({
+      mutationFn: (id: string) => apiFetch(`/api/v1/billing/taxes/${id}`, { method: 'DELETE' }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Tax rate removed');
+      },
+      onError,
+    }),
+    upsertCurrency: useMutation({
+      mutationFn: (body: Record<string, unknown>) => apiFetch('/api/v1/billing/currencies', { method: 'PUT', body: JSON.stringify(body) }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Currency saved');
+      },
+      onError,
+    }),
+    deleteCurrency: useMutation({
+      mutationFn: (code: string) => apiFetch(`/api/v1/billing/currencies/${code}`, { method: 'DELETE' }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Currency removed');
+      },
+      onError,
+    }),
+    createCatalogItem: useMutation({
+      mutationFn: (body: Record<string, unknown>) => apiFetch('/api/v1/billing/catalog', { method: 'POST', body: JSON.stringify(body) }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Catalog item added');
+      },
+      onError,
+    }),
+    deleteCatalogItem: useMutation({
+      mutationFn: (id: string) => apiFetch(`/api/v1/billing/catalog/${id}`, { method: 'DELETE' }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Catalog item removed');
+      },
+      onError,
+    }),
+    createInvoice: useMutation({
+      mutationFn: (body: Record<string, unknown>) => apiFetch<{ invoice: InvoiceDto }>('/api/v1/invoices', { method: 'POST', body: JSON.stringify(body) }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Invoice ${res.invoice.invoiceNumber} created`);
+      },
+      onError,
+    }),
+    sendInvoice: useMutation({
+      mutationFn: (id: string) => apiFetch<{ invoice: InvoiceDto }>(`/api/v1/invoices/${id}/send`, { method: 'POST' }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Invoice ${res.invoice.invoiceNumber} marked as sent`);
+      },
+      onError,
+    }),
+    voidInvoice: useMutation({
+      mutationFn: (id: string) => apiFetch<{ invoice: InvoiceDto }>(`/api/v1/invoices/${id}/void`, { method: 'POST' }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Invoice ${res.invoice.invoiceNumber} voided`);
+      },
+      onError,
+    }),
+    duplicateInvoice: useMutation({
+      mutationFn: (id: string) => apiFetch<{ invoice: InvoiceDto }>(`/api/v1/invoices/${id}/duplicate`, { method: 'POST' }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Duplicated as ${res.invoice.invoiceNumber}`);
+      },
+      onError,
+    }),
+    checkOverdue: useMutation({
+      mutationFn: () => apiFetch<{ flagged: InvoiceDto[]; reminders: BillingReminderDto[] }>('/api/v1/billing/invoices/check-overdue', { method: 'POST' }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Overdue check complete: ${res.flagged.length} flagged, ${res.reminders.length} reminder(s) queued`);
+      },
+      onError,
+    }),
+    createRecurring: useMutation({
+      mutationFn: (body: Record<string, unknown>) => apiFetch('/api/v1/billing/recurring', { method: 'POST', body: JSON.stringify(body) }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Recurring schedule created');
+      },
+      onError,
+    }),
+    updateRecurring: useMutation({
+      mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
+        apiFetch(`/api/v1/billing/recurring/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Recurring schedule updated');
+      },
+      onError,
+    }),
+    deleteRecurring: useMutation({
+      mutationFn: (id: string) => apiFetch(`/api/v1/billing/recurring/${id}`, { method: 'DELETE' }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Recurring schedule removed');
+      },
+      onError,
+    }),
+    runDueRecurring: useMutation({
+      mutationFn: () => apiFetch<{ generated: InvoiceDto[] }>('/api/v1/billing/recurring/run-due', { method: 'POST' }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Generated ${res.generated.length} recurring invoice(s)`);
+      },
+      onError,
+    }),
+    createEstimate: useMutation({
+      mutationFn: (body: Record<string, unknown>) => apiFetch<{ estimate: EstimateDto }>('/api/v1/estimates', { method: 'POST', body: JSON.stringify(body) }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Estimate ${res.estimate.estimateNumber} created`);
+      },
+      onError,
+    }),
+    sendEstimate: useMutation({
+      mutationFn: (id: string) => apiFetch<{ estimate: EstimateDto }>(`/api/v1/estimates/${id}/send`, { method: 'POST' }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Estimate ${res.estimate.estimateNumber} marked as sent`);
+      },
+      onError,
+    }),
+    convertEstimate: useMutation({
+      mutationFn: ({ id, body }: { id: string; body?: Record<string, unknown> }) =>
+        apiFetch<{ estimate: EstimateDto; invoice: InvoiceDto; projectId: string | null }>(`/api/v1/estimates/${id}/convert`, {
+          method: 'POST',
+          body: JSON.stringify(body ?? {}),
+        }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Converted to Invoice ${res.invoice.invoiceNumber}`);
+      },
+      onError,
+    }),
+    createCreditNote: useMutation({
+      mutationFn: (body: Record<string, unknown>) =>
+        apiFetch<{ creditNote: CreditNoteDto }>('/api/v1/credit-notes', { method: 'POST', body: JSON.stringify(body) }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Credit Note ${res.creditNote.creditNoteNumber} issued`);
+      },
+      onError,
+    }),
+    applyCreditNote: useMutation({
+      mutationFn: ({ id, body }: { id: string; body: { invoiceId: string; amountMinor: number; notes?: string } }) =>
+        apiFetch(`/api/v1/credit-notes/${id}/apply`, { method: 'POST', body: JSON.stringify(body) }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Credit applied to invoice');
+      },
+      onError,
+    }),
+    refundCreditNote: useMutation({
+      mutationFn: ({ id, body }: { id: string; body: { amountMinor: number; paymentMode: string; reference?: string; notes?: string } }) =>
+        apiFetch(`/api/v1/credit-notes/${id}/refund`, { method: 'POST', body: JSON.stringify(body) }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Credit refund recorded');
+      },
+      onError,
+    }),
+    voidCreditNote: useMutation({
+      mutationFn: (id: string) => apiFetch(`/api/v1/credit-notes/${id}/void`, { method: 'POST' }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Credit note voided');
+      },
+      onError,
+    }),
+  };
+}

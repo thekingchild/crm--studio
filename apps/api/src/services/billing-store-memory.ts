@@ -1,0 +1,1754 @@
+import { randomUUID } from 'node:crypto';
+import {
+  DOCUMENT_TYPES,
+  formatDocumentNumber,
+  getResetPeriodKey,
+  shouldResetCounter,
+  type BillingBrandingDto,
+  type BillingDocType,
+  type BillingReminderDto,
+  type CatalogItemDto,
+  type CreditAllocationDto,
+  type CreditNoteDto,
+  type CreditRefundDto,
+  type DocumentCommentDto,
+  type DocumentLineItemInput,
+  type DocumentNumberingConfigDto,
+  type DocumentType,
+  type EstimateDto,
+  type InvoiceDto,
+  type PublicCreditNotePayload,
+  type PublicDocumentCustomerDto,
+  type PublicDocumentWorkspaceDto,
+  type PublicEstimatePayload,
+  type PublicInvoicePayload,
+  type RecurringInvoiceDto,
+  type RecurringStatus,
+  type TaxRateDto,
+  type TaxType,
+  type WorkspaceCurrencyDto,
+} from '@crm-studio/shared';
+import { generateOpaqueToken } from '../lib/crypto.js';
+import type { CrmStore } from './crm-store.js';
+import type { PmStore } from './pm-store.js';
+import {
+  DEFAULT_BILLING_BRANDING,
+  DEFAULT_CATALOG_ITEMS,
+  DEFAULT_TAX_RATES,
+  addDaysIso,
+  advanceRecurringDate,
+  buildNumberingPreview,
+  daysBetweenIso,
+  getDefaultCurrenciesForWorkspace,
+  getDefaultNumberingConfig,
+  resolveLineItemsAndTotals,
+  todayIso,
+} from './billing-helpers.js';
+import {
+  BillingError,
+  type BillingStore,
+  type CreateCreditNoteInput,
+  type CreateEstimateInput,
+  type CreateInvoiceInput,
+  type CreateRecurringInvoiceInput,
+  type DocumentRenderEnvelope,
+  type UpdateInvoiceInput,
+} from './billing-store.js';
+
+type Scoped<T> = T & { workspaceId: string };
+
+export class MemoryBillingStore implements BillingStore {
+  private numbering = new Map<string, Scoped<Omit<DocumentNumberingConfigDto, 'preview'>>>();
+  private issuedNumbers = new Map<string, Set<string>>();
+  private branding = new Map<string, BillingBrandingDto>();
+  private taxes: Array<Scoped<TaxRateDto>> = [];
+  private currencies: Array<Scoped<WorkspaceCurrencyDto>> = [];
+  private catalog: Array<Scoped<CatalogItemDto>> = [];
+  private invoicesList: Array<Scoped<InvoiceDto>> = [];
+  private recurringList: Array<Scoped<RecurringInvoiceDto>> = [];
+  private estimatesList: Array<Scoped<EstimateDto>> = [];
+  private creditNotesList: Array<Scoped<CreditNoteDto>> = [];
+  private allocations: Array<Scoped<CreditAllocationDto>> = [];
+  private refunds: Array<Scoped<CreditRefundDto>> = [];
+  private comments: Array<Scoped<DocumentCommentDto>> = [];
+  private reminders: Array<Scoped<BillingReminderDto>> = [];
+
+  constructor(
+    private readonly crmStore: CrmStore,
+    private readonly pmStore: PmStore,
+  ) {}
+
+  private ensureNumberingDefaults(workspaceId: string) {
+    for (const docType of DOCUMENT_TYPES) {
+      const key = `${workspaceId}:${docType}`;
+      if (!this.numbering.has(key)) {
+        const def = getDefaultNumberingConfig(docType);
+        this.numbering.set(key, {
+          id: randomUUID(),
+          workspaceId,
+          documentType: docType,
+          ...def,
+          nextSequence: 1,
+          lastResetPeriod: getResetPeriodKey(def.resetCycle),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+  }
+
+  private async getWorkspaceInfo(workspaceId: string) {
+    const boot = await this.pmStore.getBootstrap(workspaceId, '');
+    return boot.workspace;
+  }
+
+  private async ensureTaxDefaults(workspaceId: string): Promise<TaxRateDto[]> {
+    const existing = this.taxes.filter(t => t.workspaceId === workspaceId);
+    if (existing.length > 0) return existing.map(({ workspaceId: _w, ...dto }) => dto);
+    const created: Array<Scoped<TaxRateDto>> = DEFAULT_TAX_RATES.map(t => ({
+      id: randomUUID(),
+      workspaceId,
+      ...t,
+      isActive: true,
+      createdAt: new Date().toISOString(),
+    }));
+    this.taxes.push(...created);
+    return created.map(({ workspaceId: _w, ...dto }) => dto);
+  }
+
+  private async ensureCurrencyDefaults(workspaceId: string): Promise<WorkspaceCurrencyDto[]> {
+    const existing = this.currencies.filter(c => c.workspaceId === workspaceId);
+    if (existing.length > 0) return existing.map(({ workspaceId: _w, ...dto }) => dto);
+    const ws = await this.getWorkspaceInfo(workspaceId);
+    const created: Array<Scoped<WorkspaceCurrencyDto>> = getDefaultCurrenciesForWorkspace(ws.defaultCurrency).map(c => ({
+      id: randomUUID(),
+      workspaceId,
+      ...c,
+      updatedAt: new Date().toISOString(),
+    }));
+    this.currencies.push(...created);
+    return created.map(({ workspaceId: _w, ...dto }) => dto);
+  }
+
+  private async ensureCatalogDefaults(workspaceId: string): Promise<CatalogItemDto[]> {
+    const existing = this.catalog.filter(c => c.workspaceId === workspaceId);
+    if (existing.length > 0) return existing.map(({ workspaceId: _w, ...dto }) => dto);
+    const ws = await this.getWorkspaceInfo(workspaceId);
+    const taxes = await this.ensureTaxDefaults(workspaceId);
+    const defaultTax = taxes.find(t => t.isDefault);
+    const created: Array<Scoped<CatalogItemDto>> = DEFAULT_CATALOG_ITEMS.map(item => ({
+      id: randomUUID(),
+      workspaceId,
+      ...item,
+      currency: ws.defaultCurrency || 'NGN',
+      defaultTaxRateIds: defaultTax ? [defaultTax.id] : [],
+      isActive: true,
+      createdAt: new Date().toISOString(),
+    }));
+    this.catalog.push(...created);
+    return created.map(({ workspaceId: _w, ...dto }) => dto);
+  }
+
+  private async getExchangeRate(workspaceId: string, currencyCode: string, explicitRate?: number): Promise<number> {
+    if (explicitRate && explicitRate > 0) return explicitRate;
+    const list = await this.ensureCurrencyDefaults(workspaceId);
+    const match = list.find(c => c.code === currencyCode.toUpperCase());
+    return match?.exchangeRateMicros ?? 1_000_000;
+  }
+
+  private async resolveCustomerNameMap(workspaceId: string): Promise<Map<string, string>> {
+    const customers = await this.crmStore.listCustomers(workspaceId);
+    return new Map(customers.map(c => [c.id, c.companyName]));
+  }
+
+  private async buildPublicWorkspace(workspaceId: string): Promise<PublicDocumentWorkspaceDto> {
+    const ws = await this.getWorkspaceInfo(workspaceId);
+    const b = await this.getBillingBranding(workspaceId);
+    return {
+      name: ws.name,
+      brandColor: b.brandColor || ws.brandColor,
+      logoUrl: b.logoUrl,
+      companyAddress: b.companyAddress,
+      taxId: b.taxId,
+      bankDetails: b.bankDetails,
+      footerText: b.footerText,
+    };
+  }
+
+  private async buildPublicCustomer(workspaceId: string, customerId: string): Promise<PublicDocumentCustomerDto> {
+    const cust = await this.crmStore.getCustomerById(workspaceId, customerId);
+    if (!cust) {
+      return { companyName: 'Customer', email: '', phone: '', taxId: '', billingAddress: {} };
+    }
+    return {
+      companyName: cust.companyName,
+      email: cust.email,
+      phone: cust.phone,
+      taxId: cust.taxId,
+      billingAddress: cust.billingAddress as Record<string, string>,
+    };
+  }
+
+  // --- 3.1 Numbering & Branding ---
+
+  async listNumberingConfigs(workspaceId: string): Promise<DocumentNumberingConfigDto[]> {
+    this.ensureNumberingDefaults(workspaceId);
+    return DOCUMENT_TYPES.map(docType => {
+      const row = this.numbering.get(`${workspaceId}:${docType}`)!;
+      const { workspaceId: _w, ...rest } = row;
+      return { ...rest, preview: buildNumberingPreview(rest) };
+    });
+  }
+
+  async updateNumberingConfig(
+    workspaceId: string,
+    documentType: DocumentType,
+    input: {
+      mode: DocumentNumberingConfigDto['mode'];
+      prefix: string;
+      suffix: string;
+      padding: number;
+      randomLength: number;
+      customPattern: string;
+      resetCycle: DocumentNumberingConfigDto['resetCycle'];
+      nextSequence?: number;
+    },
+  ): Promise<DocumentNumberingConfigDto> {
+    this.ensureNumberingDefaults(workspaceId);
+    const key = `${workspaceId}:${documentType}`;
+    const existing = this.numbering.get(key)!;
+    const updated: Scoped<Omit<DocumentNumberingConfigDto, 'preview'>> = {
+      ...existing,
+      mode: input.mode,
+      prefix: input.prefix,
+      suffix: input.suffix,
+      padding: input.padding,
+      randomLength: input.randomLength,
+      customPattern: input.customPattern,
+      resetCycle: input.resetCycle,
+      nextSequence: input.nextSequence ?? existing.nextSequence,
+      lastResetPeriod: getResetPeriodKey(input.resetCycle),
+      updatedAt: new Date().toISOString(),
+    };
+    this.numbering.set(key, updated);
+    const { workspaceId: _w, ...rest } = updated;
+    return { ...rest, preview: buildNumberingPreview(rest) };
+  }
+
+  async allocateDocumentNumber(workspaceId: string, documentType: DocumentType, opts?: { clientCode?: string; date?: Date }): Promise<string> {
+    this.ensureNumberingDefaults(workspaceId);
+    const key = `${workspaceId}:${documentType}`;
+    const cfg = this.numbering.get(key)!;
+    const now = opts?.date ?? new Date();
+
+    const period = getResetPeriodKey(cfg.resetCycle, now);
+    if (shouldResetCounter(cfg.resetCycle, cfg.lastResetPeriod, now)) {
+      cfg.nextSequence = 1;
+      cfg.lastResetPeriod = period;
+    } else if (period && !cfg.lastResetPeriod) {
+      cfg.lastResetPeriod = period;
+    }
+
+    let issued = this.issuedNumbers.get(key);
+    if (!issued) {
+      issued = new Set();
+      this.issuedNumbers.set(key, issued);
+    }
+
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const seq = cfg.nextSequence;
+      const candidate = formatDocumentNumber(cfg, {
+        sequenceNumber: seq,
+        date: now,
+        clientCode: opts?.clientCode,
+      });
+      if (!issued.has(candidate)) {
+        issued.add(candidate);
+        if (cfg.mode !== 'random_alnum' && cfg.mode !== 'random_numeric') {
+          cfg.nextSequence = seq + 1;
+        }
+        cfg.updatedAt = new Date().toISOString();
+        return candidate;
+      }
+      if (cfg.mode !== 'random_alnum' && cfg.mode !== 'random_numeric') {
+        cfg.nextSequence = seq + 1;
+      }
+    }
+
+    throw new BillingError(409, 'NUMBER_COLLISION', `Unable to allocate unique ${documentType} number after retries`);
+  }
+
+  async getBillingBranding(workspaceId: string): Promise<BillingBrandingDto> {
+    const existing = this.branding.get(workspaceId);
+    if (existing) return existing;
+    const ws = await this.getWorkspaceInfo(workspaceId);
+    const initial: BillingBrandingDto = {
+      ...DEFAULT_BILLING_BRANDING,
+      brandColor: ws.brandColor || DEFAULT_BILLING_BRANDING.brandColor,
+    };
+    this.branding.set(workspaceId, initial);
+    return initial;
+  }
+
+  async updateBillingBranding(workspaceId: string, patch: Partial<BillingBrandingDto>): Promise<BillingBrandingDto> {
+    const current = await this.getBillingBranding(workspaceId);
+    const updated: BillingBrandingDto = { ...current, ...patch };
+    this.branding.set(workspaceId, updated);
+    // Invalidate PDF cache versions for all workspace documents
+    for (const inv of this.invoicesList) if (inv.workspaceId === workspaceId) inv.pdfVersion += 1;
+    for (const est of this.estimatesList) if (est.workspaceId === workspaceId) est.pdfVersion += 1;
+    for (const cn of this.creditNotesList) if (cn.workspaceId === workspaceId) cn.pdfVersion += 1;
+    return updated;
+  }
+
+  // --- 3.2 Taxes, Currencies, Catalog ---
+
+  async listTaxRates(workspaceId: string): Promise<TaxRateDto[]> {
+    return this.ensureTaxDefaults(workspaceId);
+  }
+
+  async createTaxRate(
+    workspaceId: string,
+    input: { name: string; code: string; rateBps: number; taxType: TaxType; isDefault: boolean; isActive: boolean; description: string },
+  ): Promise<TaxRateDto> {
+    await this.ensureTaxDefaults(workspaceId);
+    if (input.isDefault) {
+      for (const t of this.taxes) if (t.workspaceId === workspaceId) t.isDefault = false;
+    }
+    const row: Scoped<TaxRateDto> = {
+      id: randomUUID(),
+      workspaceId,
+      ...input,
+      code: input.code.toUpperCase(),
+      createdAt: new Date().toISOString(),
+    };
+    this.taxes.push(row);
+    const { workspaceId: _w, ...dto } = row;
+    return dto;
+  }
+
+  async updateTaxRate(
+    workspaceId: string,
+    taxId: string,
+    patch: Partial<{ name: string; code: string; rateBps: number; taxType: TaxType; isDefault: boolean; isActive: boolean; description: string }>,
+  ): Promise<TaxRateDto | null> {
+    const found = this.taxes.find(t => t.id === taxId && t.workspaceId === workspaceId);
+    if (!found) return null;
+    if (patch.isDefault) {
+      for (const t of this.taxes) if (t.workspaceId === workspaceId) t.isDefault = false;
+    }
+    Object.assign(found, patch);
+    if (patch.code) found.code = patch.code.toUpperCase();
+    const { workspaceId: _w, ...dto } = found;
+    return dto;
+  }
+
+  async deleteTaxRate(workspaceId: string, taxId: string): Promise<boolean> {
+    const before = this.taxes.length;
+    this.taxes = this.taxes.filter(t => !(t.id === taxId && t.workspaceId === workspaceId));
+    return this.taxes.length < before;
+  }
+
+  async listCurrencies(workspaceId: string): Promise<WorkspaceCurrencyDto[]> {
+    return this.ensureCurrencyDefaults(workspaceId);
+  }
+
+  async upsertCurrency(
+    workspaceId: string,
+    input: { code: string; name: string; symbol: string; decimals: number; exchangeRateMicros: number; isBase: boolean; isActive: boolean },
+  ): Promise<WorkspaceCurrencyDto> {
+    await this.ensureCurrencyDefaults(workspaceId);
+    const code = input.code.toUpperCase();
+    if (input.isBase) {
+      for (const c of this.currencies) if (c.workspaceId === workspaceId) c.isBase = false;
+    }
+    const existing = this.currencies.find(c => c.workspaceId === workspaceId && c.code === code);
+    if (existing) {
+      Object.assign(existing, {
+        ...input,
+        code,
+        exchangeRateMicros: input.isBase ? 1_000_000 : input.exchangeRateMicros,
+        updatedAt: new Date().toISOString(),
+      });
+      const { workspaceId: _w, ...dto } = existing;
+      return dto;
+    }
+    const created: Scoped<WorkspaceCurrencyDto> = {
+      id: randomUUID(),
+      workspaceId,
+      ...input,
+      code,
+      exchangeRateMicros: input.isBase ? 1_000_000 : input.exchangeRateMicros,
+      updatedAt: new Date().toISOString(),
+    };
+    this.currencies.push(created);
+    const { workspaceId: _w, ...dto } = created;
+    return dto;
+  }
+
+  async deleteCurrency(workspaceId: string, code: string): Promise<boolean> {
+    const upper = code.toUpperCase();
+    const target = this.currencies.find(c => c.workspaceId === workspaceId && c.code === upper);
+    if (!target) return false;
+    if (target.isBase) throw new BillingError(400, 'CANNOT_DELETE_BASE_CURRENCY', 'Cannot delete the workspace base currency');
+    this.currencies = this.currencies.filter(c => !(c.workspaceId === workspaceId && c.code === upper));
+    return true;
+  }
+
+  async listCatalogItems(workspaceId: string): Promise<CatalogItemDto[]> {
+    return this.ensureCatalogDefaults(workspaceId);
+  }
+
+  async createCatalogItem(
+    workspaceId: string,
+    input: {
+      sku: string;
+      name: string;
+      description: string;
+      unit: string;
+      unitPriceMinor: number;
+      currency: string;
+      defaultTaxRateIds: string[];
+      category: string;
+      isActive: boolean;
+    },
+  ): Promise<CatalogItemDto> {
+    await this.ensureCatalogDefaults(workspaceId);
+    const item: Scoped<CatalogItemDto> = {
+      id: randomUUID(),
+      workspaceId,
+      ...input,
+      currency: input.currency.toUpperCase(),
+      createdAt: new Date().toISOString(),
+    };
+    this.catalog.unshift(item);
+    const { workspaceId: _w, ...dto } = item;
+    return dto;
+  }
+
+  async updateCatalogItem(
+    workspaceId: string,
+    itemId: string,
+    patch: Partial<{
+      sku: string;
+      name: string;
+      description: string;
+      unit: string;
+      unitPriceMinor: number;
+      currency: string;
+      defaultTaxRateIds: string[];
+      category: string;
+      isActive: boolean;
+    }>,
+  ): Promise<CatalogItemDto | null> {
+    const found = this.catalog.find(c => c.id === itemId && c.workspaceId === workspaceId);
+    if (!found) return null;
+    Object.assign(found, patch);
+    if (patch.currency) found.currency = patch.currency.toUpperCase();
+    const { workspaceId: _w, ...dto } = found;
+    return dto;
+  }
+
+  async deleteCatalogItem(workspaceId: string, itemId: string): Promise<boolean> {
+    const before = this.catalog.length;
+    this.catalog = this.catalog.filter(c => !(c.id === itemId && c.workspaceId === workspaceId));
+    return this.catalog.length < before;
+  }
+
+  // --- 3.3 Invoices & Recurring ---
+
+  async listInvoices(workspaceId: string, filters?: { customerId?: string; projectId?: string; status?: string }): Promise<InvoiceDto[]> {
+    const nameMap = await this.resolveCustomerNameMap(workspaceId);
+    return this.invoicesList
+      .filter(
+        i =>
+          i.workspaceId === workspaceId &&
+          (!filters?.customerId || i.customerId === filters.customerId) &&
+          (!filters?.projectId || i.projectId === filters.projectId) &&
+          (!filters?.status || i.status === filters.status),
+      )
+      .map(({ workspaceId: _w, ...dto }) => ({ ...dto, customerName: nameMap.get(dto.customerId) ?? dto.customerName }));
+  }
+
+  async getInvoice(workspaceId: string, invoiceId: string): Promise<InvoiceDto | null> {
+    const found = this.invoicesList.find(i => i.id === invoiceId && i.workspaceId === workspaceId);
+    if (!found) return null;
+    const cust = await this.crmStore.getCustomerById(workspaceId, found.customerId);
+    const { workspaceId: _w, ...dto } = found;
+    return { ...dto, customerName: cust?.companyName ?? dto.customerName };
+  }
+
+  async createInvoice(workspaceId: string, _actorId: string | null, input: CreateInvoiceInput): Promise<InvoiceDto> {
+    const customer = await this.crmStore.getCustomerById(workspaceId, input.customerId);
+    if (!customer) throw new BillingError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+
+    const branding = await this.getBillingBranding(workspaceId);
+    const taxes = await this.ensureTaxDefaults(workspaceId);
+    const ws = await this.getWorkspaceInfo(workspaceId);
+    const currency = (input.currency || customer.currency || ws.defaultCurrency || 'NGN').toUpperCase();
+    const exchangeRateMicros = await this.getExchangeRate(workspaceId, currency, input.exchangeRateMicros);
+    const issueDate = input.issueDate || todayIso();
+    const dueDate = input.dueDate || addDaysIso(issueDate, 14);
+    const invoiceId = randomUUID();
+
+    // Build line items including optional imported billable time entries & expenses
+    const combinedItems: DocumentLineItemInput[] = [...(input.items ?? [])];
+
+    if (input.importTimeEntryIds?.length) {
+      const billedEntries = await this.crmStore.markTimeEntriesBilled(workspaceId, input.importTimeEntryIds, invoiceId);
+      for (const te of billedEntries) {
+        const hours = Number((te.durationMinutes / 60).toFixed(2)) || 0.02;
+        combinedItems.push({
+          name: te.description || 'Billable Time Entry',
+          description: `Logged ${te.durationMinutes} mins (${te.startedAt.slice(0, 10)})`,
+          quantity: hours,
+          unit: 'hr',
+          unitPriceMinor: te.hourlyRateMinor ?? 0,
+          discountBps: 0,
+          taxRateIds: [],
+          isOptional: false,
+          isSelected: true,
+          sourceTimeEntryId: te.id,
+        });
+      }
+    }
+
+    if (input.importExpenseIds?.length) {
+      const billedExpenses = await this.crmStore.markExpensesBilled(workspaceId, input.importExpenseIds, invoiceId);
+      for (const exp of billedExpenses) {
+        combinedItems.push({
+          name: exp.title,
+          description: exp.notes || `Billable expense (${exp.expenseDate})`,
+          quantity: 1,
+          unit: 'expense',
+          unitPriceMinor: exp.amountMinor,
+          discountBps: 0,
+          taxRateIds: [],
+          isOptional: false,
+          isSelected: true,
+          sourceExpenseId: exp.id,
+        });
+      }
+    }
+
+    if (combinedItems.length === 0) {
+      throw new BillingError(400, 'EMPTY_ITEMS', 'Invoice must contain at least one line item or billable time/expense entry');
+    }
+
+    const { lineDtos, totals } = resolveLineItemsAndTotals({
+      items: combinedItems,
+      taxRates: taxes,
+      discountType: input.discountType,
+      discountValue: input.discountValue,
+      discountTiming: input.discountTiming,
+      adjustmentMinor: input.adjustmentMinor,
+      idGenerator: () => randomUUID(),
+    });
+
+    const invoiceNumber = await this.allocateDocumentNumber(workspaceId, 'invoice', {
+      clientCode: customer.code || customer.companyName.slice(0, 4),
+      date: new Date(`${issueDate}T00:00:00Z`),
+    });
+
+    const now = new Date().toISOString();
+    const status = input.status === 'sent' ? 'sent' : 'draft';
+    const inv: Scoped<InvoiceDto> = {
+      id: invoiceId,
+      workspaceId,
+      customerId: customer.id,
+      customerName: customer.companyName,
+      projectId: input.projectId ?? null,
+      invoiceNumber,
+      publicToken: generateOpaqueToken(24),
+      status,
+      issueDate,
+      dueDate,
+      currency,
+      exchangeRateMicros,
+      subtotalMinor: totals.subtotalMinor,
+      discountType: input.discountType ?? 'none',
+      discountValue: input.discountValue ?? 0,
+      discountTiming: input.discountTiming ?? 'before_tax',
+      discountMinor: totals.discountMinor,
+      taxTotalMinor: totals.taxTotalMinor,
+      adjustmentMinor: totals.adjustmentMinor,
+      totalMinor: totals.totalMinor,
+      amountPaidMinor: 0,
+      creditsAppliedMinor: 0,
+      balanceDueMinor: totals.totalMinor,
+      taxBreakdown: totals.taxBreakdown,
+      paymentSchedule: (input.paymentSchedule ?? []).map(s => ({ ...s, id: s.id || randomUUID(), status: s.status ?? 'pending' })),
+      notes: input.notes ?? '',
+      terms: input.terms ?? branding.defaultInvoiceTerms,
+      internalNotes: input.internalNotes ?? '',
+      templateKey: input.templateKey ?? branding.defaultTemplate,
+      sourceEstimateId: input.sourceEstimateId ?? null,
+      recurringScheduleId: input.recurringScheduleId ?? null,
+      sentAt: status === 'sent' ? now : null,
+      viewedAt: null,
+      viewCount: 0,
+      paidAt: null,
+      voidedAt: null,
+      pdfVersion: 1,
+      lastReminderSentAt: null,
+      reminderCount: 0,
+      items: lineDtos,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.invoicesList.unshift(inv);
+    const { workspaceId: _w, ...dto } = inv;
+    return dto;
+  }
+
+  async updateInvoice(workspaceId: string, invoiceId: string, patch: UpdateInvoiceInput): Promise<InvoiceDto | null> {
+    const found = this.invoicesList.find(i => i.id === invoiceId && i.workspaceId === workspaceId);
+    if (!found) return null;
+    if (found.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Voided invoices cannot be edited');
+
+    const taxes = await this.ensureTaxDefaults(workspaceId);
+    const nextCurrency = patch.currency ? patch.currency.toUpperCase() : found.currency;
+    const nextRate = patch.exchangeRateMicros ?? (patch.currency ? await this.getExchangeRate(workspaceId, nextCurrency) : found.exchangeRateMicros);
+
+    const itemsInput: DocumentLineItemInput[] = patch.items
+      ? patch.items
+      : found.items.map(it => ({
+          catalogItemId: it.catalogItemId,
+          name: it.name,
+          description: it.description,
+          quantity: it.quantity,
+          unit: it.unit,
+          unitPriceMinor: it.unitPriceMinor,
+          discountBps: it.discountBps,
+          taxRateIds: it.taxRateIds,
+          isOptional: it.isOptional,
+          isSelected: it.isSelected,
+          sourceTimeEntryId: it.sourceTimeEntryId,
+          sourceExpenseId: it.sourceExpenseId,
+        }));
+
+    const { lineDtos, totals } = resolveLineItemsAndTotals({
+      items: itemsInput,
+      taxRates: taxes,
+      discountType: patch.discountType ?? found.discountType,
+      discountValue: patch.discountValue ?? found.discountValue,
+      discountTiming: patch.discountTiming ?? found.discountTiming,
+      adjustmentMinor: patch.adjustmentMinor ?? found.adjustmentMinor,
+      idGenerator: () => randomUUID(),
+    });
+
+    const balanceDueMinor = Math.max(0, totals.totalMinor - found.amountPaidMinor - found.creditsAppliedMinor);
+
+    Object.assign(found, {
+      projectId: patch.projectId !== undefined ? patch.projectId : found.projectId,
+      issueDate: patch.issueDate ?? found.issueDate,
+      dueDate: patch.dueDate ?? found.dueDate,
+      currency: nextCurrency,
+      exchangeRateMicros: nextRate,
+      discountType: patch.discountType ?? found.discountType,
+      discountValue: patch.discountValue ?? found.discountValue,
+      discountTiming: patch.discountTiming ?? found.discountTiming,
+      subtotalMinor: totals.subtotalMinor,
+      discountMinor: totals.discountMinor,
+      taxTotalMinor: totals.taxTotalMinor,
+      adjustmentMinor: totals.adjustmentMinor,
+      totalMinor: totals.totalMinor,
+      balanceDueMinor,
+      taxBreakdown: totals.taxBreakdown,
+      paymentSchedule: patch.paymentSchedule ?? found.paymentSchedule,
+      notes: patch.notes ?? found.notes,
+      terms: patch.terms ?? found.terms,
+      internalNotes: patch.internalNotes ?? found.internalNotes,
+      templateKey: patch.templateKey ?? found.templateKey,
+      items: lineDtos,
+      pdfVersion: found.pdfVersion + 1,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const { workspaceId: _w, ...dto } = found;
+    return dto;
+  }
+
+  async sendInvoice(workspaceId: string, invoiceId: string, _actorId: string | null): Promise<InvoiceDto | null> {
+    const found = this.invoicesList.find(i => i.id === invoiceId && i.workspaceId === workspaceId);
+    if (!found) return null;
+    if (found.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Cannot send a void invoice');
+    const now = new Date().toISOString();
+    if (found.status === 'draft') found.status = 'sent';
+    found.sentAt = found.sentAt ?? now;
+    found.pdfVersion += 1;
+    found.updatedAt = now;
+    const { workspaceId: _w, ...dto } = found;
+    return dto;
+  }
+
+  async voidInvoice(workspaceId: string, invoiceId: string, _actorId: string | null): Promise<InvoiceDto | null> {
+    const found = this.invoicesList.find(i => i.id === invoiceId && i.workspaceId === workspaceId);
+    if (!found) return null;
+    if (found.amountPaidMinor > 0 || found.creditsAppliedMinor > 0) {
+      throw new BillingError(400, 'INVOICE_HAS_PAYMENTS', 'Cannot void an invoice with recorded payments or credit allocations');
+    }
+    const now = new Date().toISOString();
+    found.status = 'void';
+    found.balanceDueMinor = 0;
+    found.voidedAt = now;
+    found.pdfVersion += 1;
+    found.updatedAt = now;
+    const { workspaceId: _w, ...dto } = found;
+    return dto;
+  }
+
+  async duplicateInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null> {
+    const src = await this.getInvoice(workspaceId, invoiceId);
+    if (!src) return null;
+    return this.createInvoice(workspaceId, actorId, {
+      customerId: src.customerId,
+      projectId: src.projectId,
+      currency: src.currency,
+      discountType: src.discountType,
+      discountValue: src.discountValue,
+      discountTiming: src.discountTiming,
+      adjustmentMinor: src.adjustmentMinor,
+      notes: src.notes,
+      terms: src.terms,
+      internalNotes: src.internalNotes,
+      templateKey: src.templateKey,
+      items: src.items.map(it => ({
+        catalogItemId: it.catalogItemId,
+        name: it.name,
+        description: it.description,
+        quantity: it.quantity,
+        unit: it.unit,
+        unitPriceMinor: it.unitPriceMinor,
+        discountBps: it.discountBps,
+        taxRateIds: it.taxRateIds,
+        isOptional: false,
+        isSelected: true,
+      })),
+      status: 'draft',
+    });
+  }
+
+  async listRecurringInvoices(workspaceId: string): Promise<RecurringInvoiceDto[]> {
+    const nameMap = await this.resolveCustomerNameMap(workspaceId);
+    return this.recurringList
+      .filter(r => r.workspaceId === workspaceId)
+      .map(({ workspaceId: _w, ...dto }) => ({ ...dto, customerName: nameMap.get(dto.customerId) ?? dto.customerName }));
+  }
+
+  async createRecurringInvoice(workspaceId: string, _actorId: string, input: CreateRecurringInvoiceInput): Promise<RecurringInvoiceDto> {
+    const customer = await this.crmStore.getCustomerById(workspaceId, input.customerId);
+    if (!customer) throw new BillingError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+    const branding = await this.getBillingBranding(workspaceId);
+    const row: Scoped<RecurringInvoiceDto> = {
+      id: randomUUID(),
+      workspaceId,
+      customerId: customer.id,
+      customerName: customer.companyName,
+      projectId: input.projectId ?? null,
+      title: input.title,
+      frequency: input.frequency,
+      intervalCount: input.intervalCount ?? 1,
+      nextRunDate: input.nextRunDate,
+      endDate: input.endDate ?? null,
+      maxOccurrences: input.maxOccurrences ?? null,
+      occurrencesGenerated: 0,
+      autoSend: Boolean(input.autoSend),
+      dueDays: input.dueDays ?? 14,
+      status: 'active',
+      currency: (input.currency || customer.currency || 'NGN').toUpperCase(),
+      templateKey: input.templateKey ?? branding.defaultTemplate,
+      discountType: input.discountType ?? 'none',
+      discountValue: input.discountValue ?? 0,
+      discountTiming: input.discountTiming ?? 'before_tax',
+      adjustmentMinor: input.adjustmentMinor ?? 0,
+      notes: input.notes ?? '',
+      terms: input.terms ?? branding.defaultInvoiceTerms,
+      items: input.items,
+      lastGeneratedInvoiceId: null,
+      lastRunAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.recurringList.unshift(row);
+    const { workspaceId: _w, ...dto } = row;
+    return dto;
+  }
+
+  async updateRecurringInvoice(
+    workspaceId: string,
+    scheduleId: string,
+    patch: Partial<CreateRecurringInvoiceInput> & { status?: RecurringStatus },
+  ): Promise<RecurringInvoiceDto | null> {
+    const found = this.recurringList.find(r => r.id === scheduleId && r.workspaceId === workspaceId);
+    if (!found) return null;
+    Object.assign(found, patch);
+    const { workspaceId: _w, ...dto } = found;
+    return dto;
+  }
+
+  async deleteRecurringInvoice(workspaceId: string, scheduleId: string): Promise<boolean> {
+    const before = this.recurringList.length;
+    this.recurringList = this.recurringList.filter(r => !(r.id === scheduleId && r.workspaceId === workspaceId));
+    return this.recurringList.length < before;
+  }
+
+  async runDueRecurringInvoices(workspaceId?: string, asOfDate?: string): Promise<{ generated: InvoiceDto[] }> {
+    const today = asOfDate || todayIso();
+    const generated: InvoiceDto[] = [];
+
+    for (const rec of this.recurringList) {
+      if (workspaceId && rec.workspaceId !== workspaceId) continue;
+      if (rec.status !== 'active') continue;
+      if (rec.nextRunDate > today) continue;
+
+      const issueDate = rec.nextRunDate;
+      const dueDate = addDaysIso(issueDate, rec.dueDays);
+      const inv = await this.createInvoice(rec.workspaceId, null, {
+        customerId: rec.customerId,
+        projectId: rec.projectId,
+        issueDate,
+        dueDate,
+        currency: rec.currency,
+        discountType: rec.discountType,
+        discountValue: rec.discountValue,
+        discountTiming: rec.discountTiming,
+        adjustmentMinor: rec.adjustmentMinor,
+        notes: rec.notes,
+        terms: rec.terms,
+        templateKey: rec.templateKey,
+        items: rec.items,
+        status: rec.autoSend ? 'sent' : 'draft',
+        recurringScheduleId: rec.id,
+      });
+
+      rec.occurrencesGenerated += 1;
+      rec.lastGeneratedInvoiceId = inv.id;
+      rec.lastRunAt = new Date().toISOString();
+      const nextDate = advanceRecurringDate(rec.nextRunDate, rec.frequency, rec.intervalCount);
+      rec.nextRunDate = nextDate;
+
+      if ((rec.maxOccurrences && rec.occurrencesGenerated >= rec.maxOccurrences) || (rec.endDate && nextDate > rec.endDate)) {
+        rec.status = 'completed';
+      }
+
+      generated.push(inv);
+    }
+
+    return { generated };
+  }
+
+  async checkOverdueInvoices(workspaceId?: string, asOfDate?: string): Promise<{ flagged: InvoiceDto[]; reminders: BillingReminderDto[] }> {
+    const today = asOfDate || todayIso();
+    const flagged: InvoiceDto[] = [];
+    const createdReminders: BillingReminderDto[] = [];
+
+    for (const inv of this.invoicesList) {
+      if (workspaceId && inv.workspaceId !== workspaceId) continue;
+      if (inv.balanceDueMinor <= 0) continue;
+      if (!['sent', 'viewed', 'partially_paid', 'overdue'].includes(inv.status)) continue;
+      if (inv.dueDate >= today) continue;
+
+      const daysOverdue = Math.max(1, daysBetweenIso(inv.dueDate, today));
+      const now = new Date().toISOString();
+      if (inv.status !== 'overdue') {
+        inv.status = 'overdue';
+        inv.pdfVersion += 1;
+        inv.updatedAt = now;
+        const { workspaceId: _w, ...dto } = inv;
+        flagged.push(dto);
+      }
+
+      const alreadyQueuedToday = this.reminders.some(r => r.invoiceId === inv.id && r.reminderType === 'overdue' && r.scheduledAt.slice(0, 10) === today);
+      if (!alreadyQueuedToday) {
+        const rem: Scoped<BillingReminderDto> = {
+          id: randomUUID(),
+          workspaceId: inv.workspaceId,
+          invoiceId: inv.id,
+          invoiceNumber: inv.invoiceNumber,
+          reminderType: 'overdue',
+          daysOffset: daysOverdue,
+          status: 'queued',
+          message: `Invoice ${inv.invoiceNumber} is ${daysOverdue} day(s) overdue.`,
+          scheduledAt: `${today}T09:00:00.000Z`,
+          sentAt: null,
+        };
+        this.reminders.unshift(rem);
+        inv.reminderCount += 1;
+        inv.lastReminderSentAt = now;
+        const { workspaceId: _w, ...rDto } = rem;
+        createdReminders.push(rDto);
+      }
+    }
+
+    return { flagged, reminders: createdReminders };
+  }
+
+  async listReminders(workspaceId: string, invoiceId?: string): Promise<BillingReminderDto[]> {
+    return this.reminders.filter(r => r.workspaceId === workspaceId && (!invoiceId || r.invoiceId === invoiceId)).map(({ workspaceId: _w, ...dto }) => dto);
+  }
+
+  // --- 3.4 Estimates ---
+
+  async listEstimates(workspaceId: string, filters?: { customerId?: string; status?: string }): Promise<EstimateDto[]> {
+    const nameMap = await this.resolveCustomerNameMap(workspaceId);
+    const today = todayIso();
+    return this.estimatesList
+      .filter(e => {
+        if (e.workspaceId !== workspaceId) return false;
+        if (['sent', 'viewed'].includes(e.status) && e.expiryDate < today) {
+          e.status = 'expired';
+        }
+        if (filters?.customerId && e.customerId !== filters.customerId) return false;
+        if (filters?.status && e.status !== filters.status) return false;
+        return true;
+      })
+      .map(({ workspaceId: _w, ...dto }) => ({ ...dto, customerName: nameMap.get(dto.customerId) ?? dto.customerName }));
+  }
+
+  async getEstimate(workspaceId: string, estimateId: string): Promise<EstimateDto | null> {
+    const found = this.estimatesList.find(e => e.id === estimateId && e.workspaceId === workspaceId);
+    if (!found) return null;
+    const cust = await this.crmStore.getCustomerById(workspaceId, found.customerId);
+    const { workspaceId: _w, ...dto } = found;
+    return { ...dto, customerName: cust?.companyName ?? dto.customerName };
+  }
+
+  async createEstimate(workspaceId: string, _actorId: string | null, input: CreateEstimateInput): Promise<EstimateDto> {
+    const customer = await this.crmStore.getCustomerById(workspaceId, input.customerId);
+    if (!customer) throw new BillingError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+
+    const branding = await this.getBillingBranding(workspaceId);
+    const taxes = await this.ensureTaxDefaults(workspaceId);
+    const ws = await this.getWorkspaceInfo(workspaceId);
+    const currency = (input.currency || customer.currency || ws.defaultCurrency || 'NGN').toUpperCase();
+    const exchangeRateMicros = await this.getExchangeRate(workspaceId, currency, input.exchangeRateMicros);
+    const issueDate = input.issueDate || todayIso();
+    const expiryDate = input.expiryDate || addDaysIso(issueDate, 30);
+
+    const { lineDtos, totals } = resolveLineItemsAndTotals({
+      items: input.items,
+      taxRates: taxes,
+      discountType: input.discountType,
+      discountValue: input.discountValue,
+      discountTiming: input.discountTiming,
+      adjustmentMinor: input.adjustmentMinor,
+      idGenerator: () => randomUUID(),
+    });
+
+    const estimateNumber = await this.allocateDocumentNumber(workspaceId, 'estimate', {
+      clientCode: customer.code || customer.companyName.slice(0, 4),
+      date: new Date(`${issueDate}T00:00:00Z`),
+    });
+
+    const now = new Date().toISOString();
+    const status = input.status === 'sent' ? 'sent' : 'draft';
+    const est: Scoped<EstimateDto> = {
+      id: randomUUID(),
+      workspaceId,
+      customerId: customer.id,
+      customerName: customer.companyName,
+      projectId: input.projectId ?? null,
+      estimateNumber,
+      publicToken: generateOpaqueToken(24),
+      status,
+      issueDate,
+      expiryDate,
+      currency,
+      exchangeRateMicros,
+      subtotalMinor: totals.subtotalMinor,
+      discountType: input.discountType ?? 'none',
+      discountValue: input.discountValue ?? 0,
+      discountTiming: input.discountTiming ?? 'before_tax',
+      discountMinor: totals.discountMinor,
+      taxTotalMinor: totals.taxTotalMinor,
+      adjustmentMinor: totals.adjustmentMinor,
+      totalMinor: totals.totalMinor,
+      taxBreakdown: totals.taxBreakdown,
+      notes: input.notes ?? '',
+      terms: input.terms ?? branding.defaultEstimateTerms,
+      internalNotes: input.internalNotes ?? '',
+      templateKey: input.templateKey ?? branding.defaultTemplate,
+      autoConvertToInvoice: Boolean(input.autoConvertToInvoice),
+      autoCreateProject: Boolean(input.autoCreateProject),
+      acceptedAt: null,
+      acceptedByName: null,
+      acceptedByEmail: null,
+      acceptedSignature: null,
+      acceptedIp: null,
+      declinedAt: null,
+      declineReason: null,
+      convertedInvoiceId: null,
+      convertedProjectId: null,
+      sentAt: status === 'sent' ? now : null,
+      viewedAt: null,
+      viewCount: 0,
+      pdfVersion: 1,
+      items: lineDtos,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.estimatesList.unshift(est);
+    const { workspaceId: _w, ...dto } = est;
+    return dto;
+  }
+
+  async updateEstimate(workspaceId: string, estimateId: string, patch: Partial<CreateEstimateInput>): Promise<EstimateDto | null> {
+    const found = this.estimatesList.find(e => e.id === estimateId && e.workspaceId === workspaceId);
+    if (!found) return null;
+    if (found.status === 'invoiced') throw new BillingError(400, 'ESTIMATE_INVOICED', 'Converted estimates cannot be edited');
+
+    const taxes = await this.ensureTaxDefaults(workspaceId);
+    const itemsInput: DocumentLineItemInput[] = patch.items
+      ? patch.items
+      : found.items.map(it => ({
+          catalogItemId: it.catalogItemId,
+          name: it.name,
+          description: it.description,
+          quantity: it.quantity,
+          unit: it.unit,
+          unitPriceMinor: it.unitPriceMinor,
+          discountBps: it.discountBps,
+          taxRateIds: it.taxRateIds,
+          isOptional: it.isOptional,
+          isSelected: it.isSelected,
+        }));
+
+    const { lineDtos, totals } = resolveLineItemsAndTotals({
+      items: itemsInput,
+      taxRates: taxes,
+      discountType: patch.discountType ?? found.discountType,
+      discountValue: patch.discountValue ?? found.discountValue,
+      discountTiming: patch.discountTiming ?? found.discountTiming,
+      adjustmentMinor: patch.adjustmentMinor ?? found.adjustmentMinor,
+      idGenerator: () => randomUUID(),
+    });
+
+    Object.assign(found, {
+      projectId: patch.projectId !== undefined ? patch.projectId : found.projectId,
+      issueDate: patch.issueDate ?? found.issueDate,
+      expiryDate: patch.expiryDate ?? found.expiryDate,
+      currency: patch.currency ? patch.currency.toUpperCase() : found.currency,
+      discountType: patch.discountType ?? found.discountType,
+      discountValue: patch.discountValue ?? found.discountValue,
+      discountTiming: patch.discountTiming ?? found.discountTiming,
+      subtotalMinor: totals.subtotalMinor,
+      discountMinor: totals.discountMinor,
+      taxTotalMinor: totals.taxTotalMinor,
+      adjustmentMinor: totals.adjustmentMinor,
+      totalMinor: totals.totalMinor,
+      taxBreakdown: totals.taxBreakdown,
+      notes: patch.notes ?? found.notes,
+      terms: patch.terms ?? found.terms,
+      internalNotes: patch.internalNotes ?? found.internalNotes,
+      templateKey: patch.templateKey ?? found.templateKey,
+      autoConvertToInvoice: patch.autoConvertToInvoice ?? found.autoConvertToInvoice,
+      autoCreateProject: patch.autoCreateProject ?? found.autoCreateProject,
+      items: lineDtos,
+      pdfVersion: found.pdfVersion + 1,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const { workspaceId: _w, ...dto } = found;
+    return dto;
+  }
+
+  async sendEstimate(workspaceId: string, estimateId: string, _actorId: string | null): Promise<EstimateDto | null> {
+    const found = this.estimatesList.find(e => e.id === estimateId && e.workspaceId === workspaceId);
+    if (!found) return null;
+    const now = new Date().toISOString();
+    if (found.status === 'draft') found.status = 'sent';
+    found.sentAt = found.sentAt ?? now;
+    found.pdfVersion += 1;
+    found.updatedAt = now;
+    const { workspaceId: _w, ...dto } = found;
+    return dto;
+  }
+
+  async convertEstimateToInvoice(
+    workspaceId: string,
+    estimateId: string,
+    actorId: string | null,
+    opts?: { createProject?: boolean; projectName?: string; projectKey?: string; dueDays?: number },
+  ): Promise<{ estimate: EstimateDto; invoice: InvoiceDto; projectId: string | null }> {
+    const found = this.estimatesList.find(e => e.id === estimateId && e.workspaceId === workspaceId);
+    if (!found) throw new BillingError(404, 'ESTIMATE_NOT_FOUND', 'Estimate not found');
+    if (found.convertedInvoiceId) {
+      const existingInv = await this.getInvoice(workspaceId, found.convertedInvoiceId);
+      if (existingInv) {
+        const { workspaceId: _w, ...eDto } = found;
+        return { estimate: eDto, invoice: existingInv, projectId: found.convertedProjectId };
+      }
+    }
+
+    const selectedItems = found.items.filter(it => it.isSelected !== false);
+    if (selectedItems.length === 0) {
+      throw new BillingError(400, 'NO_SELECTED_ITEMS', 'Estimate has no selected line items to invoice');
+    }
+
+    let projectId = found.projectId;
+    if (opts?.createProject && !projectId) {
+      const cust = await this.crmStore.getCustomerById(workspaceId, found.customerId);
+      const boot = await this.pmStore.getBootstrap(workspaceId, '');
+      const ownerId = actorId || boot.members[0]?.id || randomUUID();
+      const projName = opts.projectName?.trim() || `${cust?.companyName ?? 'Client'} — ${found.estimateNumber}`;
+      const projKey = (opts.projectKey?.trim() || cust?.code || 'PRJ').slice(0, 8).toUpperCase();
+      const proj = await this.pmStore.createProject(workspaceId, ownerId, {
+        name: projName,
+        key: projKey,
+        description: `Created from Estimate ${found.estimateNumber}.`,
+        icon: 'folder-kanban',
+        color: 'indigo',
+        status: 'active',
+        billingType: 'fixed_rate',
+        fixedRateMinor: found.totalMinor,
+        customerId: found.customerId,
+        isPrivate: false,
+      });
+      projectId = proj.id;
+    }
+
+    const issueDate = todayIso();
+    const dueDate = addDaysIso(issueDate, opts?.dueDays ?? 14);
+    const invoice = await this.createInvoice(workspaceId, actorId, {
+      customerId: found.customerId,
+      projectId,
+      issueDate,
+      dueDate,
+      currency: found.currency,
+      exchangeRateMicros: found.exchangeRateMicros,
+      discountType: found.discountType,
+      discountValue: found.discountValue,
+      discountTiming: found.discountTiming,
+      adjustmentMinor: found.adjustmentMinor,
+      notes: found.notes,
+      terms: found.terms,
+      internalNotes: `Converted from Estimate ${found.estimateNumber}`,
+      templateKey: found.templateKey,
+      sourceEstimateId: found.id,
+      status: 'sent',
+      items: selectedItems.map(it => ({
+        catalogItemId: it.catalogItemId,
+        name: it.name,
+        description: it.description,
+        quantity: it.quantity,
+        unit: it.unit,
+        unitPriceMinor: it.unitPriceMinor,
+        discountBps: it.discountBps,
+        taxRateIds: it.taxRateIds,
+        isOptional: false,
+        isSelected: true,
+      })),
+    });
+
+    found.status = 'invoiced';
+    found.convertedInvoiceId = invoice.id;
+    found.convertedProjectId = projectId;
+    found.pdfVersion += 1;
+    found.updatedAt = new Date().toISOString();
+
+    const { workspaceId: _w, ...eDto } = found;
+    return { estimate: eDto, invoice, projectId };
+  }
+
+  // --- 3.5 Credit Notes ---
+
+  private attachCreditNoteRelations(cn: Scoped<CreditNoteDto>, customerName?: string): CreditNoteDto {
+    const { workspaceId: _w, ...dto } = cn;
+    const allocs = this.allocations.filter(a => a.creditNoteId === cn.id).map(({ workspaceId: _aw, ...a }) => a);
+    const refs = this.refunds.filter(r => r.creditNoteId === cn.id).map(({ workspaceId: _rw, ...r }) => r);
+    return {
+      ...dto,
+      customerName: customerName ?? dto.customerName,
+      allocations: allocs,
+      refunds: refs,
+    };
+  }
+
+  async listCreditNotes(workspaceId: string, filters?: { customerId?: string; status?: string }): Promise<CreditNoteDto[]> {
+    const nameMap = await this.resolveCustomerNameMap(workspaceId);
+    return this.creditNotesList
+      .filter(
+        c =>
+          c.workspaceId === workspaceId && (!filters?.customerId || c.customerId === filters.customerId) && (!filters?.status || c.status === filters.status),
+      )
+      .map(c => this.attachCreditNoteRelations(c, nameMap.get(c.customerId)));
+  }
+
+  async getCreditNote(workspaceId: string, creditNoteId: string): Promise<CreditNoteDto | null> {
+    const found = this.creditNotesList.find(c => c.id === creditNoteId && c.workspaceId === workspaceId);
+    if (!found) return null;
+    const cust = await this.crmStore.getCustomerById(workspaceId, found.customerId);
+    return this.attachCreditNoteRelations(found, cust?.companyName);
+  }
+
+  async createCreditNote(workspaceId: string, _actorId: string | null, input: CreateCreditNoteInput): Promise<CreditNoteDto> {
+    const customer = await this.crmStore.getCustomerById(workspaceId, input.customerId);
+    if (!customer) throw new BillingError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+
+    const branding = await this.getBillingBranding(workspaceId);
+    const taxes = await this.ensureTaxDefaults(workspaceId);
+    const ws = await this.getWorkspaceInfo(workspaceId);
+    const currency = (input.currency || customer.currency || ws.defaultCurrency || 'NGN').toUpperCase();
+    const exchangeRateMicros = await this.getExchangeRate(workspaceId, currency, input.exchangeRateMicros);
+    const issueDate = input.issueDate || todayIso();
+
+    const { lineDtos, totals } = resolveLineItemsAndTotals({
+      items: input.items,
+      taxRates: taxes,
+      discountType: input.discountType,
+      discountValue: input.discountValue,
+      discountTiming: input.discountTiming,
+      adjustmentMinor: input.adjustmentMinor,
+      idGenerator: () => randomUUID(),
+    });
+
+    const creditNoteNumber = await this.allocateDocumentNumber(workspaceId, 'credit_note', {
+      clientCode: customer.code || customer.companyName.slice(0, 4),
+      date: new Date(`${issueDate}T00:00:00Z`),
+    });
+
+    const now = new Date().toISOString();
+    const cn: Scoped<CreditNoteDto> = {
+      id: randomUUID(),
+      workspaceId,
+      customerId: customer.id,
+      customerName: customer.companyName,
+      sourceInvoiceId: input.sourceInvoiceId ?? null,
+      creditNoteNumber,
+      publicToken: generateOpaqueToken(24),
+      status: input.status ?? 'open',
+      issueDate,
+      currency,
+      exchangeRateMicros,
+      subtotalMinor: totals.subtotalMinor,
+      discountType: input.discountType ?? 'none',
+      discountValue: input.discountValue ?? 0,
+      discountTiming: input.discountTiming ?? 'before_tax',
+      discountMinor: totals.discountMinor,
+      taxTotalMinor: totals.taxTotalMinor,
+      adjustmentMinor: totals.adjustmentMinor,
+      totalMinor: totals.totalMinor,
+      creditsAppliedMinor: 0,
+      refundedMinor: 0,
+      remainingMinor: totals.totalMinor,
+      taxBreakdown: totals.taxBreakdown,
+      reason: input.reason ?? '',
+      notes: input.notes ?? '',
+      terms: input.terms ?? branding.defaultCreditNoteTerms,
+      templateKey: input.templateKey ?? branding.defaultTemplate,
+      viewedAt: null,
+      viewCount: 0,
+      pdfVersion: 1,
+      items: lineDtos,
+      allocations: [],
+      refunds: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.creditNotesList.unshift(cn);
+    return this.attachCreditNoteRelations(cn, customer.companyName);
+  }
+
+  async voidCreditNote(workspaceId: string, creditNoteId: string, _actorId: string | null): Promise<CreditNoteDto | null> {
+    const found = this.creditNotesList.find(c => c.id === creditNoteId && c.workspaceId === workspaceId);
+    if (!found) return null;
+    if (found.creditsAppliedMinor > 0 || found.refundedMinor > 0) {
+      throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot void a credit note that has allocations or refunds');
+    }
+    found.status = 'void';
+    found.remainingMinor = 0;
+    found.pdfVersion += 1;
+    found.updatedAt = new Date().toISOString();
+    return this.attachCreditNoteRelations(found);
+  }
+
+  async applyCreditNoteToInvoice(
+    workspaceId: string,
+    creditNoteId: string,
+    _actorId: string | null,
+    input: { invoiceId: string; amountMinor: number; notes?: string },
+  ): Promise<{ creditNote: CreditNoteDto; invoice: InvoiceDto; allocation: CreditAllocationDto }> {
+    const cn = this.creditNotesList.find(c => c.id === creditNoteId && c.workspaceId === workspaceId);
+    if (!cn) throw new BillingError(404, 'CREDIT_NOTE_NOT_FOUND', 'Credit note not found');
+    const inv = this.invoicesList.find(i => i.id === input.invoiceId && i.workspaceId === workspaceId);
+    if (!inv) throw new BillingError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
+
+    if (cn.status === 'void' || cn.status === 'closed') {
+      throw new BillingError(400, 'CREDIT_NOTE_UNAVAILABLE', 'Credit note has no available credit');
+    }
+    if (inv.status === 'void' || inv.status === 'paid') {
+      throw new BillingError(400, 'INVOICE_NOT_PAYABLE', 'Cannot apply credit to a paid or void invoice');
+    }
+    if (cn.customerId !== inv.customerId) {
+      throw new BillingError(400, 'CUSTOMER_MISMATCH', 'Credit note and invoice must belong to the same customer');
+    }
+    if (cn.currency !== inv.currency) {
+      throw new BillingError(400, 'CURRENCY_MISMATCH', 'Credit note and invoice currencies must match');
+    }
+    if (input.amountMinor <= 0 || input.amountMinor > cn.remainingMinor) {
+      throw new BillingError(400, 'EXCEEDS_CREDIT_BALANCE', 'Allocation exceeds credit note remaining balance');
+    }
+    if (input.amountMinor > inv.balanceDueMinor) {
+      throw new BillingError(400, 'EXCEEDS_INVOICE_DUE', 'Allocation exceeds invoice balance due');
+    }
+
+    const now = new Date().toISOString();
+    const alloc: Scoped<CreditAllocationDto> = {
+      id: randomUUID(),
+      workspaceId,
+      creditNoteId: cn.id,
+      creditNoteNumber: cn.creditNoteNumber,
+      invoiceId: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      amountMinor: input.amountMinor,
+      notes: input.notes ?? '',
+      createdAt: now,
+    };
+    this.allocations.unshift(alloc);
+
+    cn.creditsAppliedMinor += input.amountMinor;
+    cn.remainingMinor -= input.amountMinor;
+    cn.status = cn.remainingMinor === 0 ? 'closed' : 'partially_applied';
+    cn.pdfVersion += 1;
+    cn.updatedAt = now;
+
+    inv.creditsAppliedMinor += input.amountMinor;
+    inv.balanceDueMinor -= input.amountMinor;
+    if (inv.balanceDueMinor === 0) {
+      inv.status = 'paid';
+      inv.paidAt = now;
+    } else {
+      inv.status = 'partially_paid';
+    }
+    inv.pdfVersion += 1;
+    inv.updatedAt = now;
+
+    const { workspaceId: _aw, ...allocDto } = alloc;
+    const { workspaceId: _iw, ...invDto } = inv;
+    return {
+      creditNote: this.attachCreditNoteRelations(cn),
+      invoice: invDto,
+      allocation: allocDto,
+    };
+  }
+
+  async refundCreditNote(
+    workspaceId: string,
+    creditNoteId: string,
+    _actorId: string | null,
+    input: { amountMinor: number; refundDate?: string; paymentMode: string; reference?: string; notes?: string },
+  ): Promise<{ creditNote: CreditNoteDto; refund: CreditRefundDto }> {
+    const cn = this.creditNotesList.find(c => c.id === creditNoteId && c.workspaceId === workspaceId);
+    if (!cn) throw new BillingError(404, 'CREDIT_NOTE_NOT_FOUND', 'Credit note not found');
+    if (cn.status === 'void' || cn.status === 'closed') {
+      throw new BillingError(400, 'CREDIT_NOTE_UNAVAILABLE', 'Credit note cannot be refunded');
+    }
+    if (input.amountMinor <= 0 || input.amountMinor > cn.remainingMinor) {
+      throw new BillingError(400, 'EXCEEDS_CREDIT_BALANCE', 'Refund exceeds remaining credit balance');
+    }
+
+    const now = new Date().toISOString();
+    const refund: Scoped<CreditRefundDto> = {
+      id: randomUUID(),
+      workspaceId,
+      creditNoteId: cn.id,
+      amountMinor: input.amountMinor,
+      refundDate: input.refundDate || todayIso(),
+      paymentMode: input.paymentMode,
+      reference: input.reference ?? '',
+      notes: input.notes ?? '',
+      createdAt: now,
+    };
+    this.refunds.unshift(refund);
+
+    cn.refundedMinor += input.amountMinor;
+    cn.remainingMinor -= input.amountMinor;
+    cn.status = cn.remainingMinor === 0 ? 'closed' : 'partially_applied';
+    cn.pdfVersion += 1;
+    cn.updatedAt = now;
+
+    const { workspaceId: _rw, ...refundDto } = refund;
+    return {
+      creditNote: this.attachCreditNoteRelations(cn),
+      refund: refundDto,
+    };
+  }
+
+  async listInvoiceAllocations(workspaceId: string, invoiceId: string): Promise<CreditAllocationDto[]> {
+    return this.allocations.filter(a => a.workspaceId === workspaceId && a.invoiceId === invoiceId).map(({ workspaceId: _w, ...dto }) => dto);
+  }
+
+  // --- 3.6 Public Documents, Comments & PDF Render Data ---
+
+  async getPublicInvoice(token: string, appUrl: string, trackView = true): Promise<PublicInvoicePayload | null> {
+    const inv = this.invoicesList.find(i => i.publicToken === token);
+    if (!inv) return null;
+    if (trackView) {
+      const now = new Date().toISOString();
+      inv.viewCount += 1;
+      inv.viewedAt = inv.viewedAt ?? now;
+      if (inv.status === 'sent') inv.status = 'viewed';
+    }
+    const [workspace, customer, allocs, docComments] = await Promise.all([
+      this.buildPublicWorkspace(inv.workspaceId),
+      this.buildPublicCustomer(inv.workspaceId, inv.customerId),
+      this.listInvoiceAllocations(inv.workspaceId, inv.id),
+      this.listDocumentComments(inv.workspaceId, 'invoice', inv.id),
+    ]);
+    const { workspaceId: _w, ...dto } = inv;
+    const base = appUrl.replace(/\/$/, '');
+    return {
+      documentType: 'invoice',
+      invoice: { ...dto, customerName: customer.companyName },
+      workspace,
+      customer,
+      allocations: allocs,
+      comments: docComments,
+      pdfUrl: `${base}/api/v1/public/invoice/${token}/pdf`,
+      htmlUrl: `${base}/api/v1/public/invoice/${token}/html`,
+    };
+  }
+
+  async getPublicEstimate(token: string, appUrl: string, trackView = true): Promise<PublicEstimatePayload | null> {
+    const est = this.estimatesList.find(e => e.publicToken === token);
+    if (!est) return null;
+    if (trackView) {
+      const now = new Date().toISOString();
+      est.viewCount += 1;
+      est.viewedAt = est.viewedAt ?? now;
+      if (est.status === 'sent') est.status = 'viewed';
+    }
+    const [workspace, customer, docComments] = await Promise.all([
+      this.buildPublicWorkspace(est.workspaceId),
+      this.buildPublicCustomer(est.workspaceId, est.customerId),
+      this.listDocumentComments(est.workspaceId, 'estimate', est.id),
+    ]);
+    const { workspaceId: _w, ...dto } = est;
+    const base = appUrl.replace(/\/$/, '');
+    return {
+      documentType: 'estimate',
+      estimate: { ...dto, customerName: customer.companyName },
+      workspace,
+      customer,
+      comments: docComments,
+      pdfUrl: `${base}/api/v1/public/estimate/${token}/pdf`,
+      htmlUrl: `${base}/api/v1/public/estimate/${token}/html`,
+    };
+  }
+
+  async getPublicCreditNote(token: string, appUrl: string, trackView = true): Promise<PublicCreditNotePayload | null> {
+    const cn = this.creditNotesList.find(c => c.publicToken === token);
+    if (!cn) return null;
+    if (trackView) {
+      const now = new Date().toISOString();
+      cn.viewCount += 1;
+      cn.viewedAt = cn.viewedAt ?? now;
+    }
+    const [workspace, customer, docComments] = await Promise.all([
+      this.buildPublicWorkspace(cn.workspaceId),
+      this.buildPublicCustomer(cn.workspaceId, cn.customerId),
+      this.listDocumentComments(cn.workspaceId, 'credit_note', cn.id),
+    ]);
+    const base = appUrl.replace(/\/$/, '');
+    return {
+      documentType: 'credit_note',
+      creditNote: this.attachCreditNoteRelations(cn, customer.companyName),
+      workspace,
+      customer,
+      comments: docComments,
+      pdfUrl: `${base}/api/v1/public/credit-note/${token}/pdf`,
+      htmlUrl: `${base}/api/v1/public/credit-note/${token}/html`,
+    };
+  }
+
+  async acceptPublicEstimate(
+    token: string,
+    input: { signerName: string; signerEmail: string; signatureData: string; selectedOptionalItemIds?: string[]; ipAddress?: string; userAgent?: string },
+  ): Promise<{ estimate: EstimateDto; convertedInvoice: InvoiceDto | null; convertedProjectId: string | null } | null> {
+    const est = this.estimatesList.find(e => e.publicToken === token);
+    if (!est) return null;
+    if (['accepted', 'invoiced', 'declined'].includes(est.status)) {
+      throw new BillingError(400, 'ESTIMATE_FINALIZED', `Estimate has already been ${est.status}`);
+    }
+
+    // Recompute totals if client toggled optional items
+    if (input.selectedOptionalItemIds) {
+      const selectedSet = new Set(input.selectedOptionalItemIds);
+      const taxes = await this.ensureTaxDefaults(est.workspaceId);
+      const updatedItemsInput: DocumentLineItemInput[] = est.items.map(it => ({
+        catalogItemId: it.catalogItemId,
+        name: it.name,
+        description: it.description,
+        quantity: it.quantity,
+        unit: it.unit,
+        unitPriceMinor: it.unitPriceMinor,
+        discountBps: it.discountBps,
+        taxRateIds: it.taxRateIds,
+        isOptional: it.isOptional,
+        isSelected: it.isOptional ? selectedSet.has(it.id) : true,
+      }));
+      const { lineDtos, totals } = resolveLineItemsAndTotals({
+        items: updatedItemsInput,
+        taxRates: taxes,
+        discountType: est.discountType,
+        discountValue: est.discountValue,
+        discountTiming: est.discountTiming,
+        adjustmentMinor: est.adjustmentMinor,
+        idGenerator: () => randomUUID(),
+      });
+      est.items = lineDtos;
+      est.subtotalMinor = totals.subtotalMinor;
+      est.discountMinor = totals.discountMinor;
+      est.taxTotalMinor = totals.taxTotalMinor;
+      est.totalMinor = totals.totalMinor;
+      est.taxBreakdown = totals.taxBreakdown;
+    }
+
+    const now = new Date().toISOString();
+    est.status = 'accepted';
+    est.acceptedAt = now;
+    est.acceptedByName = input.signerName;
+    est.acceptedByEmail = input.signerEmail;
+    est.acceptedSignature = input.signatureData;
+    est.acceptedIp = input.ipAddress ?? '127.0.0.1';
+    est.pdfVersion += 1;
+    est.updatedAt = now;
+
+    let convertedInvoice: InvoiceDto | null = null;
+    let convertedProjectId: string | null = null;
+    if (est.autoConvertToInvoice) {
+      const conv = await this.convertEstimateToInvoice(est.workspaceId, est.id, null, {
+        createProject: est.autoCreateProject,
+      });
+      convertedInvoice = conv.invoice;
+      convertedProjectId = conv.projectId;
+    }
+
+    const { workspaceId: _w, ...eDto } = est;
+    return { estimate: eDto, convertedInvoice, convertedProjectId };
+  }
+
+  async declinePublicEstimate(token: string, reason: string): Promise<EstimateDto | null> {
+    const est = this.estimatesList.find(e => e.publicToken === token);
+    if (!est) return null;
+    if (['accepted', 'invoiced'].includes(est.status)) {
+      throw new BillingError(400, 'ESTIMATE_FINALIZED', 'Accepted or invoiced estimates cannot be declined');
+    }
+    const now = new Date().toISOString();
+    est.status = 'declined';
+    est.declinedAt = now;
+    est.declineReason = reason;
+    est.pdfVersion += 1;
+    est.updatedAt = now;
+    const { workspaceId: _w, ...eDto } = est;
+    return eDto;
+  }
+
+  async addPublicDocumentComment(
+    docType: BillingDocType,
+    token: string,
+    input: { authorName: string; authorEmail: string; body: string },
+  ): Promise<DocumentCommentDto | null> {
+    const found =
+      docType === 'invoice'
+        ? this.invoicesList.find(i => i.publicToken === token)
+        : docType === 'estimate'
+          ? this.estimatesList.find(e => e.publicToken === token)
+          : this.creditNotesList.find(c => c.publicToken === token);
+    if (!found) return null;
+
+    const comment: Scoped<DocumentCommentDto> = {
+      id: randomUUID(),
+      workspaceId: found.workspaceId,
+      documentType: docType,
+      documentId: found.id,
+      authorType: 'client',
+      authorName: input.authorName,
+      authorEmail: input.authorEmail,
+      body: input.body,
+      createdAt: new Date().toISOString(),
+    };
+    this.comments.push(comment);
+    const { workspaceId: _w, ...dto } = comment;
+    return dto;
+  }
+
+  async listDocumentComments(workspaceId: string, docType: BillingDocType, documentId: string): Promise<DocumentCommentDto[]> {
+    return this.comments
+      .filter(c => c.workspaceId === workspaceId && c.documentType === docType && c.documentId === documentId)
+      .map(({ workspaceId: _w, ...dto }) => dto);
+  }
+
+  private async buildRenderEnvelope(
+    workspaceId: string,
+    docType: BillingDocType,
+    doc: InvoiceDto | EstimateDto | CreditNoteDto,
+    appUrl: string,
+  ): Promise<DocumentRenderEnvelope> {
+    const [workspace, customer, branding] = await Promise.all([
+      this.buildPublicWorkspace(workspaceId),
+      this.buildPublicCustomer(workspaceId, doc.customerId),
+      this.getBillingBranding(workspaceId),
+    ]);
+    const base = appUrl.replace(/\/$/, '');
+
+    if (docType === 'invoice') {
+      const inv = doc as InvoiceDto;
+      return {
+        workspaceId,
+        documentId: inv.id,
+        documentType: 'invoice',
+        documentNumber: inv.invoiceNumber,
+        pdfVersion: inv.pdfVersion,
+        templateKey: inv.templateKey,
+        paperSize: branding.paperSize,
+        renderInput: {
+          templateKey: inv.templateKey,
+          paperSize: branding.paperSize,
+          documentKind: 'INVOICE',
+          documentNumber: inv.invoiceNumber,
+          status: inv.status,
+          issueDate: inv.issueDate,
+          secondaryDateLabel: 'Due Date',
+          secondaryDateValue: inv.dueDate,
+          currency: inv.currency,
+          publicUrl: `${base}/p/invoice/${inv.publicToken}`,
+          workspace,
+          customer,
+          items: inv.items,
+          subtotalMinor: inv.subtotalMinor,
+          discountMinor: inv.discountMinor,
+          taxTotalMinor: inv.taxTotalMinor,
+          adjustmentMinor: inv.adjustmentMinor,
+          totalMinor: inv.totalMinor,
+          amountPaidMinor: inv.amountPaidMinor,
+          creditsAppliedMinor: inv.creditsAppliedMinor,
+          balanceDueMinor: inv.balanceDueMinor,
+          taxBreakdown: inv.taxBreakdown,
+          paymentSchedule: inv.paymentSchedule,
+          notes: inv.notes,
+          terms: inv.terms,
+        },
+      };
+    }
+
+    if (docType === 'estimate') {
+      const est = doc as EstimateDto;
+      return {
+        workspaceId,
+        documentId: est.id,
+        documentType: 'estimate',
+        documentNumber: est.estimateNumber,
+        pdfVersion: est.pdfVersion,
+        templateKey: est.templateKey,
+        paperSize: branding.paperSize,
+        renderInput: {
+          templateKey: est.templateKey,
+          paperSize: branding.paperSize,
+          documentKind: 'ESTIMATE',
+          documentNumber: est.estimateNumber,
+          status: est.status,
+          issueDate: est.issueDate,
+          secondaryDateLabel: 'Expiry Date',
+          secondaryDateValue: est.expiryDate,
+          currency: est.currency,
+          publicUrl: `${base}/p/estimate/${est.publicToken}`,
+          workspace,
+          customer,
+          items: est.items,
+          subtotalMinor: est.subtotalMinor,
+          discountMinor: est.discountMinor,
+          taxTotalMinor: est.taxTotalMinor,
+          adjustmentMinor: est.adjustmentMinor,
+          totalMinor: est.totalMinor,
+          taxBreakdown: est.taxBreakdown,
+          notes: est.notes,
+          terms: est.terms,
+          signature:
+            est.acceptedAt && est.acceptedByName && est.acceptedSignature
+              ? {
+                  name: est.acceptedByName,
+                  email: est.acceptedByEmail ?? undefined,
+                  signedAt: est.acceptedAt,
+                  signatureData: est.acceptedSignature,
+                }
+              : null,
+        },
+      };
+    }
+
+    const cn = doc as CreditNoteDto;
+    return {
+      workspaceId,
+      documentId: cn.id,
+      documentType: 'credit_note',
+      documentNumber: cn.creditNoteNumber,
+      pdfVersion: cn.pdfVersion,
+      templateKey: cn.templateKey,
+      paperSize: branding.paperSize,
+      renderInput: {
+        templateKey: cn.templateKey,
+        paperSize: branding.paperSize,
+        documentKind: 'CREDIT NOTE',
+        documentNumber: cn.creditNoteNumber,
+        status: cn.status,
+        issueDate: cn.issueDate,
+        secondaryDateLabel: cn.reason ? 'Reason' : undefined,
+        secondaryDateValue: cn.reason || undefined,
+        currency: cn.currency,
+        publicUrl: `${base}/p/credit-note/${cn.publicToken}`,
+        workspace,
+        customer,
+        items: cn.items,
+        subtotalMinor: cn.subtotalMinor,
+        discountMinor: cn.discountMinor,
+        taxTotalMinor: cn.taxTotalMinor,
+        adjustmentMinor: cn.adjustmentMinor,
+        totalMinor: cn.totalMinor,
+        remainingMinor: cn.remainingMinor,
+        taxBreakdown: cn.taxBreakdown,
+        notes: cn.notes,
+        terms: cn.terms,
+      },
+    };
+  }
+
+  async getPublicDocumentRenderEnvelope(docType: BillingDocType, token: string, appUrl: string): Promise<DocumentRenderEnvelope | null> {
+    if (docType === 'invoice') {
+      const inv = this.invoicesList.find(i => i.publicToken === token);
+      if (!inv) return null;
+      return this.buildRenderEnvelope(inv.workspaceId, 'invoice', inv, appUrl);
+    }
+    if (docType === 'estimate') {
+      const est = this.estimatesList.find(e => e.publicToken === token);
+      if (!est) return null;
+      return this.buildRenderEnvelope(est.workspaceId, 'estimate', est, appUrl);
+    }
+    const cn = this.creditNotesList.find(c => c.publicToken === token);
+    if (!cn) return null;
+    return this.buildRenderEnvelope(cn.workspaceId, 'credit_note', this.attachCreditNoteRelations(cn), appUrl);
+  }
+
+  async getPrivateDocumentRenderEnvelope(
+    workspaceId: string,
+    docType: BillingDocType,
+    documentId: string,
+    appUrl: string,
+  ): Promise<DocumentRenderEnvelope | null> {
+    if (docType === 'invoice') {
+      const inv = await this.getInvoice(workspaceId, documentId);
+      if (!inv) return null;
+      return this.buildRenderEnvelope(workspaceId, 'invoice', inv, appUrl);
+    }
+    if (docType === 'estimate') {
+      const est = await this.getEstimate(workspaceId, documentId);
+      if (!est) return null;
+      return this.buildRenderEnvelope(workspaceId, 'estimate', est, appUrl);
+    }
+    const cn = await this.getCreditNote(workspaceId, documentId);
+    if (!cn) return null;
+    return this.buildRenderEnvelope(workspaceId, 'credit_note', cn, appUrl);
+  }
+}
