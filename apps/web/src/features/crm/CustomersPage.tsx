@@ -2,17 +2,22 @@ import { useQuery } from '@tanstack/react-query';
 import {
   ArrowLeft,
   Building2,
+  Calendar,
   CreditCard,
   Download,
   Eye,
   EyeOff,
   FolderKanban,
+  Globe,
   KeyRound,
   LifeBuoy,
   Mail,
   MessageCircle,
+  Pencil,
   Phone,
   Plus,
+  Power,
+  Printer,
   Receipt,
   Shield,
   SlidersHorizontal,
@@ -26,47 +31,254 @@ import { useState, type FormEvent } from 'react';
 import {
   CURRENCY_META,
   formatMoney,
+  fromMinorUnits,
   normalizePortalPermissions,
   PORTAL_PERMISSION_KEYS,
+  toMinorUnits,
   type ContactDto,
+  type CustomerDto,
+  type CustomerStatus,
   type CustomerType,
+  type CustomFieldDefinitionDto,
   type HelpdeskTicketDto,
   type NotificationDeliveryLogDto,
+  type PaymentDto,
   type PortalPermissionsMap,
 } from '@crm-studio/shared';
 import { PaginationBar } from '../../components/PaginationBar.js';
+import { InternationalPhoneInput } from '../../components/PhoneInput.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useCreditNotes, useEstimates, useInvoices } from '../billing/useBilling.js';
 import { useContracts, useEngagementMutations, useProposals } from '../engagement/useEngagement.js';
-import { paymentStatusBadge } from '../payments/PaymentsPage.js';
-import { usePayments } from '../payments/usePayments.js';
+import { PaymentDetailModal, paymentStatusBadge } from '../payments/PaymentsPage.js';
+import { usePaymentMutations, usePayments } from '../payments/usePayments.js';
 import { useCrmMutations, useCustomer360, useCustomers, useCustomFields } from './useCrm.js';
+
+function CustomerFormModal({
+  initial,
+  defaultCurrency,
+  customFields,
+  busy,
+  onClose,
+  onSubmit,
+}: {
+  initial?: CustomerDto | null;
+  defaultCurrency: string;
+  customFields: CustomFieldDefinitionDto[];
+  busy: boolean;
+  onClose: () => void;
+  onSubmit: (body: Record<string, unknown>) => void;
+}) {
+  const [type, setType] = useState<CustomerType>(initial?.type ?? 'company');
+  const [companyName, setCompanyName] = useState(initial?.companyName ?? '');
+  const [code, setCode] = useState(initial?.code ?? '');
+  const [email, setEmail] = useState(initial?.email ?? '');
+  const [phone, setPhone] = useState(initial?.phone ?? '');
+  const [whatsappPhone, setWhatsappPhone] = useState(initial?.whatsappPhone ?? '');
+  const [website, setWebsite] = useState(initial?.website ?? '');
+  const [taxId, setTaxId] = useState(initial?.taxId ?? '');
+  const [currency, setCurrency] = useState(initial?.currency ?? (defaultCurrency || 'NGN'));
+  const [status, setStatus] = useState<CustomerStatus>(initial?.status ?? 'active');
+  const [joinedDate, setJoinedDate] = useState(initial?.joinedDate ?? new Date().toISOString().slice(0, 10));
+  const [street, setStreet] = useState(initial?.billingAddress?.street ?? '');
+  const [city, setCity] = useState(initial?.billingAddress?.city ?? '');
+  const [stateVal, setStateVal] = useState(initial?.billingAddress?.state ?? '');
+  const [country, setCountry] = useState(initial?.billingAddress?.country ?? '');
+  const [notes, setNotes] = useState(initial?.notes ?? '');
+  const [customValues, setCustomValues] = useState<Record<string, string>>(() => {
+    const out: Record<string, string> = {};
+    if (initial?.customFields) {
+      for (const [k, v] of Object.entries(initial.customFields)) out[k] = String(v ?? '');
+    }
+    return out;
+  });
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!companyName.trim()) return;
+    onSubmit({
+      type,
+      companyName: companyName.trim(),
+      ...(code.trim() ? { code: code.trim() } : {}),
+      email: email.trim(),
+      phone: phone.trim(),
+      whatsappPhone: whatsappPhone.trim() || phone.trim(),
+      website: website.trim(),
+      taxId: taxId.trim(),
+      currency,
+      status,
+      joinedDate,
+      notes: notes.trim(),
+      billingAddress: {
+        street: street.trim(),
+        city: city.trim(),
+        state: stateVal.trim(),
+        postalCode: initial?.billingAddress?.postalCode ?? '',
+        country: country.trim(),
+      },
+      customFields: customValues,
+    });
+  }
+
+  return (
+    <div className="modal-wrap">
+      <div className="scrim" onClick={onClose} />
+      <form className="modal fx-modal" onSubmit={handleSubmit} style={{ maxWidth: 620 }}>
+        <div className="modal-h">
+          <h2>{initial ? `Edit Customer — ${initial.companyName}` : 'New Customer'}</h2>
+          <button type="button" className="ibtn ibtn-sm" onClick={onClose}>
+            <X size={15} />
+          </button>
+        </div>
+        <div className="modal-b col" style={{ gap: 12, maxHeight: '72vh', overflowY: 'auto' }}>
+          <div className="grid2" style={{ gap: 10 }}>
+            <div className="field">
+              <label className="label">Type</label>
+              <select className="input" value={type} onChange={e => setType(e.target.value as CustomerType)}>
+                <option value="company">Company</option>
+                <option value="individual">Individual</option>
+              </select>
+            </div>
+            <div className="field">
+              <label className="label">Status</label>
+              <select className="input" value={status} onChange={e => setStatus(e.target.value as CustomerStatus)}>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+              </select>
+            </div>
+            <div className="field">
+              <label className="label">Currency</label>
+              <select className="input" value={currency} onChange={e => setCurrency(e.target.value)}>
+                {Object.entries(CURRENCY_META).map(([cCode, m]) => (
+                  <option key={cCode} value={cCode}>
+                    {cCode} ({m.symbol})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label className="label">Joining Date</label>
+              <input type="date" className="input" value={joinedDate} onChange={e => setJoinedDate(e.target.value)} required />
+            </div>
+          </div>
+
+          <div className="grid2" style={{ gap: 10 }}>
+            <div className="field">
+              <label className="label">{type === 'company' ? 'Company Name *' : 'Full Name *'}</label>
+              <input
+                className="input"
+                value={companyName}
+                onChange={e => setCompanyName(e.target.value)}
+                placeholder="Paybridge Africa Ltd"
+                required
+                autoFocus
+              />
+            </div>
+            <div className="field">
+              <label className="label">Customer Code</label>
+              <input className="input" value={code} onChange={e => setCode(e.target.value)} placeholder="Auto-generated if blank" />
+            </div>
+          </div>
+
+          <div className="grid2" style={{ gap: 10 }}>
+            <div className="field">
+              <label className="label">Billing Email</label>
+              <input type="email" className="input" value={email} onChange={e => setEmail(e.target.value)} placeholder="billing@company.com" />
+            </div>
+            <div className="field">
+              <label className="label">Tax / VAT / TIN</label>
+              <input className="input" value={taxId} onChange={e => setTaxId(e.target.value)} placeholder="TIN-123456" />
+            </div>
+            <div className="field">
+              <label className="label">Phone (International)</label>
+              <InternationalPhoneInput value={phone} onChange={setPhone} />
+            </div>
+            <div className="field">
+              <label className="label">WhatsApp Number (E.164)</label>
+              <InternationalPhoneInput value={whatsappPhone} onChange={setWhatsappPhone} whatsappHint />
+            </div>
+            <div className="field">
+              <label className="label">Website</label>
+              <input className="input" value={website} onChange={e => setWebsite(e.target.value)} placeholder="https://company.com" />
+            </div>
+            <div className="field">
+              <label className="label">Street Address</label>
+              <input className="input" value={street} onChange={e => setStreet(e.target.value)} placeholder="14 Broad Street" />
+            </div>
+            <div className="field">
+              <label className="label">City</label>
+              <input className="input" value={city} onChange={e => setCity(e.target.value)} placeholder="Lagos" />
+            </div>
+            <div className="field">
+              <label className="label">State / Region</label>
+              <input className="input" value={stateVal} onChange={e => setStateVal(e.target.value)} placeholder="Lagos State" />
+            </div>
+            <div className="field">
+              <label className="label">Country</label>
+              <input className="input" value={country} onChange={e => setCountry(e.target.value)} placeholder="Nigeria" />
+            </div>
+          </div>
+
+          <div className="field">
+            <label className="label">Internal Notes</label>
+            <textarea
+              className="input"
+              rows={2}
+              value={notes}
+              onChange={e => setNotes(e.target.value)}
+              placeholder="Account notes, SLA details, billing preferences…"
+            />
+          </div>
+
+          {customFields.map(f => (
+            <div key={f.id} className="field">
+              <label className="label">{f.label}</label>
+              <input
+                className="input"
+                type={f.fieldType === 'number' ? 'number' : f.fieldType === 'date' ? 'date' : 'text'}
+                value={customValues[f.key] ?? ''}
+                onChange={e => setCustomValues(prev => ({ ...prev, [f.key]: e.target.value }))}
+              />
+            </div>
+          ))}
+        </div>
+        <div className="modal-f">
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !companyName.trim()}>
+            {busy ? 'Saving…' : initial ? 'Save Changes' : 'Create Customer'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
 
 export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCurrency: string; onSelectCustomer: (id: string) => void }) {
   const { can } = useAuth();
   const [q, setQ] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'' | 'active' | 'inactive'>('');
+  const [sortOption, setSortOption] = useState('createdAt:desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
-  const customersQuery = useCustomers({ search: q.trim() || undefined, page, pageSize });
+  const [sortBy, sortDir] = sortOption.split(':') as [string, 'asc' | 'desc'];
+  const customersQuery = useCustomers({
+    search: q.trim() || undefined,
+    status: statusFilter || undefined,
+    sortBy,
+    sortDir,
+    page,
+    pageSize,
+  });
   const customFieldsQuery = useCustomFields('customer');
   const mut = useCrmMutations();
 
   const [showNew, setShowNew] = useState(false);
+  const [editTarget, setEditTarget] = useState<CustomerDto | null>(null);
   const [showFields, setShowFields] = useState(false);
-
-  // New Customer form state
-  const [type, setType] = useState<CustomerType>('company');
-  const [companyName, setCompanyName] = useState('');
-  const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
-  const [whatsappPhone, setWhatsappPhone] = useState('');
-  const [taxId, setTaxId] = useState('');
-  const [currency, setCurrency] = useState(defaultCurrency || 'NGN');
-  const [city, setCity] = useState('');
-  const [country, setCountry] = useState('');
-  const [customValues, setCustomValues] = useState<Record<string, string>>({});
 
   // New Custom Field form state
   const [cfLabel, setCfLabel] = useState('');
@@ -75,37 +287,6 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
 
   const customers = customersQuery.data?.customers ?? [];
   const meta = customersQuery.data?.meta;
-
-  function submitCustomer(e: FormEvent) {
-    e.preventDefault();
-    if (!companyName.trim()) return;
-    mut.createCustomer.mutate(
-      {
-        type,
-        companyName: companyName.trim(),
-        email: email.trim(),
-        phone: phone.trim(),
-        whatsappPhone: whatsappPhone.trim() || phone.trim(),
-        taxId: taxId.trim(),
-        currency,
-        billingAddress: { city, country },
-        customFields: customValues,
-      },
-      {
-        onSuccess: () => {
-          setShowNew(false);
-          setCompanyName('');
-          setEmail('');
-          setPhone('');
-          setWhatsappPhone('');
-          setTaxId('');
-          setCity('');
-          setCountry('');
-          setCustomValues({});
-        },
-      },
-    );
-  }
 
   function submitCustomField(e: FormEvent) {
     e.preventDefault();
@@ -156,6 +337,40 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
         </div>
       </div>
 
+      <div className="row" style={{ gap: 6, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+        {(['', 'active', 'inactive'] as const).map(st => (
+          <button
+            key={st || 'all'}
+            type="button"
+            className={`btn btn-sm ${statusFilter === st ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => {
+              setStatusFilter(st);
+              setPage(1);
+            }}
+          >
+            {st ? (st === 'active' ? 'Active' : 'Inactive') : 'All Customers'}
+          </button>
+        ))}
+        <span className="sp" />
+        <select
+          className="input"
+          aria-label="Sort customers"
+          style={{ width: 'auto', height: 30, fontSize: 12.5 }}
+          value={sortOption}
+          onChange={e => {
+            setSortOption(e.target.value);
+            setPage(1);
+          }}
+        >
+          <option value="createdAt:desc">Created: Newest</option>
+          <option value="joinedDate:desc">Joined: Newest</option>
+          <option value="joinedDate:asc">Joined: Oldest</option>
+          <option value="companyName:asc">Name: A → Z</option>
+          <option value="companyName:desc">Name: Z → A</option>
+          <option value="status:asc">Status</option>
+        </select>
+      </div>
+
       {customers.length === 0 ? (
         <section className="panel">
           <EmptyState
@@ -180,9 +395,11 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
                 <th style={{ textAlign: 'left' }}>Code</th>
                 <th style={{ textAlign: 'left' }}>Email & WhatsApp</th>
                 <th style={{ textAlign: 'left' }}>Currency</th>
+                <th style={{ textAlign: 'left' }}>Joined</th>
                 <th>Contacts</th>
                 <th>Projects</th>
                 <th style={{ textAlign: 'left' }}>Status</th>
+                <th style={{ textAlign: 'right', paddingRight: 14 }}>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -209,6 +426,9 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
                   <td style={{ textAlign: 'left' }}>
                     <span className="badge">{c.currency}</span>
                   </td>
+                  <td style={{ textAlign: 'left', fontSize: 12.5 }} className="muted">
+                    {c.joinedDate || c.createdAt.slice(0, 10)}
+                  </td>
                   <td className="num">{c.contactCount}</td>
                   <td className="num">{c.projectCount}</td>
                   <td style={{ textAlign: 'left' }}>
@@ -216,6 +436,18 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
                       <span className="dot" />
                       {c.status}
                     </span>
+                  </td>
+                  <td style={{ textAlign: 'right', paddingRight: 14 }} onClick={e => e.stopPropagation()}>
+                    <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => onSelectCustomer(c.id)}>
+                        <Eye size={12} /> View
+                      </button>
+                      {can('customers:write') && (
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditTarget(c)}>
+                          <Pencil size={12} /> Edit
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -235,97 +467,24 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
       )}
 
       {showNew && (
-        <div className="modal-wrap">
-          <div className="scrim" onClick={() => setShowNew(false)} />
-          <form className="modal fx-modal" onSubmit={submitCustomer}>
-            <div className="modal-h">
-              <h2>New customer</h2>
-              <button type="button" className="ibtn ibtn-sm" onClick={() => setShowNew(false)}>
-                <X size={15} />
-              </button>
-            </div>
-            <div className="modal-b col" style={{ gap: 12 }}>
-              <div className="grid2" style={{ gap: 10 }}>
-                <div className="field">
-                  <label className="label">Type</label>
-                  <select className="input" value={type} onChange={e => setType(e.target.value as CustomerType)}>
-                    <option value="company">Company</option>
-                    <option value="individual">Individual</option>
-                  </select>
-                </div>
-                <div className="field">
-                  <label className="label">Currency</label>
-                  <select className="input" value={currency} onChange={e => setCurrency(e.target.value)}>
-                    {Object.entries(CURRENCY_META).map(([code, m]) => (
-                      <option key={code} value={code}>
-                        {code} ({m.symbol})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+        <CustomerFormModal
+          defaultCurrency={defaultCurrency}
+          customFields={customFieldsQuery.data?.fields ?? []}
+          busy={mut.createCustomer.isPending}
+          onClose={() => setShowNew(false)}
+          onSubmit={body => mut.createCustomer.mutate(body, { onSuccess: () => setShowNew(false) })}
+        />
+      )}
 
-              <div className="field">
-                <label className="label">{type === 'company' ? 'Company name' : 'Full name'}</label>
-                <input
-                  className="input"
-                  value={companyName}
-                  onChange={e => setCompanyName(e.target.value)}
-                  placeholder="Paybridge Africa Ltd"
-                  required
-                  autoFocus
-                />
-              </div>
-
-              <div className="grid2" style={{ gap: 10 }}>
-                <div className="field">
-                  <label className="label">Billing email</label>
-                  <input type="email" className="input" value={email} onChange={e => setEmail(e.target.value)} placeholder="billing@company.com" />
-                </div>
-                <div className="field">
-                  <label className="label">Tax / VAT / TIN</label>
-                  <input className="input" value={taxId} onChange={e => setTaxId(e.target.value)} placeholder="TIN-123456" />
-                </div>
-                <div className="field">
-                  <label className="label">Phone</label>
-                  <input className="input" value={phone} onChange={e => setPhone(e.target.value)} placeholder="+2348012345678" />
-                </div>
-                <div className="field">
-                  <label className="label">WhatsApp number</label>
-                  <input className="input" value={whatsappPhone} onChange={e => setWhatsappPhone(e.target.value)} placeholder="+2348012345678" />
-                </div>
-                <div className="field">
-                  <label className="label">City</label>
-                  <input className="input" value={city} onChange={e => setCity(e.target.value)} placeholder="Lagos" />
-                </div>
-                <div className="field">
-                  <label className="label">Country</label>
-                  <input className="input" value={country} onChange={e => setCountry(e.target.value)} placeholder="Nigeria" />
-                </div>
-              </div>
-
-              {(customFieldsQuery.data?.fields ?? []).map(f => (
-                <div key={f.id} className="field">
-                  <label className="label">{f.label}</label>
-                  <input
-                    className="input"
-                    type={f.fieldType === 'number' ? 'number' : f.fieldType === 'date' ? 'date' : 'text'}
-                    value={customValues[f.key] ?? ''}
-                    onChange={e => setCustomValues(prev => ({ ...prev, [f.key]: e.target.value }))}
-                  />
-                </div>
-              ))}
-            </div>
-            <div className="modal-f">
-              <button type="button" className="btn btn-secondary" onClick={() => setShowNew(false)}>
-                Cancel
-              </button>
-              <button type="submit" className="btn btn-primary" disabled={!companyName.trim()}>
-                Create customer
-              </button>
-            </div>
-          </form>
-        </div>
+      {editTarget && (
+        <CustomerFormModal
+          initial={editTarget}
+          defaultCurrency={defaultCurrency}
+          customFields={customFieldsQuery.data?.fields ?? []}
+          busy={mut.updateCustomer.isPending}
+          onClose={() => setEditTarget(null)}
+          onSubmit={body => mut.updateCustomer.mutate({ id: editTarget.id, body }, { onSuccess: () => setEditTarget(null) })}
+        />
       )}
 
       {showFields && (
@@ -379,8 +538,10 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
 }
 
 export function Customer360Page({ customerId, onBack, onOpenProject }: { customerId: string; onBack: () => void; onOpenProject: (projectId: string) => void }) {
+  const { can } = useAuth();
   const { toast } = useToast();
   const detailQuery = useCustomer360(customerId);
+  const customFieldsQuery = useCustomFields('customer');
   const invoicesQuery = useInvoices({ customerId });
   const estimatesQuery = useEstimates({ customerId });
   const creditsQuery = useCreditNotes({ customerId });
@@ -396,8 +557,24 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
     queryFn: () => apiFetch<{ logs: NotificationDeliveryLogDto[] }>(`/api/v1/notifications/logs?customerId=${encodeURIComponent(customerId)}`),
   });
   const mut = useCrmMutations();
+  const payMut = usePaymentMutations();
   const engMut = useEngagementMutations();
   const [tab, setTab] = useState<'overview' | 'contacts' | 'projects' | 'sales' | 'payments' | 'expenses' | 'tickets' | 'comms' | 'vault'>('overview');
+  const [showEditCustomer, setShowEditCustomer] = useState(false);
+  const [viewPayment, setViewPayment] = useState<PaymentDto | null>(null);
+  const [rejectPaymentTarget, setRejectPaymentTarget] = useState<PaymentDto | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [refundPaymentTarget, setRefundPaymentTarget] = useState<PaymentDto | null>(null);
+  const [refundAmountMajor, setRefundAmountMajor] = useState('');
+  const [refundReason, setRefundReason] = useState('');
+  const [editContact, setEditContact] = useState<ContactDto | null>(null);
+  const [ecFirst, setEcFirst] = useState('');
+  const [ecLast, setEcLast] = useState('');
+  const [ecEmail, setEcEmail] = useState('');
+  const [ecPhone, setEcPhone] = useState('');
+  const [ecWa, setEcWa] = useState('');
+  const [ecTitle, setEcTitle] = useState('');
+  const [ecPrimary, setEcPrimary] = useState(false);
 
   // Portal Access modal state
   const [portalContact, setPortalContact] = useState<ContactDto | null>(null);
@@ -505,11 +682,33 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
           <div>
             <h1>{customer.companyName}</h1>
             <p>
-              <code>{customer.code}</code> · {customer.currency} · {contacts.length} contacts · {projects.length} projects
+              <code>{customer.code}</code> · {customer.currency} · Joined {customer.joinedDate || customer.createdAt.slice(0, 10)} · {contacts.length} contacts
+              · {projects.length} projects
             </p>
           </div>
         </div>
-        <span className={`badge ${customer.status === 'active' ? 'green' : 'gray'}`}>{customer.status}</span>
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <span className={`badge ${customer.status === 'active' ? 'green' : 'gray'}`}>{customer.status}</span>
+          {can('customers:write') && (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() =>
+                  mut.updateCustomer.mutate({
+                    id: customer.id,
+                    body: { status: customer.status === 'active' ? 'inactive' : 'active' },
+                  })
+                }
+              >
+                <Power size={13} /> {customer.status === 'active' ? 'Set Inactive' : 'Set Active'}
+              </button>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowEditCustomer(true)}>
+                <Pencil size={13} /> Edit Customer
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       <div className="tabs" style={{ marginBottom: 16 }}>
@@ -568,6 +767,22 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                 <strong>{customer.whatsappPhone || '—'}</strong>
               </div>
               <div className="row">
+                <Calendar size={14} className="muted" />
+                <span className="muted" style={{ marginLeft: 6 }}>
+                  Joining Date
+                </span>
+                <span className="sp" />
+                <strong>{customer.joinedDate || customer.createdAt.slice(0, 10)}</strong>
+              </div>
+              <div className="row">
+                <Globe size={14} className="muted" />
+                <span className="muted" style={{ marginLeft: 6 }}>
+                  Website
+                </span>
+                <span className="sp" />
+                <strong>{customer.website || '—'}</strong>
+              </div>
+              <div className="row">
                 <span className="muted">Tax / VAT ID</span>
                 <span className="sp" />
                 <strong>{customer.taxId || '—'}</strong>
@@ -602,18 +817,23 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
       {tab === 'contacts' && (
         <div className="stack">
           <form onSubmit={addContact} className="panel" style={{ padding: 14 }}>
-            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <input className="input" style={{ width: 140 }} placeholder="First name" value={cFirst} onChange={e => setCFirst(e.target.value)} required />
-              <input className="input" style={{ width: 140 }} placeholder="Last name" value={cLast} onChange={e => setCLast(e.target.value)} />
-              <input type="email" className="input grow" placeholder="Email" value={cEmail} onChange={e => setCEmail(e.target.value)} required />
-              <input className="input" style={{ width: 150 }} placeholder="WhatsApp phone" value={cWa} onChange={e => setCWa(e.target.value)} />
-              <input className="input" style={{ width: 140 }} placeholder="Role / Title" value={cTitle} onChange={e => setCTitle(e.target.value)} />
-              <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
-                <input type="checkbox" checked={cPrimary} onChange={e => setCPrimary(e.target.checked)} /> Primary
-              </label>
-              <button type="submit" className="btn btn-primary btn-sm">
-                <Plus size={13} /> Add contact
-              </button>
+            <div className="grid2" style={{ gap: 10, marginBottom: 10 }}>
+              <input className="input" placeholder="First name *" value={cFirst} onChange={e => setCFirst(e.target.value)} required />
+              <input className="input" placeholder="Last name" value={cLast} onChange={e => setCLast(e.target.value)} />
+              <input type="email" className="input" placeholder="Email *" value={cEmail} onChange={e => setCEmail(e.target.value)} required />
+              <input className="input" placeholder="Role / Title" value={cTitle} onChange={e => setCTitle(e.target.value)} />
+              <div>
+                <InternationalPhoneInput value={cWa} onChange={setCWa} placeholder="WhatsApp number" whatsappHint />
+              </div>
+              <div className="row" style={{ gap: 12, alignItems: 'center' }}>
+                <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
+                  <input type="checkbox" checked={cPrimary} onChange={e => setCPrimary(e.target.checked)} /> Primary contact
+                </label>
+                <span className="sp" />
+                <button type="submit" className="btn btn-primary btn-sm">
+                  <Plus size={13} /> Add Contact
+                </button>
+              </div>
             </div>
           </form>
 
@@ -644,6 +864,24 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                     </span>
                   </div>
                   {ct.portalEnabled && <span className="badge green">Portal Active</span>}
+                  {can('customers:write') && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setEditContact(ct);
+                        setEcFirst(ct.firstName);
+                        setEcLast(ct.lastName);
+                        setEcEmail(ct.email);
+                        setEcPhone(ct.phone);
+                        setEcWa(ct.whatsappPhone);
+                        setEcTitle(ct.title);
+                        setEcPrimary(ct.isPrimary);
+                      }}
+                    >
+                      <Pencil size={12} /> Edit
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
@@ -847,11 +1085,33 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                   </span>
                 </div>
                 <strong>{formatMoney(p.amountMinor, p.currency)}</strong>
-                {p.receiptNumber && (
-                  <a href={`/api/v1/payments/${p.id}/receipt/pdf`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
-                    <Download size={12} /> Receipt
-                  </a>
-                )}
+                <div className="row" style={{ gap: 6 }}>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setViewPayment(p)}>
+                    <Eye size={12} /> View
+                  </button>
+                  {p.receiptNumber && (
+                    <>
+                      <a
+                        href={`/api/v1/payments/${p.id}/receipt/html`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn btn-secondary btn-sm"
+                        title="Print Receipt"
+                      >
+                        <Printer size={12} /> Print
+                      </a>
+                      <a
+                        href={`/api/v1/payments/${p.id}/receipt/pdf`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn btn-secondary btn-sm"
+                        title="Download Receipt PDF"
+                      >
+                        <Download size={12} /> PDF
+                      </a>
+                    </>
+                  )}
+                </div>
               </div>
             ))
           )}
@@ -1068,6 +1328,210 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
               </button>
               <button type="submit" className="btn btn-primary" disabled={engMut.configureContactPortal.isPending}>
                 Save Portal Access
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showEditCustomer && (
+        <CustomerFormModal
+          initial={customer}
+          defaultCurrency={customer.currency}
+          customFields={customFieldsQuery.data?.fields ?? []}
+          busy={mut.updateCustomer.isPending}
+          onClose={() => setShowEditCustomer(false)}
+          onSubmit={body => mut.updateCustomer.mutate({ id: customer.id, body }, { onSuccess: () => setShowEditCustomer(false) })}
+        />
+      )}
+
+      {editContact && (
+        <div className="modal-wrap">
+          <div className="scrim" onClick={() => setEditContact(null)} />
+          <form
+            className="modal fx-modal"
+            style={{ maxWidth: 500 }}
+            onSubmit={e => {
+              e.preventDefault();
+              mut.updateContact.mutate(
+                {
+                  id: editContact.id,
+                  customerId,
+                  body: {
+                    firstName: ecFirst.trim(),
+                    lastName: ecLast.trim(),
+                    email: ecEmail.trim(),
+                    phone: ecPhone.trim(),
+                    whatsappPhone: ecWa.trim() || ecPhone.trim(),
+                    title: ecTitle.trim(),
+                    isPrimary: ecPrimary,
+                  },
+                },
+                { onSuccess: () => setEditContact(null) },
+              );
+            }}
+          >
+            <div className="modal-h">
+              <h2>Edit Contact</h2>
+              <button type="button" className="ibtn ibtn-sm" onClick={() => setEditContact(null)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="modal-b col" style={{ gap: 10 }}>
+              <div className="grid2" style={{ gap: 10 }}>
+                <div className="field">
+                  <label className="label">First Name *</label>
+                  <input className="input" value={ecFirst} onChange={e => setEcFirst(e.target.value)} required />
+                </div>
+                <div className="field">
+                  <label className="label">Last Name</label>
+                  <input className="input" value={ecLast} onChange={e => setEcLast(e.target.value)} />
+                </div>
+              </div>
+              <div className="grid2" style={{ gap: 10 }}>
+                <div className="field">
+                  <label className="label">Email *</label>
+                  <input type="email" className="input" value={ecEmail} onChange={e => setEcEmail(e.target.value)} required />
+                </div>
+                <div className="field">
+                  <label className="label">Role / Title</label>
+                  <input className="input" value={ecTitle} onChange={e => setEcTitle(e.target.value)} />
+                </div>
+              </div>
+              <div className="field">
+                <label className="label">Phone (International)</label>
+                <InternationalPhoneInput value={ecPhone} onChange={setEcPhone} />
+              </div>
+              <div className="field">
+                <label className="label">WhatsApp Number (E.164)</label>
+                <InternationalPhoneInput value={ecWa} onChange={setEcWa} whatsappHint />
+              </div>
+              <label className="row" style={{ gap: 8, fontSize: 13 }}>
+                <input type="checkbox" checked={ecPrimary} onChange={e => setEcPrimary(e.target.checked)} /> Primary contact
+              </label>
+            </div>
+            <div className="modal-f">
+              <button type="button" className="btn btn-secondary" onClick={() => setEditContact(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={mut.updateContact.isPending}>
+                Save Contact
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {viewPayment && (
+        <PaymentDetailModal
+          payment={viewPayment}
+          canWrite={can('payments:write')}
+          onClose={() => setViewPayment(null)}
+          onApprove={p => {
+            payMut.approvePayment.mutate({ id: p.id }, { onSuccess: () => setViewPayment(null) });
+          }}
+          onReject={p => {
+            setViewPayment(null);
+            setRejectReason('');
+            setRejectPaymentTarget(p);
+          }}
+          onRefund={p => {
+            const rem = Math.max(0, p.amountMinor - p.refundedMinor);
+            setViewPayment(null);
+            setRefundPaymentTarget(p);
+            setRefundAmountMajor(String(fromMinorUnits(rem, p.currency)));
+            setRefundReason('');
+          }}
+        />
+      )}
+
+      {rejectPaymentTarget && (
+        <div className="modal-wrap">
+          <div className="scrim" onClick={() => setRejectPaymentTarget(null)} />
+          <form
+            className="modal fx-modal"
+            style={{ maxWidth: 440 }}
+            onSubmit={e => {
+              e.preventDefault();
+              if (!rejectReason.trim()) return;
+              payMut.rejectPayment.mutate({ id: rejectPaymentTarget.id, reason: rejectReason.trim() }, { onSuccess: () => setRejectPaymentTarget(null) });
+            }}
+          >
+            <div className="modal-h">
+              <h2>Reject Payment Proof</h2>
+              <button type="button" className="ibtn ibtn-sm" onClick={() => setRejectPaymentTarget(null)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="modal-b col" style={{ gap: 10 }}>
+              <textarea
+                className="input"
+                rows={3}
+                placeholder="Reason for rejection…"
+                value={rejectReason}
+                onChange={e => setRejectReason(e.target.value)}
+                required
+                autoFocus
+              />
+            </div>
+            <div className="modal-f">
+              <button type="button" className="btn btn-secondary" onClick={() => setRejectPaymentTarget(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={payMut.rejectPayment.isPending}>
+                Confirm Rejection
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {refundPaymentTarget && (
+        <div className="modal-wrap">
+          <div className="scrim" onClick={() => setRefundPaymentTarget(null)} />
+          <form
+            className="modal fx-modal"
+            style={{ maxWidth: 440 }}
+            onSubmit={e => {
+              e.preventDefault();
+              const amt = toMinorUnits(Number(refundAmountMajor) || 0, refundPaymentTarget.currency);
+              if (amt <= 0) return;
+              payMut.refundPayment.mutate(
+                { id: refundPaymentTarget.id, amountMinor: amt, reason: refundReason.trim() },
+                { onSuccess: () => setRefundPaymentTarget(null) },
+              );
+            }}
+          >
+            <div className="modal-h">
+              <h2>Refund Payment</h2>
+              <button type="button" className="ibtn ibtn-sm" onClick={() => setRefundPaymentTarget(null)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="modal-b col" style={{ gap: 10 }}>
+              <div className="field">
+                <label className="label">Refund Amount ({refundPaymentTarget.currency})</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0.01"
+                  className="input"
+                  value={refundAmountMajor}
+                  onChange={e => setRefundAmountMajor(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label className="label">Reason (optional)</label>
+                <input className="input" value={refundReason} onChange={e => setRefundReason(e.target.value)} placeholder="Duplicate charge / client request" />
+              </div>
+            </div>
+            <div className="modal-f">
+              <button type="button" className="btn btn-secondary" onClick={() => setRefundPaymentTarget(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={payMut.refundPayment.isPending}>
+                Process Refund
               </button>
             </div>
           </form>

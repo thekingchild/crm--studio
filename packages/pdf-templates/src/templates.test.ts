@@ -73,13 +73,15 @@ describe('PDF templates & QR generator', () => {
       expect(html).toContain('₦150,000,000.00'.replace('000,000', '1,500,000').slice(0, 1)); // contains Naira symbol ₦
       expect(html).toContain('₦');
       expect(html).toContain('<div class="watermark">PAID</div>');
+      expect(html).toContain('class="print-toolbar"');
+      expect(html).toContain('class="status-pill"');
       expect(html).toContain('GTBank · Account: 0123456789');
       expect(html).toContain('https://studio.example.com/p/invoice/tok_42');
       expect(html).toContain('<svg');
     }
   });
 
-  it('renders payment receipts with PAID watermark and structured offline bank accounts on invoices', () => {
+  it('renders payment receipts with PAID watermark, hero verification card, and print toolbar', () => {
     const receiptHtml = renderPaymentReceiptHtml({
       templateKey: 'studio_minimal',
       receiptNumber: 'RCP-000001',
@@ -104,6 +106,8 @@ describe('PDF templates & QR generator', () => {
     expect(receiptHtml).toContain('PAYMENT RECEIPT');
     expect(receiptHtml).toContain('RCP-000001');
     expect(receiptHtml).toContain('<div class="watermark">PAID</div>');
+    expect(receiptHtml).toContain('class="receipt-hero"');
+    expect(receiptHtml).toContain('class="print-toolbar"');
     expect(receiptHtml).toContain('PSK_REF_001');
     expect(receiptHtml).toContain('₦');
   });

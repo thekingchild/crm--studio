@@ -82,12 +82,14 @@ export function createCrmRoutes(authService: AuthService, crmStore: CrmStore, we
   // Customers & Customer 360
   router.get('/customers', requirePermission('customers:read'), async c => {
     const { workspace } = c.get('auth');
-    const all = await crmStore.listCustomers(workspace.id);
+    const statusFilter = c.req.query('status');
+    const all = (await crmStore.listCustomers(workspace.id)).filter(r => !statusFilter || r.status === statusFilter);
     const { items, meta } = applyListQuery(all, parseListQuery(c), {
       searchFields: r => [r.companyName, r.code, r.email, r.phone, r.whatsappPhone, r.website, r.taxId, r.status, r.notes],
       sortAccessors: {
         companyName: r => r.companyName,
         status: r => r.status,
+        joinedDate: r => r.joinedDate,
         createdAt: r => r.createdAt,
       },
     });

@@ -18,14 +18,32 @@ export function useOfflinePaymentMethods(currency?: string) {
   });
 }
 
-export function usePayments(filters?: { invoiceId?: string; customerId?: string; status?: string; provider?: string }) {
+export function usePayments(filters?: {
+  invoiceId?: string;
+  customerId?: string;
+  status?: string;
+  provider?: string;
+  search?: string;
+  sortBy?: string;
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+}) {
   const qs = new URLSearchParams();
   if (filters?.invoiceId) qs.set('invoiceId', filters.invoiceId);
   if (filters?.customerId) qs.set('customerId', filters.customerId);
   if (filters?.status) qs.set('status', filters.status);
   if (filters?.provider) qs.set('provider', filters.provider);
+  if (filters?.search) qs.set('search', filters.search);
+  if (filters?.sortBy) qs.set('sortBy', filters.sortBy);
+  if (filters?.sortDir) qs.set('sortDir', filters.sortDir);
+  if (filters?.page) qs.set('page', String(filters.page));
+  if (filters?.pageSize) qs.set('pageSize', String(filters.pageSize));
   const query = qs.toString();
-  return useQuery<{ payments: PaymentDto[] }>({
+  return useQuery<{
+    payments: PaymentDto[];
+    meta?: { total: number; page: number; pageSize: number; totalPages: number; hasMore: boolean };
+  }>({
     queryKey: ['payments', 'list', filters ?? {}],
     queryFn: () => apiFetch(`/api/v1/payments${query ? `?${query}` : ''}`),
   });

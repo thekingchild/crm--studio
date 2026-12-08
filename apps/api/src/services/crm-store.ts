@@ -336,27 +336,34 @@ export class DrizzleCrmStore implements CrmStore {
     const pCounts = new Map<string, number>();
     for (const p of projRows) if (p.customerId) pCounts.set(p.customerId, (pCounts.get(p.customerId) ?? 0) + 1);
 
-    return custRows.map(c => ({
-      id: c.id,
-      type: c.type as CustomerType,
-      companyName: c.companyName,
-      code: c.code,
-      email: c.email,
-      phone: c.phone,
-      whatsappPhone: c.whatsappPhone,
-      website: c.website,
-      taxId: c.taxId,
-      currency: c.currency,
-      groupId: c.groupId,
-      billingAddress: c.billingAddressJson as AddressDto,
-      shippingAddress: c.shippingAddressJson as AddressDto,
-      notes: c.notes,
-      status: c.status as CustomerStatus,
-      customFields: c.customFieldsJson,
-      contactCount: cCounts.get(c.id) ?? 0,
-      projectCount: pCounts.get(c.id) ?? 0,
-      createdAt: c.createdAt.toISOString(),
-    }));
+    return custRows.map(c => {
+      const cf = { ...(c.customFieldsJson ?? {}) };
+      const joinedDate =
+        typeof cf.__joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(cf.__joinedDate) ? cf.__joinedDate : c.createdAt.toISOString().slice(0, 10);
+      delete cf.__joinedDate;
+      return {
+        id: c.id,
+        type: c.type as CustomerType,
+        companyName: c.companyName,
+        code: c.code,
+        email: c.email,
+        phone: c.phone,
+        whatsappPhone: c.whatsappPhone,
+        website: c.website,
+        taxId: c.taxId,
+        currency: c.currency,
+        groupId: c.groupId,
+        billingAddress: c.billingAddressJson as AddressDto,
+        shippingAddress: c.shippingAddressJson as AddressDto,
+        notes: c.notes,
+        status: c.status as CustomerStatus,
+        joinedDate,
+        customFields: cf,
+        contactCount: cCounts.get(c.id) ?? 0,
+        projectCount: pCounts.get(c.id) ?? 0,
+        createdAt: c.createdAt.toISOString(),
+      };
+    });
   }
 
   async getCustomer360(workspaceId: string, customerId: string): Promise<Customer360Payload | null> {
@@ -476,7 +483,10 @@ export class DrizzleCrmStore implements CrmStore {
         shippingAddressJson: (input.shippingAddress ?? {}) as Record<string, string>,
         notes: input.notes ?? '',
         status: input.status ?? 'active',
-        customFieldsJson: input.customFields ?? {},
+        customFieldsJson: {
+          ...(input.customFields ?? {}),
+          ...(input.joinedDate ? { __joinedDate: input.joinedDate } : {}),
+        },
       })
       .returning();
     if (!c) throw new Error('Failed to create customer');
@@ -490,6 +500,13 @@ export class DrizzleCrmStore implements CrmStore {
       entityId: c.id,
       metadataJson: { name: c.companyName, code: c.code },
     });
+
+    const createdCf = { ...(c.customFieldsJson ?? {}) };
+    const createdJoinedDate =
+      typeof createdCf.__joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(createdCf.__joinedDate)
+        ? createdCf.__joinedDate
+        : c.createdAt.toISOString().slice(0, 10);
+    delete createdCf.__joinedDate;
 
     return {
       id: c.id,
@@ -507,7 +524,8 @@ export class DrizzleCrmStore implements CrmStore {
       shippingAddress: c.shippingAddressJson as AddressDto,
       notes: c.notes,
       status: c.status as CustomerStatus,
-      customFields: c.customFieldsJson,
+      joinedDate: createdJoinedDate,
+      customFields: createdCf,
       contactCount: 0,
       projectCount: 0,
       createdAt: c.createdAt.toISOString(),
@@ -515,6 +533,21 @@ export class DrizzleCrmStore implements CrmStore {
   }
 
   async updateCustomer(workspaceId: string, customerId: string, patch: Partial<CustomerDto>): Promise<CustomerDto | null> {
+    let nextCustomFields: Record<string, unknown> | undefined;
+    if (patch.customFields !== undefined || patch.joinedDate !== undefined) {
+      const [existing] = await this.db
+        .select({ customFieldsJson: customers.customFieldsJson })
+        .from(customers)
+        .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
+        .limit(1);
+      if (!existing) return null;
+      nextCustomFields = {
+        ...(existing.customFieldsJson ?? {}),
+        ...(patch.customFields ?? {}),
+        ...(patch.joinedDate !== undefined ? { __joinedDate: patch.joinedDate } : {}),
+      };
+    }
+
     const [c] = await this.db
       .update(customers)
       .set({
@@ -532,7 +565,7 @@ export class DrizzleCrmStore implements CrmStore {
         ...(patch.shippingAddress !== undefined ? { shippingAddressJson: patch.shippingAddress as Record<string, string> } : {}),
         ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
         ...(patch.status !== undefined ? { status: patch.status } : {}),
-        ...(patch.customFields !== undefined ? { customFieldsJson: patch.customFields } : {}),
+        ...(nextCustomFields !== undefined ? { customFieldsJson: nextCustomFields } : {}),
         updatedAt: new Date(),
       })
       .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
@@ -1572,6 +1605,10 @@ export class DrizzleCrmStore implements CrmStore {
       .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
       .limit(1);
     if (!c) return null;
+    const cf = { ...(c.customFieldsJson ?? {}) };
+    const joinedDate =
+      typeof cf.__joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(cf.__joinedDate) ? cf.__joinedDate : c.createdAt.toISOString().slice(0, 10);
+    delete cf.__joinedDate;
     return {
       id: c.id,
       type: c.type as CustomerType,
@@ -1588,7 +1625,8 @@ export class DrizzleCrmStore implements CrmStore {
       shippingAddress: c.shippingAddressJson as AddressDto,
       notes: c.notes,
       status: c.status as CustomerStatus,
-      customFields: c.customFieldsJson,
+      joinedDate,
+      customFields: cf,
       contactCount: 0,
       projectCount: 0,
       createdAt: c.createdAt.toISOString(),
@@ -1731,6 +1769,7 @@ export class MemoryCrmStore implements CrmStore {
       shippingAddress: input.shippingAddress ?? { street: '', city: '', state: '', postalCode: '', country: '' },
       notes: input.notes ?? '',
       status: input.status ?? ('active' as CustomerStatus),
+      joinedDate: input.joinedDate ?? new Date().toISOString().slice(0, 10),
       customFields: input.customFields ?? {},
       contactCount: 0,
       projectCount: 0,

@@ -1,4 +1,4 @@
-import { CheckCircle2, CreditCard, Download, ExternalLink, FileCheck2, Plus, RotateCcw, X, XCircle } from 'lucide-react';
+import { CheckCircle2, CreditCard, Download, ExternalLink, Eye, FileCheck2, Plus, Printer, RotateCcw, X, XCircle } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import {
   formatMoney,
@@ -9,6 +9,7 @@ import {
   type PaymentMethod,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
+import { PaginationBar } from '../../components/PaginationBar.js';
 import { EmptyState } from '../../components/ui.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useInvoices } from '../billing/useBilling.js';
@@ -141,19 +142,248 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
   );
 }
 
+export function PaymentDetailModal({
+  payment,
+  canWrite,
+  onClose,
+  onApprove,
+  onReject,
+  onRefund,
+}: {
+  payment: PaymentDto;
+  canWrite: boolean;
+  onClose: () => void;
+  onApprove?: (p: PaymentDto) => void;
+  onReject?: (p: PaymentDto) => void;
+  onRefund?: (p: PaymentDto) => void;
+}) {
+  const [viewTab, setViewTab] = useState<'details' | 'receipt'>('details');
+  const hasReceipt = Boolean(payment.receiptNumber && ['succeeded', 'partially_refunded', 'refunded'].includes(payment.status));
+  const refundable = Math.max(0, payment.amountMinor - payment.refundedMinor);
+
+  return (
+    <div className="modal-wrap">
+      <div className="scrim" onClick={onClose} />
+      <div className="modal fx-modal" style={{ maxWidth: 820, width: '94vw', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
+        <div className="modal-h">
+          <div className="row" style={{ gap: 10 }}>
+            <h2 style={{ margin: 0 }}>{payment.receiptNumber ? `Receipt ${payment.receiptNumber}` : `Payment ${payment.reference}`}</h2>
+            <span className={`badge ${paymentStatusBadge(payment.status)}`}>{payment.status.replace('_', ' ')}</span>
+          </div>
+          <button type="button" className="ibtn ibtn-sm" onClick={onClose} aria-label="Close">
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="row" style={{ gap: 8, padding: '8px 18px', borderBottom: '1px solid var(--divider)', flexWrap: 'wrap' }}>
+          <button type="button" className={`btn btn-sm ${viewTab === 'details' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setViewTab('details')}>
+            Payment Details
+          </button>
+          {hasReceipt && (
+            <button type="button" className={`btn btn-sm ${viewTab === 'receipt' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setViewTab('receipt')}>
+              <Eye size={13} /> Receipt Preview
+            </button>
+          )}
+          <span className="sp" />
+          {hasReceipt && (
+            <>
+              <a href={`/api/v1/payments/${payment.id}/receipt/html`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                <Printer size={13} /> Print View
+              </a>
+              <a href={`/api/v1/payments/${payment.id}/receipt/pdf`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                <Download size={13} /> Download PDF
+              </a>
+            </>
+          )}
+        </div>
+
+        <div className="modal-b" style={{ overflowY: 'auto', flex: 1 }}>
+          {viewTab === 'receipt' && hasReceipt ? (
+            <iframe
+              src={`/api/v1/payments/${payment.id}/receipt/html`}
+              title={`Receipt ${payment.receiptNumber}`}
+              style={{ width: '100%', height: 540, border: '1px solid var(--border)', borderRadius: 8, background: '#f1f5f9' }}
+            />
+          ) : (
+            <div className="col" style={{ gap: 16 }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                  gap: 12,
+                  padding: 14,
+                  borderRadius: 10,
+                  background: 'var(--surface-2)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                <div>
+                  <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 700 }}>
+                    Amount Paid
+                  </div>
+                  <div style={{ fontSize: 20, fontWeight: 800, marginTop: 2 }}>{formatMoney(payment.amountMinor, payment.currency)}</div>
+                </div>
+                <div>
+                  <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 700 }}>
+                    Payment Date
+                  </div>
+                  <div style={{ fontSize: 14, fontWeight: 600, marginTop: 4 }}>{payment.paymentDate}</div>
+                </div>
+                <div>
+                  <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 700 }}>
+                    Channel &amp; Method
+                  </div>
+                  <div style={{ fontSize: 13.5, fontWeight: 600, marginTop: 4, textTransform: 'capitalize' }}>
+                    {payment.provider} · {payment.method.replace('_', ' ')}
+                  </div>
+                </div>
+                {payment.refundedMinor > 0 && (
+                  <div>
+                    <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 700 }}>
+                      Refunded
+                    </div>
+                    <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--red)', marginTop: 4 }}>
+                      -{formatMoney(payment.refundedMinor, payment.currency)}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid2" style={{ gap: 12, fontSize: 13 }}>
+                <div style={{ padding: 12, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface-2)' }} className="col">
+                  <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 700, marginBottom: 6 }}>
+                    Customer &amp; Payer
+                  </div>
+                  <div>
+                    <span className="muted">Customer:</span> <strong>{payment.customerName || '—'}</strong>
+                  </div>
+                  <div>
+                    <span className="muted">Payer Name:</span> <strong>{payment.payerName || '—'}</strong>
+                  </div>
+                  <div>
+                    <span className="muted">Payer Email:</span> <strong>{payment.payerEmail || '—'}</strong>
+                  </div>
+                  <div>
+                    <span className="muted">Invoice #:</span> <code style={{ fontWeight: 600 }}>{payment.invoiceNumber || payment.invoiceId}</code>
+                  </div>
+                </div>
+                <div style={{ padding: 12, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface-2)' }} className="col">
+                  <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 700, marginBottom: 6 }}>
+                    Transaction Audit
+                  </div>
+                  <div>
+                    <span className="muted">Receipt #:</span> <code>{payment.receiptNumber || 'Not issued'}</code>
+                  </div>
+                  <div>
+                    <span className="muted">Reference:</span> <code>{payment.reference}</code>
+                  </div>
+                  {payment.providerTransactionId && (
+                    <div>
+                      <span className="muted">Gateway TXN:</span> <code>{payment.providerTransactionId}</code>
+                    </div>
+                  )}
+                  <div>
+                    <span className="muted">Recorded:</span> {new Date(payment.createdAt).toLocaleString()}
+                  </div>
+                  {payment.verifiedAt && (
+                    <div>
+                      <span className="muted">Verified:</span> {new Date(payment.verifiedAt).toLocaleString()}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {payment.notes && (
+                <div style={{ padding: 12, borderRadius: 8, border: '1px solid var(--border)' }}>
+                  <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 700, marginBottom: 4 }}>
+                    Notes
+                  </div>
+                  <div style={{ fontSize: 13, whiteSpace: 'pre-line' }}>{payment.notes}</div>
+                </div>
+              )}
+
+              {payment.rejectionReason && (
+                <div style={{ padding: 12, borderRadius: 8, border: '1px solid var(--red)', background: 'var(--red-soft)' }}>
+                  <strong style={{ fontSize: 12.5, color: 'var(--red)' }}>Rejection Reason:</strong>
+                  <div style={{ fontSize: 13, marginTop: 2 }}>{payment.rejectionReason}</div>
+                </div>
+              )}
+
+              {payment.proofFileUrl && (
+                <div style={{ padding: 12, borderRadius: 8, border: '1px solid var(--border)' }}>
+                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                    <span className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 700 }}>
+                      Payment Proof ({payment.proofFileName || 'Attachment'})
+                    </span>
+                    <a href={payment.proofFileUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                      <ExternalLink size={12} /> Open Proof
+                    </a>
+                  </div>
+                  {payment.proofFileMime?.startsWith('image/') && (
+                    <img
+                      src={payment.proofFileUrl}
+                      alt={payment.proofFileName || 'Payment proof'}
+                      style={{ maxWidth: '100%', maxHeight: 280, borderRadius: 6, objectFit: 'contain' }}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="modal-f">
+          {payment.status === 'pending_verification' && canWrite && onApprove && (
+            <button type="button" className="btn btn-primary" onClick={() => onApprove(payment)}>
+              <CheckCircle2 size={14} /> Approve &amp; Issue Receipt
+            </button>
+          )}
+          {payment.status === 'pending_verification' && canWrite && onReject && (
+            <button type="button" className="btn btn-secondary" onClick={() => onReject(payment)}>
+              <XCircle size={14} /> Reject Proof
+            </button>
+          )}
+          {canWrite && ['succeeded', 'partially_refunded'].includes(payment.status) && refundable > 0 && onRefund && (
+            <button type="button" className="btn btn-secondary" onClick={() => onRefund(payment)}>
+              <RotateCcw size={14} /> Issue Refund
+            </button>
+          )}
+          <span className="sp" />
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function PaymentsPage({ data }: { data: WorkspaceBootstrapPayload }) {
   const { can } = useAuth();
   const canWrite = can('payments:write');
   const [statusFilter, setStatusFilter] = useState('');
+  const [searchText, setSearchText] = useState('');
+  const [sortOption, setSortOption] = useState('paymentDate:desc');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
   const [showManual, setShowManual] = useState(false);
+  const [viewTarget, setViewTarget] = useState<PaymentDto | null>(null);
   const [rejectTarget, setRejectTarget] = useState<PaymentDto | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [refundTarget, setRefundTarget] = useState<PaymentDto | null>(null);
   const [refundAmountMajor, setRefundAmountMajor] = useState('');
   const [refundReason, setRefundReason] = useState('');
 
+  const [sortBy, sortDir] = sortOption.split(':') as [string, 'asc' | 'desc'];
   const allPaymentsQuery = usePayments();
-  const filteredQuery = usePayments(statusFilter ? { status: statusFilter } : undefined);
+  const filteredQuery = usePayments({
+    ...(statusFilter ? { status: statusFilter } : {}),
+    ...(searchText.trim() ? { search: searchText.trim() } : {}),
+    sortBy,
+    sortDir,
+    page,
+    pageSize,
+  });
   const invoicesQuery = useInvoices();
   const mut = usePaymentMutations();
 
@@ -242,19 +472,48 @@ export function PaymentsPage({ data }: { data: WorkspaceBootstrapPayload }) {
         </div>
       </div>
 
-      {/* Status Filter Pills */}
-      <div className="row" style={{ gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
+      {/* Status Filter Pills + Search & Sort */}
+      <div className="row" style={{ gap: 6, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
         {(['', 'pending_verification', 'succeeded', 'partially_refunded', 'refunded', 'rejected', 'failed', 'pending'] as const).map(st => (
           <button
             key={st || 'all'}
             type="button"
             className={`btn btn-sm ${statusFilter === st ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setStatusFilter(st)}
+            onClick={() => {
+              setStatusFilter(st);
+              setPage(1);
+            }}
           >
             {st ? st.replace('_', ' ') : `All (${allPayments.length})`}
             {st === 'pending_verification' && pendingCount > 0 ? ` (${pendingCount})` : ''}
           </button>
         ))}
+        <span className="sp" />
+        <input
+          className="input"
+          style={{ width: 190, height: 30, fontSize: 12.5 }}
+          placeholder="Search receipt, ref, client…"
+          value={searchText}
+          onChange={e => {
+            setSearchText(e.target.value);
+            setPage(1);
+          }}
+        />
+        <select
+          className="input"
+          aria-label="Sort payments"
+          style={{ width: 'auto', height: 30, fontSize: 12.5 }}
+          value={sortOption}
+          onChange={e => {
+            setSortOption(e.target.value);
+            setPage(1);
+          }}
+        >
+          <option value="paymentDate:desc">Date: Newest</option>
+          <option value="paymentDate:asc">Date: Oldest</option>
+          <option value="amountMinor:desc">Amount: High → Low</option>
+          <option value="amountMinor:asc">Amount: Low → High</option>
+        </select>
       </div>
 
       {/* Ledger Table */}
@@ -329,6 +588,9 @@ export function PaymentsPage({ data }: { data: WorkspaceBootstrapPayload }) {
                       </td>
                       <td style={{ textAlign: 'right', paddingRight: 14 }}>
                         <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setViewTarget(p)} title="View payment & receipt">
+                            <Eye size={12} /> View
+                          </button>
                           {p.proofFileUrl && (
                             <a href={p.proofFileUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm" title="View uploaded proof">
                               <FileCheck2 size={12} /> Proof
@@ -398,11 +660,44 @@ export function PaymentsPage({ data }: { data: WorkspaceBootstrapPayload }) {
                 })}
               </tbody>
             </table>
+            {filteredQuery.data?.meta && (
+              <PaginationBar
+                meta={filteredQuery.data.meta}
+                onPageChange={setPage}
+                onPageSizeChange={sz => {
+                  setPageSize(sz);
+                  setPage(1);
+                }}
+              />
+            )}
           </div>
         )}
       </section>
 
       {showManual && <ManualPaymentModal invoices={invoices} onClose={() => setShowManual(false)} />}
+
+      {viewTarget && (
+        <PaymentDetailModal
+          payment={viewTarget}
+          canWrite={canWrite}
+          onClose={() => setViewTarget(null)}
+          onApprove={p => {
+            mut.approvePayment.mutate({ id: p.id }, { onSuccess: () => setViewTarget(null) });
+          }}
+          onReject={p => {
+            setViewTarget(null);
+            setRejectReason('');
+            setRejectTarget(p);
+          }}
+          onRefund={p => {
+            const rem = Math.max(0, p.amountMinor - p.refundedMinor);
+            setViewTarget(null);
+            setRefundTarget(p);
+            setRefundAmountMajor(String(fromMinorUnits(rem, p.currency)));
+            setRefundReason('');
+          }}
+        />
+      )}
 
       {/* Reject Offline Proof Modal */}
       {rejectTarget && (

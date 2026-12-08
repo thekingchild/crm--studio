@@ -7,6 +7,7 @@ import {
   type CatalogItemDto,
   type DiscountTiming,
   type DiscountType,
+  type DocumentLineItemDto,
   type DocumentLineItemInput,
   type TaxRateDto,
 } from '@crm-studio/shared';
@@ -38,6 +39,23 @@ export function createBlankLineItem(defaultTaxIds: string[] = []): EditableLineI
     isOptional: false,
     isSelected: true,
   };
+}
+
+export function fromLineItemDtos(dtos: DocumentLineItemDto[], currency: string): EditableLineItem[] {
+  if (!dtos || dtos.length === 0) return [createBlankLineItem()];
+  return dtos.map(d => ({
+    key: d.id || Math.random().toString(36).slice(2, 10),
+    catalogItemId: d.catalogItemId ?? null,
+    name: d.name,
+    description: d.description ?? '',
+    quantity: String(d.quantity),
+    unit: d.unit || 'unit',
+    unitPriceMajor: String(fromMinorUnits(d.unitPriceMinor, currency)),
+    discountPct: d.discountBps ? String(d.discountBps / 100) : '0',
+    taxRateIds: d.taxRateIds ?? [],
+    isOptional: Boolean(d.isOptional),
+    isSelected: d.isSelected !== false,
+  }));
 }
 
 export function toLineItemInputs(rows: EditableLineItem[], currency: string): DocumentLineItemInput[] {

@@ -6,11 +6,14 @@ import {
   CreditCard,
   Download,
   ExternalLink,
+  Eye,
   FileCheck2,
   Layers,
   Pause,
+  Pencil,
   Play,
   Plus,
+  Printer,
   Receipt,
   RefreshCw,
   Send,
@@ -24,22 +27,25 @@ import {
   PDF_TEMPLATES,
   RECURRING_FREQUENCIES,
   formatMoney,
+  fromMinorUnits,
   toMinorUnits,
   type CreditNoteDto,
   type DiscountTiming,
   type DiscountType,
   type InvoiceDto,
   type InvoicePaymentMethodKey,
+  type PaymentDto,
   type PdfTemplateKey,
   type RecurringFrequency,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
 import { PaginationBar } from '../../components/PaginationBar.js';
 import { EmptyState, useToast } from '../../components/ui.js';
+import { useAuth } from '../auth/AuthContext.js';
 import { useCustomers, useProjectFinancials } from '../crm/useCrm.js';
-import { ManualPaymentModal, paymentStatusBadge } from '../payments/PaymentsPage.js';
+import { ManualPaymentModal, PaymentDetailModal, paymentStatusBadge } from '../payments/PaymentsPage.js';
 import { usePaymentMutations } from '../payments/usePayments.js';
-import { LineItemsEditor, createBlankLineItem, toLineItemInputs, type EditableLineItem } from './LineItemsEditor.js';
+import { LineItemsEditor, createBlankLineItem, fromLineItemDtos, toLineItemInputs, type EditableLineItem } from './LineItemsEditor.js';
 import { useBillingMutations, useCatalogItems, useCreditNotes, useInvoiceDetail, useInvoices, useRecurringInvoices, useTaxRates } from './useBilling.js';
 
 function invStatusBadge(status: string): string {
@@ -50,13 +56,23 @@ function invStatusBadge(status: string): string {
 }
 
 export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootstrapPayload; initialInvoiceId?: string }) {
+  const { can } = useAuth();
   const { toast } = useToast();
   const [tab, setTab] = useState<'invoices' | 'recurring' | 'credits' | 'catalog'>('invoices');
   const [statusFilter, setStatusFilter] = useState('');
   const [searchText, setSearchText] = useState('');
+  const [invSort, setInvSort] = useState('issueDate:desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(initialInvoiceId ?? null);
+  const [editingInvoice, setEditingInvoice] = useState<InvoiceDto | null>(null);
+  const [viewPayment, setViewPayment] = useState<PaymentDto | null>(null);
+
+  // Credit Notes filter & sort state
+  const [cnStatusFilter, setCnStatusFilter] = useState('');
+  const [cnSearchText, setCnSearchText] = useState('');
+  const [cnSort, setCnSort] = useState('issueDate:desc');
+  const [cnPage, setCnPage] = useState(1);
 
   // Modals
   const [showNewInvoice, setShowNewInvoice] = useState(false);
@@ -67,16 +83,27 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
   const [manualPaymentInvoiceId, setManualPaymentInvoiceId] = useState<string | null>(null);
   const payMut = usePaymentMutations();
 
+  const [invSortBy, invSortDir] = invSort.split(':') as [string, 'asc' | 'desc'];
+  const [cnSortBy, cnSortDir] = cnSort.split(':') as [string, 'asc' | 'desc'];
   const invoicesQuery = useInvoices({
     ...(statusFilter ? { status: statusFilter } : {}),
     ...(searchText.trim() ? { search: searchText.trim() } : {}),
+    sortBy: invSortBy,
+    sortDir: invSortDir,
     page,
     pageSize,
   });
   const allInvoicesQuery = useInvoices();
   const detailQuery = useInvoiceDetail(selectedInvoiceId);
   const recurringQuery = useRecurringInvoices();
-  const creditNotesQuery = useCreditNotes();
+  const creditNotesQuery = useCreditNotes({
+    ...(cnStatusFilter ? { status: cnStatusFilter } : {}),
+    ...(cnSearchText.trim() ? { search: cnSearchText.trim() } : {}),
+    sortBy: cnSortBy,
+    sortDir: cnSortDir,
+    page: cnPage,
+    pageSize: 25,
+  });
   const customersQuery = useCustomers();
   const taxesQuery = useTaxRates();
   const catalogQuery = useCatalogItems();
@@ -140,6 +167,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
 
   function resetBuilder(prefill?: { customerId?: string; sourceInvoiceId?: string; currency?: string }) {
     const defTaxes = taxes.filter(t => t.isDefault).map(t => t.id);
+    setEditingInvoice(null);
     setCustomerId(prefill?.customerId ?? customers[0]?.id ?? '');
     setProjectId('');
     setSourceInvoiceId(prefill?.sourceInvoiceId ?? '');
@@ -148,11 +176,39 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
     setItems([createBlankLineItem(defTaxes)]);
     setDiscountType('none');
     setDiscountInput('0');
+    setDiscountTiming('before_tax');
     setAdjustmentMajor('0');
     setNotes('');
     setReason('');
     setSelectedTimeIds([]);
     setSelectedExpenseIds([]);
+  }
+
+  function openEditInvoice(inv: InvoiceDto) {
+    setEditingInvoice(inv);
+    setCustomerId(inv.customerId);
+    setProjectId(inv.projectId ?? '');
+    setCurrency(inv.currency);
+    setIssueDate(inv.issueDate);
+    setDueDate(inv.dueDate);
+    setTemplateKey(inv.templateKey);
+    setAllowedPaymentMethods(inv.allowedPaymentMethods ?? ['paystack', 'flutterwave', 'offline']);
+    setItems(fromLineItemDtos(inv.items, inv.currency));
+    setDiscountType(inv.discountType);
+    setDiscountInput(
+      inv.discountType === 'percent'
+        ? String(inv.discountValue / 100)
+        : inv.discountType === 'fixed'
+          ? String(fromMinorUnits(inv.discountValue, inv.currency))
+          : '0',
+    );
+    setDiscountTiming(inv.discountTiming);
+    setAdjustmentMajor(String(fromMinorUnits(inv.adjustmentMinor, inv.currency)));
+    setNotes(inv.notes ?? '');
+    setSelectedTimeIds([]);
+    setSelectedExpenseIds([]);
+    setSelectedInvoiceId(null);
+    setShowNewInvoice(true);
   }
 
   function submitInvoice(e: FormEvent) {
@@ -168,6 +224,36 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
         : discountType === 'fixed'
           ? toMinorUnits(Number(discountInput) || 0, currency)
           : 0;
+
+    if (editingInvoice) {
+      mut.updateInvoice.mutate(
+        {
+          id: editingInvoice.id,
+          body: {
+            projectId: projectId || null,
+            issueDate,
+            dueDate,
+            currency,
+            templateKey,
+            allowedPaymentMethods,
+            discountType,
+            discountValue,
+            discountTiming,
+            adjustmentMinor: toMinorUnits(Number(adjustmentMajor) || 0, currency),
+            notes,
+            items: parsedItems,
+          },
+        },
+        {
+          onSuccess: res => {
+            setShowNewInvoice(false);
+            setEditingInvoice(null);
+            setSelectedInvoiceId(res.invoice.id);
+          },
+        },
+      );
+      return;
+    }
 
     mut.createInvoice.mutate(
       {
@@ -412,7 +498,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
             <span className="sp" />
             <input
               className="input"
-              style={{ width: 200, height: 30, fontSize: 12.5 }}
+              style={{ width: 190, height: 30, fontSize: 12.5 }}
               placeholder="Search invoice # or client…"
               value={searchText}
               onChange={e => {
@@ -420,6 +506,25 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                 setPage(1);
               }}
             />
+            <select
+              className="input"
+              aria-label="Sort invoices"
+              style={{ width: 'auto', height: 30, fontSize: 12.5 }}
+              value={invSort}
+              onChange={e => {
+                setInvSort(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="issueDate:desc">Issued: Newest</option>
+              <option value="issueDate:asc">Issued: Oldest</option>
+              <option value="dueDate:asc">Due Date: Soonest</option>
+              <option value="dueDate:desc">Due Date: Latest</option>
+              <option value="totalMinor:desc">Total: High → Low</option>
+              <option value="totalMinor:asc">Total: Low → High</option>
+              <option value="balanceDueMinor:desc">Balance: High → Low</option>
+              <option value="invoiceNumber:desc">Invoice # (Desc)</option>
+            </select>
             <a href="/api/v1/data/export/invoices" download className="btn btn-secondary btn-sm">
               <Download size={13} /> CSV
             </a>
@@ -463,6 +568,14 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                         <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(inv.balanceDueMinor, inv.currency)}</td>
                         <td style={{ textAlign: 'right', paddingRight: 14 }} onClick={e => e.stopPropagation()}>
                           <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedInvoiceId(inv.id)}>
+                              <Eye size={12} /> View
+                            </button>
+                            {can('invoices:write') && inv.status !== 'void' && inv.status !== 'paid' && (
+                              <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditInvoice(inv)}>
+                                <Pencil size={12} /> Edit
+                              </button>
+                            )}
                             <button type="button" className="ibtn ibtn-xs" title="Copy public link" onClick={() => copyLink('invoice', inv.publicToken)}>
                               <Copy size={13} />
                             </button>
@@ -546,88 +659,151 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
       )}
 
       {tab === 'credits' && (
-        <section className="panel">
-          {creditNotes.length === 0 ? (
-            <EmptyState
-              icon={<CreditCard size={20} />}
-              title="No credit notes issued"
-              text="Issue credit notes standalone or from an invoice, then atomically apply credit to open invoices or record refunds."
+        <>
+          <div className="row" style={{ gap: 6, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+            {(['', 'open', 'partially_applied', 'closed', 'void'] as const).map(st => (
+              <button
+                key={st || 'all'}
+                type="button"
+                className={`btn btn-sm ${cnStatusFilter === st ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => {
+                  setCnStatusFilter(st);
+                  setCnPage(1);
+                }}
+              >
+                {st ? st.replace('_', ' ') : 'All'}
+              </button>
+            ))}
+            <span className="sp" />
+            <input
+              className="input"
+              style={{ width: 190, height: 30, fontSize: 12.5 }}
+              placeholder="Search credit note # or client…"
+              value={cnSearchText}
+              onChange={e => {
+                setCnSearchText(e.target.value);
+                setCnPage(1);
+              }}
             />
-          ) : (
-            <div style={{ overflowX: 'auto' }}>
-              <table className="perm-t" style={{ minWidth: 800 }}>
-                <thead>
-                  <tr>
-                    <th style={{ textAlign: 'left', paddingLeft: 14 }}>Credit Note #</th>
-                    <th style={{ textAlign: 'left' }}>Customer</th>
-                    <th style={{ textAlign: 'left' }}>Status</th>
-                    <th style={{ textAlign: 'right' }}>Total</th>
-                    <th style={{ textAlign: 'right' }}>Applied / Refunded</th>
-                    <th style={{ textAlign: 'right' }}>Remaining</th>
-                    <th style={{ textAlign: 'right', paddingRight: 14 }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {creditNotes.map(cn => (
-                    <tr key={cn.id}>
-                      <td style={{ textAlign: 'left', paddingLeft: 14 }}>
-                        <strong style={{ fontFamily: 'var(--font-mono)' }}>{cn.creditNoteNumber}</strong>
-                      </td>
-                      <td style={{ textAlign: 'left' }}>{cn.customerName}</td>
-                      <td style={{ textAlign: 'left' }}>
-                        <span className={`badge ${invStatusBadge(cn.status)}`}>{cn.status.replace('_', ' ')}</span>
-                      </td>
-                      <td style={{ textAlign: 'right' }}>{formatMoney(cn.totalMinor, cn.currency)}</td>
-                      <td style={{ textAlign: 'right' }} className="muted">
-                        {formatMoney(cn.creditsAppliedMinor + cn.refundedMinor, cn.currency)}
-                      </td>
-                      <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(cn.remainingMinor, cn.currency)}</td>
-                      <td style={{ textAlign: 'right', paddingRight: 14 }}>
-                        <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
-                          <button type="button" className="ibtn ibtn-xs" title="Copy public link" onClick={() => copyLink('credit-note', cn.publicToken)}>
-                            <Copy size={13} />
-                          </button>
-                          <a href={`/p/credit-note/${cn.publicToken}`} target="_blank" rel="noreferrer" className="ibtn ibtn-xs" title="Open public URL">
-                            <ExternalLink size={13} />
-                          </a>
-                          {cn.remainingMinor > 0 && cn.status !== 'void' && (
-                            <>
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                onClick={() => {
-                                  const openInv = allInvoices.find(
-                                    i => i.customerId === cn.customerId && i.currency === cn.currency && i.balanceDueMinor > 0 && i.status !== 'void',
-                                  );
-                                  setAllocInvoiceId(openInv?.id ?? '');
-                                  setAllocAmountMajor(String((Math.min(cn.remainingMinor, openInv?.balanceDueMinor ?? cn.remainingMinor) / 100).toFixed(2)));
-                                  setApplyModalCredit(cn);
-                                }}
-                              >
-                                Apply to Invoice
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                onClick={() => {
-                                  setRefundAmountMajor(String((cn.remainingMinor / 100).toFixed(2)));
-                                  setRefundRef('');
-                                  setRefundModalCredit(cn);
-                                }}
-                              >
-                                Refund
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
+            <select
+              className="input"
+              aria-label="Sort credit notes"
+              style={{ width: 'auto', height: 30, fontSize: 12.5 }}
+              value={cnSort}
+              onChange={e => {
+                setCnSort(e.target.value);
+                setCnPage(1);
+              }}
+            >
+              <option value="issueDate:desc">Issued: Newest</option>
+              <option value="issueDate:asc">Issued: Oldest</option>
+              <option value="totalMinor:desc">Total: High → Low</option>
+              <option value="totalMinor:asc">Total: Low → High</option>
+            </select>
+          </div>
+
+          <section className="panel">
+            {creditNotes.length === 0 ? (
+              <EmptyState
+                icon={<CreditCard size={20} />}
+                title="No credit notes issued"
+                text="Issue credit notes standalone or from an invoice, then atomically apply credit to open invoices or record refunds."
+              />
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table className="perm-t" style={{ minWidth: 800 }}>
+                  <thead>
+                    <tr>
+                      <th style={{ textAlign: 'left', paddingLeft: 14 }}>Credit Note #</th>
+                      <th style={{ textAlign: 'left' }}>Customer</th>
+                      <th style={{ textAlign: 'left' }}>Status</th>
+                      <th style={{ textAlign: 'right' }}>Total</th>
+                      <th style={{ textAlign: 'right' }}>Applied / Refunded</th>
+                      <th style={{ textAlign: 'right' }}>Remaining</th>
+                      <th style={{ textAlign: 'right', paddingRight: 14 }}>Actions</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
+                  </thead>
+                  <tbody>
+                    {creditNotes.map(cn => (
+                      <tr key={cn.id}>
+                        <td style={{ textAlign: 'left', paddingLeft: 14 }}>
+                          <strong style={{ fontFamily: 'var(--font-mono)' }}>{cn.creditNoteNumber}</strong>
+                        </td>
+                        <td style={{ textAlign: 'left' }}>{cn.customerName}</td>
+                        <td style={{ textAlign: 'left' }}>
+                          <span className={`badge ${invStatusBadge(cn.status)}`}>{cn.status.replace('_', ' ')}</span>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>{formatMoney(cn.totalMinor, cn.currency)}</td>
+                        <td style={{ textAlign: 'right' }} className="muted">
+                          {formatMoney(cn.creditsAppliedMinor + cn.refundedMinor, cn.currency)}
+                        </td>
+                        <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(cn.remainingMinor, cn.currency)}</td>
+                        <td style={{ textAlign: 'right', paddingRight: 14 }}>
+                          <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                            <a href={`/p/credit-note/${cn.publicToken}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                              <Eye size={12} /> View
+                            </a>
+                            <a
+                              href={`/api/v1/billing/documents/credit_note/${cn.id}/html`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="ibtn ibtn-xs"
+                              title="Print View"
+                            >
+                              <Printer size={13} />
+                            </a>
+                            <a
+                              href={`/api/v1/billing/documents/credit_note/${cn.id}/pdf`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="ibtn ibtn-xs"
+                              title="Download PDF"
+                            >
+                              <Download size={13} />
+                            </a>
+                            <button type="button" className="ibtn ibtn-xs" title="Copy public link" onClick={() => copyLink('credit-note', cn.publicToken)}>
+                              <Copy size={13} />
+                            </button>
+                            {cn.remainingMinor > 0 && cn.status !== 'void' && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-sm"
+                                  onClick={() => {
+                                    const openInv = allInvoices.find(
+                                      i => i.customerId === cn.customerId && i.currency === cn.currency && i.balanceDueMinor > 0 && i.status !== 'void',
+                                    );
+                                    setAllocInvoiceId(openInv?.id ?? '');
+                                    setAllocAmountMajor(String((Math.min(cn.remainingMinor, openInv?.balanceDueMinor ?? cn.remainingMinor) / 100).toFixed(2)));
+                                    setApplyModalCredit(cn);
+                                  }}
+                                >
+                                  Apply to Invoice
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => {
+                                    setRefundAmountMajor(String((cn.remainingMinor / 100).toFixed(2)));
+                                    setRefundRef('');
+                                    setRefundModalCredit(cn);
+                                  }}
+                                >
+                                  Refund
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {creditNotesQuery.data?.meta && <PaginationBar meta={creditNotesQuery.data.meta} onPageChange={setCnPage} />}
+              </div>
+            )}
+          </section>
+        </>
       )}
 
       {tab === 'catalog' && (
@@ -715,6 +891,11 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                   <Download size={13} /> PDF
                 </a>
                 <span className="sp" />
+                {can('invoices:write') && detailQuery.data.invoice.status !== 'void' && detailQuery.data.invoice.status !== 'paid' && (
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditInvoice(detailQuery.data!.invoice)}>
+                    <Pencil size={13} /> Edit
+                  </button>
+                )}
                 {detailQuery.data.invoice.status === 'draft' && (
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => mut.sendInvoice.mutate(detailQuery.data!.invoice.id)}>
                     <Send size={13} /> Send
@@ -842,6 +1023,9 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                         <span className={`badge ${paymentStatusBadge(p.status)}`}>{p.status.replace('_', ' ')}</span>
                         <span className="sp" />
                         <strong>{formatMoney(p.amountMinor, p.currency)}</strong>
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setViewPayment(p)}>
+                          <Eye size={12} /> View
+                        </button>
                         {p.proofFileUrl && (
                           <a href={p.proofFileUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
                             <FileCheck2 size={12} /> Proof
@@ -893,14 +1077,27 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
         </div>
       )}
 
-      {/* New Invoice Modal */}
+      {/* New / Edit Invoice Modal */}
       {showNewInvoice && (
         <div className="modal-wrap">
-          <div className="scrim" onClick={() => setShowNewInvoice(false)} />
+          <div
+            className="scrim"
+            onClick={() => {
+              setShowNewInvoice(false);
+              setEditingInvoice(null);
+            }}
+          />
           <form onSubmit={submitInvoice} className="modal fx-modal" style={{ maxWidth: 840 }}>
             <div className="modal-h">
-              <h2>New Invoice</h2>
-              <button type="button" className="ibtn ibtn-sm" onClick={() => setShowNewInvoice(false)}>
+              <h2>{editingInvoice ? `Edit Invoice ${editingInvoice.invoiceNumber}` : 'New Invoice'}</h2>
+              <button
+                type="button"
+                className="ibtn ibtn-sm"
+                onClick={() => {
+                  setShowNewInvoice(false);
+                  setEditingInvoice(null);
+                }}
+              >
                 <X size={15} />
               </button>
             </div>
@@ -908,7 +1105,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
               <div className="grid2" style={{ gap: 10 }}>
                 <div className="field">
                   <label className="label">Customer</label>
-                  <select className="input" value={customerId} onChange={e => setCustomerId(e.target.value)} required>
+                  <select className="input" value={customerId} onChange={e => setCustomerId(e.target.value)} required disabled={Boolean(editingInvoice)}>
                     <option value="">Select customer…</option>
                     {customers.map(c => (
                       <option key={c.id} value={c.id}>
@@ -1032,15 +1229,31 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
               </div>
             </div>
             <div className="modal-f">
-              <button type="button" className="btn btn-secondary" onClick={() => setShowNewInvoice(false)}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setShowNewInvoice(false);
+                  setEditingInvoice(null);
+                }}
+              >
                 Cancel
               </button>
-              <button type="submit" className="btn btn-primary" disabled={mut.createInvoice.isPending}>
-                Create Invoice
+              <button type="submit" className="btn btn-primary" disabled={mut.createInvoice.isPending || mut.updateInvoice.isPending}>
+                {editingInvoice ? 'Save Changes' : 'Create Invoice'}
               </button>
             </div>
           </form>
         </div>
+      )}
+
+      {viewPayment && (
+        <PaymentDetailModal
+          payment={viewPayment}
+          canWrite={can('payments:write')}
+          onClose={() => setViewPayment(null)}
+          onApprove={p => payMut.approvePayment.mutate({ id: p.id }, { onSuccess: () => setViewPayment(null) })}
+        />
       )}
 
       {/* New Recurring Modal */}

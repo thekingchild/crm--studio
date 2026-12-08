@@ -36,9 +36,12 @@ export interface PipelineResponse {
   forms: WebToLeadFormDto[];
 }
 
-export function useCustomers(opts?: { search?: string; page?: number; pageSize?: number }) {
+export function useCustomers(opts?: { search?: string; status?: string; sortBy?: string; sortDir?: 'asc' | 'desc'; page?: number; pageSize?: number }) {
   const qs = new URLSearchParams();
   if (opts?.search) qs.set('search', opts.search);
+  if (opts?.status) qs.set('status', opts.status);
+  if (opts?.sortBy) qs.set('sortBy', opts.sortBy);
+  if (opts?.sortDir) qs.set('sortDir', opts.sortDir);
   if (opts?.page) qs.set('page', String(opts.page));
   if (opts?.pageSize) qs.set('pageSize', String(opts.pageSize));
   const query = qs.toString();
@@ -126,6 +129,17 @@ export function useCrmMutations() {
     onError: (e: Error) => toast(e.message),
   });
 
+  const updateCustomer = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
+      apiFetch<{ customer: CustomerDto }>(`/api/v1/customers/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+    onSuccess: ({ customer }) => {
+      void qc.invalidateQueries({ queryKey: ['crm-customers'] });
+      void qc.invalidateQueries({ queryKey: ['crm-customer-360', customer.id] });
+      toast(`Customer "${customer.companyName}" updated`);
+    },
+    onError: (e: Error) => toast(e.message),
+  });
+
   const deleteCustomer = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/customers/${id}`, { method: 'DELETE' }),
     onSuccess: () => {
@@ -142,6 +156,17 @@ export function useCrmMutations() {
       void qc.invalidateQueries({ queryKey: ['crm-customer-360', vars.customerId] });
       void qc.invalidateQueries({ queryKey: ['crm-customers'] });
       toast('Contact added');
+    },
+    onError: (e: Error) => toast(e.message),
+  });
+
+  const updateContact = useMutation({
+    mutationFn: ({ id, body }: { id: string; customerId: string; body: Record<string, unknown> }) =>
+      apiFetch<{ contact: ContactDto }>(`/api/v1/contacts/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+    onSuccess: (_, vars) => {
+      void qc.invalidateQueries({ queryKey: ['crm-customer-360', vars.customerId] });
+      void qc.invalidateQueries({ queryKey: ['crm-customers'] });
+      toast('Contact updated');
     },
     onError: (e: Error) => toast(e.message),
   });
@@ -283,8 +308,10 @@ export function useCrmMutations() {
 
   return {
     createCustomer,
+    updateCustomer,
     deleteCustomer,
     createContact,
+    updateContact,
     deleteContact,
     createVaultItem,
     deleteVaultItem,

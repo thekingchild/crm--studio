@@ -46,12 +46,23 @@ export function useCatalogItems() {
   });
 }
 
-export function useInvoices(filters?: { customerId?: string; projectId?: string; status?: string; search?: string; page?: number; pageSize?: number }) {
+export function useInvoices(filters?: {
+  customerId?: string;
+  projectId?: string;
+  status?: string;
+  search?: string;
+  sortBy?: string;
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+}) {
   const qs = new URLSearchParams();
   if (filters?.customerId) qs.set('customerId', filters.customerId);
   if (filters?.projectId) qs.set('projectId', filters.projectId);
   if (filters?.status) qs.set('status', filters.status);
   if (filters?.search) qs.set('search', filters.search);
+  if (filters?.sortBy) qs.set('sortBy', filters.sortBy);
+  if (filters?.sortDir) qs.set('sortDir', filters.sortDir);
   if (filters?.page) qs.set('page', String(filters.page));
   if (filters?.pageSize) qs.set('pageSize', String(filters.pageSize));
   const query = qs.toString();
@@ -85,12 +96,28 @@ export function useRecurringInvoices() {
   });
 }
 
-export function useEstimates(filters?: { customerId?: string; status?: string }) {
+export function useEstimates(filters?: {
+  customerId?: string;
+  status?: string;
+  search?: string;
+  sortBy?: string;
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+}) {
   const qs = new URLSearchParams();
   if (filters?.customerId) qs.set('customerId', filters.customerId);
   if (filters?.status) qs.set('status', filters.status);
+  if (filters?.search) qs.set('search', filters.search);
+  if (filters?.sortBy) qs.set('sortBy', filters.sortBy);
+  if (filters?.sortDir) qs.set('sortDir', filters.sortDir);
+  if (filters?.page) qs.set('page', String(filters.page));
+  if (filters?.pageSize) qs.set('pageSize', String(filters.pageSize));
   const query = qs.toString();
-  return useQuery<{ estimates: EstimateDto[] }>({
+  return useQuery<{
+    estimates: EstimateDto[];
+    meta?: { total: number; page: number; pageSize: number; totalPages: number; hasMore: boolean };
+  }>({
     queryKey: ['billing', 'estimates', filters ?? {}],
     queryFn: () => apiFetch(`/api/v1/estimates${query ? `?${query}` : ''}`),
   });
@@ -104,12 +131,28 @@ export function useEstimateDetail(estimateId: string | null) {
   });
 }
 
-export function useCreditNotes(filters?: { customerId?: string; status?: string }) {
+export function useCreditNotes(filters?: {
+  customerId?: string;
+  status?: string;
+  search?: string;
+  sortBy?: string;
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+}) {
   const qs = new URLSearchParams();
   if (filters?.customerId) qs.set('customerId', filters.customerId);
   if (filters?.status) qs.set('status', filters.status);
+  if (filters?.search) qs.set('search', filters.search);
+  if (filters?.sortBy) qs.set('sortBy', filters.sortBy);
+  if (filters?.sortDir) qs.set('sortDir', filters.sortDir);
+  if (filters?.page) qs.set('page', String(filters.page));
+  if (filters?.pageSize) qs.set('pageSize', String(filters.pageSize));
   const query = qs.toString();
-  return useQuery<{ creditNotes: CreditNoteDto[] }>({
+  return useQuery<{
+    creditNotes: CreditNoteDto[];
+    meta?: { total: number; page: number; pageSize: number; totalPages: number; hasMore: boolean };
+  }>({
     queryKey: ['billing', 'credit-notes', filters ?? {}],
     queryFn: () => apiFetch(`/api/v1/credit-notes${query ? `?${query}` : ''}`),
   });
@@ -277,6 +320,15 @@ export function useBillingMutations() {
       onSuccess: res => {
         invalidateAll();
         toast(`Estimate ${res.estimate.estimateNumber} created`);
+      },
+      onError,
+    }),
+    updateEstimate: useMutation({
+      mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
+        apiFetch<{ estimate: EstimateDto }>(`/api/v1/estimates/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Estimate ${res.estimate.estimateNumber} updated`);
       },
       onError,
     }),

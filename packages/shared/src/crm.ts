@@ -32,6 +32,22 @@ export const createCustomerGroupSchema = z.object({
   description: z.string().max(300).optional().default(''),
 });
 
+/** Normalizes phone/WhatsApp numbers toward international E.164 format (+[country][number]). */
+export function normalizePhoneE164(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('+')) {
+    const digits = trimmed.slice(1).replace(/\D/g, '');
+    return digits ? `+${digits}` : '';
+  }
+  if (trimmed.startsWith('00')) {
+    const digits = trimmed.slice(2).replace(/\D/g, '');
+    return digits ? `+${digits}` : '';
+  }
+  const digits = trimmed.replace(/\D/g, '');
+  return digits ? `+${digits}` : '';
+}
+
 export const createCustomerSchema = z.object({
   type: z.enum(CUSTOMER_TYPES).optional().default('company'),
   companyName: z.string().trim().min(1, 'Customer/company name is required').max(160),
@@ -47,6 +63,11 @@ export const createCustomerSchema = z.object({
   shippingAddress: addressSchema.optional(),
   notes: z.string().max(5000).optional().default(''),
   status: z.enum(CUSTOMER_STATUSES).optional().default('active'),
+  joinedDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Joining date must be YYYY-MM-DD')
+    .optional(),
   customFields: z.record(z.unknown()).optional().default({}),
 });
 
@@ -238,6 +259,7 @@ export interface CustomerDto {
   shippingAddress: AddressDto;
   notes: string;
   status: CustomerStatus;
+  joinedDate: string;
   customFields: Record<string, unknown>;
   contactCount: number;
   projectCount: number;

@@ -1,9 +1,10 @@
-import { ArrowRight, CheckCircle2, Copy, Download, ExternalLink, FileSpreadsheet, Plus, Send, X } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Copy, Download, ExternalLink, Eye, FileSpreadsheet, Pencil, Plus, Send, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import {
   CURRENCY_META,
   PDF_TEMPLATES,
   formatMoney,
+  fromMinorUnits,
   toMinorUnits,
   type DiscountTiming,
   type DiscountType,
@@ -11,9 +12,10 @@ import {
   type PdfTemplateKey,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
+import { PaginationBar } from '../../components/PaginationBar.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { useCustomers } from '../crm/useCrm.js';
-import { LineItemsEditor, createBlankLineItem, toLineItemInputs, type EditableLineItem } from './LineItemsEditor.js';
+import { LineItemsEditor, createBlankLineItem, fromLineItemDtos, toLineItemInputs, type EditableLineItem } from './LineItemsEditor.js';
 import { useBillingMutations, useCatalogItems, useEstimateDetail, useEstimates, useTaxRates } from './useBilling.js';
 
 function statusBadgeClass(status: string): string {
@@ -26,10 +28,22 @@ function statusBadgeClass(status: string): string {
 export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstrapPayload; onOpenInvoices?: () => void }) {
   const { toast } = useToast();
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [searchText, setSearchText] = useState('');
+  const [sortOption, setSortOption] = useState('issueDate:desc');
+  const [page, setPage] = useState(1);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editingEstimate, setEditingEstimate] = useState<EstimateDto | null>(null);
   const [showNew, setShowNew] = useState(false);
 
-  const estimatesQuery = useEstimates(statusFilter ? { status: statusFilter } : undefined);
+  const [sortBy, sortDir] = sortOption.split(':') as [string, 'asc' | 'desc'];
+  const estimatesQuery = useEstimates({
+    ...(statusFilter ? { status: statusFilter } : {}),
+    ...(searchText.trim() ? { search: searchText.trim() } : {}),
+    sortBy,
+    sortDir,
+    page,
+    pageSize: 25,
+  });
   const detailQuery = useEstimateDetail(selectedId);
   const customersQuery = useCustomers();
   const taxesQuery = useTaxRates();
@@ -63,13 +77,41 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
 
   function openNewModal() {
     const defTaxes = taxes.filter(t => t.isDefault).map(t => t.id);
+    setEditingEstimate(null);
     setCustomerId(customers[0]?.id ?? '');
     setProjectId('');
     setItems([createBlankLineItem(defTaxes)]);
     setDiscountType('none');
     setDiscountInput('0');
+    setDiscountTiming('before_tax');
     setAdjustmentMajor('0');
     setNotes('');
+    setShowNew(true);
+  }
+
+  function openEditModal(est: EstimateDto) {
+    setEditingEstimate(est);
+    setCustomerId(est.customerId);
+    setProjectId(est.projectId ?? '');
+    setCurrency(est.currency);
+    setIssueDate(est.issueDate);
+    setExpiryDate(est.expiryDate);
+    setTemplateKey(est.templateKey);
+    setAutoConvert(est.autoConvertToInvoice);
+    setAutoProject(est.autoCreateProject);
+    setItems(fromLineItemDtos(est.items, est.currency));
+    setDiscountType(est.discountType);
+    setDiscountInput(
+      est.discountType === 'percent'
+        ? String(est.discountValue / 100)
+        : est.discountType === 'fixed'
+          ? String(fromMinorUnits(est.discountValue, est.currency))
+          : '0',
+    );
+    setDiscountTiming(est.discountTiming);
+    setAdjustmentMajor(String(fromMinorUnits(est.adjustmentMinor, est.currency)));
+    setNotes(est.notes ?? '');
+    setSelectedId(null);
     setShowNew(true);
   }
 
@@ -86,6 +128,37 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
         : discountType === 'fixed'
           ? toMinorUnits(Number(discountInput) || 0, currency)
           : 0;
+
+    if (editingEstimate) {
+      mut.updateEstimate.mutate(
+        {
+          id: editingEstimate.id,
+          body: {
+            projectId: projectId || null,
+            issueDate,
+            expiryDate,
+            currency,
+            templateKey,
+            discountType,
+            discountValue,
+            discountTiming,
+            adjustmentMinor: toMinorUnits(Number(adjustmentMajor) || 0, currency),
+            autoConvertToInvoice: autoConvert,
+            autoCreateProject: autoProject,
+            notes,
+            items: parsedItems,
+          },
+        },
+        {
+          onSuccess: res => {
+            setShowNew(false);
+            setEditingEstimate(null);
+            setSelectedId(res.estimate.id);
+          },
+        },
+      );
+      return;
+    }
 
     mut.createEstimate.mutate(
       {
@@ -139,17 +212,47 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
         </div>
       </div>
 
-      <div className="row" style={{ gap: 6, marginBottom: 14, flexWrap: 'wrap' }}>
+      <div className="row" style={{ gap: 6, marginBottom: 14, flexWrap: 'wrap', alignItems: 'center' }}>
         {(['', 'draft', 'sent', 'viewed', 'accepted', 'invoiced', 'declined', 'expired'] as const).map(st => (
           <button
             key={st || 'all'}
             type="button"
             className={`btn btn-sm ${statusFilter === st ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setStatusFilter(st)}
+            onClick={() => {
+              setStatusFilter(st);
+              setPage(1);
+            }}
           >
             {st ? st.charAt(0).toUpperCase() + st.slice(1) : 'All'}
           </button>
         ))}
+        <span className="sp" />
+        <input
+          className="input"
+          style={{ width: 190, height: 30, fontSize: 12.5 }}
+          placeholder="Search estimate # or client…"
+          value={searchText}
+          onChange={e => {
+            setSearchText(e.target.value);
+            setPage(1);
+          }}
+        />
+        <select
+          className="input"
+          aria-label="Sort estimates"
+          style={{ width: 'auto', height: 30, fontSize: 12.5 }}
+          value={sortOption}
+          onChange={e => {
+            setSortOption(e.target.value);
+            setPage(1);
+          }}
+        >
+          <option value="issueDate:desc">Issued: Newest</option>
+          <option value="issueDate:asc">Issued: Oldest</option>
+          <option value="expiryDate:asc">Valid Until: Soonest</option>
+          <option value="totalMinor:desc">Total: High → Low</option>
+          <option value="totalMinor:asc">Total: Low → High</option>
+        </select>
       </div>
 
       <div className="panel">
@@ -193,6 +296,14 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                     <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(est.totalMinor, est.currency)}</td>
                     <td style={{ textAlign: 'right', paddingRight: 14 }} onClick={e => e.stopPropagation()}>
                       <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedId(est.id)}>
+                          <Eye size={12} /> View
+                        </button>
+                        {est.status !== 'invoiced' && (
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditModal(est)}>
+                            <Pencil size={12} /> Edit
+                          </button>
+                        )}
                         <button type="button" className="ibtn ibtn-xs" title="Copy public link" onClick={() => copyPublicUrl(est)}>
                           <Copy size={13} />
                         </button>
@@ -219,6 +330,7 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                 ))}
               </tbody>
             </table>
+            {estimatesQuery.data?.meta && <PaginationBar meta={estimatesQuery.data.meta} onPageChange={setPage} />}
           </div>
         )}
       </div>
@@ -262,6 +374,11 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                   <Download size={13} /> PDF
                 </a>
                 <span className="sp" />
+                {detailQuery.data.estimate.status !== 'invoiced' && (
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditModal(detailQuery.data!.estimate)}>
+                    <Pencil size={13} /> Edit
+                  </button>
+                )}
                 {detailQuery.data.estimate.status === 'draft' && (
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => mut.sendEstimate.mutate(detailQuery.data!.estimate.id)}>
                     <Send size={13} /> Mark Sent
@@ -341,14 +458,27 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
         </div>
       )}
 
-      {/* Create Estimate Modal */}
+      {/* Create / Edit Estimate Modal */}
       {showNew && (
         <div className="modal-wrap">
-          <div className="scrim" onClick={() => setShowNew(false)} />
+          <div
+            className="scrim"
+            onClick={() => {
+              setShowNew(false);
+              setEditingEstimate(null);
+            }}
+          />
           <form onSubmit={submitEstimate} className="modal fx-modal" style={{ maxWidth: 820 }}>
             <div className="modal-h">
-              <h2>New Estimate</h2>
-              <button type="button" className="ibtn ibtn-sm" onClick={() => setShowNew(false)}>
+              <h2>{editingEstimate ? `Edit Estimate ${editingEstimate.estimateNumber}` : 'New Estimate'}</h2>
+              <button
+                type="button"
+                className="ibtn ibtn-sm"
+                onClick={() => {
+                  setShowNew(false);
+                  setEditingEstimate(null);
+                }}
+              >
                 <X size={15} />
               </button>
             </div>
@@ -356,7 +486,7 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
               <div className="grid2" style={{ gap: 10 }}>
                 <div className="field">
                   <label className="label">Customer</label>
-                  <select className="input" value={customerId} onChange={e => setCustomerId(e.target.value)} required>
+                  <select className="input" value={customerId} onChange={e => setCustomerId(e.target.value)} required disabled={Boolean(editingEstimate)}>
                     <option value="">Select customer…</option>
                     {customers.map(c => (
                       <option key={c.id} value={c.id}>
@@ -442,11 +572,18 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
               </div>
             </div>
             <div className="modal-f">
-              <button type="button" className="btn btn-secondary" onClick={() => setShowNew(false)}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setShowNew(false);
+                  setEditingEstimate(null);
+                }}
+              >
                 Cancel
               </button>
-              <button type="submit" className="btn btn-primary" disabled={mut.createEstimate.isPending}>
-                Create Estimate
+              <button type="submit" className="btn btn-primary" disabled={mut.createEstimate.isPending || mut.updateEstimate.isPending}>
+                {editingEstimate ? 'Save Changes' : 'Create Estimate'}
               </button>
             </div>
           </form>

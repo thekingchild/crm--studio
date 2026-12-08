@@ -1,6 +1,7 @@
 import { ArrowRightCircle, CheckCircle2, Code2, Copy, Plus, TrendingUp, X } from 'lucide-react';
 import { useState, type DragEvent, type FormEvent } from 'react';
 import { CURRENCY_META, formatMoney, toMinorUnits, type LeadDto } from '@crm-studio/shared';
+import { InternationalPhoneInput } from '../../components/PhoneInput.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useCrmMutations, useLeadsPipeline } from './useCrm.js';
@@ -404,8 +405,8 @@ export function LeadsPage({
                   <input type="email" className="input" value={lEmail} onChange={e => setLEmail(e.target.value)} />
                 </div>
                 <div className="field">
-                  <label className="label">Phone / WhatsApp</label>
-                  <input className="input" value={lPhone} onChange={e => setLPhone(e.target.value)} placeholder="+23480..." />
+                  <label className="label">Phone / WhatsApp (E.164)</label>
+                  <InternationalPhoneInput value={lPhone} onChange={setLPhone} whatsappHint />
                 </div>
                 <div className="field">
                   <label className="label">Deal value</label>

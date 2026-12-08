@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { normalizePhoneE164 } from '@crm-studio/shared';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { parseCsvText } from './routes/data-transfer.js';
@@ -181,5 +182,147 @@ describe('Tier 2 — Pagination, Global Search, CSV Transfer & Real-Time SSE', (
     expect(secondText).toContain('"channel":"crm"');
 
     await reader.cancel();
+  });
+
+  it('supports customer joinedDate, active/inactive filtering, E.164 normalization, and editing draft/sent invoices and estimates', async () => {
+    expect(normalizePhoneE164('+234 (0) 803 123 4567')).toBe('+23408031234567');
+    expect(normalizePhoneE164('2348031234567')).toBe('+2348031234567');
+    expect(normalizePhoneE164('0044 7700 900123')).toBe('+447700900123');
+
+    const env = loadEnv({ NODE_ENV: 'test' });
+    const app = createApp({ env, authStore: new MemoryAuthStore() });
+    const { cookie } = await initWorkspace(app);
+
+    const c1Res = await app.request('/api/v1/customers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        companyName: 'Older Client Ltd',
+        email: 'older@client.io',
+        phone: '+2348031112222',
+        whatsapp: '+2348031112222',
+        joinedDate: '2024-03-15',
+        status: 'active',
+        currency: 'NGN',
+      }),
+    });
+    expect(c1Res.status).toBe(201);
+    const { customer: c1 } = (await c1Res.json()) as { customer: { id: string; joinedDate: string; status: string; customFields: Record<string, unknown> } };
+    expect(c1.joinedDate).toBe('2024-03-15');
+    expect(c1.status).toBe('active');
+    expect(c1.customFields).not.toHaveProperty('__joinedDate');
+
+    const c2Res = await app.request('/api/v1/customers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        companyName: 'Newer Client Ltd',
+        email: 'newer@client.io',
+        joinedDate: '2026-01-10',
+        status: 'active',
+        currency: 'NGN',
+      }),
+    });
+    expect(c2Res.status).toBe(201);
+    const { customer: c2 } = (await c2Res.json()) as { customer: { id: string } };
+
+    // Toggle Older Client to inactive and update joinedDate
+    const patchCust = await app.request(`/api/v1/customers/${c1.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ status: 'inactive', joinedDate: '2023-11-01' }),
+    });
+    expect(patchCust.status).toBe(200);
+    const { customer: updatedC1 } = (await patchCust.json()) as { customer: { status: string; joinedDate: string } };
+    expect(updatedC1.status).toBe('inactive');
+    expect(updatedC1.joinedDate).toBe('2023-11-01');
+
+    // Filter by status=inactive returns only Older Client
+    const inactiveRes = await app.request('/api/v1/customers?status=inactive', { headers: { cookie } });
+    const inactiveJson = (await inactiveRes.json()) as { customers: Array<{ id: string }> };
+    expect(inactiveJson.customers.map(c => c.id)).toEqual([c1.id]);
+
+    // Sort by joinedDate asc puts Older Client (2023-11-01) first
+    const sortedRes = await app.request('/api/v1/customers?sortBy=joinedDate&sortDir=asc', { headers: { cookie } });
+    const sortedJson = (await sortedRes.json()) as { customers: Array<{ id: string }> };
+    expect(sortedJson.customers.map(c => c.id)).toEqual([c1.id, c2.id]);
+
+    // Create draft invoice, edit in draft, mark sent, and edit again while sent
+    const invCreate = await app.request('/api/v1/invoices', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        customerId: c2.id,
+        currency: 'NGN',
+        items: [{ name: 'Initial Scope', quantity: 1, unitPriceMinor: 100_000, taxRateIds: [] }],
+      }),
+    });
+    expect(invCreate.status).toBe(201);
+    const { invoice: createdInv } = (await invCreate.json()) as { invoice: { id: string; totalMinor: number; status: string } };
+    expect(createdInv.status).toBe('draft');
+
+    const invDraftEdit = await app.request(`/api/v1/invoices/${createdInv.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        items: [{ name: 'Updated Draft Scope', quantity: 2, unitPriceMinor: 100_000, taxRateIds: [] }],
+      }),
+    });
+    expect(invDraftEdit.status).toBe(200);
+    const draftEdited = (await invDraftEdit.json()) as { invoice: { totalMinor: number } };
+    expect(draftEdited.invoice.totalMinor).toBe(200_000);
+
+    const invSend = await app.request(`/api/v1/invoices/${createdInv.id}/send`, {
+      method: 'POST',
+      headers: { cookie },
+    });
+    expect(invSend.status).toBe(200);
+
+    const invSentEdit = await app.request(`/api/v1/invoices/${createdInv.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        notes: 'Revised after client review',
+        items: [{ name: 'Revised Sent Scope', quantity: 3, unitPriceMinor: 100_000, taxRateIds: [] }],
+      }),
+    });
+    expect(invSentEdit.status).toBe(200);
+    const sentEdited = (await invSentEdit.json()) as { invoice: { totalMinor: number; notes: string; status: string } };
+    expect(sentEdited.invoice.status).toBe('sent');
+    expect(sentEdited.invoice.totalMinor).toBe(300_000);
+    expect(sentEdited.invoice.notes).toBe('Revised after client review');
+
+    // Create draft estimate, mark sent, and edit while sent
+    const estCreate = await app.request('/api/v1/estimates', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        customerId: c2.id,
+        currency: 'NGN',
+        items: [{ name: 'Discovery Phase', quantity: 1, unitPriceMinor: 50_000, taxRateIds: [] }],
+      }),
+    });
+    expect(estCreate.status).toBe(201);
+    const { estimate: createdEst } = (await estCreate.json()) as { estimate: { id: string } };
+
+    const estSend = await app.request(`/api/v1/estimates/${createdEst.id}/send`, {
+      method: 'POST',
+      headers: { cookie },
+    });
+    expect(estSend.status).toBe(200);
+
+    const estSentEdit = await app.request(`/api/v1/estimates/${createdEst.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        notes: 'Expanded timeline',
+        items: [{ name: 'Discovery + UX', quantity: 2, unitPriceMinor: 50_000, taxRateIds: [] }],
+      }),
+    });
+    expect(estSentEdit.status).toBe(200);
+    const estEdited = (await estSentEdit.json()) as { estimate: { totalMinor: number; notes: string; status: string } };
+    expect(estEdited.estimate.status).toBe('sent');
+    expect(estEdited.estimate.totalMinor).toBe(100_000);
+    expect(estEdited.estimate.notes).toBe('Expanded timeline');
   });
 });

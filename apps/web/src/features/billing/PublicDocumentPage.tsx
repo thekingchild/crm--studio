@@ -1,4 +1,4 @@
-import { CheckCircle2, CreditCard, Download, ExternalLink, Landmark, MessageSquare, Printer, Upload, XCircle } from 'lucide-react';
+import { CheckCircle2, CreditCard, Download, ExternalLink, Eye, Landmark, MessageSquare, Printer, Upload, X, XCircle } from 'lucide-react';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   computeDocumentTotals,
@@ -50,6 +50,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
   const [proofFileName, setProofFileName] = useState('');
   const [proofFileMime, setProofFileMime] = useState('');
   const [proofFileDataBase64, setProofFileDataBase64] = useState('');
+  const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(null);
 
   const apiSegment = docType === 'credit_note' ? 'credit-note' : docType;
 
@@ -337,26 +338,65 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
         };
 
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--bg)', padding: '24px 16px 64px' }}>
-      <div style={{ maxWidth: 860, margin: '0 auto' }} className="col">
-        {/* Top Action Bar */}
-        <div className="row" style={{ gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
+    <div className="pub-doc-shell" style={{ minHeight: '100vh', background: 'var(--bg)', padding: '20px 16px 72px' }}>
+      <style>{`
+        @media print {
+          .pub-doc-shell { background: #ffffff !important; padding: 0 !important; }
+          .pub-no-print { display: none !important; }
+          .pub-doc-sheet { box-shadow: none !important; border: none !important; margin: 0 !important; }
+        }
+      `}</style>
+      <div style={{ maxWidth: 880, margin: '0 auto' }} className="col">
+        {/* Sticky Executive Action Bar */}
+        <div
+          className="row pub-no-print"
+          style={{
+            gap: 10,
+            marginBottom: 16,
+            padding: '10px 16px',
+            borderRadius: 12,
+            background: 'var(--surface)',
+            border: '1px solid var(--border)',
+            boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
+            position: 'sticky',
+            top: 12,
+            zIndex: 20,
+            flexWrap: 'wrap',
+          }}
+        >
           <div className="row" style={{ gap: 10 }}>
-            {workspace.logoUrl && <img src={workspace.logoUrl} alt={workspace.name} style={{ height: 28, borderRadius: 4 }} />}
-            <strong style={{ fontSize: 15 }}>{workspace.name}</strong>
+            {workspace.logoUrl && <img src={workspace.logoUrl} alt={workspace.name} style={{ height: 28, borderRadius: 6 }} />}
+            <div>
+              <strong style={{ fontSize: 14.5, display: 'block', lineHeight: 1.2 }}>{workspace.name}</strong>
+              <span className="faint" style={{ fontSize: 11.5 }}>
+                {docKind} · {docNumber}
+              </span>
+            </div>
           </div>
           <span className="sp" />
+          {payload.documentType === 'invoice' && payload.invoice.balanceDueMinor > 0 && payload.invoice.status !== 'void' && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => document.getElementById('pay-invoice-section')?.scrollIntoView({ behavior: 'smooth' })}
+            >
+              <CreditCard size={14} /> Pay {formatMoney(payload.invoice.balanceDueMinor, doc.currency)}
+            </button>
+          )}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
+            <Printer size={14} /> Print
+          </button>
           <a href={htmlUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
-            <Printer size={14} /> Print View
+            <ExternalLink size={14} /> Full Print View
           </a>
-          <a href={pdfUrl} target="_blank" rel="noreferrer" className="btn btn-primary btn-sm">
-            <Download size={14} /> Download PDF
+          <a href={pdfUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+            <Download size={14} /> PDF
           </a>
         </div>
 
         {actionBanner && (
           <div
-            className="panel"
+            className="panel pub-no-print"
             style={{
               padding: '12px 16px',
               marginBottom: 14,
@@ -374,34 +414,43 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
           </div>
         )}
 
-        {/* Branded Document Card */}
-        <article className="panel" style={{ overflow: 'hidden', marginBottom: 20 }}>
+        {/* Executive Document Sheet */}
+        <article
+          className="panel pub-doc-sheet"
+          style={{
+            overflow: 'hidden',
+            marginBottom: 20,
+            borderRadius: 14,
+            boxShadow: '0 10px 30px rgba(15,23,42,0.07)',
+          }}
+        >
           <div style={{ height: 5, background: workspace.brandColor || 'var(--accent)' }} />
-          <div style={{ padding: 28 }}>
+          <div style={{ padding: '28px 32px' }}>
             <div className="row" style={{ alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
               <div>
-                <div className="faint" style={{ fontSize: 11, letterSpacing: '0.08em', textTransform: 'uppercase', fontWeight: 600 }}>
+                <div className="faint" style={{ fontSize: 10.5, letterSpacing: '0.08em', textTransform: 'uppercase', fontWeight: 700 }}>
                   From
                 </div>
-                <div style={{ fontSize: 17, fontWeight: 700, marginTop: 2 }}>{workspace.name}</div>
+                <div style={{ fontSize: 19, fontWeight: 700, marginTop: 3, letterSpacing: '-0.02em' }}>{workspace.name}</div>
                 {workspace.companyAddress && (
                   <div className="muted" style={{ fontSize: 12.5, whiteSpace: 'pre-line', marginTop: 4 }}>
                     {workspace.companyAddress}
                   </div>
                 )}
                 {workspace.taxId && (
-                  <div className="muted" style={{ fontSize: 12 }}>
+                  <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
                     Tax ID: {workspace.taxId}
                   </div>
                 )}
               </div>
               <span className="sp" />
               <div style={{ textAlign: 'right' }}>
-                <div style={{ fontSize: 22, fontWeight: 700, color: workspace.brandColor || 'var(--accent)' }}>{docKind}</div>
+                <div style={{ fontSize: 24, fontWeight: 800, letterSpacing: '-0.02em', color: workspace.brandColor || 'var(--accent)' }}>{docKind}</div>
                 <div style={{ fontFamily: 'var(--font-mono)', fontSize: 14, fontWeight: 600, marginTop: 2 }}>{docNumber}</div>
                 <div style={{ marginTop: 8 }}>
                   <span
-                    className={`badge ${doc.status === 'paid' || doc.status === 'accepted' ? 'green' : doc.status === 'overdue' || doc.status === 'declined' ? 'red' : ''}`}
+                    className={`badge ${doc.status === 'paid' || doc.status === 'accepted' || doc.status === 'closed' ? 'green' : doc.status === 'overdue' || doc.status === 'declined' || doc.status === 'void' ? 'red' : 'amber'}`}
+                    style={{ textTransform: 'uppercase', letterSpacing: '0.04em', fontWeight: 700 }}
                   >
                     {doc.status.replace('_', ' ')}
                   </span>
@@ -409,14 +458,71 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
               </div>
             </div>
 
-            <div className="grid2" style={{ gap: 16, marginTop: 22, paddingTop: 18, borderTop: '1px solid var(--divider)' }}>
+            {/* Key Summary Strip */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                gap: 12,
+                marginTop: 20,
+                padding: '14px 16px',
+                borderRadius: 10,
+                background: 'var(--surface-2)',
+                border: '1px solid var(--border)',
+              }}
+            >
               <div>
-                <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>
+                <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase', fontWeight: 700 }}>
+                  {payload.documentType === 'invoice' ? 'Balance Due' : payload.documentType === 'credit_note' ? 'Remaining Credit' : 'Estimate Total'}
+                </div>
+                <div style={{ fontSize: 20, fontWeight: 800, marginTop: 2, fontVariantNumeric: 'tabular-nums' }}>
+                  {payload.documentType === 'invoice'
+                    ? formatMoney(payload.invoice.balanceDueMinor, doc.currency)
+                    : payload.documentType === 'credit_note'
+                      ? formatMoney((payload as PublicCreditNotePayload).creditNote.remainingMinor, doc.currency)
+                      : formatMoney(liveTotals.totalMinor, doc.currency)}
+                </div>
+              </div>
+              <div>
+                <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase', fontWeight: 700 }}>
+                  Issue Date
+                </div>
+                <div style={{ fontSize: 14, fontWeight: 600, marginTop: 4 }}>{doc.issueDate}</div>
+              </div>
+              {payload.documentType === 'invoice' && (
+                <div>
+                  <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase', fontWeight: 700 }}>
+                    Due Date
+                  </div>
+                  <div style={{ fontSize: 14, fontWeight: 600, marginTop: 4 }}>{payload.invoice.dueDate}</div>
+                </div>
+              )}
+              {payload.documentType === 'estimate' && (
+                <div>
+                  <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase', fontWeight: 700 }}>
+                    Valid Until
+                  </div>
+                  <div style={{ fontSize: 14, fontWeight: 600, marginTop: 4 }}>{payload.estimate.expiryDate}</div>
+                </div>
+              )}
+              <div>
+                <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase', fontWeight: 700 }}>
+                  Document Total
+                </div>
+                <div style={{ fontSize: 14, fontWeight: 600, marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>
+                  {formatMoney(liveTotals.totalMinor, doc.currency)}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid2" style={{ gap: 16, marginTop: 18 }}>
+              <div style={{ padding: 14, borderRadius: 10, background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+                <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase', fontWeight: 700 }}>
                   Bill To
                 </div>
-                <div style={{ fontWeight: 600, fontSize: 14, marginTop: 4 }}>{customer.companyName}</div>
+                <div style={{ fontWeight: 700, fontSize: 14.5, marginTop: 4 }}>{customer.companyName}</div>
                 {customer.email && (
-                  <div className="muted" style={{ fontSize: 12.5 }}>
+                  <div className="muted" style={{ fontSize: 12.5, marginTop: 2 }}>
                     {customer.email}
                   </div>
                 )}
@@ -431,22 +537,21 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                   </div>
                 )}
               </div>
-              <div style={{ textAlign: 'right', fontSize: 13 }}>
-                <div>
-                  <span className="muted">Issue Date:</span> <strong>{doc.issueDate}</strong>
+              <div style={{ padding: 14, borderRadius: 10, background: 'var(--surface-2)', border: '1px solid var(--border)', fontSize: 13 }}>
+                <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase', fontWeight: 700, marginBottom: 6 }}>
+                  Reference
                 </div>
-                {payload.documentType === 'invoice' && (
-                  <div>
-                    <span className="muted">Due Date:</span> <strong>{payload.invoice.dueDate}</strong>
-                  </div>
-                )}
-                {payload.documentType === 'estimate' && (
-                  <div>
-                    <span className="muted">Valid Until:</span> <strong>{payload.estimate.expiryDate}</strong>
-                  </div>
-                )}
-                <div>
-                  <span className="muted">Currency:</span> <strong>{doc.currency}</strong>
+                <div className="row" style={{ justifyContent: 'space-between', padding: '2px 0' }}>
+                  <span className="muted">Document #</span>
+                  <strong style={{ fontFamily: 'var(--font-mono)' }}>{docNumber}</strong>
+                </div>
+                <div className="row" style={{ justifyContent: 'space-between', padding: '2px 0' }}>
+                  <span className="muted">Currency</span>
+                  <strong>{doc.currency}</strong>
+                </div>
+                <div className="row" style={{ justifyContent: 'space-between', padding: '2px 0' }}>
+                  <span className="muted">Status</span>
+                  <strong style={{ textTransform: 'capitalize' }}>{doc.status.replace('_', ' ')}</strong>
                 </div>
               </div>
             </div>
@@ -669,7 +774,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
               payload.invoice.balanceDueMinor > 0 &&
               payload.invoice.status !== 'void' &&
               (payload.paymentOptions.gateways.length > 0 || payload.paymentOptions.allowOfflineProof) && (
-                <div className="panel" style={{ padding: 18, marginTop: 22, background: 'var(--surface-2)' }}>
+                <div id="pay-invoice-section" className="panel pub-no-print" style={{ padding: 18, marginTop: 22, background: 'var(--surface-2)' }}>
                   <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
                     <CreditCard size={16} />
                     <strong>Pay Invoice ({formatMoney(payload.invoice.balanceDueMinor, doc.currency)} due)</strong>
@@ -815,9 +920,14 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                       <span className="muted">{p.paymentDate}</span>
                       <span className="sp" />
                       <strong>{formatMoney(p.amountMinor, p.currency)}</strong>
+                      {p.receiptHtmlUrl && (
+                        <button type="button" className="btn btn-secondary btn-sm pub-no-print" onClick={() => setPreviewReceiptUrl(p.receiptHtmlUrl!)}>
+                          <Eye size={12} /> View Receipt
+                        </button>
+                      )}
                       {p.receiptPdfUrl && (
-                        <a href={p.receiptPdfUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
-                          <Download size={12} /> Receipt PDF
+                        <a href={p.receiptPdfUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm pub-no-print">
+                          <Download size={12} /> PDF
                         </a>
                       )}
                     </div>
@@ -841,7 +951,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
             )}
 
             {estimateCanAct && (
-              <div className="panel" style={{ padding: 16, marginTop: 22, background: 'var(--surface-2)' }}>
+              <div className="panel pub-no-print" style={{ padding: 16, marginTop: 22, background: 'var(--surface-2)' }}>
                 <div className="row" style={{ marginBottom: 10 }}>
                   <strong>Accept & Sign Estimate</strong>
                   <span className="sp" />
@@ -905,7 +1015,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
         </article>
 
         {/* Client Comments / Questions */}
-        <section className="panel" style={{ padding: 18 }}>
+        <section className="panel pub-no-print" style={{ padding: 18 }}>
           <div className="row" style={{ gap: 8, marginBottom: 12 }}>
             <MessageSquare size={15} />
             <strong>Questions & Comments ({comments.length})</strong>
@@ -944,6 +1054,26 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
           </form>
         </section>
       </div>
+
+      {previewReceiptUrl && (
+        <div className="modal-wrap pub-no-print">
+          <div className="scrim" onClick={() => setPreviewReceiptUrl(null)} />
+          <div className="modal fx-modal" style={{ maxWidth: 880, width: '94vw', height: '86vh', display: 'flex', flexDirection: 'column' }}>
+            <div className="modal-h">
+              <h2>Payment Receipt Preview</h2>
+              <div className="row" style={{ gap: 8 }}>
+                <a href={previewReceiptUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                  <ExternalLink size={13} /> Open Print View
+                </a>
+                <button type="button" className="ibtn ibtn-sm" onClick={() => setPreviewReceiptUrl(null)}>
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+            <iframe src={previewReceiptUrl} title="Payment Receipt" style={{ flex: 1, width: '100%', border: 'none', background: '#f1f5f9' }} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
