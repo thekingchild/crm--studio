@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { DOCUMENT_TYPES, NUMBERING_MODES, NUMBERING_RESET_CYCLES, type DocumentType, type NumberingMode, type NumberingResetCycle } from './constants.js';
 import type { TaxBreakdownEntry } from './money.js';
+import { INVOICE_PAYMENT_METHOD_KEYS, type InvoicePaymentMethodKey, type PublicInvoicePaymentOptionsDto, type PublicPaymentSummaryDto } from './payments.js';
 
 export const PDF_TEMPLATES = ['studio_minimal', 'executive_classic', 'bold_brand', 'compact'] as const;
 export type PdfTemplateKey = (typeof PDF_TEMPLATES)[number];
@@ -238,6 +239,7 @@ export const createInvoiceSchema = z.object({
   terms: z.string().max(4000).optional().default(''),
   internalNotes: z.string().max(4000).optional().default(''),
   templateKey: z.enum(PDF_TEMPLATES).optional(),
+  allowedPaymentMethods: z.array(z.enum(INVOICE_PAYMENT_METHOD_KEYS)).optional().default(['paystack', 'flutterwave', 'offline']),
   paymentSchedule: z.array(paymentScheduleItemSchema).optional().default([]),
   items: z.array(documentLineItemInputSchema).optional().default([]),
   importTimeEntryIds: z.array(z.string().uuid()).optional().default([]),
@@ -259,6 +261,7 @@ export const updateInvoiceSchema = z.object({
   terms: z.string().max(4000).optional(),
   internalNotes: z.string().max(4000).optional(),
   templateKey: z.enum(PDF_TEMPLATES).optional(),
+  allowedPaymentMethods: z.array(z.enum(INVOICE_PAYMENT_METHOD_KEYS)).optional(),
   paymentSchedule: z.array(paymentScheduleItemSchema).optional(),
   items: z.array(documentLineItemInputSchema).optional(),
 });
@@ -292,6 +295,7 @@ export interface InvoiceDto {
   terms: string;
   internalNotes: string;
   templateKey: PdfTemplateKey;
+  allowedPaymentMethods: InvoicePaymentMethodKey[];
   sourceEstimateId: string | null;
   recurringScheduleId: string | null;
   sentAt: string | null;
@@ -598,6 +602,8 @@ export interface PublicInvoicePayload {
   workspace: PublicDocumentWorkspaceDto;
   customer: PublicDocumentCustomerDto;
   allocations: CreditAllocationDto[];
+  payments: PublicPaymentSummaryDto[];
+  paymentOptions: PublicInvoicePaymentOptionsDto;
   comments: DocumentCommentDto[];
   pdfUrl: string;
   htmlUrl: string;

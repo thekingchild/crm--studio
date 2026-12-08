@@ -17,6 +17,17 @@ export interface PdfLineItem {
   taxes?: Array<{ name: string; rateBps: number; isWithholding?: boolean }>;
 }
 
+export interface PdfOfflinePaymentAccount {
+  name: string;
+  methodType: string;
+  currency: string;
+  bankName?: string;
+  accountName?: string;
+  accountNumber?: string;
+  routingCode?: string;
+  instructions?: string;
+}
+
 export interface PdfDocumentRenderInput {
   templateKey: PdfTemplateKey;
   paperSize?: PaperSize;
@@ -59,6 +70,7 @@ export interface PdfDocumentRenderInput {
   remainingMinor?: number;
   taxBreakdown: TaxBreakdownEntry[];
   paymentSchedule?: PaymentScheduleItemDto[];
+  offlinePaymentAccounts?: PdfOfflinePaymentAccount[];
   notes?: string;
   terms?: string;
   signature?: {
@@ -366,6 +378,30 @@ export function renderBillingDocumentHtml(input: PdfDocumentRenderInput): string
         </div>`
       : '';
 
+  const offlineAccountsHtml =
+    input.offlinePaymentAccounts && input.offlinePaymentAccounts.length > 0
+      ? `<div class="bank-box">
+          <div class="label">Offline Payment Instructions (${escapeHtml(input.currency)})</div>
+          ${input.offlinePaymentAccounts
+            .map(acc => {
+              const details = [
+                acc.bankName ? `Bank: ${acc.bankName}` : '',
+                acc.accountName ? `Account Name: ${acc.accountName}` : '',
+                acc.accountNumber ? `Account / ID: ${acc.accountNumber}` : '',
+                acc.routingCode ? `Routing / SWIFT / IBAN: ${acc.routingCode}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ');
+              return `<div style="margin-top:6px;padding-top:6px;border-top:1px solid #e6e3db">
+                <div><strong>${escapeHtml(acc.name)}</strong> <span class="muted">(${escapeHtml(acc.methodType.replace('_', ' '))})</span></div>
+                ${details ? `<div style="margin-top:2px">${escapeHtml(details)}</div>` : ''}
+                ${acc.instructions ? `<div class="muted" style="margin-top:2px;white-space:pre-line">${escapeHtml(acc.instructions)}</div>` : ''}
+              </div>`;
+            })
+            .join('')}
+        </div>`
+      : '';
+
   const signatureHtml = input.signature
     ? `<div class="sig-box">
         <div class="label">Client Acceptance & E-Signature</div>
@@ -442,8 +478,9 @@ export function renderBillingDocumentHtml(input: PdfDocumentRenderInput): string
 
       <div class="summary-wrap">
         <div class="left-box">
+          ${offlineAccountsHtml}
           ${
-            input.workspace.bankDetails
+            input.workspace.bankDetails && !(input.offlinePaymentAccounts && input.offlinePaymentAccounts.length > 0)
               ? `<div class="bank-box">
                   <div class="label">Bank Transfer / Payment Details</div>
                   <pre>${escapeHtml(input.workspace.bankDetails)}</pre>
@@ -478,6 +515,151 @@ export function renderBillingDocumentHtml(input: PdfDocumentRenderInput): string
       <div class="footer">
         <span>${escapeHtml(input.workspace.footerText || 'Thank you for your business.')}</span>
         <span>${escapeHtml(input.workspace.name)} · ${escapeHtml(input.documentNumber)}</span>
+      </div>
+    </div>
+  </body>
+</html>`;
+}
+
+export interface PdfPaymentReceiptRenderInput {
+  templateKey: PdfTemplateKey;
+  paperSize?: PaperSize;
+  receiptNumber: string;
+  invoiceNumber: string;
+  status: string;
+  paymentDate: string;
+  currency: string;
+  amountMinor: number;
+  refundedMinor?: number;
+  invoiceTotalMinor: number;
+  invoiceBalanceDueMinor: number;
+  provider: string;
+  method: string;
+  reference: string;
+  providerTransactionId?: string | null;
+  payerName?: string;
+  payerEmail?: string;
+  notes?: string;
+  publicUrl?: string;
+  workspace: {
+    name: string;
+    brandColor: string;
+    logoUrl?: string | null;
+    companyAddress?: string;
+    taxId?: string;
+    footerText?: string;
+  };
+  customer: {
+    companyName: string;
+    email?: string;
+    phone?: string;
+    taxId?: string;
+    billingAddress?: Record<string, string>;
+  };
+}
+
+export function renderPaymentReceiptHtml(input: PdfPaymentReceiptRenderInput): string {
+  const accent = input.workspace.brandColor || '#4b5bd6';
+  const paper = getPaperDimensions(input.paperSize);
+  const watermark =
+    input.status === 'refunded' ? 'REFUNDED' : input.status === 'partially_refunded' ? 'PARTIAL REFUND' : input.status === 'succeeded' ? 'PAID' : null;
+  const custAddr = formatAddress(input.customer.billingAddress);
+  const qrSvg = input.publicUrl ? renderQrCodeSvg(input.publicUrl, 76, '#1d1c1a') : '';
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>PAYMENT RECEIPT ${escapeHtml(input.receiptNumber)}</title>
+    <style>${getTemplateCss(input.templateKey, accent, paper.cssSize)}</style>
+  </head>
+  <body data-template="${escapeHtml(input.templateKey)}" data-paper="${escapeHtml(paper.cssSize)}">
+    ${watermark ? `<div class="watermark">${escapeHtml(watermark)}</div>` : ''}
+    <div class="doc">
+      <div class="header">
+        <div>
+          ${input.workspace.logoUrl ? `<img class="logo" src="${escapeHtml(input.workspace.logoUrl)}" alt="${escapeHtml(input.workspace.name)}" />` : ''}
+          <div style="font-size:16px;font-weight:700">${escapeHtml(input.workspace.name)}</div>
+          ${input.workspace.companyAddress ? `<div class="muted" style="white-space:pre-line">${escapeHtml(input.workspace.companyAddress)}</div>` : ''}
+          ${input.workspace.taxId ? `<div class="muted">Tax ID: ${escapeHtml(input.workspace.taxId)}</div>` : ''}
+        </div>
+        <div style="text-align:right">
+          <div class="doc-title">PAYMENT RECEIPT</div>
+          <div style="font-size:14px;font-weight:600;margin-top:2px">${escapeHtml(input.receiptNumber)}</div>
+          <div style="margin-top:6px"><span class="status-pill">${escapeHtml(input.status.replace('_', ' '))}</span></div>
+        </div>
+      </div>
+
+      <div class="meta-grid">
+        <div class="meta-col">
+          <div class="label">Received From</div>
+          <div style="font-weight:700;font-size:13.5px">${escapeHtml(input.customer.companyName)}</div>
+          ${input.payerName && input.payerName !== input.customer.companyName ? `<div>Payer: ${escapeHtml(input.payerName)}</div>` : ''}
+          ${custAddr ? `<div class="muted">${escapeHtml(custAddr)}</div>` : ''}
+          ${input.payerEmail || input.customer.email ? `<div class="muted">${escapeHtml(input.payerEmail || input.customer.email || '')}</div>` : ''}
+          ${input.customer.taxId ? `<div class="muted">VAT / TIN: ${escapeHtml(input.customer.taxId)}</div>` : ''}
+        </div>
+        <div class="meta-col" style="text-align:right">
+          <div class="label">Payment Details</div>
+          <div><span class="muted">Payment Date:</span> <strong>${escapeHtml(input.paymentDate)}</strong></div>
+          <div><span class="muted">Invoice #:</span> <strong>${escapeHtml(input.invoiceNumber)}</strong></div>
+          <div><span class="muted">Method:</span> <strong>${escapeHtml(input.method.replace('_', ' '))} (${escapeHtml(input.provider)})</strong></div>
+          <div><span class="muted">Reference:</span> <strong>${escapeHtml(input.reference)}</strong></div>
+          ${input.providerTransactionId ? `<div><span class="muted">Gateway TXN:</span> <strong>${escapeHtml(input.providerTransactionId)}</strong></div>` : ''}
+        </div>
+      </div>
+
+      <table class="items">
+        <thead>
+          <tr>
+            <th>Description</th>
+            <th class="num">Invoice Total</th>
+            <th class="num">Amount Received</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>
+              <div class="item-name">Payment for Invoice ${escapeHtml(input.invoiceNumber)}</div>
+              <div class="item-desc">Settled via ${escapeHtml(input.method.replace('_', ' '))} · Ref ${escapeHtml(input.reference)}</div>
+            </td>
+            <td class="num">${escapeHtml(formatMoney(input.invoiceTotalMinor, input.currency))}</td>
+            <td class="num strong">${escapeHtml(formatMoney(input.amountMinor, input.currency))}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="summary-wrap">
+        <div class="left-box">
+          ${
+            input.publicUrl
+              ? `<div class="qr-card">
+                  <div>${qrSvg}</div>
+                  <div class="qr-text">
+                    <div class="label" style="margin-bottom:2px">Invoice & Receipt Online</div>
+                    <div>Scan to view live invoice status and payment history:</div>
+                    <div style="margin-top:2px;font-weight:600;color:#1d1c1a">${escapeHtml(input.publicUrl)}</div>
+                  </div>
+                </div>`
+              : ''
+          }
+        </div>
+        <div class="totals">
+          <div class="tot-row grand"><span>Amount Paid</span><span>${escapeHtml(formatMoney(input.amountMinor, input.currency))}</span></div>
+          ${
+            (input.refundedMinor ?? 0) > 0
+              ? `<div class="tot-row"><span>Amount Refunded</span><span>-${escapeHtml(formatMoney(input.refundedMinor ?? 0, input.currency))}</span></div>`
+              : ''
+          }
+          <div class="tot-row due"><span>Invoice Balance Due</span><span>${escapeHtml(formatMoney(input.invoiceBalanceDueMinor, input.currency))}</span></div>
+        </div>
+      </div>
+
+      ${input.notes ? `<div class="notes-box"><div class="label">Notes</div><div style="white-space:pre-line">${escapeHtml(input.notes)}</div></div>` : ''}
+
+      <div class="footer">
+        <span>${escapeHtml(input.workspace.footerText || 'Thank you for your payment.')}</span>
+        <span>${escapeHtml(input.workspace.name)} · ${escapeHtml(input.receiptNumber)}</span>
       </div>
     </div>
   </body>

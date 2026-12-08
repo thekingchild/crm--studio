@@ -49,6 +49,10 @@ describe('CRM Studio Drizzle core schema', () => {
       schema.creditRefunds,
       schema.documentComments,
       schema.billingReminders,
+      schema.paymentGatewayConfigs,
+      schema.offlinePaymentMethods,
+      schema.payments,
+      schema.paymentWebhookEvents,
     ];
 
     const names = tables.map(t => getTableConfig(t).name);
@@ -97,6 +101,10 @@ describe('CRM Studio Drizzle core schema', () => {
       'credit_refunds',
       'document_comments',
       'billing_reminders',
+      'payment_gateway_configs',
+      'offline_payment_methods',
+      'payments',
+      'payment_webhook_events',
     ]);
   });
 
@@ -140,6 +148,10 @@ describe('CRM Studio Drizzle core schema', () => {
       schema.creditRefunds,
       schema.documentComments,
       schema.billingReminders,
+      schema.paymentGatewayConfigs,
+      schema.offlinePaymentMethods,
+      schema.payments,
+      schema.paymentWebhookEvents,
     ];
 
     for (const table of scopedTables) {

@@ -1,6 +1,8 @@
 import {
   ArrowLeft,
   Building2,
+  CreditCard,
+  Download,
   Eye,
   EyeOff,
   FolderKanban,
@@ -22,6 +24,8 @@ import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useCreditNotes, useEstimates, useInvoices } from '../billing/useBilling.js';
+import { paymentStatusBadge } from '../payments/PaymentsPage.js';
+import { usePayments } from '../payments/usePayments.js';
 import { useCrmMutations, useCustomer360, useCustomers, useCustomFields } from './useCrm.js';
 
 export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCurrency: string; onSelectCustomer: (id: string) => void }) {
@@ -345,8 +349,9 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
   const invoicesQuery = useInvoices({ customerId });
   const estimatesQuery = useEstimates({ customerId });
   const creditsQuery = useCreditNotes({ customerId });
+  const paymentsQuery = usePayments({ customerId });
   const mut = useCrmMutations();
-  const [tab, setTab] = useState<'overview' | 'contacts' | 'projects' | 'sales' | 'expenses' | 'vault'>('overview');
+  const [tab, setTab] = useState<'overview' | 'contacts' | 'projects' | 'sales' | 'payments' | 'expenses' | 'vault'>('overview');
 
   // Add contact state
   const [cFirst, setCFirst] = useState('');
@@ -465,6 +470,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
               `Sales (${(invoicesQuery.data?.invoices.length ?? 0) + (estimatesQuery.data?.estimates.length ?? 0) + (creditsQuery.data?.creditNotes.length ?? 0)})`,
               Receipt,
             ],
+            ['payments', `Payments (${paymentsQuery.data?.payments.length ?? 0})`, CreditCard],
             ['expenses', `Expenses (${expenses.length})`, Receipt],
             ['vault', `Vault (${vaultItems.length})`, KeyRound],
           ] as const
@@ -704,6 +710,39 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
             )}
           </section>
         </div>
+      )}
+
+      {tab === 'payments' && (
+        <section className="panel">
+          {(paymentsQuery.data?.payments ?? []).length === 0 ? (
+            <EmptyState
+              icon={<CreditCard size={20} />}
+              title="No payments recorded for this customer"
+              text="Online Paystack/Flutterwave settlements and approved offline transfers will appear here."
+            />
+          ) : (
+            (paymentsQuery.data?.payments ?? []).map(p => (
+              <div key={p.id} className="mini" style={{ padding: '10px 14px' }}>
+                <div className="col grow">
+                  <div className="row" style={{ gap: 6 }}>
+                    <code style={{ fontWeight: 600 }}>{p.receiptNumber || p.reference}</code>
+                    <span className="badge">{p.provider}</span>
+                    <span className={`badge ${paymentStatusBadge(p.status)}`}>{p.status.replace('_', ' ')}</span>
+                  </div>
+                  <span className="faint" style={{ fontSize: 12 }}>
+                    Invoice {p.invoiceNumber || p.invoiceId.slice(0, 8)} · {p.paymentDate}
+                  </span>
+                </div>
+                <strong>{formatMoney(p.amountMinor, p.currency)}</strong>
+                {p.receiptNumber && (
+                  <a href={`/api/v1/payments/${p.id}/receipt/pdf`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                    <Download size={12} /> Receipt
+                  </a>
+                )}
+              </div>
+            ))
+          )}
+        </section>
       )}
 
       {tab === 'vault' && (

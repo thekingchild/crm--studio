@@ -17,6 +17,7 @@ import {
   type DocumentType,
   type EstimateDto,
   type InvoiceDto,
+  type OfflinePaymentMethodDto,
   type PublicCreditNotePayload,
   type PublicDocumentCustomerDto,
   type PublicDocumentWorkspaceDto,
@@ -72,11 +73,16 @@ export class MemoryBillingStore implements BillingStore {
   private refunds: Array<Scoped<CreditRefundDto>> = [];
   private comments: Array<Scoped<DocumentCommentDto>> = [];
   private reminders: Array<Scoped<BillingReminderDto>> = [];
+  private offlineMethodsProvider: ((workspaceId: string, currency: string) => Promise<OfflinePaymentMethodDto[]>) | null = null;
 
   constructor(
     private readonly crmStore: CrmStore,
     private readonly pmStore: PmStore,
   ) {}
+
+  setOfflineMethodsProvider(fn: (workspaceId: string, currency: string) => Promise<OfflinePaymentMethodDto[]>): void {
+    this.offlineMethodsProvider = fn;
+  }
 
   private ensureNumberingDefaults(workspaceId: string) {
     for (const docType of DOCUMENT_TYPES) {
@@ -581,6 +587,7 @@ export class MemoryBillingStore implements BillingStore {
       terms: input.terms ?? branding.defaultInvoiceTerms,
       internalNotes: input.internalNotes ?? '',
       templateKey: input.templateKey ?? branding.defaultTemplate,
+      allowedPaymentMethods: input.allowedPaymentMethods ?? ['paystack', 'flutterwave', 'offline'],
       sourceEstimateId: input.sourceEstimateId ?? null,
       recurringScheduleId: input.recurringScheduleId ?? null,
       sentAt: status === 'sent' ? now : null,
@@ -660,6 +667,7 @@ export class MemoryBillingStore implements BillingStore {
       terms: patch.terms ?? found.terms,
       internalNotes: patch.internalNotes ?? found.internalNotes,
       templateKey: patch.templateKey ?? found.templateKey,
+      allowedPaymentMethods: patch.allowedPaymentMethods ?? found.allowedPaymentMethods,
       items: lineDtos,
       pdfVersion: found.pdfVersion + 1,
       updatedAt: new Date().toISOString(),
@@ -713,6 +721,7 @@ export class MemoryBillingStore implements BillingStore {
       terms: src.terms,
       internalNotes: src.internalNotes,
       templateKey: src.templateKey,
+      allowedPaymentMethods: [...src.allowedPaymentMethods],
       items: src.items.map(it => ({
         catalogItemId: it.catalogItemId,
         name: it.name,
@@ -1405,6 +1414,13 @@ export class MemoryBillingStore implements BillingStore {
       workspace,
       customer,
       allocations: allocs,
+      payments: [],
+      paymentOptions: {
+        gateways: [],
+        offlineMethods: [],
+        allowOfflineProof: inv.allowedPaymentMethods.includes('offline'),
+        allowPartialPayment: inv.balanceDueMinor > 0,
+      },
       comments: docComments,
       pdfUrl: `${base}/api/v1/public/invoice/${token}/pdf`,
       htmlUrl: `${base}/api/v1/public/invoice/${token}/html`,
@@ -1596,6 +1612,8 @@ export class MemoryBillingStore implements BillingStore {
 
     if (docType === 'invoice') {
       const inv = doc as InvoiceDto;
+      const offlineMethods =
+        inv.allowedPaymentMethods.includes('offline') && this.offlineMethodsProvider ? await this.offlineMethodsProvider(workspaceId, inv.currency) : [];
       return {
         workspaceId,
         documentId: inv.id,
@@ -1628,6 +1646,7 @@ export class MemoryBillingStore implements BillingStore {
           balanceDueMinor: inv.balanceDueMinor,
           taxBreakdown: inv.taxBreakdown,
           paymentSchedule: inv.paymentSchedule,
+          offlinePaymentAccounts: offlineMethods,
           notes: inv.notes,
           terms: inv.terms,
         },
@@ -1750,5 +1769,45 @@ export class MemoryBillingStore implements BillingStore {
     const cn = await this.getCreditNote(workspaceId, documentId);
     if (!cn) return null;
     return this.buildRenderEnvelope(workspaceId, 'credit_note', cn, appUrl);
+  }
+
+  async getInvoiceByPublicToken(token: string): Promise<{ workspaceId: string; invoice: InvoiceDto } | null> {
+    const inv = this.invoicesList.find(i => i.publicToken === token);
+    if (!inv) return null;
+    const { workspaceId, ...dto } = inv;
+    return { workspaceId, invoice: dto };
+  }
+
+  async applyInvoicePaymentDelta(
+    workspaceId: string,
+    invoiceId: string,
+    deltaAmountPaidMinor: number,
+    opts?: { paidAt?: Date | null; activityVerb?: string; actorId?: string | null; metadata?: Record<string, unknown> },
+  ): Promise<InvoiceDto> {
+    const found = this.invoicesList.find(i => i.id === invoiceId && i.workspaceId === workspaceId);
+    if (!found) throw new BillingError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
+    if (found.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Cannot apply payment to void invoice');
+
+    const now = new Date().toISOString();
+    const nextPaid = Math.max(0, found.amountPaidMinor + deltaAmountPaidMinor);
+    const nextBalance = Math.max(0, found.totalMinor - nextPaid - found.creditsAppliedMinor);
+
+    found.amountPaidMinor = nextPaid;
+    found.balanceDueMinor = nextBalance;
+    if (nextBalance === 0) {
+      found.status = 'paid';
+      found.paidAt = opts?.paidAt ? opts.paidAt.toISOString() : (found.paidAt ?? now);
+    } else if (nextPaid > 0 || found.creditsAppliedMinor > 0) {
+      found.status = 'partially_paid';
+      found.paidAt = null;
+    } else {
+      found.status = found.dueDate < todayIso() ? 'overdue' : 'sent';
+      found.paidAt = null;
+    }
+    found.pdfVersion += 1;
+    found.updatedAt = now;
+
+    const { workspaceId: _w, ...dto } = found;
+    return dto;
   }
 }

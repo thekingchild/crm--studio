@@ -31,6 +31,7 @@ import type { Env } from '../config/env.js';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import { BillingError, type BillingStore } from '../services/billing-store.js';
+import type { PaymentService } from '../services/payment-service.js';
 import type { PdfService } from '../services/pdf-service.js';
 
 function handleBillingError(c: Context, err: unknown) {
@@ -51,14 +52,26 @@ function parsePublicDocType(raw: string): BillingDocType | null {
   return null;
 }
 
-export function createPublicBillingRoutes(billingStore: BillingStore, pdfService: PdfService, env: Env) {
+export function createPublicBillingRoutes(billingStore: BillingStore, pdfService: PdfService, env: Env, paymentService?: PaymentService) {
   const router = new Hono();
 
   // Branded Public Invoice JSON
   router.get('/invoice/:token', async c => {
+    const token = c.req.param('token');
     const track = c.req.query('track') !== '0';
-    const payload = await billingStore.getPublicInvoice(c.req.param('token'), env.APP_URL, track);
+    const payload = await billingStore.getPublicInvoice(token, env.APP_URL, track);
     if (!payload) return c.json({ error: 'Invoice not found' }, 404);
+    if (paymentService) {
+      const ref = await billingStore.getInvoiceByPublicToken(token);
+      if (ref) {
+        const [paymentOptions, payments] = await Promise.all([
+          paymentService.getPublicInvoicePaymentOptions(ref.workspaceId, payload.invoice),
+          paymentService.listPublicInvoicePayments(ref.workspaceId, payload.invoice.id, token, env.APP_URL),
+        ]);
+        payload.paymentOptions = paymentOptions;
+        payload.payments = payments;
+      }
+    }
     return c.json(payload);
   });
 
@@ -162,7 +175,7 @@ export function createPublicBillingRoutes(billingStore: BillingStore, pdfService
   return router;
 }
 
-export function createBillingRoutes(authService: AuthService, billingStore: BillingStore, pdfService: PdfService, env: Env) {
+export function createBillingRoutes(authService: AuthService, billingStore: BillingStore, pdfService: PdfService, env: Env, paymentService?: PaymentService) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
 
@@ -338,12 +351,13 @@ export function createBillingRoutes(authService: AuthService, billingStore: Bill
     const id = c.req.param('id');
     const invoice = await billingStore.getInvoice(workspace.id, id);
     if (!invoice) return c.json({ error: 'Invoice not found' }, 404);
-    const [allocations, comments, reminders] = await Promise.all([
+    const [allocations, comments, reminders, payments] = await Promise.all([
       billingStore.listInvoiceAllocations(workspace.id, id),
       billingStore.listDocumentComments(workspace.id, 'invoice', id),
       billingStore.listReminders(workspace.id, id),
+      paymentService ? paymentService.listPayments(workspace.id, { invoiceId: id }) : Promise.resolve([]),
     ]);
-    return c.json({ invoice, allocations, comments, reminders });
+    return c.json({ invoice, allocations, comments, reminders, payments });
   });
 
   router.post('/invoices', requirePermission('invoices:write'), async c => {

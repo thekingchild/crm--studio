@@ -10,6 +10,7 @@ import type {
   DocumentType,
   EstimateDto,
   InvoiceDto,
+  PaymentDto,
   RecurringInvoiceDto,
   TaxRateDto,
   WorkspaceCurrencyDto,
@@ -63,6 +64,7 @@ export function useInvoiceDetail(invoiceId: string | null) {
     allocations: CreditAllocationDto[];
     comments: DocumentCommentDto[];
     reminders: BillingReminderDto[];
+    payments: PaymentDto[];
   }>({
     queryKey: ['billing', 'invoice', invoiceId],
     queryFn: () => apiFetch(`/api/v1/invoices/${invoiceId}`),
@@ -187,6 +189,15 @@ export function useBillingMutations() {
       onSuccess: res => {
         invalidateAll();
         toast(`Invoice ${res.invoice.invoiceNumber} created`);
+      },
+      onError,
+    }),
+    updateInvoice: useMutation({
+      mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
+        apiFetch<{ invoice: InvoiceDto }>(`/api/v1/invoices/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Invoice updated');
       },
       onError,
     }),

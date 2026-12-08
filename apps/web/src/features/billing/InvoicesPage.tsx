@@ -1,7 +1,26 @@
-import { AlertTriangle, Ban, Copy, CreditCard, Download, ExternalLink, Layers, Pause, Play, Plus, Receipt, RefreshCw, Send, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Ban,
+  CheckCircle2,
+  Copy,
+  CreditCard,
+  Download,
+  ExternalLink,
+  FileCheck2,
+  Layers,
+  Pause,
+  Play,
+  Plus,
+  Receipt,
+  RefreshCw,
+  Send,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import {
   CURRENCY_META,
+  INVOICE_PAYMENT_METHOD_KEYS,
   PDF_TEMPLATES,
   RECURRING_FREQUENCIES,
   formatMoney,
@@ -10,12 +29,15 @@ import {
   type DiscountTiming,
   type DiscountType,
   type InvoiceDto,
+  type InvoicePaymentMethodKey,
   type PdfTemplateKey,
   type RecurringFrequency,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { useCustomers, useProjectFinancials } from '../crm/useCrm.js';
+import { ManualPaymentModal, paymentStatusBadge } from '../payments/PaymentsPage.js';
+import { usePaymentMutations } from '../payments/usePayments.js';
 import { LineItemsEditor, createBlankLineItem, toLineItemInputs, type EditableLineItem } from './LineItemsEditor.js';
 import { useBillingMutations, useCatalogItems, useCreditNotes, useInvoiceDetail, useInvoices, useRecurringInvoices, useTaxRates } from './useBilling.js';
 
@@ -38,6 +60,8 @@ export function InvoicesPage({ data }: { data: WorkspaceBootstrapPayload }) {
   const [showNewCredit, setShowNewCredit] = useState(false);
   const [applyModalCredit, setApplyModalCredit] = useState<CreditNoteDto | null>(null);
   const [refundModalCredit, setRefundModalCredit] = useState<CreditNoteDto | null>(null);
+  const [manualPaymentInvoiceId, setManualPaymentInvoiceId] = useState<string | null>(null);
+  const payMut = usePaymentMutations();
 
   const invoicesQuery = useInvoices(statusFilter ? { status: statusFilter } : undefined);
   const allInvoicesQuery = useInvoices();
@@ -68,6 +92,7 @@ export function InvoicesPage({ data }: { data: WorkspaceBootstrapPayload }) {
     return d.toISOString().slice(0, 10);
   });
   const [templateKey, setTemplateKey] = useState<PdfTemplateKey>('studio_minimal');
+  const [allowedPaymentMethods, setAllowedPaymentMethods] = useState<InvoicePaymentMethodKey[]>(['paystack', 'flutterwave', 'offline']);
   const [notes, setNotes] = useState('');
   const [reason, setReason] = useState('');
   const [sourceInvoiceId, setSourceInvoiceId] = useState('');
@@ -110,6 +135,7 @@ export function InvoicesPage({ data }: { data: WorkspaceBootstrapPayload }) {
     setProjectId('');
     setSourceInvoiceId(prefill?.sourceInvoiceId ?? '');
     setCurrency(prefill?.currency ?? data.workspace.defaultCurrency ?? 'NGN');
+    setAllowedPaymentMethods(['paystack', 'flutterwave', 'offline']);
     setItems([createBlankLineItem(defTaxes)]);
     setDiscountType('none');
     setDiscountInput('0');
@@ -142,6 +168,7 @@ export function InvoicesPage({ data }: { data: WorkspaceBootstrapPayload }) {
         dueDate,
         currency,
         templateKey,
+        allowedPaymentMethods,
         discountType,
         discountValue,
         discountTiming,
@@ -660,6 +687,11 @@ export function InvoicesPage({ data }: { data: WorkspaceBootstrapPayload }) {
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => mut.duplicateInvoice.mutate(detailQuery.data!.invoice.id)}>
                   Duplicate
                 </button>
+                {detailQuery.data.invoice.status !== 'void' && detailQuery.data.invoice.balanceDueMinor > 0 && (
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => setManualPaymentInvoiceId(detailQuery.data!.invoice.id)}>
+                    <CreditCard size={13} /> Record Payment
+                  </button>
+                )}
                 {detailQuery.data.invoice.status !== 'void' && (
                   <button
                     type="button"
@@ -693,6 +725,31 @@ export function InvoicesPage({ data }: { data: WorkspaceBootstrapPayload }) {
                 </div>
               </div>
 
+              {detailQuery.data.invoice.status !== 'void' && (
+                <div className="panel" style={{ padding: '10px 12px', background: 'var(--surface-2)' }}>
+                  <div className="row" style={{ gap: 10, flexWrap: 'wrap', fontSize: 12.5 }}>
+                    <span className="muted">Allowed payment methods:</span>
+                    {INVOICE_PAYMENT_METHOD_KEYS.map(methodKey => {
+                      const curMethods = detailQuery.data!.invoice.allowedPaymentMethods ?? ['paystack', 'flutterwave', 'offline'];
+                      const enabled = curMethods.includes(methodKey);
+                      return (
+                        <label key={methodKey} className="row" style={{ gap: 5, cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={enabled}
+                            onChange={e => {
+                              const next = e.target.checked ? Array.from(new Set([...curMethods, methodKey])) : curMethods.filter(m => m !== methodKey);
+                              mut.updateInvoice.mutate({ id: detailQuery.data!.invoice.id, body: { allowedPaymentMethods: next } });
+                            }}
+                          />
+                          <span>{methodKey === 'offline' ? 'Offline / Bank Transfer' : methodKey === 'paystack' ? 'Paystack' : 'Flutterwave'}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <section className="panel">
                 {detailQuery.data.invoice.items.map(it => (
                   <div key={it.id} className="mini" style={{ padding: '8px 12px' }}>
@@ -716,6 +773,13 @@ export function InvoicesPage({ data }: { data: WorkspaceBootstrapPayload }) {
                     <span className="sp" />
                     <strong>{formatMoney(detailQuery.data.invoice.totalMinor, detailQuery.data.invoice.currency)}</strong>
                   </div>
+                  {detailQuery.data.invoice.amountPaidMinor > 0 && (
+                    <div className="row">
+                      <span className="muted">Amount Paid</span>
+                      <span className="sp" />
+                      <span>-{formatMoney(detailQuery.data.invoice.amountPaidMinor, detailQuery.data.invoice.currency)}</span>
+                    </div>
+                  )}
                   {detailQuery.data.invoice.creditsAppliedMinor > 0 && (
                     <div className="row">
                       <span className="muted">Credits Applied</span>
@@ -730,6 +794,38 @@ export function InvoicesPage({ data }: { data: WorkspaceBootstrapPayload }) {
                   </div>
                 </div>
               </section>
+
+              {detailQuery.data.payments && detailQuery.data.payments.length > 0 && (
+                <section className="panel" style={{ padding: 12 }}>
+                  <strong style={{ fontSize: 12.5 }}>Payments & Proof Submissions ({detailQuery.data.payments.length})</strong>
+                  <div className="col" style={{ gap: 8, marginTop: 8 }}>
+                    {detailQuery.data.payments.map(p => (
+                      <div key={p.id} className="row" style={{ gap: 8, fontSize: 12.5, flexWrap: 'wrap' }}>
+                        <code style={{ fontSize: 11.5 }}>{p.receiptNumber || p.reference}</code>
+                        <span className="badge">{p.provider}</span>
+                        <span className={`badge ${paymentStatusBadge(p.status)}`}>{p.status.replace('_', ' ')}</span>
+                        <span className="sp" />
+                        <strong>{formatMoney(p.amountMinor, p.currency)}</strong>
+                        {p.proofFileUrl && (
+                          <a href={p.proofFileUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                            <FileCheck2 size={12} /> Proof
+                          </a>
+                        )}
+                        {p.status === 'pending_verification' && (
+                          <button type="button" className="btn btn-primary btn-sm" onClick={() => payMut.approvePayment.mutate({ id: p.id })}>
+                            <CheckCircle2 size={12} /> Approve
+                          </button>
+                        )}
+                        {p.receiptNumber && (
+                          <a href={`/api/v1/payments/${p.id}/receipt/pdf`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                            <Download size={12} /> Receipt
+                          </a>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
 
               {detailQuery.data.allocations.length > 0 && (
                 <section className="panel" style={{ padding: 12 }}>
@@ -875,6 +971,24 @@ export function InvoicesPage({ data }: { data: WorkspaceBootstrapPayload }) {
                 adjustmentMajor={adjustmentMajor}
                 onAdjustmentMajorChange={setAdjustmentMajor}
               />
+
+              <div className="field">
+                <label className="label">Allowed Payment Methods</label>
+                <div className="row" style={{ gap: 14, flexWrap: 'wrap', fontSize: 13 }}>
+                  {INVOICE_PAYMENT_METHOD_KEYS.map(methodKey => (
+                    <label key={methodKey} className="row" style={{ gap: 6, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={allowedPaymentMethods.includes(methodKey)}
+                        onChange={e =>
+                          setAllowedPaymentMethods(prev => (e.target.checked ? Array.from(new Set([...prev, methodKey])) : prev.filter(m => m !== methodKey)))
+                        }
+                      />
+                      <span>{methodKey === 'offline' ? 'Offline / Bank Transfer' : methodKey === 'paystack' ? 'Paystack' : 'Flutterwave'}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
 
               <div className="field">
                 <label className="label">Notes</label>
@@ -1133,6 +1247,10 @@ export function InvoicesPage({ data }: { data: WorkspaceBootstrapPayload }) {
             </div>
           </form>
         </div>
+      )}
+
+      {manualPaymentInvoiceId && (
+        <ManualPaymentModal invoices={allInvoices} defaultInvoiceId={manualPaymentInvoiceId} onClose={() => setManualPaymentInvoiceId(null)} />
       )}
     </div>
   );

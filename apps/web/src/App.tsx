@@ -7,6 +7,7 @@ import {
   ChartGantt,
   ChevronRight,
   CircleCheck,
+  CreditCard,
   Ellipsis,
   FileSpreadsheet,
   FileText,
@@ -43,6 +44,7 @@ import { PublicDocumentPage } from './features/billing/PublicDocumentPage.js';
 import { Customer360Page, CustomersPage } from './features/crm/CustomersPage.js';
 import { LeadsPage } from './features/crm/LeadsPage.js';
 import { ExpensesPage } from './features/crm/ProjectFinancialsTab.js';
+import { PaymentsPage } from './features/payments/PaymentsPage.js';
 import { CommandPalette, Modals, type ActiveModal } from './features/pm/Modals.js';
 import {
   ACCENT_SWATCHES,
@@ -87,6 +89,7 @@ const ROUTE_TITLES: Record<string, string> = {
   proposals: 'Proposals',
   estimates: 'Estimates',
   invoices: 'Invoices & Credits',
+  payments: 'Payments',
   expenses: 'Expenses',
 };
 
@@ -184,7 +187,7 @@ function WorkspaceShell({
             {myOpenCount > 0 && <span className="ct">{myOpenCount}</span>}
           </button>
 
-          {(can('customers:read') || can('leads:read') || can('invoices:read')) && (
+          {(can('customers:read') || can('leads:read') || can('invoices:read') || can('payments:read')) && (
             <div className="sgroup">
               <div className="sgroup-h">CRM & Sales</div>
               {can('customers:read') && (
@@ -215,6 +218,12 @@ function WorkspaceShell({
                 <button type="button" className={`sitem ${nav.route === 'invoices' ? 'on' : ''}`} onClick={() => go('invoices')}>
                   <Receipt size={16} />
                   <span className="trunc">Invoices & Credits</span>
+                </button>
+              )}
+              {can('payments:read') && (
+                <button type="button" className={`sitem ${nav.route === 'payments' ? 'on' : ''}`} onClick={() => go('payments')}>
+                  <CreditCard size={16} />
+                  <span className="trunc">Payments</span>
                 </button>
               )}
               {can('expenses:read') && (
@@ -487,6 +496,7 @@ function WorkspaceShell({
               )}
               {nav.route === 'estimates' && <EstimatesPage data={data} onOpenInvoices={() => go('invoices')} />}
               {nav.route === 'invoices' && <InvoicesPage data={data} />}
+              {nav.route === 'payments' && <PaymentsPage data={data} />}
             </>
           )}
         </div>

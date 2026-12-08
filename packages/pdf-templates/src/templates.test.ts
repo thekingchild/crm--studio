@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PDF_TEMPLATES } from '@crm-studio/shared';
-import { renderBillingDocumentHtml, renderQrCodeSvg } from './index.js';
+import { renderBillingDocumentHtml, renderPaymentReceiptHtml, renderQrCodeSvg } from './index.js';
 
 describe('PDF templates & QR generator', () => {
   it('generates a crisp SVG QR code for public document URLs', () => {
@@ -70,5 +70,34 @@ describe('PDF templates & QR generator', () => {
       expect(html).toContain('https://studio.example.com/p/invoice/tok_42');
       expect(html).toContain('<svg');
     }
+  });
+
+  it('renders payment receipts with PAID watermark and structured offline bank accounts on invoices', () => {
+    const receiptHtml = renderPaymentReceiptHtml({
+      templateKey: 'studio_minimal',
+      receiptNumber: 'RCP-000001',
+      invoiceNumber: 'INV-000042',
+      status: 'succeeded',
+      paymentDate: '2026-12-08',
+      currency: 'NGN',
+      amountMinor: 161_250_000,
+      invoiceTotalMinor: 161_250_000,
+      invoiceBalanceDueMinor: 0,
+      provider: 'paystack',
+      method: 'paystack',
+      reference: 'PSK_REF_001',
+      providerTransactionId: '99887766',
+      payerName: 'Paybridge Finance',
+      payerEmail: 'finance@paybridge.africa',
+      publicUrl: 'https://studio.example.com/p/invoice/tok_42',
+      workspace: { name: 'Kora Digital Studio', brandColor: '#4b5bd6' },
+      customer: { companyName: 'Paybridge Africa Ltd' },
+    });
+
+    expect(receiptHtml).toContain('PAYMENT RECEIPT');
+    expect(receiptHtml).toContain('RCP-000001');
+    expect(receiptHtml).toContain('<div class="watermark">PAID</div>');
+    expect(receiptHtml).toContain('PSK_REF_001');
+    expect(receiptHtml).toContain('₦');
   });
 });

@@ -11,7 +11,6 @@ import {
   Inbox,
   KeyRound,
   ListChecks,
-  MessageCircle,
   Monitor,
   Moon,
   Palette,
@@ -43,6 +42,7 @@ import {
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { BillingSettingsSection } from '../billing/BillingSettingsSection.js';
+import { PaymentSettingsSection } from '../payments/PaymentSettingsSection.js';
 import type { ActiveModal } from './Modals.js';
 import { ListView, TableView } from './ProjectViews.js';
 import { BOOTSTRAP_KEY, usePmMutations } from './useWorkspace.js';
@@ -967,32 +967,7 @@ export function SettingsPage({
 
           {sec === 'billing' && <BillingSettingsSection />}
 
-          {sec === 'integrations' && (
-            <>
-              <h1>Payments & Notifications</h1>
-              <p className="lead">Pluggable adapters scheduled across Phases 4 & 6 using AES-256-GCM encrypted workspace credentials.</p>
-              <div className="grid2">
-                <div className="panel" style={{ padding: 16 }}>
-                  <div className="row" style={{ gap: 8, marginBottom: 8 }}>
-                    <CreditCard size={16} />
-                    <strong>Paystack & Flutterwave + Offline Bank Transfer</strong>
-                  </div>
-                  <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-                    Online checkout on Public Invoice URLs, verified webhooks, refunds, and client proof-of-payment approval workflow (Phase 4).
-                  </p>
-                </div>
-                <div className="panel" style={{ padding: 16 }}>
-                  <div className="row" style={{ gap: 8, marginBottom: 8 }}>
-                    <MessageCircle size={16} />
-                    <strong>Meta WhatsApp Cloud API & Email</strong>
-                  </div>
-                  <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-                    Approved WhatsApp templates with interactive Pay/View buttons, PDF attachments, and delivery/read webhooks (Phase 6).
-                  </p>
-                </div>
-              </div>
-            </>
-          )}
+          {sec === 'integrations' && <PaymentSettingsSection />}
         </div>
       </div>
     </div>

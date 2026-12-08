@@ -54,6 +54,7 @@ import {
   type InvoiceStatus,
   type NumberingMode,
   type NumberingResetCycle,
+  type OfflinePaymentMethodDto,
   type PdfTemplateKey,
   type PublicCreditNotePayload,
   type PublicDocumentCustomerDto,
@@ -95,11 +96,17 @@ import {
 } from './billing-store.js';
 
 export class DrizzleBillingStore implements BillingStore {
+  private offlineMethodsProvider: ((workspaceId: string, currency: string) => Promise<OfflinePaymentMethodDto[]>) | null = null;
+
   constructor(
     private readonly db: DbClient,
     private readonly crmStore: CrmStore,
     private readonly pmStore: PmStore,
   ) {}
+
+  setOfflineMethodsProvider(fn: (workspaceId: string, currency: string) => Promise<OfflinePaymentMethodDto[]>): void {
+    this.offlineMethodsProvider = fn;
+  }
 
   private async notifyWorkspaceStaff(workspaceId: string, title: string, body: string, entityType: string, entityId: string): Promise<void> {
     const staff = await this.db
@@ -828,6 +835,7 @@ export class DrizzleBillingStore implements BillingStore {
       terms: r.terms,
       internalNotes: r.internalNotes,
       templateKey: r.templateKey as PdfTemplateKey,
+      allowedPaymentMethods: r.allowedPaymentMethodsJson?.length ? r.allowedPaymentMethodsJson : ['paystack', 'flutterwave', 'offline'],
       sourceEstimateId: r.sourceEstimateId,
       recurringScheduleId: r.recurringScheduleId,
       sentAt: r.sentAt?.toISOString() ?? null,
@@ -977,6 +985,7 @@ export class DrizzleBillingStore implements BillingStore {
         terms: input.terms ?? branding.defaultInvoiceTerms,
         internalNotes: input.internalNotes ?? '',
         templateKey: input.templateKey ?? branding.defaultTemplate,
+        allowedPaymentMethodsJson: input.allowedPaymentMethods ?? ['paystack', 'flutterwave', 'offline'],
         sourceEstimateId: input.sourceEstimateId ?? null,
         recurringScheduleId: input.recurringScheduleId ?? null,
         sentAt: status === 'sent' ? new Date() : null,
@@ -1060,6 +1069,7 @@ export class DrizzleBillingStore implements BillingStore {
         terms: patch.terms ?? existing.terms,
         internalNotes: patch.internalNotes ?? existing.internalNotes,
         templateKey: patch.templateKey ?? existing.templateKey,
+        allowedPaymentMethodsJson: patch.allowedPaymentMethods ?? existing.allowedPaymentMethods,
         pdfVersion: existing.pdfVersion + 1,
         pdfCacheKey: null,
         updatedAt: new Date(),
@@ -2168,6 +2178,13 @@ export class DrizzleBillingStore implements BillingStore {
       workspace,
       customer,
       allocations: allocs,
+      payments: [],
+      paymentOptions: {
+        gateways: [],
+        offlineMethods: [],
+        allowOfflineProof: invoice.allowedPaymentMethods.includes('offline'),
+        allowPartialPayment: invoice.balanceDueMinor > 0,
+      },
       comments: docComments,
       pdfUrl: `${base}/api/v1/public/invoice/${token}/pdf`,
       htmlUrl: `${base}/api/v1/public/invoice/${token}/html`,
@@ -2438,6 +2455,8 @@ export class DrizzleBillingStore implements BillingStore {
 
     if (docType === 'invoice') {
       const inv = doc as InvoiceDto;
+      const offlineMethods =
+        inv.allowedPaymentMethods.includes('offline') && this.offlineMethodsProvider ? await this.offlineMethodsProvider(workspaceId, inv.currency) : [];
       return {
         workspaceId,
         documentId: inv.id,
@@ -2470,6 +2489,7 @@ export class DrizzleBillingStore implements BillingStore {
           balanceDueMinor: inv.balanceDueMinor,
           taxBreakdown: inv.taxBreakdown,
           paymentSchedule: inv.paymentSchedule,
+          offlinePaymentAccounts: offlineMethods,
           notes: inv.notes,
           terms: inv.terms,
         },
@@ -2595,5 +2615,62 @@ export class DrizzleBillingStore implements BillingStore {
     }
     const doc = await this.getCreditNote(workspaceId, documentId);
     return doc ? this.buildRenderEnvelope(workspaceId, 'credit_note', doc, appUrl) : null;
+  }
+
+  async getInvoiceByPublicToken(token: string): Promise<{ workspaceId: string; invoice: InvoiceDto } | null> {
+    const [row] = await this.db.select({ id: invoices.id, workspaceId: invoices.workspaceId }).from(invoices).where(eq(invoices.publicToken, token)).limit(1);
+    if (!row) return null;
+    const invoice = await this.getInvoice(row.workspaceId, row.id);
+    return invoice ? { workspaceId: row.workspaceId, invoice } : null;
+  }
+
+  async applyInvoicePaymentDelta(
+    workspaceId: string,
+    invoiceId: string,
+    deltaAmountPaidMinor: number,
+    opts?: { paidAt?: Date | null; activityVerb?: string; actorId?: string | null; metadata?: Record<string, unknown> },
+  ): Promise<InvoiceDto> {
+    const existing = await this.getInvoice(workspaceId, invoiceId);
+    if (!existing) throw new BillingError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
+    if (existing.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Cannot apply payment to void invoice');
+
+    const nextPaid = Math.max(0, existing.amountPaidMinor + deltaAmountPaidMinor);
+    const nextBalance = Math.max(0, existing.totalMinor - nextPaid - existing.creditsAppliedMinor);
+    const nextStatus: InvoiceStatus =
+      nextBalance === 0 ? 'paid' : nextPaid > 0 || existing.creditsAppliedMinor > 0 ? 'partially_paid' : existing.dueDate < todayIso() ? 'overdue' : 'sent';
+    const nextPaidAt = nextBalance === 0 ? (opts?.paidAt ?? (existing.paidAt ? new Date(existing.paidAt) : new Date())) : null;
+
+    await this.db
+      .update(invoices)
+      .set({
+        amountPaidMinor: nextPaid,
+        balanceDueMinor: nextBalance,
+        status: nextStatus,
+        paidAt: nextPaidAt,
+        pdfVersion: existing.pdfVersion + 1,
+        pdfCacheKey: null,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(invoices.id, invoiceId), eq(invoices.workspaceId, workspaceId)));
+
+    await this.db.insert(activityLogs).values({
+      workspaceId,
+      actorId: opts?.actorId ?? null,
+      actorType: opts?.actorId ? 'user' : 'system',
+      verb: opts?.activityVerb ?? (deltaAmountPaidMinor >= 0 ? 'recorded payment on invoice' : 'refunded payment on invoice'),
+      entityType: 'invoice',
+      entityId: invoiceId,
+      metadataJson: {
+        name: existing.invoiceNumber,
+        deltaAmountPaidMinor,
+        nextStatus,
+        balanceDueMinor: nextBalance,
+        ...(opts?.metadata ?? {}),
+      },
+    });
+
+    const updated = await this.getInvoice(workspaceId, invoiceId);
+    if (!updated) throw new BillingError(500, 'INVOICE_UPDATE_FAILED', 'Failed to reload updated invoice');
+    return updated;
   }
 }

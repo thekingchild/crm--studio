@@ -1,0 +1,139 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { InvoiceDto, OfflinePaymentMethodDto, PaymentDto, PaymentGatewayConfigDto, PaymentProvider } from '@crm-studio/shared';
+import { useToast } from '../../components/ui.js';
+import { apiFetch } from '../../lib/api.js';
+
+export function usePaymentGateways() {
+  return useQuery<{ gateways: PaymentGatewayConfigDto[] }>({
+    queryKey: ['payments', 'gateways'],
+    queryFn: () => apiFetch('/api/v1/payments/gateways'),
+  });
+}
+
+export function useOfflinePaymentMethods(currency?: string) {
+  const qs = currency ? `?currency=${encodeURIComponent(currency)}` : '';
+  return useQuery<{ methods: OfflinePaymentMethodDto[] }>({
+    queryKey: ['payments', 'offline-methods', currency ?? 'all'],
+    queryFn: () => apiFetch(`/api/v1/payments/offline-methods${qs}`),
+  });
+}
+
+export function usePayments(filters?: { invoiceId?: string; customerId?: string; status?: string; provider?: string }) {
+  const qs = new URLSearchParams();
+  if (filters?.invoiceId) qs.set('invoiceId', filters.invoiceId);
+  if (filters?.customerId) qs.set('customerId', filters.customerId);
+  if (filters?.status) qs.set('status', filters.status);
+  if (filters?.provider) qs.set('provider', filters.provider);
+  const query = qs.toString();
+  return useQuery<{ payments: PaymentDto[] }>({
+    queryKey: ['payments', 'list', filters ?? {}],
+    queryFn: () => apiFetch(`/api/v1/payments${query ? `?${query}` : ''}`),
+  });
+}
+
+export function usePaymentMutations() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+
+  const invalidateAll = () => {
+    void qc.invalidateQueries({ queryKey: ['payments'] });
+    void qc.invalidateQueries({ queryKey: ['billing'] });
+    void qc.invalidateQueries({ queryKey: ['crm'] });
+  };
+  const onError = (err: unknown) => toast(err instanceof Error ? err.message : 'Payment action failed');
+
+  return {
+    saveGateway: useMutation({
+      mutationFn: ({ provider, body }: { provider: PaymentProvider; body: Record<string, unknown> }) =>
+        apiFetch<{ gateway: PaymentGatewayConfigDto }>(`/api/v1/payments/gateways/${provider}`, {
+          method: 'PUT',
+          body: JSON.stringify(body),
+        }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`${res.gateway.displayName} gateway settings saved`);
+      },
+      onError,
+    }),
+    createOfflineMethod: useMutation({
+      mutationFn: (body: Record<string, unknown>) =>
+        apiFetch<{ method: OfflinePaymentMethodDto }>('/api/v1/payments/offline-methods', {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Offline payment account added');
+      },
+      onError,
+    }),
+    updateOfflineMethod: useMutation({
+      mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
+        apiFetch<{ method: OfflinePaymentMethodDto }>(`/api/v1/payments/offline-methods/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(body),
+        }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Offline payment account updated');
+      },
+      onError,
+    }),
+    deleteOfflineMethod: useMutation({
+      mutationFn: (id: string) => apiFetch(`/api/v1/payments/offline-methods/${id}`, { method: 'DELETE' }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Offline payment account removed');
+      },
+      onError,
+    }),
+    recordManualPayment: useMutation({
+      mutationFn: (body: Record<string, unknown>) =>
+        apiFetch<{ payment: PaymentDto; invoice: InvoiceDto }>('/api/v1/payments/manual', {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Payment recorded (${res.payment.receiptNumber ?? res.payment.reference})`);
+      },
+      onError,
+    }),
+    approvePayment: useMutation({
+      mutationFn: ({ id, notes }: { id: string; notes?: string }) =>
+        apiFetch<{ payment: PaymentDto; invoice: InvoiceDto }>(`/api/v1/payments/${id}/approve`, {
+          method: 'POST',
+          body: JSON.stringify({ notes }),
+        }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Payment approved — receipt ${res.payment.receiptNumber ?? ''} issued`);
+      },
+      onError,
+    }),
+    rejectPayment: useMutation({
+      mutationFn: ({ id, reason }: { id: string; reason: string }) =>
+        apiFetch<{ payment: PaymentDto }>(`/api/v1/payments/${id}/reject`, {
+          method: 'POST',
+          body: JSON.stringify({ reason }),
+        }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Offline payment proof rejected');
+      },
+      onError,
+    }),
+    refundPayment: useMutation({
+      mutationFn: ({ id, amountMinor, reason }: { id: string; amountMinor?: number; reason?: string }) =>
+        apiFetch<{ payment: PaymentDto; invoice: InvoiceDto }>(`/api/v1/payments/${id}/refund`, {
+          method: 'POST',
+          body: JSON.stringify({ amountMinor, reason }),
+        }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Refund processed (${res.payment.status.replace('_', ' ')})`);
+      },
+      onError,
+    }),
+  };
+}

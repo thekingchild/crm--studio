@@ -1,5 +1,5 @@
 import { bigint, boolean, date, doublePrecision, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import type { AppliedLineTaxDto, DocumentLineItemInput, PaymentScheduleItemDto, TaxBreakdownEntry } from '@crm-studio/shared';
+import type { AppliedLineTaxDto, DocumentLineItemInput, InvoicePaymentMethodKey, PaymentScheduleItemDto, TaxBreakdownEntry } from '@crm-studio/shared';
 import { users, workspaces } from './core.js';
 import { customers } from './crm.js';
 import { projects } from './pm.js';
@@ -167,6 +167,10 @@ export const invoices = pgTable(
     terms: text('terms').default('').notNull(),
     internalNotes: text('internal_notes').default('').notNull(),
     templateKey: text('template_key').default('studio_minimal').notNull(),
+    allowedPaymentMethodsJson: jsonb('allowed_payment_methods_json')
+      .$type<InvoicePaymentMethodKey[]>()
+      .default(['paystack', 'flutterwave', 'offline'])
+      .notNull(),
     sourceEstimateId: uuid('source_estimate_id'),
     recurringScheduleId: uuid('recurring_schedule_id').references(() => recurringInvoices.id, { onDelete: 'set null' }),
     sentAt: timestamp('sent_at', { withTimezone: true }),

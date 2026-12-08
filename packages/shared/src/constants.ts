@@ -55,5 +55,7 @@ export const CURRENCY_META: Record<string, { symbol: string; decimals: number; n
   GHS: { symbol: '₵', decimals: 2, name: 'Ghanaian Cedi' },
   KES: { symbol: 'KSh', decimals: 2, name: 'Kenyan Shilling' },
   ZAR: { symbol: 'R', decimals: 2, name: 'South African Rand' },
+  UGX: { symbol: 'USh', decimals: 0, name: 'Ugandan Shilling' },
+  XOF: { symbol: 'CFA', decimals: 0, name: 'West African CFA Franc' },
   CAD: { symbol: 'CA$', decimals: 2, name: 'Canadian Dollar' },
 };

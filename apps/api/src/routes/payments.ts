@@ -1,0 +1,302 @@
+import { Hono, type Context } from 'hono';
+import { z } from 'zod';
+import {
+  PAYMENT_PROVIDERS,
+  approveOfflinePaymentSchema,
+  createOfflinePaymentMethodSchema,
+  initializeOnlinePaymentSchema,
+  recordManualPaymentSchema,
+  refundPaymentSchema,
+  rejectOfflinePaymentSchema,
+  reportOfflinePaymentSchema,
+  updateOfflinePaymentMethodSchema,
+  upsertPaymentGatewaySchema,
+  verifyOnlinePaymentSchema,
+  type PaymentProvider,
+} from '@crm-studio/shared';
+import type { Env } from '../config/env.js';
+import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
+import type { AuthService } from '../services/auth-service.js';
+import { BillingError } from '../services/billing-store.js';
+import { PaymentError, PaymentGatewayError, type PaymentService } from '../services/payment-service.js';
+import type { PdfService } from '../services/pdf-service.js';
+
+function handlePaymentError(c: Context, err: unknown) {
+  if (err instanceof PaymentError || err instanceof PaymentGatewayError || err instanceof BillingError) {
+    return c.json({ error: err.message, code: err.code }, err.status as 400 | 401 | 404 | 409 | 500 | 502);
+  }
+  if (err instanceof z.ZodError) {
+    return c.json({ error: err.issues[0]?.message ?? 'Validation failed', code: 'VALIDATION_ERROR' }, 400);
+  }
+  console.error('[crm-studio/api] Unhandled Payment error:', err);
+  return c.json({ error: 'Internal server error', code: 'INTERNAL_ERROR' }, 500);
+}
+
+function parseProvider(raw: string): PaymentProvider | null {
+  return (PAYMENT_PROVIDERS as readonly string[]).includes(raw) ? (raw as PaymentProvider) : null;
+}
+
+export function createPaymentWebhookRoutes(paymentService: PaymentService, env: Env) {
+  const router = new Hono();
+
+  router.post('/:provider', async c => {
+    try {
+      const provider = parseProvider(c.req.param('provider'));
+      if (!provider) return c.json({ error: 'Unsupported payment provider' }, 404);
+      const rawBody = await c.req.text();
+      const headers: Record<string, string | undefined> = {
+        'x-paystack-signature': c.req.header('x-paystack-signature'),
+        'verif-hash': c.req.header('verif-hash'),
+      };
+      const result = await paymentService.processGatewayWebhook(provider, rawBody, headers, env.APP_URL);
+      return c.json({ ok: true, ...result });
+    } catch (err) {
+      return handlePaymentError(c, err);
+    }
+  });
+
+  return router;
+}
+
+export function createPublicPaymentRoutes(paymentService: PaymentService, pdfService: PdfService, env: Env) {
+  const router = new Hono();
+
+  router.post('/invoice/:token/pay/initialize', async c => {
+    try {
+      const body = initializeOnlinePaymentSchema.parse(await c.req.json());
+      const res = await paymentService.initializePublicOnlinePayment(c.req.param('token'), body, env.APP_URL);
+      return c.json(res, 201);
+    } catch (err) {
+      return handlePaymentError(c, err);
+    }
+  });
+
+  router.post('/invoice/:token/pay/verify', async c => {
+    try {
+      const body = verifyOnlinePaymentSchema.parse(await c.req.json());
+      const res = await paymentService.verifyPublicOnlinePayment(c.req.param('token'), body, env.APP_URL);
+      return c.json(res);
+    } catch (err) {
+      return handlePaymentError(c, err);
+    }
+  });
+
+  router.post('/invoice/:token/pay/offline', async c => {
+    try {
+      const body = reportOfflinePaymentSchema.parse(await c.req.json());
+      const res = await paymentService.reportPublicOfflinePayment(c.req.param('token'), body);
+      return c.json(res, 201);
+    } catch (err) {
+      return handlePaymentError(c, err);
+    }
+  });
+
+  router.get('/invoice/:token/payments/:paymentId/receipt/html', async c => {
+    const envp = await paymentService.getPublicReceiptRenderEnvelope(c.req.param('token'), c.req.param('paymentId'), env.APP_URL);
+    if (!envp) return c.json({ error: 'Receipt not found' }, 404);
+    return c.html(pdfService.renderReceiptHtml(envp));
+  });
+
+  router.get('/invoice/:token/payments/:paymentId/receipt/pdf', async c => {
+    const envp = await paymentService.getPublicReceiptRenderEnvelope(c.req.param('token'), c.req.param('paymentId'), env.APP_URL);
+    if (!envp) return c.json({ error: 'Receipt not found' }, 404);
+    try {
+      const { bytes, filename, cacheHit } = await pdfService.renderReceiptPdf(envp);
+      return new Response(Buffer.from(bytes), {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': `inline; filename="${filename}"`,
+          'x-pdf-cache': cacheHit ? 'HIT' : 'MISS',
+        },
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'PDF engine unavailable', code: 'PDF_ENGINE_UNAVAILABLE' }, 503);
+    }
+  });
+
+  return router;
+}
+
+export function createPaymentRoutes(authService: AuthService, paymentService: PaymentService, pdfService: PdfService, env: Env) {
+  const router = new Hono<{ Variables: AuthContextVariables }>();
+  const requireAuth = createRequireAuth(authService);
+
+  router.use('*', requireAuth);
+
+  // --- 4.1 Payment Gateway Configs ---
+
+  router.get('/payments/gateways', async c => {
+    const { workspace } = c.get('auth');
+    const gateways = await paymentService.listGatewayConfigs(workspace.id, env.APP_URL);
+    return c.json({ gateways });
+  });
+
+  router.put('/payments/gateways/:provider', requirePermission('workspace:manage'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const provider = parseProvider(c.req.param('provider'));
+      if (!provider) return c.json({ error: 'Unsupported payment provider' }, 400);
+      const body = upsertPaymentGatewaySchema.parse(await c.req.json());
+      const gateway = await paymentService.upsertGatewayConfig(workspace.id, provider, body, env.APP_URL);
+      return c.json({ gateway });
+    } catch (err) {
+      return handlePaymentError(c, err);
+    }
+  });
+
+  // --- 4.4 Offline Payment Accounts / Instructions ---
+
+  router.get('/payments/offline-methods', async c => {
+    const { workspace } = c.get('auth');
+    const methods = await paymentService.listOfflineMethods(workspace.id, {
+      currency: c.req.query('currency') || undefined,
+      activeOnly: c.req.query('activeOnly') === '1',
+    });
+    return c.json({ methods });
+  });
+
+  router.post('/payments/offline-methods', requirePermission('workspace:manage'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const body = createOfflinePaymentMethodSchema.parse(await c.req.json());
+      const method = await paymentService.createOfflineMethod(workspace.id, body);
+      return c.json({ method }, 201);
+    } catch (err) {
+      return handlePaymentError(c, err);
+    }
+  });
+
+  router.patch('/payments/offline-methods/:id', requirePermission('workspace:manage'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const body = updateOfflinePaymentMethodSchema.parse(await c.req.json());
+      const method = await paymentService.updateOfflineMethod(workspace.id, c.req.param('id'), body);
+      if (!method) return c.json({ error: 'Offline payment method not found' }, 404);
+      return c.json({ method });
+    } catch (err) {
+      return handlePaymentError(c, err);
+    }
+  });
+
+  router.delete('/payments/offline-methods/:id', requirePermission('workspace:manage'), async c => {
+    const { workspace } = c.get('auth');
+    const ok = await paymentService.deleteOfflineMethod(workspace.id, c.req.param('id'));
+    if (!ok) return c.json({ error: 'Offline payment method not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  // --- Immutable Payments Ledger ---
+
+  router.get('/payments', requirePermission('payments:read'), async c => {
+    const { workspace } = c.get('auth');
+    const payments = await paymentService.listPayments(workspace.id, {
+      invoiceId: c.req.query('invoiceId') || undefined,
+      customerId: c.req.query('customerId') || undefined,
+      status: c.req.query('status') || undefined,
+      provider: c.req.query('provider') || undefined,
+    });
+    return c.json({ payments });
+  });
+
+  router.get('/payments/activity', requirePermission('payments:read'), async c => {
+    const { workspace } = c.get('auth');
+    const [activities, notifications] = await Promise.all([
+      paymentService.listActivities(workspace.id, c.req.query('entityId') || undefined),
+      paymentService.listNotifications(workspace.id),
+    ]);
+    return c.json({ activities, notifications });
+  });
+
+  router.post('/payments/manual', requirePermission('payments:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = recordManualPaymentSchema.parse(await c.req.json());
+      const res = await paymentService.recordManualPayment(workspace.id, user.id, body, env.APP_URL);
+      return c.json(res, 201);
+    } catch (err) {
+      return handlePaymentError(c, err);
+    }
+  });
+
+  router.get('/payments/:id', requirePermission('payments:read'), async c => {
+    const { workspace } = c.get('auth');
+    const payment = await paymentService.getPayment(workspace.id, c.req.param('id'));
+    if (!payment) return c.json({ error: 'Payment not found' }, 404);
+    return c.json({ payment });
+  });
+
+  router.post('/payments/:id/approve', requirePermission('payments:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = approveOfflinePaymentSchema.parse(await c.req.json().catch(() => ({})));
+      const res = await paymentService.approveOfflinePayment(workspace.id, c.req.param('id'), user.id, body.notes, env.APP_URL);
+      return c.json(res);
+    } catch (err) {
+      return handlePaymentError(c, err);
+    }
+  });
+
+  router.post('/payments/:id/reject', requirePermission('payments:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = rejectOfflinePaymentSchema.parse(await c.req.json());
+      const res = await paymentService.rejectOfflinePayment(workspace.id, c.req.param('id'), user.id, body.reason);
+      return c.json(res);
+    } catch (err) {
+      return handlePaymentError(c, err);
+    }
+  });
+
+  router.post('/payments/:id/refund', requirePermission('payments:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = refundPaymentSchema.parse(await c.req.json().catch(() => ({})));
+      const res = await paymentService.refundPayment(workspace.id, c.req.param('id'), user.id, body, env.APP_URL);
+      return c.json(res);
+    } catch (err) {
+      return handlePaymentError(c, err);
+    }
+  });
+
+  router.get('/payments/:id/proof', requirePermission('payments:read'), async c => {
+    const { workspace } = c.get('auth');
+    const file = await paymentService.getPaymentProofFile(workspace.id, c.req.param('id'));
+    if (!file) return c.json({ error: 'Proof of payment file not found' }, 404);
+    return new Response(Buffer.from(file.bytes), {
+      status: 200,
+      headers: {
+        'content-type': file.mime,
+        'content-disposition': `inline; filename="${file.filename}"`,
+      },
+    });
+  });
+
+  router.get('/payments/:id/receipt/html', requirePermission('payments:read'), async c => {
+    const { workspace } = c.get('auth');
+    const envp = await paymentService.getReceiptRenderEnvelope(workspace.id, c.req.param('id'), env.APP_URL);
+    if (!envp) return c.json({ error: 'Receipt not found' }, 404);
+    return c.html(pdfService.renderReceiptHtml(envp));
+  });
+
+  router.get('/payments/:id/receipt/pdf', requirePermission('payments:read'), async c => {
+    const { workspace } = c.get('auth');
+    const envp = await paymentService.getReceiptRenderEnvelope(workspace.id, c.req.param('id'), env.APP_URL);
+    if (!envp) return c.json({ error: 'Receipt not found' }, 404);
+    try {
+      const { bytes, filename, cacheHit } = await pdfService.renderReceiptPdf(envp);
+      return new Response(Buffer.from(bytes), {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': `attachment; filename="${filename}"`,
+          'x-pdf-cache': cacheHit ? 'HIT' : 'MISS',
+        },
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'PDF engine unavailable', code: 'PDF_ENGINE_UNAVAILABLE' }, 503);
+    }
+  });
+
+  return router;
+}

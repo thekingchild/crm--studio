@@ -1,9 +1,14 @@
-import { CheckCircle2, Download, ExternalLink, MessageSquare, Printer, XCircle } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { CheckCircle2, CreditCard, Download, ExternalLink, Landmark, MessageSquare, Printer, Upload, XCircle } from 'lucide-react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   computeDocumentTotals,
   formatMoney,
+  fromMinorUnits,
+  toMinorUnits,
   type BillingDocType,
+  type OnlinePaymentInitResultDto,
+  type PaymentMethod,
+  type PaymentProvider,
   type PublicCreditNotePayload,
   type PublicDocumentPayload,
   type PublicEstimatePayload,
@@ -31,6 +36,21 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
   const [cEmail, setCEmail] = useState('');
   const [cBody, setCBody] = useState('');
 
+  // Online & Offline Payment state (for Public Invoices)
+  const [payAmountMajor, setPayAmountMajor] = useState('');
+  const [payerName, setPayerName] = useState('');
+  const [payerEmail, setPayerEmail] = useState('');
+  const [payBusy, setPayBusy] = useState(false);
+  const [showOfflineForm, setShowOfflineForm] = useState(false);
+  const [offMethodId, setOffMethodId] = useState('');
+  const [offMethodType, setOffMethodType] = useState<PaymentMethod>('bank_transfer');
+  const [offRef, setOffRef] = useState('');
+  const [offDate, setOffDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [offNotes, setOffNotes] = useState('');
+  const [proofFileName, setProofFileName] = useState('');
+  const [proofFileMime, setProofFileMime] = useState('');
+  const [proofFileDataBase64, setProofFileDataBase64] = useState('');
+
   const apiSegment = docType === 'credit_note' ? 'credit-note' : docType;
 
   async function load(track = true) {
@@ -42,6 +62,15 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
       if (data.documentType === 'estimate') {
         setSelectedOptionalIds(data.estimate.items.filter(i => i.isOptional && i.isSelected).map(i => i.id));
       }
+      if (data.documentType === 'invoice') {
+        setPayAmountMajor(String(fromMinorUnits(data.invoice.balanceDueMinor, data.invoice.currency)));
+        setPayerName(prev => prev || data.customer.companyName);
+        setPayerEmail(prev => prev || data.customer.email);
+        if (!offMethodId && data.paymentOptions.offlineMethods.length > 0) {
+          setOffMethodId(data.paymentOptions.offlineMethods[0]!.id);
+          setOffMethodType(data.paymentOptions.offlineMethods[0]!.methodType);
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Document not found');
     } finally {
@@ -52,6 +81,138 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
   useEffect(() => {
     void load(true);
   }, [docType, token]);
+
+  // Verify online checkout callback params if returning from Paystack / Flutterwave
+  useEffect(() => {
+    if (docType !== 'invoice') return;
+    const params = new URLSearchParams(window.location.search);
+    const provider = params.get('payment_provider') as PaymentProvider | null;
+    const reference = params.get('payment_ref') || params.get('reference') || params.get('tx_ref') || params.get('trxref');
+    const transactionId = params.get('transaction_id') || undefined;
+    if (!provider || !reference || (provider !== 'paystack' && provider !== 'flutterwave')) return;
+
+    let cancelled = false;
+    setPayBusy(true);
+    void apiFetch<{ payment: { status: string; receiptNumber: string | null }; invoice: PublicInvoicePayload['invoice'] }>(
+      `/api/v1/public/invoice/${token}/pay/verify`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ provider, reference, transactionId }),
+      },
+    )
+      .then(res => {
+        if (cancelled) return;
+        if (res.payment.status === 'succeeded') {
+          setActionBanner({
+            kind: 'success',
+            text: `Payment verified via ${provider === 'paystack' ? 'Paystack' : 'Flutterwave'}! Receipt ${res.payment.receiptNumber ?? ''} has been issued.`,
+          });
+        } else {
+          setActionBanner({ kind: 'error', text: `Payment status is "${res.payment.status}". If you were charged, verification will reconcile via webhook.` });
+        }
+        window.history.replaceState({}, '', window.location.pathname);
+        return load(false);
+      })
+      .catch(err => {
+        if (cancelled) return;
+        setActionBanner({ kind: 'error', text: err instanceof Error ? err.message : 'Unable to verify payment' });
+      })
+      .finally(() => {
+        if (!cancelled) setPayBusy(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [docType, token]);
+
+  async function handleStartOnlinePayment(provider: PaymentProvider) {
+    if (!payload || payload.documentType !== 'invoice') return;
+    const amountMinor = toMinorUnits(Number(payAmountMajor) || 0, payload.invoice.currency);
+    if (amountMinor <= 0 || amountMinor > payload.invoice.balanceDueMinor) {
+      setActionBanner({ kind: 'error', text: 'Please enter a valid payment amount up to the remaining balance due.' });
+      return;
+    }
+    setPayBusy(true);
+    setActionBanner(null);
+    try {
+      const res = await apiFetch<OnlinePaymentInitResultDto>(`/api/v1/public/invoice/${token}/pay/initialize`, {
+        method: 'POST',
+        body: JSON.stringify({
+          provider,
+          amountMinor,
+          payerName: payerName.trim() || payload.customer.companyName,
+          payerEmail: payerEmail.trim() || payload.customer.email || 'billing@customer.local',
+          callbackUrl: `${window.location.origin}/p/invoice/${token}?payment_provider=${provider}`,
+        }),
+      });
+      window.location.href = res.authorizationUrl;
+    } catch (err) {
+      setActionBanner({ kind: 'error', text: err instanceof Error ? err.message : 'Unable to start online checkout' });
+      setPayBusy(false);
+    }
+  }
+
+  function handleProofFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) {
+      setProofFileName('');
+      setProofFileMime('');
+      setProofFileDataBase64('');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setActionBanner({ kind: 'error', text: 'Proof of payment file must be 5 MB or smaller.' });
+      return;
+    }
+    setProofFileName(file.name);
+    setProofFileMime(file.type || 'application/octet-stream');
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      setProofFileDataBase64(result);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function handleSubmitOfflineProof(e: FormEvent) {
+    e.preventDefault();
+    if (!payload || payload.documentType !== 'invoice') return;
+    const amountMinor = toMinorUnits(Number(payAmountMajor) || 0, payload.invoice.currency);
+    if (amountMinor <= 0 || !offRef.trim() || !payerName.trim()) return;
+    setPayBusy(true);
+    setActionBanner(null);
+    try {
+      await apiFetch(`/api/v1/public/invoice/${token}/pay/offline`, {
+        method: 'POST',
+        body: JSON.stringify({
+          offlineMethodId: offMethodId || null,
+          method: offMethodType,
+          amountMinor,
+          paymentDate: offDate,
+          reference: offRef.trim(),
+          payerName: payerName.trim(),
+          payerEmail: payerEmail.trim(),
+          notes: offNotes.trim(),
+          ...(proofFileDataBase64 ? { proofFileName, proofFileMime, proofFileDataBase64 } : {}),
+        }),
+      });
+      setShowOfflineForm(false);
+      setOffRef('');
+      setOffNotes('');
+      setProofFileName('');
+      setProofFileDataBase64('');
+      setActionBanner({
+        kind: 'success',
+        text: 'Offline payment proof submitted! Workspace staff have been notified and will verify your transfer shortly.',
+      });
+      await load(false);
+    } catch (err) {
+      setActionBanner({ kind: 'error', text: err instanceof Error ? err.message : 'Unable to submit offline payment proof' });
+    } finally {
+      setPayBusy(false);
+    }
+  }
 
   async function handleAcceptEstimate(e: FormEvent) {
     e.preventDefault();
@@ -341,13 +502,48 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
             {/* Totals & Bank Info */}
             <div className="grid2" style={{ gap: 20, marginTop: 22, alignItems: 'start' }}>
               <div className="col" style={{ gap: 12 }}>
-                {workspace.bankDetails && (
+                {payload.documentType === 'invoice' && payload.paymentOptions.offlineMethods.length > 0 ? (
                   <div className="panel" style={{ padding: 12, background: 'var(--surface-2)' }}>
-                    <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600, marginBottom: 4 }}>
-                      Bank Transfer / Payment Details
+                    <div className="row" style={{ gap: 6, marginBottom: 6 }}>
+                      <Landmark size={13} className="muted" />
+                      <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>
+                        Offline Payment Accounts ({doc.currency})
+                      </div>
                     </div>
-                    <pre style={{ margin: 0, fontFamily: 'inherit', fontSize: 12.5, whiteSpace: 'pre-wrap' }}>{workspace.bankDetails}</pre>
+                    <div className="col" style={{ gap: 8 }}>
+                      {payload.paymentOptions.offlineMethods.map(m => (
+                        <div key={m.id} style={{ fontSize: 12.5, paddingTop: 6, borderTop: '1px solid var(--divider)' }}>
+                          <strong>{m.name}</strong> <span className="faint">({m.methodType.replace('_', ' ')})</span>
+                          {(m.bankName || m.accountName || m.accountNumber) && (
+                            <div style={{ marginTop: 2 }}>
+                              {[
+                                m.bankName ? `Bank: ${m.bankName}` : '',
+                                m.accountName ? `Name: ${m.accountName}` : '',
+                                m.accountNumber ? `No: ${m.accountNumber}` : '',
+                                m.routingCode ? `Code: ${m.routingCode}` : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </div>
+                          )}
+                          {m.instructions && (
+                            <div className="muted" style={{ fontSize: 12, marginTop: 2, whiteSpace: 'pre-line' }}>
+                              {m.instructions}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   </div>
+                ) : (
+                  workspace.bankDetails && (
+                    <div className="panel" style={{ padding: 12, background: 'var(--surface-2)' }}>
+                      <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600, marginBottom: 4 }}>
+                        Bank Transfer / Payment Details
+                      </div>
+                      <pre style={{ margin: 0, fontFamily: 'inherit', fontSize: 12.5, whiteSpace: 'pre-wrap' }}>{workspace.bankDetails}</pre>
+                    </div>
+                  )
                 )}
                 {payload.documentType === 'invoice' && payload.invoice.paymentSchedule.length > 0 && (
                   <div className="panel" style={{ padding: 12, background: 'var(--surface-2)' }}>
@@ -404,6 +600,13 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                 </div>
                 {payload.documentType === 'invoice' && (
                   <>
+                    {payload.invoice.amountPaidMinor > 0 && (
+                      <div className="row">
+                        <span className="muted">Amount Paid</span>
+                        <span className="sp" />
+                        <span>-{formatMoney(payload.invoice.amountPaidMinor, doc.currency)}</span>
+                      </div>
+                    )}
                     {payload.invoice.creditsAppliedMinor > 0 && (
                       <div className="row">
                         <span className="muted">Credits Applied</span>
@@ -458,6 +661,168 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                     </div>
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* Online & Offline Payment Panel for Open Invoices */}
+            {payload.documentType === 'invoice' &&
+              payload.invoice.balanceDueMinor > 0 &&
+              payload.invoice.status !== 'void' &&
+              (payload.paymentOptions.gateways.length > 0 || payload.paymentOptions.allowOfflineProof) && (
+                <div className="panel" style={{ padding: 18, marginTop: 22, background: 'var(--surface-2)' }}>
+                  <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+                    <CreditCard size={16} />
+                    <strong>Pay Invoice ({formatMoney(payload.invoice.balanceDueMinor, doc.currency)} due)</strong>
+                    <span className="sp" />
+                    {payload.paymentOptions.allowOfflineProof && (
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowOfflineForm(v => !v)}>
+                        <Upload size={13} /> {showOfflineForm ? 'Hide Offline Proof Form' : 'Report Offline Payment / Upload Receipt'}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid2" style={{ gap: 10, marginBottom: 12 }}>
+                    <div className="field" style={{ margin: 0 }}>
+                      <label className="label">Amount to Pay ({doc.currency})</label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0.01"
+                        max={fromMinorUnits(payload.invoice.balanceDueMinor, doc.currency)}
+                        className="input"
+                        value={payAmountMajor}
+                        onChange={e => setPayAmountMajor(e.target.value)}
+                      />
+                    </div>
+                    <div className="field" style={{ margin: 0 }}>
+                      <label className="label">Payer Email (for receipt)</label>
+                      <input
+                        type="email"
+                        className="input"
+                        placeholder="finance@company.com"
+                        value={payerEmail}
+                        onChange={e => setPayerEmail(e.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  {payload.paymentOptions.gateways.length > 0 && (
+                    <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
+                      {payload.paymentOptions.gateways.map(gw => (
+                        <button
+                          key={gw.provider}
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={payBusy}
+                          onClick={() => void handleStartOnlinePayment(gw.provider)}
+                        >
+                          <CreditCard size={14} /> Pay with {gw.displayName}
+                          {gw.mode === 'test' ? ' (Test)' : ''}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {showOfflineForm && payload.paymentOptions.allowOfflineProof && (
+                    <form
+                      onSubmit={handleSubmitOfflineProof}
+                      className="col"
+                      style={{ gap: 10, marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--divider)' }}
+                    >
+                      <strong style={{ fontSize: 13 }}>Submit Offline Transfer / Payment Proof</strong>
+                      <div className="grid2" style={{ gap: 10 }}>
+                        {payload.paymentOptions.offlineMethods.length > 0 && (
+                          <div className="field" style={{ margin: 0 }}>
+                            <label className="label">Account Paid Into</label>
+                            <select
+                              className="input"
+                              value={offMethodId}
+                              onChange={e => {
+                                setOffMethodId(e.target.value);
+                                const found = payload.paymentOptions.offlineMethods.find(m => m.id === e.target.value);
+                                if (found) setOffMethodType(found.methodType);
+                              }}
+                            >
+                              {payload.paymentOptions.offlineMethods.map(m => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name} ({m.currency})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                        <div className="field" style={{ margin: 0 }}>
+                          <label className="label">Payment Method</label>
+                          <select className="input" value={offMethodType} onChange={e => setOffMethodType(e.target.value as PaymentMethod)}>
+                            <option value="bank_transfer">Bank Transfer</option>
+                            <option value="mobile_money">Mobile Money</option>
+                            <option value="cash">Cash</option>
+                            <option value="cheque">Cheque</option>
+                            <option value="other">Other</option>
+                          </select>
+                        </div>
+                        <div className="field" style={{ margin: 0 }}>
+                          <label className="label">Payer Name</label>
+                          <input className="input" value={payerName} onChange={e => setPayerName(e.target.value)} required />
+                        </div>
+                        <div className="field" style={{ margin: 0 }}>
+                          <label className="label">Transfer Reference / Teller #</label>
+                          <input className="input" placeholder="e.g. NIP-20261208-8841" value={offRef} onChange={e => setOffRef(e.target.value)} required />
+                        </div>
+                        <div className="field" style={{ margin: 0 }}>
+                          <label className="label">Payment Date</label>
+                          <input type="date" className="input" value={offDate} onChange={e => setOffDate(e.target.value)} required />
+                        </div>
+                        <div className="field" style={{ margin: 0 }}>
+                          <label className="label">Upload Proof / Receipt (Image or PDF, max 5 MB)</label>
+                          <input type="file" accept="image/*,.pdf" className="input" onChange={handleProofFileChange} />
+                        </div>
+                      </div>
+                      <textarea
+                        className="input"
+                        rows={2}
+                        placeholder="Optional note (e.g. sender bank name or narration)…"
+                        value={offNotes}
+                        onChange={e => setOffNotes(e.target.value)}
+                      />
+                      <div className="row" style={{ gap: 10 }}>
+                        <button type="submit" className="btn btn-primary btn-sm" disabled={payBusy}>
+                          <Upload size={13} /> Submit Payment Proof
+                        </button>
+                        {proofFileName && (
+                          <span className="faint" style={{ fontSize: 12 }}>
+                            Attached: {proofFileName}
+                          </span>
+                        )}
+                      </div>
+                    </form>
+                  )}
+                </div>
+              )}
+
+            {/* Payment History & Receipts on Public Invoice */}
+            {payload.documentType === 'invoice' && payload.payments.length > 0 && (
+              <div className="panel" style={{ padding: 14, marginTop: 18, background: 'var(--surface-2)' }}>
+                <strong style={{ fontSize: 13 }}>Payments & Receipts ({payload.payments.length})</strong>
+                <div className="col" style={{ gap: 8, marginTop: 8 }}>
+                  {payload.payments.map(p => (
+                    <div key={p.id} className="row" style={{ gap: 8, fontSize: 12.5, flexWrap: 'wrap' }}>
+                      <code style={{ fontSize: 11.5 }}>{p.receiptNumber || p.reference}</code>
+                      <span className="badge">{p.provider}</span>
+                      <span className={`badge ${p.status === 'succeeded' ? 'green' : p.status === 'pending_verification' ? 'amber' : 'red'}`}>
+                        {p.status.replace('_', ' ')}
+                      </span>
+                      <span className="muted">{p.paymentDate}</span>
+                      <span className="sp" />
+                      <strong>{formatMoney(p.amountMinor, p.currency)}</strong>
+                      {p.receiptPdfUrl && (
+                        <a href={p.receiptPdfUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                          <Download size={12} /> Receipt PDF
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 

@@ -12,11 +12,15 @@ import { createAuthRoutes } from './routes/auth.js';
 import { createBillingRoutes, createPublicBillingRoutes } from './routes/billing.js';
 import { createCrmRoutes, createPublicCrmRoutes } from './routes/crm.js';
 import { createMemberRoutes } from './routes/members.js';
+import { createPaymentRoutes, createPaymentWebhookRoutes, createPublicPaymentRoutes } from './routes/payments.js';
 import { createPmRoutes } from './routes/pm.js';
 import { AuthService } from './services/auth-service.js';
 import { DrizzleAuthStore, MemoryAuthStore, type AuthStore } from './services/auth-store.js';
 import { DrizzleBillingStore, MemoryBillingStore, type BillingStore } from './services/billing-store.js';
 import { DrizzleCrmStore, MemoryCrmStore, type CrmStore } from './services/crm-store.js';
+import { PaymentGatewayRegistry } from './services/payment-gateways.js';
+import { DrizzlePaymentRepository, MemoryPaymentRepository, type PaymentRepository } from './services/payment-repo.js';
+import { PaymentService } from './services/payment-service.js';
 import { PdfService, type PdfRendererFn } from './services/pdf-service.js';
 import { DrizzlePmStore, MemoryPmStore, type PmStore } from './services/pm-store.js';
 
@@ -28,6 +32,9 @@ export interface AppDependencies {
   pmStore?: PmStore;
   crmStore?: CrmStore;
   billingStore?: BillingStore;
+  paymentRepo?: PaymentRepository;
+  paymentGateways?: PaymentGatewayRegistry;
+  paymentService?: PaymentService;
   pdfService?: PdfService;
   pdfRenderer?: PdfRendererFn;
   close?: () => Promise<void>;
@@ -211,14 +218,20 @@ export function createApp(deps: AppDependencies) {
 
   const billingStore = deps.billingStore ?? (deps.db ? new DrizzleBillingStore(deps.db, crmStore, pmStore) : new MemoryBillingStore(crmStore, pmStore));
   const pdfService = deps.pdfService ?? new PdfService(deps.env, deps.pdfRenderer);
+  const paymentRepo = deps.paymentRepo ?? (deps.db ? new DrizzlePaymentRepository(deps.db) : new MemoryPaymentRepository());
+  const paymentGateways = deps.paymentGateways ?? new PaymentGatewayRegistry();
+  const paymentService = deps.paymentService ?? new PaymentService(paymentRepo, billingStore, crmStore, deps.env, paymentGateways, pdfService);
 
+  app.route('/api/v1/webhooks', createPaymentWebhookRoutes(paymentService, deps.env));
   app.route('/api/v1/public', createPublicCrmRoutes(crmStore));
-  app.route('/api/v1/public', createPublicBillingRoutes(billingStore, pdfService, deps.env));
+  app.route('/api/v1/public', createPublicBillingRoutes(billingStore, pdfService, deps.env, paymentService));
+  app.route('/api/v1/public', createPublicPaymentRoutes(paymentService, pdfService, deps.env));
   app.route('/api/v1/auth', createAuthRoutes(authService, deps.env));
   app.route('/api/v1', createMemberRoutes(authService));
   app.route('/api/v1', createPmRoutes(authService, pmStore));
   app.route('/api/v1', createCrmRoutes(authService, crmStore));
-  app.route('/api/v1', createBillingRoutes(authService, billingStore, pdfService, deps.env));
+  app.route('/api/v1', createBillingRoutes(authService, billingStore, pdfService, deps.env, paymentService));
+  app.route('/api/v1', createPaymentRoutes(authService, paymentService, pdfService, deps.env));
 
   app.notFound(c => c.json({ error: 'Not found', path: c.req.path }, 404));
 

@@ -1,0 +1,489 @@
+import { Building2, Check, Copy, CreditCard, Landmark, Lock, MessageCircle, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  CURRENCY_META,
+  DEFAULT_GATEWAY_CURRENCIES,
+  OFFLINE_METHOD_TYPES,
+  type OfflineMethodType,
+  type PaymentGatewayConfigDto,
+  type PaymentMode,
+  type PaymentProvider,
+} from '@crm-studio/shared';
+import { useToast } from '../../components/ui.js';
+import { useAuth } from '../auth/AuthContext.js';
+import { useOfflinePaymentMethods, usePaymentGateways, usePaymentMutations } from './usePayments.js';
+
+interface GatewayFormState {
+  enabled: boolean;
+  mode: PaymentMode;
+  displayName: string;
+  publicKey: string;
+  secretKey: string;
+  webhookSecret: string;
+  encryptionKey: string;
+  supportedCurrencies: string[];
+  isDefault: boolean;
+}
+
+const OFFLINE_TYPE_LABELS: Record<OfflineMethodType, string> = {
+  bank_transfer: 'Bank Transfer',
+  cash: 'Cash',
+  cheque: 'Cheque',
+  mobile_money: 'Mobile Money',
+};
+
+function GatewayConfigCard({
+  config,
+  canManage,
+  onSave,
+  saving,
+}: {
+  config: PaymentGatewayConfigDto;
+  canManage: boolean;
+  onSave: (provider: PaymentProvider, body: Record<string, unknown>) => void;
+  saving: boolean;
+}) {
+  const { toast } = useToast();
+  const [form, setForm] = useState<GatewayFormState>({
+    enabled: config.enabled,
+    mode: config.mode,
+    displayName: config.displayName,
+    publicKey: config.publicKey,
+    secretKey: '',
+    webhookSecret: '',
+    encryptionKey: '',
+    supportedCurrencies: config.supportedCurrencies,
+    isDefault: config.isDefault,
+  });
+
+  useEffect(() => {
+    setForm({
+      enabled: config.enabled,
+      mode: config.mode,
+      displayName: config.displayName,
+      publicKey: config.publicKey,
+      secretKey: '',
+      webhookSecret: '',
+      encryptionKey: '',
+      supportedCurrencies: config.supportedCurrencies,
+      isDefault: config.isDefault,
+    });
+  }, [config.updatedAt, config.provider]);
+
+  const allProviderCurrencies = DEFAULT_GATEWAY_CURRENCIES[config.provider];
+
+  function toggleCurrency(code: string) {
+    setForm(prev => ({
+      ...prev,
+      supportedCurrencies: prev.supportedCurrencies.includes(code) ? prev.supportedCurrencies.filter(c => c !== code) : [...prev.supportedCurrencies, code],
+    }));
+  }
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    const payload: Record<string, unknown> = {
+      enabled: form.enabled,
+      mode: form.mode,
+      displayName: form.displayName.trim() || config.displayName,
+      publicKey: form.publicKey.trim(),
+      supportedCurrencies: form.supportedCurrencies.length ? form.supportedCurrencies : allProviderCurrencies,
+      isDefault: form.isDefault,
+    };
+    if (form.secretKey.trim()) payload.secretKey = form.secretKey.trim();
+    if (form.webhookSecret.trim()) payload.webhookSecret = form.webhookSecret.trim();
+    if (form.encryptionKey.trim()) payload.encryptionKey = form.encryptionKey.trim();
+    onSave(config.provider, payload);
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="panel" style={{ padding: 16 }}>
+      <div className="row" style={{ gap: 10, marginBottom: 12 }}>
+        <CreditCard size={17} />
+        <div className="col grow">
+          <div className="row" style={{ gap: 8 }}>
+            <strong>{config.displayName}</strong>
+            <span className={`badge ${config.enabled ? 'green' : ''}`}>{config.enabled ? 'Enabled' : 'Disabled'}</span>
+            <span className={`badge ${config.mode === 'live' ? 'amber' : ''}`}>{config.mode.toUpperCase()}</span>
+          </div>
+          <span className="faint" style={{ fontSize: 12 }}>
+            {config.provider === 'paystack'
+              ? 'Paystack Inline/Standard Checkout · HMAC-SHA512 Webhooks · NGN/GHS/ZAR/KES/USD'
+              : 'Flutterwave Standard Checkout · verif-hash Webhooks · Multi-currency Africa & Global'}
+          </span>
+        </div>
+        <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
+          <input type="checkbox" checked={form.enabled} onChange={e => setForm(p => ({ ...p, enabled: e.target.checked }))} disabled={!canManage} />
+          Active
+        </label>
+      </div>
+
+      <div className="grid2" style={{ gap: 10 }}>
+        <div className="field">
+          <label className="label">Environment Mode</label>
+          <select className="input" value={form.mode} onChange={e => setForm(p => ({ ...p, mode: e.target.value as PaymentMode }))} disabled={!canManage}>
+            <option value="test">Test / Sandbox</option>
+            <option value="live">Live Production</option>
+          </select>
+        </div>
+        <div className="field">
+          <label className="label">Checkout Display Label</label>
+          <input className="input" value={form.displayName} onChange={e => setForm(p => ({ ...p, displayName: e.target.value }))} disabled={!canManage} />
+        </div>
+        <div className="field">
+          <label className="label">Public Key</label>
+          <input
+            className="input"
+            placeholder={config.provider === 'paystack' ? 'pk_test_...' : 'FLWPUBK_TEST-...'}
+            value={form.publicKey}
+            onChange={e => setForm(p => ({ ...p, publicKey: e.target.value }))}
+            disabled={!canManage}
+          />
+        </div>
+        <div className="field">
+          <label className="label">
+            Secret Key{' '}
+            {config.hasSecretKey && (
+              <span className="faint" style={{ fontWeight: 400 }}>
+                (Saved: <code>{config.secretKeyMasked}</code>)
+              </span>
+            )}
+          </label>
+          <input
+            type="password"
+            className="input"
+            placeholder={config.hasSecretKey ? 'Leave blank to keep encrypted key' : config.provider === 'paystack' ? 'sk_test_...' : 'FLWSECK_TEST-...'}
+            value={form.secretKey}
+            onChange={e => setForm(p => ({ ...p, secretKey: e.target.value }))}
+            disabled={!canManage}
+          />
+        </div>
+        <div className="field">
+          <label className="label">
+            {config.provider === 'paystack' ? 'Webhook Secret (optional — defaults to Secret Key)' : 'Webhook Secret Hash (verif-hash)'}{' '}
+            {config.hasWebhookSecret && (
+              <span className="faint" style={{ fontWeight: 400 }}>
+                (Saved: <code>{config.webhookSecretMasked}</code>)
+              </span>
+            )}
+          </label>
+          <input
+            type="password"
+            className="input"
+            placeholder={config.hasWebhookSecret ? 'Leave blank to keep saved secret' : 'Enter webhook secret'}
+            value={form.webhookSecret}
+            onChange={e => setForm(p => ({ ...p, webhookSecret: e.target.value }))}
+            disabled={!canManage}
+          />
+        </div>
+        {config.provider === 'flutterwave' && (
+          <div className="field">
+            <label className="label">
+              Encryption Key (optional){' '}
+              {config.hasEncryptionKey && (
+                <span className="faint" style={{ fontWeight: 400 }}>
+                  (Encrypted & saved)
+                </span>
+              )}
+            </label>
+            <input
+              type="password"
+              className="input"
+              placeholder="FLWSECK_TEST..."
+              value={form.encryptionKey}
+              onChange={e => setForm(p => ({ ...p, encryptionKey: e.target.value }))}
+              disabled={!canManage}
+            />
+          </div>
+        )}
+      </div>
+
+      <div className="field" style={{ marginTop: 10 }}>
+        <label className="label">Supported Currencies</label>
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          {allProviderCurrencies.map(code => {
+            const on = form.supportedCurrencies.includes(code);
+            return (
+              <button
+                key={code}
+                type="button"
+                className={`btn btn-sm ${on ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => canManage && toggleCurrency(code)}
+                disabled={!canManage}
+              >
+                {on && <Check size={12} />} {code}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="row" style={{ gap: 8, marginTop: 12, padding: '8px 10px', borderRadius: 6, background: 'var(--surface-2)', fontSize: 12 }}>
+        <Lock size={13} className="muted" />
+        <span className="muted">Webhook URL:</span>
+        <code className="trunc grow">{config.webhookUrl}</code>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={() => {
+            void navigator.clipboard.writeText(config.webhookUrl);
+            toast('Webhook URL copied');
+          }}
+        >
+          <Copy size={12} /> Copy
+        </button>
+      </div>
+
+      <div className="row" style={{ marginTop: 12, gap: 10 }}>
+        <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
+          <input type="checkbox" checked={form.isDefault} onChange={e => setForm(p => ({ ...p, isDefault: e.target.checked }))} disabled={!canManage} />
+          Preferred online gateway
+        </label>
+        <span className="sp" />
+        {canManage && (
+          <button type="submit" className="btn btn-primary btn-sm" disabled={saving}>
+            <ShieldCheck size={13} /> Save {config.displayName} (AES-256-GCM)
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+
+export function PaymentSettingsSection() {
+  const { can } = useAuth();
+  const canManage = can('workspace:manage');
+  const gatewaysQuery = usePaymentGateways();
+  const offlineQuery = useOfflinePaymentMethods();
+  const mut = usePaymentMutations();
+
+  const [subTab, setSubTab] = useState<'gateways' | 'offline' | 'notifications'>('gateways');
+
+  // Offline method form state
+  const [name, setName] = useState('');
+  const [methodType, setMethodType] = useState<OfflineMethodType>('bank_transfer');
+  const [currency, setCurrency] = useState('NGN');
+  const [bankName, setBankName] = useState('');
+  const [accountName, setAccountName] = useState('');
+  const [accountNumber, setAccountNumber] = useState('');
+  const [routingCode, setRoutingCode] = useState('');
+  const [instructions, setInstructions] = useState('');
+  const [isDefault, setIsDefault] = useState(false);
+
+  const gateways = gatewaysQuery.data?.gateways ?? [];
+  const offlineMethods = offlineQuery.data?.methods ?? [];
+
+  function handleAddOffline(e: FormEvent) {
+    e.preventDefault();
+    if (!name.trim()) return;
+    mut.createOfflineMethod.mutate(
+      {
+        name: name.trim(),
+        methodType,
+        currency,
+        bankName: bankName.trim(),
+        accountName: accountName.trim(),
+        accountNumber: accountNumber.trim(),
+        routingCode: routingCode.trim(),
+        instructions: instructions.trim(),
+        isDefault,
+        isActive: true,
+      },
+      {
+        onSuccess: () => {
+          setName('');
+          setBankName('');
+          setAccountName('');
+          setAccountNumber('');
+          setRoutingCode('');
+          setInstructions('');
+          setIsDefault(false);
+        },
+      },
+    );
+  }
+
+  return (
+    <div className="col" style={{ gap: 16 }}>
+      <div>
+        <h1>Payments & Integrations</h1>
+        <p className="lead">
+          Configure AES-256-GCM encrypted Paystack & Flutterwave credentials, currency-matched offline bank accounts, and notification channels.
+        </p>
+      </div>
+
+      <div className="tabs">
+        <button type="button" className={`tab ${subTab === 'gateways' ? 'on' : ''}`} onClick={() => setSubTab('gateways')}>
+          <CreditCard size={14} /> Online Gateways ({gateways.filter(g => g.enabled).length}/2)
+        </button>
+        <button type="button" className={`tab ${subTab === 'offline' ? 'on' : ''}`} onClick={() => setSubTab('offline')}>
+          <Landmark size={14} /> Offline Bank & Mobile Accounts ({offlineMethods.length})
+        </button>
+        <button type="button" className={`tab ${subTab === 'notifications' ? 'on' : ''}`} onClick={() => setSubTab('notifications')}>
+          <MessageCircle size={14} /> WhatsApp & Email
+        </button>
+      </div>
+
+      {subTab === 'gateways' && (
+        <div className="col" style={{ gap: 14 }}>
+          {gateways.map(gw => (
+            <GatewayConfigCard
+              key={gw.provider}
+              config={gw}
+              canManage={canManage}
+              saving={mut.saveGateway.isPending}
+              onSave={(provider, body) => mut.saveGateway.mutate({ provider, body })}
+            />
+          ))}
+        </div>
+      )}
+
+      {subTab === 'offline' && (
+        <div className="col" style={{ gap: 14 }}>
+          {canManage && (
+            <form onSubmit={handleAddOffline} className="panel" style={{ padding: 16 }}>
+              <div className="row" style={{ gap: 8, marginBottom: 12 }}>
+                <Building2 size={15} />
+                <strong>Add Bank Account / Offline Payment Method</strong>
+              </div>
+              <div className="grid2" style={{ gap: 10 }}>
+                <div className="field">
+                  <label className="label">Label</label>
+                  <input
+                    className="input"
+                    placeholder="e.g. GTBank NGN Corporate or Mercury USD Wire"
+                    value={name}
+                    onChange={e => setName(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label className="label">Method Type</label>
+                  <select className="input" value={methodType} onChange={e => setMethodType(e.target.value as OfflineMethodType)}>
+                    {OFFLINE_METHOD_TYPES.map(t => (
+                      <option key={t} value={t}>
+                        {OFFLINE_TYPE_LABELS[t]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label className="label">Currency</label>
+                  <select className="input" value={currency} onChange={e => setCurrency(e.target.value)}>
+                    {Object.entries(CURRENCY_META).map(([code, m]) => (
+                      <option key={code} value={code}>
+                        {code} ({m.symbol}) — {m.name}
+                      </option>
+                    ))}
+                    <option value="ALL">ALL — Show on all currencies</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label className="label">Bank / Provider Name</label>
+                  <input className="input" placeholder="Guaranty Trust Bank / M-Pesa" value={bankName} onChange={e => setBankName(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label className="label">Account Name</label>
+                  <input className="input" placeholder="CRM Studio Technologies Ltd" value={accountName} onChange={e => setAccountName(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label className="label">Account / Paybill / Wallet Number</label>
+                  <input className="input" placeholder="0123456789" value={accountNumber} onChange={e => setAccountNumber(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label className="label">SWIFT / IBAN / Sort / Routing Code (optional)</label>
+                  <input className="input" placeholder="GTBINGLA / 021000021" value={routingCode} onChange={e => setRoutingCode(e.target.value)} />
+                </div>
+                <div className="field" style={{ display: 'flex', alignItems: 'flex-end' }}>
+                  <label className="row" style={{ gap: 6, fontSize: 12.5, paddingBottom: 8 }}>
+                    <input type="checkbox" checked={isDefault} onChange={e => setIsDefault(e.target.checked)} />
+                    Default for this currency
+                  </label>
+                </div>
+              </div>
+              <div className="field" style={{ marginTop: 10 }}>
+                <label className="label">Client Instructions (shown on Public Invoice URLs & PDFs)</label>
+                <textarea
+                  className="input"
+                  rows={2}
+                  placeholder="Include your Invoice Number as transfer narration and upload your transfer receipt on the invoice link."
+                  value={instructions}
+                  onChange={e => setInstructions(e.target.value)}
+                />
+              </div>
+              <div style={{ marginTop: 10 }}>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={mut.createOfflineMethod.isPending}>
+                  <Plus size={13} /> Add Payment Account
+                </button>
+              </div>
+            </form>
+          )}
+
+          <section className="panel">
+            {offlineMethods.length === 0 ? (
+              <div style={{ padding: 20 }} className="muted">
+                No offline payment accounts configured yet. Add bank transfer, cash, cheque, or mobile money instructions above.
+              </div>
+            ) : (
+              offlineMethods.map(m => (
+                <div key={m.id} className="mini" style={{ padding: '12px 14px', alignItems: 'flex-start' }}>
+                  <div className="col grow" style={{ gap: 3 }}>
+                    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <strong>{m.name}</strong>
+                      <span className="badge">{m.currency}</span>
+                      <span className="badge">{OFFLINE_TYPE_LABELS[m.methodType]}</span>
+                      {m.isDefault && <span className="badge green">Default</span>}
+                      {!m.isActive && <span className="badge red">Inactive</span>}
+                    </div>
+                    <div className="faint" style={{ fontSize: 12 }}>
+                      {[
+                        m.bankName ? `Bank: ${m.bankName}` : '',
+                        m.accountName ? `Name: ${m.accountName}` : '',
+                        m.accountNumber ? `No: ${m.accountNumber}` : '',
+                        m.routingCode ? `Code: ${m.routingCode}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                    {m.instructions && (
+                      <div className="muted" style={{ fontSize: 12, whiteSpace: 'pre-line' }}>
+                        {m.instructions}
+                      </div>
+                    )}
+                  </div>
+                  {canManage && (
+                    <div className="row" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => mut.updateOfflineMethod.mutate({ id: m.id, body: { isActive: !m.isActive } })}
+                      >
+                        {m.isActive ? 'Disable' : 'Enable'}
+                      </button>
+                      <button type="button" className="ibtn ibtn-xs" onClick={() => mut.deleteOfflineMethod.mutate(m.id)} aria-label="Delete account">
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </section>
+        </div>
+      )}
+
+      {subTab === 'notifications' && (
+        <div className="panel" style={{ padding: 16 }}>
+          <div className="row" style={{ gap: 8, marginBottom: 8 }}>
+            <MessageCircle size={16} />
+            <strong>Meta WhatsApp Cloud API & Email Engine</strong>
+            <span className="badge">Phase 6</span>
+          </div>
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+            Approved WhatsApp templates with interactive Pay/View buttons, automatic PDF receipt attachments, SMTP/Resend/Postmark/SES routing, and
+            delivery/read webhooks.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}

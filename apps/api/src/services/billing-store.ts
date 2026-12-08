@@ -12,6 +12,8 @@ import type {
   DocumentType,
   EstimateDto,
   InvoiceDto,
+  InvoicePaymentMethodKey,
+  OfflinePaymentMethodDto,
   PaymentScheduleItemDto,
   PdfTemplateKey,
   PublicCreditNotePayload,
@@ -51,6 +53,7 @@ export interface CreateInvoiceInput {
   terms?: string;
   internalNotes?: string;
   templateKey?: PdfTemplateKey;
+  allowedPaymentMethods?: InvoicePaymentMethodKey[];
   paymentSchedule?: PaymentScheduleItemDto[];
   items?: DocumentLineItemInput[];
   importTimeEntryIds?: string[];
@@ -74,6 +77,7 @@ export interface UpdateInvoiceInput {
   terms?: string;
   internalNotes?: string;
   templateKey?: PdfTemplateKey;
+  allowedPaymentMethods?: InvoicePaymentMethodKey[];
   paymentSchedule?: PaymentScheduleItemDto[];
   items?: DocumentLineItemInput[];
 }
@@ -293,6 +297,16 @@ export interface BillingStore {
   listDocumentComments(workspaceId: string, docType: BillingDocType, documentId: string): Promise<DocumentCommentDto[]>;
   getPublicDocumentRenderEnvelope(docType: BillingDocType, token: string, appUrl: string): Promise<DocumentRenderEnvelope | null>;
   getPrivateDocumentRenderEnvelope(workspaceId: string, docType: BillingDocType, documentId: string, appUrl: string): Promise<DocumentRenderEnvelope | null>;
+
+  // 4.x Payment Integration Hooks
+  setOfflineMethodsProvider(fn: (workspaceId: string, currency: string) => Promise<OfflinePaymentMethodDto[]>): void;
+  getInvoiceByPublicToken(token: string): Promise<{ workspaceId: string; invoice: InvoiceDto } | null>;
+  applyInvoicePaymentDelta(
+    workspaceId: string,
+    invoiceId: string,
+    deltaAmountPaidMinor: number,
+    opts?: { paidAt?: Date | null; activityVerb?: string; actorId?: string | null; metadata?: Record<string, unknown> },
+  ): Promise<InvoiceDto>;
 }
 
 export { MemoryBillingStore } from './billing-store-memory.js';
