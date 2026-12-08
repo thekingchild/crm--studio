@@ -1,0 +1,361 @@
+import { Hono, type Context } from 'hono';
+import {
+  createCannedReplySchema,
+  createKbArticleSchema,
+  createKbCategorySchema,
+  createStaffTicketReplySchema,
+  createStaffTicketSchema,
+  createTicketDepartmentSchema,
+  createTicketLinkedTaskSchema,
+  emailPipeInboundSchema,
+  PORTAL_TICKET_STATUSES,
+  updateCannedReplySchema,
+  updateKbArticleSchema,
+  updateKbCategorySchema,
+  updateStaffTicketSchema,
+  updateTicketDepartmentSchema,
+  upsertEmailPipingConfigSchema,
+  voteKbArticleSchema,
+  type KbArticleStatus,
+  type KbVisibility,
+  type PortalTicketStatus,
+} from '@crm-studio/shared';
+import { sha256Hex } from '../lib/crypto.js';
+import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
+import type { AuthService } from '../services/auth-service.js';
+import { HelpdeskError, type HelpdeskStore } from '../services/helpdesk-store.js';
+import type { NotificationService } from '../services/notification-service.js';
+
+function handleHelpdeskError(c: Context, err: unknown) {
+  if (err instanceof HelpdeskError) {
+    return c.json({ error: err.message, code: err.code }, err.status as 400 | 401 | 403 | 404 | 409);
+  }
+  throw err;
+}
+
+export function createHelpdeskWebhookRoutes(helpdeskStore: HelpdeskStore, notificationService?: NotificationService) {
+  const router = new Hono();
+
+  // Inbound Email Piping Webhook (from SendGrid Inbound Parse, Mailgun, Postmark Inbound, Cloudflare Email Workers, or IMAP bridge)
+  router.post('/tickets/email-pipe', async c => {
+    const parsed = emailPipeInboundSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid inbound email payload' }, 400);
+
+    const secret = c.req.header('x-email-pipe-secret') ?? c.req.query('secret');
+    const workspaceId = await helpdeskStore.verifyEmailPipeSecret(secret, parsed.data.workspaceId);
+    if (!workspaceId) {
+      return c.json({ error: 'Invalid or disabled email piping secret' }, 401);
+    }
+
+    try {
+      const result = await helpdeskStore.ingestPipedEmail(parsed.data, workspaceId);
+      if (notificationService && result.action === 'created') {
+        void notificationService.notifyTicket(workspaceId, 'ticket.created', {
+          ticketId: result.ticket.id,
+          ticketNumber: result.ticket.ticketNumber,
+          ticketSubject: result.ticket.subject,
+          customerId: result.ticket.customerId,
+          contactId: result.ticket.contactId,
+        });
+      }
+      return c.json(result, result.action === 'created' ? 201 : 200);
+    } catch (err) {
+      return handleHelpdeskError(c, err);
+    }
+  });
+
+  return router;
+}
+
+export function createPublicKbRoutes(helpdeskStore: HelpdeskStore) {
+  const router = new Hono();
+
+  router.get('/kb', async c => {
+    const category = c.req.query('category') || undefined;
+    const search = c.req.query('q') || undefined;
+    const result = await helpdeskStore.listPublicKb({ categorySlug: category, search });
+    return c.json({ categories: result.categories, articles: result.articles });
+  });
+
+  router.get('/kb/articles/:slug', async c => {
+    const found = await helpdeskStore.getPublicKbArticle(c.req.param('slug'));
+    if (!found) return c.json({ error: 'Article not found' }, 404);
+    return c.json({ article: found.article });
+  });
+
+  router.post('/kb/articles/:slug/vote', async c => {
+    const parsed = voteKbArticleSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Invalid vote payload' }, 400);
+    const found = await helpdeskStore.getPublicKbArticle(c.req.param('slug'));
+    if (!found) return c.json({ error: 'Article not found' }, 404);
+    const ip = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || 'anon';
+    const ua = c.req.header('user-agent') || '';
+    const fingerprint = sha256Hex(`${ip}:${ua}:${c.req.param('slug')}`);
+    const article = await helpdeskStore.voteKbArticle(found.workspaceId, c.req.param('slug'), fingerprint, parsed.data.helpful);
+    return c.json({ article });
+  });
+
+  return router;
+}
+
+export function createHelpdeskRoutes(authService: AuthService, helpdeskStore: HelpdeskStore, notificationService?: NotificationService) {
+  const router = new Hono<{ Variables: AuthContextVariables }>();
+  router.use('*', createRequireAuth(authService));
+
+  // ---- Ticket Departments ----
+  router.get('/tickets/departments', requirePermission('tickets:read'), async c => {
+    const { workspace } = c.get('auth');
+    const departments = await helpdeskStore.listDepartments(workspace.id);
+    return c.json({ departments });
+  });
+
+  router.post('/tickets/departments', requirePermission('tickets:write'), async c => {
+    const parsed = createTicketDepartmentSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid department' }, 400);
+    const { workspace } = c.get('auth');
+    const department = await helpdeskStore.createDepartment(workspace.id, parsed.data);
+    return c.json({ department }, 201);
+  });
+
+  router.patch('/tickets/departments/:id', requirePermission('tickets:write'), async c => {
+    const parsed = updateTicketDepartmentSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid department update' }, 400);
+    const { workspace } = c.get('auth');
+    const department = await helpdeskStore.updateDepartment(workspace.id, c.req.param('id'), parsed.data);
+    if (!department) return c.json({ error: 'Department not found' }, 404);
+    return c.json({ department });
+  });
+
+  router.delete('/tickets/departments/:id', requirePermission('tickets:write'), async c => {
+    const { workspace } = c.get('auth');
+    const deleted = await helpdeskStore.deleteDepartment(workspace.id, c.req.param('id'));
+    if (!deleted) return c.json({ error: 'Department not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  // ---- Canned Replies ----
+  router.get('/tickets/canned-replies', requirePermission('tickets:read'), async c => {
+    const { workspace } = c.get('auth');
+    const cannedReplies = await helpdeskStore.listCannedReplies(workspace.id, c.req.query('departmentId') || undefined);
+    return c.json({ cannedReplies });
+  });
+
+  router.post('/tickets/canned-replies', requirePermission('tickets:write'), async c => {
+    const parsed = createCannedReplySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid canned reply' }, 400);
+    const { workspace, user } = c.get('auth');
+    const cannedReply = await helpdeskStore.createCannedReply(workspace.id, { ...parsed.data, createdById: user.id });
+    return c.json({ cannedReply }, 201);
+  });
+
+  router.patch('/tickets/canned-replies/:id', requirePermission('tickets:write'), async c => {
+    const parsed = updateCannedReplySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid canned reply' }, 400);
+    const { workspace } = c.get('auth');
+    const cannedReply = await helpdeskStore.updateCannedReply(workspace.id, c.req.param('id'), parsed.data);
+    if (!cannedReply) return c.json({ error: 'Canned reply not found' }, 404);
+    return c.json({ cannedReply });
+  });
+
+  router.delete('/tickets/canned-replies/:id', requirePermission('tickets:write'), async c => {
+    const { workspace } = c.get('auth');
+    const deleted = await helpdeskStore.deleteCannedReply(workspace.id, c.req.param('id'));
+    if (!deleted) return c.json({ error: 'Canned reply not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  // ---- Email Piping Config ----
+  router.get('/tickets/email-piping', requirePermission('tickets:read'), async c => {
+    const { workspace } = c.get('auth');
+    const config = await helpdeskStore.getEmailPipingConfig(workspace.id);
+    return c.json({ config });
+  });
+
+  router.put('/tickets/email-piping', requirePermission('workspace:manage'), async c => {
+    const parsed = upsertEmailPipingConfigSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid email piping config' }, 400);
+    const { workspace } = c.get('auth');
+    const config = await helpdeskStore.saveEmailPipingConfig(workspace.id, parsed.data);
+    return c.json({ config });
+  });
+
+  // ---- Support Tickets ----
+  router.get('/tickets', requirePermission('tickets:read'), async c => {
+    const { workspace } = c.get('auth');
+    const tickets = await helpdeskStore.listTickets(workspace.id, {
+      customerId: c.req.query('customerId') || undefined,
+      status: c.req.query('status') || undefined,
+      priority: c.req.query('priority') || undefined,
+      departmentId: c.req.query('departmentId') || undefined,
+      assignedToId: c.req.query('assignedToId') || undefined,
+      search: c.req.query('q') || undefined,
+    });
+    return c.json({ tickets });
+  });
+
+  router.post('/tickets', requirePermission('tickets:write'), async c => {
+    const parsed = createStaffTicketSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid ticket payload' }, 400);
+    const { workspace } = c.get('auth');
+    const ticket = await helpdeskStore.createTicket({
+      workspaceId: workspace.id,
+      ...parsed.data,
+      source: 'staff',
+    });
+    if (notificationService) {
+      void notificationService.notifyTicket(workspace.id, 'ticket.created', {
+        ticketId: ticket.id,
+        ticketNumber: ticket.ticketNumber,
+        ticketSubject: ticket.subject,
+        customerId: ticket.customerId,
+        contactId: ticket.contactId,
+      });
+    }
+    return c.json({ ticket }, 201);
+  });
+
+  router.get('/tickets/:id', requirePermission('tickets:read'), async c => {
+    const { workspace } = c.get('auth');
+    const ticket = await helpdeskStore.getTicket(workspace.id, c.req.param('id'));
+    if (!ticket) return c.json({ error: 'Ticket not found' }, 404);
+    return c.json({ ticket });
+  });
+
+  router.patch('/tickets/:id', requirePermission('tickets:write'), async c => {
+    const parsed = updateStaffTicketSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid ticket update' }, 400);
+    const { workspace } = c.get('auth');
+    const ticket = await helpdeskStore.updateTicket(workspace.id, c.req.param('id'), parsed.data);
+    if (!ticket) return c.json({ error: 'Ticket not found' }, 404);
+    return c.json({ ticket });
+  });
+
+  // Backwards-compatible status endpoint from Phase 5
+  router.patch('/tickets/:id/status', requirePermission('tickets:write'), async c => {
+    const body = (await c.req.json().catch(() => ({}))) as { status?: string };
+    if (!body.status || !PORTAL_TICKET_STATUSES.includes(body.status as PortalTicketStatus)) {
+      return c.json({ error: 'Invalid ticket status' }, 400);
+    }
+    const { workspace } = c.get('auth');
+    const ticket = await helpdeskStore.updateTicket(workspace.id, c.req.param('id'), { status: body.status as PortalTicketStatus });
+    if (!ticket) return c.json({ error: 'Ticket not found' }, 404);
+    return c.json({ ticket });
+  });
+
+  router.post('/tickets/:id/replies', requirePermission('tickets:write'), async c => {
+    const parsed = createStaffTicketReplySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid reply' }, 400);
+    const { workspace, user } = c.get('auth');
+    const reply = await helpdeskStore.replyTicket({
+      workspaceId: workspace.id,
+      ticketId: c.req.param('id'),
+      authorType: 'staff',
+      authorUserId: user.id,
+      authorName: user.name,
+      body: parsed.data.body,
+      isInternal: parsed.data.isInternal,
+      source: 'staff',
+      nextStatus: parsed.data.nextStatus ?? (parsed.data.isInternal ? undefined : 'answered'),
+    });
+    if (!reply) return c.json({ error: 'Ticket not found' }, 404);
+
+    if (notificationService && !parsed.data.isInternal) {
+      const ticket = await helpdeskStore.getTicket(workspace.id, c.req.param('id'));
+      if (ticket) {
+        void notificationService.notifyTicket(workspace.id, 'ticket.replied', {
+          ticketId: ticket.id,
+          ticketNumber: ticket.ticketNumber,
+          ticketSubject: ticket.subject,
+          customerId: ticket.customerId,
+          contactId: ticket.contactId,
+          replyBody: parsed.data.body,
+        });
+      }
+    }
+
+    return c.json({ reply }, 201);
+  });
+
+  router.post('/tickets/:id/link-task', requirePermission('tickets:write'), async c => {
+    const parsed = createTicketLinkedTaskSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid task link request' }, 400);
+    const { workspace, user } = c.get('auth');
+    try {
+      const result = await helpdeskStore.createLinkedTask(workspace.id, c.req.param('id'), user.id, parsed.data);
+      return c.json(result, 201);
+    } catch (err) {
+      return handleHelpdeskError(c, err);
+    }
+  });
+
+  // ---- Knowledge Base (Staff Management) ----
+  router.get('/kb/categories', async c => {
+    const { workspace } = c.get('auth');
+    const vis = c.req.query('visibility') as KbVisibility | undefined;
+    const categories = await helpdeskStore.listKbCategories(workspace.id, vis === 'public' || vis === 'internal' ? vis : undefined);
+    return c.json({ categories });
+  });
+
+  router.post('/kb/categories', requirePermission('tickets:write'), async c => {
+    const parsed = createKbCategorySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid category' }, 400);
+    const { workspace } = c.get('auth');
+    const category = await helpdeskStore.createKbCategory(workspace.id, parsed.data);
+    return c.json({ category }, 201);
+  });
+
+  router.patch('/kb/categories/:id', requirePermission('tickets:write'), async c => {
+    const parsed = updateKbCategorySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid category update' }, 400);
+    const { workspace } = c.get('auth');
+    const category = await helpdeskStore.updateKbCategory(workspace.id, c.req.param('id'), parsed.data);
+    if (!category) return c.json({ error: 'Category not found' }, 404);
+    return c.json({ category });
+  });
+
+  router.delete('/kb/categories/:id', requirePermission('tickets:write'), async c => {
+    const { workspace } = c.get('auth');
+    const deleted = await helpdeskStore.deleteKbCategory(workspace.id, c.req.param('id'));
+    if (!deleted) return c.json({ error: 'Category not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  router.get('/kb/articles', async c => {
+    const { workspace } = c.get('auth');
+    const vis = c.req.query('visibility') as KbVisibility | undefined;
+    const status = c.req.query('status') as KbArticleStatus | undefined;
+    const articles = await helpdeskStore.listKbArticles(workspace.id, {
+      categoryId: c.req.query('categoryId') || undefined,
+      visibility: vis === 'public' || vis === 'internal' ? vis : undefined,
+      status: status === 'draft' || status === 'published' ? status : undefined,
+      search: c.req.query('q') || undefined,
+    });
+    return c.json({ articles });
+  });
+
+  router.post('/kb/articles', requirePermission('tickets:write'), async c => {
+    const parsed = createKbArticleSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid article' }, 400);
+    const { workspace, user } = c.get('auth');
+    const article = await helpdeskStore.createKbArticle(workspace.id, user.id, parsed.data);
+    return c.json({ article }, 201);
+  });
+
+  router.patch('/kb/articles/:id', requirePermission('tickets:write'), async c => {
+    const parsed = updateKbArticleSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid article update' }, 400);
+    const { workspace } = c.get('auth');
+    const article = await helpdeskStore.updateKbArticle(workspace.id, c.req.param('id'), parsed.data);
+    if (!article) return c.json({ error: 'Article not found' }, 404);
+    return c.json({ article });
+  });
+
+  router.delete('/kb/articles/:id', requirePermission('tickets:write'), async c => {
+    const { workspace } = c.get('auth');
+    const deleted = await helpdeskStore.deleteKbArticle(workspace.id, c.req.param('id'));
+    if (!deleted) return c.json({ error: 'Article not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  return router;
+}

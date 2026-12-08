@@ -1,0 +1,569 @@
+import { randomUUID } from 'node:crypto';
+import {
+  and,
+  desc,
+  emailProviderConfigs,
+  eq,
+  notificationDeliveryLogs,
+  notificationTemplates,
+  whatsappConfigs,
+  type DbClient,
+  type EmailProviderConfigRow,
+  type NotificationDeliveryLogRow,
+  type NotificationTemplateRow,
+  type WhatsappConfigRow,
+} from '@crm-studio/db';
+import {
+  DEFAULT_NOTIFICATION_TEMPLATES,
+  type EmailProviderType,
+  type NotificationChannel,
+  type NotificationDeliveryLogDto,
+  type NotificationDeliveryStatus,
+  type NotificationEventType,
+  type NotificationTemplateDto,
+} from '@crm-studio/shared';
+
+export interface StoredEmailConfig {
+  id: string;
+  workspaceId: string;
+  provider: EmailProviderType;
+  enabled: boolean;
+  fromName: string;
+  fromEmail: string;
+  replyTo: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpUser: string;
+  smtpPassEnc: string | null;
+  apiKeyEnc: string | null;
+  sesRegion: string;
+  sesAccessKeyId: string;
+  sesSecretAccessKeyEnc: string | null;
+  updatedAt: string;
+}
+
+export interface StoredWhatsappConfig {
+  id: string;
+  workspaceId: string;
+  enabled: boolean;
+  phoneNumberId: string;
+  wabaId: string;
+  apiVersion: string;
+  accessTokenEnc: string | null;
+  webhookVerifyTokenEnc: string | null;
+  appSecretEnc: string | null;
+  defaultLanguage: string;
+  sendPdfDocuments: boolean;
+  updatedAt: string;
+}
+
+export interface CreateDeliveryLogInput {
+  workspaceId: string;
+  customerId?: string | null;
+  contactId?: string | null;
+  channel: NotificationChannel;
+  provider: string;
+  eventType: NotificationEventType;
+  documentType?: string | null;
+  documentId?: string | null;
+  recipient: string;
+  subject: string;
+  bodyPreview: string;
+  status?: NotificationDeliveryStatus;
+  attachmentName?: string | null;
+  publicUrl?: string | null;
+  maxAttempts?: number;
+  payloadJson?: Record<string, unknown>;
+  metadataJson?: Record<string, unknown>;
+}
+
+export interface UpdateDeliveryLogInput {
+  status?: NotificationDeliveryStatus;
+  provider?: string;
+  providerMessageId?: string | null;
+  attempts?: number;
+  errorMessage?: string | null;
+  sentAt?: Date | null;
+  deliveredAt?: Date | null;
+  readAt?: Date | null;
+  failedAt?: Date | null;
+  metadataJson?: Record<string, unknown>;
+}
+
+export interface DeliveryLogWithPayload {
+  dto: NotificationDeliveryLogDto;
+  workspaceId: string;
+  payload: Record<string, unknown>;
+}
+
+export interface NotificationStore {
+  getEmailConfig(workspaceId: string): Promise<StoredEmailConfig | null>;
+  upsertEmailConfig(workspaceId: string, data: Omit<StoredEmailConfig, 'id' | 'workspaceId' | 'updatedAt'>): Promise<StoredEmailConfig>;
+
+  getWhatsappConfig(workspaceId: string): Promise<StoredWhatsappConfig | null>;
+  listAllWhatsappConfigs(): Promise<StoredWhatsappConfig[]>;
+  upsertWhatsappConfig(workspaceId: string, data: Omit<StoredWhatsappConfig, 'id' | 'workspaceId' | 'updatedAt'>): Promise<StoredWhatsappConfig>;
+
+  listTemplates(workspaceId: string): Promise<NotificationTemplateDto[]>;
+  getTemplate(workspaceId: string, eventType: NotificationEventType, channel: NotificationChannel): Promise<NotificationTemplateDto | null>;
+  upsertTemplate(
+    workspaceId: string,
+    data: Omit<NotificationTemplateDto, 'id' | 'updatedAt'>,
+  ): Promise<NotificationTemplateDto>;
+
+  createDeliveryLog(input: CreateDeliveryLogInput): Promise<DeliveryLogWithPayload>;
+  updateDeliveryLog(workspaceId: string, id: string, patch: UpdateDeliveryLogInput): Promise<DeliveryLogWithPayload | null>;
+  getDeliveryLog(workspaceId: string, id: string): Promise<DeliveryLogWithPayload | null>;
+  findDeliveryLogByProviderMessageId(providerMessageId: string): Promise<DeliveryLogWithPayload | null>;
+  listDeliveryLogs(
+    workspaceId: string,
+    filter?: { customerId?: string; channel?: NotificationChannel; status?: NotificationDeliveryStatus; limit?: number },
+  ): Promise<NotificationDeliveryLogDto[]>;
+}
+
+function mapEmailRow(r: EmailProviderConfigRow): StoredEmailConfig {
+  return {
+    id: r.id,
+    workspaceId: r.workspaceId,
+    provider: r.provider as EmailProviderType,
+    enabled: r.enabled,
+    fromName: r.fromName,
+    fromEmail: r.fromEmail,
+    replyTo: r.replyTo,
+    smtpHost: r.smtpHost,
+    smtpPort: r.smtpPort,
+    smtpSecure: r.smtpSecure,
+    smtpUser: r.smtpUser,
+    smtpPassEnc: r.smtpPassEnc,
+    apiKeyEnc: r.apiKeyEnc,
+    sesRegion: r.sesRegion,
+    sesAccessKeyId: r.sesAccessKeyId,
+    sesSecretAccessKeyEnc: r.sesSecretAccessKeyEnc,
+    updatedAt: r.updatedAt.toISOString(),
+  };
+}
+
+function mapWhatsappRow(r: WhatsappConfigRow): StoredWhatsappConfig {
+  return {
+    id: r.id,
+    workspaceId: r.workspaceId,
+    enabled: r.enabled,
+    phoneNumberId: r.phoneNumberId,
+    wabaId: r.wabaId,
+    apiVersion: r.apiVersion,
+    accessTokenEnc: r.accessTokenEnc,
+    webhookVerifyTokenEnc: r.webhookVerifyTokenEnc,
+    appSecretEnc: r.appSecretEnc,
+    defaultLanguage: r.defaultLanguage,
+    sendPdfDocuments: r.sendPdfDocuments,
+    updatedAt: r.updatedAt.toISOString(),
+  };
+}
+
+function mapTemplateRow(r: NotificationTemplateRow): NotificationTemplateDto {
+  return {
+    id: r.id,
+    eventType: r.eventType as NotificationEventType,
+    channel: r.channel as NotificationChannel,
+    name: r.name,
+    subject: r.subject,
+    bodyHtml: r.bodyHtml,
+    bodyText: r.bodyText,
+    whatsappTemplateName: r.whatsappTemplateName,
+    whatsappLanguage: r.whatsappLanguage,
+    whatsappCtaLabel: r.whatsappCtaLabel,
+    attachPdf: r.attachPdf,
+    isActive: r.isActive,
+    updatedAt: r.updatedAt.toISOString(),
+  };
+}
+
+function mapLogRow(r: NotificationDeliveryLogRow): DeliveryLogWithPayload {
+  return {
+    workspaceId: r.workspaceId,
+    payload: r.payloadJson ?? {},
+    dto: {
+      id: r.id,
+      customerId: r.customerId,
+      contactId: r.contactId,
+      channel: r.channel as NotificationChannel,
+      provider: r.provider,
+      eventType: r.eventType as NotificationEventType,
+      documentType: r.documentType,
+      documentId: r.documentId,
+      recipient: r.recipient,
+      subject: r.subject,
+      bodyPreview: r.bodyPreview,
+      status: r.status as NotificationDeliveryStatus,
+      providerMessageId: r.providerMessageId,
+      attachmentName: r.attachmentName,
+      publicUrl: r.publicUrl,
+      attempts: r.attempts,
+      maxAttempts: r.maxAttempts,
+      errorMessage: r.errorMessage,
+      sentAt: r.sentAt ? r.sentAt.toISOString() : null,
+      deliveredAt: r.deliveredAt ? r.deliveredAt.toISOString() : null,
+      readAt: r.readAt ? r.readAt.toISOString() : null,
+      failedAt: r.failedAt ? r.failedAt.toISOString() : null,
+      metadata: r.metadataJson ?? {},
+      createdAt: r.createdAt.toISOString(),
+      updatedAt: r.updatedAt.toISOString(),
+    },
+  };
+}
+
+export class MemoryNotificationStore implements NotificationStore {
+  private readonly emailConfigs = new Map<string, StoredEmailConfig>();
+  private readonly whatsappConfigs = new Map<string, StoredWhatsappConfig>();
+  private readonly templates = new Map<string, NotificationTemplateDto[]>();
+  private readonly logs = new Map<string, DeliveryLogWithPayload>();
+
+  private ensureDefaults(workspaceId: string): NotificationTemplateDto[] {
+    let list = this.templates.get(workspaceId);
+    if (!list) {
+      const now = new Date().toISOString();
+      list = DEFAULT_NOTIFICATION_TEMPLATES.map(seed => ({
+        id: randomUUID(),
+        ...seed,
+        isActive: true,
+        updatedAt: now,
+      }));
+      this.templates.set(workspaceId, list);
+    }
+    return list;
+  }
+
+  async getEmailConfig(workspaceId: string): Promise<StoredEmailConfig | null> {
+    return this.emailConfigs.get(workspaceId) ?? null;
+  }
+
+  async upsertEmailConfig(workspaceId: string, data: Omit<StoredEmailConfig, 'id' | 'workspaceId' | 'updatedAt'>): Promise<StoredEmailConfig> {
+    const existing = this.emailConfigs.get(workspaceId);
+    const saved: StoredEmailConfig = {
+      id: existing?.id ?? randomUUID(),
+      workspaceId,
+      ...data,
+      updatedAt: new Date().toISOString(),
+    };
+    this.emailConfigs.set(workspaceId, saved);
+    return saved;
+  }
+
+  async getWhatsappConfig(workspaceId: string): Promise<StoredWhatsappConfig | null> {
+    return this.whatsappConfigs.get(workspaceId) ?? null;
+  }
+
+  async listAllWhatsappConfigs(): Promise<StoredWhatsappConfig[]> {
+    return [...this.whatsappConfigs.values()];
+  }
+
+  async upsertWhatsappConfig(
+    workspaceId: string,
+    data: Omit<StoredWhatsappConfig, 'id' | 'workspaceId' | 'updatedAt'>,
+  ): Promise<StoredWhatsappConfig> {
+    const existing = this.whatsappConfigs.get(workspaceId);
+    const saved: StoredWhatsappConfig = {
+      id: existing?.id ?? randomUUID(),
+      workspaceId,
+      ...data,
+      updatedAt: new Date().toISOString(),
+    };
+    this.whatsappConfigs.set(workspaceId, saved);
+    return saved;
+  }
+
+  async listTemplates(workspaceId: string): Promise<NotificationTemplateDto[]> {
+    return [...this.ensureDefaults(workspaceId)];
+  }
+
+  async getTemplate(workspaceId: string, eventType: NotificationEventType, channel: NotificationChannel): Promise<NotificationTemplateDto | null> {
+    const list = this.ensureDefaults(workspaceId);
+    return list.find(t => t.eventType === eventType && t.channel === channel) ?? null;
+  }
+
+  async upsertTemplate(workspaceId: string, data: Omit<NotificationTemplateDto, 'id' | 'updatedAt'>): Promise<NotificationTemplateDto> {
+    const list = this.ensureDefaults(workspaceId);
+    const idx = list.findIndex(t => t.eventType === data.eventType && t.channel === data.channel);
+    const now = new Date().toISOString();
+    if (idx >= 0) {
+      const updated: NotificationTemplateDto = { ...data, id: list[idx]!.id, updatedAt: now };
+      list[idx] = updated;
+      return updated;
+    }
+    const created: NotificationTemplateDto = { ...data, id: randomUUID(), updatedAt: now };
+    list.push(created);
+    return created;
+  }
+
+  async createDeliveryLog(input: CreateDeliveryLogInput): Promise<DeliveryLogWithPayload> {
+    const now = new Date().toISOString();
+    const record: DeliveryLogWithPayload = {
+      workspaceId: input.workspaceId,
+      payload: input.payloadJson ?? {},
+      dto: {
+        id: randomUUID(),
+        customerId: input.customerId ?? null,
+        contactId: input.contactId ?? null,
+        channel: input.channel,
+        provider: input.provider,
+        eventType: input.eventType,
+        documentType: input.documentType ?? null,
+        documentId: input.documentId ?? null,
+        recipient: input.recipient,
+        subject: input.subject,
+        bodyPreview: input.bodyPreview,
+        status: input.status ?? 'queued',
+        providerMessageId: null,
+        attachmentName: input.attachmentName ?? null,
+        publicUrl: input.publicUrl ?? null,
+        attempts: 0,
+        maxAttempts: input.maxAttempts ?? 3,
+        errorMessage: null,
+        sentAt: null,
+        deliveredAt: null,
+        readAt: null,
+        failedAt: null,
+        metadata: input.metadataJson ?? {},
+        createdAt: now,
+        updatedAt: now,
+      },
+    };
+    this.logs.set(record.dto.id, record);
+    return record;
+  }
+
+  async updateDeliveryLog(workspaceId: string, id: string, patch: UpdateDeliveryLogInput): Promise<DeliveryLogWithPayload | null> {
+    const existing = this.logs.get(id);
+    if (!existing || existing.workspaceId !== workspaceId) return null;
+    const d = existing.dto;
+    if (patch.status !== undefined) d.status = patch.status;
+    if (patch.provider !== undefined) d.provider = patch.provider;
+    if (patch.providerMessageId !== undefined) d.providerMessageId = patch.providerMessageId;
+    if (patch.attempts !== undefined) d.attempts = patch.attempts;
+    if (patch.errorMessage !== undefined) d.errorMessage = patch.errorMessage;
+    if (patch.sentAt !== undefined) d.sentAt = patch.sentAt ? patch.sentAt.toISOString() : null;
+    if (patch.deliveredAt !== undefined) d.deliveredAt = patch.deliveredAt ? patch.deliveredAt.toISOString() : null;
+    if (patch.readAt !== undefined) d.readAt = patch.readAt ? patch.readAt.toISOString() : null;
+    if (patch.failedAt !== undefined) d.failedAt = patch.failedAt ? patch.failedAt.toISOString() : null;
+    if (patch.metadataJson !== undefined) d.metadata = { ...d.metadata, ...patch.metadataJson };
+    d.updatedAt = new Date().toISOString();
+    return existing;
+  }
+
+  async getDeliveryLog(workspaceId: string, id: string): Promise<DeliveryLogWithPayload | null> {
+    const rec = this.logs.get(id);
+    return rec && rec.workspaceId === workspaceId ? rec : null;
+  }
+
+  async findDeliveryLogByProviderMessageId(providerMessageId: string): Promise<DeliveryLogWithPayload | null> {
+    for (const rec of this.logs.values()) {
+      if (rec.dto.providerMessageId === providerMessageId) return rec;
+      if (rec.dto.metadata?.documentMessageId === providerMessageId) return rec;
+    }
+    return null;
+  }
+
+  async listDeliveryLogs(
+    workspaceId: string,
+    filter?: { customerId?: string; channel?: NotificationChannel; status?: NotificationDeliveryStatus; limit?: number },
+  ): Promise<NotificationDeliveryLogDto[]> {
+    const all = [...this.logs.values()]
+      .filter(r => r.workspaceId === workspaceId)
+      .filter(r => (!filter?.customerId ? true : r.dto.customerId === filter.customerId))
+      .filter(r => (!filter?.channel ? true : r.dto.channel === filter.channel))
+      .filter(r => (!filter?.status ? true : r.dto.status === filter.status))
+      .sort((a, b) => b.dto.createdAt.localeCompare(a.dto.createdAt))
+      .map(r => r.dto);
+    return filter?.limit ? all.slice(0, filter.limit) : all;
+  }
+}
+
+export class DrizzleNotificationStore implements NotificationStore {
+  constructor(private readonly db: DbClient) {}
+
+  async getEmailConfig(workspaceId: string): Promise<StoredEmailConfig | null> {
+    const [row] = await this.db.select().from(emailProviderConfigs).where(eq(emailProviderConfigs.workspaceId, workspaceId)).limit(1);
+    return row ? mapEmailRow(row) : null;
+  }
+
+  async upsertEmailConfig(workspaceId: string, data: Omit<StoredEmailConfig, 'id' | 'workspaceId' | 'updatedAt'>): Promise<StoredEmailConfig> {
+    const existing = await this.getEmailConfig(workspaceId);
+    if (existing) {
+      const [row] = await this.db
+        .update(emailProviderConfigs)
+        .set({ ...data, updatedAt: new Date() })
+        .where(eq(emailProviderConfigs.id, existing.id))
+        .returning();
+      return mapEmailRow(row!);
+    }
+    const [row] = await this.db
+      .insert(emailProviderConfigs)
+      .values({ workspaceId, ...data })
+      .returning();
+    return mapEmailRow(row!);
+  }
+
+  async getWhatsappConfig(workspaceId: string): Promise<StoredWhatsappConfig | null> {
+    const [row] = await this.db.select().from(whatsappConfigs).where(eq(whatsappConfigs.workspaceId, workspaceId)).limit(1);
+    return row ? mapWhatsappRow(row) : null;
+  }
+
+  async listAllWhatsappConfigs(): Promise<StoredWhatsappConfig[]> {
+    const rows = await this.db.select().from(whatsappConfigs);
+    return rows.map(mapWhatsappRow);
+  }
+
+  async upsertWhatsappConfig(
+    workspaceId: string,
+    data: Omit<StoredWhatsappConfig, 'id' | 'workspaceId' | 'updatedAt'>,
+  ): Promise<StoredWhatsappConfig> {
+    const existing = await this.getWhatsappConfig(workspaceId);
+    if (existing) {
+      const [row] = await this.db
+        .update(whatsappConfigs)
+        .set({ ...data, updatedAt: new Date() })
+        .where(eq(whatsappConfigs.id, existing.id))
+        .returning();
+      return mapWhatsappRow(row!);
+    }
+    const [row] = await this.db
+      .insert(whatsappConfigs)
+      .values({ workspaceId, ...data })
+      .returning();
+    return mapWhatsappRow(row!);
+  }
+
+  private async ensureDefaultTemplates(workspaceId: string): Promise<void> {
+    const existing = await this.db.select({ id: notificationTemplates.id }).from(notificationTemplates).where(eq(notificationTemplates.workspaceId, workspaceId)).limit(1);
+    if (existing.length > 0) return;
+    await this.db
+      .insert(notificationTemplates)
+      .values(
+        DEFAULT_NOTIFICATION_TEMPLATES.map(seed => ({
+          workspaceId,
+          ...seed,
+          isActive: true,
+        })),
+      )
+      .onConflictDoNothing();
+  }
+
+  async listTemplates(workspaceId: string): Promise<NotificationTemplateDto[]> {
+    await this.ensureDefaultTemplates(workspaceId);
+    const rows = await this.db.select().from(notificationTemplates).where(eq(notificationTemplates.workspaceId, workspaceId));
+    return rows.map(mapTemplateRow);
+  }
+
+  async getTemplate(workspaceId: string, eventType: NotificationEventType, channel: NotificationChannel): Promise<NotificationTemplateDto | null> {
+    await this.ensureDefaultTemplates(workspaceId);
+    const [row] = await this.db
+      .select()
+      .from(notificationTemplates)
+      .where(and(eq(notificationTemplates.workspaceId, workspaceId), eq(notificationTemplates.eventType, eventType), eq(notificationTemplates.channel, channel)))
+      .limit(1);
+    return row ? mapTemplateRow(row) : null;
+  }
+
+  async upsertTemplate(workspaceId: string, data: Omit<NotificationTemplateDto, 'id' | 'updatedAt'>): Promise<NotificationTemplateDto> {
+    const existing = await this.getTemplate(workspaceId, data.eventType, data.channel);
+    if (existing) {
+      const [row] = await this.db
+        .update(notificationTemplates)
+        .set({ ...data, updatedAt: new Date() })
+        .where(eq(notificationTemplates.id, existing.id))
+        .returning();
+      return mapTemplateRow(row!);
+    }
+    const [row] = await this.db
+      .insert(notificationTemplates)
+      .values({ workspaceId, ...data })
+      .returning();
+    return mapTemplateRow(row!);
+  }
+
+  async createDeliveryLog(input: CreateDeliveryLogInput): Promise<DeliveryLogWithPayload> {
+    const [row] = await this.db
+      .insert(notificationDeliveryLogs)
+      .values({
+        workspaceId: input.workspaceId,
+        customerId: input.customerId ?? null,
+        contactId: input.contactId ?? null,
+        channel: input.channel,
+        provider: input.provider,
+        eventType: input.eventType,
+        documentType: input.documentType ?? null,
+        documentId: input.documentId ?? null,
+        recipient: input.recipient,
+        subject: input.subject,
+        bodyPreview: input.bodyPreview,
+        status: input.status ?? 'queued',
+        attachmentName: input.attachmentName ?? null,
+        publicUrl: input.publicUrl ?? null,
+        maxAttempts: input.maxAttempts ?? 3,
+        payloadJson: input.payloadJson ?? {},
+        metadataJson: input.metadataJson ?? {},
+      })
+      .returning();
+    return mapLogRow(row!);
+  }
+
+  async updateDeliveryLog(workspaceId: string, id: string, patch: UpdateDeliveryLogInput): Promise<DeliveryLogWithPayload | null> {
+    const existing = await this.getDeliveryLog(workspaceId, id);
+    if (!existing) return null;
+    const [row] = await this.db
+      .update(notificationDeliveryLogs)
+      .set({
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.provider !== undefined ? { provider: patch.provider } : {}),
+        ...(patch.providerMessageId !== undefined ? { providerMessageId: patch.providerMessageId } : {}),
+        ...(patch.attempts !== undefined ? { attempts: patch.attempts } : {}),
+        ...(patch.errorMessage !== undefined ? { errorMessage: patch.errorMessage } : {}),
+        ...(patch.sentAt !== undefined ? { sentAt: patch.sentAt } : {}),
+        ...(patch.deliveredAt !== undefined ? { deliveredAt: patch.deliveredAt } : {}),
+        ...(patch.readAt !== undefined ? { readAt: patch.readAt } : {}),
+        ...(patch.failedAt !== undefined ? { failedAt: patch.failedAt } : {}),
+        ...(patch.metadataJson !== undefined ? { metadataJson: { ...existing.dto.metadata, ...patch.metadataJson } } : {}),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(notificationDeliveryLogs.workspaceId, workspaceId), eq(notificationDeliveryLogs.id, id)))
+      .returning();
+    return row ? mapLogRow(row) : null;
+  }
+
+  async getDeliveryLog(workspaceId: string, id: string): Promise<DeliveryLogWithPayload | null> {
+    const [row] = await this.db
+      .select()
+      .from(notificationDeliveryLogs)
+      .where(and(eq(notificationDeliveryLogs.workspaceId, workspaceId), eq(notificationDeliveryLogs.id, id)))
+      .limit(1);
+    return row ? mapLogRow(row) : null;
+  }
+
+  async findDeliveryLogByProviderMessageId(providerMessageId: string): Promise<DeliveryLogWithPayload | null> {
+    const [row] = await this.db
+      .select()
+      .from(notificationDeliveryLogs)
+      .where(eq(notificationDeliveryLogs.providerMessageId, providerMessageId))
+      .limit(1);
+    return row ? mapLogRow(row) : null;
+  }
+
+  async listDeliveryLogs(
+    workspaceId: string,
+    filter?: { customerId?: string; channel?: NotificationChannel; status?: NotificationDeliveryStatus; limit?: number },
+  ): Promise<NotificationDeliveryLogDto[]> {
+    const conds = [eq(notificationDeliveryLogs.workspaceId, workspaceId)];
+    if (filter?.customerId) conds.push(eq(notificationDeliveryLogs.customerId, filter.customerId));
+    if (filter?.channel) conds.push(eq(notificationDeliveryLogs.channel, filter.channel));
+    if (filter?.status) conds.push(eq(notificationDeliveryLogs.status, filter.status));
+    const q = this.db
+      .select()
+      .from(notificationDeliveryLogs)
+      .where(and(...conds))
+      .orderBy(desc(notificationDeliveryLogs.createdAt))
+      .limit(filter?.limit ?? 100);
+    const rows = await q;
+    return rows.map(r => mapLogRow(r).dto);
+  }
+}

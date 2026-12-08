@@ -6,14 +6,12 @@ import {
   createPortalTicketSchema,
   createProjectDiscussionSchema,
   normalizeProjectPortalVisibility,
-  PORTAL_TICKET_STATUSES,
   portalLoginSchema,
   portalMagicLinkRequestSchema,
   portalMagicLinkVerifySchema,
   updateContactPortalAccessSchema,
   updateProjectPortalVisibilitySchema,
   type PortalSessionPayload,
-  type PortalTicketStatus,
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { createRequireAuth, extractSessionToken, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
@@ -130,44 +128,6 @@ export function createStaffPortalManagementRoutes(
       visibleToClient: parsed.data.visibleToClient,
     });
     return c.json({ discussion }, 201);
-  });
-
-  // Staff access to client support tickets (for Customer 360° & Helpdesk continuity)
-  router.get('/tickets', requirePermission('tickets:read'), async c => {
-    const auth = c.get('auth');
-    const tickets = await engagementStore.listPortalTickets(auth.workspace.id, {
-      customerId: c.req.query('customerId') || undefined,
-      status: c.req.query('status') || undefined,
-    });
-    return c.json({ tickets });
-  });
-
-  router.post('/tickets/:id/replies', requirePermission('tickets:write'), async c => {
-    const parsed = createPortalTicketReplySchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid reply' }, 400);
-    const auth = c.get('auth');
-    const reply = await engagementStore.replyPortalTicket({
-      workspaceId: auth.workspace.id,
-      ticketId: c.req.param('id'),
-      authorType: 'staff',
-      authorUserId: auth.user.id,
-      authorName: auth.user.name,
-      body: parsed.data.body,
-      nextStatus: 'answered',
-    });
-    if (!reply) return c.json({ error: 'Ticket not found' }, 404);
-    return c.json({ reply }, 201);
-  });
-
-  router.patch('/tickets/:id/status', requirePermission('tickets:write'), async c => {
-    const body = (await c.req.json().catch(() => ({}))) as { status?: string };
-    if (!body.status || !PORTAL_TICKET_STATUSES.includes(body.status as PortalTicketStatus)) {
-      return c.json({ error: 'Invalid ticket status' }, 400);
-    }
-    const auth = c.get('auth');
-    const ticket = await engagementStore.updatePortalTicketStatus(auth.workspace.id, c.req.param('id'), body.status as PortalTicketStatus);
-    if (!ticket) return c.json({ error: 'Ticket not found' }, 404);
-    return c.json({ ticket });
   });
 
   return router;

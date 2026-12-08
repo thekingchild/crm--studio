@@ -19,6 +19,7 @@ import type { Env } from '../config/env.js';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import { EngagementError, type EngagementStore } from '../services/engagement-store.js';
+import type { NotificationService } from '../services/notification-service.js';
 import type { PdfService } from '../services/pdf-service.js';
 
 function handleEngagementError(c: Context, err: unknown) {
@@ -33,7 +34,13 @@ function getClientIp(c: Context): string | undefined {
   return c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || undefined;
 }
 
-export function createEngagementRoutes(authService: AuthService, store: EngagementStore, pdfService: PdfService, env: Env) {
+export function createEngagementRoutes(
+  authService: AuthService,
+  store: EngagementStore,
+  pdfService: PdfService,
+  env: Env,
+  notificationService?: NotificationService,
+) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
 
@@ -126,7 +133,8 @@ export function createEngagementRoutes(authService: AuthService, store: Engageme
     const auth = c.get('auth');
     const proposal = await store.sendProposal(auth.workspace.id, c.req.param('id'), auth.user.id);
     if (!proposal) return c.json({ error: 'Proposal not found' }, 404);
-    return c.json({ proposal });
+    const deliveries = notificationService ? await notificationService.notifyProposal(auth.workspace.id, proposal.id) : [];
+    return c.json({ proposal, deliveries });
   });
 
   router.post('/proposals/:id/duplicate', requirePermission('proposals:write'), async c => {
@@ -268,7 +276,8 @@ export function createEngagementRoutes(authService: AuthService, store: Engageme
     const auth = c.get('auth');
     const contract = await store.sendContract(auth.workspace.id, c.req.param('id'), auth.user.id);
     if (!contract) return c.json({ error: 'Contract not found' }, 404);
-    return c.json({ contract });
+    const deliveries = notificationService ? await notificationService.notifyContract(auth.workspace.id, contract.id) : [];
+    return c.json({ contract, deliveries });
   });
 
   router.post('/contracts/:id/countersign', requirePermission('contracts:write'), async c => {

@@ -8,9 +8,11 @@ import {
   renderHtmlToPdf,
   renderPaymentReceiptHtml,
   renderProposalHtml,
+  renderReportHtml,
   type PdfContractRenderInput,
   type PdfPaymentReceiptRenderInput,
   type PdfProposalRenderInput,
+  type PdfReportRenderInput,
 } from '@crm-studio/pdf-templates';
 import type { PaperSize, PdfTemplateKey } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
@@ -227,5 +229,17 @@ export class PdfService {
     }
 
     return { bytes, cacheHit: false, filename, cacheKey };
+  }
+
+  renderReportHtml(input: PdfReportRenderInput): string {
+    return renderReportHtml(input);
+  }
+
+  async renderReportPdf(input: PdfReportRenderInput, filenameBase: string): Promise<{ bytes: Uint8Array; filename: string }> {
+    const html = this.renderReportHtml(input);
+    const dims = getPaperDimensions('A4');
+    const bytes = await this.renderer({ html, paperWidth: dims.paperWidth, paperHeight: dims.paperHeight });
+    const safeName = filenameBase.replace(/[^a-zA-Z0-9._-]/g, '_');
+    return { bytes, filename: `${safeName}.pdf` };
   }
 }

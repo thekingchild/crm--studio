@@ -1,3 +1,4 @@
+import { createDecipheriv, createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Queue, Worker, type Job } from 'bullmq';
@@ -8,12 +9,15 @@ import {
   contractRenewalAlerts,
   contracts,
   createDb,
+  emailProviderConfigs,
   eq,
   inArray,
   invoices,
   lt,
   lte,
+  notificationDeliveryLogs,
   recurringInvoices,
+  whatsappConfigs,
   type DbClient,
 } from '@crm-studio/db';
 import { getPaperDimensions, renderBillingDocumentHtml, renderHtmlToPdf, type PdfDocumentRenderInput } from '@crm-studio/pdf-templates';
@@ -185,12 +189,221 @@ export async function processPdfRenderJob(
   return { cachePath, bytes: bytes.byteLength };
 }
 
+export interface NotificationJobData {
+  workspaceId: string;
+  logId: string;
+}
+
+function decryptSecretWorker(ciphertext: string | null, encryptionKey: string): string {
+  if (!ciphertext) return '';
+  try {
+    const parts = ciphertext.split(':');
+    if (parts.length !== 4 || parts[0] !== 'aes256gcm') return '';
+    const [, ivB64, tagB64, dataB64] = parts;
+    const key = createHash('sha256').update(encryptionKey).digest();
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64!, 'base64url'));
+    decipher.setAuthTag(Buffer.from(tagB64!, 'base64url'));
+    return Buffer.concat([decipher.update(Buffer.from(dataB64!, 'base64url')), decipher.final()]).toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+export async function processEmailNotificationJob(
+  db: DbClient,
+  data: NotificationJobData,
+  encryptionKey: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ status: string; providerMessageId?: string | null; error?: string }> {
+  const [log] = await db
+    .select()
+    .from(notificationDeliveryLogs)
+    .where(and(eq(notificationDeliveryLogs.workspaceId, data.workspaceId), eq(notificationDeliveryLogs.id, data.logId)))
+    .limit(1);
+  if (!log) return { status: 'not_found' };
+
+  const [cfg] = await db.select().from(emailProviderConfigs).where(eq(emailProviderConfigs.workspaceId, data.workspaceId)).limit(1);
+  const attempts = log.attempts + 1;
+  if (!cfg || !cfg.enabled) {
+    await db
+      .update(notificationDeliveryLogs)
+      .set({ status: 'failed', attempts, errorMessage: 'Email provider is not enabled', failedAt: new Date(), updatedAt: new Date() })
+      .where(eq(notificationDeliveryLogs.id, log.id));
+    return { status: 'failed', error: 'Email provider is not enabled' };
+  }
+
+  const payload = (log.payloadJson ?? {}) as {
+    to?: string;
+    subject?: string;
+    html?: string;
+    text?: string;
+    attachmentFilename?: string | null;
+    attachmentBase64?: string | null;
+    attachmentContentType?: string | null;
+  };
+
+  try {
+    let providerMessageId = `worker_email_${Date.now()}`;
+    if (cfg.provider === 'resend') {
+      const apiKey = decryptSecretWorker(cfg.apiKeyEnc, encryptionKey);
+      const res = await fetchImpl('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          from: `${cfg.fromName} <${cfg.fromEmail}>`,
+          to: [payload.to || log.recipient],
+          subject: payload.subject || log.subject,
+          html: payload.html || log.bodyPreview,
+          text: payload.text || log.bodyPreview,
+          attachments:
+            payload.attachmentFilename && payload.attachmentBase64
+              ? [{ filename: payload.attachmentFilename, content: payload.attachmentBase64, content_type: payload.attachmentContentType || 'application/pdf' }]
+              : [],
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
+      if (!res.ok) throw new Error(json.message || `Resend HTTP ${res.status}`);
+      if (json.id) providerMessageId = json.id;
+    } else if (cfg.provider === 'postmark') {
+      const apiKey = decryptSecretWorker(cfg.apiKeyEnc, encryptionKey);
+      const res = await fetchImpl('https://api.postmarkapp.com/email', {
+        method: 'POST',
+        headers: { 'X-Postmark-Server-Token': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          From: `${cfg.fromName} <${cfg.fromEmail}>`,
+          To: payload.to || log.recipient,
+          Subject: payload.subject || log.subject,
+          HtmlBody: payload.html || log.bodyPreview,
+          TextBody: payload.text || log.bodyPreview,
+          Attachments:
+            payload.attachmentFilename && payload.attachmentBase64
+              ? [{ Name: payload.attachmentFilename, Content: payload.attachmentBase64, ContentType: payload.attachmentContentType || 'application/pdf' }]
+              : [],
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { MessageID?: string; Message?: string };
+      if (!res.ok) throw new Error(json.Message || `Postmark HTTP ${res.status}`);
+      if (json.MessageID) providerMessageId = json.MessageID;
+    }
+
+    await db
+      .update(notificationDeliveryLogs)
+      .set({
+        status: 'sent',
+        provider: cfg.provider,
+        providerMessageId,
+        attempts,
+        errorMessage: null,
+        sentAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(notificationDeliveryLogs.id, log.id));
+    return { status: 'sent', providerMessageId };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await db
+      .update(notificationDeliveryLogs)
+      .set({ status: 'failed', attempts, errorMessage: msg, failedAt: new Date(), updatedAt: new Date() })
+      .where(eq(notificationDeliveryLogs.id, log.id));
+    throw err;
+  }
+}
+
+export async function processWhatsappNotificationJob(
+  db: DbClient,
+  data: NotificationJobData,
+  encryptionKey: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ status: string; providerMessageId?: string | null; error?: string }> {
+  const [log] = await db
+    .select()
+    .from(notificationDeliveryLogs)
+    .where(and(eq(notificationDeliveryLogs.workspaceId, data.workspaceId), eq(notificationDeliveryLogs.id, data.logId)))
+    .limit(1);
+  if (!log) return { status: 'not_found' };
+
+  const [cfg] = await db.select().from(whatsappConfigs).where(eq(whatsappConfigs.workspaceId, data.workspaceId)).limit(1);
+  const attempts = log.attempts + 1;
+  if (!cfg || !cfg.enabled) {
+    await db
+      .update(notificationDeliveryLogs)
+      .set({ status: 'failed', attempts, errorMessage: 'Meta WhatsApp Cloud API is not enabled', failedAt: new Date(), updatedAt: new Date() })
+      .where(eq(notificationDeliveryLogs.id, log.id));
+    return { status: 'failed', error: 'Meta WhatsApp Cloud API is not enabled' };
+  }
+
+  const accessToken = decryptSecretWorker(cfg.accessTokenEnc, encryptionKey);
+  const payload = (log.payloadJson ?? {}) as {
+    toPhone?: string;
+    templateName?: string;
+    languageCode?: string;
+    bodyParams?: string[];
+    ctaUrl?: string;
+    fallbackText?: string;
+  };
+
+  try {
+    const to = (payload.toPhone || log.recipient).replace(/[^\d]/g, '');
+    const version = cfg.apiVersion || 'v21.0';
+    const url = `https://graph.facebook.com/${version}/${encodeURIComponent(cfg.phoneNumberId)}/messages`;
+    const body = payload.templateName
+      ? {
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to,
+          type: 'template',
+          template: {
+            name: payload.templateName,
+            language: { code: payload.languageCode || cfg.defaultLanguage || 'en_US' },
+            components: [
+              ...(payload.bodyParams?.length
+                ? [{ type: 'body', parameters: payload.bodyParams.map(text => ({ type: 'text', text })) }]
+                : []),
+              ...(payload.ctaUrl
+                ? [{ type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: payload.ctaUrl.replace(/^https?:\/\/[^/]+/, '') || payload.ctaUrl }] }]
+                : []),
+            ],
+          },
+        }
+      : {
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to,
+          type: 'text',
+          text: { preview_url: Boolean(payload.ctaUrl), body: payload.fallbackText || log.bodyPreview },
+        };
+
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const json = (await res.json().catch(() => ({}))) as { messages?: Array<{ id?: string }>; error?: { message?: string } };
+    if (!res.ok) throw new Error(json.error?.message || `Meta WhatsApp HTTP ${res.status}`);
+    const providerMessageId = json.messages?.[0]?.id || `wamid_${Date.now()}`;
+
+    await db
+      .update(notificationDeliveryLogs)
+      .set({ status: 'sent', provider: 'meta_whatsapp', providerMessageId, attempts, errorMessage: null, sentAt: new Date(), updatedAt: new Date() })
+      .where(eq(notificationDeliveryLogs.id, log.id));
+    return { status: 'sent', providerMessageId };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await db
+      .update(notificationDeliveryLogs)
+      .set({ status: 'failed', attempts, errorMessage: msg, failedAt: new Date(), updatedAt: new Date() })
+      .where(eq(notificationDeliveryLogs.id, log.id));
+    throw err;
+  }
+}
+
 export function startWorkers() {
   const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
   const databaseUrl = process.env.DATABASE_URL || 'postgresql://crmstudio:crmstudio_dev_pass@localhost:5432/crmstudio';
   const gotenbergUrl = process.env.GOTENBERG_URL || 'http://localhost:3000';
   const storageLocalDir = process.env.STORAGE_LOCAL_DIR || './data/storage';
   const apiUrl = process.env.APP_URL || 'http://localhost:4000';
+  const encryptionKey = process.env.ENCRYPTION_KEY || 'dev-encryption-key-change-in-production';
 
   const connection = new Redis(redisUrl, { maxRetriesPerRequest: null });
   const { db, queryClient } = createDb(databaseUrl);
@@ -222,6 +435,16 @@ export function startWorkers() {
 
     if (queueName === QUEUE_NAMES.PDF && job.name === 'pdf:render-document') {
       const res = await processPdfRenderJob(job.data as PdfRenderJobData, gotenbergUrl, storageLocalDir);
+      return { processedAt: new Date().toISOString(), ...res };
+    }
+
+    if (queueName === QUEUE_NAMES.EMAIL && (job.name === 'email:send' || job.name === 'email:retry')) {
+      const res = await processEmailNotificationJob(db, job.data as NotificationJobData, encryptionKey);
+      return { processedAt: new Date().toISOString(), ...res };
+    }
+
+    if (queueName === QUEUE_NAMES.WHATSAPP && (job.name === 'whatsapp:send' || job.name === 'whatsapp:retry')) {
+      const res = await processWhatsappNotificationJob(db, job.data as NotificationJobData, encryptionKey);
       return { processedAt: new Date().toISOString(), ...res };
     }
 

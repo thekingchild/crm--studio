@@ -63,6 +63,16 @@ describe('CRM Studio Drizzle core schema', () => {
       schema.projectDiscussions,
       schema.portalTickets,
       schema.portalTicketReplies,
+      schema.emailProviderConfigs,
+      schema.whatsappConfigs,
+      schema.notificationTemplates,
+      schema.notificationDeliveryLogs,
+      schema.ticketDepartments,
+      schema.cannedReplies,
+      schema.emailPipingConfigs,
+      schema.kbCategories,
+      schema.kbArticles,
+      schema.kbArticleVotes,
     ];
 
     const names = tables.map(t => getTableConfig(t).name);
@@ -125,6 +135,16 @@ describe('CRM Studio Drizzle core schema', () => {
       'project_discussions',
       'portal_tickets',
       'portal_ticket_replies',
+      'email_provider_configs',
+      'whatsapp_configs',
+      'notification_templates',
+      'notification_delivery_logs',
+      'ticket_departments',
+      'canned_replies',
+      'email_piping_configs',
+      'kb_categories',
+      'kb_articles',
+      'kb_article_votes',
     ]);
   });
 
@@ -182,6 +202,16 @@ describe('CRM Studio Drizzle core schema', () => {
       schema.projectDiscussions,
       schema.portalTickets,
       schema.portalTicketReplies,
+      schema.emailProviderConfigs,
+      schema.whatsappConfigs,
+      schema.notificationTemplates,
+      schema.notificationDeliveryLogs,
+      schema.ticketDepartments,
+      schema.cannedReplies,
+      schema.emailPipingConfigs,
+      schema.kbCategories,
+      schema.kbArticles,
+      schema.kbArticleVotes,
     ];
 
     for (const table of scopedTables) {

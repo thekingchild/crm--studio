@@ -20,6 +20,8 @@ import { generateOpaqueToken, hashPassword, sha256Hex, verifyPassword } from '..
 import type { BillingStore } from './billing-store.js';
 import type { CrmStore } from './crm-store.js';
 import { EngagementError, type EngagementStore } from './engagement-store.js';
+import type { HelpdeskStore } from './helpdesk-store.js';
+import type { NotificationService } from './notification-service.js';
 import type { PaymentService } from './payment-service.js';
 import type { PmStore } from './pm-store.js';
 
@@ -34,6 +36,8 @@ export class PortalService {
     private readonly pmStore: PmStore,
     private readonly billingStore: BillingStore,
     private readonly paymentService: PaymentService,
+    private readonly helpdeskStore?: HelpdeskStore,
+    private readonly notificationService?: NotificationService,
   ) {}
 
   private async buildSessionPayload(workspaceId: string, contactId: string): Promise<PortalSessionPayload | null> {
@@ -133,6 +137,24 @@ export class PortalService {
       expiresAt: new Date(Date.now() + PORTAL_MAGIC_LINK_TTL_MS),
     });
     const magicUrl = `${appUrl.replace(/\/$/, '')}/portal?magic_token=${encodeURIComponent(rawToken)}`;
+    if (this.notificationService) {
+      const boot = await this.pmStore.getBootstrap(record.workspaceId, '').catch(() => null);
+      void this.notificationService.dispatch({
+        workspaceId: record.workspaceId,
+        eventType: 'portal.magic_link',
+        channels: ['email'],
+        customerId: record.contact.customerId,
+        contactId: record.contact.id,
+        recipientEmail: record.contact.email,
+        publicUrl: magicUrl,
+        attachPdf: false,
+        variables: {
+          workspace_name: boot?.workspace.name || 'CRM Studio',
+          contact_name: `${record.contact.firstName} ${record.contact.lastName}`.trim() || record.contact.email,
+          public_url: magicUrl,
+        },
+      });
+    }
     return { sent: true, magicToken: rawToken, magicUrl };
   }
 
@@ -219,7 +241,11 @@ export class PortalService {
       perms.invoices ? this.billingStore.listInvoices(wsId, { customerId: custId }) : Promise.resolve([]),
       perms.credit_notes ? this.billingStore.listCreditNotes(wsId, { customerId: custId }) : Promise.resolve([]),
       perms.contracts ? this.engagementStore.listContracts(wsId, { customerId: custId }) : Promise.resolve([]),
-      perms.tickets ? this.engagementStore.listPortalTickets(wsId, { customerId: custId }) : Promise.resolve([]),
+      perms.tickets
+        ? this.helpdeskStore
+          ? this.helpdeskStore.listTickets(wsId, { customerId: custId, excludeInternalReplies: true })
+          : this.engagementStore.listPortalTickets(wsId, { customerId: custId })
+        : Promise.resolve([]),
     ]);
 
     const visibleProjects = (boot?.projects ?? []).filter(
@@ -383,6 +409,9 @@ export class PortalService {
 
   async listTickets(session: PortalSessionPayload): Promise<PortalTicketDto[]> {
     this.assertPermission(session, 'tickets');
+    if (this.helpdeskStore) {
+      return this.helpdeskStore.listTickets(session.workspace.id, { customerId: session.customer.id, excludeInternalReplies: true });
+    }
     return this.engagementStore.listPortalTickets(session.workspace.id, { customerId: session.customer.id });
   }
 
@@ -391,6 +420,29 @@ export class PortalService {
     input: { subject: string; department: string; priority: PortalTicketPriority; projectId?: string | null; description: string },
   ): Promise<PortalTicketDto> {
     this.assertPermission(session, 'tickets');
+    if (this.helpdeskStore) {
+      const created = await this.helpdeskStore.createTicket({
+        workspaceId: session.workspace.id,
+        customerId: session.customer.id,
+        contactId: session.contact.id,
+        projectId: input.projectId ?? null,
+        subject: input.subject,
+        department: input.department,
+        priority: input.priority,
+        description: input.description,
+        source: 'portal',
+      });
+      if (this.notificationService) {
+        void this.notificationService.notifyTicket(session.workspace.id, 'ticket.created', {
+          ticketId: created.id,
+          ticketNumber: created.ticketNumber,
+          ticketSubject: created.subject,
+          customerId: created.customerId,
+          contactId: created.contactId,
+        });
+      }
+      return created;
+    }
     return this.engagementStore.createPortalTicket({
       workspaceId: session.workspace.id,
       customerId: session.customer.id,
@@ -405,6 +457,24 @@ export class PortalService {
 
   async replyTicket(session: PortalSessionPayload, ticketId: string, body: string): Promise<PortalTicketReplyDto> {
     this.assertPermission(session, 'tickets');
+    if (this.helpdeskStore) {
+      const ticket = await this.helpdeskStore.getTicket(session.workspace.id, ticketId, { excludeInternalReplies: true });
+      if (!ticket || ticket.customerId !== session.customer.id) {
+        throw new EngagementError(404, 'TICKET_NOT_FOUND', 'Ticket not found');
+      }
+      const reply = await this.helpdeskStore.replyTicket({
+        workspaceId: session.workspace.id,
+        ticketId,
+        authorType: 'client',
+        authorContactId: session.contact.id,
+        authorName: session.contact.fullName,
+        body,
+        isInternal: false,
+        source: 'portal',
+      });
+      if (!reply) throw new EngagementError(404, 'TICKET_NOT_FOUND', 'Ticket not found');
+      return reply;
+    }
     const ticket = await this.engagementStore.getPortalTicket(session.workspace.id, ticketId);
     if (!ticket || ticket.customerId !== session.customer.id) {
       throw new EngagementError(404, 'TICKET_NOT_FOUND', 'Ticket not found');

@@ -412,6 +412,9 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
               <LifeBuoy size={16} /> <span>Support Tickets</span>
             </button>
           )}
+          <a href="/kb" target="_blank" rel="noreferrer" className="sitem">
+            <ExternalLink size={16} /> <span>Knowledge Base</span>
+          </a>
         </div>
 
         <div className="side-bot">

@@ -42,6 +42,7 @@ import {
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { BillingSettingsSection } from '../billing/BillingSettingsSection.js';
+import { NotificationSettingsSection } from '../notifications/NotificationSettingsSection.js';
 import { PaymentSettingsSection } from '../payments/PaymentSettingsSection.js';
 import type { ActiveModal } from './Modals.js';
 import { ListView, TableView } from './ProjectViews.js';
@@ -753,7 +754,7 @@ export function SettingsPage({
   const { session, can, refresh } = useAuth();
   const { toast } = useToast();
   const mut = usePmMutations();
-  const [sec, setSec] = useState<'workspace' | 'appearance' | 'security' | 'billing' | 'integrations'>('workspace');
+  const [sec, setSec] = useState<'workspace' | 'appearance' | 'security' | 'billing' | 'integrations' | 'notifications'>('workspace');
 
   // Workspace form
   const [wsName, setWsName] = useState(data.workspace.name);
@@ -827,7 +828,10 @@ export function SettingsPage({
           <Receipt size={15} /> Numbering & PDF
         </button>
         <button type="button" className={`sitem ${sec === 'integrations' ? 'on' : ''}`} onClick={() => setSec('integrations')}>
-          <CreditCard size={15} /> Payments & WhatsApp
+          <CreditCard size={15} /> Payments & Gateways
+        </button>
+        <button type="button" className={`sitem ${sec === 'notifications' ? 'on' : ''}`} onClick={() => setSec('notifications')}>
+          <Bell size={15} /> Email & WhatsApp
         </button>
       </nav>
 
@@ -968,6 +972,8 @@ export function SettingsPage({
           {sec === 'billing' && <BillingSettingsSection />}
 
           {sec === 'integrations' && <PaymentSettingsSection />}
+
+          {sec === 'notifications' && <NotificationSettingsSection />}
         </div>
       </div>
     </div>

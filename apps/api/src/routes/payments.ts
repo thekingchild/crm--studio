@@ -18,6 +18,7 @@ import type { Env } from '../config/env.js';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import { BillingError } from '../services/billing-store.js';
+import type { NotificationService } from '../services/notification-service.js';
 import { PaymentError, PaymentGatewayError, type PaymentService } from '../services/payment-service.js';
 import type { PdfService } from '../services/pdf-service.js';
 
@@ -118,7 +119,13 @@ export function createPublicPaymentRoutes(paymentService: PaymentService, pdfSer
   return router;
 }
 
-export function createPaymentRoutes(authService: AuthService, paymentService: PaymentService, pdfService: PdfService, env: Env) {
+export function createPaymentRoutes(
+  authService: AuthService,
+  paymentService: PaymentService,
+  pdfService: PdfService,
+  env: Env,
+  notificationService?: NotificationService,
+) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
 
@@ -213,6 +220,9 @@ export function createPaymentRoutes(authService: AuthService, paymentService: Pa
       const { user, workspace } = c.get('auth');
       const body = recordManualPaymentSchema.parse(await c.req.json());
       const res = await paymentService.recordManualPayment(workspace.id, user.id, body, env.APP_URL);
+      if (notificationService && res.payment.status === 'succeeded') {
+        await notificationService.notifyPaymentReceipt(workspace.id, res.payment.id);
+      }
       return c.json(res, 201);
     } catch (err) {
       return handlePaymentError(c, err);
@@ -231,6 +241,9 @@ export function createPaymentRoutes(authService: AuthService, paymentService: Pa
       const { user, workspace } = c.get('auth');
       const body = approveOfflinePaymentSchema.parse(await c.req.json().catch(() => ({})));
       const res = await paymentService.approveOfflinePayment(workspace.id, c.req.param('id'), user.id, body.notes, env.APP_URL);
+      if (notificationService && res.payment.status === 'succeeded') {
+        await notificationService.notifyPaymentReceipt(workspace.id, res.payment.id);
+      }
       return c.json(res);
     } catch (err) {
       return handlePaymentError(c, err);

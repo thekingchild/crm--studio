@@ -5,5 +5,6 @@ export * from './crm.js';
 export * from './engagement.js';
 export * from './money.js';
 export * from './numbering.js';
+export * from './operations.js';
 export * from './payments.js';
 export * from './pm.js';

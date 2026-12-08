@@ -1,7 +1,9 @@
 import {
   Activity,
   Archive,
+  BarChart3,
   Bell,
+  BookOpen,
   Building2,
   Calendar,
   ChartGantt,
@@ -17,6 +19,7 @@ import {
   House,
   Inbox,
   LayoutDashboard,
+  LifeBuoy,
   List,
   ListChecks,
   LogOut,
@@ -50,8 +53,11 @@ import { ContractsPage } from './features/engagement/ContractsPage.js';
 import { ProposalsPage } from './features/engagement/ProposalsPage.js';
 import { PublicContractPage } from './features/engagement/PublicContractPage.js';
 import { PublicProposalPage } from './features/engagement/PublicProposalPage.js';
+import { HelpdeskPage } from './features/helpdesk/HelpdeskPage.js';
+import { PublicKbPage } from './features/helpdesk/PublicKbPage.js';
 import { PaymentsPage } from './features/payments/PaymentsPage.js';
 import { PortalApp } from './features/portal/PortalApp.js';
+import { ReportsPage } from './features/reports/ReportsPage.js';
 import { CommandPalette, Modals, type ActiveModal } from './features/pm/Modals.js';
 import {
   ACCENT_SWATCHES,
@@ -98,6 +104,9 @@ const ROUTE_TITLES: Record<string, string> = {
   invoices: 'Invoices & Credits',
   payments: 'Payments',
   expenses: 'Expenses',
+  helpdesk: 'Helpdesk',
+  kb: 'Knowledge Base',
+  reports: 'Reports & Analytics',
 };
 
 function WorkspaceShell({
@@ -243,6 +252,24 @@ function WorkspaceShell({
                 <button type="button" className={`sitem ${nav.route === 'expenses' ? 'on' : ''}`} onClick={() => go('expenses')}>
                   <Wallet size={16} />
                   <span className="trunc">Expenses</span>
+                </button>
+              )}
+              {can('tickets:read') && (
+                <button type="button" className={`sitem ${nav.route === 'helpdesk' ? 'on' : ''}`} onClick={() => go('helpdesk')}>
+                  <LifeBuoy size={16} />
+                  <span className="trunc">Helpdesk</span>
+                </button>
+              )}
+              {can('tickets:read') && (
+                <button type="button" className={`sitem ${nav.route === 'kb' ? 'on' : ''}`} onClick={() => go('kb')}>
+                  <BookOpen size={16} />
+                  <span className="trunc">Knowledge Base</span>
+                </button>
+              )}
+              {can('reports:read') && (
+                <button type="button" className={`sitem ${nav.route === 'reports' ? 'on' : ''}`} onClick={() => go('reports')}>
+                  <BarChart3 size={16} />
+                  <span className="trunc">Reports</span>
                 </button>
               )}
             </div>
@@ -509,6 +536,9 @@ function WorkspaceShell({
               {nav.route === 'estimates' && <EstimatesPage data={data} onOpenInvoices={() => go('invoices')} />}
               {nav.route === 'invoices' && <InvoicesPage data={data} />}
               {nav.route === 'payments' && <PaymentsPage data={data} />}
+              {nav.route === 'helpdesk' && <HelpdeskPage data={data} initialTab="tickets" onOpenTask={setDrawerTaskId} />}
+              {nav.route === 'kb' && <HelpdeskPage data={data} initialTab="kb" onOpenTask={setDrawerTaskId} />}
+              {nav.route === 'reports' && <ReportsPage />}
             </>
           )}
         </div>
@@ -560,10 +590,16 @@ function matchPublicRoute(
   | { kind: 'proposal'; token: string }
   | { kind: 'contract'; token: string }
   | { kind: 'portal' }
+  | { kind: 'kb'; slug?: string }
   | null {
   if (pathname === '/portal' || pathname.startsWith('/portal/')) {
     return { kind: 'portal' };
   }
+  if (pathname === '/kb' || pathname === '/kb/') {
+    return { kind: 'kb' };
+  }
+  const kbSlug = pathname.match(/^\/kb\/([^/]+)\/?$/);
+  if (kbSlug && kbSlug[1]) return { kind: 'kb', slug: decodeURIComponent(kbSlug[1]) };
   const prop = pathname.match(/^\/p\/proposal\/([^/]+)\/?$/);
   if (prop && prop[1]) return { kind: 'proposal', token: prop[1] };
   const ctr = pathname.match(/^\/p\/contract\/([^/]+)\/?$/);
@@ -598,6 +634,9 @@ function AppRouter() {
 
   if (publicRoute?.kind === 'portal') {
     return <PortalApp theme={effectiveTheme} onToggleTheme={() => setTheme(effectiveTheme === 'light' ? 'dark' : 'light')} />;
+  }
+  if (publicRoute?.kind === 'kb') {
+    return <PublicKbPage initialSlug={publicRoute.slug} />;
   }
   if (publicRoute?.kind === 'proposal') {
     return <PublicProposalPage token={publicRoute.token} />;

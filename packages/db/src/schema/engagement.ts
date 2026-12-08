@@ -3,7 +3,7 @@ import type { ProposalBlock, TaxBreakdownEntry } from '@crm-studio/shared';
 import { estimates, invoices } from './billing.js';
 import { users, workspaces } from './core.js';
 import { contacts, customers, leads } from './crm.js';
-import { projects } from './pm.js';
+import { projects, tasks } from './pm.js';
 
 export const proposalTemplates = pgTable(
   'proposal_templates',
@@ -271,11 +271,22 @@ export const portalTickets = pgTable(
       .references(() => customers.id, { onDelete: 'cascade' }),
     contactId: uuid('contact_id').references(() => contacts.id, { onDelete: 'set null' }),
     projectId: uuid('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    departmentId: uuid('department_id'),
+    assignedToId: uuid('assigned_to_id').references(() => users.id, { onDelete: 'set null' }),
+    linkedTaskId: uuid('linked_task_id').references(() => tasks.id, { onDelete: 'set null' }),
     ticketNumber: text('ticket_number').notNull(),
     subject: text('subject').notNull(),
     department: text('department').default('General Support').notNull(),
     priority: text('priority').default('medium').notNull(), // low | medium | high | urgent
     status: text('status').default('open').notNull(), // open | in_progress | answered | on_hold | closed
+    source: text('source').default('portal').notNull(), // portal | email | staff | api
+    emailMessageId: text('email_message_id'),
+    tagsJson: jsonb('tags_json').$type<string[]>().default([]).notNull(),
+    slaFirstResponseDueAt: timestamp('sla_first_response_due_at', { withTimezone: true }),
+    slaResolutionDueAt: timestamp('sla_resolution_due_at', { withTimezone: true }),
+    firstResponseAt: timestamp('first_response_at', { withTimezone: true }),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    slaBreached: boolean('sla_breached').default(false).notNull(),
     description: text('description').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -302,6 +313,8 @@ export const portalTicketReplies = pgTable(
     authorContactId: uuid('author_contact_id').references(() => contacts.id, { onDelete: 'set null' }),
     authorName: text('author_name').notNull(),
     body: text('body').notNull(),
+    isInternal: boolean('is_internal').default(false).notNull(),
+    source: text('source').default('portal').notNull(), // portal | staff | email
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   table => [

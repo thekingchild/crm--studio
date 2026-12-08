@@ -12,23 +12,32 @@ import { createAuthRoutes } from './routes/auth.js';
 import { createBillingRoutes, createPublicBillingRoutes } from './routes/billing.js';
 import { createCrmRoutes, createPublicCrmRoutes } from './routes/crm.js';
 import { createEngagementRoutes, createPublicEngagementRoutes } from './routes/engagement.js';
+import { createHelpdeskRoutes, createHelpdeskWebhookRoutes, createPublicKbRoutes } from './routes/helpdesk.js';
 import { createMemberRoutes } from './routes/members.js';
+import { createNotificationRoutes, createNotificationWebhookRoutes } from './routes/notifications.js';
 import { createPaymentRoutes, createPaymentWebhookRoutes, createPublicPaymentRoutes } from './routes/payments.js';
 import { createPmRoutes } from './routes/pm.js';
 import { createPortalRoutes, createStaffPortalManagementRoutes } from './routes/portal.js';
+import { createReportRoutes } from './routes/reports.js';
 import { AuthService } from './services/auth-service.js';
 import { DrizzleAuthStore, MemoryAuthStore, type AuthStore } from './services/auth-store.js';
 import { DrizzleBillingStore, MemoryBillingStore, type BillingStore } from './services/billing-store.js';
 import { DrizzleCrmStore, MemoryCrmStore, type CrmStore } from './services/crm-store.js';
+import { EmailTransportRegistry } from './services/email-providers.js';
 import { DrizzleEngagementStore } from './services/engagement-store-drizzle.js';
 import { MemoryEngagementStore } from './services/engagement-store-memory.js';
 import type { EngagementStore } from './services/engagement-store.js';
+import { DrizzleHelpdeskStore, MemoryHelpdeskStore, type HelpdeskStore } from './services/helpdesk-store.js';
+import { NotificationService, type NotificationQueueDispatcher } from './services/notification-service.js';
+import { DrizzleNotificationStore, MemoryNotificationStore, type NotificationStore } from './services/notification-store.js';
 import { PaymentGatewayRegistry } from './services/payment-gateways.js';
 import { DrizzlePaymentRepository, MemoryPaymentRepository, type PaymentRepository } from './services/payment-repo.js';
 import { PaymentService } from './services/payment-service.js';
 import { PdfService, type PdfRendererFn } from './services/pdf-service.js';
 import { DrizzlePmStore, MemoryPmStore, type PmStore } from './services/pm-store.js';
 import { PortalService } from './services/portal-service.js';
+import { ReportService } from './services/report-service.js';
+import { MetaWhatsAppProvider, type WhatsAppProviderAdapter } from './services/whatsapp-provider.js';
 
 export interface AppDependencies {
   env: Env;
@@ -43,6 +52,13 @@ export interface AppDependencies {
   paymentService?: PaymentService;
   engagementStore?: EngagementStore;
   portalService?: PortalService;
+  notificationStore?: NotificationStore;
+  notificationService?: NotificationService;
+  notificationQueueDispatcher?: NotificationQueueDispatcher;
+  emailTransports?: EmailTransportRegistry;
+  whatsappProvider?: WhatsAppProviderAdapter;
+  helpdeskStore?: HelpdeskStore;
+  reportService?: ReportService;
   pdfService?: PdfService;
   pdfRenderer?: PdfRendererFn;
   close?: () => Promise<void>;
@@ -234,10 +250,32 @@ export function createApp(deps: AppDependencies) {
     (deps.db
       ? new DrizzleEngagementStore(deps.db, billingStore, crmStore, pmStore)
       : new MemoryEngagementStore(billingStore, crmStore, pmStore));
-  const portalService = deps.portalService ?? new PortalService(engagementStore, crmStore, pmStore, billingStore, paymentService);
+  const notificationStore = deps.notificationStore ?? (deps.db ? new DrizzleNotificationStore(deps.db) : new MemoryNotificationStore());
+  const emailTransports = deps.emailTransports ?? new EmailTransportRegistry();
+  const whatsappProvider = deps.whatsappProvider ?? new MetaWhatsAppProvider();
+  const notificationService =
+    deps.notificationService ??
+    new NotificationService(notificationStore, deps.env, emailTransports, whatsappProvider, {
+      crmStore,
+      pmStore,
+      billingStore,
+      paymentService,
+      engagementStore,
+      pdfService,
+      queueDispatcher: deps.notificationQueueDispatcher,
+    });
+  const helpdeskStore =
+    deps.helpdeskStore ?? (deps.db ? new DrizzleHelpdeskStore(deps.db, deps.env, crmStore, pmStore) : new MemoryHelpdeskStore(deps.env, crmStore, pmStore));
+  const reportService = deps.reportService ?? new ReportService(billingStore, paymentService, crmStore, pmStore, engagementStore);
+  const portalService =
+    deps.portalService ?? new PortalService(engagementStore, crmStore, pmStore, billingStore, paymentService, helpdeskStore, notificationService);
 
+  // Specific webhook paths mounted BEFORE wildcard /:provider payment webhooks
+  app.route('/api/v1/webhooks', createNotificationWebhookRoutes(notificationService));
+  app.route('/api/v1/webhooks', createHelpdeskWebhookRoutes(helpdeskStore, notificationService));
   app.route('/api/v1/webhooks', createPaymentWebhookRoutes(paymentService, deps.env));
   app.route('/api/v1/public', createPublicCrmRoutes(crmStore));
+  app.route('/api/v1/public', createPublicKbRoutes(helpdeskStore));
   app.route('/api/v1/public', createPublicEngagementRoutes(engagementStore, pdfService, deps.env));
   app.route('/api/v1/public', createPublicBillingRoutes(billingStore, pdfService, deps.env, paymentService));
   app.route('/api/v1/public', createPublicPaymentRoutes(paymentService, pdfService, deps.env));
@@ -246,9 +284,12 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1', createMemberRoutes(authService));
   app.route('/api/v1', createPmRoutes(authService, pmStore));
   app.route('/api/v1', createCrmRoutes(authService, crmStore));
-  app.route('/api/v1', createBillingRoutes(authService, billingStore, pdfService, deps.env, paymentService));
-  app.route('/api/v1', createPaymentRoutes(authService, paymentService, pdfService, deps.env));
-  app.route('/api/v1', createEngagementRoutes(authService, engagementStore, pdfService, deps.env));
+  app.route('/api/v1', createBillingRoutes(authService, billingStore, pdfService, deps.env, paymentService, notificationService));
+  app.route('/api/v1', createPaymentRoutes(authService, paymentService, pdfService, deps.env, notificationService));
+  app.route('/api/v1', createEngagementRoutes(authService, engagementStore, pdfService, deps.env, notificationService));
+  app.route('/api/v1', createNotificationRoutes(authService, notificationService));
+  app.route('/api/v1', createHelpdeskRoutes(authService, helpdeskStore, notificationService));
+  app.route('/api/v1', createReportRoutes(authService, reportService, pdfService));
   app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env));
 
   app.notFound(c => c.json({ error: 'Not found', path: c.req.path }, 404));

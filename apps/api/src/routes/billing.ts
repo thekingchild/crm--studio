@@ -31,6 +31,7 @@ import type { Env } from '../config/env.js';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import { BillingError, type BillingStore } from '../services/billing-store.js';
+import type { NotificationService } from '../services/notification-service.js';
 import type { PaymentService } from '../services/payment-service.js';
 import type { PdfService } from '../services/pdf-service.js';
 
@@ -175,7 +176,14 @@ export function createPublicBillingRoutes(billingStore: BillingStore, pdfService
   return router;
 }
 
-export function createBillingRoutes(authService: AuthService, billingStore: BillingStore, pdfService: PdfService, env: Env, paymentService?: PaymentService) {
+export function createBillingRoutes(
+  authService: AuthService,
+  billingStore: BillingStore,
+  pdfService: PdfService,
+  env: Env,
+  paymentService?: PaymentService,
+  notificationService?: NotificationService,
+) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
 
@@ -388,7 +396,8 @@ export function createBillingRoutes(authService: AuthService, billingStore: Bill
       const { user, workspace } = c.get('auth');
       const invoice = await billingStore.sendInvoice(workspace.id, c.req.param('id'), user.id);
       if (!invoice) return c.json({ error: 'Invoice not found' }, 404);
-      return c.json({ invoice });
+      const deliveries = notificationService ? await notificationService.notifyInvoice(workspace.id, invoice.id) : [];
+      return c.json({ invoice, deliveries });
     } catch (err) {
       return handleBillingError(c, err);
     }
@@ -467,6 +476,14 @@ export function createBillingRoutes(authService: AuthService, billingStore: Bill
       const { workspace } = c.get('auth');
       const body = (await c.req.json().catch(() => ({}))) as { asOfDate?: string };
       const res = await billingStore.checkOverdueInvoices(workspace.id, body.asOfDate);
+      if (notificationService && res.reminders.length > 0) {
+        for (const rem of res.reminders) {
+          await notificationService.notifyInvoice(workspace.id, rem.invoiceId, {
+            eventType: 'invoice.overdue',
+            daysOverdue: rem.daysOffset,
+          });
+        }
+      }
       return c.json(res);
     } catch (err) {
       return handleBillingError(c, err);
@@ -526,7 +543,8 @@ export function createBillingRoutes(authService: AuthService, billingStore: Bill
       const { user, workspace } = c.get('auth');
       const estimate = await billingStore.sendEstimate(workspace.id, c.req.param('id'), user.id);
       if (!estimate) return c.json({ error: 'Estimate not found' }, 404);
-      return c.json({ estimate });
+      const deliveries = notificationService ? await notificationService.notifyEstimate(workspace.id, estimate.id) : [];
+      return c.json({ estimate, deliveries });
     } catch (err) {
       return handleBillingError(c, err);
     }
@@ -569,6 +587,18 @@ export function createBillingRoutes(authService: AuthService, billingStore: Bill
       const body = createCreditNoteSchema.parse(await c.req.json());
       const creditNote = await billingStore.createCreditNote(workspace.id, user.id, body);
       return c.json({ creditNote }, 201);
+    } catch (err) {
+      return handleBillingError(c, err);
+    }
+  });
+
+  router.post('/credit-notes/:id/send', requirePermission('credit_notes:write'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const creditNote = await billingStore.getCreditNote(workspace.id, c.req.param('id'));
+      if (!creditNote) return c.json({ error: 'Credit note not found' }, 404);
+      const deliveries = notificationService ? await notificationService.notifyCreditNote(workspace.id, creditNote.id) : [];
+      return c.json({ creditNote, deliveries });
     } catch (err) {
       return handleBillingError(c, err);
     }

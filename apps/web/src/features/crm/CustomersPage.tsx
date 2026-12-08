@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import {
   ArrowLeft,
   Building2,
@@ -7,6 +8,7 @@ import {
   EyeOff,
   FolderKanban,
   KeyRound,
+  LifeBuoy,
   Mail,
   MessageCircle,
   Phone,
@@ -28,6 +30,8 @@ import {
   PORTAL_PERMISSION_KEYS,
   type ContactDto,
   type CustomerType,
+  type HelpdeskTicketDto,
+  type NotificationDeliveryLogDto,
   type PortalPermissionsMap,
 } from '@crm-studio/shared';
 import { EmptyState, useToast } from '../../components/ui.js';
@@ -363,9 +367,17 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
   const paymentsQuery = usePayments({ customerId });
   const proposalsQuery = useProposals({ customerId });
   const contractsQuery = useContracts({ customerId });
+  const ticketsQuery = useQuery({
+    queryKey: ['helpdesk', 'tickets', 'customer', customerId],
+    queryFn: () => apiFetch<{ tickets: HelpdeskTicketDto[] }>(`/api/v1/tickets?customerId=${encodeURIComponent(customerId)}`),
+  });
+  const commsQuery = useQuery({
+    queryKey: ['notifications', 'logs', 'customer', customerId],
+    queryFn: () => apiFetch<{ logs: NotificationDeliveryLogDto[] }>(`/api/v1/notifications/logs?customerId=${encodeURIComponent(customerId)}`),
+  });
   const mut = useCrmMutations();
   const engMut = useEngagementMutations();
-  const [tab, setTab] = useState<'overview' | 'contacts' | 'projects' | 'sales' | 'payments' | 'expenses' | 'vault'>('overview');
+  const [tab, setTab] = useState<'overview' | 'contacts' | 'projects' | 'sales' | 'payments' | 'expenses' | 'tickets' | 'comms' | 'vault'>('overview');
 
   // Portal Access modal state
   const [portalContact, setPortalContact] = useState<ContactDto | null>(null);
@@ -493,6 +505,8 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
             ],
             ['payments', `Payments (${paymentsQuery.data?.payments.length ?? 0})`, CreditCard],
             ['expenses', `Expenses (${expenses.length})`, Receipt],
+            ['tickets', `Tickets (${ticketsQuery.data?.tickets.length ?? 0})`, LifeBuoy],
+            ['comms', `Comms (${commsQuery.data?.logs.length ?? 0})`, MessageCircle],
             ['vault', `Vault (${vaultItems.length})`, KeyRound],
           ] as const
         ).map(([k, label, Icon]) => (
@@ -818,6 +832,65 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                     <Download size={12} /> Receipt
                   </a>
                 )}
+              </div>
+            ))
+          )}
+        </section>
+      )}
+
+      {tab === 'tickets' && (
+        <section className="panel">
+          {(ticketsQuery.data?.tickets ?? []).length === 0 ? (
+            <EmptyState icon={<LifeBuoy size={20} />} title="No support tickets" text="Tickets submitted by this customer in Portal or via Email Piping appear here." />
+          ) : (
+            (ticketsQuery.data?.tickets ?? []).map(t => (
+              <div key={t.id} className="mini" style={{ padding: '10px 14px' }}>
+                <div className="col grow" style={{ gap: 2 }}>
+                  <div className="row" style={{ gap: 6 }}>
+                    <code>{t.ticketNumber}</code>
+                    <strong>{t.subject}</strong>
+                    <span className="badge">{t.status.replace('_', ' ')}</span>
+                    <span className={`badge ${t.priority === 'urgent' ? 'red' : t.priority === 'high' ? 'amber' : ''}`}>{t.priority}</span>
+                    {t.slaBreached && <span className="badge red">SLA Breached</span>}
+                  </div>
+                  <span className="faint" style={{ fontSize: 12 }}>
+                    {t.department} · {t.replies.length} replies · via {t.source}
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
+        </section>
+      )}
+
+      {tab === 'comms' && (
+        <section className="panel">
+          {(commsQuery.data?.logs ?? []).length === 0 ? (
+            <EmptyState
+              icon={<MessageCircle size={20} />}
+              title="No communications yet"
+              text="Email and Meta WhatsApp deliveries (sent, delivered, read receipts) for this customer appear here."
+            />
+          ) : (
+            (commsQuery.data?.logs ?? []).map(l => (
+              <div key={l.id} className="mini" style={{ padding: '10px 14px' }}>
+                <div className="col grow" style={{ gap: 3 }}>
+                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    <span className={`badge ${l.channel === 'whatsapp' ? 'green' : 'blue'}`}>{l.channel}</span>
+                    <code>{l.eventType}</code>
+                    <span className={`badge ${l.status === 'read' || l.status === 'delivered' ? 'green' : l.status === 'failed' ? 'red' : 'blue'}`}>
+                      {l.status}
+                    </span>
+                    <span className="faint" style={{ fontSize: 11.5 }}>{l.recipient}</span>
+                  </div>
+                  <div style={{ fontSize: 12.5 }}>{l.subject || l.bodyPreview}</div>
+                  <span className="faint" style={{ fontSize: 11 }}>
+                    {new Date(l.createdAt).toLocaleString()}
+                    {l.deliveredAt ? ` · Delivered ${new Date(l.deliveredAt).toLocaleTimeString()}` : ''}
+                    {l.readAt ? ` · Read ${new Date(l.readAt).toLocaleTimeString()}` : ''}
+                    {l.attachmentName ? ` · PDF: ${l.attachmentName}` : ''}
+                  </span>
+                </div>
               </div>
             ))
           )}

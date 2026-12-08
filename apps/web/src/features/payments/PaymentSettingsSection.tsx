@@ -11,6 +11,7 @@ import {
 } from '@crm-studio/shared';
 import { useToast } from '../../components/ui.js';
 import { useAuth } from '../auth/AuthContext.js';
+import { NotificationSettingsSection } from '../notifications/NotificationSettingsSection.js';
 import { useOfflinePaymentMethods, usePaymentGateways, usePaymentMutations } from './usePayments.js';
 
 interface GatewayFormState {
@@ -471,19 +472,7 @@ export function PaymentSettingsSection() {
         </div>
       )}
 
-      {subTab === 'notifications' && (
-        <div className="panel" style={{ padding: 16 }}>
-          <div className="row" style={{ gap: 8, marginBottom: 8 }}>
-            <MessageCircle size={16} />
-            <strong>Meta WhatsApp Cloud API & Email Engine</strong>
-            <span className="badge">Phase 6</span>
-          </div>
-          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-            Approved WhatsApp templates with interactive Pay/View buttons, automatic PDF receipt attachments, SMTP/Resend/Postmark/SES routing, and
-            delivery/read webhooks.
-          </p>
-        </div>
-      )}
+      {subTab === 'notifications' && <NotificationSettingsSection />}
     </div>
   );
 }

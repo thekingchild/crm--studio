@@ -1,0 +1,1082 @@
+import type { PdfReportRenderInput } from '@crm-studio/pdf-templates';
+import {
+  computeDocumentTotals,
+  formatMoney,
+  toCsv,
+  type ArAgingReportDto,
+  type IncomeVsExpensesReportDto,
+  type ProjectProfitabilityReportDto,
+  type ReportDateRange,
+  type ReportType,
+  type RevenueMrrReportDto,
+  type SalesPipelineReportDto,
+  type TaxSummaryReportDto,
+  type TimesheetUtilizationReportDto,
+} from '@crm-studio/shared';
+import type { BillingStore } from './billing-store.js';
+import type { CrmStore } from './crm-store.js';
+import type { EngagementStore } from './engagement-store.js';
+import type { PaymentService } from './payment-service.js';
+import type { PmStore } from './pm-store.js';
+
+function defaultRange(from?: string, to?: string): ReportDateRange {
+  const today = new Date().toISOString().slice(0, 10);
+  const yearStart = `${today.slice(0, 4)}-01-01`;
+  return {
+    from: from && /^\d{4}-\d{2}-\d{2}$/.test(from) ? from : yearStart,
+    to: to && /^\d{4}-\d{2}-\d{2}$/.test(to) ? to : today,
+  };
+}
+
+function inRange(dateIso: string, range: ReportDateRange): boolean {
+  const day = dateIso.slice(0, 10);
+  return day >= range.from && day <= range.to;
+}
+
+function normalizeToMrrMinor(cycleMinor: number, frequency: string, intervalCount: number): number {
+  const step = Math.max(1, intervalCount || 1);
+  if (frequency === 'weekly') return Math.round((cycleMinor * 52) / (12 * step));
+  if (frequency === 'biweekly') return Math.round((cycleMinor * 26) / (12 * step));
+  if (frequency === 'quarterly') return Math.round(cycleMinor / (3 * step));
+  if (frequency === 'yearly') return Math.round(cycleMinor / (12 * step));
+  return Math.round(cycleMinor / step); // monthly
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+export class ReportService {
+  constructor(
+    private readonly billingStore: BillingStore,
+    private readonly paymentService: PaymentService,
+    private readonly crmStore: CrmStore,
+    private readonly pmStore: PmStore,
+    private readonly engagementStore: EngagementStore,
+  ) {}
+
+  private async getWorkspaceInfo(workspaceId: string) {
+    const boot = await this.pmStore.getBootstrap(workspaceId, '');
+    return {
+      workspaceName: boot.workspace.name,
+      brandColor: boot.workspace.brandColor,
+      currency: boot.workspace.defaultCurrency || 'NGN',
+      boot,
+    };
+  }
+
+  async getRevenueMrrReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<RevenueMrrReportDto> {
+    const range = defaultRange(opts?.from, opts?.to);
+    const [{ currency }, invoices, payments, recurring, taxRates, customers] = await Promise.all([
+      this.getWorkspaceInfo(workspaceId),
+      this.billingStore.listInvoices(workspaceId),
+      this.paymentService.listPayments(workspaceId),
+      this.billingStore.listRecurringInvoices(workspaceId),
+      this.billingStore.listTaxRates(workspaceId),
+      this.crmStore.listCustomers(workspaceId),
+    ]);
+
+    const custMap = new Map(customers.map(c => [c.id, c.companyName]));
+    const taxLookup = new Map(taxRates.map(t => [t.id, t]));
+
+    const monthMap = new Map<string, { invoicedMinor: number; collectedMinor: number; refundedMinor: number }>();
+    const touchMonth = (month: string) => {
+      let entry = monthMap.get(month);
+      if (!entry) {
+        entry = { invoicedMinor: 0, collectedMinor: 0, refundedMinor: 0 };
+        monthMap.set(month, entry);
+      }
+      return entry;
+    };
+
+    let invoicedMinor = 0;
+    let invoicesIssuedCount = 0;
+    for (const inv of invoices) {
+      if (inv.status === 'draft' || inv.status === 'void') continue;
+      if (!inRange(inv.issueDate, range)) continue;
+      invoicedMinor += inv.totalMinor;
+      invoicesIssuedCount += 1;
+      touchMonth(inv.issueDate.slice(0, 7)).invoicedMinor += inv.totalMinor;
+    }
+
+    let collectedMinor = 0;
+    let refundedMinor = 0;
+    for (const p of payments) {
+      if (!['succeeded', 'refunded', 'partially_refunded'].includes(p.status)) continue;
+      if (!inRange(p.paymentDate, range)) continue;
+      collectedMinor += p.amountMinor;
+      refundedMinor += p.refundedMinor;
+      const m = touchMonth(p.paymentDate.slice(0, 7));
+      m.collectedMinor += p.amountMinor;
+      m.refundedMinor += p.refundedMinor;
+    }
+
+    const recurringBreakdown: RevenueMrrReportDto['recurringBreakdown'] = [];
+    let mrrMinor = 0;
+    for (const rec of recurring) {
+      if (rec.status !== 'active') continue;
+      const calc = computeDocumentTotals({
+        items: rec.items.map(it => ({
+          quantity: it.quantity,
+          unitPriceMinor: it.unitPriceMinor,
+          discountBps: it.discountBps ?? 0,
+          isSelected: it.isSelected ?? true,
+          taxes: (it.taxRateIds ?? [])
+            .map(id => taxLookup.get(id))
+            .filter((t): t is NonNullable<typeof t> => Boolean(t))
+            .map(t => ({
+              id: t.id,
+              name: t.name,
+              rateBps: t.rateBps,
+              isCompound: t.taxType === 'compound',
+              isWithholding: t.taxType === 'withholding',
+            })),
+        })),
+        discountType: rec.discountType,
+        discountValue: rec.discountValue,
+        discountTiming: rec.discountTiming,
+        adjustmentMinor: rec.adjustmentMinor,
+      });
+      const cycleAmountMinor = calc.totalMinor;
+      const itemMrr = normalizeToMrrMinor(cycleAmountMinor, rec.frequency, rec.intervalCount);
+      mrrMinor += itemMrr;
+      recurringBreakdown.push({
+        id: rec.id,
+        title: rec.title,
+        customerName: rec.customerName || custMap.get(rec.customerId) || 'Customer',
+        frequency: rec.frequency,
+        intervalCount: rec.intervalCount,
+        cycleAmountMinor,
+        mrrMinor: itemMrr,
+        currency: rec.currency,
+        nextRunDate: rec.nextRunDate,
+      });
+    }
+
+    const monthlySeries = [...monthMap.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([month, v]) => ({
+        month,
+        invoicedMinor: v.invoicedMinor,
+        collectedMinor: v.collectedMinor,
+        refundedMinor: v.refundedMinor,
+        netCollectedMinor: v.collectedMinor - v.refundedMinor,
+      }));
+
+    return {
+      range,
+      currency,
+      totals: {
+        invoicedMinor,
+        collectedMinor,
+        refundedMinor,
+        netCollectedMinor: collectedMinor - refundedMinor,
+        mrrMinor,
+        arrMinor: mrrMinor * 12,
+        activeRecurringCount: recurringBreakdown.length,
+        invoicesIssuedCount,
+      },
+      monthlySeries,
+      recurringBreakdown,
+    };
+  }
+
+  async getArAgingReport(workspaceId: string, opts?: { asOfDate?: string }): Promise<ArAgingReportDto> {
+    const asOfDate = opts?.asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(opts.asOfDate) ? opts.asOfDate : new Date().toISOString().slice(0, 10);
+    const asOfMs = Date.parse(`${asOfDate}T00:00:00Z`);
+
+    const [{ currency }, invoices, customers] = await Promise.all([
+      this.getWorkspaceInfo(workspaceId),
+      this.billingStore.listInvoices(workspaceId),
+      this.crmStore.listCustomers(workspaceId),
+    ]);
+    const custMap = new Map(customers.map(c => [c.id, c.companyName]));
+
+    const totals = {
+      currentMinor: 0,
+      days1To30Minor: 0,
+      days31To60Minor: 0,
+      days61To90Minor: 0,
+      days90PlusMinor: 0,
+      totalOutstandingMinor: 0,
+    };
+    const byCustomerMap = new Map<
+      string,
+      {
+        customerId: string;
+        customerName: string;
+        invoiceCount: number;
+        currentMinor: number;
+        days1To30Minor: number;
+        days31To60Minor: number;
+        days61To90Minor: number;
+        days90PlusMinor: number;
+        totalOutstandingMinor: number;
+      }
+    >();
+
+    const openInvoices: ArAgingReportDto['invoices'] = [];
+
+    for (const inv of invoices) {
+      if (inv.status === 'draft' || inv.status === 'void' || inv.balanceDueMinor <= 0) continue;
+      const dueMs = Date.parse(`${inv.dueDate}T00:00:00Z`);
+      const daysPastDue = Math.floor((asOfMs - dueMs) / 86_400_000);
+      const bucket: 'current' | '1_30' | '31_60' | '61_90' | '90_plus' =
+        daysPastDue <= 0 ? 'current' : daysPastDue <= 30 ? '1_30' : daysPastDue <= 60 ? '31_60' : daysPastDue <= 90 ? '61_90' : '90_plus';
+
+      const bal = inv.balanceDueMinor;
+      totals.totalOutstandingMinor += bal;
+      if (bucket === 'current') totals.currentMinor += bal;
+      else if (bucket === '1_30') totals.days1To30Minor += bal;
+      else if (bucket === '31_60') totals.days31To60Minor += bal;
+      else if (bucket === '61_90') totals.days61To90Minor += bal;
+      else totals.days90PlusMinor += bal;
+
+      const customerName = inv.customerName || custMap.get(inv.customerId) || 'Customer';
+      let custRow = byCustomerMap.get(inv.customerId);
+      if (!custRow) {
+        custRow = {
+          customerId: inv.customerId,
+          customerName,
+          invoiceCount: 0,
+          currentMinor: 0,
+          days1To30Minor: 0,
+          days31To60Minor: 0,
+          days61To90Minor: 0,
+          days90PlusMinor: 0,
+          totalOutstandingMinor: 0,
+        };
+        byCustomerMap.set(inv.customerId, custRow);
+      }
+      custRow.invoiceCount += 1;
+      custRow.totalOutstandingMinor += bal;
+      if (bucket === 'current') custRow.currentMinor += bal;
+      else if (bucket === '1_30') custRow.days1To30Minor += bal;
+      else if (bucket === '31_60') custRow.days31To60Minor += bal;
+      else if (bucket === '61_90') custRow.days61To90Minor += bal;
+      else custRow.days90PlusMinor += bal;
+
+      openInvoices.push({
+        invoiceId: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        customerId: inv.customerId,
+        customerName,
+        issueDate: inv.issueDate,
+        dueDate: inv.dueDate,
+        daysPastDue: Math.max(0, daysPastDue),
+        bucket,
+        totalMinor: inv.totalMinor,
+        balanceDueMinor: bal,
+        currency: inv.currency,
+        status: inv.status,
+      });
+    }
+
+    openInvoices.sort((a, b) => b.daysPastDue - a.daysPastDue);
+    const byCustomer = [...byCustomerMap.values()].sort((a, b) => b.totalOutstandingMinor - a.totalOutstandingMinor);
+
+    return {
+      asOfDate,
+      currency,
+      totals,
+      byCustomer,
+      invoices: openInvoices,
+    };
+  }
+
+  async getTaxSummaryReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<TaxSummaryReportDto> {
+    const range = defaultRange(opts?.from, opts?.to);
+    const [{ currency }, invoices, taxRates] = await Promise.all([
+      this.getWorkspaceInfo(workspaceId),
+      this.billingStore.listInvoices(workspaceId),
+      this.billingStore.listTaxRates(workspaceId),
+    ]);
+    const taxCodeMap = new Map(taxRates.map(t => [t.id, t.code]));
+
+    const taxMap = new Map<
+      string,
+      {
+        taxRateId: string;
+        name: string;
+        code: string;
+        taxType: 'standard' | 'compound' | 'withholding';
+        rateBps: number;
+        taxableMinor: number;
+        taxAmountMinor: number;
+        invoiceIds: Set<string>;
+      }
+    >();
+
+    let taxableSalesMinor = 0;
+    let standardTaxMinor = 0;
+    let withholdingTaxMinor = 0;
+    let invoiceCount = 0;
+
+    for (const inv of invoices) {
+      if (inv.status === 'draft' || inv.status === 'void') continue;
+      if (!inRange(inv.issueDate, range)) continue;
+      invoiceCount += 1;
+      const invTaxable = inv.subtotalMinor - inv.discountMinor;
+      taxableSalesMinor += invTaxable;
+
+      for (const entry of inv.taxBreakdown) {
+        const taxType: 'standard' | 'compound' | 'withholding' = entry.isWithholding
+          ? 'withholding'
+          : entry.isCompound
+            ? 'compound'
+            : 'standard';
+        const key = entry.id || `${entry.name}:${entry.rateBps}:${taxType}`;
+        const code = (entry.id ? taxCodeMap.get(entry.id) : undefined) || entry.name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'TAX';
+        let agg = taxMap.get(key);
+        if (!agg) {
+          agg = {
+            taxRateId: entry.id || key,
+            name: entry.name,
+            code,
+            taxType,
+            rateBps: entry.rateBps,
+            taxableMinor: 0,
+            taxAmountMinor: 0,
+            invoiceIds: new Set<string>(),
+          };
+          taxMap.set(key, agg);
+        }
+        agg.taxableMinor += invTaxable;
+        agg.taxAmountMinor += entry.amountMinor;
+        agg.invoiceIds.add(inv.id);
+
+        if (entry.isWithholding) {
+          withholdingTaxMinor += Math.abs(entry.amountMinor);
+        } else {
+          standardTaxMinor += entry.amountMinor;
+        }
+      }
+    }
+
+    const byTaxRate = [...taxMap.values()]
+      .map(v => ({
+        taxRateId: v.taxRateId,
+        name: v.name,
+        code: v.code,
+        taxType: v.taxType,
+        rateBps: v.rateBps,
+        taxableMinor: v.taxableMinor,
+        taxAmountMinor: v.taxAmountMinor,
+        invoiceCount: v.invoiceIds.size,
+      }))
+      .sort((a, b) => Math.abs(b.taxAmountMinor) - Math.abs(a.taxAmountMinor));
+
+    return {
+      range,
+      currency,
+      totals: {
+        taxableSalesMinor,
+        standardTaxMinor,
+        withholdingTaxMinor,
+        netTaxMinor: standardTaxMinor - withholdingTaxMinor,
+        invoiceCount,
+      },
+      byTaxRate,
+    };
+  }
+
+  async getIncomeVsExpensesReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<IncomeVsExpensesReportDto> {
+    const range = defaultRange(opts?.from, opts?.to);
+    const [{ currency }, payments, expenses, categories] = await Promise.all([
+      this.getWorkspaceInfo(workspaceId),
+      this.paymentService.listPayments(workspaceId),
+      this.crmStore.listExpenses(workspaceId),
+      this.crmStore.listExpenseCategories(workspaceId),
+    ]);
+    const catMap = new Map(categories.map(c => [c.id, c.name]));
+
+    const monthMap = new Map<string, { incomeMinor: number; expensesMinor: number }>();
+    const touch = (month: string) => {
+      let row = monthMap.get(month);
+      if (!row) {
+        row = { incomeMinor: 0, expensesMinor: 0 };
+        monthMap.set(month, row);
+      }
+      return row;
+    };
+
+    let incomeMinor = 0;
+    for (const p of payments) {
+      if (!['succeeded', 'refunded', 'partially_refunded'].includes(p.status)) continue;
+      if (!inRange(p.paymentDate, range)) continue;
+      const net = p.amountMinor - p.refundedMinor;
+      incomeMinor += net;
+      touch(p.paymentDate.slice(0, 7)).incomeMinor += net;
+    }
+
+    let expensesMinor = 0;
+    let billableExpensesMinor = 0;
+    let nonBillableExpensesMinor = 0;
+    const byCat = new Map<string, { categoryId: string | null; categoryName: string; totalMinor: number; count: number }>();
+
+    for (const e of expenses) {
+      if (!inRange(e.expenseDate, range)) continue;
+      expensesMinor += e.amountMinor;
+      if (e.isBillable) billableExpensesMinor += e.amountMinor;
+      else nonBillableExpensesMinor += e.amountMinor;
+      touch(e.expenseDate.slice(0, 7)).expensesMinor += e.amountMinor;
+
+      const key = e.categoryId || 'uncategorized';
+      let catAgg = byCat.get(key);
+      if (!catAgg) {
+        catAgg = {
+          categoryId: e.categoryId,
+          categoryName: e.categoryId ? catMap.get(e.categoryId) || 'Other' : 'Uncategorized',
+          totalMinor: 0,
+          count: 0,
+        };
+        byCat.set(key, catAgg);
+      }
+      catAgg.totalMinor += e.amountMinor;
+      catAgg.count += 1;
+    }
+
+    const netProfitMinor = incomeMinor - expensesMinor;
+    const profitMarginPct = incomeMinor > 0 ? round2((netProfitMinor / incomeMinor) * 100) : 0;
+
+    return {
+      range,
+      currency,
+      totals: {
+        incomeMinor,
+        expensesMinor,
+        billableExpensesMinor,
+        nonBillableExpensesMinor,
+        netProfitMinor,
+        profitMarginPct,
+      },
+      monthlySeries: [...monthMap.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([month, v]) => ({
+          month,
+          incomeMinor: v.incomeMinor,
+          expensesMinor: v.expensesMinor,
+          netProfitMinor: v.incomeMinor - v.expensesMinor,
+        })),
+      expensesByCategory: [...byCat.values()].sort((a, b) => b.totalMinor - a.totalMinor),
+    };
+  }
+
+  async getProjectProfitabilityReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<ProjectProfitabilityReportDto> {
+    const range = defaultRange(opts?.from, opts?.to);
+    const [{ currency, boot }, invoices, payments, timeEntries, expenses, customers] = await Promise.all([
+      this.getWorkspaceInfo(workspaceId),
+      this.billingStore.listInvoices(workspaceId),
+      this.paymentService.listPayments(workspaceId),
+      this.crmStore.listTimeEntries(workspaceId),
+      this.crmStore.listExpenses(workspaceId),
+      this.crmStore.listCustomers(workspaceId),
+    ]);
+
+    const custMap = new Map(customers.map(c => [c.id, c.companyName]));
+    const invoiceProjectMap = new Map(invoices.map(i => [i.id, i.projectId]));
+
+    const rows: ProjectProfitabilityReportDto['projects'] = [];
+    let totalInvoiced = 0;
+    let totalCollected = 0;
+    let totalLabor = 0;
+    let totalExpenses = 0;
+    let totalHours = 0;
+
+    for (const proj of boot.projects) {
+      const projInvoices = invoices.filter(i => i.projectId === proj.id && i.status !== 'draft' && i.status !== 'void' && inRange(i.issueDate, range));
+      const invoicedMinor = projInvoices.reduce((s, i) => s + i.totalMinor, 0);
+
+      const projPayments = payments.filter(
+        p =>
+          ['succeeded', 'refunded', 'partially_refunded'].includes(p.status) &&
+          invoiceProjectMap.get(p.invoiceId) === proj.id &&
+          inRange(p.paymentDate, range),
+      );
+      const collectedMinor = projPayments.reduce((s, p) => s + (p.amountMinor - p.refundedMinor), 0);
+
+      const projTime = timeEntries.filter(t => t.projectId === proj.id && inRange(t.startedAt, range));
+      const billableMins = projTime.filter(t => t.isBillable).reduce((s, t) => s + t.durationMinutes, 0);
+      const nonBillableMins = projTime.filter(t => !t.isBillable).reduce((s, t) => s + t.durationMinutes, 0);
+      const laborValueMinor = projTime.reduce((s, t) => {
+        const rate = t.hourlyRateMinor ?? proj.hourlyRateMinor ?? 0;
+        return s + Math.round((t.durationMinutes / 60) * rate);
+      }, 0);
+
+      const projExp = expenses.filter(e => e.projectId === proj.id && inRange(e.expenseDate, range));
+      const expensesMinor = projExp.reduce((s, e) => s + e.amountMinor, 0);
+
+      const revenueBasis = collectedMinor > 0 ? collectedMinor : invoicedMinor;
+      const netProfitMinor = revenueBasis - expensesMinor;
+      const marginPct = revenueBasis > 0 ? round2((netProfitMinor / revenueBasis) * 100) : 0;
+
+      totalInvoiced += invoicedMinor;
+      totalCollected += collectedMinor;
+      totalLabor += laborValueMinor;
+      totalExpenses += expensesMinor;
+      totalHours += (billableMins + nonBillableMins) / 60;
+
+      rows.push({
+        projectId: proj.id,
+        projectKey: proj.key,
+        projectName: proj.name,
+        customerName: proj.customerId ? custMap.get(proj.customerId) || '—' : 'Internal',
+        billingType: proj.billingType || 'fixed',
+        invoicedMinor,
+        collectedMinor,
+        billableHours: round2(billableMins / 60),
+        nonBillableHours: round2(nonBillableMins / 60),
+        laborValueMinor,
+        expensesMinor,
+        netProfitMinor,
+        marginPct,
+      });
+    }
+
+    rows.sort((a, b) => b.netProfitMinor - a.netProfitMinor);
+
+    return {
+      range,
+      currency,
+      totals: {
+        invoicedMinor: totalInvoiced,
+        collectedMinor: totalCollected,
+        laborValueMinor: totalLabor,
+        expensesMinor: totalExpenses,
+        netProfitMinor: (totalCollected > 0 ? totalCollected : totalInvoiced) - totalExpenses,
+        totalHours: round2(totalHours),
+      },
+      projects: rows,
+    };
+  }
+
+  async getTimesheetUtilizationReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<TimesheetUtilizationReportDto> {
+    const range = defaultRange(opts?.from, opts?.to);
+    const [{ currency, boot }, timeEntries] = await Promise.all([
+      this.getWorkspaceInfo(workspaceId),
+      this.crmStore.listTimeEntries(workspaceId),
+    ]);
+
+    const memberMap = new Map(boot.members.map(m => [m.id, m]));
+    const projectRateMap = new Map(boot.projects.map(p => [p.id, p.hourlyRateMinor ?? 0]));
+
+    const agg = new Map<
+      string,
+      {
+        userId: string;
+        memberName: string;
+        memberTitle: string;
+        billableMins: number;
+        nonBillableMins: number;
+        billableValueMinor: number;
+        unbilledMins: number;
+      }
+    >();
+
+    for (const entry of timeEntries) {
+      if (!inRange(entry.startedAt, range)) continue;
+      const member = memberMap.get(entry.userId);
+      let row = agg.get(entry.userId);
+      if (!row) {
+        row = {
+          userId: entry.userId,
+          memberName: member?.name || 'Team Member',
+          memberTitle: member?.title || '',
+          billableMins: 0,
+          nonBillableMins: 0,
+          billableValueMinor: 0,
+          unbilledMins: 0,
+        };
+        agg.set(entry.userId, row);
+      }
+      if (entry.isBillable) {
+        row.billableMins += entry.durationMinutes;
+        const rate = entry.hourlyRateMinor ?? projectRateMap.get(entry.projectId) ?? 0;
+        row.billableValueMinor += Math.round((entry.durationMinutes / 60) * rate);
+        if (!entry.billedInvoiceId) row.unbilledMins += entry.durationMinutes;
+      } else {
+        row.nonBillableMins += entry.durationMinutes;
+      }
+    }
+
+    const byMember = [...agg.values()]
+      .map(r => {
+        const totalMins = r.billableMins + r.nonBillableMins;
+        return {
+          userId: r.userId,
+          memberName: r.memberName,
+          memberTitle: r.memberTitle,
+          totalHours: round2(totalMins / 60),
+          billableHours: round2(r.billableMins / 60),
+          nonBillableHours: round2(r.nonBillableMins / 60),
+          utilizationPct: totalMins > 0 ? round2((r.billableMins / totalMins) * 100) : 0,
+          billableValueMinor: r.billableValueMinor,
+          unbilledHours: round2(r.unbilledMins / 60),
+        };
+      })
+      .sort((a, b) => b.totalHours - a.totalHours);
+
+    const totalHours = round2(byMember.reduce((s, m) => s + m.totalHours, 0));
+    const billableHours = round2(byMember.reduce((s, m) => s + m.billableHours, 0));
+    const nonBillableHours = round2(byMember.reduce((s, m) => s + m.nonBillableHours, 0));
+    const billableValueMinor = byMember.reduce((s, m) => s + m.billableValueMinor, 0);
+    const unbilledHours = round2(byMember.reduce((s, m) => s + m.unbilledHours, 0));
+
+    return {
+      range,
+      currency,
+      totals: {
+        totalHours,
+        billableHours,
+        nonBillableHours,
+        utilizationPct: totalHours > 0 ? round2((billableHours / totalHours) * 100) : 0,
+        billableValueMinor,
+        unbilledHours,
+      },
+      byMember,
+    };
+  }
+
+  async getSalesPipelineReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<SalesPipelineReportDto> {
+    const range = defaultRange(opts?.from, opts?.to);
+    const [{ currency }, pipeline, proposals, estimates] = await Promise.all([
+      this.getWorkspaceInfo(workspaceId),
+      this.crmStore.getPipelineBootstrap(workspaceId),
+      this.engagementStore.listProposals(workspaceId),
+      this.billingStore.listEstimates(workspaceId),
+    ]);
+
+    const stageMap = new Map(pipeline.stages.map(s => [s.id, s]));
+    const sourceMap = new Map(pipeline.sources.map(s => [s.id, s.name]));
+    const scopedLeads = pipeline.leads.filter(l => inRange(l.createdAt, range));
+
+    let openLeads = 0;
+    let wonLeads = 0;
+    let lostLeads = 0;
+    let convertedLeads = 0;
+    let totalPipelineValueMinor = 0;
+    let weightedPipelineValueMinor = 0;
+    let wonValueMinor = 0;
+
+    const stageAgg = new Map<string, { stageId: string; stageName: string; probability: number; leadCount: number; valueMinor: number; weightedValueMinor: number }>();
+    for (const s of pipeline.stages) {
+      stageAgg.set(s.id, { stageId: s.id, stageName: s.name, probability: s.probability, leadCount: 0, valueMinor: 0, weightedValueMinor: 0 });
+    }
+
+    const sourceAgg = new Map<string, { sourceName: string; leadCount: number; wonCount: number; valueMinor: number }>();
+
+    for (const lead of scopedLeads) {
+      const stage = stageMap.get(lead.stageId);
+      const prob = stage?.probability ?? 20;
+      const weighted = Math.round((lead.valueMinor * prob) / 100);
+
+      totalPipelineValueMinor += lead.valueMinor;
+      weightedPipelineValueMinor += weighted;
+      if (lead.status === 'won') {
+        wonLeads += 1;
+        wonValueMinor += lead.valueMinor;
+      } else if (lead.status === 'lost') {
+        lostLeads += 1;
+      } else {
+        openLeads += 1;
+      }
+      if (lead.convertedCustomerId) convertedLeads += 1;
+
+      const sRow = stageAgg.get(lead.stageId);
+      if (sRow) {
+        sRow.leadCount += 1;
+        sRow.valueMinor += lead.valueMinor;
+        sRow.weightedValueMinor += weighted;
+      }
+
+      const srcName = lead.sourceId ? sourceMap.get(lead.sourceId) || 'Other' : 'Direct / Unknown';
+      let srcRow = sourceAgg.get(srcName);
+      if (!srcRow) {
+        srcRow = { sourceName: srcName, leadCount: 0, wonCount: 0, valueMinor: 0 };
+        sourceAgg.set(srcName, srcRow);
+      }
+      srcRow.leadCount += 1;
+      if (lead.status === 'won' || lead.convertedCustomerId) srcRow.wonCount += 1;
+      srcRow.valueMinor += lead.valueMinor;
+    }
+
+    const proposalsInPeriod = proposals.filter(p => inRange(p.issueDate, range) && p.status !== 'draft');
+    const estimatesInPeriod = estimates.filter(e => inRange(e.issueDate, range) && e.status !== 'draft');
+
+    const totalLeads = scopedLeads.length;
+    const conversionRatePct = totalLeads > 0 ? round2((Math.max(wonLeads, convertedLeads) / totalLeads) * 100) : 0;
+    const averageDealMinor = totalLeads > 0 ? Math.round(totalPipelineValueMinor / totalLeads) : 0;
+
+    return {
+      range,
+      currency,
+      totals: {
+        totalLeads,
+        openLeads,
+        wonLeads,
+        lostLeads,
+        convertedLeads,
+        conversionRatePct,
+        totalPipelineValueMinor,
+        weightedPipelineValueMinor,
+        wonValueMinor,
+        averageDealMinor,
+        proposalsSent: proposalsInPeriod.length,
+        proposalsAccepted: proposalsInPeriod.filter(p => p.status === 'accepted' || p.status === 'converted').length,
+        estimatesSent: estimatesInPeriod.length,
+        estimatesAccepted: estimatesInPeriod.filter(e => e.status === 'accepted' || e.status === 'invoiced').length,
+      },
+      byStage: [...stageAgg.values()],
+      bySource: [...sourceAgg.values()]
+        .map(r => ({
+          ...r,
+          conversionRatePct: r.leadCount > 0 ? round2((r.wonCount / r.leadCount) * 100) : 0,
+        }))
+        .sort((a, b) => b.valueMinor - a.valueMinor),
+    };
+  }
+
+  async exportReportCsv(workspaceId: string, type: ReportType, opts?: { from?: string; to?: string; asOfDate?: string }): Promise<{ filename: string; csv: string }> {
+    if (type === 'revenue_mrr') {
+      const r = await this.getRevenueMrrReport(workspaceId, opts);
+      return {
+        filename: `revenue_mrr_${r.range.from}_${r.range.to}.csv`,
+        csv: toCsv(
+          ['Month', 'Invoiced', 'Collected', 'Refunded', 'Net Collected', 'Currency'],
+          r.monthlySeries.map(m => [
+            m.month,
+            formatMoney(m.invoicedMinor, r.currency),
+            formatMoney(m.collectedMinor, r.currency),
+            formatMoney(m.refundedMinor, r.currency),
+            formatMoney(m.netCollectedMinor, r.currency),
+            r.currency,
+          ]),
+        ),
+      };
+    }
+
+    if (type === 'ar_aging') {
+      const r = await this.getArAgingReport(workspaceId, opts);
+      return {
+        filename: `ar_aging_${r.asOfDate}.csv`,
+        csv: toCsv(
+          ['Customer', 'Invoices', 'Current', '1-30 Days', '31-60 Days', '61-90 Days', '90+ Days', 'Total Outstanding'],
+          r.byCustomer.map(c => [
+            c.customerName,
+            c.invoiceCount,
+            formatMoney(c.currentMinor, r.currency),
+            formatMoney(c.days1To30Minor, r.currency),
+            formatMoney(c.days31To60Minor, r.currency),
+            formatMoney(c.days61To90Minor, r.currency),
+            formatMoney(c.days90PlusMinor, r.currency),
+            formatMoney(c.totalOutstandingMinor, r.currency),
+          ]),
+        ),
+      };
+    }
+
+    if (type === 'tax_summary') {
+      const r = await this.getTaxSummaryReport(workspaceId, opts);
+      return {
+        filename: `tax_summary_${r.range.from}_${r.range.to}.csv`,
+        csv: toCsv(
+          ['Tax Name', 'Code', 'Type', 'Rate %', 'Taxable Base', 'Tax Amount', 'Invoices'],
+          r.byTaxRate.map(t => [
+            t.name,
+            t.code,
+            t.taxType,
+            (t.rateBps / 100).toFixed(2),
+            formatMoney(t.taxableMinor, r.currency),
+            formatMoney(t.taxAmountMinor, r.currency),
+            t.invoiceCount,
+          ]),
+        ),
+      };
+    }
+
+    if (type === 'income_expenses') {
+      const r = await this.getIncomeVsExpensesReport(workspaceId, opts);
+      return {
+        filename: `income_vs_expenses_${r.range.from}_${r.range.to}.csv`,
+        csv: toCsv(
+          ['Month', 'Income', 'Expenses', 'Net Profit', 'Currency'],
+          r.monthlySeries.map(m => [
+            m.month,
+            formatMoney(m.incomeMinor, r.currency),
+            formatMoney(m.expensesMinor, r.currency),
+            formatMoney(m.netProfitMinor, r.currency),
+            r.currency,
+          ]),
+        ),
+      };
+    }
+
+    if (type === 'project_profitability') {
+      const r = await this.getProjectProfitabilityReport(workspaceId, opts);
+      return {
+        filename: `project_profitability_${r.range.from}_${r.range.to}.csv`,
+        csv: toCsv(
+          ['Key', 'Project', 'Customer', 'Invoiced', 'Collected', 'Billable Hours', 'Expenses', 'Net Profit', 'Margin %'],
+          r.projects.map(p => [
+            p.projectKey,
+            p.projectName,
+            p.customerName,
+            formatMoney(p.invoicedMinor, r.currency),
+            formatMoney(p.collectedMinor, r.currency),
+            p.billableHours,
+            formatMoney(p.expensesMinor, r.currency),
+            formatMoney(p.netProfitMinor, r.currency),
+            `${p.marginPct}%`,
+          ]),
+        ),
+      };
+    }
+
+    if (type === 'timesheet_utilization') {
+      const r = await this.getTimesheetUtilizationReport(workspaceId, opts);
+      return {
+        filename: `timesheet_utilization_${r.range.from}_${r.range.to}.csv`,
+        csv: toCsv(
+          ['Member', 'Title', 'Total Hours', 'Billable Hours', 'Non-Billable Hours', 'Utilization %', 'Unbilled Hours', 'Billable Value'],
+          r.byMember.map(m => [
+            m.memberName,
+            m.memberTitle,
+            m.totalHours,
+            m.billableHours,
+            m.nonBillableHours,
+            `${m.utilizationPct}%`,
+            m.unbilledHours,
+            formatMoney(m.billableValueMinor, r.currency),
+          ]),
+        ),
+      };
+    }
+
+    const r = await this.getSalesPipelineReport(workspaceId, opts);
+    return {
+      filename: `sales_pipeline_${r.range.from}_${r.range.to}.csv`,
+      csv: toCsv(
+        ['Stage', 'Probability %', 'Leads', 'Pipeline Value', 'Weighted Value'],
+        r.byStage.map(s => [
+          s.stageName,
+          `${s.probability}%`,
+          s.leadCount,
+          formatMoney(s.valueMinor, r.currency),
+          formatMoney(s.weightedValueMinor, r.currency),
+        ]),
+      ),
+    };
+  }
+
+  async buildReportPdfInput(
+    workspaceId: string,
+    type: ReportType,
+    opts?: { from?: string; to?: string; asOfDate?: string },
+  ): Promise<{ filenameBase: string; input: PdfReportRenderInput }> {
+    const ws = await this.getWorkspaceInfo(workspaceId);
+    const generatedAt = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+
+    if (type === 'revenue_mrr') {
+      const r = await this.getRevenueMrrReport(workspaceId, opts);
+      return {
+        filenameBase: `Revenue_MRR_${r.range.from}_${r.range.to}`,
+        input: {
+          workspaceName: ws.workspaceName,
+          brandColor: ws.brandColor,
+          title: 'Revenue & MRR Report',
+          subtitle: `Period: ${r.range.from} to ${r.range.to}`,
+          generatedAt,
+          kpis: [
+            { label: 'Net Collected', value: formatMoney(r.totals.netCollectedMinor, r.currency) },
+            { label: 'Total Invoiced', value: formatMoney(r.totals.invoicedMinor, r.currency) },
+            { label: 'Active MRR', value: formatMoney(r.totals.mrrMinor, r.currency) },
+            { label: 'Projected ARR', value: formatMoney(r.totals.arrMinor, r.currency) },
+          ],
+          columns: ['Month', 'Invoiced', 'Collected', 'Refunded', 'Net Collected'],
+          rows: r.monthlySeries.map(m => [
+            m.month,
+            formatMoney(m.invoicedMinor, r.currency),
+            formatMoney(m.collectedMinor, r.currency),
+            formatMoney(m.refundedMinor, r.currency),
+            formatMoney(m.netCollectedMinor, r.currency),
+          ]),
+        },
+      };
+    }
+
+    if (type === 'ar_aging') {
+      const r = await this.getArAgingReport(workspaceId, opts);
+      return {
+        filenameBase: `AR_Aging_${r.asOfDate}`,
+        input: {
+          workspaceName: ws.workspaceName,
+          brandColor: ws.brandColor,
+          title: 'Accounts Receivable Aging Report',
+          subtitle: `As of ${r.asOfDate}`,
+          generatedAt,
+          kpis: [
+            { label: 'Total Open AR', value: formatMoney(r.totals.totalOutstandingMinor, r.currency) },
+            { label: 'Current', value: formatMoney(r.totals.currentMinor, r.currency) },
+            { label: '1–60 Days Overdue', value: formatMoney(r.totals.days1To30Minor + r.totals.days31To60Minor, r.currency) },
+            { label: '61+ Days Overdue', value: formatMoney(r.totals.days61To90Minor + r.totals.days90PlusMinor, r.currency) },
+          ],
+          columns: ['Customer', 'Open Inv', 'Current', '1-30d', '31-60d', '61-90d', '90+d', 'Total Due'],
+          rows: r.byCustomer.map(c => [
+            c.customerName,
+            c.invoiceCount,
+            formatMoney(c.currentMinor, r.currency),
+            formatMoney(c.days1To30Minor, r.currency),
+            formatMoney(c.days31To60Minor, r.currency),
+            formatMoney(c.days61To90Minor, r.currency),
+            formatMoney(c.days90PlusMinor, r.currency),
+            formatMoney(c.totalOutstandingMinor, r.currency),
+          ]),
+        },
+      };
+    }
+
+    if (type === 'tax_summary') {
+      const r = await this.getTaxSummaryReport(workspaceId, opts);
+      return {
+        filenameBase: `Tax_Summary_${r.range.from}_${r.range.to}`,
+        input: {
+          workspaceName: ws.workspaceName,
+          brandColor: ws.brandColor,
+          title: 'Tax Summary Report (VAT & WHT)',
+          subtitle: `Period: ${r.range.from} to ${r.range.to}`,
+          generatedAt,
+          kpis: [
+            { label: 'Taxable Sales', value: formatMoney(r.totals.taxableSalesMinor, r.currency) },
+            { label: 'Standard / VAT', value: formatMoney(r.totals.standardTaxMinor, r.currency) },
+            { label: 'Withholding (WHT)', value: formatMoney(r.totals.withholdingTaxMinor, r.currency) },
+            { label: 'Net Tax Liability', value: formatMoney(r.totals.netTaxMinor, r.currency) },
+          ],
+          columns: ['Tax', 'Code', 'Type', 'Rate', 'Taxable Base', 'Tax Amount', 'Invoices'],
+          rows: r.byTaxRate.map(t => [
+            t.name,
+            t.code,
+            t.taxType.toUpperCase(),
+            `${(t.rateBps / 100).toFixed(2)}%`,
+            formatMoney(t.taxableMinor, r.currency),
+            formatMoney(t.taxAmountMinor, r.currency),
+            t.invoiceCount,
+          ]),
+        },
+      };
+    }
+
+    if (type === 'income_expenses') {
+      const r = await this.getIncomeVsExpensesReport(workspaceId, opts);
+      return {
+        filenameBase: `Income_vs_Expenses_${r.range.from}_${r.range.to}`,
+        input: {
+          workspaceName: ws.workspaceName,
+          brandColor: ws.brandColor,
+          title: 'Income vs. Expenses (Profit & Loss)',
+          subtitle: `Period: ${r.range.from} to ${r.range.to}`,
+          generatedAt,
+          kpis: [
+            { label: 'Collected Income', value: formatMoney(r.totals.incomeMinor, r.currency) },
+            { label: 'Total Expenses', value: formatMoney(r.totals.expensesMinor, r.currency) },
+            { label: 'Net Profit', value: formatMoney(r.totals.netProfitMinor, r.currency) },
+            { label: 'Profit Margin', value: `${r.totals.profitMarginPct}%` },
+          ],
+          columns: ['Month', 'Collected Income', 'Expenses', 'Net Profit'],
+          rows: r.monthlySeries.map(m => [
+            m.month,
+            formatMoney(m.incomeMinor, r.currency),
+            formatMoney(m.expensesMinor, r.currency),
+            formatMoney(m.netProfitMinor, r.currency),
+          ]),
+        },
+      };
+    }
+
+    if (type === 'project_profitability') {
+      const r = await this.getProjectProfitabilityReport(workspaceId, opts);
+      return {
+        filenameBase: `Project_Profitability_${r.range.from}_${r.range.to}`,
+        input: {
+          workspaceName: ws.workspaceName,
+          brandColor: ws.brandColor,
+          title: 'Project Profitability Report',
+          subtitle: `Period: ${r.range.from} to ${r.range.to}`,
+          generatedAt,
+          kpis: [
+            { label: 'Project Invoiced', value: formatMoney(r.totals.invoicedMinor, r.currency) },
+            { label: 'Collected', value: formatMoney(r.totals.collectedMinor, r.currency) },
+            { label: 'Project Expenses', value: formatMoney(r.totals.expensesMinor, r.currency) },
+            { label: 'Net Profit', value: formatMoney(r.totals.netProfitMinor, r.currency) },
+          ],
+          columns: ['Project', 'Customer', 'Invoiced', 'Collected', 'Billable Hrs', 'Expenses', 'Net Profit', 'Margin'],
+          rows: r.projects.map(p => [
+            `${p.projectKey} · ${p.projectName}`,
+            p.customerName,
+            formatMoney(p.invoicedMinor, r.currency),
+            formatMoney(p.collectedMinor, r.currency),
+            `${p.billableHours}h`,
+            formatMoney(p.expensesMinor, r.currency),
+            formatMoney(p.netProfitMinor, r.currency),
+            `${p.marginPct}%`,
+          ]),
+        },
+      };
+    }
+
+    if (type === 'timesheet_utilization') {
+      const r = await this.getTimesheetUtilizationReport(workspaceId, opts);
+      return {
+        filenameBase: `Timesheet_Utilization_${r.range.from}_${r.range.to}`,
+        input: {
+          workspaceName: ws.workspaceName,
+          brandColor: ws.brandColor,
+          title: 'Timesheet Utilization Report',
+          subtitle: `Period: ${r.range.from} to ${r.range.to}`,
+          generatedAt,
+          kpis: [
+            { label: 'Total Hours', value: `${r.totals.totalHours}h` },
+            { label: 'Billable Hours', value: `${r.totals.billableHours}h` },
+            { label: 'Utilization', value: `${r.totals.utilizationPct}%` },
+            { label: 'Billable Value', value: formatMoney(r.totals.billableValueMinor, r.currency) },
+          ],
+          columns: ['Team Member', 'Total Hrs', 'Billable Hrs', 'Non-Billable', 'Utilization', 'Unbilled Hrs', 'Billable Value'],
+          rows: r.byMember.map(m => [
+            m.memberName,
+            `${m.totalHours}h`,
+            `${m.billableHours}h`,
+            `${m.nonBillableHours}h`,
+            `${m.utilizationPct}%`,
+            `${m.unbilledHours}h`,
+            formatMoney(m.billableValueMinor, r.currency),
+          ]),
+        },
+      };
+    }
+
+    const r = await this.getSalesPipelineReport(workspaceId, opts);
+    return {
+      filenameBase: `Sales_Pipeline_${r.range.from}_${r.range.to}`,
+      input: {
+        workspaceName: ws.workspaceName,
+        brandColor: ws.brandColor,
+        title: 'Sales Pipeline Conversion Report',
+        subtitle: `Period: ${r.range.from} to ${r.range.to}`,
+        generatedAt,
+        kpis: [
+          { label: 'Total Leads', value: String(r.totals.totalLeads) },
+          { label: 'Conversion Rate', value: `${r.totals.conversionRatePct}%` },
+          { label: 'Pipeline Value', value: formatMoney(r.totals.totalPipelineValueMinor, r.currency) },
+          { label: 'Weighted Pipeline', value: formatMoney(r.totals.weightedPipelineValueMinor, r.currency) },
+        ],
+        columns: ['Stage', 'Probability', 'Leads', 'Pipeline Value', 'Weighted Value'],
+        rows: r.byStage.map(s => [
+          s.stageName,
+          `${s.probability}%`,
+          s.leadCount,
+          formatMoney(s.valueMinor, r.currency),
+          formatMoney(s.weightedValueMinor, r.currency),
+        ]),
+      },
+    };
+  }
+}
