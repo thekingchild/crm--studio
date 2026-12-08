@@ -183,9 +183,7 @@ export class MemoryEngagementStore implements EngagementStore {
 
   async listProposalTemplates(workspaceId: string): Promise<ProposalTemplateDto[]> {
     await this.ensureDefaultTemplates(workspaceId);
-    return this.proposalTemplatesList
-      .filter(t => t.workspaceId === workspaceId)
-      .map(({ workspaceId: _w, ...dto }) => structuredClone(dto));
+    return this.proposalTemplatesList.filter(t => t.workspaceId === workspaceId).map(({ workspaceId: _w, ...dto }) => structuredClone(dto));
   }
 
   async createProposalTemplate(
@@ -239,9 +237,7 @@ export class MemoryEngagementStore implements EngagementStore {
     return this.proposalsList
       .filter(
         p =>
-          p.workspaceId === workspaceId &&
-          (!filters?.customerId || p.customerId === filters.customerId) &&
-          (!filters?.status || p.status === filters.status),
+          p.workspaceId === workspaceId && (!filters?.customerId || p.customerId === filters.customerId) && (!filters?.status || p.status === filters.status),
       )
       .map(({ workspaceId: _w, ...dto }) => structuredClone(dto));
   }
@@ -551,7 +547,8 @@ export class MemoryEngagementStore implements EngagementStore {
         renewalNoticeDays: 30,
         valueMinor: row.totalMinor,
         currency: row.currency,
-        bodyHtml: buildDefaultContractBodyHtml() + (termsBlock && termsBlock.type === 'terms' ? `<h2>5. Proposal Scope &amp; Terms</h2>${termsBlock.html}` : ''),
+        bodyHtml:
+          buildDefaultContractBodyHtml() + (termsBlock && termsBlock.type === 'terms' ? `<h2>5. Proposal Scope &amp; Terms</h2>${termsBlock.html}` : ''),
         terms: `Converted from accepted Proposal ${row.proposalNumber}.`,
         status: 'sent',
       });
@@ -690,10 +687,7 @@ export class MemoryEngagementStore implements EngagementStore {
     return structuredClone(dto);
   }
 
-  async addPublicProposalComment(
-    token: string,
-    input: { authorName: string; authorEmail: string; body: string },
-  ): Promise<EngagementCommentDto | null> {
+  async addPublicProposalComment(token: string, input: { authorName: string; authorEmail: string; body: string }): Promise<EngagementCommentDto | null> {
     const row = this.proposalsList.find(p => p.publicToken === token);
     if (!row) return null;
     const c = {
@@ -783,9 +777,7 @@ export class MemoryEngagementStore implements EngagementStore {
 
   async listContractTemplates(workspaceId: string): Promise<ContractTemplateDto[]> {
     await this.ensureDefaultTemplates(workspaceId);
-    return this.contractTemplatesList
-      .filter(t => t.workspaceId === workspaceId)
-      .map(({ workspaceId: _w, ...dto }) => structuredClone(dto));
+    return this.contractTemplatesList.filter(t => t.workspaceId === workspaceId).map(({ workspaceId: _w, ...dto }) => structuredClone(dto));
   }
 
   async createContractTemplate(
@@ -822,9 +814,7 @@ export class MemoryEngagementStore implements EngagementStore {
     return this.contractsList
       .filter(
         c =>
-          c.workspaceId === workspaceId &&
-          (!filters?.customerId || c.customerId === filters.customerId) &&
-          (!filters?.status || c.status === filters.status),
+          c.workspaceId === workspaceId && (!filters?.customerId || c.customerId === filters.customerId) && (!filters?.status || c.status === filters.status),
       )
       .map(({ workspaceId: _w, ...dto }) => structuredClone(dto));
   }
@@ -985,12 +975,7 @@ export class MemoryEngagementStore implements EngagementStore {
     return structuredClone(dto);
   }
 
-  async countersignContract(
-    workspaceId: string,
-    contractId: string,
-    _actorId: string | null,
-    input: CountersignContractInput,
-  ): Promise<ContractDto | null> {
+  async countersignContract(workspaceId: string, contractId: string, _actorId: string | null, input: CountersignContractInput): Promise<ContractDto | null> {
     const row = this.contractsList.find(c => c.workspaceId === workspaceId && c.id === contractId);
     if (!row) return null;
     const now = new Date().toISOString();
@@ -1143,10 +1128,7 @@ export class MemoryEngagementStore implements EngagementStore {
     return structuredClone(dto);
   }
 
-  async addPublicContractComment(
-    token: string,
-    input: { authorName: string; authorEmail: string; body: string },
-  ): Promise<EngagementCommentDto | null> {
+  async addPublicContractComment(token: string, input: { authorName: string; authorEmail: string; body: string }): Promise<EngagementCommentDto | null> {
     const row = this.contractsList.find(c => c.publicToken === token);
     if (!row) return null;
     const c = {
@@ -1325,9 +1307,7 @@ export class MemoryEngagementStore implements EngagementStore {
     return this.ticketsList
       .filter(
         t =>
-          t.workspaceId === workspaceId &&
-          (!filters?.customerId || t.customerId === filters.customerId) &&
-          (!filters?.status || t.status === filters.status),
+          t.workspaceId === workspaceId && (!filters?.customerId || t.customerId === filters.customerId) && (!filters?.status || t.status === filters.status),
       )
       .map(({ workspaceId: _w, ...dto }) => structuredClone(dto));
   }

@@ -100,10 +100,7 @@ export function PublicKbPage({ initialSlug }: { initialSlug?: string }) {
                   {activeArticle.summary}
                 </p>
               )}
-              <div
-                style={{ fontSize: 14.5, lineHeight: 1.7, color: 'var(--text)' }}
-                dangerouslySetInnerHTML={{ __html: activeArticle.bodyHtml }}
-              />
+              <div style={{ fontSize: 14.5, lineHeight: 1.7, color: 'var(--text)' }} dangerouslySetInnerHTML={{ __html: activeArticle.bodyHtml }} />
 
               <div
                 style={{
@@ -133,7 +130,11 @@ export function PublicKbPage({ initialSlug }: { initialSlug?: string }) {
                 >
                   <ThumbsDown size={13} /> No ({activeArticle.helpfulNo})
                 </button>
-                {voted !== null && <span className="muted" style={{ fontSize: 12.5 }}>Thank you for your feedback!</span>}
+                {voted !== null && (
+                  <span className="muted" style={{ fontSize: 12.5 }}>
+                    Thank you for your feedback!
+                  </span>
+                )}
               </div>
             </article>
           </div>
@@ -223,7 +224,11 @@ export function PublicKbPage({ initialSlug }: { initialSlug?: string }) {
                       <strong style={{ fontSize: 15 }}>{a.title}</strong>
                       {a.categoryName && <span className="badge">{a.categoryName}</span>}
                     </div>
-                    {a.summary && <div className="muted" style={{ fontSize: 13 }}>{a.summary}</div>}
+                    {a.summary && (
+                      <div className="muted" style={{ fontSize: 13 }}>
+                        {a.summary}
+                      </div>
+                    )}
                     <div className="faint" style={{ fontSize: 11.5, marginTop: 8 }}>
                       {a.viewCount} views · {a.helpfulYes} found helpful
                     </div>

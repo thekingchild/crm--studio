@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  normalizePortalPermissions,
-  normalizeProjectPortalVisibility,
-  proposalBlockSchema,
-  resolveMergeFields,
-} from './engagement.js';
+import { normalizePortalPermissions, normalizeProjectPortalVisibility, proposalBlockSchema, resolveMergeFields } from './engagement.js';
 
 describe('Phase 5 shared engagement helpers', () => {
   it('resolves customer, workspace, document, and contract merge fields cleanly', () => {

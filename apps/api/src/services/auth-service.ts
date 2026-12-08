@@ -62,12 +62,71 @@ function toUserSummary(user: User, role: Role): AuthUserSummary {
   };
 }
 
+export interface ApiKeyResolverFn {
+  (plainTextKey: string): Promise<{
+    id: string;
+    workspaceId: string;
+    createdById: string | null;
+    name: string;
+    keyPrefix: string;
+    scopes: Permission[];
+    rateLimitPerMin: number;
+  } | null>;
+}
+
 export class AuthService {
+  private apiKeyResolver: ApiKeyResolverFn | null = null;
+
   constructor(
     private readonly store: AuthStore,
     private readonly encryptionKey: string,
     private readonly appName = 'CRM Studio',
   ) {}
+
+  setApiKeyResolver(resolver: ApiKeyResolverFn): void {
+    this.apiKeyResolver = resolver;
+  }
+
+  async resolveApiKeySession(plainTextKey: string): Promise<{
+    session: AuthSessionPayload;
+    apiKey: { id: string; name: string; keyPrefix: string; scopes: Permission[]; rateLimitPerMin: number };
+  } | null> {
+    if (!this.apiKeyResolver || !plainTextKey.startsWith('crm_live_')) return null;
+    const resolved = await this.apiKeyResolver(plainTextKey);
+    if (!resolved) return null;
+    const ws = await this.store.getWorkspaceById(resolved.workspaceId);
+    if (!ws) return null;
+    const creator = resolved.createdById ? await this.store.getUserById(resolved.createdById) : null;
+    return {
+      apiKey: {
+        id: resolved.id,
+        name: resolved.name,
+        keyPrefix: resolved.keyPrefix,
+        scopes: resolved.scopes,
+        rateLimitPerMin: resolved.rateLimitPerMin,
+      },
+      session: {
+        user: {
+          id: creator?.id ?? resolved.id,
+          workspaceId: resolved.workspaceId,
+          email: creator?.email ?? `${resolved.keyPrefix}@api.crm-studio.local`,
+          name: `API Key: ${resolved.name}`,
+          title: 'API Integration',
+          avatarColor: '#4b5bd6',
+          timezone: ws.timezone,
+          status: 'active',
+          totpEnabled: false,
+          role: {
+            id: `api_key_${resolved.id}`,
+            key: 'api_key',
+            name: 'Scoped API Key',
+            permissions: resolved.scopes,
+          },
+        },
+        workspace: toWorkspaceSummary(ws),
+      },
+    };
+  }
 
   async getSetupStatus(): Promise<{ needsSetup: boolean; workspace: AuthWorkspaceSummary | null }> {
     const ws = await this.store.getFirstWorkspace();

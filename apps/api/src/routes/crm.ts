@@ -23,6 +23,7 @@ import {
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { CrmStore } from '../services/crm-store.js';
+import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handleCrmError(c: Context, err: unknown) {
   if (err instanceof z.ZodError) {
@@ -55,7 +56,7 @@ export function createPublicCrmRoutes(crmStore: CrmStore) {
   return router;
 }
 
-export function createCrmRoutes(authService: AuthService, crmStore: CrmStore) {
+export function createCrmRoutes(authService: AuthService, crmStore: CrmStore, webhookDispatcher?: WebhookDispatcher) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
 
@@ -95,6 +96,11 @@ export function createCrmRoutes(authService: AuthService, crmStore: CrmStore) {
       const { user, workspace } = c.get('auth');
       const body = createCustomerSchema.parse(await c.req.json());
       const customer = await crmStore.createCustomer(workspace.id, user.id, body);
+      await webhookDispatcher?.emit(workspace.id, 'customer.created', {
+        customerId: customer.id,
+        companyName: customer.companyName,
+        currency: customer.currency,
+      });
       return c.json({ customer }, 201);
     } catch (err) {
       return handleCrmError(c, err);
@@ -225,6 +231,12 @@ export function createCrmRoutes(authService: AuthService, crmStore: CrmStore) {
       const body = createLeadSchema.parse(await c.req.json());
       const lead = await crmStore.createLead(workspace.id, user.id, body);
       if (!lead) return c.json({ error: 'Lead stage not found' }, 404);
+      await webhookDispatcher?.emit(workspace.id, 'lead.created', {
+        leadId: lead.id,
+        name: lead.name,
+        valueMinor: lead.valueMinor,
+        currency: lead.currency,
+      });
       return c.json({ lead }, 201);
     } catch (err) {
       return handleCrmError(c, err);
@@ -256,6 +268,11 @@ export function createCrmRoutes(authService: AuthService, crmStore: CrmStore) {
       const body = convertLeadSchema.parse(await c.req.json().catch(() => ({})));
       const result = await crmStore.convertLead(workspace.id, c.req.param('id'), user.id, body);
       if (!result) return c.json({ error: 'Lead not found' }, 404);
+      await webhookDispatcher?.emit(workspace.id, 'lead.converted', {
+        leadId: c.req.param('id'),
+        customerId: result.customer.id,
+        projectId: result.projectId,
+      });
       return c.json(result, 201);
     } catch (err) {
       return handleCrmError(c, err);

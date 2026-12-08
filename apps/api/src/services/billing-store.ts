@@ -61,6 +61,8 @@ export interface CreateInvoiceInput {
   status?: 'draft' | 'sent';
   sourceEstimateId?: string | null;
   recurringScheduleId?: string | null;
+  documentNumberOverride?: string;
+  legacyPerfexId?: number | null;
 }
 
 export interface UpdateInvoiceInput {
@@ -101,6 +103,8 @@ export interface CreateEstimateInput {
   autoCreateProject?: boolean;
   items: DocumentLineItemInput[];
   status?: 'draft' | 'sent';
+  documentNumberOverride?: string;
+  legacyPerfexId?: number | null;
 }
 
 export interface CreateCreditNoteInput {
@@ -119,6 +123,8 @@ export interface CreateCreditNoteInput {
   templateKey?: PdfTemplateKey;
   items: DocumentLineItemInput[];
   status?: 'draft' | 'open';
+  documentNumberOverride?: string;
+  legacyPerfexId?: number | null;
 }
 
 export interface CreateRecurringInvoiceInput {

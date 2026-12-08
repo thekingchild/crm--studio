@@ -73,6 +73,12 @@ describe('CRM Studio Drizzle core schema', () => {
       schema.kbCategories,
       schema.kbArticles,
       schema.kbArticleVotes,
+      schema.apiKeys,
+      schema.idempotencyKeys,
+      schema.webhookEndpoints,
+      schema.webhookDeliveries,
+      schema.migrationJobs,
+      schema.migrationIdMaps,
     ];
 
     const names = tables.map(t => getTableConfig(t).name);
@@ -145,6 +151,12 @@ describe('CRM Studio Drizzle core schema', () => {
       'kb_categories',
       'kb_articles',
       'kb_article_votes',
+      'api_keys',
+      'idempotency_keys',
+      'webhook_endpoints',
+      'webhook_deliveries',
+      'migration_jobs',
+      'migration_id_maps',
     ]);
   });
 
@@ -212,6 +224,12 @@ describe('CRM Studio Drizzle core schema', () => {
       schema.kbCategories,
       schema.kbArticles,
       schema.kbArticleVotes,
+      schema.apiKeys,
+      schema.idempotencyKeys,
+      schema.webhookEndpoints,
+      schema.webhookDeliveries,
+      schema.migrationJobs,
+      schema.migrationIdMaps,
     ];
 
     for (const table of scopedTables) {

@@ -26,10 +26,7 @@ export const emailProviderConfigs = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [
-    uniqueIndex('email_provider_configs_workspace_uidx').on(table.workspaceId),
-    index('email_provider_configs_workspace_idx').on(table.workspaceId),
-  ],
+  table => [uniqueIndex('email_provider_configs_workspace_uidx').on(table.workspaceId), index('email_provider_configs_workspace_idx').on(table.workspaceId)],
 );
 
 export const whatsappConfigs = pgTable(
@@ -51,10 +48,7 @@ export const whatsappConfigs = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [
-    uniqueIndex('whatsapp_configs_workspace_uidx').on(table.workspaceId),
-    index('whatsapp_configs_workspace_idx').on(table.workspaceId),
-  ],
+  table => [uniqueIndex('whatsapp_configs_workspace_uidx').on(table.workspaceId), index('whatsapp_configs_workspace_idx').on(table.workspaceId)],
 );
 
 export const notificationTemplates = pgTable(
@@ -182,10 +176,7 @@ export const emailPipingConfigs = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [
-    uniqueIndex('email_piping_configs_workspace_uidx').on(table.workspaceId),
-    index('email_piping_configs_workspace_idx').on(table.workspaceId),
-  ],
+  table => [uniqueIndex('email_piping_configs_workspace_uidx').on(table.workspaceId), index('email_piping_configs_workspace_idx').on(table.workspaceId)],
 );
 
 export const kbCategories = pgTable(
@@ -204,10 +195,7 @@ export const kbCategories = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [
-    uniqueIndex('kb_categories_ws_slug_uidx').on(table.workspaceId, table.slug),
-    index('kb_categories_workspace_idx').on(table.workspaceId),
-  ],
+  table => [uniqueIndex('kb_categories_ws_slug_uidx').on(table.workspaceId, table.slug), index('kb_categories_workspace_idx').on(table.workspaceId)],
 );
 
 export const kbArticles = pgTable(
@@ -254,10 +242,7 @@ export const kbArticleVotes = pgTable(
     helpful: boolean('helpful').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [
-    index('kb_article_votes_workspace_idx').on(table.workspaceId),
-    index('kb_article_votes_article_idx').on(table.articleId),
-  ],
+  table => [index('kb_article_votes_workspace_idx').on(table.workspaceId), index('kb_article_votes_article_idx').on(table.articleId)],
 );
 
 export type EmailProviderConfigRow = typeof emailProviderConfigs.$inferSelect;

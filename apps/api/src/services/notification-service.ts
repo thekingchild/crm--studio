@@ -462,11 +462,7 @@ export class NotificationService {
     return results;
   }
 
-  async executeEmailDelivery(
-    workspaceId: string,
-    logId: string,
-    preloadedCfg?: DecryptedEmailConfig | null,
-  ): Promise<NotificationDeliveryLogDto> {
+  async executeEmailDelivery(workspaceId: string, logId: string, preloadedCfg?: DecryptedEmailConfig | null): Promise<NotificationDeliveryLogDto> {
     const rec = await this.store.getDeliveryLog(workspaceId, logId);
     if (!rec) throw new NotificationError(404, 'LOG_NOT_FOUND', 'Delivery log not found');
 
@@ -536,11 +532,7 @@ export class NotificationService {
     }
   }
 
-  async executeWhatsappDelivery(
-    workspaceId: string,
-    logId: string,
-    preloadedCfg?: DecryptedWhatsappConfig | null,
-  ): Promise<NotificationDeliveryLogDto> {
+  async executeWhatsappDelivery(workspaceId: string, logId: string, preloadedCfg?: DecryptedWhatsappConfig | null): Promise<NotificationDeliveryLogDto> {
     const rec = await this.store.getDeliveryLog(workspaceId, logId);
     if (!rec) throw new NotificationError(404, 'LOG_NOT_FOUND', 'Delivery log not found');
 
@@ -707,12 +699,7 @@ export class NotificationService {
     const detail = this.deps.crmStore ? await this.deps.crmStore.getCustomer360(workspaceId, customerId) : null;
     const primaryContact = detail?.contacts.find(c => c.isPrimary) ?? detail?.contacts[0] ?? null;
     const contactName = primaryContact ? `${primaryContact.firstName} ${primaryContact.lastName}`.trim() : detail?.customer.companyName || 'Customer';
-    const email =
-      overrideEmail ||
-      (primaryContact?.emailOptIn ? primaryContact.email : '') ||
-      detail?.customer.email ||
-      primaryContact?.email ||
-      '';
+    const email = overrideEmail || (primaryContact?.emailOptIn ? primaryContact.email : '') || detail?.customer.email || primaryContact?.email || '';
     const whatsappPhone =
       overridePhone ||
       (primaryContact?.whatsappOptIn ? primaryContact.whatsappPhone || primaryContact.phone : '') ||
@@ -1137,10 +1124,7 @@ export class NotificationService {
   ): Promise<NotificationDeliveryLogDto[]> {
     const channels = await this.resolveActiveChannels(workspaceId);
     if (channels.length === 0) return [];
-    const [recipient, workspaceName] = await Promise.all([
-      this.resolveCustomerRecipients(workspaceId, info.customerId),
-      this.getWorkspaceName(workspaceId),
-    ]);
+    const [recipient, workspaceName] = await Promise.all([this.resolveCustomerRecipients(workspaceId, info.customerId), this.getWorkspaceName(workspaceId)]);
     const publicUrl = `${this.env.APP_URL.replace(/\/$/, '')}/portal`;
     return this.dispatch({
       workspaceId,

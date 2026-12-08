@@ -1,0 +1,834 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+import { Hono } from 'hono';
+import { z } from 'zod';
+import { APP_NAME, hasPermission, type Permission } from '@crm-studio/shared';
+import type { Env } from '../config/env.js';
+import { extractSessionToken } from '../middleware/auth.js';
+import type { AuthService } from './auth-service.js';
+import type { BillingStore } from './billing-store.js';
+import type { CrmStore } from './crm-store.js';
+import type { EngagementStore } from './engagement-store.js';
+import type { NotificationService } from './notification-service.js';
+import type { PaymentService } from './payment-service.js';
+import type { PlatformStore } from './platform-store.js';
+import type { PmStore } from './pm-store.js';
+import type { ReportService } from './report-service.js';
+
+export interface McpRouteDeps {
+  env: Env;
+  authService: AuthService;
+  platformStore: PlatformStore;
+  pmStore: PmStore;
+  crmStore: CrmStore;
+  billingStore: BillingStore;
+  paymentService: PaymentService;
+  engagementStore: EngagementStore;
+  notificationService: NotificationService;
+  reportService: ReportService;
+}
+
+interface McpActorContext {
+  workspaceId: string;
+  actorId: string;
+  apiKeyId: string;
+  apiKeyName: string;
+  scopes: Permission[];
+}
+
+function jsonText(data: unknown) {
+  return {
+    content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }],
+  };
+}
+
+function errorText(message: string) {
+  return {
+    isError: true,
+    content: [{ type: 'text' as const, text: message }],
+  };
+}
+
+function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpServer {
+  const server = new McpServer({
+    name: `${APP_NAME} MCP Server`,
+    version: '1.0.0',
+  });
+
+  const baseUrl = deps.env.APP_URL.replace(/\/+$/, '');
+
+  const checkScope = (perm: Permission): string | null => {
+    if (hasPermission(actor.scopes, perm)) return null;
+    return `Permission denied: API key "${actor.apiKeyName}" lacks required scope "${perm}".`;
+  };
+
+  const audit = async (verb: string, entityType: string, entityId: string | null = null, metadata: Record<string, unknown> = {}) => {
+    await deps.platformStore.recordAuditLog({
+      workspaceId: actor.workspaceId,
+      actorId: actor.actorId,
+      actorType: 'mcp_agent',
+      verb,
+      entityType,
+      entityId,
+      metadataJson: {
+        apiKeyId: actor.apiKeyId,
+        apiKeyName: actor.apiKeyName,
+        ...metadata,
+      },
+    });
+  };
+
+  // 1. search_customers
+  server.registerTool(
+    'search_customers',
+    {
+      description: 'Search and list CRM Studio customers by company name, email, or status.',
+      inputSchema: {
+        query: z.string().optional().describe('Optional search substring matching company name, email, or VAT'),
+        status: z.enum(['active', 'inactive', 'archived']).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+      },
+    },
+    async args => {
+      const denied = checkScope('customers:read');
+      if (denied) return errorText(denied);
+      const list = await deps.crmStore.listCustomers(actor.workspaceId);
+      const q = (args.query ?? '').trim().toLowerCase();
+      const filtered = list
+        .filter(c => (!args.status || c.status === args.status) && (!q || `${c.companyName} ${c.email} ${c.taxId}`.toLowerCase().includes(q)))
+        .slice(0, args.limit ?? 25);
+      await audit('mcp:search_customers', 'customer', null, { query: args.query ?? '', count: filtered.length });
+      return jsonText({ total: filtered.length, customers: filtered });
+    },
+  );
+
+  // 2. get_customer_360
+  server.registerTool(
+    'get_customer_360',
+    {
+      description: 'Retrieve full Customer 360° profile including contacts, projects, and vault metadata.',
+      inputSchema: {
+        customerId: z.string().uuid(),
+      },
+    },
+    async args => {
+      const denied = checkScope('customers:read');
+      if (denied) return errorText(denied);
+      const detail = await deps.crmStore.getCustomer360(actor.workspaceId, args.customerId);
+      if (!detail) return errorText(`Customer ${args.customerId} not found.`);
+      await audit('mcp:get_customer_360', 'customer', args.customerId);
+      return jsonText(detail);
+    },
+  );
+
+  // 3. create_customer
+  server.registerTool(
+    'create_customer',
+    {
+      description: 'Create a new CRM customer record.',
+      inputSchema: {
+        companyName: z.string().min(1),
+        customerType: z.enum(['company', 'individual']).optional(),
+        email: z.string().email().optional(),
+        phone: z.string().optional(),
+        currency: z.string().optional(),
+        vatNumber: z.string().optional(),
+      },
+    },
+    async args => {
+      const denied = checkScope('customers:write');
+      if (denied) return errorText(denied);
+      const customer = await deps.crmStore.createCustomer(actor.workspaceId, actor.actorId, args);
+      await audit('mcp:create_customer', 'customer', customer.id, { companyName: customer.companyName });
+      return jsonText({ customer });
+    },
+  );
+
+  // 4. list_invoices
+  server.registerTool(
+    'list_invoices',
+    {
+      description: 'List invoices with optional filtering by status, customerId, or overdueOnly.',
+      inputSchema: {
+        customerId: z.string().uuid().optional(),
+        status: z.enum(['draft', 'sent', 'viewed', 'partially_paid', 'paid', 'overdue', 'void']).optional(),
+        overdueOnly: z.boolean().optional(),
+      },
+    },
+    async args => {
+      const denied = checkScope('invoices:read');
+      if (denied) return errorText(denied);
+      const all = await deps.billingStore.listInvoices(actor.workspaceId, {
+        customerId: args.customerId,
+        status: args.status,
+      });
+      const today = new Date().toISOString().slice(0, 10);
+      const filtered = args.overdueOnly
+        ? all.filter(i => i.status === 'overdue' || (['sent', 'viewed', 'partially_paid'].includes(i.status) && i.dueDate < today && i.balanceDueMinor > 0))
+        : all;
+      await audit('mcp:list_invoices', 'invoice', null, { overdueOnly: Boolean(args.overdueOnly), count: filtered.length });
+      return jsonText({
+        count: filtered.length,
+        invoices: filtered.map(inv => ({
+          id: inv.id,
+          invoiceNumber: inv.invoiceNumber,
+          customerId: inv.customerId,
+          customerName: inv.customerName,
+          status: inv.status,
+          currency: inv.currency,
+          totalMinor: inv.totalMinor,
+          balanceDueMinor: inv.balanceDueMinor,
+          issueDate: inv.issueDate,
+          dueDate: inv.dueDate,
+          publicUrl: `${baseUrl}/p/invoice/${inv.publicToken}`,
+        })),
+      });
+    },
+  );
+
+  // 5. create_invoice
+  server.registerTool(
+    'create_invoice',
+    {
+      description: 'Create a new draft or sent invoice with line items (minor currency units, e.g. kobo/cents).',
+      inputSchema: {
+        customerId: z.string().uuid(),
+        projectId: z.string().uuid().optional(),
+        currency: z.string().optional(),
+        issueDate: z.string().optional(),
+        dueDate: z.string().optional(),
+        status: z.enum(['draft', 'sent']).optional(),
+        notes: z.string().optional(),
+        items: z
+          .array(
+            z.object({
+              name: z.string().min(1),
+              description: z.string().optional(),
+              quantity: z.number().positive(),
+              unit: z.string().optional(),
+              unitPriceMinor: z.number().int().nonnegative(),
+              taxRateIds: z.array(z.string().uuid()).optional(),
+            }),
+          )
+          .min(1),
+      },
+    },
+    async args => {
+      const denied = checkScope('invoices:write');
+      if (denied) return errorText(denied);
+      const invoice = await deps.billingStore.createInvoice(actor.workspaceId, actor.actorId, {
+        ...args,
+        items: args.items.map(it => ({
+          name: it.name,
+          description: it.description ?? '',
+          unit: it.unit ?? 'unit',
+          quantity: it.quantity,
+          unitPriceMinor: it.unitPriceMinor,
+          discountBps: 0,
+          taxRateIds: it.taxRateIds ?? [],
+          isOptional: false,
+          isSelected: true,
+        })),
+      });
+      const publicUrl = `${baseUrl}/p/invoice/${invoice.publicToken}`;
+      await audit('mcp:create_invoice', 'invoice', invoice.id, { invoiceNumber: invoice.invoiceNumber, totalMinor: invoice.totalMinor });
+      return jsonText({ invoice, publicUrl });
+    },
+  );
+
+  // 6. create_estimate
+  server.registerTool(
+    'create_estimate',
+    {
+      description: 'Create a draft or sent estimate for a customer with line items (minor currency units).',
+      inputSchema: {
+        customerId: z.string().uuid(),
+        projectId: z.string().uuid().optional(),
+        currency: z.string().optional(),
+        issueDate: z.string().optional(),
+        expiryDate: z.string().optional(),
+        status: z.enum(['draft', 'sent']).optional(),
+        notes: z.string().optional(),
+        items: z
+          .array(
+            z.object({
+              name: z.string().min(1),
+              description: z.string().optional(),
+              quantity: z.number().positive(),
+              unit: z.string().optional(),
+              unitPriceMinor: z.number().int().nonnegative(),
+              taxRateIds: z.array(z.string().uuid()).optional(),
+            }),
+          )
+          .min(1),
+      },
+    },
+    async args => {
+      const denied = checkScope('estimates:write');
+      if (denied) return errorText(denied);
+      const estimate = await deps.billingStore.createEstimate(actor.workspaceId, actor.actorId, {
+        ...args,
+        items: args.items.map(it => ({
+          name: it.name,
+          description: it.description ?? '',
+          unit: it.unit ?? 'unit',
+          quantity: it.quantity,
+          unitPriceMinor: it.unitPriceMinor,
+          discountBps: 0,
+          taxRateIds: it.taxRateIds ?? [],
+          isOptional: false,
+          isSelected: true,
+        })),
+      });
+      const publicUrl = `${baseUrl}/p/estimate/${estimate.publicToken}`;
+      await audit('mcp:create_estimate', 'estimate', estimate.id, { estimateNumber: estimate.estimateNumber, totalMinor: estimate.totalMinor });
+      return jsonText({ estimate, publicUrl });
+    },
+  );
+
+  // 7. convert_estimate_to_invoice
+  server.registerTool(
+    'convert_estimate_to_invoice',
+    {
+      description: 'Convert an existing estimate into a linked invoice (and optionally create a project).',
+      inputSchema: {
+        estimateId: z.string().uuid(),
+        createProject: z.boolean().optional(),
+      },
+    },
+    async args => {
+      const denied = checkScope('invoices:write');
+      if (denied) return errorText(denied);
+      const result = await deps.billingStore.convertEstimateToInvoice(actor.workspaceId, args.estimateId, actor.actorId, {
+        createProject: args.createProject,
+      });
+      await audit('mcp:convert_estimate_to_invoice', 'invoice', result.invoice.id, {
+        estimateId: args.estimateId,
+        invoiceNumber: result.invoice.invoiceNumber,
+      });
+      return jsonText({
+        ...result,
+        publicUrl: `${baseUrl}/p/invoice/${result.invoice.publicToken}`,
+      });
+    },
+  );
+
+  // 8. create_credit_note
+  server.registerTool(
+    'create_credit_note',
+    {
+      description: 'Create a customer credit note (standalone or tied to a source invoice).',
+      inputSchema: {
+        customerId: z.string().uuid(),
+        sourceInvoiceId: z.string().uuid().optional(),
+        currency: z.string().optional(),
+        reason: z.string().optional(),
+        items: z
+          .array(
+            z.object({
+              name: z.string().min(1),
+              quantity: z.number().positive(),
+              unitPriceMinor: z.number().int().nonnegative(),
+            }),
+          )
+          .min(1),
+      },
+    },
+    async args => {
+      const denied = checkScope('credit_notes:write');
+      if (denied) return errorText(denied);
+      const creditNote = await deps.billingStore.createCreditNote(actor.workspaceId, actor.actorId, {
+        ...args,
+        items: args.items.map(it => ({
+          name: it.name,
+          description: '',
+          unit: 'unit',
+          quantity: it.quantity,
+          unitPriceMinor: it.unitPriceMinor,
+          discountBps: 0,
+          taxRateIds: [],
+          isOptional: false,
+          isSelected: true,
+        })),
+      });
+      await audit('mcp:create_credit_note', 'credit_note', creditNote.id, { creditNoteNumber: creditNote.creditNoteNumber });
+      return jsonText({ creditNote, publicUrl: `${baseUrl}/p/credit-note/${creditNote.publicToken}` });
+    },
+  );
+
+  // 9. apply_credit_note
+  server.registerTool(
+    'apply_credit_note',
+    {
+      description: 'Atomically allocate credit note remaining balance to an invoice.',
+      inputSchema: {
+        creditNoteId: z.string().uuid(),
+        invoiceId: z.string().uuid(),
+        amountMinor: z.number().int().positive(),
+        notes: z.string().optional(),
+      },
+    },
+    async args => {
+      const denied = checkScope('credit_notes:write');
+      if (denied) return errorText(denied);
+      const result = await deps.billingStore.applyCreditNoteToInvoice(actor.workspaceId, args.creditNoteId, actor.actorId, {
+        invoiceId: args.invoiceId,
+        amountMinor: args.amountMinor,
+        notes: args.notes,
+      });
+      await audit('mcp:apply_credit_note', 'credit_note', args.creditNoteId, { invoiceId: args.invoiceId, amountMinor: args.amountMinor });
+      return jsonText(result);
+    },
+  );
+
+  // 10. get_public_url
+  server.registerTool(
+    'get_public_url',
+    {
+      description: 'Fetch the branded public URL (/p/...) and PDF download URL for an invoice, estimate, credit_note, proposal, or contract.',
+      inputSchema: {
+        documentType: z.enum(['invoice', 'estimate', 'credit_note', 'proposal', 'contract']),
+        documentId: z.string().uuid(),
+      },
+    },
+    async args => {
+      const permMap: Record<typeof args.documentType, Permission> = {
+        invoice: 'invoices:read',
+        estimate: 'estimates:read',
+        credit_note: 'credit_notes:read',
+        proposal: 'proposals:read',
+        contract: 'contracts:read',
+      };
+      const denied = checkScope(permMap[args.documentType]);
+      if (denied) return errorText(denied);
+
+      let token = '';
+      let docNumber = '';
+      let pathSegment = '';
+
+      if (args.documentType === 'invoice') {
+        const doc = await deps.billingStore.getInvoice(actor.workspaceId, args.documentId);
+        if (!doc) return errorText('Invoice not found.');
+        token = doc.publicToken;
+        docNumber = doc.invoiceNumber;
+        pathSegment = 'invoice';
+      } else if (args.documentType === 'estimate') {
+        const doc = await deps.billingStore.getEstimate(actor.workspaceId, args.documentId);
+        if (!doc) return errorText('Estimate not found.');
+        token = doc.publicToken;
+        docNumber = doc.estimateNumber;
+        pathSegment = 'estimate';
+      } else if (args.documentType === 'credit_note') {
+        const doc = await deps.billingStore.getCreditNote(actor.workspaceId, args.documentId);
+        if (!doc) return errorText('Credit note not found.');
+        token = doc.publicToken;
+        docNumber = doc.creditNoteNumber;
+        pathSegment = 'credit-note';
+      } else if (args.documentType === 'proposal') {
+        const doc = await deps.engagementStore.getProposal(actor.workspaceId, args.documentId);
+        if (!doc) return errorText('Proposal not found.');
+        token = doc.publicToken;
+        docNumber = doc.proposalNumber;
+        pathSegment = 'proposal';
+      } else {
+        const doc = await deps.engagementStore.getContract(actor.workspaceId, args.documentId);
+        if (!doc) return errorText('Contract not found.');
+        token = doc.publicToken;
+        docNumber = doc.contractNumber;
+        pathSegment = 'contract';
+      }
+
+      const publicUrl = `${baseUrl}/p/${pathSegment}/${token}`;
+      const pdfUrl = `${baseUrl}/api/v1/public/${pathSegment}/${token}/pdf`;
+      await audit('mcp:get_public_url', args.documentType, args.documentId, { documentNumber: docNumber, publicUrl });
+      return jsonText({ documentType: args.documentType, documentId: args.documentId, documentNumber: docNumber, publicUrl, pdfUrl });
+    },
+  );
+
+  // 11. send_document
+  server.registerTool(
+    'send_document',
+    {
+      description: 'Dispatch an invoice, estimate, credit_note, proposal, or contract to its customer via Email and/or WhatsApp.',
+      inputSchema: {
+        documentType: z.enum(['invoice', 'estimate', 'credit_note', 'proposal', 'contract']),
+        documentId: z.string().uuid(),
+        channels: z.array(z.enum(['email', 'whatsapp'])).optional(),
+      },
+    },
+    async args => {
+      const denied = checkScope('invoices:send');
+      if (denied) return errorText(denied);
+      const result =
+        args.documentType === 'invoice'
+          ? await deps.notificationService.notifyInvoice(actor.workspaceId, args.documentId, { eventType: 'invoice.sent', channels: args.channels })
+          : args.documentType === 'estimate'
+            ? await deps.notificationService.notifyEstimate(actor.workspaceId, args.documentId, { channels: args.channels })
+            : args.documentType === 'credit_note'
+              ? await deps.notificationService.notifyCreditNote(actor.workspaceId, args.documentId, { channels: args.channels })
+              : args.documentType === 'proposal'
+                ? await deps.notificationService.notifyProposal(actor.workspaceId, args.documentId, { channels: args.channels })
+                : await deps.notificationService.notifyContract(actor.workspaceId, args.documentId, { channels: args.channels });
+      await audit('mcp:send_document', args.documentType, args.documentId, { channels: args.channels ?? ['email'] });
+      return jsonText(result);
+    },
+  );
+
+  // 12. record_offline_payment
+  server.registerTool(
+    'record_offline_payment',
+    {
+      description: 'Record a manual/offline payment (bank transfer, cash, cheque) against an invoice.',
+      inputSchema: {
+        invoiceId: z.string().uuid(),
+        amountMinor: z.number().int().positive(),
+        methodType: z.enum(['bank_transfer', 'cash', 'cheque', 'mobile_money', 'other']).optional(),
+        transactionReference: z.string().optional(),
+        paymentDate: z.string().optional(),
+        notes: z.string().optional(),
+      },
+    },
+    async args => {
+      const denied = checkScope('payments:write');
+      if (denied) return errorText(denied);
+      const res = await deps.paymentService.recordManualPayment(
+        actor.workspaceId,
+        actor.actorId,
+        {
+          invoiceId: args.invoiceId,
+          amountMinor: args.amountMinor,
+          method: args.methodType ?? 'bank_transfer',
+          reference: args.transactionReference,
+          paymentDate: args.paymentDate,
+          notes: args.notes,
+        },
+        deps.env.APP_URL,
+      );
+      await audit('mcp:record_offline_payment', 'payment', res.payment.id, { invoiceId: args.invoiceId, amountMinor: args.amountMinor });
+      return jsonText(res);
+    },
+  );
+
+  // 13. create_project
+  server.registerTool(
+    'create_project',
+    {
+      description: 'Create a CRM Studio project optionally linked to a customer.',
+      inputSchema: {
+        name: z.string().min(1),
+        description: z.string().optional(),
+        customerId: z.string().uuid().optional(),
+        billingType: z.enum(['non_billable', 'fixed_rate', 'project_hours', 'task_hours']).optional(),
+        fixedRateMinor: z.number().int().nonnegative().optional(),
+        hourlyRateMinor: z.number().int().nonnegative().optional(),
+      },
+    },
+    async args => {
+      const denied = checkScope('projects:write');
+      if (denied) return errorText(denied);
+      const key =
+        args.name
+          .replace(/[^a-zA-Z0-9]/g, '')
+          .toUpperCase()
+          .slice(0, 4) || 'PRJ';
+      const project = await deps.pmStore.createProject(actor.workspaceId, actor.actorId, {
+        name: args.name,
+        key,
+        description: args.description ?? '',
+        icon: 'folder-kanban',
+        color: 'indigo',
+        status: 'active',
+        customerId: args.customerId ?? null,
+        billingType: args.billingType ?? 'non_billable',
+        fixedRateMinor: args.fixedRateMinor ?? null,
+        hourlyRateMinor: args.hourlyRateMinor ?? null,
+        isPrivate: false,
+      });
+      await audit('mcp:create_project', 'project', project.id, { name: project.name, key: project.key });
+      return jsonText({ project });
+    },
+  );
+
+  // 14. create_task
+  server.registerTool(
+    'create_task',
+    {
+      description: 'Create a task inside a project.',
+      inputSchema: {
+        projectId: z.string().uuid(),
+        title: z.string().min(1),
+        description: z.string().optional(),
+        status: z.enum(['backlog', 'todo', 'progress', 'review', 'done']).optional(),
+        priority: z.enum(['none', 'low', 'medium', 'high', 'urgent']).optional(),
+        dueDate: z.string().optional(),
+      },
+    },
+    async args => {
+      const denied = checkScope('tasks:write');
+      if (denied) return errorText(denied);
+      const task = await deps.pmStore.createTask(actor.workspaceId, actor.actorId, {
+        projectId: args.projectId,
+        title: args.title,
+        description: args.description ?? '',
+        status: args.status ?? 'todo',
+        priority: args.priority ?? 'none',
+        dueDate: args.dueDate ?? null,
+        labels: [],
+      });
+      if (!task) return errorText('Project not found.');
+      await audit('mcp:create_task', 'task', task.id, { key: task.key, title: task.title, projectId: task.projectId });
+      return jsonText({ task });
+    },
+  );
+
+  // 15. log_time_entry
+  server.registerTool(
+    'log_time_entry',
+    {
+      description: 'Log a billable or non-billable manual time entry on a project/task.',
+      inputSchema: {
+        projectId: z.string().uuid(),
+        taskId: z.string().uuid().optional(),
+        description: z.string().min(1),
+        durationMinutes: z.number().int().positive(),
+        billable: z.boolean().optional(),
+        hourlyRateMinor: z.number().int().nonnegative().optional(),
+      },
+    },
+    async args => {
+      const denied = checkScope('tasks:write');
+      if (denied) return errorText(denied);
+      const endedAt = new Date();
+      const startedAt = new Date(endedAt.getTime() - args.durationMinutes * 60_000);
+      const entry = await deps.crmStore.createManualTimeEntry(actor.workspaceId, actor.actorId, {
+        projectId: args.projectId,
+        taskId: args.taskId ?? null,
+        description: args.description,
+        startedAt: startedAt.toISOString(),
+        endedAt: endedAt.toISOString(),
+        durationMinutes: args.durationMinutes,
+        isBillable: args.billable ?? true,
+        hourlyRateMinor: args.hourlyRateMinor,
+        currency: 'NGN',
+      });
+      if (!entry) return errorText('Project not found.');
+      await audit('mcp:log_time_entry', 'time_entry', entry.id, { projectId: args.projectId, durationMinutes: args.durationMinutes });
+      return jsonText({ entry });
+    },
+  );
+
+  // 16. get_aging_report
+  server.registerTool(
+    'get_aging_report',
+    {
+      description: 'Fetch the Accounts Receivable (AR) Aging report (Current, 1-30, 31-60, 61-90, 90+ days).',
+      inputSchema: {
+        asOfDate: z.string().optional().describe('YYYY-MM-DD reference date'),
+      },
+    },
+    async args => {
+      const denied = checkScope('reports:read');
+      if (denied) return errorText(denied);
+      const report = await deps.reportService.getArAgingReport(actor.workspaceId, { asOfDate: args.asOfDate });
+      await audit('mcp:get_aging_report', 'report', null, { asOfDate: report.asOfDate, totalOutstandingMinor: report.totals.totalOutstandingMinor });
+      return jsonText(report);
+    },
+  );
+
+  // ---------- MCP Resources (crm://*) ----------
+  server.registerResource(
+    'workspace-summary',
+    'crm://workspace/summary',
+    {
+      title: 'Workspace Summary',
+      description: 'CRM Studio workspace metadata, active projects count, customers count, and currencies.',
+      mimeType: 'application/json',
+    },
+    async uri => {
+      const [boot, customers, currencies] = await Promise.all([
+        deps.pmStore.getBootstrap(actor.workspaceId, actor.actorId),
+        hasPermission(actor.scopes, 'customers:read') ? deps.crmStore.listCustomers(actor.workspaceId) : Promise.resolve([]),
+        deps.billingStore.listCurrencies(actor.workspaceId),
+      ]);
+      await audit('mcp:read_resource', 'resource', null, { uri: uri.href });
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: 'application/json',
+            text: JSON.stringify(
+              {
+                workspace: boot.workspace,
+                projectsCount: boot.projects.length,
+                tasksCount: boot.tasks.length,
+                customersCount: customers.length,
+                currencies: currencies.map(c => c.code),
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerResource(
+    'customers-directory',
+    'crm://customers',
+    {
+      title: 'Customers Directory',
+      description: 'All CRM customers in the workspace.',
+      mimeType: 'application/json',
+    },
+    async uri => {
+      const denied = checkScope('customers:read');
+      const payload = denied ? { error: denied } : { customers: await deps.crmStore.listCustomers(actor.workspaceId) };
+      await audit('mcp:read_resource', 'resource', null, { uri: uri.href });
+      return { contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(payload, null, 2) }] };
+    },
+  );
+
+  server.registerResource(
+    'overdue-invoices',
+    'crm://invoices/overdue',
+    {
+      title: 'Overdue Invoices',
+      description: 'Unpaid overdue invoices with balances and public payment links.',
+      mimeType: 'application/json',
+    },
+    async uri => {
+      const denied = checkScope('invoices:read');
+      if (denied) {
+        return { contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify({ error: denied }) }] };
+      }
+      const today = new Date().toISOString().slice(0, 10);
+      const invoices = (await deps.billingStore.listInvoices(actor.workspaceId)).filter(
+        i => i.status === 'overdue' || (['sent', 'viewed', 'partially_paid'].includes(i.status) && i.dueDate < today && i.balanceDueMinor > 0),
+      );
+      await audit('mcp:read_resource', 'resource', null, { uri: uri.href, count: invoices.length });
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: 'application/json',
+            text: JSON.stringify(
+              {
+                count: invoices.length,
+                invoices: invoices.map(inv => ({
+                  id: inv.id,
+                  invoiceNumber: inv.invoiceNumber,
+                  customerName: inv.customerName,
+                  currency: inv.currency,
+                  balanceDueMinor: inv.balanceDueMinor,
+                  dueDate: inv.dueDate,
+                  publicUrl: `${baseUrl}/p/invoice/${inv.publicToken}`,
+                })),
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerResource(
+    'ar-aging-report',
+    'crm://reports/ar-aging',
+    {
+      title: 'AR Aging Report',
+      description: 'Current Accounts Receivable aging buckets (30/60/90+ days).',
+      mimeType: 'application/json',
+    },
+    async uri => {
+      const denied = checkScope('reports:read');
+      const payload = denied ? { error: denied } : await deps.reportService.getArAgingReport(actor.workspaceId);
+      await audit('mcp:read_resource', 'resource', null, { uri: uri.href });
+      return { contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(payload, null, 2) }] };
+    },
+  );
+
+  server.registerResource(
+    'projects-list',
+    'crm://projects',
+    {
+      title: 'Projects List',
+      description: 'Active CRM Studio projects.',
+      mimeType: 'application/json',
+    },
+    async uri => {
+      const denied = checkScope('projects:read');
+      if (denied) {
+        return { contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify({ error: denied }) }] };
+      }
+      const boot = await deps.pmStore.getBootstrap(actor.workspaceId, actor.actorId);
+      await audit('mcp:read_resource', 'resource', null, { uri: uri.href });
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: 'application/json',
+            text: JSON.stringify({ projects: boot.projects }, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  return server;
+}
+
+export function createMcpRoutes(deps: McpRouteDeps) {
+  const router = new Hono();
+
+  router.all('/', async c => {
+    const token = extractSessionToken(undefined, c.req.header('authorization'), c.req.header('x-api-key'));
+    if (!token || !token.startsWith('crm_live_')) {
+      return c.json(
+        {
+          jsonrpc: '2.0',
+          error: { code: -32001, message: 'MCP authentication requires a valid scoped API key (Authorization: Bearer crm_live_... or X-API-Key).' },
+          id: null,
+        },
+        401,
+      );
+    }
+
+    const resolved = await deps.authService.resolveApiKeySession(token);
+    if (!resolved) {
+      return c.json(
+        {
+          jsonrpc: '2.0',
+          error: { code: -32001, message: 'API key is invalid, expired, or revoked.' },
+          id: null,
+        },
+        401,
+      );
+    }
+
+    const server = createScopedMcpServer(deps, {
+      workspaceId: resolved.session.workspace.id,
+      actorId: resolved.session.user.id,
+      apiKeyId: resolved.apiKey.id,
+      apiKeyName: resolved.apiKey.name,
+      scopes: resolved.apiKey.scopes,
+    });
+
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+
+    await server.connect(transport);
+    try {
+      return await transport.handleRequest(c.req.raw);
+    } finally {
+      await transport.close();
+      await server.close();
+    }
+  });
+
+  return router;
+}

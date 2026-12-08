@@ -10,14 +10,7 @@ interface SignaturePadProps {
   defaultTypedName?: string;
 }
 
-export function SignaturePad({
-  signatureType,
-  signatureData,
-  onChangeType,
-  onChangeData,
-  allowDrawn = true,
-  defaultTypedName = '',
-}: SignaturePadProps) {
+export function SignaturePad({ signatureType, signatureData, onChangeType, onChangeData, allowDrawn = true, defaultTypedName = '' }: SignaturePadProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
   const [hasStroke, setHasStroke] = useState(false);

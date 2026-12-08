@@ -21,6 +21,7 @@ import type { AuthService } from '../services/auth-service.js';
 import { EngagementError, type EngagementStore } from '../services/engagement-store.js';
 import type { NotificationService } from '../services/notification-service.js';
 import type { PdfService } from '../services/pdf-service.js';
+import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handleEngagementError(c: Context, err: unknown) {
   if (err instanceof EngagementError) {
@@ -335,7 +336,7 @@ export function createEngagementRoutes(
   return router;
 }
 
-export function createPublicEngagementRoutes(store: EngagementStore, pdfService: PdfService, env: Env) {
+export function createPublicEngagementRoutes(store: EngagementStore, pdfService: PdfService, env: Env, webhookDispatcher?: WebhookDispatcher) {
   const router = new Hono();
 
   // ---- Public Proposal URLs ----
@@ -356,6 +357,16 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
         userAgent: c.req.header('user-agent'),
       });
       if (!proposal) return c.json({ error: 'Proposal not found' }, 404);
+      if (webhookDispatcher) {
+        const envp = await store.getPublicProposalRenderEnvelope(c.req.param('token'), env.APP_URL);
+        if (envp?.workspaceId) {
+          await webhookDispatcher.emit(envp.workspaceId, 'proposal.accepted', {
+            proposalId: proposal.id,
+            proposalNumber: proposal.proposalNumber,
+            title: proposal.title,
+          });
+        }
+      }
       return c.json({ proposal });
     } catch (err) {
       return handleEngagementError(c, err);
@@ -421,6 +432,16 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
         userAgent: c.req.header('user-agent'),
       });
       if (!contract) return c.json({ error: 'Contract not found' }, 404);
+      if (webhookDispatcher) {
+        const envp = await store.getPublicContractRenderEnvelope(c.req.param('token'), env.APP_URL);
+        if (envp?.workspaceId) {
+          await webhookDispatcher.emit(envp.workspaceId, 'contract.signed', {
+            contractId: contract.id,
+            contractNumber: contract.contractNumber,
+            title: contract.title,
+          });
+        }
+      }
       return c.json({ contract });
     } catch (err) {
       return handleEngagementError(c, err);

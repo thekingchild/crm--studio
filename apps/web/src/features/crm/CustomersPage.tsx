@@ -841,7 +841,11 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
       {tab === 'tickets' && (
         <section className="panel">
           {(ticketsQuery.data?.tickets ?? []).length === 0 ? (
-            <EmptyState icon={<LifeBuoy size={20} />} title="No support tickets" text="Tickets submitted by this customer in Portal or via Email Piping appear here." />
+            <EmptyState
+              icon={<LifeBuoy size={20} />}
+              title="No support tickets"
+              text="Tickets submitted by this customer in Portal or via Email Piping appear here."
+            />
           ) : (
             (ticketsQuery.data?.tickets ?? []).map(t => (
               <div key={t.id} className="mini" style={{ padding: '10px 14px' }}>
@@ -881,7 +885,9 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                     <span className={`badge ${l.status === 'read' || l.status === 'delivered' ? 'green' : l.status === 'failed' ? 'red' : 'blue'}`}>
                       {l.status}
                     </span>
-                    <span className="faint" style={{ fontSize: 11.5 }}>{l.recipient}</span>
+                    <span className="faint" style={{ fontSize: 11.5 }}>
+                      {l.recipient}
+                    </span>
                   </div>
                   <div style={{ fontSize: 12.5 }}>{l.subject || l.bodyPreview}</div>
                   <span className="faint" style={{ fontSize: 11 }}>
@@ -1008,11 +1014,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                   {PORTAL_PERMISSION_KEYS.map(key => (
                     <label key={key} className="row" style={{ gap: 6, fontSize: 13, padding: '6px 8px', borderRadius: 6, background: 'var(--surface-2)' }}>
-                      <input
-                        type="checkbox"
-                        checked={pPerms[key]}
-                        onChange={e => setPPerms(prev => ({ ...prev, [key]: e.target.checked }))}
-                      />
+                      <input type="checkbox" checked={pPerms[key]} onChange={e => setPPerms(prev => ({ ...prev, [key]: e.target.checked }))} />
                       <span style={{ textTransform: 'capitalize' }}>{key.replace('_', ' ')}</span>
                     </label>
                   ))}
@@ -1036,9 +1038,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                   >
                     <Sparkles size={13} /> Generate &amp; Copy 1-Time Magic Login Link
                   </button>
-                  {generatedMagicUrl && (
-                    <code style={{ fontSize: 11, marginTop: 6, wordBreak: 'break-all', color: 'var(--accent)' }}>{generatedMagicUrl}</code>
-                  )}
+                  {generatedMagicUrl && <code style={{ fontSize: 11, marginTop: 6, wordBreak: 'break-all', color: 'var(--accent)' }}>{generatedMagicUrl}</code>}
                 </div>
               )}
             </div>

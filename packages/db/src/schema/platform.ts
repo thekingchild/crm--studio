@@ -1,0 +1,166 @@
+import { boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import type { PerfexReconciliationReport, PerfexTableSummary } from '@crm-studio/shared';
+import { users, workspaces } from './core.js';
+
+export const apiKeys = pgTable(
+  'api_keys',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    createdById: uuid('created_by_id').references(() => users.id, { onDelete: 'set null' }),
+    name: text('name').notNull(),
+    keyPrefix: text('key_prefix').notNull(),
+    keyHash: text('key_hash').notNull().unique(),
+    scopes: text('scopes').array().default([]).notNull(),
+    rateLimitPerMin: integer('rate_limit_per_min').default(120).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [index('api_keys_workspace_idx').on(table.workspaceId)],
+);
+
+export const idempotencyKeys = pgTable(
+  'idempotency_keys',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    idempotencyKey: text('idempotency_key').notNull(),
+    method: text('method').notNull(),
+    path: text('path').notNull(),
+    requestHash: text('request_hash').notNull(),
+    statusCode: integer('status_code').notNull(),
+    responseBodyJson: jsonb('response_body_json').$type<unknown>().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [
+    uniqueIndex('idempotency_keys_ws_key_method_path_uidx').on(table.workspaceId, table.idempotencyKey, table.method, table.path),
+    index('idempotency_keys_workspace_idx').on(table.workspaceId),
+  ],
+);
+
+export const webhookEndpoints = pgTable(
+  'webhook_endpoints',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    createdById: uuid('created_by_id').references(() => users.id, { onDelete: 'set null' }),
+    name: text('name').notNull(),
+    url: text('url').notNull(),
+    secretEnc: text('secret_enc').notNull(),
+    secretPreview: text('secret_preview').default('').notNull(),
+    events: text('events').array().default([]).notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+    description: text('description').default('').notNull(),
+    lastTriggeredAt: timestamp('last_triggered_at', { withTimezone: true }),
+    lastStatusCode: integer('last_status_code'),
+    failureCount: integer('failure_count').default(0).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [index('webhook_endpoints_workspace_idx').on(table.workspaceId)],
+);
+
+export const webhookDeliveries = pgTable(
+  'webhook_deliveries',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    endpointId: uuid('endpoint_id')
+      .notNull()
+      .references(() => webhookEndpoints.id, { onDelete: 'cascade' }),
+    eventType: text('event_type').notNull(),
+    eventId: text('event_id').notNull(),
+    payloadJson: jsonb('payload_json').$type<Record<string, unknown>>().default({}).notNull(),
+    signature: text('signature').notNull(),
+    status: text('status').default('pending').notNull(), // pending | succeeded | failed
+    statusCode: integer('status_code'),
+    responseBody: text('response_body').default('').notNull(),
+    errorMessage: text('error_message'),
+    attempts: integer('attempts').default(0).notNull(),
+    maxAttempts: integer('max_attempts').default(5).notNull(),
+    nextRetryAt: timestamp('next_retry_at', { withTimezone: true }),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [
+    index('webhook_deliveries_workspace_idx').on(table.workspaceId),
+    index('webhook_deliveries_endpoint_idx').on(table.endpointId),
+    index('webhook_deliveries_status_idx').on(table.workspaceId, table.status),
+  ],
+);
+
+export const migrationJobs = pgTable(
+  'migration_jobs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    createdById: uuid('created_by_id').references(() => users.id, { onDelete: 'set null' }),
+    sourceType: text('source_type').default('sql_dump').notNull(), // sql_dump | mysql
+    status: text('status').default('pending').notNull(), // pending | analyzing | running | completed | failed
+    dryRun: boolean('dry_run').default(false).notNull(),
+    sourceSummaryJson: jsonb('source_summary_json')
+      .$type<{
+        tablePrefix: string;
+        fileName?: string | null;
+        uploadsZipName?: string | null;
+        tablesDetected: string[];
+        totalSourceRows: number;
+        alreadyMappedRows: number;
+      }>()
+      .default({ tablePrefix: 'tbl', tablesDetected: [], totalSourceRows: 0, alreadyMappedRows: 0 })
+      .notNull(),
+    tablesJson: jsonb('tables_json').$type<PerfexTableSummary[]>().default([]).notNull(),
+    reconciliationJson: jsonb('reconciliation_json').$type<PerfexReconciliationReport | null>().default(null),
+    warningsJson: jsonb('warnings_json').$type<string[]>().default([]).notNull(),
+    errorMessage: text('error_message'),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [index('migration_jobs_workspace_idx').on(table.workspaceId)],
+);
+
+export const migrationIdMaps = pgTable(
+  'migration_id_maps',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    jobId: uuid('job_id').references(() => migrationJobs.id, { onDelete: 'set null' }),
+    sourceSystem: text('source_system').default('perfex').notNull(),
+    sourceTable: text('source_table').notNull(),
+    sourceId: text('source_id').notNull(),
+    targetTable: text('target_table').notNull(),
+    targetId: text('target_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [
+    uniqueIndex('migration_id_maps_ws_sys_tbl_src_uidx').on(table.workspaceId, table.sourceSystem, table.sourceTable, table.sourceId),
+    index('migration_id_maps_workspace_idx').on(table.workspaceId),
+    index('migration_id_maps_job_idx').on(table.jobId),
+  ],
+);
+
+export type ApiKeyRecord = typeof apiKeys.$inferSelect;
+export type IdempotencyKeyRecord = typeof idempotencyKeys.$inferSelect;
+export type WebhookEndpointRecord = typeof webhookEndpoints.$inferSelect;
+export type WebhookDeliveryRecord = typeof webhookDeliveries.$inferSelect;
+export type MigrationJobRecord = typeof migrationJobs.$inferSelect;
+export type MigrationIdMapRecord = typeof migrationIdMaps.$inferSelect;

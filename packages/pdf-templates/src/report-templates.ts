@@ -11,11 +11,7 @@ export interface PdfReportRenderInput {
 }
 
 function esc(val: string | number): string {
-  return String(val)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  return String(val).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 export function renderReportHtml(input: PdfReportRenderInput): string {

@@ -320,13 +320,15 @@ export class ReportService {
       taxableSalesMinor += invTaxable;
 
       for (const entry of inv.taxBreakdown) {
-        const taxType: 'standard' | 'compound' | 'withholding' = entry.isWithholding
-          ? 'withholding'
-          : entry.isCompound
-            ? 'compound'
-            : 'standard';
+        const taxType: 'standard' | 'compound' | 'withholding' = entry.isWithholding ? 'withholding' : entry.isCompound ? 'compound' : 'standard';
         const key = entry.id || `${entry.name}:${entry.rateBps}:${taxType}`;
-        const code = (entry.id ? taxCodeMap.get(entry.id) : undefined) || entry.name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'TAX';
+        const code =
+          (entry.id ? taxCodeMap.get(entry.id) : undefined) ||
+          entry.name
+            .toUpperCase()
+            .replace(/[^A-Z0-9]/g, '')
+            .slice(0, 8) ||
+          'TAX';
         let agg = taxMap.get(key);
         if (!agg) {
           agg = {
@@ -489,9 +491,7 @@ export class ReportService {
 
       const projPayments = payments.filter(
         p =>
-          ['succeeded', 'refunded', 'partially_refunded'].includes(p.status) &&
-          invoiceProjectMap.get(p.invoiceId) === proj.id &&
-          inRange(p.paymentDate, range),
+          ['succeeded', 'refunded', 'partially_refunded'].includes(p.status) && invoiceProjectMap.get(p.invoiceId) === proj.id && inRange(p.paymentDate, range),
       );
       const collectedMinor = projPayments.reduce((s, p) => s + (p.amountMinor - p.refundedMinor), 0);
 
@@ -552,10 +552,7 @@ export class ReportService {
 
   async getTimesheetUtilizationReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<TimesheetUtilizationReportDto> {
     const range = defaultRange(opts?.from, opts?.to);
-    const [{ currency, boot }, timeEntries] = await Promise.all([
-      this.getWorkspaceInfo(workspaceId),
-      this.crmStore.listTimeEntries(workspaceId),
-    ]);
+    const [{ currency, boot }, timeEntries] = await Promise.all([this.getWorkspaceInfo(workspaceId), this.crmStore.listTimeEntries(workspaceId)]);
 
     const memberMap = new Map(boot.members.map(m => [m.id, m]));
     const projectRateMap = new Map(boot.projects.map(p => [p.id, p.hourlyRateMinor ?? 0]));
@@ -658,7 +655,10 @@ export class ReportService {
     let weightedPipelineValueMinor = 0;
     let wonValueMinor = 0;
 
-    const stageAgg = new Map<string, { stageId: string; stageName: string; probability: number; leadCount: number; valueMinor: number; weightedValueMinor: number }>();
+    const stageAgg = new Map<
+      string,
+      { stageId: string; stageName: string; probability: number; leadCount: number; valueMinor: number; weightedValueMinor: number }
+    >();
     for (const s of pipeline.stages) {
       stageAgg.set(s.id, { stageId: s.id, stageName: s.name, probability: s.probability, leadCount: 0, valueMinor: 0, weightedValueMinor: 0 });
     }
@@ -736,7 +736,11 @@ export class ReportService {
     };
   }
 
-  async exportReportCsv(workspaceId: string, type: ReportType, opts?: { from?: string; to?: string; asOfDate?: string }): Promise<{ filename: string; csv: string }> {
+  async exportReportCsv(
+    workspaceId: string,
+    type: ReportType,
+    opts?: { from?: string; to?: string; asOfDate?: string },
+  ): Promise<{ filename: string; csv: string }> {
     if (type === 'revenue_mrr') {
       const r = await this.getRevenueMrrReport(workspaceId, opts);
       return {

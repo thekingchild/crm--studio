@@ -202,9 +202,7 @@ export class PdfService {
     return renderContractCertificateHtml(envelope.renderInput);
   }
 
-  async renderContractCertificatePdf(
-    envelope: ContractRenderEnvelope,
-  ): Promise<{ bytes: Uint8Array; cacheHit: boolean; filename: string; cacheKey: string }> {
+  async renderContractCertificatePdf(envelope: ContractRenderEnvelope): Promise<{ bytes: Uint8Array; cacheHit: boolean; filename: string; cacheKey: string }> {
     const safeId = envelope.contractId.replace(/[^a-zA-Z0-9-]/g, '');
     const cacheKey = `contract_cert_${safeId}_v${envelope.pdfVersion}_${envelope.paperSize}.pdf`;
     const cachePath = path.join(this.cacheDir, cacheKey);

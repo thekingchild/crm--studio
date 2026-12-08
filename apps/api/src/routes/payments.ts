@@ -21,6 +21,7 @@ import { BillingError } from '../services/billing-store.js';
 import type { NotificationService } from '../services/notification-service.js';
 import { PaymentError, PaymentGatewayError, type PaymentService } from '../services/payment-service.js';
 import type { PdfService } from '../services/pdf-service.js';
+import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handlePaymentError(c: Context, err: unknown) {
   if (err instanceof PaymentError || err instanceof PaymentGatewayError || err instanceof BillingError) {
@@ -125,6 +126,7 @@ export function createPaymentRoutes(
   pdfService: PdfService,
   env: Env,
   notificationService?: NotificationService,
+  webhookDispatcher?: WebhookDispatcher,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
@@ -223,6 +225,22 @@ export function createPaymentRoutes(
       if (notificationService && res.payment.status === 'succeeded') {
         await notificationService.notifyPaymentReceipt(workspace.id, res.payment.id);
       }
+      if (webhookDispatcher && res.payment.status === 'succeeded') {
+        await webhookDispatcher.emit(workspace.id, 'payment.succeeded', {
+          paymentId: res.payment.id,
+          invoiceId: res.payment.invoiceId,
+          amountMinor: res.payment.amountMinor,
+          currency: res.payment.currency,
+        });
+        if (res.invoice.status === 'paid') {
+          await webhookDispatcher.emit(workspace.id, 'invoice.paid', {
+            invoiceId: res.invoice.id,
+            invoiceNumber: res.invoice.invoiceNumber,
+            totalMinor: res.invoice.totalMinor,
+            currency: res.invoice.currency,
+          });
+        }
+      }
       return c.json(res, 201);
     } catch (err) {
       return handlePaymentError(c, err);
@@ -243,6 +261,22 @@ export function createPaymentRoutes(
       const res = await paymentService.approveOfflinePayment(workspace.id, c.req.param('id'), user.id, body.notes, env.APP_URL);
       if (notificationService && res.payment.status === 'succeeded') {
         await notificationService.notifyPaymentReceipt(workspace.id, res.payment.id);
+      }
+      if (webhookDispatcher && res.payment.status === 'succeeded') {
+        await webhookDispatcher.emit(workspace.id, 'payment.succeeded', {
+          paymentId: res.payment.id,
+          invoiceId: res.payment.invoiceId,
+          amountMinor: res.payment.amountMinor,
+          currency: res.payment.currency,
+        });
+        if (res.invoice.status === 'paid') {
+          await webhookDispatcher.emit(workspace.id, 'invoice.paid', {
+            invoiceId: res.invoice.id,
+            invoiceNumber: res.invoice.invoiceNumber,
+            totalMinor: res.invoice.totalMinor,
+            currency: res.invoice.currency,
+          });
+        }
       }
       return c.json(res);
     } catch (err) {

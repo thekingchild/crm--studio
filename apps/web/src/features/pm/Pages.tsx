@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   CreditCard,
+  Database,
   FolderKanban,
   Inbox,
   KeyRound,
@@ -23,6 +24,7 @@ import {
   Sun,
   UserPlus,
   Users,
+  Webhook,
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { CURRENCY_META, type WorkspaceBootstrapPayload } from '@crm-studio/shared';
@@ -44,6 +46,8 @@ import { useAuth } from '../auth/AuthContext.js';
 import { BillingSettingsSection } from '../billing/BillingSettingsSection.js';
 import { NotificationSettingsSection } from '../notifications/NotificationSettingsSection.js';
 import { PaymentSettingsSection } from '../payments/PaymentSettingsSection.js';
+import { DeveloperSettingsSection } from '../platform/DeveloperSettingsSection.js';
+import { PerfexMigrationSection } from '../platform/PerfexMigrationSection.js';
 import type { ActiveModal } from './Modals.js';
 import { ListView, TableView } from './ProjectViews.js';
 import { BOOTSTRAP_KEY, usePmMutations } from './useWorkspace.js';
@@ -754,7 +758,9 @@ export function SettingsPage({
   const { session, can, refresh } = useAuth();
   const { toast } = useToast();
   const mut = usePmMutations();
-  const [sec, setSec] = useState<'workspace' | 'appearance' | 'security' | 'billing' | 'integrations' | 'notifications'>('workspace');
+  const [sec, setSec] = useState<'workspace' | 'appearance' | 'security' | 'billing' | 'integrations' | 'notifications' | 'developer' | 'migration'>(
+    'workspace',
+  );
 
   // Workspace form
   const [wsName, setWsName] = useState(data.workspace.name);
@@ -832,6 +838,13 @@ export function SettingsPage({
         </button>
         <button type="button" className={`sitem ${sec === 'notifications' ? 'on' : ''}`} onClick={() => setSec('notifications')}>
           <Bell size={15} /> Email & WhatsApp
+        </button>
+        <div className="gh">Developer & Migration</div>
+        <button type="button" className={`sitem ${sec === 'developer' ? 'on' : ''}`} onClick={() => setSec('developer')}>
+          <Webhook size={15} /> API, Webhooks & MCP
+        </button>
+        <button type="button" className={`sitem ${sec === 'migration' ? 'on' : ''}`} onClick={() => setSec('migration')}>
+          <Database size={15} /> PerfexCRM Import
         </button>
       </nav>
 
@@ -974,6 +987,10 @@ export function SettingsPage({
           {sec === 'integrations' && <PaymentSettingsSection />}
 
           {sec === 'notifications' && <NotificationSettingsSection />}
+
+          {sec === 'developer' && <DeveloperSettingsSection />}
+
+          {sec === 'migration' && <PerfexMigrationSection />}
         </div>
       </div>
     </div>

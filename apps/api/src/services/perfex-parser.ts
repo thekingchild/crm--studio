@@ -1,0 +1,536 @@
+import { inflateRawSync } from 'node:zlib';
+import type { PerfexMysqlConnectionInput } from '@crm-studio/shared';
+
+export type PerfexRow = Record<string, string | number | null>;
+
+export interface PerfexDataset {
+  tablePrefix: string;
+  tables: Record<string, PerfexRow[]>;
+  warnings: string[];
+}
+
+export const PERFEX_CORE_TABLES = [
+  'currencies',
+  'options',
+  'staff',
+  'clients',
+  'contacts',
+  'leads_status',
+  'leads_sources',
+  'leads',
+  'projects',
+  'tasks',
+  'taskstimers',
+  'invoices',
+  'estimates',
+  'proposals',
+  'creditnotes',
+  'credits',
+  'itemable',
+  'item_tax',
+  'invoicepaymentrecords',
+  'expenses_categories',
+  'expenses',
+  'contracts',
+  'departments',
+  'tickets',
+  'ticket_replies',
+  'customfields',
+  'customfieldsvalues',
+  'files',
+] as const;
+
+export type PerfexLogicalTable = (typeof PERFEX_CORE_TABLES)[number];
+
+/**
+ * Unescapes MySQL single-quoted string literals safely.
+ */
+function unescapeMysqlString(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (ch === '\\' && i + 1 < raw.length) {
+      const next = raw[++i]!;
+      if (next === 'n') out += '\n';
+      else if (next === 'r') out += '\r';
+      else if (next === 't') out += '\t';
+      else if (next === '0') out += '\0';
+      else out += next;
+    } else if (ch === "'" && raw[i + 1] === "'") {
+      out += "'";
+      i += 1;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/**
+ * Splits a SQL VALUES clause "(a, b), (c, d)" into an array of row value arrays.
+ */
+function parseSqlValueTuples(valuesText: string): Array<Array<string | number | null>> {
+  const rows: Array<Array<string | number | null>> = [];
+  let i = 0;
+  const len = valuesText.length;
+
+  while (i < len) {
+    // Advance to '('
+    while (i < len && valuesText[i] !== '(') i++;
+    if (i >= len) break;
+    i++; // consume '('
+
+    const tuple: Array<string | number | null> = [];
+    while (i < len) {
+      // Skip whitespace
+      while (i < len && /\s/.test(valuesText[i]!)) i++;
+      if (i >= len) break;
+      if (valuesText[i] === ')') {
+        i++;
+        break;
+      }
+
+      if (valuesText[i] === "'") {
+        // Quoted string literal
+        i++; // skip opening quote
+        let raw = '';
+        while (i < len) {
+          const ch = valuesText[i]!;
+          if (ch === '\\' && i + 1 < len) {
+            raw += ch + valuesText[i + 1]!;
+            i += 2;
+            continue;
+          }
+          if (ch === "'") {
+            if (valuesText[i + 1] === "'") {
+              raw += "''";
+              i += 2;
+              continue;
+            }
+            i++; // closing quote
+            break;
+          }
+          raw += ch;
+          i++;
+        }
+        tuple.push(unescapeMysqlString(raw));
+      } else {
+        // Unquoted token (number, NULL, boolean)
+        const start = i;
+        while (i < len && valuesText[i] !== ',' && valuesText[i] !== ')') i++;
+        const token = valuesText.slice(start, i).trim();
+        if (!token || token.toUpperCase() === 'NULL') {
+          tuple.push(null);
+        } else if (/^-?\d+(\.\d+)?$/.test(token)) {
+          tuple.push(Number(token));
+        } else {
+          tuple.push(token);
+        }
+      }
+
+      // Skip whitespace then expect ',' or ')'
+      while (i < len && /\s/.test(valuesText[i]!)) i++;
+      if (valuesText[i] === ',') {
+        i++;
+      } else if (valuesText[i] === ')') {
+        i++;
+        break;
+      }
+    }
+
+    if (tuple.length > 0) rows.push(tuple);
+  }
+
+  return rows;
+}
+
+/**
+ * Splits a SQL dump into statements respecting quoted string literals and comments.
+ */
+function splitSqlStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let current = '';
+  let inSingle = false;
+  let inDouble = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i]!;
+    const next = sql[i + 1] ?? '';
+
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+
+    if (!inSingle && !inDouble) {
+      if (ch === '-' && next === '-') {
+        inLineComment = true;
+        i++;
+        continue;
+      }
+      if (ch === '#') {
+        inLineComment = true;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        inBlockComment = true;
+        i++;
+        continue;
+      }
+    }
+
+    if (ch === "'" && !inDouble) {
+      if (inSingle && sql[i - 1] === '\\' && sql[i - 2] !== '\\') {
+        current += ch;
+        continue;
+      }
+      if (inSingle && next === "'") {
+        current += "''";
+        i++;
+        continue;
+      }
+      inSingle = !inSingle;
+      current += ch;
+      continue;
+    }
+
+    if (ch === '"' && !inSingle) {
+      if (inDouble && sql[i - 1] === '\\') {
+        current += ch;
+        continue;
+      }
+      inDouble = !inDouble;
+      current += ch;
+      continue;
+    }
+
+    if (ch === ';' && !inSingle && !inDouble) {
+      const trimmed = current.trim();
+      if (trimmed) statements.push(trimmed);
+      current = '';
+      continue;
+    }
+
+    current += ch;
+  }
+
+  const tail = current.trim();
+  if (tail) statements.push(tail);
+  return statements;
+}
+
+/**
+ * Detects Perfex table prefix (defaults to `tbl`, supports custom prefixes like `pf_` or `crm_`).
+ */
+function detectTablePrefix(rawTableNames: string[], explicitPrefix?: string): string {
+  if (explicitPrefix !== undefined && explicitPrefix !== '') return explicitPrefix;
+  const knownAnchors = ['clients', 'invoices', 'staff', 'projects', 'tasks', 'estimates'];
+  for (const name of rawTableNames) {
+    for (const anchor of knownAnchors) {
+      if (name.endsWith(anchor) && name.length >= anchor.length) {
+        return name.slice(0, name.length - anchor.length);
+      }
+    }
+  }
+  return 'tbl';
+}
+
+/**
+ * Parses a PerfexCRM MySQL `.sql` dump into a structured `PerfexDataset`.
+ */
+export function parsePerfexSqlDump(sqlContent: string, explicitPrefix?: string): PerfexDataset {
+  const statements = splitSqlStatements(sqlContent);
+  const rawTables = new Map<string, PerfexRow[]>();
+  const tableColumns = new Map<string, string[]>();
+  const warnings: string[] = [];
+
+  for (const stmt of statements) {
+    // Capture CREATE TABLE column order (for INSERT statements without explicit column list)
+    const createMatch = stmt.match(/^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`[^`]+`\.)?`?([a-zA-Z0-9_]+)`?\s*\(([\s\S]+)\)/i);
+    if (createMatch) {
+      const tableName = createMatch[1]!.toLowerCase();
+      const body = createMatch[2]!;
+      const cols: string[] = [];
+      for (const line of body.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed || /^(PRIMARY|KEY|UNIQUE|CONSTRAINT|INDEX|FULLTEXT|\))/i.test(trimmed)) continue;
+        const colMatch = trimmed.match(/^`?([a-zA-Z0-9_]+)`?\s+/);
+        if (colMatch) cols.push(colMatch[1]!.toLowerCase());
+      }
+      if (cols.length > 0) tableColumns.set(tableName, cols);
+      continue;
+    }
+
+    const insertMatch = stmt.match(/^INSERT\s+(?:IGNORE\s+)?INTO\s+(?:`[^`]+`\.)?`?([a-zA-Z0-9_]+)`?\s*(?:\(([^)]+)\))?\s*VALUES\s*([\s\S]+)$/i);
+    if (!insertMatch) continue;
+
+    const rawTableName = insertMatch[1]!.toLowerCase();
+    const colListRaw = insertMatch[2];
+    const valuesRaw = insertMatch[3]!;
+
+    const cols = colListRaw ? colListRaw.split(',').map(c => c.trim().replace(/^`|`$/g, '').toLowerCase()) : (tableColumns.get(rawTableName) ?? []);
+
+    if (cols.length === 0) {
+      warnings.push(`Skipped INSERT into "${rawTableName}" because column definitions were not provided.`);
+      continue;
+    }
+
+    const tuples = parseSqlValueTuples(valuesRaw);
+    const list = rawTables.get(rawTableName) ?? [];
+    for (const tuple of tuples) {
+      const row: PerfexRow = {};
+      for (let i = 0; i < cols.length; i++) {
+        row[cols[i]!] = tuple[i] ?? null;
+      }
+      list.push(row);
+    }
+    rawTables.set(rawTableName, list);
+  }
+
+  const prefix = detectTablePrefix([...rawTables.keys()], explicitPrefix);
+  const tables: Record<string, PerfexRow[]> = {};
+
+  for (const [rawName, rows] of rawTables.entries()) {
+    const logical = prefix && rawName.startsWith(prefix.toLowerCase()) ? rawName.slice(prefix.length) : rawName;
+    tables[logical] = [...(tables[logical] ?? []), ...rows];
+  }
+
+  return {
+    tablePrefix: prefix,
+    tables,
+    warnings,
+  };
+}
+
+/**
+ * Extracts PerfexCRM tables directly from a live MySQL / MariaDB database using a read-only session.
+ */
+export async function extractPerfexFromMysql(config: PerfexMysqlConnectionInput): Promise<PerfexDataset> {
+  const mysql = await import('mysql2/promise');
+  const prefix = config.tablePrefix ?? 'tbl';
+  const connection = await mysql.createConnection({
+    host: config.host,
+    port: config.port ?? 3306,
+    user: config.user,
+    password: config.password,
+    database: config.database,
+    ssl: config.ssl ? { rejectUnauthorized: false } : undefined,
+    connectTimeout: 10_000,
+  });
+
+  const tables: Record<string, PerfexRow[]> = {};
+  const warnings: string[] = [];
+
+  try {
+    await connection.query('SET SESSION TRANSACTION READ ONLY');
+    const [existingRows] = await connection.query('SHOW TABLES');
+    const existingSet = new Set(
+      (existingRows as Array<Record<string, string>>).map(r => {
+        const val = Object.values(r)[0];
+        return String(val ?? '').toLowerCase();
+      }),
+    );
+
+    for (const logical of PERFEX_CORE_TABLES) {
+      const physical = `${prefix}${logical}`;
+      if (!existingSet.has(physical.toLowerCase())) continue;
+      try {
+        const [rows] = await connection.query(`SELECT * FROM \`${physical.replace(/`/g, '')}\``);
+        tables[logical] = (rows as Array<Record<string, unknown>>).map(r => {
+          const normalized: PerfexRow = {};
+          for (const [k, v] of Object.entries(r)) {
+            if (v === null || v === undefined) normalized[k.toLowerCase()] = null;
+            else if (v instanceof Date) normalized[k.toLowerCase()] = v.toISOString();
+            else if (typeof v === 'number' || typeof v === 'string') normalized[k.toLowerCase()] = v;
+            else normalized[k.toLowerCase()] = String(v);
+          }
+          return normalized;
+        });
+      } catch (err) {
+        warnings.push(`Could not read MySQL table "${physical}": ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  } finally {
+    await connection.end();
+  }
+
+  return { tablePrefix: prefix, tables, warnings };
+}
+
+export interface ExtractedZipEntry {
+  filename: string;
+  data: Buffer;
+}
+
+/**
+ * Pure-Node ZIP reader supporting stored (method 0) and deflate (method 8) entries
+ * for extracting PerfexCRM `uploads/` attachment archives.
+ */
+export function extractZipEntries(zipBuffer: Buffer): ExtractedZipEntry[] {
+  const entries: ExtractedZipEntry[] = [];
+  // Locate End of Central Directory (EOCD) signature 0x06054b50
+  let eocdOffset = -1;
+  for (let i = zipBuffer.length - 22; i >= Math.max(0, zipBuffer.length - 65_557); i--) {
+    if (zipBuffer.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    return entries;
+  }
+
+  const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10);
+  const centralDirOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
+  let pos = centralDirOffset;
+
+  for (let idx = 0; idx < totalEntries && pos + 46 <= zipBuffer.length; idx++) {
+    if (zipBuffer.readUInt32LE(pos) !== 0x02014b50) break;
+    const compressionMethod = zipBuffer.readUInt16LE(pos + 10);
+    const compressedSize = zipBuffer.readUInt32LE(pos + 20);
+    const fileNameLen = zipBuffer.readUInt16LE(pos + 28);
+    const extraLen = zipBuffer.readUInt16LE(pos + 30);
+    const commentLen = zipBuffer.readUInt16LE(pos + 32);
+    const localHeaderOffset = zipBuffer.readUInt32LE(pos + 42);
+    const filename = zipBuffer.subarray(pos + 46, pos + 46 + fileNameLen).toString('utf8');
+    pos += 46 + fileNameLen + extraLen + commentLen;
+
+    if (filename.endsWith('/')) continue; // skip directories
+    if (localHeaderOffset + 30 > zipBuffer.length) continue;
+    if (zipBuffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) continue;
+
+    const localNameLen = zipBuffer.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLen = zipBuffer.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const compressed = zipBuffer.subarray(dataStart, dataStart + compressedSize);
+
+    let data: Buffer;
+    if (compressionMethod === 0) {
+      data = Buffer.from(compressed);
+    } else if (compressionMethod === 8) {
+      data = inflateRawSync(compressed);
+    } else {
+      continue;
+    }
+    entries.push({ filename, data });
+  }
+
+  return entries;
+}
+
+/**
+ * Generates a realistic multi-table PerfexCRM SQL dump covering all 19 core Perfex tables
+ * for dry-run previews, demos, and financial reconciliation tests.
+ */
+export function generateSamplePerfexSql(): string {
+  return `-- PerfexCRM Sample SQL Export (19+ Tables)
+INSERT INTO \`tblcurrencies\` (\`id\`, \`symbol\`, \`name\`, \`decimal_separator\`, \`thousand_separator\`, \`placement\`, \`isdefault\`) VALUES
+(1, '₦', 'NGN', '.', ',', 'before', 1),
+(2, '$', 'USD', '.', ',', 'before', 0);
+
+INSERT INTO \`tblstaff\` (\`staffid\`, \`email\`, \`firstname\`, \`lastname\`, \`active\`, \`admin\`) VALUES
+(1, 'ada.perfex@agency.example', 'Ada', 'Okafor', 1, 1),
+(2, 'tunde.perfex@agency.example', 'Tunde', 'Bello', 1, 0);
+
+INSERT INTO \`tblcustomfields\` (\`id\`, \`fieldto\`, \`name\`, \`slug\`, \`type\`, \`required\`) VALUES
+(1, 'customers', 'RC Registration Number', 'customers_rc_number', 'input', 0),
+(2, 'leads', 'Budget Tier', 'leads_budget_tier', 'input', 0);
+
+INSERT INTO \`tblclients\` (\`userid\`, \`company\`, \`vat\`, \`phonenumber\`, \`website\`, \`address\`, \`city\`, \`state\`, \`country\`, \`default_currency\`, \`active\`) VALUES
+(10, 'Lagos FinTech Ltd', 'TIN-9001234', '+2348011112222', 'https://lagosfintech.example', '14 Adeola Odeku St', 'Lagos', 'Lagos', 'Nigeria', 1, 1),
+(11, 'Kano Agro Exports', 'TIN-9005678', '+2348033334444', 'https://kanoagro.example', '22 Bompai Road', 'Kano', 'Kano', 'Nigeria', 2, 1);
+
+INSERT INTO \`tblcustomfieldsvalues\` (\`id\`, \`relid\`, \`fieldid\`, \`fieldto\`, \`value\`) VALUES
+(1, 10, 1, 'customers', 'RC-1884201');
+
+INSERT INTO \`tblcontacts\` (\`id\`, \`userid\`, \`is_primary\`, \`firstname\`, \`lastname\`, \`email\`, \`phonenumber\`, \`title\`, \`active\`) VALUES
+(101, 10, 1, 'Chidi', 'Eze', 'chidi@lagosfintech.example', '+2348011112222', 'CTO', 1),
+(102, 11, 1, 'Amina', 'Yusuf', 'amina@kanoagro.example', '+2348033334444', 'Finance Director', 1);
+
+INSERT INTO \`tblleads_status\` (\`id\`, \`name\`, \`statusorder\`, \`color\`) VALUES
+(1, 'Perfex New', 1, '#4b5bd6'),
+(2, 'Perfex Qualified', 2, '#16a34a');
+
+INSERT INTO \`tblleads_sources\` (\`id\`, \`name\`) VALUES
+(1, 'Perfex Website'),
+(2, 'Perfex Referral');
+
+INSERT INTO \`tblleads\` (\`id\`, \`name\`, \`company\`, \`email\`, \`phonenumber\`, \`status\`, \`source\`, \`assigned\`, \`lead_value\`, \`description\`) VALUES
+(201, 'Emeka Nwosu', 'Abuja Solar Co', 'emeka@abujasolar.example', '+2348099998888', 2, 1, 1, 450000.00, 'Interested in ERP rollout');
+
+INSERT INTO \`tblprojects\` (\`id\`, \`name\`, \`description\`, \`status\`, \`clientid\`, \`billing_type\`, \`start_date\`, \`deadline\`, \`project_cost\`, \`project_rate_per_hour\`) VALUES
+(301, 'Core Banking Redesign', 'Full UX + API modernization migrated from Perfex', 2, 10, 1, '2026-09-01', '2026-12-30', 1200000.00, 0.00),
+(302, 'Export Portal Integration', 'Multi-currency customs & invoicing portal', 2, 11, 2, '2026-10-01', '2027-01-15', 0.00, 95.00);
+
+INSERT INTO \`tbltasks\` (\`id\`, \`name\`, \`description\`, \`priority\`, \`startdate\`, \`duedate\`, \`status\`, \`rel_id\`, \`rel_type\`, \`billable\`, \`hourly_rate\`) VALUES
+(401, 'Audit legacy Perfex data model', 'Verify all invoice balances and taxes', 3, '2026-09-02', '2026-09-20', 5, 301, 'project', 1, 25000.00),
+(402, 'Configure Paystack settlement', 'Enable NGN checkout webhooks', 2, '2026-10-05', '2026-11-01', 4, 302, 'project', 1, 95.00);
+
+INSERT INTO \`tbltaskstimers\` (\`id\`, \`task_id\`, \`start_time\`, \`end_time\`, \`staff_id\`, \`hourly_rate\`, \`note\`) VALUES
+(501, 401, 1788256800, 1788267600, 1, 25000.00, '3h architecture review'),
+(502, 402, 1791194400, 1791201600, 2, 95.00, '2h webhook sandbox setup');
+
+INSERT INTO \`tblinvoices\` (\`id\`, \`clientid\`, \`number\`, \`prefix\`, \`number_format\`, \`date\`, \`duedate\`, \`currency\`, \`subtotal\`, \`total_tax\`, \`total\`, \`adjustment\`, \`discount_total\`, \`status\`, \`project_id\`, \`clientnote\`, \`terms\`) VALUES
+(601, 10, 1042, 'INV-', 1, '2026-10-01', '2026-10-15', 1, 1000000.00, 75000.00, 1075000.00, 0.00, 0.00, 2, 301, 'Phase 1 milestone delivery', 'Due within 14 days'),
+(602, 10, 1043, 'INV-', 1, '2026-11-01', '2026-11-15', 1, 500000.00, 37500.00, 537500.00, 0.00, 0.00, 3, 301, 'Phase 2 retainer', 'Net 14'),
+(603, 11, 1044, 'INV-', 1, '2026-11-10', '2026-11-24', 2, 2000.00, 0.00, 2000.00, 0.00, 0.00, 1, 302, 'USD Export API Setup', 'Net 14');
+
+INSERT INTO \`tblestimates\` (\`id\`, \`clientid\`, \`number\`, \`prefix\`, \`date\`, \`expirydate\`, \`currency\`, \`subtotal\`, \`total_tax\`, \`total\`, \`status\`, \`project_id\`, \`clientnote\`) VALUES
+(701, 11, 208, 'EST-', '2026-11-15', '2026-12-15', 2, 4500.00, 0.00, 4500.00, 2, 302, 'Mobile companion app scope');
+
+INSERT INTO \`tblproposals\` (\`id\`, \`subject\`, \`content\`, \`date\`, \`open_till\`, \`currency\`, \`total\`, \`status\`, \`rel_id\`, \`rel_type\`, \`proposal_to\`, \`email\`) VALUES
+(801, '2027 Managed Cloud Support', '<p>24/7 SLA monitoring and monthly engineering retainers.</p>', '2026-11-20', '2026-12-20', 1, 350000.00, 1, 10, 'customer', 'Lagos FinTech Ltd', 'chidi@lagosfintech.example');
+
+INSERT INTO \`tblcreditnotes\` (\`id\`, \`clientid\`, \`number\`, \`prefix\`, \`date\`, \`currency\`, \`subtotal\`, \`total_tax\`, \`total\`, \`status\`, \`clientnote\`) VALUES
+(901, 10, 55, 'CN-', '2026-11-05', 1, 100000.00, 0.00, 100000.00, 1, 'SLA credit adjustment');
+
+INSERT INTO \`tblcredits\` (\`id\`, \`invoice_id\`, \`credit_id\`, \`date\`, \`amount\`) VALUES
+(951, 602, 901, '2026-11-06', 100000.00);
+
+INSERT INTO \`tblitemable\` (\`id\`, \`rel_id\`, \`rel_type\`, \`description\`, \`long_description\`, \`qty\`, \`rate\`, \`unit\`, \`item_order\`) VALUES
+(1001, 601, 'invoice', 'UI/UX Architecture Sprint', 'Design system & prototyping', 1.00, 1000000.00, 'sprint', 1),
+(1002, 602, 'invoice', 'Backend API Retainer', 'Hono + PostgreSQL engineering', 1.00, 500000.00, 'month', 1),
+(1003, 603, 'invoice', 'Export Portal Setup', 'Customs API connectors', 20.00, 100.00, 'hr', 1),
+(1004, 701, 'estimate', 'Mobile App MVP', 'iOS & Android React Native', 1.00, 4500.00, 'project', 1),
+(1005, 801, 'proposal', 'Managed Cloud Retainer', 'Monthly SRE coverage', 1.00, 350000.00, 'month', 1),
+(1006, 901, 'credit_note', 'SLA Credit Adjustment', 'Credit applied to Phase 2 retainer', 1.00, 100000.00, 'unit', 1);
+
+INSERT INTO \`tblitem_tax\` (\`id\`, \`itemid\`, \`rel_id\`, \`rel_type\`, \`taxrate\`, \`taxname\`) VALUES
+(1101, 1001, 601, 'invoice', 7.50, 'VAT'),
+(1102, 1002, 602, 'invoice', 7.50, 'VAT');
+
+INSERT INTO \`tblinvoicepaymentrecords\` (\`id\`, \`invoiceid\`, \`amount\`, \`paymentmode\`, \`paymentmethod\`, \`date\`, \`transactionid\`, \`note\`) VALUES
+(1201, 601, 1075000.00, 'bank', 'Bank Transfer', '2026-10-10', 'TRX-PFX-601', 'Full bank settlement'),
+(1202, 602, 200000.00, 'paystack', 'Paystack', '2026-11-08', 'TRX-PFX-602', 'Partial online payment');
+
+INSERT INTO \`tblexpenses_categories\` (\`id\`, \`name\`, \`description\`) VALUES
+(1301, 'Cloud Hosting', 'VPS & managed database infrastructure');
+
+INSERT INTO \`tblexpenses\` (\`id\`, \`category\`, \`currency\`, \`amount\`, \`expense_name\`, \`note\`, \`date\`, \`clientid\`, \`project_id\`, \`billable\`) VALUES
+(1401, 1301, 1, 85000.00, 'Production VPS Cluster', 'Monthly Coolify server bill', '2026-10-12', 10, 301, 1);
+
+INSERT INTO \`tblcontracts\` (\`id\`, \`content\`, \`description\`, \`subject\`, \`client\`, \`datestart\`, \`dateend\`, \`contract_value\`, \`signed\`) VALUES
+(1501, '<p>Master Services Agreement migrated from PerfexCRM.</p>', 'Annual MSA', 'Master Services Agreement 2026', 10, '2026-09-01', '2027-08-31', 1200000.00, 1);
+
+INSERT INTO \`tbldepartments\` (\`departmentid\`, \`name\`, \`email\`) VALUES
+(1601, 'Technical Support', 'support@agency.example');
+
+INSERT INTO \`tbltickets\` (\`ticketid\`, \`userid\`, \`contactid\`, \`department\`, \`priority\`, \`status\`, \`subject\`, \`message\`, \`project_id\`, \`date\`) VALUES
+(1701, 10, 101, 1601, 2, 1, 'SSL certificate renewal check', 'Please confirm our custom domain SSL auto-renews.', 301, '2026-11-18 10:00:00');
+
+INSERT INTO \`tblticket_replies\` (\`id\`, \`ticketid\`, \`userid\`, \`contactid\`, \`message\`, \`date\`) VALUES
+(1751, 1701, 0, 0, 'Confirmed — Caddy/Traefik automatic Let''s Encrypt renewal is active.', '2026-11-18 10:25:00');
+
+INSERT INTO \`tblfiles\` (\`id\`, \`rel_id\`, \`rel_type\`, \`file_name\`, \`filetype\`) VALUES
+(1801, 301, 'project', 'architecture-diagram.txt', 'text/plain');
+`;
+}

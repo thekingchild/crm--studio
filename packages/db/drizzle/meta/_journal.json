@@ -43,6 +43,13 @@
       "when": 1796715837461,
       "tag": "0005_overjoyed_zodiak",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796717879305,
+      "tag": "0006_amusing_alice",
+      "breakpoints": true
     }
   ]
 }

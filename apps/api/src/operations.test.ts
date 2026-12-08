@@ -167,9 +167,7 @@ describe('Phase 6 — Notifications (Email + Meta WhatsApp), Helpdesk/KB & Repor
     expect(saveWaRes.status).toBe(200);
 
     // Verify Meta webhook handshake challenge
-    const challengeRes = await app.request(
-      `/api/v1/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=${waVerifyToken}&hub.challenge=CHALLENGE_OK_42`,
-    );
+    const challengeRes = await app.request(`/api/v1/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=${waVerifyToken}&hub.challenge=CHALLENGE_OK_42`);
     expect(challengeRes.status).toBe(200);
     expect(await challengeRes.text()).toBe('CHALLENGE_OK_42');
 
@@ -225,7 +223,9 @@ describe('Phase 6 — Notifications (Email + Meta WhatsApp), Helpdesk/KB & Repor
     // Send Invoice #1 -> automatically dispatches Email (with PDF!) + Meta WhatsApp (with CTA + PDF!)
     const sendInv1Res = await app.request(`/api/v1/invoices/${inv1.id}/send`, { method: 'POST', headers: authHeaders });
     expect(sendInv1Res.status).toBe(200);
-    const sendInv1Body = (await sendInv1Res.json()) as { deliveries: Array<{ id: string; channel: string; status: string; providerMessageId: string; attachmentName: string | null }> };
+    const sendInv1Body = (await sendInv1Res.json()) as {
+      deliveries: Array<{ id: string; channel: string; status: string; providerMessageId: string; attachmentName: string | null }>;
+    };
     expect(sendInv1Body.deliveries.length).toBe(2);
     const emailLog = sendInv1Body.deliveries.find(d => d.channel === 'email')!;
     const waLog = sendInv1Body.deliveries.find(d => d.channel === 'whatsapp')!;

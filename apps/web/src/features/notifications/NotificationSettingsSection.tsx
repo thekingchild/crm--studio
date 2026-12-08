@@ -1,18 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  Check,
-  CheckCheck,
-  Copy,
-  Eye,
-  FileText,
-  Mail,
-  MessageCircle,
-  Paperclip,
-  RefreshCw,
-  Send,
-  ShieldCheck,
-  XCircle,
-} from 'lucide-react';
+import { Check, CheckCheck, Copy, Eye, FileText, Mail, MessageCircle, Paperclip, RefreshCw, Send, ShieldCheck, XCircle } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   EMAIL_PROVIDERS,
@@ -302,7 +289,8 @@ export function NotificationSettingsSection() {
       <div>
         <h2 style={{ margin: '0 0 4px', fontSize: 17 }}>Email Engine &amp; Meta WhatsApp Cloud API</h2>
         <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-          Event-driven notification dispatcher with AES-256-GCM encrypted credentials, automatic PDF attachments, live merge-tag templates, and Meta delivery/read webhooks.
+          Event-driven notification dispatcher with AES-256-GCM encrypted credentials, automatic PDF attachments, live merge-tag templates, and Meta
+          delivery/read webhooks.
         </p>
       </div>
 
@@ -423,9 +411,7 @@ export function NotificationSettingsSection() {
                     />
                   </div>
                   <div className="field">
-                    <label className="label">
-                      SMTP Password {emailCfg?.hasSmtpPass && <span className="faint">(Saved: {emailCfg.smtpPassMasked})</span>}
-                    </label>
+                    <label className="label">SMTP Password {emailCfg?.hasSmtpPass && <span className="faint">(Saved: {emailCfg.smtpPassMasked})</span>}</label>
                     <input
                       type="password"
                       className="input"
@@ -555,12 +541,7 @@ export function NotificationSettingsSection() {
                 </span>
               </div>
               <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
-                <input
-                  type="checkbox"
-                  checked={waForm.enabled}
-                  onChange={e => setWaForm(p => ({ ...p, enabled: e.target.checked }))}
-                  disabled={!canManage}
-                />
+                <input type="checkbox" checked={waForm.enabled} onChange={e => setWaForm(p => ({ ...p, enabled: e.target.checked }))} disabled={!canManage} />
                 Enabled
               </label>
             </div>
@@ -773,12 +754,7 @@ export function NotificationSettingsSection() {
                     </div>
                     <div className="field">
                       <label className="label">HTML Body</label>
-                      <textarea
-                        className="input"
-                        rows={5}
-                        value={tplDraft.bodyHtml}
-                        onChange={e => setTplDraft(p => ({ ...p, bodyHtml: e.target.value }))}
-                      />
+                      <textarea className="input" rows={5} value={tplDraft.bodyHtml} onChange={e => setTplDraft(p => ({ ...p, bodyHtml: e.target.value }))} />
                     </div>
                   </>
                 ) : (
@@ -804,29 +780,16 @@ export function NotificationSettingsSection() {
 
                 <div className="field">
                   <label className="label">Plain Text / Fallback Body</label>
-                  <textarea
-                    className="input"
-                    rows={3}
-                    value={tplDraft.bodyText}
-                    onChange={e => setTplDraft(p => ({ ...p, bodyText: e.target.value }))}
-                  />
+                  <textarea className="input" rows={3} value={tplDraft.bodyText} onChange={e => setTplDraft(p => ({ ...p, bodyText: e.target.value }))} />
                 </div>
 
                 <div className="row" style={{ gap: 14, flexWrap: 'wrap' }}>
                   <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
-                    <input
-                      type="checkbox"
-                      checked={tplDraft.attachPdf}
-                      onChange={e => setTplDraft(p => ({ ...p, attachPdf: e.target.checked }))}
-                    />
+                    <input type="checkbox" checked={tplDraft.attachPdf} onChange={e => setTplDraft(p => ({ ...p, attachPdf: e.target.checked }))} />
                     Auto-attach PDF document
                   </label>
                   <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
-                    <input
-                      type="checkbox"
-                      checked={tplDraft.isActive}
-                      onChange={e => setTplDraft(p => ({ ...p, isActive: e.target.checked }))}
-                    />
+                    <input type="checkbox" checked={tplDraft.isActive} onChange={e => setTplDraft(p => ({ ...p, isActive: e.target.checked }))} />
                     Template active
                   </label>
                 </div>
@@ -865,9 +828,7 @@ export function NotificationSettingsSection() {
                     <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', marginBottom: 6 }}>
                       Live Merge-Tag Preview
                     </div>
-                    {previewOut.subject && (
-                      <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 13 }}>Subject: {previewOut.subject}</div>
-                    )}
+                    {previewOut.subject && <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 13 }}>Subject: {previewOut.subject}</div>}
                     {previewOut.bodyHtml && activeTpl.channel === 'email' ? (
                       <div style={{ fontSize: 12.5 }} dangerouslySetInnerHTML={{ __html: previewOut.bodyHtml }} />
                     ) : (
@@ -921,14 +882,20 @@ export function NotificationSettingsSection() {
                         <span className={`badge ${l.channel === 'whatsapp' ? 'green' : 'blue'}`}>{l.channel}</span>
                         <code style={{ fontSize: 11.5 }}>{l.eventType}</code>
                       </div>
-                      <div className="faint" style={{ fontSize: 11 }}>{l.provider} · attempts: {l.attempts}</div>
+                      <div className="faint" style={{ fontSize: 11 }}>
+                        {l.provider} · attempts: {l.attempts}
+                      </div>
                     </td>
                     <td>
                       <div style={{ fontWeight: 500 }}>{l.recipient}</div>
-                      <div className="faint" style={{ fontSize: 11 }}>{new Date(l.createdAt).toLocaleString()}</div>
+                      <div className="faint" style={{ fontSize: 11 }}>
+                        {new Date(l.createdAt).toLocaleString()}
+                      </div>
                     </td>
                     <td>
-                      <div className="trunc" style={{ maxWidth: 260, fontSize: 12.5 }}>{l.subject || l.bodyPreview}</div>
+                      <div className="trunc" style={{ maxWidth: 260, fontSize: 12.5 }}>
+                        {l.subject || l.bodyPreview}
+                      </div>
                       {l.attachmentName && (
                         <span className="faint" style={{ fontSize: 11 }}>
                           <Paperclip size={11} style={{ verticalAlign: 'middle' }} /> {l.attachmentName}
@@ -942,16 +909,15 @@ export function NotificationSettingsSection() {
                     </td>
                     <td>
                       <span className={`badge ${statusBadgeClass(l.status)}`}>{l.status}</span>
-                      {l.readAt && <div className="faint" style={{ fontSize: 10.5 }}>Read {new Date(l.readAt).toLocaleTimeString()}</div>}
+                      {l.readAt && (
+                        <div className="faint" style={{ fontSize: 10.5 }}>
+                          Read {new Date(l.readAt).toLocaleTimeString()}
+                        </div>
+                      )}
                     </td>
                     <td style={{ textAlign: 'right', paddingRight: 14 }}>
                       {l.status === 'failed' && canManage && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          disabled={retryMut.isPending}
-                          onClick={() => retryMut.mutate(l.id)}
-                        >
+                        <button type="button" className="btn btn-secondary btn-sm" disabled={retryMut.isPending} onClick={() => retryMut.mutate(l.id)}>
                           <RefreshCw size={12} /> Retry
                         </button>
                       )}

@@ -1,15 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import {
-  BarChart3,
-  Clock,
-  Download,
-  FileDown,
-  FolderKanban,
-  Percent,
-  Receipt,
-  TrendingUp,
-  Wallet,
-} from 'lucide-react';
+import { BarChart3, Clock, Download, FileDown, FolderKanban, Percent, Receipt, TrendingUp, Wallet } from 'lucide-react';
 import { useState } from 'react';
 import {
   formatMoney,
@@ -23,14 +13,7 @@ import {
 } from '@crm-studio/shared';
 import { apiFetch } from '../../lib/api.js';
 
-type ReportTab =
-  | 'revenue-mrr'
-  | 'ar-aging'
-  | 'tax-summary'
-  | 'income-expenses'
-  | 'project-profitability'
-  | 'timesheet-utilization'
-  | 'sales-pipeline';
+type ReportTab = 'revenue-mrr' | 'ar-aging' | 'tax-summary' | 'income-expenses' | 'project-profitability' | 'timesheet-utilization' | 'sales-pipeline';
 
 function KpiCard({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
@@ -39,7 +22,11 @@ function KpiCard({ label, value, hint }: { label: string; value: string; hint?: 
         {label}
       </div>
       <div style={{ fontSize: 21, fontWeight: 700, marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>{value}</div>
-      {hint && <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>{hint}</div>}
+      {hint && (
+        <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+          {hint}
+        </div>
+      )}
     </div>
   );
 }
@@ -149,9 +136,21 @@ export function ReportsPage() {
             return (
               <>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
-                  <KpiCard label="Net Collected" value={formatMoney(r.totals.netCollectedMinor, r.currency)} hint={`Refunds: ${formatMoney(r.totals.refundedMinor, r.currency)}`} />
-                  <KpiCard label="Total Invoiced" value={formatMoney(r.totals.invoicedMinor, r.currency)} hint={`${r.totals.invoicesIssuedCount} issued invoices`} />
-                  <KpiCard label="Active MRR" value={formatMoney(r.totals.mrrMinor, r.currency)} hint={`${r.totals.activeRecurringCount} recurring schedules`} />
+                  <KpiCard
+                    label="Net Collected"
+                    value={formatMoney(r.totals.netCollectedMinor, r.currency)}
+                    hint={`Refunds: ${formatMoney(r.totals.refundedMinor, r.currency)}`}
+                  />
+                  <KpiCard
+                    label="Total Invoiced"
+                    value={formatMoney(r.totals.invoicedMinor, r.currency)}
+                    hint={`${r.totals.invoicesIssuedCount} issued invoices`}
+                  />
+                  <KpiCard
+                    label="Active MRR"
+                    value={formatMoney(r.totals.mrrMinor, r.currency)}
+                    hint={`${r.totals.activeRecurringCount} recurring schedules`}
+                  />
                   <KpiCard label="Projected ARR" value={formatMoney(r.totals.arrMinor, r.currency)} hint="Annualized recurring run-rate" />
                 </div>
 
@@ -171,7 +170,9 @@ export function ReportsPage() {
                           </div>
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                             <div style={{ height: 7, borderRadius: 4, background: 'var(--surface-2)', overflow: 'hidden' }}>
-                              <div style={{ width: `${Math.round((m.invoicedMinor / maxVal) * 100)}%`, height: '100%', background: 'var(--accent)', opacity: 0.4 }} />
+                              <div
+                                style={{ width: `${Math.round((m.invoicedMinor / maxVal) * 100)}%`, height: '100%', background: 'var(--accent)', opacity: 0.4 }}
+                              />
                             </div>
                             <div style={{ height: 7, borderRadius: 4, background: 'var(--surface-2)', overflow: 'hidden' }}>
                               <div style={{ width: `${Math.round((m.netCollectedMinor / maxVal) * 100)}%`, height: '100%', background: 'var(--green)' }} />
@@ -202,7 +203,9 @@ export function ReportsPage() {
                         <tr key={rec.id}>
                           <td style={{ paddingLeft: 14, fontWeight: 500 }}>{rec.title}</td>
                           <td>{rec.customerName}</td>
-                          <td>{rec.frequency} (×{rec.intervalCount})</td>
+                          <td>
+                            {rec.frequency} (×{rec.intervalCount})
+                          </td>
                           <td style={{ textAlign: 'right' }}>{formatMoney(rec.cycleAmountMinor, rec.currency)}</td>
                           <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>{formatMoney(rec.mrrMinor, rec.currency)}</td>
                         </tr>
@@ -310,8 +313,12 @@ export function ReportsPage() {
                     <tbody>
                       {r.byTaxRate.map(t => (
                         <tr key={t.taxRateId}>
-                          <td style={{ paddingLeft: 14, fontWeight: 500 }}>{t.name} ({t.code})</td>
-                          <td><span className="badge">{t.taxType}</span></td>
+                          <td style={{ paddingLeft: 14, fontWeight: 500 }}>
+                            {t.name} ({t.code})
+                          </td>
+                          <td>
+                            <span className="badge">{t.taxType}</span>
+                          </td>
                           <td style={{ textAlign: 'right' }}>{(t.rateBps / 100).toFixed(2)}%</td>
                           <td style={{ textAlign: 'right' }}>{formatMoney(t.taxableMinor, r.currency)}</td>
                           <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>{formatMoney(t.taxAmountMinor, r.currency)}</td>
@@ -341,13 +348,19 @@ export function ReportsPage() {
               <>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
                   <KpiCard label="Collected Income" value={formatMoney(r.totals.incomeMinor, r.currency)} />
-                  <KpiCard label="Total Expenses" value={formatMoney(r.totals.expensesMinor, r.currency)} hint={`Billable: ${formatMoney(r.totals.billableExpensesMinor, r.currency)}`} />
+                  <KpiCard
+                    label="Total Expenses"
+                    value={formatMoney(r.totals.expensesMinor, r.currency)}
+                    hint={`Billable: ${formatMoney(r.totals.billableExpensesMinor, r.currency)}`}
+                  />
                   <KpiCard label="Net Profit (P&L)" value={formatMoney(r.totals.netProfitMinor, r.currency)} />
                   <KpiCard label="Profit Margin" value={`${r.totals.profitMarginPct}%`} />
                 </div>
                 <div className="grid2" style={{ gap: 14, alignItems: 'start' }}>
                   <div className="panel" style={{ overflowX: 'auto' }}>
-                    <div className="panel-h"><h2>Monthly P&amp;L</h2></div>
+                    <div className="panel-h">
+                      <h2>Monthly P&amp;L</h2>
+                    </div>
                     <table className="perm-t">
                       <thead>
                         <tr>
@@ -371,7 +384,9 @@ export function ReportsPage() {
                   </div>
 
                   <div className="panel" style={{ overflowX: 'auto' }}>
-                    <div className="panel-h"><h2>Expenses by Category</h2></div>
+                    <div className="panel-h">
+                      <h2>Expenses by Category</h2>
+                    </div>
                     <table className="perm-t">
                       <thead>
                         <tr>
@@ -408,7 +423,11 @@ export function ReportsPage() {
                   <KpiCard label="Project Invoiced" value={formatMoney(r.totals.invoicedMinor, r.currency)} />
                   <KpiCard label="Collected" value={formatMoney(r.totals.collectedMinor, r.currency)} />
                   <KpiCard label="Project Expenses" value={formatMoney(r.totals.expensesMinor, r.currency)} />
-                  <KpiCard label="Total Logged Hours" value={`${r.totals.totalHours}h`} hint={`Labor value: ${formatMoney(r.totals.laborValueMinor, r.currency)}`} />
+                  <KpiCard
+                    label="Total Logged Hours"
+                    value={`${r.totals.totalHours}h`}
+                    hint={`Labor value: ${formatMoney(r.totals.laborValueMinor, r.currency)}`}
+                  />
                 </div>
                 <div className="panel" style={{ overflowX: 'auto' }}>
                   <table className="perm-t" style={{ minWidth: 740 }}>
@@ -427,7 +446,9 @@ export function ReportsPage() {
                     <tbody>
                       {r.projects.map(p => (
                         <tr key={p.projectId}>
-                          <td style={{ paddingLeft: 14, fontWeight: 500 }}><code>{p.projectKey}</code> {p.projectName}</td>
+                          <td style={{ paddingLeft: 14, fontWeight: 500 }}>
+                            <code>{p.projectKey}</code> {p.projectName}
+                          </td>
                           <td>{p.customerName}</td>
                           <td style={{ textAlign: 'right' }}>{formatMoney(p.invoicedMinor, r.currency)}</td>
                           <td style={{ textAlign: 'right' }}>{formatMoney(p.collectedMinor, r.currency)}</td>
@@ -508,7 +529,11 @@ export function ReportsPage() {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
                   <KpiCard label="Total Leads" value={String(r.totals.totalLeads)} hint={`Won: ${r.totals.wonLeads} · Converted: ${r.totals.convertedLeads}`} />
                   <KpiCard label="Conversion Rate" value={`${r.totals.conversionRatePct}%`} />
-                  <KpiCard label="Pipeline Value" value={formatMoney(r.totals.totalPipelineValueMinor, r.currency)} hint={`Weighted: ${formatMoney(r.totals.weightedPipelineValueMinor, r.currency)}`} />
+                  <KpiCard
+                    label="Pipeline Value"
+                    value={formatMoney(r.totals.totalPipelineValueMinor, r.currency)}
+                    hint={`Weighted: ${formatMoney(r.totals.weightedPipelineValueMinor, r.currency)}`}
+                  />
                   <KpiCard
                     label="Proposals & Estimates"
                     value={`${r.totals.proposalsAccepted}/${r.totals.proposalsSent} · ${r.totals.estimatesAccepted}/${r.totals.estimatesSent}`}
@@ -517,7 +542,9 @@ export function ReportsPage() {
                 </div>
                 <div className="grid2" style={{ gap: 14, alignItems: 'start' }}>
                   <div className="panel" style={{ overflowX: 'auto' }}>
-                    <div className="panel-h"><h2>Pipeline by Stage</h2></div>
+                    <div className="panel-h">
+                      <h2>Pipeline by Stage</h2>
+                    </div>
                     <table className="perm-t">
                       <thead>
                         <tr>
@@ -530,7 +557,9 @@ export function ReportsPage() {
                       <tbody>
                         {r.byStage.map(s => (
                           <tr key={s.stageId}>
-                            <td style={{ paddingLeft: 14, fontWeight: 500 }}>{s.stageName} ({s.probability}%)</td>
+                            <td style={{ paddingLeft: 14, fontWeight: 500 }}>
+                              {s.stageName} ({s.probability}%)
+                            </td>
                             <td style={{ textAlign: 'right' }}>{s.leadCount}</td>
                             <td style={{ textAlign: 'right' }}>{formatMoney(s.valueMinor, r.currency)}</td>
                             <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>{formatMoney(s.weightedValueMinor, r.currency)}</td>
@@ -540,7 +569,9 @@ export function ReportsPage() {
                     </table>
                   </div>
                   <div className="panel" style={{ overflowX: 'auto' }}>
-                    <div className="panel-h"><h2>Conversion by Lead Source</h2></div>
+                    <div className="panel-h">
+                      <h2>Conversion by Lead Source</h2>
+                    </div>
                     <table className="perm-t">
                       <thead>
                         <tr>

@@ -550,10 +550,12 @@ export class MemoryBillingStore implements BillingStore {
       idGenerator: () => randomUUID(),
     });
 
-    const invoiceNumber = await this.allocateDocumentNumber(workspaceId, 'invoice', {
-      clientCode: customer.code || customer.companyName.slice(0, 4),
-      date: new Date(`${issueDate}T00:00:00Z`),
-    });
+    const invoiceNumber =
+      input.documentNumberOverride?.trim() ||
+      (await this.allocateDocumentNumber(workspaceId, 'invoice', {
+        clientCode: customer.code || customer.companyName.slice(0, 4),
+        date: new Date(`${issueDate}T00:00:00Z`),
+      }));
 
     const now = new Date().toISOString();
     const status = input.status === 'sent' ? 'sent' : 'draft';
@@ -944,10 +946,12 @@ export class MemoryBillingStore implements BillingStore {
       idGenerator: () => randomUUID(),
     });
 
-    const estimateNumber = await this.allocateDocumentNumber(workspaceId, 'estimate', {
-      clientCode: customer.code || customer.companyName.slice(0, 4),
-      date: new Date(`${issueDate}T00:00:00Z`),
-    });
+    const estimateNumber =
+      input.documentNumberOverride?.trim() ||
+      (await this.allocateDocumentNumber(workspaceId, 'estimate', {
+        clientCode: customer.code || customer.companyName.slice(0, 4),
+        date: new Date(`${issueDate}T00:00:00Z`),
+      }));
 
     const now = new Date().toISOString();
     const status = input.status === 'sent' ? 'sent' : 'draft';
@@ -1212,10 +1216,12 @@ export class MemoryBillingStore implements BillingStore {
       idGenerator: () => randomUUID(),
     });
 
-    const creditNoteNumber = await this.allocateDocumentNumber(workspaceId, 'credit_note', {
-      clientCode: customer.code || customer.companyName.slice(0, 4),
-      date: new Date(`${issueDate}T00:00:00Z`),
-    });
+    const creditNoteNumber =
+      input.documentNumberOverride?.trim() ||
+      (await this.allocateDocumentNumber(workspaceId, 'credit_note', {
+        clientCode: customer.code || customer.companyName.slice(0, 4),
+        date: new Date(`${issueDate}T00:00:00Z`),
+      }));
 
     const now = new Date().toISOString();
     const cn: Scoped<CreditNoteDto> = {

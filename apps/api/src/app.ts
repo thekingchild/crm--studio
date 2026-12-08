@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { Redis } from 'ioredis';
@@ -8,14 +8,19 @@ import { checkDbHealth, createDb, type DbClient } from '@crm-studio/db';
 import { checkGotenbergHealth } from '@crm-studio/pdf-templates';
 import { APP_DESCRIPTION, APP_NAME } from '@crm-studio/shared';
 import type { Env } from './config/env.js';
+import { createStructuredRequestLogger } from './lib/logger.js';
+import { createIdempotencyMiddleware, createRateLimitMiddleware } from './middleware/platform.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createBillingRoutes, createPublicBillingRoutes } from './routes/billing.js';
 import { createCrmRoutes, createPublicCrmRoutes } from './routes/crm.js';
 import { createEngagementRoutes, createPublicEngagementRoutes } from './routes/engagement.js';
 import { createHelpdeskRoutes, createHelpdeskWebhookRoutes, createPublicKbRoutes } from './routes/helpdesk.js';
 import { createMemberRoutes } from './routes/members.js';
+import { createMigrationRoutes, type MigrationQueueDispatcher } from './routes/migrations.js';
 import { createNotificationRoutes, createNotificationWebhookRoutes } from './routes/notifications.js';
+import { createOpenApiRoutes } from './routes/openapi.js';
 import { createPaymentRoutes, createPaymentWebhookRoutes, createPublicPaymentRoutes } from './routes/payments.js';
+import { createPlatformRoutes } from './routes/platform.js';
 import { createPmRoutes } from './routes/pm.js';
 import { createPortalRoutes, createStaffPortalManagementRoutes } from './routes/portal.js';
 import { createReportRoutes } from './routes/reports.js';
@@ -28,15 +33,24 @@ import { DrizzleEngagementStore } from './services/engagement-store-drizzle.js';
 import { MemoryEngagementStore } from './services/engagement-store-memory.js';
 import type { EngagementStore } from './services/engagement-store.js';
 import { DrizzleHelpdeskStore, MemoryHelpdeskStore, type HelpdeskStore } from './services/helpdesk-store.js';
+import { createMcpRoutes } from './services/mcp-server.js';
 import { NotificationService, type NotificationQueueDispatcher } from './services/notification-service.js';
 import { DrizzleNotificationStore, MemoryNotificationStore, type NotificationStore } from './services/notification-store.js';
 import { PaymentGatewayRegistry } from './services/payment-gateways.js';
 import { DrizzlePaymentRepository, MemoryPaymentRepository, type PaymentRepository } from './services/payment-repo.js';
 import { PaymentService } from './services/payment-service.js';
 import { PdfService, type PdfRendererFn } from './services/pdf-service.js';
+import {
+  DrizzleMigrationRepository,
+  MemoryMigrationRepository,
+  PerfexMigrationService,
+  type MigrationRepository,
+} from './services/perfex-migration-service.js';
+import { DrizzlePlatformStore, MemoryPlatformStore, type PlatformStore } from './services/platform-store.js';
 import { DrizzlePmStore, MemoryPmStore, type PmStore } from './services/pm-store.js';
 import { PortalService } from './services/portal-service.js';
 import { ReportService } from './services/report-service.js';
+import { WebhookDispatcher } from './services/webhook-dispatcher.js';
 import { MetaWhatsAppProvider, type WhatsAppProviderAdapter } from './services/whatsapp-provider.js';
 
 export interface AppDependencies {
@@ -61,6 +75,13 @@ export interface AppDependencies {
   reportService?: ReportService;
   pdfService?: PdfService;
   pdfRenderer?: PdfRendererFn;
+  platformStore?: PlatformStore;
+  webhookDispatcher?: WebhookDispatcher;
+  webhookFetchImpl?: typeof fetch;
+  migrationRepo?: MigrationRepository;
+  migrationService?: PerfexMigrationService;
+  migrationQueueDispatcher?: MigrationQueueDispatcher;
+  rateLimitDefaultPerMin?: number;
   close?: () => Promise<void>;
 }
 
@@ -133,7 +154,10 @@ export function createRuntimeDeps(env: Env): AppDependencies {
 export function createApp(deps: AppDependencies) {
   const app = new Hono();
 
-  app.use('*', logger());
+  app.use('*', createStructuredRequestLogger('crm-studio/api'));
+  if (process.env.LOG_FORMAT !== 'json' && deps.env.NODE_ENV !== 'production') {
+    app.use('*', logger());
+  }
   app.use(
     '*',
     cors({
@@ -147,12 +171,13 @@ export function createApp(deps: AppDependencies) {
     return c.json({
       status: 'ok',
       app: APP_NAME,
+      uptimeSeconds: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
     });
   });
 
   // Full dependency readiness probe (PostgreSQL, Redis, Gotenberg, Storage)
-  app.get('/health', async c => {
+  const readinessHandler = async (c: Context) => {
     const [dbHealth, redisHealth, gotenbergHealth, storageHealth] = await Promise.all([
       deps.db ? checkDbHealth(deps.db) : Promise.resolve({ ok: false, latencyMs: 0, error: 'DB not configured' }),
       checkRedisHealth(deps.redis),
@@ -177,13 +202,16 @@ export function createApp(deps: AppDependencies) {
       },
       ready ? 200 : 503,
     );
-  });
+  };
+
+  app.get('/health', readinessHandler);
+  app.get('/health/ready', readinessHandler);
 
   app.get('/api/v1/meta', c => {
     return c.json({
       name: APP_NAME,
       description: APP_DESCRIPTION,
-      version: '0.1.0',
+      version: '1.0.0',
       deploymentMode: 'single',
       capabilities: {
         crm: true,
@@ -192,13 +220,21 @@ export function createApp(deps: AppDependencies) {
         payments: ['paystack', 'flutterwave', 'offline'],
         notifications: ['email', 'meta-whatsapp-cloud-api'],
         pdfEngine: 'gotenberg',
-        mcpServer: true,
+        perfexMigration: true,
+        openApiDocs: '/api/docs',
+        mcpServer: '/mcp',
+        outgoingWebhooks: true,
+        scopedApiKeys: true,
       },
     });
   });
 
   const authStore = deps.authStore ?? (deps.db ? new DrizzleAuthStore(deps.db) : new MemoryAuthStore());
   const authService = new AuthService(authStore, deps.env.ENCRYPTION_KEY, deps.env.APP_NAME);
+  const platformStore = deps.platformStore ?? (deps.db ? new DrizzlePlatformStore(deps.db, deps.env.ENCRYPTION_KEY) : new MemoryPlatformStore());
+  authService.setApiKeyResolver(key => platformStore.resolveApiKey(key));
+  const webhookDispatcher = deps.webhookDispatcher ?? new WebhookDispatcher(platformStore, deps.webhookFetchImpl);
+
   const pmStore =
     deps.pmStore ??
     (deps.db
@@ -247,9 +283,7 @@ export function createApp(deps: AppDependencies) {
   const paymentService = deps.paymentService ?? new PaymentService(paymentRepo, billingStore, crmStore, deps.env, paymentGateways, pdfService);
   const engagementStore =
     deps.engagementStore ??
-    (deps.db
-      ? new DrizzleEngagementStore(deps.db, billingStore, crmStore, pmStore)
-      : new MemoryEngagementStore(billingStore, crmStore, pmStore));
+    (deps.db ? new DrizzleEngagementStore(deps.db, billingStore, crmStore, pmStore) : new MemoryEngagementStore(billingStore, crmStore, pmStore));
   const notificationStore = deps.notificationStore ?? (deps.db ? new DrizzleNotificationStore(deps.db) : new MemoryNotificationStore());
   const emailTransports = deps.emailTransports ?? new EmailTransportRegistry();
   const whatsappProvider = deps.whatsappProvider ?? new MetaWhatsAppProvider();
@@ -269,6 +303,56 @@ export function createApp(deps: AppDependencies) {
   const reportService = deps.reportService ?? new ReportService(billingStore, paymentService, crmStore, pmStore, engagementStore);
   const portalService =
     deps.portalService ?? new PortalService(engagementStore, crmStore, pmStore, billingStore, paymentService, helpdeskStore, notificationService);
+  const migrationRepo = deps.migrationRepo ?? (deps.db ? new DrizzleMigrationRepository(deps.db) : new MemoryMigrationRepository());
+  const migrationService =
+    deps.migrationService ??
+    new PerfexMigrationService({
+      repo: migrationRepo,
+      env: deps.env,
+      authStore,
+      pmStore,
+      crmStore,
+      billingStore,
+      paymentService,
+      engagementStore,
+      helpdeskStore,
+      platformStore,
+      webhookDispatcher,
+    });
+
+  // OpenAPI 3.1 spec + Scalar interactive API reference
+  app.route('/api', createOpenApiRoutes(deps.env));
+
+  // Rate limiting & Idempotency-Key support across /api/v1/*
+  app.use(
+    '/api/v1/*',
+    createRateLimitMiddleware(authService, {
+      redis: deps.redis,
+      defaultLimitPerMin: deps.rateLimitDefaultPerMin ?? 300,
+    }),
+  );
+  app.use('/api/v1/*', createIdempotencyMiddleware(platformStore, authService));
+
+  // Native Streamable HTTP MCP Server (/mcp)
+  app.route(
+    '/mcp',
+    createMcpRoutes({
+      env: deps.env,
+      authService,
+      platformStore,
+      pmStore,
+      crmStore,
+      billingStore,
+      paymentService,
+      engagementStore,
+      notificationService,
+      reportService,
+    }),
+  );
+
+  // Platform routes (API Keys, Outgoing Webhooks, Audit Logs) mounted BEFORE wildcard /:provider payment webhooks
+  app.route('/api/v1', createPlatformRoutes(authService, platformStore, webhookDispatcher));
+  app.route('/api/v1', createMigrationRoutes(authService, migrationService, deps.migrationQueueDispatcher));
 
   // Specific webhook paths mounted BEFORE wildcard /:provider payment webhooks
   app.route('/api/v1/webhooks', createNotificationWebhookRoutes(notificationService));
@@ -276,16 +360,16 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/webhooks', createPaymentWebhookRoutes(paymentService, deps.env));
   app.route('/api/v1/public', createPublicCrmRoutes(crmStore));
   app.route('/api/v1/public', createPublicKbRoutes(helpdeskStore));
-  app.route('/api/v1/public', createPublicEngagementRoutes(engagementStore, pdfService, deps.env));
-  app.route('/api/v1/public', createPublicBillingRoutes(billingStore, pdfService, deps.env, paymentService));
+  app.route('/api/v1/public', createPublicEngagementRoutes(engagementStore, pdfService, deps.env, webhookDispatcher));
+  app.route('/api/v1/public', createPublicBillingRoutes(billingStore, pdfService, deps.env, paymentService, webhookDispatcher));
   app.route('/api/v1/public', createPublicPaymentRoutes(paymentService, pdfService, deps.env));
   app.route('/api/v1/portal', createPortalRoutes(portalService, deps.env));
   app.route('/api/v1/auth', createAuthRoutes(authService, deps.env));
   app.route('/api/v1', createMemberRoutes(authService));
-  app.route('/api/v1', createPmRoutes(authService, pmStore));
-  app.route('/api/v1', createCrmRoutes(authService, crmStore));
-  app.route('/api/v1', createBillingRoutes(authService, billingStore, pdfService, deps.env, paymentService, notificationService));
-  app.route('/api/v1', createPaymentRoutes(authService, paymentService, pdfService, deps.env, notificationService));
+  app.route('/api/v1', createPmRoutes(authService, pmStore, webhookDispatcher));
+  app.route('/api/v1', createCrmRoutes(authService, crmStore, webhookDispatcher));
+  app.route('/api/v1', createBillingRoutes(authService, billingStore, pdfService, deps.env, paymentService, notificationService, webhookDispatcher));
+  app.route('/api/v1', createPaymentRoutes(authService, paymentService, pdfService, deps.env, notificationService, webhookDispatcher));
   app.route('/api/v1', createEngagementRoutes(authService, engagementStore, pdfService, deps.env, notificationService));
   app.route('/api/v1', createNotificationRoutes(authService, notificationService));
   app.route('/api/v1', createHelpdeskRoutes(authService, helpdeskStore, notificationService));

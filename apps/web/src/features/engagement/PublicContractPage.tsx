@@ -197,14 +197,22 @@ export function PublicContractPage({ token }: { token: string }) {
                   Provider
                 </div>
                 <strong>{workspace.name}</strong>
-                {workspace.companyAddress && <div className="muted" style={{ fontSize: 12 }}>{workspace.companyAddress}</div>}
+                {workspace.companyAddress && (
+                  <div className="muted" style={{ fontSize: 12 }}>
+                    {workspace.companyAddress}
+                  </div>
+                )}
               </div>
               <div>
                 <div className="muted" style={{ fontSize: 11, textTransform: 'uppercase' }}>
                   Client Counterparty
                 </div>
                 <strong>{customer.companyName}</strong>
-                {customer.email && <div className="muted" style={{ fontSize: 12 }}>{customer.email}</div>}
+                {customer.email && (
+                  <div className="muted" style={{ fontSize: 12 }}>
+                    {customer.email}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -285,7 +293,10 @@ export function PublicContractPage({ token }: { token: string }) {
                   )}
                 </div>
                 {contract.certificateHash && (
-                  <div className="muted" style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)', fontSize: 11, fontFamily: 'var(--mono)' }}>
+                  <div
+                    className="muted"
+                    style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)', fontSize: 11, fontFamily: 'var(--mono)' }}
+                  >
                     Audit Certificate SHA-256: {contract.certificateHash}
                   </div>
                 )}
@@ -354,7 +365,14 @@ export function PublicContractPage({ token }: { token: string }) {
                 <input className="input grow" placeholder="Your name" value={cName} onChange={e => setCName(e.target.value)} required />
                 <input className="input grow" type="email" placeholder="Your email" value={cEmail} onChange={e => setCEmail(e.target.value)} />
               </div>
-              <textarea className="input" rows={2} placeholder="Leave a question or redline note…" value={cBody} onChange={e => setCBody(e.target.value)} required />
+              <textarea
+                className="input"
+                rows={2}
+                placeholder="Leave a question or redline note…"
+                value={cBody}
+                onChange={e => setCBody(e.target.value)}
+                required
+              />
               <div>
                 <button type="submit" className="btn btn-secondary btn-sm" disabled={busy}>
                   Post note

@@ -168,8 +168,15 @@ export interface HelpdeskStore {
 
   // Canned Replies
   listCannedReplies(workspaceId: string, departmentId?: string): Promise<CannedReplyDto[]>;
-  createCannedReply(workspaceId: string, data: { departmentId?: string | null; title: string; shortcut?: string; body: string; createdById?: string | null }): Promise<CannedReplyDto>;
-  updateCannedReply(workspaceId: string, id: string, patch: { departmentId?: string | null; title?: string; shortcut?: string; body?: string }): Promise<CannedReplyDto | null>;
+  createCannedReply(
+    workspaceId: string,
+    data: { departmentId?: string | null; title: string; shortcut?: string; body: string; createdById?: string | null },
+  ): Promise<CannedReplyDto>;
+  updateCannedReply(
+    workspaceId: string,
+    id: string,
+    patch: { departmentId?: string | null; title?: string; shortcut?: string; body?: string },
+  ): Promise<CannedReplyDto | null>;
   deleteCannedReply(workspaceId: string, id: string): Promise<boolean>;
 
   // Email Piping Config
@@ -193,7 +200,15 @@ export interface HelpdeskStore {
   // Tickets
   listTickets(
     workspaceId: string,
-    filter?: { customerId?: string; status?: string; priority?: string; departmentId?: string; assignedToId?: string; search?: string; excludeInternalReplies?: boolean },
+    filter?: {
+      customerId?: string;
+      status?: string;
+      priority?: string;
+      departmentId?: string;
+      assignedToId?: string;
+      search?: string;
+      excludeInternalReplies?: boolean;
+    },
   ): Promise<HelpdeskTicketDto[]>;
   getTicket(workspaceId: string, ticketId: string, opts?: { excludeInternalReplies?: boolean }): Promise<HelpdeskTicketDto | null>;
   createTicket(input: CreateHelpdeskTicketInput): Promise<HelpdeskTicketDto>;
@@ -209,8 +224,15 @@ export interface HelpdeskStore {
 
   // Knowledge Base
   listKbCategories(workspaceId: string, visibility?: KbVisibility): Promise<KbCategoryDto[]>;
-  createKbCategory(workspaceId: string, data: { name: string; slug?: string; description?: string; icon?: string; visibility?: KbVisibility; sortOrder?: number }): Promise<KbCategoryDto>;
-  updateKbCategory(workspaceId: string, id: string, patch: Partial<{ name: string; slug: string; description: string; icon: string; visibility: KbVisibility; sortOrder: number }>): Promise<KbCategoryDto | null>;
+  createKbCategory(
+    workspaceId: string,
+    data: { name: string; slug?: string; description?: string; icon?: string; visibility?: KbVisibility; sortOrder?: number },
+  ): Promise<KbCategoryDto>;
+  updateKbCategory(
+    workspaceId: string,
+    id: string,
+    patch: Partial<{ name: string; slug: string; description: string; icon: string; visibility: KbVisibility; sortOrder: number }>,
+  ): Promise<KbCategoryDto | null>;
   deleteKbCategory(workspaceId: string, id: string): Promise<boolean>;
 
   listKbArticles(
@@ -222,16 +244,37 @@ export interface HelpdeskStore {
   createKbArticle(
     workspaceId: string,
     authorId: string | null,
-    data: { categoryId?: string | null; title: string; slug?: string; summary?: string; bodyHtml: string; visibility?: KbVisibility; status?: KbArticleStatus; tags?: string[] },
+    data: {
+      categoryId?: string | null;
+      title: string;
+      slug?: string;
+      summary?: string;
+      bodyHtml: string;
+      visibility?: KbVisibility;
+      status?: KbArticleStatus;
+      tags?: string[];
+    },
   ): Promise<KbArticleDto>;
   updateKbArticle(
     workspaceId: string,
     id: string,
-    patch: Partial<{ categoryId: string | null; title: string; slug: string; summary: string; bodyHtml: string; visibility: KbVisibility; status: KbArticleStatus; tags: string[] }>,
+    patch: Partial<{
+      categoryId: string | null;
+      title: string;
+      slug: string;
+      summary: string;
+      bodyHtml: string;
+      visibility: KbVisibility;
+      status: KbArticleStatus;
+      tags: string[];
+    }>,
   ): Promise<KbArticleDto | null>;
   deleteKbArticle(workspaceId: string, id: string): Promise<boolean>;
   voteKbArticle(workspaceId: string, slug: string, voterFingerprint: string, helpful: boolean): Promise<KbArticleDto | null>;
-  listPublicKb(filter?: { categorySlug?: string; search?: string }): Promise<{ workspaceId: string | null; categories: KbCategoryDto[]; articles: KbArticleDto[] }>;
+  listPublicKb(filter?: {
+    categorySlug?: string;
+    search?: string;
+  }): Promise<{ workspaceId: string | null; categories: KbCategoryDto[]; articles: KbArticleDto[] }>;
   getPublicKbArticle(slug: string): Promise<{ workspaceId: string; article: KbArticleDto } | null>;
 }
 
@@ -265,19 +308,21 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
     }
   }
 
-  protected formatPipingDto(rec: {
-    id: string;
-    enabled: boolean;
-    inboundAddress: string;
-    webhookSecretEnc: string | null;
-    imapHost: string;
-    imapPort: number;
-    imapSecure: boolean;
-    imapUser: string;
-    imapPasswordEnc: string | null;
-    defaultDepartmentId: string | null;
-    updatedAt: string;
-  } | null): EmailPipingConfigDto {
+  protected formatPipingDto(
+    rec: {
+      id: string;
+      enabled: boolean;
+      inboundAddress: string;
+      webhookSecretEnc: string | null;
+      imapHost: string;
+      imapPort: number;
+      imapSecure: boolean;
+      imapUser: string;
+      imapPasswordEnc: string | null;
+      defaultDepartmentId: string | null;
+      updatedAt: string;
+    } | null,
+  ): EmailPipingConfigDto {
     const webhookUrl = `${this.env.APP_URL.replace(/\/$/, '')}/api/v1/webhooks/tickets/email-pipe`;
     if (!rec) {
       return {
@@ -410,9 +455,7 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
     const depts = await this.listDepartments(resolvedWorkspaceId);
     const toLower = (input.toEmail || '').trim().toLowerCase();
     const matchedDept =
-      (toLower ? depts.find(d => d.email.trim().toLowerCase() === toLower && d.isActive) : undefined) ??
-      depts.find(d => d.isDefault && d.isActive) ??
-      depts[0];
+      (toLower ? depts.find(d => d.email.trim().toLowerCase() === toLower && d.isActive) : undefined) ?? depts.find(d => d.isDefault && d.isActive) ?? depts[0];
 
     const created = await this.createTicket({
       workspaceId: resolvedWorkspaceId,
@@ -434,11 +477,22 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
 
   abstract listDepartments(workspaceId: string): Promise<TicketDepartmentDto[]>;
   abstract createDepartment(workspaceId: string, data: Omit<TicketDepartmentDto, 'id' | 'createdAt'>): Promise<TicketDepartmentDto>;
-  abstract updateDepartment(workspaceId: string, id: string, patch: Partial<Omit<TicketDepartmentDto, 'id' | 'createdAt'>>): Promise<TicketDepartmentDto | null>;
+  abstract updateDepartment(
+    workspaceId: string,
+    id: string,
+    patch: Partial<Omit<TicketDepartmentDto, 'id' | 'createdAt'>>,
+  ): Promise<TicketDepartmentDto | null>;
   abstract deleteDepartment(workspaceId: string, id: string): Promise<boolean>;
   abstract listCannedReplies(workspaceId: string, departmentId?: string): Promise<CannedReplyDto[]>;
-  abstract createCannedReply(workspaceId: string, data: { departmentId?: string | null; title: string; shortcut?: string; body: string; createdById?: string | null }): Promise<CannedReplyDto>;
-  abstract updateCannedReply(workspaceId: string, id: string, patch: { departmentId?: string | null; title?: string; shortcut?: string; body?: string }): Promise<CannedReplyDto | null>;
+  abstract createCannedReply(
+    workspaceId: string,
+    data: { departmentId?: string | null; title: string; shortcut?: string; body: string; createdById?: string | null },
+  ): Promise<CannedReplyDto>;
+  abstract updateCannedReply(
+    workspaceId: string,
+    id: string,
+    patch: { departmentId?: string | null; title?: string; shortcut?: string; body?: string },
+  ): Promise<CannedReplyDto | null>;
   abstract deleteCannedReply(workspaceId: string, id: string): Promise<boolean>;
   abstract getEmailPipingConfig(workspaceId: string): Promise<EmailPipingConfigDto>;
   abstract saveEmailPipingConfig(
@@ -458,15 +512,30 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
   abstract verifyEmailPipeSecret(secret: string | undefined, workspaceId?: string): Promise<string | null>;
   abstract listTickets(
     workspaceId: string,
-    filter?: { customerId?: string; status?: string; priority?: string; departmentId?: string; assignedToId?: string; search?: string; excludeInternalReplies?: boolean },
+    filter?: {
+      customerId?: string;
+      status?: string;
+      priority?: string;
+      departmentId?: string;
+      assignedToId?: string;
+      search?: string;
+      excludeInternalReplies?: boolean;
+    },
   ): Promise<HelpdeskTicketDto[]>;
   abstract getTicket(workspaceId: string, ticketId: string, opts?: { excludeInternalReplies?: boolean }): Promise<HelpdeskTicketDto | null>;
   abstract createTicket(input: CreateHelpdeskTicketInput): Promise<HelpdeskTicketDto>;
   abstract updateTicket(workspaceId: string, ticketId: string, patch: UpdateHelpdeskTicketInput): Promise<HelpdeskTicketDto | null>;
   abstract replyTicket(input: ReplyHelpdeskTicketInput): Promise<HelpdeskTicketReplyDto | null>;
   abstract listKbCategories(workspaceId: string, visibility?: KbVisibility): Promise<KbCategoryDto[]>;
-  abstract createKbCategory(workspaceId: string, data: { name: string; slug?: string; description?: string; icon?: string; visibility?: KbVisibility; sortOrder?: number }): Promise<KbCategoryDto>;
-  abstract updateKbCategory(workspaceId: string, id: string, patch: Partial<{ name: string; slug: string; description: string; icon: string; visibility: KbVisibility; sortOrder: number }>): Promise<KbCategoryDto | null>;
+  abstract createKbCategory(
+    workspaceId: string,
+    data: { name: string; slug?: string; description?: string; icon?: string; visibility?: KbVisibility; sortOrder?: number },
+  ): Promise<KbCategoryDto>;
+  abstract updateKbCategory(
+    workspaceId: string,
+    id: string,
+    patch: Partial<{ name: string; slug: string; description: string; icon: string; visibility: KbVisibility; sortOrder: number }>,
+  ): Promise<KbCategoryDto | null>;
   abstract deleteKbCategory(workspaceId: string, id: string): Promise<boolean>;
   abstract listKbArticles(
     workspaceId: string,
@@ -477,16 +546,37 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
   abstract createKbArticle(
     workspaceId: string,
     authorId: string | null,
-    data: { categoryId?: string | null; title: string; slug?: string; summary?: string; bodyHtml: string; visibility?: KbVisibility; status?: KbArticleStatus; tags?: string[] },
+    data: {
+      categoryId?: string | null;
+      title: string;
+      slug?: string;
+      summary?: string;
+      bodyHtml: string;
+      visibility?: KbVisibility;
+      status?: KbArticleStatus;
+      tags?: string[];
+    },
   ): Promise<KbArticleDto>;
   abstract updateKbArticle(
     workspaceId: string,
     id: string,
-    patch: Partial<{ categoryId: string | null; title: string; slug: string; summary: string; bodyHtml: string; visibility: KbVisibility; status: KbArticleStatus; tags: string[] }>,
+    patch: Partial<{
+      categoryId: string | null;
+      title: string;
+      slug: string;
+      summary: string;
+      bodyHtml: string;
+      visibility: KbVisibility;
+      status: KbArticleStatus;
+      tags: string[];
+    }>,
   ): Promise<KbArticleDto | null>;
   abstract deleteKbArticle(workspaceId: string, id: string): Promise<boolean>;
   abstract voteKbArticle(workspaceId: string, slug: string, voterFingerprint: string, helpful: boolean): Promise<KbArticleDto | null>;
-  abstract listPublicKb(filter?: { categorySlug?: string; search?: string }): Promise<{ workspaceId: string | null; categories: KbCategoryDto[]; articles: KbArticleDto[] }>;
+  abstract listPublicKb(filter?: {
+    categorySlug?: string;
+    search?: string;
+  }): Promise<{ workspaceId: string | null; categories: KbCategoryDto[]; articles: KbArticleDto[] }>;
   abstract getPublicKbArticle(slug: string): Promise<{ workspaceId: string; article: KbArticleDto } | null>;
 }
 
@@ -565,7 +655,7 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
 
   private async hydrateTicket(rec: MemoryTicketRecord, excludeInternalReplies = false): Promise<HelpdeskTicketDto> {
     const detail = await this.crmStore.getCustomer360(rec.workspaceId, rec.customerId).catch(() => null);
-    const contact = rec.contactId ? detail?.contacts.find(c => c.id === rec.contactId) ?? null : null;
+    const contact = rec.contactId ? (detail?.contacts.find(c => c.id === rec.contactId) ?? null) : null;
     const sla = computeTicketSlaState(rec);
     const slaBreached = rec.slaBreached || sla.firstResponseStatus === 'breached' || sla.resolutionStatus === 'breached';
     return {
@@ -727,7 +817,15 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
 
   async listTickets(
     workspaceId: string,
-    filter?: { customerId?: string; status?: string; priority?: string; departmentId?: string; assignedToId?: string; search?: string; excludeInternalReplies?: boolean },
+    filter?: {
+      customerId?: string;
+      status?: string;
+      priority?: string;
+      departmentId?: string;
+      assignedToId?: string;
+      search?: string;
+      excludeInternalReplies?: boolean;
+    },
   ): Promise<HelpdeskTicketDto[]> {
     const q = filter?.search?.trim().toLowerCase();
     const matched = this.tickets
@@ -972,7 +1070,16 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
   async createKbArticle(
     workspaceId: string,
     authorId: string | null,
-    data: { categoryId?: string | null; title: string; slug?: string; summary?: string; bodyHtml: string; visibility?: KbVisibility; status?: KbArticleStatus; tags?: string[] },
+    data: {
+      categoryId?: string | null;
+      title: string;
+      slug?: string;
+      summary?: string;
+      bodyHtml: string;
+      visibility?: KbVisibility;
+      status?: KbArticleStatus;
+      tags?: string[];
+    },
   ): Promise<KbArticleDto> {
     const arts = this.getArts(workspaceId);
     const baseSlug = slugifyText(data.slug || data.title);
@@ -1006,7 +1113,16 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
   async updateKbArticle(
     workspaceId: string,
     id: string,
-    patch: Partial<{ categoryId: string | null; title: string; slug: string; summary: string; bodyHtml: string; visibility: KbVisibility; status: KbArticleStatus; tags: string[] }>,
+    patch: Partial<{
+      categoryId: string | null;
+      title: string;
+      slug: string;
+      summary: string;
+      bodyHtml: string;
+      visibility: KbVisibility;
+      status: KbArticleStatus;
+      tags: string[];
+    }>,
   ): Promise<KbArticleDto | null> {
     const arts = this.getArts(workspaceId);
     const item = arts.find(a => a.id === id);
@@ -1046,7 +1162,10 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
     return this.hydrateArticle(workspaceId, item);
   }
 
-  async listPublicKb(filter?: { categorySlug?: string; search?: string }): Promise<{ workspaceId: string | null; categories: KbCategoryDto[]; articles: KbArticleDto[] }> {
+  async listPublicKb(filter?: {
+    categorySlug?: string;
+    search?: string;
+  }): Promise<{ workspaceId: string | null; categories: KbCategoryDto[]; articles: KbArticleDto[] }> {
     const wsId = [...this.kbArts.keys()][0] ?? [...this.kbCats.keys()][0] ?? null;
     if (!wsId) return { workspaceId: null, categories: [], articles: [] };
     const categories = await this.listKbCategories(wsId, 'public');
@@ -1123,7 +1242,10 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     if (data.isDefault) {
       await this.db.update(ticketDepartments).set({ isDefault: false }).where(eq(ticketDepartments.workspaceId, workspaceId));
     }
-    const [row] = await this.db.insert(ticketDepartments).values({ workspaceId, ...data }).returning();
+    const [row] = await this.db
+      .insert(ticketDepartments)
+      .values({ workspaceId, ...data })
+      .returning();
     return mapDeptRow(row!);
   }
 
@@ -1250,7 +1372,10 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       const [row] = await this.db.update(emailPipingConfigs).set(payload).where(eq(emailPipingConfigs.id, existing.id)).returning();
       return this.formatPipingDto(this.mapPipingRow(row!));
     }
-    const [row] = await this.db.insert(emailPipingConfigs).values({ workspaceId, ...payload }).returning();
+    const [row] = await this.db
+      .insert(emailPipingConfigs)
+      .values({ workspaceId, ...payload })
+      .returning();
     return this.formatPipingDto(this.mapPipingRow(row!));
   }
 
@@ -1269,7 +1394,7 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
 
   private async hydrateTicketRow(t: PortalTicketRow, replies: PortalTicketReplyRow[], excludeInternal = false): Promise<HelpdeskTicketDto> {
     const detail = await this.crmStore.getCustomer360(t.workspaceId, t.customerId).catch(() => null);
-    const contact = t.contactId ? detail?.contacts.find(c => c.id === t.contactId) ?? null : null;
+    const contact = t.contactId ? (detail?.contacts.find(c => c.id === t.contactId) ?? null) : null;
     const mappedReplies: HelpdeskTicketReplyDto[] = replies
       .filter(r => (!excludeInternal ? true : !r.isInternal))
       .map(r => ({
@@ -1331,13 +1456,25 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       .where(and(eq(portalTickets.workspaceId, workspaceId), eq(portalTickets.emailMessageId, messageId)))
       .limit(1);
     if (!row) return undefined;
-    const replies = await this.db.select().from(portalTicketReplies).where(eq(portalTicketReplies.ticketId, row.id)).orderBy(asc(portalTicketReplies.createdAt));
+    const replies = await this.db
+      .select()
+      .from(portalTicketReplies)
+      .where(eq(portalTicketReplies.ticketId, row.id))
+      .orderBy(asc(portalTicketReplies.createdAt));
     return this.hydrateTicketRow(row, replies);
   }
 
   async listTickets(
     workspaceId: string,
-    filter?: { customerId?: string; status?: string; priority?: string; departmentId?: string; assignedToId?: string; search?: string; excludeInternalReplies?: boolean },
+    filter?: {
+      customerId?: string;
+      status?: string;
+      priority?: string;
+      departmentId?: string;
+      assignedToId?: string;
+      search?: string;
+      excludeInternalReplies?: boolean;
+    },
   ): Promise<HelpdeskTicketDto[]> {
     const conds = [eq(portalTickets.workspaceId, workspaceId)];
     if (filter?.customerId) conds.push(eq(portalTickets.customerId, filter.customerId));
@@ -1346,7 +1483,11 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     if (filter?.departmentId) conds.push(eq(portalTickets.departmentId, filter.departmentId));
     if (filter?.assignedToId) conds.push(eq(portalTickets.assignedToId, filter.assignedToId));
 
-    const rows = await this.db.select().from(portalTickets).where(and(...conds)).orderBy(desc(portalTickets.updatedAt));
+    const rows = await this.db
+      .select()
+      .from(portalTickets)
+      .where(and(...conds))
+      .orderBy(desc(portalTickets.updatedAt));
     const q = filter?.search?.trim().toLowerCase();
     const filtered = q
       ? rows.filter(r => r.subject.toLowerCase().includes(q) || r.ticketNumber.toLowerCase().includes(q) || r.description.toLowerCase().includes(q))
@@ -1355,7 +1496,12 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     const replyRows = await this.db
       .select()
       .from(portalTicketReplies)
-      .where(inArray(portalTicketReplies.ticketId, filtered.map(r => r.id)))
+      .where(
+        inArray(
+          portalTicketReplies.ticketId,
+          filtered.map(r => r.id),
+        ),
+      )
       .orderBy(asc(portalTicketReplies.createdAt));
     const replyMap = new Map<string, PortalTicketReplyRow[]>();
     for (const rr of replyRows) {
@@ -1373,7 +1519,11 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       .where(and(eq(portalTickets.workspaceId, workspaceId), eq(portalTickets.id, ticketId)))
       .limit(1);
     if (!row) return null;
-    const replies = await this.db.select().from(portalTicketReplies).where(eq(portalTicketReplies.ticketId, row.id)).orderBy(asc(portalTicketReplies.createdAt));
+    const replies = await this.db
+      .select()
+      .from(portalTicketReplies)
+      .where(eq(portalTicketReplies.ticketId, row.id))
+      .orderBy(asc(portalTicketReplies.createdAt));
     return this.hydrateTicketRow(row, replies, Boolean(opts?.excludeInternalReplies));
   }
 
@@ -1539,14 +1689,18 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     const conds = [eq(kbCategories.workspaceId, workspaceId)];
     if (visibility) conds.push(eq(kbCategories.visibility, visibility));
     const [cats, arts] = await Promise.all([
-      this.db.select().from(kbCategories).where(and(...conds)).orderBy(asc(kbCategories.sortOrder), asc(kbCategories.name)),
-      this.db.select({ categoryId: kbArticles.categoryId, visibility: kbArticles.visibility, status: kbArticles.status }).from(kbArticles).where(eq(kbArticles.workspaceId, workspaceId)),
+      this.db
+        .select()
+        .from(kbCategories)
+        .where(and(...conds))
+        .orderBy(asc(kbCategories.sortOrder), asc(kbCategories.name)),
+      this.db
+        .select({ categoryId: kbArticles.categoryId, visibility: kbArticles.visibility, status: kbArticles.status })
+        .from(kbArticles)
+        .where(eq(kbArticles.workspaceId, workspaceId)),
     ]);
     return cats.map(c =>
-      this.mapKbCategory(
-        c,
-        arts.filter(a => a.categoryId === c.id && (!visibility || (a.visibility === visibility && a.status === 'published'))).length,
-      ),
+      this.mapKbCategory(c, arts.filter(a => a.categoryId === c.id && (!visibility || (a.visibility === visibility && a.status === 'published'))).length),
     );
   }
 
@@ -1594,7 +1748,10 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       .where(and(eq(kbCategories.workspaceId, workspaceId), eq(kbCategories.id, id)))
       .returning();
     if (!row) return null;
-    const arts = await this.db.select({ id: kbArticles.id }).from(kbArticles).where(and(eq(kbArticles.workspaceId, workspaceId), eq(kbArticles.categoryId, id)));
+    const arts = await this.db
+      .select({ id: kbArticles.id })
+      .from(kbArticles)
+      .where(and(eq(kbArticles.workspaceId, workspaceId), eq(kbArticles.categoryId, id)));
     return this.mapKbCategory(row, arts.length);
   }
 
@@ -1616,7 +1773,11 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     if (filter?.status) conds.push(eq(kbArticles.status, filter.status));
 
     const [rows, cats] = await Promise.all([
-      this.db.select().from(kbArticles).where(and(...conds)).orderBy(desc(kbArticles.updatedAt)),
+      this.db
+        .select()
+        .from(kbArticles)
+        .where(and(...conds))
+        .orderBy(desc(kbArticles.updatedAt)),
       this.db.select({ id: kbCategories.id, name: kbCategories.name }).from(kbCategories).where(eq(kbCategories.workspaceId, workspaceId)),
     ]);
     const catMap = new Map(cats.map(c => [c.id, c.name]));
@@ -1643,7 +1804,11 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     if (opts?.publicOnly && (row.visibility !== 'public' || row.status !== 'published')) return null;
     let finalRow = row;
     if (opts?.incrementViews) {
-      const [inc] = await this.db.update(kbArticles).set({ viewCount: row.viewCount + 1 }).where(eq(kbArticles.id, row.id)).returning();
+      const [inc] = await this.db
+        .update(kbArticles)
+        .set({ viewCount: row.viewCount + 1 })
+        .where(eq(kbArticles.id, row.id))
+        .returning();
       if (inc) finalRow = inc;
     }
     const cats = await this.db.select({ id: kbCategories.id, name: kbCategories.name }).from(kbCategories).where(eq(kbCategories.workspaceId, workspaceId));
@@ -1664,7 +1829,16 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
   async createKbArticle(
     workspaceId: string,
     authorId: string | null,
-    data: { categoryId?: string | null; title: string; slug?: string; summary?: string; bodyHtml: string; visibility?: KbVisibility; status?: KbArticleStatus; tags?: string[] },
+    data: {
+      categoryId?: string | null;
+      title: string;
+      slug?: string;
+      summary?: string;
+      bodyHtml: string;
+      visibility?: KbVisibility;
+      status?: KbArticleStatus;
+      tags?: string[];
+    },
   ): Promise<KbArticleDto> {
     const existing = await this.db.select({ slug: kbArticles.slug }).from(kbArticles).where(eq(kbArticles.workspaceId, workspaceId));
     const slugs = new Set(existing.map(e => e.slug));
@@ -1696,9 +1870,22 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
   async updateKbArticle(
     workspaceId: string,
     id: string,
-    patch: Partial<{ categoryId: string | null; title: string; slug: string; summary: string; bodyHtml: string; visibility: KbVisibility; status: KbArticleStatus; tags: string[] }>,
+    patch: Partial<{
+      categoryId: string | null;
+      title: string;
+      slug: string;
+      summary: string;
+      bodyHtml: string;
+      visibility: KbVisibility;
+      status: KbArticleStatus;
+      tags: string[];
+    }>,
   ): Promise<KbArticleDto | null> {
-    const [existing] = await this.db.select().from(kbArticles).where(and(eq(kbArticles.workspaceId, workspaceId), eq(kbArticles.id, id))).limit(1);
+    const [existing] = await this.db
+      .select()
+      .from(kbArticles)
+      .where(and(eq(kbArticles.workspaceId, workspaceId), eq(kbArticles.id, id)))
+      .limit(1);
     if (!existing) return null;
     const [row] = await this.db
       .update(kbArticles)
@@ -1752,7 +1939,10 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     return this.getKbArticleById(workspaceId, row.id);
   }
 
-  async listPublicKb(filter?: { categorySlug?: string; search?: string }): Promise<{ workspaceId: string | null; categories: KbCategoryDto[]; articles: KbArticleDto[] }> {
+  async listPublicKb(filter?: {
+    categorySlug?: string;
+    search?: string;
+  }): Promise<{ workspaceId: string | null; categories: KbCategoryDto[]; articles: KbArticleDto[] }> {
     const [sample] = await this.db
       .select({ workspaceId: kbArticles.workspaceId })
       .from(kbArticles)

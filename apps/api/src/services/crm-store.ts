@@ -78,13 +78,8 @@ export interface CrmStore {
   createContact(workspaceId: string, customerId: string, input: Omit<ContactDto, 'id' | 'customerId' | 'createdAt'>): Promise<ContactDto | null>;
   updateContact(workspaceId: string, contactId: string, patch: Partial<ContactDto>): Promise<ContactDto | null>;
   deleteContact(workspaceId: string, contactId: string): Promise<boolean>;
-  getContactAuthRecord(
-    workspaceId: string,
-    contactId: string,
-  ): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null>;
-  findContactByEmailForPortal(
-    email: string,
-  ): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null>;
+  getContactAuthRecord(workspaceId: string, contactId: string): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null>;
+  findContactByEmailForPortal(email: string): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null>;
   updateContactPortalAccess(
     workspaceId: string,
     contactId: string,
@@ -686,9 +681,7 @@ export class DrizzleCrmStore implements CrmStore {
     };
   }
 
-  async findContactByEmailForPortal(
-    email: string,
-  ): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null> {
+  async findContactByEmailForPortal(email: string): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null> {
     const normalized = email.trim().toLowerCase();
     const [c] = await this.db.select().from(contacts).where(eq(contacts.email, normalized)).limit(1);
     if (!c) return null;
@@ -1811,9 +1804,7 @@ export class MemoryCrmStore implements CrmStore {
     return { workspaceId: wsId, portalPasswordHash, contact: { ...dto, hasPortalPassword: Boolean(portalPasswordHash) } };
   }
 
-  async findContactByEmailForPortal(
-    email: string,
-  ): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null> {
+  async findContactByEmailForPortal(email: string): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null> {
     const normalized = email.trim().toLowerCase();
     const c = this.contactsList.find(x => x.email.toLowerCase() === normalized);
     if (!c) return null;

@@ -13,13 +13,7 @@ interface RichTextEditorProps {
   mergeCategories?: Array<'Customer' | 'Workspace' | 'Document' | 'Contract'>;
 }
 
-export function RichTextEditor({
-  value,
-  onChange,
-  minHeight = 160,
-  showMergeFields = true,
-  mergeCategories,
-}: RichTextEditorProps) {
+export function RichTextEditor({ value, onChange, minHeight = 160, showMergeFields = true, mergeCategories }: RichTextEditorProps) {
   const editor = useEditor({
     extensions: [StarterKit],
     content: value || '<p></p>',
@@ -36,19 +30,10 @@ export function RichTextEditor({
     }
   }, [value, editor]);
 
-  const fields = mergeCategories
-    ? MERGE_FIELD_DEFINITIONS.filter(f => mergeCategories.includes(f.category))
-    : MERGE_FIELD_DEFINITIONS;
+  const fields = mergeCategories ? MERGE_FIELD_DEFINITIONS.filter(f => mergeCategories.includes(f.category)) : MERGE_FIELD_DEFINITIONS;
 
   if (!editor) {
-    return (
-      <textarea
-        className="input"
-        style={{ minHeight, width: '100%', fontFamily: 'inherit' }}
-        value={value}
-        onChange={e => onChange(e.target.value)}
-      />
-    );
+    return <textarea className="input" style={{ minHeight, width: '100%', fontFamily: 'inherit' }} value={value} onChange={e => onChange(e.target.value)} />;
   }
 
   return (
@@ -153,11 +138,7 @@ export function RichTextEditor({
           </select>
         )}
       </div>
-      <div
-        className="tiptap-wrap"
-        style={{ padding: '10px 12px', minHeight, cursor: 'text' }}
-        onClick={() => editor.chain().focus().run()}
-      >
+      <div className="tiptap-wrap" style={{ padding: '10px 12px', minHeight, cursor: 'text' }} onClick={() => editor.chain().focus().run()}>
         <EditorContent editor={editor} />
       </div>
       <style>{`

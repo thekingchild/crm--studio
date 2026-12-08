@@ -114,7 +114,15 @@ function makeBlock(type: ProposalBlockType): ProposalBlock {
       id,
       type: 'milestones',
       heading: 'Project Timeline & Milestones',
-      items: [{ id: `ms_${Math.random().toString(36).slice(2, 7)}`, title: 'Phase 1 — Discovery', description: '', durationLabel: 'Week 1', deliverable: 'Blueprint' }],
+      items: [
+        {
+          id: `ms_${Math.random().toString(36).slice(2, 7)}`,
+          title: 'Phase 1 — Discovery',
+          description: '',
+          durationLabel: 'Week 1',
+          deliverable: 'Blueprint',
+        },
+      ],
     };
   }
   if (type === 'image_gallery') {
@@ -378,10 +386,20 @@ export function ProposalsPage({
             <button type="button" className="btn btn-secondary" onClick={() => setShowSaveTpl(true)}>
               <BookmarkPlus size={14} /> Save as template
             </button>
-            <button type="button" className="btn btn-secondary" onClick={() => handleSaveProposal(false)} disabled={mut.createProposal.isPending || mut.updateProposal.isPending}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => handleSaveProposal(false)}
+              disabled={mut.createProposal.isPending || mut.updateProposal.isPending}
+            >
               Save draft
             </button>
-            <button type="button" className="btn btn-primary" onClick={() => handleSaveProposal(true)} disabled={mut.createProposal.isPending || mut.updateProposal.isPending}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => handleSaveProposal(true)}
+              disabled={mut.createProposal.isPending || mut.updateProposal.isPending}
+            >
               <Send size={14} /> Save &amp; Send
             </button>
           </div>
@@ -600,20 +618,12 @@ export function ProposalsPage({
                               onChange={e => patchItem({ description: e.target.value })}
                             />
                             <label className="row" style={{ gap: 6, fontSize: 12 }}>
-                              <input
-                                type="checkbox"
-                                checked={Boolean(item.isOptional)}
-                                onChange={e => patchItem({ isOptional: e.target.checked })}
-                              />
+                              <input type="checkbox" checked={Boolean(item.isOptional)} onChange={e => patchItem({ isOptional: e.target.checked })} />
                               Optional add-on
                             </label>
                             {item.isOptional && (
                               <label className="row" style={{ gap: 6, fontSize: 12 }}>
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(item.isSelected)}
-                                  onChange={e => patchItem({ isSelected: e.target.checked })}
-                                />
+                                <input type="checkbox" checked={Boolean(item.isSelected)} onChange={e => patchItem({ isSelected: e.target.checked })} />
                                 Pre-selected
                               </label>
                             )}
@@ -790,7 +800,13 @@ export function ProposalsPage({
                           ...block,
                           items: [
                             ...block.items,
-                            { id: `ms_${Math.random().toString(36).slice(2, 7)}`, title: 'New Milestone', description: '', durationLabel: `Week ${block.items.length + 1}`, deliverable: '' },
+                            {
+                              id: `ms_${Math.random().toString(36).slice(2, 7)}`,
+                              title: 'New Milestone',
+                              description: '',
+                              durationLabel: `Week ${block.items.length + 1}`,
+                              deliverable: '',
+                            },
                           ],
                         })
                       }
@@ -908,7 +924,13 @@ export function ProposalsPage({
               <div className="modal-b">
                 <div className="field">
                   <label className="label">Template Name</label>
-                  <input className="input" value={saveTplName} onChange={e => setSaveTplName(e.target.value)} placeholder="e.g. SaaS MVP Retainer Proposal" required />
+                  <input
+                    className="input"
+                    value={saveTplName}
+                    onChange={e => setSaveTplName(e.target.value)}
+                    placeholder="e.g. SaaS MVP Retainer Proposal"
+                    required
+                  />
                 </div>
               </div>
               <div className="modal-f">
@@ -1103,28 +1125,49 @@ export function ProposalsPage({
             </div>
             <div className="modal-b col" style={{ gap: 12 }}>
               <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-                Choose which downstream CRM Studio records to generate from <strong>{convertTarget.title}</strong> ({formatMoney(convertTarget.totalMinor, convertTarget.currency)}):
+                Choose which downstream CRM Studio records to generate from <strong>{convertTarget.title}</strong> (
+                {formatMoney(convertTarget.totalMinor, convertTarget.currency)}):
               </p>
               <label className="row" style={{ gap: 8 }}>
-                <input type="checkbox" checked={convInvoice} onChange={e => setConvInvoice(e.target.checked)} disabled={Boolean(convertTarget.convertedInvoiceId)} />
+                <input
+                  type="checkbox"
+                  checked={convInvoice}
+                  onChange={e => setConvInvoice(e.target.checked)}
+                  disabled={Boolean(convertTarget.convertedInvoiceId)}
+                />
                 <span>
                   Create <strong>Invoice</strong> {convertTarget.convertedInvoiceId && <span className="muted">(already created)</span>}
                 </span>
               </label>
               <label className="row" style={{ gap: 8 }}>
-                <input type="checkbox" checked={convEstimate} onChange={e => setConvEstimate(e.target.checked)} disabled={Boolean(convertTarget.convertedEstimateId)} />
+                <input
+                  type="checkbox"
+                  checked={convEstimate}
+                  onChange={e => setConvEstimate(e.target.checked)}
+                  disabled={Boolean(convertTarget.convertedEstimateId)}
+                />
                 <span>
                   Create <strong>Estimate</strong> {convertTarget.convertedEstimateId && <span className="muted">(already created)</span>}
                 </span>
               </label>
               <label className="row" style={{ gap: 8 }}>
-                <input type="checkbox" checked={convContract} onChange={e => setConvContract(e.target.checked)} disabled={Boolean(convertTarget.convertedContractId)} />
+                <input
+                  type="checkbox"
+                  checked={convContract}
+                  onChange={e => setConvContract(e.target.checked)}
+                  disabled={Boolean(convertTarget.convertedContractId)}
+                />
                 <span>
                   Create <strong>Contract</strong> {convertTarget.convertedContractId && <span className="muted">(already created)</span>}
                 </span>
               </label>
               <label className="row" style={{ gap: 8 }}>
-                <input type="checkbox" checked={convProject} onChange={e => setConvProject(e.target.checked)} disabled={Boolean(convertTarget.convertedProjectId)} />
+                <input
+                  type="checkbox"
+                  checked={convProject}
+                  onChange={e => setConvProject(e.target.checked)}
+                  disabled={Boolean(convertTarget.convertedProjectId)}
+                />
                 <span>
                   Create <strong>Project + Milestones</strong> {convertTarget.convertedProjectId && <span className="muted">(already created)</span>}
                 </span>

@@ -87,7 +87,11 @@ export interface PmStore {
     }>,
   ): Promise<PmProjectDto | null>;
   deleteProject(workspaceId: string, projectId: string): Promise<boolean>;
-  createMilestone(workspaceId: string, projectId: string, input: { name: string; dueDate?: string | null }): Promise<{ id: string; name: string; dueDate: string | null } | null>;
+  createMilestone(
+    workspaceId: string,
+    projectId: string,
+    input: { name: string; dueDate?: string | null },
+  ): Promise<{ id: string; name: string; dueDate: string | null } | null>;
 
   createTask(
     workspaceId: string,

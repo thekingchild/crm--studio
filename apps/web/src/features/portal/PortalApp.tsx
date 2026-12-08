@@ -287,9 +287,7 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
           </div>
 
           {authErr && (
-            <div style={{ padding: '9px 12px', borderRadius: 8, background: 'rgba(178,60,48,0.1)', color: 'var(--red)', fontSize: 13 }}>
-              {authErr}
-            </div>
+            <div style={{ padding: '9px 12px', borderRadius: 8, background: 'rgba(178,60,48,0.1)', color: 'var(--red)', fontSize: 13 }}>{authErr}</div>
           )}
 
           {authTab === 'password' ? (
@@ -340,8 +338,8 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
   }
 
   const perms = session.contact.permissions;
-  const selectedProject = selectedProjectId ? projects.find(p => p.id === selectedProjectId) ?? null : null;
-  const selectedTicket = selectedTicketId ? tickets.find(t => t.id === selectedTicketId) ?? null : null;
+  const selectedProject = selectedProjectId ? (projects.find(p => p.id === selectedProjectId) ?? null) : null;
+  const selectedTicket = selectedTicketId ? (tickets.find(t => t.id === selectedTicketId) ?? null) : null;
 
   return (
     <div className="shell">
@@ -462,39 +460,66 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: 12, marginBottom: 18 }}>
                     {perms.invoices && (
                       <div className="panel" style={{ padding: 16 }}>
-                        <div className="muted" style={{ fontSize: 12 }}>Outstanding Balance</div>
-                        <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4, color: dashboard.summary.outstandingBalanceMinor > 0 ? 'var(--amber)' : 'var(--green)' }}>
+                        <div className="muted" style={{ fontSize: 12 }}>
+                          Outstanding Balance
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 22,
+                            fontWeight: 700,
+                            marginTop: 4,
+                            color: dashboard.summary.outstandingBalanceMinor > 0 ? 'var(--amber)' : 'var(--green)',
+                          }}
+                        >
                           {formatMoney(dashboard.summary.outstandingBalanceMinor, dashboard.summary.currency)}
                         </div>
-                        <div className="muted" style={{ fontSize: 11.5 }}>{dashboard.summary.unpaidInvoicesCount} unpaid invoice(s)</div>
+                        <div className="muted" style={{ fontSize: 11.5 }}>
+                          {dashboard.summary.unpaidInvoicesCount} unpaid invoice(s)
+                        </div>
                       </div>
                     )}
                     {perms.projects && (
                       <div className="panel" style={{ padding: 16 }}>
-                        <div className="muted" style={{ fontSize: 12 }}>Active Projects</div>
+                        <div className="muted" style={{ fontSize: 12 }}>
+                          Active Projects
+                        </div>
                         <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{dashboard.summary.activeProjects}</div>
-                        <div className="muted" style={{ fontSize: 11.5 }}>Shared workspace deliverables</div>
+                        <div className="muted" style={{ fontSize: 11.5 }}>
+                          Shared workspace deliverables
+                        </div>
                       </div>
                     )}
                     {perms.proposals && (
                       <div className="panel" style={{ padding: 16 }}>
-                        <div className="muted" style={{ fontSize: 12 }}>Open Proposals</div>
+                        <div className="muted" style={{ fontSize: 12 }}>
+                          Open Proposals
+                        </div>
                         <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{dashboard.summary.openProposals}</div>
-                        <div className="muted" style={{ fontSize: 11.5 }}>Awaiting review or signature</div>
+                        <div className="muted" style={{ fontSize: 11.5 }}>
+                          Awaiting review or signature
+                        </div>
                       </div>
                     )}
                     {perms.contracts && (
                       <div className="panel" style={{ padding: 16 }}>
-                        <div className="muted" style={{ fontSize: 12 }}>Contracts</div>
+                        <div className="muted" style={{ fontSize: 12 }}>
+                          Contracts
+                        </div>
                         <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{dashboard.summary.activeContracts}</div>
-                        <div className="muted" style={{ fontSize: 11.5 }}>{dashboard.summary.pendingSignatureContracts} awaiting signature</div>
+                        <div className="muted" style={{ fontSize: 11.5 }}>
+                          {dashboard.summary.pendingSignatureContracts} awaiting signature
+                        </div>
                       </div>
                     )}
                     {perms.tickets && (
                       <div className="panel" style={{ padding: 16 }}>
-                        <div className="muted" style={{ fontSize: 12 }}>Open Support Tickets</div>
+                        <div className="muted" style={{ fontSize: 12 }}>
+                          Open Support Tickets
+                        </div>
                         <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>{dashboard.summary.openTickets}</div>
-                        <div className="muted" style={{ fontSize: 11.5 }}>Active helpdesk threads</div>
+                        <div className="muted" style={{ fontSize: 11.5 }}>
+                          Active helpdesk threads
+                        </div>
                       </div>
                     )}
                   </div>
@@ -517,11 +542,15 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                               <div key={inv.id} className="row" style={{ padding: '8px 10px', borderRadius: 8, background: 'var(--surface-2)' }}>
                                 <div>
                                   <div style={{ fontWeight: 600 }}>{inv.invoiceNumber}</div>
-                                  <div className="muted" style={{ fontSize: 11.5 }}>Due {inv.dueDate}</div>
+                                  <div className="muted" style={{ fontSize: 11.5 }}>
+                                    Due {inv.dueDate}
+                                  </div>
                                 </div>
                                 <span className="sp" />
                                 <div style={{ textAlign: 'right', marginRight: 10 }}>
-                                  <div style={{ fontWeight: 600 }}>{formatMoney(inv.balanceDueMinor > 0 ? inv.balanceDueMinor : inv.totalMinor, inv.currency)}</div>
+                                  <div style={{ fontWeight: 600 }}>
+                                    {formatMoney(inv.balanceDueMinor > 0 ? inv.balanceDueMinor : inv.totalMinor, inv.currency)}
+                                  </div>
                                   <span className="badge">{inv.status}</span>
                                 </div>
                                 <a className="btn btn-primary btn-sm" href={`/p/invoice/${inv.publicToken}`} target="_blank" rel="noreferrer">
@@ -551,7 +580,9 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                               <div key={p.id} className="row" style={{ padding: '8px 10px', borderRadius: 8, background: 'var(--surface-2)' }}>
                                 <div>
                                   <div style={{ fontWeight: 600 }}>{p.title}</div>
-                                  <div className="muted" style={{ fontSize: 11.5 }}>{p.proposalNumber}</div>
+                                  <div className="muted" style={{ fontSize: 11.5 }}>
+                                    {p.proposalNumber}
+                                  </div>
                                 </div>
                                 <span className="sp" />
                                 {proposalStatusBadge(p.status)}
@@ -600,7 +631,9 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                                 <CheckCircle2 size={15} style={{ color: m.completedAt ? 'var(--green)' : 'var(--text-3)' }} />
                                 <span style={{ fontWeight: 500 }}>{m.name}</span>
                                 <span className="sp" />
-                                <span className="muted" style={{ fontSize: 12 }}>{m.dueDate || 'TBD'}</span>
+                                <span className="muted" style={{ fontSize: 12 }}>
+                                  {m.dueDate || 'TBD'}
+                                </span>
                               </div>
                             ))}
                           </div>
@@ -618,7 +651,9 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                             {selectedProject.tasks.map(t => (
                               <div key={t.id} className="row" style={{ padding: '7px 10px', borderRadius: 6, background: 'var(--surface-2)' }}>
                                 <code style={{ fontSize: 11.5 }}>{t.key}</code>
-                                <span className="trunc" style={{ fontWeight: 500 }}>{t.title}</span>
+                                <span className="trunc" style={{ fontWeight: 500 }}>
+                                  {t.title}
+                                </span>
                                 <span className="sp" />
                                 <span className="badge">{t.status}</span>
                               </div>
@@ -641,7 +676,9 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                               <div key={f.id} className="row" style={{ padding: '7px 10px', borderRadius: 6, background: 'var(--surface-2)' }}>
                                 <span className="trunc">{f.name}</span>
                                 <span className="sp" />
-                                <span className="muted" style={{ fontSize: 11.5 }}>{Math.round(f.sizeBytes / 1024)} KB</span>
+                                <span className="muted" style={{ fontSize: 11.5 }}>
+                                  {Math.round(f.sizeBytes / 1024)} KB
+                                </span>
                               </div>
                             ))}
                           </div>
@@ -662,7 +699,9 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                               <div key={d.id} style={{ padding: 10, borderRadius: 8, background: 'var(--surface-2)' }}>
                                 <div className="row" style={{ fontSize: 12 }}>
                                   <strong>{d.authorName}</strong>
-                                  <span className="badge" style={{ marginLeft: 6 }}>{d.authorType}</span>
+                                  <span className="badge" style={{ marginLeft: 6 }}>
+                                    {d.authorType}
+                                  </span>
                                   <span className="sp" />
                                   <span className="muted">{new Date(d.createdAt).toLocaleString()}</span>
                                 </div>
@@ -699,12 +738,21 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                   </div>
                   {projects.length === 0 ? (
                     <section className="panel">
-                      <EmptyState icon={<FolderKanban size={20} />} title="No portal projects" text="Your shared projects will appear here once linked to your company." />
+                      <EmptyState
+                        icon={<FolderKanban size={20} />}
+                        title="No portal projects"
+                        text="Your shared projects will appear here once linked to your company."
+                      />
                     </section>
                   ) : (
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 14 }}>
                       {projects.map(p => (
-                        <section key={p.id} className="panel col" style={{ padding: 16, gap: 10, cursor: 'pointer' }} onClick={() => setSelectedProjectId(p.id)}>
+                        <section
+                          key={p.id}
+                          className="panel col"
+                          style={{ padding: 16, gap: 10, cursor: 'pointer' }}
+                          onClick={() => setSelectedProjectId(p.id)}
+                        >
                           <div className="row">
                             <code style={{ fontSize: 11.5 }}>{p.key}</code>
                             <span className="sp" />
@@ -712,10 +760,14 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                           </div>
                           <div>
                             <h3 style={{ margin: '0 0 4px' }}>{p.name}</h3>
-                            <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>{p.description || 'Click to inspect milestones, tasks & updates.'}</p>
+                            <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
+                              {p.description || 'Click to inspect milestones, tasks & updates.'}
+                            </p>
                           </div>
                           <div className="row muted" style={{ fontSize: 12, marginTop: 'auto', paddingTop: 6 }}>
-                            <span>{p.taskProgress.done}/{p.taskProgress.total} tasks done</span>
+                            <span>
+                              {p.taskProgress.done}/{p.taskProgress.total} tasks done
+                            </span>
                             <span className="sp" />
                             <span>{p.dueDate ? `Due ${p.dueDate}` : 'Ongoing'}</span>
                           </div>
@@ -752,7 +804,9 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                       <tr key={p.id}>
                         <td style={{ paddingLeft: 14 }}>
                           <div style={{ fontWeight: 600 }}>{p.title}</div>
-                          <div className="muted" style={{ fontSize: 11.5 }}>{p.proposalNumber}</div>
+                          <div className="muted" style={{ fontSize: 11.5 }}>
+                            {p.proposalNumber}
+                          </div>
                         </td>
                         <td>{proposalStatusBadge(p.status)}</td>
                         <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(p.totalMinor, p.currency)}</td>
@@ -805,7 +859,9 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                     {estimates.map(est => (
                       <tr key={est.id}>
                         <td style={{ paddingLeft: 14, fontWeight: 600 }}>{est.estimateNumber}</td>
-                        <td><span className="badge">{est.status}</span></td>
+                        <td>
+                          <span className="badge">{est.status}</span>
+                        </td>
                         <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(est.totalMinor, est.currency)}</td>
                         <td>{est.expiryDate}</td>
                         <td style={{ textAlign: 'right', paddingRight: 14 }}>
@@ -857,7 +913,9 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                     {invoices.map(inv => (
                       <tr key={inv.id}>
                         <td style={{ paddingLeft: 14, fontWeight: 600 }}>{inv.invoiceNumber}</td>
-                        <td><span className="badge">{inv.status}</span></td>
+                        <td>
+                          <span className="badge">{inv.status}</span>
+                        </td>
                         <td>{inv.dueDate}</td>
                         <td style={{ textAlign: 'right' }}>{formatMoney(inv.totalMinor, inv.currency)}</td>
                         <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(inv.balanceDueMinor, inv.currency)}</td>
@@ -866,7 +924,13 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                             <a className="btn btn-primary btn-sm" href={`/p/invoice/${inv.publicToken}`} target="_blank" rel="noreferrer">
                               {inv.balanceDueMinor > 0 ? 'Pay Now' : 'View'}
                             </a>
-                            <a className="ibtn ibtn-xs" href={`/api/v1/public/invoice/${inv.publicToken}/pdf`} target="_blank" rel="noreferrer" title="Invoice PDF">
+                            <a
+                              className="ibtn ibtn-xs"
+                              href={`/api/v1/public/invoice/${inv.publicToken}/pdf`}
+                              target="_blank"
+                              rel="noreferrer"
+                              title="Invoice PDF"
+                            >
                               <Download size={13} />
                             </a>
                           </div>
@@ -902,7 +966,9 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                         <td style={{ paddingLeft: 14, fontFamily: 'var(--mono)', fontSize: 12.5 }}>{pay.receiptNumber || pay.reference}</td>
                         <td>{pay.paymentDate}</td>
                         <td>{pay.method}</td>
-                        <td><span className="badge">{pay.status}</span></td>
+                        <td>
+                          <span className="badge">{pay.status}</span>
+                        </td>
                         <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>{formatMoney(pay.amountMinor, pay.currency)}</td>
                       </tr>
                     ))}
@@ -942,7 +1008,9 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                     {creditNotes.map(cn => (
                       <tr key={cn.id}>
                         <td style={{ paddingLeft: 14, fontWeight: 600 }}>{cn.creditNoteNumber}</td>
-                        <td><span className="badge">{cn.status}</span></td>
+                        <td>
+                          <span className="badge">{cn.status}</span>
+                        </td>
                         <td style={{ textAlign: 'right' }}>{formatMoney(cn.totalMinor, cn.currency)}</td>
                         <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(cn.remainingMinor, cn.currency)}</td>
                         <td style={{ textAlign: 'right', paddingRight: 14 }}>
@@ -989,17 +1057,27 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                       <tr key={c.id}>
                         <td style={{ paddingLeft: 14 }}>
                           <div style={{ fontWeight: 600 }}>{c.title}</div>
-                          <div className="muted" style={{ fontSize: 11.5 }}>{c.contractNumber}</div>
+                          <div className="muted" style={{ fontSize: 11.5 }}>
+                            {c.contractNumber}
+                          </div>
                         </td>
                         <td>{contractStatusBadge(c.status)}</td>
-                        <td style={{ fontSize: 12.5 }}>{c.startDate} → {c.endDate || 'Open'}</td>
+                        <td style={{ fontSize: 12.5 }}>
+                          {c.startDate} → {c.endDate || 'Open'}
+                        </td>
                         <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(c.valueMinor, c.currency)}</td>
                         <td style={{ textAlign: 'right', paddingRight: 14 }}>
                           <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
                             <a className="btn btn-primary btn-sm" href={`/p/contract/${c.publicToken}`} target="_blank" rel="noreferrer">
                               {c.signedAt ? 'View' : 'Review & Sign'}
                             </a>
-                            <a className="ibtn ibtn-xs" href={`/api/v1/public/contract/${c.publicToken}/pdf`} target="_blank" rel="noreferrer" title="Contract PDF">
+                            <a
+                              className="ibtn ibtn-xs"
+                              href={`/api/v1/public/contract/${c.publicToken}/pdf`}
+                              target="_blank"
+                              rel="noreferrer"
+                              title="Contract PDF"
+                            >
                               <Download size={13} />
                             </a>
                             {c.signedAt && (
@@ -1049,14 +1127,22 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                   </div>
                   <div className="col" style={{ gap: 12 }}>
                     <section className="panel" style={{ padding: 16 }}>
-                      <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>Original request · {new Date(selectedTicket.createdAt).toLocaleString()}</div>
+                      <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>
+                        Original request · {new Date(selectedTicket.createdAt).toLocaleString()}
+                      </div>
                       <div style={{ whiteSpace: 'pre-wrap', fontSize: 14 }}>{selectedTicket.description}</div>
                     </section>
                     {selectedTicket.replies.map(r => (
-                      <section key={r.id} className="panel" style={{ padding: 14, borderLeft: r.authorType === 'staff' ? '3px solid var(--accent)' : '3px solid var(--border-strong)' }}>
+                      <section
+                        key={r.id}
+                        className="panel"
+                        style={{ padding: 14, borderLeft: r.authorType === 'staff' ? '3px solid var(--accent)' : '3px solid var(--border-strong)' }}
+                      >
                         <div className="row" style={{ fontSize: 12, marginBottom: 4 }}>
                           <strong>{r.authorName}</strong>
-                          <span className="badge" style={{ marginLeft: 6 }}>{r.authorType}</span>
+                          <span className="badge" style={{ marginLeft: 6 }}>
+                            {r.authorType}
+                          </span>
                           <span className="sp" />
                           <span className="muted">{new Date(r.createdAt).toLocaleString()}</span>
                         </div>
@@ -1064,7 +1150,14 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                       </section>
                     ))}
                     <form className="panel col" style={{ padding: 16, gap: 10 }} onSubmit={handleReplyTicket}>
-                      <textarea className="input" rows={3} placeholder="Write a reply…" value={replyBody} onChange={e => setReplyBody(e.target.value)} required />
+                      <textarea
+                        className="input"
+                        rows={3}
+                        placeholder="Write a reply…"
+                        value={replyBody}
+                        onChange={e => setReplyBody(e.target.value)}
+                        required
+                      />
                       <div>
                         <button type="submit" className="btn btn-primary btn-sm">
                           <Send size={13} /> Send reply
@@ -1100,11 +1193,17 @@ export function PortalApp({ theme, onToggleTheme }: { theme: 'light' | 'dark'; o
                           <tr key={t.id} style={{ cursor: 'pointer' }} onClick={() => setSelectedTicketId(t.id)}>
                             <td style={{ paddingLeft: 14 }}>
                               <div style={{ fontWeight: 600 }}>{t.subject}</div>
-                              <div className="muted" style={{ fontSize: 11.5 }}>{t.ticketNumber}</div>
+                              <div className="muted" style={{ fontSize: 11.5 }}>
+                                {t.ticketNumber}
+                              </div>
                             </td>
                             <td>{t.department}</td>
-                            <td><span className="badge">{t.priority}</span></td>
-                            <td><span className="badge">{t.status}</span></td>
+                            <td>
+                              <span className="badge">{t.priority}</span>
+                            </td>
+                            <td>
+                              <span className="badge">{t.status}</span>
+                            </td>
                             <td style={{ textAlign: 'right', paddingRight: 14 }}>{t.replies.length}</td>
                           </tr>
                         ))}

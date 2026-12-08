@@ -948,10 +948,12 @@ export class DrizzleBillingStore implements BillingStore {
       idGenerator: () => randomUUID(),
     });
 
-    const invoiceNumber = await this.allocateDocumentNumber(workspaceId, 'invoice', {
-      clientCode: customer.code || customer.companyName.slice(0, 4),
-      date: new Date(`${issueDate}T00:00:00Z`),
-    });
+    const invoiceNumber =
+      input.documentNumberOverride?.trim() ||
+      (await this.allocateDocumentNumber(workspaceId, 'invoice', {
+        clientCode: customer.code || customer.companyName.slice(0, 4),
+        date: new Date(`${issueDate}T00:00:00Z`),
+      }));
 
     const status = input.status === 'sent' ? 'sent' : 'draft';
     const [row] = await this.db
@@ -989,6 +991,7 @@ export class DrizzleBillingStore implements BillingStore {
         sourceEstimateId: input.sourceEstimateId ?? null,
         recurringScheduleId: input.recurringScheduleId ?? null,
         sentAt: status === 'sent' ? new Date() : null,
+        legacyPerfexId: input.legacyPerfexId ?? null,
         createdById: actorId,
       })
       .returning();
@@ -1556,10 +1559,12 @@ export class DrizzleBillingStore implements BillingStore {
       idGenerator: () => randomUUID(),
     });
 
-    const estimateNumber = await this.allocateDocumentNumber(workspaceId, 'estimate', {
-      clientCode: customer.code || customer.companyName.slice(0, 4),
-      date: new Date(`${issueDate}T00:00:00Z`),
-    });
+    const estimateNumber =
+      input.documentNumberOverride?.trim() ||
+      (await this.allocateDocumentNumber(workspaceId, 'estimate', {
+        clientCode: customer.code || customer.companyName.slice(0, 4),
+        date: new Date(`${issueDate}T00:00:00Z`),
+      }));
 
     const status = input.status === 'sent' ? 'sent' : 'draft';
     const [row] = await this.db
@@ -1591,6 +1596,7 @@ export class DrizzleBillingStore implements BillingStore {
         autoConvertToInvoice: Boolean(input.autoConvertToInvoice),
         autoCreateProject: Boolean(input.autoCreateProject),
         sentAt: status === 'sent' ? new Date() : null,
+        legacyPerfexId: input.legacyPerfexId ?? null,
         createdById: actorId,
       })
       .returning();
@@ -1897,10 +1903,12 @@ export class DrizzleBillingStore implements BillingStore {
       idGenerator: () => randomUUID(),
     });
 
-    const creditNoteNumber = await this.allocateDocumentNumber(workspaceId, 'credit_note', {
-      clientCode: customer.code || customer.companyName.slice(0, 4),
-      date: new Date(`${issueDate}T00:00:00Z`),
-    });
+    const creditNoteNumber =
+      input.documentNumberOverride?.trim() ||
+      (await this.allocateDocumentNumber(workspaceId, 'credit_note', {
+        clientCode: customer.code || customer.companyName.slice(0, 4),
+        date: new Date(`${issueDate}T00:00:00Z`),
+      }));
 
     const [row] = await this.db
       .insert(creditNotes)
@@ -1930,6 +1938,7 @@ export class DrizzleBillingStore implements BillingStore {
         notes: input.notes ?? '',
         terms: input.terms ?? branding.defaultCreditNoteTerms,
         templateKey: input.templateKey ?? branding.defaultTemplate,
+        legacyPerfexId: input.legacyPerfexId ?? null,
         createdById: actorId,
       })
       .returning();

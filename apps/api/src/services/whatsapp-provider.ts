@@ -221,19 +221,14 @@ export class MetaWhatsAppProvider implements WhatsAppProviderAdapter {
         for (const st of change?.value?.statuses ?? []) {
           if (!st.id || !st.status) continue;
           const mapped: NotificationDeliveryStatus | null =
-            st.status === 'sent'
-              ? 'sent'
-              : st.status === 'delivered'
-                ? 'delivered'
-                : st.status === 'read'
-                  ? 'read'
-                  : st.status === 'failed'
-                    ? 'failed'
-                    : null;
+            st.status === 'sent' ? 'sent' : st.status === 'delivered' ? 'delivered' : st.status === 'read' ? 'read' : st.status === 'failed' ? 'failed' : null;
           if (!mapped) continue;
           const tsSec = st.timestamp ? Number(st.timestamp) : NaN;
           const timestampIso = Number.isFinite(tsSec) ? new Date(tsSec * 1000).toISOString() : new Date().toISOString();
-          const errMsg = st.errors?.map(e => e.message || e.title || (e.code ? `Code ${e.code}` : '')).filter(Boolean).join('; ');
+          const errMsg = st.errors
+            ?.map(e => e.message || e.title || (e.code ? `Code ${e.code}` : ''))
+            .filter(Boolean)
+            .join('; ');
           events.push({
             providerMessageId: st.id,
             status: mapped,

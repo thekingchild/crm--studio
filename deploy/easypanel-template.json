@@ -1,0 +1,148 @@
+{
+  "$schema": "https://easypanel.io/schema/template.json",
+  "meta": {
+    "name": "CRM Studio",
+    "slug": "crm-studio",
+    "description": "Self-hosted CRM, Project Management, Invoicing, Proposals, Contracts, Payments (Paystack/Flutterwave), Email/WhatsApp Notifications, Helpdesk, PerfexCRM Migration & Native MCP Server.",
+    "version": "1.0.0",
+    "category": "CRM & Productivity"
+  },
+  "inputs": [
+    {
+      "id": "appServiceName",
+      "label": "App Service Name",
+      "type": "string",
+      "default": "crm-studio"
+    },
+    {
+      "id": "appName",
+      "label": "Organization / Brand Name",
+      "type": "string",
+      "default": "CRM Studio"
+    },
+    {
+      "id": "appUrl",
+      "label": "Public HTTPS App URL",
+      "type": "string",
+      "default": "https://$(PRIMARY_DOMAIN)"
+    },
+    {
+      "id": "repoUrl",
+      "label": "Git Repository URL",
+      "type": "string",
+      "default": "https://github.com/your-org/crm--studio.git"
+    },
+    {
+      "id": "repoBranch",
+      "label": "Git Branch",
+      "type": "string",
+      "default": "main"
+    }
+  ],
+  "services": [
+    {
+      "type": "postgres",
+      "data": {
+        "serviceName": "$(appServiceName)-postgres",
+        "image": "postgres:16-alpine",
+        "password": "$(randomPassword)"
+      }
+    },
+    {
+      "type": "redis",
+      "data": {
+        "serviceName": "$(appServiceName)-redis",
+        "image": "redis:7-alpine",
+        "password": "$(randomPassword)"
+      }
+    },
+    {
+      "type": "app",
+      "data": {
+        "serviceName": "$(appServiceName)-gotenberg",
+        "source": {
+          "type": "image",
+          "image": "gotenberg/gotenberg:8"
+        },
+        "deploy": {
+          "command": "gotenberg --chromium-disable-javascript=false --api-timeout=30s"
+        }
+      }
+    },
+    {
+      "type": "app",
+      "data": {
+        "serviceName": "$(appServiceName)-api",
+        "source": {
+          "type": "git",
+          "repo": "$(repoUrl)",
+          "ref": "$(repoBranch)",
+          "path": "/"
+        },
+        "build": {
+          "type": "dockerfile",
+          "file": "deploy/Dockerfile.api"
+        },
+        "env": "NODE_ENV=production\nLOG_FORMAT=json\nAPP_NAME=$(appName)\nAPP_URL=$(appUrl)\nAPI_PORT=4000\nDATABASE_URL=postgres://postgres:$(postgresPassword)@$(PROJECT_NAME)_$(appServiceName)-postgres:5432/$(PROJECT_NAME)?sslmode=disable\nREDIS_URL=redis://default:$(redisPassword)@$(PROJECT_NAME)_$(appServiceName)-redis:6379\nGOTENBERG_URL=http://$(PROJECT_NAME)_$(appServiceName)-gotenberg:3000\nSTORAGE_DRIVER=local\nSTORAGE_LOCAL_DIR=/app/uploads\nSESSION_SECRET=$(randomHex64)\nENCRYPTION_KEY=$(randomHex64)",
+        "mounts": [
+          {
+            "type": "volume",
+            "name": "uploads",
+            "mountPath": "/app/uploads"
+          }
+        ],
+        "healthcheck": {
+          "path": "/health/live",
+          "port": 4000
+        }
+      }
+    },
+    {
+      "type": "app",
+      "data": {
+        "serviceName": "$(appServiceName)-worker",
+        "source": {
+          "type": "git",
+          "repo": "$(repoUrl)",
+          "ref": "$(repoBranch)",
+          "path": "/"
+        },
+        "build": {
+          "type": "dockerfile",
+          "file": "deploy/Dockerfile.worker"
+        },
+        "env": "NODE_ENV=production\nLOG_FORMAT=json\nAPP_URL=http://$(PROJECT_NAME)_$(appServiceName)-api:4000\nDATABASE_URL=postgres://postgres:$(postgresPassword)@$(PROJECT_NAME)_$(appServiceName)-postgres:5432/$(PROJECT_NAME)?sslmode=disable\nREDIS_URL=redis://default:$(redisPassword)@$(PROJECT_NAME)_$(appServiceName)-redis:6379\nGOTENBERG_URL=http://$(PROJECT_NAME)_$(appServiceName)-gotenberg:3000\nSTORAGE_DRIVER=local\nSTORAGE_LOCAL_DIR=/app/uploads\nENCRYPTION_KEY=$(randomHex64)",
+        "mounts": [
+          {
+            "type": "volume",
+            "name": "uploads",
+            "mountPath": "/app/uploads"
+          }
+        ]
+      }
+    },
+    {
+      "type": "app",
+      "data": {
+        "serviceName": "$(appServiceName)-web",
+        "source": {
+          "type": "git",
+          "repo": "$(repoUrl)",
+          "ref": "$(repoBranch)",
+          "path": "/"
+        },
+        "build": {
+          "type": "dockerfile",
+          "file": "deploy/Dockerfile.web"
+        },
+        "domains": [
+          {
+            "host": "$(PRIMARY_DOMAIN)",
+            "port": 80,
+            "https": true
+          }
+        ]
+      }
+    }
+  ]
+}

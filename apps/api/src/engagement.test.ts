@@ -199,7 +199,8 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
       }),
     });
     expect(acceptPropRes.status).toBe(200);
-    const acceptedProp = ((await acceptPropRes.json()) as { proposal: { status: string; totalMinor: number; acceptedIp: string; documentHash: string } }).proposal;
+    const acceptedProp = ((await acceptPropRes.json()) as { proposal: { status: string; totalMinor: number; acceptedIp: string; documentHash: string } })
+      .proposal;
     expect(acceptedProp.status).toBe('accepted');
     expect(acceptedProp.totalMinor).toBe(150_000_000);
     expect(acceptedProp.acceptedIp).toBe('102.89.44.10');

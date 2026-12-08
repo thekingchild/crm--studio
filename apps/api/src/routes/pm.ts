@@ -14,6 +14,7 @@ import {
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { PmStore } from '../services/pm-store.js';
+import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handlePmError(c: Context, err: unknown) {
   if (err instanceof z.ZodError) {
@@ -23,7 +24,7 @@ function handlePmError(c: Context, err: unknown) {
   return c.json({ error: 'Internal server error', code: 'INTERNAL_ERROR' }, 500);
 }
 
-export function createPmRoutes(authService: AuthService, pmStore: PmStore) {
+export function createPmRoutes(authService: AuthService, pmStore: PmStore, webhookDispatcher?: WebhookDispatcher) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
 
@@ -93,6 +94,12 @@ export function createPmRoutes(authService: AuthService, pmStore: PmStore) {
       const body = createTaskSchema.parse(await c.req.json());
       const task = await pmStore.createTask(workspace.id, user.id, body);
       if (!task) return c.json({ error: 'Project not found' }, 404);
+      await webhookDispatcher?.emit(workspace.id, 'task.created', {
+        taskId: task.id,
+        key: task.key,
+        title: task.title,
+        projectId: task.projectId,
+      });
       return c.json({ task }, 201);
     } catch (err) {
       return handlePmError(c, err);
@@ -105,6 +112,14 @@ export function createPmRoutes(authService: AuthService, pmStore: PmStore) {
       const body = updateTaskSchema.parse(await c.req.json());
       const task = await pmStore.updateTask(workspace.id, c.req.param('id'), user.id, body);
       if (!task) return c.json({ error: 'Task not found' }, 404);
+      if (body.status === 'done') {
+        await webhookDispatcher?.emit(workspace.id, 'task.completed', {
+          taskId: task.id,
+          key: task.key,
+          title: task.title,
+          projectId: task.projectId,
+        });
+      }
       return c.json({ task });
     } catch (err) {
       return handlePmError(c, err);

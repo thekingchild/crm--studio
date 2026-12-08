@@ -270,11 +270,7 @@ export class DrizzleEngagementStore implements EngagementStore {
   // ---- 5.1 Proposal Templates ----
 
   async listProposalTemplates(workspaceId: string): Promise<ProposalTemplateDto[]> {
-    let rows = await this.db
-      .select()
-      .from(proposalTemplates)
-      .where(eq(proposalTemplates.workspaceId, workspaceId))
-      .orderBy(desc(proposalTemplates.createdAt));
+    let rows = await this.db.select().from(proposalTemplates).where(eq(proposalTemplates.workspaceId, workspaceId)).orderBy(desc(proposalTemplates.createdAt));
 
     if (rows.length === 0) {
       const [inserted] = await this.db
@@ -712,7 +708,8 @@ export class DrizzleEngagementStore implements EngagementStore {
         renewalNoticeDays: 30,
         valueMinor: existing.totalMinor,
         currency: existing.currency,
-        bodyHtml: buildDefaultContractBodyHtml() + (termsBlock && termsBlock.type === 'terms' ? `<h2>5. Proposal Scope &amp; Terms</h2>${termsBlock.html}` : ''),
+        bodyHtml:
+          buildDefaultContractBodyHtml() + (termsBlock && termsBlock.type === 'terms' ? `<h2>5. Proposal Scope &amp; Terms</h2>${termsBlock.html}` : ''),
         terms: `Converted from accepted Proposal ${existing.proposalNumber}.`,
         status: 'sent',
       });
@@ -898,10 +895,7 @@ export class DrizzleEngagementStore implements EngagementStore {
     return this.mapProposal(updated ?? row, cust?.companyName ?? 'Client');
   }
 
-  async addPublicProposalComment(
-    token: string,
-    input: { authorName: string; authorEmail: string; body: string },
-  ): Promise<EngagementCommentDto | null> {
+  async addPublicProposalComment(token: string, input: { authorName: string; authorEmail: string; body: string }): Promise<EngagementCommentDto | null> {
     const [row] = await this.db.select().from(proposals).where(eq(proposals.publicToken, token)).limit(1);
     if (!row) return null;
     const [c] = await this.db
@@ -1012,11 +1006,7 @@ export class DrizzleEngagementStore implements EngagementStore {
   // ---- 5.2 Contract Templates & Contracts ----
 
   async listContractTemplates(workspaceId: string): Promise<ContractTemplateDto[]> {
-    let rows = await this.db
-      .select()
-      .from(contractTemplates)
-      .where(eq(contractTemplates.workspaceId, workspaceId))
-      .orderBy(desc(contractTemplates.createdAt));
+    let rows = await this.db.select().from(contractTemplates).where(eq(contractTemplates.workspaceId, workspaceId)).orderBy(desc(contractTemplates.createdAt));
 
     if (rows.length === 0) {
       const [inserted] = await this.db
@@ -1290,12 +1280,7 @@ export class DrizzleEngagementStore implements EngagementStore {
     return this.mapContract(updated);
   }
 
-  async countersignContract(
-    workspaceId: string,
-    contractId: string,
-    _actorId: string | null,
-    input: CountersignContractInput,
-  ): Promise<ContractDto | null> {
+  async countersignContract(workspaceId: string, contractId: string, _actorId: string | null, input: CountersignContractInput): Promise<ContractDto | null> {
     const [existing] = await this.db
       .select()
       .from(contracts)
@@ -1411,7 +1396,10 @@ export class DrizzleEngagementStore implements EngagementStore {
         .from(contractRenewalAlerts)
         .where(and(...conditions))
         .orderBy(desc(contractRenewalAlerts.scheduledAt)),
-      this.db.select({ id: contracts.id, contractNumber: contracts.contractNumber, title: contracts.title }).from(contracts).where(eq(contracts.workspaceId, workspaceId)),
+      this.db
+        .select({ id: contracts.id, contractNumber: contracts.contractNumber, title: contracts.title })
+        .from(contracts)
+        .where(eq(contracts.workspaceId, workspaceId)),
     ]);
     const cMap = new Map(contractRows.map(c => [c.id, c]));
     return alertRows.map(a => ({
@@ -1510,10 +1498,7 @@ export class DrizzleEngagementStore implements EngagementStore {
     return this.mapContract(updated ?? row);
   }
 
-  async addPublicContractComment(
-    token: string,
-    input: { authorName: string; authorEmail: string; body: string },
-  ): Promise<EngagementCommentDto | null> {
+  async addPublicContractComment(token: string, input: { authorName: string; authorEmail: string; body: string }): Promise<EngagementCommentDto | null> {
     const [row] = await this.db.select().from(contracts).where(eq(contracts.publicToken, token)).limit(1);
     if (!row) return null;
     const [c] = await this.db
@@ -1690,11 +1675,7 @@ export class DrizzleEngagementStore implements EngagementStore {
   async consumePortalMagicLink(tokenHash: string): Promise<StoredPortalMagicLink | null> {
     const [row] = await this.db.select().from(portalMagicLinks).where(eq(portalMagicLinks.tokenHash, tokenHash)).limit(1);
     if (!row || row.usedAt || row.expiresAt.getTime() <= Date.now()) return null;
-    const [upd] = await this.db
-      .update(portalMagicLinks)
-      .set({ usedAt: new Date() })
-      .where(eq(portalMagicLinks.id, row.id))
-      .returning();
+    const [upd] = await this.db.update(portalMagicLinks).set({ usedAt: new Date() }).where(eq(portalMagicLinks.id, row.id)).returning();
     const final = upd ?? row;
     return {
       id: final.id,
@@ -1823,11 +1804,7 @@ export class DrizzleEngagementStore implements EngagementStore {
       .where(and(eq(portalTickets.workspaceId, workspaceId), eq(portalTickets.id, ticketId)))
       .limit(1);
     if (!t) return null;
-    const replies = await this.db
-      .select()
-      .from(portalTicketReplies)
-      .where(eq(portalTicketReplies.ticketId, t.id))
-      .orderBy(asc(portalTicketReplies.createdAt));
+    const replies = await this.db.select().from(portalTicketReplies).where(eq(portalTicketReplies.ticketId, t.id)).orderBy(asc(portalTicketReplies.createdAt));
     return {
       id: t.id,
       ticketNumber: t.ticketNumber,

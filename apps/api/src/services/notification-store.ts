@@ -107,10 +107,7 @@ export interface NotificationStore {
 
   listTemplates(workspaceId: string): Promise<NotificationTemplateDto[]>;
   getTemplate(workspaceId: string, eventType: NotificationEventType, channel: NotificationChannel): Promise<NotificationTemplateDto | null>;
-  upsertTemplate(
-    workspaceId: string,
-    data: Omit<NotificationTemplateDto, 'id' | 'updatedAt'>,
-  ): Promise<NotificationTemplateDto>;
+  upsertTemplate(workspaceId: string, data: Omit<NotificationTemplateDto, 'id' | 'updatedAt'>): Promise<NotificationTemplateDto>;
 
   createDeliveryLog(input: CreateDeliveryLogInput): Promise<DeliveryLogWithPayload>;
   updateDeliveryLog(workspaceId: string, id: string, patch: UpdateDeliveryLogInput): Promise<DeliveryLogWithPayload | null>;
@@ -258,10 +255,7 @@ export class MemoryNotificationStore implements NotificationStore {
     return [...this.whatsappConfigs.values()];
   }
 
-  async upsertWhatsappConfig(
-    workspaceId: string,
-    data: Omit<StoredWhatsappConfig, 'id' | 'workspaceId' | 'updatedAt'>,
-  ): Promise<StoredWhatsappConfig> {
+  async upsertWhatsappConfig(workspaceId: string, data: Omit<StoredWhatsappConfig, 'id' | 'workspaceId' | 'updatedAt'>): Promise<StoredWhatsappConfig> {
     const existing = this.whatsappConfigs.get(workspaceId);
     const saved: StoredWhatsappConfig = {
       id: existing?.id ?? randomUUID(),
@@ -414,10 +408,7 @@ export class DrizzleNotificationStore implements NotificationStore {
     return rows.map(mapWhatsappRow);
   }
 
-  async upsertWhatsappConfig(
-    workspaceId: string,
-    data: Omit<StoredWhatsappConfig, 'id' | 'workspaceId' | 'updatedAt'>,
-  ): Promise<StoredWhatsappConfig> {
+  async upsertWhatsappConfig(workspaceId: string, data: Omit<StoredWhatsappConfig, 'id' | 'workspaceId' | 'updatedAt'>): Promise<StoredWhatsappConfig> {
     const existing = await this.getWhatsappConfig(workspaceId);
     if (existing) {
       const [row] = await this.db
@@ -435,7 +426,11 @@ export class DrizzleNotificationStore implements NotificationStore {
   }
 
   private async ensureDefaultTemplates(workspaceId: string): Promise<void> {
-    const existing = await this.db.select({ id: notificationTemplates.id }).from(notificationTemplates).where(eq(notificationTemplates.workspaceId, workspaceId)).limit(1);
+    const existing = await this.db
+      .select({ id: notificationTemplates.id })
+      .from(notificationTemplates)
+      .where(eq(notificationTemplates.workspaceId, workspaceId))
+      .limit(1);
     if (existing.length > 0) return;
     await this.db
       .insert(notificationTemplates)
@@ -460,7 +455,9 @@ export class DrizzleNotificationStore implements NotificationStore {
     const [row] = await this.db
       .select()
       .from(notificationTemplates)
-      .where(and(eq(notificationTemplates.workspaceId, workspaceId), eq(notificationTemplates.eventType, eventType), eq(notificationTemplates.channel, channel)))
+      .where(
+        and(eq(notificationTemplates.workspaceId, workspaceId), eq(notificationTemplates.eventType, eventType), eq(notificationTemplates.channel, channel)),
+      )
       .limit(1);
     return row ? mapTemplateRow(row) : null;
   }
@@ -541,11 +538,7 @@ export class DrizzleNotificationStore implements NotificationStore {
   }
 
   async findDeliveryLogByProviderMessageId(providerMessageId: string): Promise<DeliveryLogWithPayload | null> {
-    const [row] = await this.db
-      .select()
-      .from(notificationDeliveryLogs)
-      .where(eq(notificationDeliveryLogs.providerMessageId, providerMessageId))
-      .limit(1);
+    const [row] = await this.db.select().from(notificationDeliveryLogs).where(eq(notificationDeliveryLogs.providerMessageId, providerMessageId)).limit(1);
     return row ? mapLogRow(row) : null;
   }
 

@@ -100,8 +100,7 @@ export function useEngagementMutations() {
   });
 
   const createProposal = useMutation({
-    mutationFn: (body: Record<string, unknown>) =>
-      apiFetch<{ proposal: ProposalDto }>('/api/v1/proposals', { method: 'POST', body: JSON.stringify(body) }),
+    mutationFn: (body: Record<string, unknown>) => apiFetch<{ proposal: ProposalDto }>('/api/v1/proposals', { method: 'POST', body: JSON.stringify(body) }),
     onSuccess: res => {
       invalidateProposals();
       toast(`Proposal ${res.proposal.proposalNumber} created`);
@@ -183,8 +182,7 @@ export function useEngagementMutations() {
   });
 
   const createContract = useMutation({
-    mutationFn: (body: Record<string, unknown>) =>
-      apiFetch<{ contract: ContractDto }>('/api/v1/contracts', { method: 'POST', body: JSON.stringify(body) }),
+    mutationFn: (body: Record<string, unknown>) => apiFetch<{ contract: ContractDto }>('/api/v1/contracts', { method: 'POST', body: JSON.stringify(body) }),
     onSuccess: res => {
       invalidateContracts();
       toast(`Contract ${res.contract.contractNumber} created`);

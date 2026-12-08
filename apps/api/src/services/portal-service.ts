@@ -183,10 +183,7 @@ export class PortalService {
     };
   }
 
-  async verifyMagicLink(
-    rawToken: string,
-    meta?: { ipAddress?: string; userAgent?: string },
-  ): Promise<{ token: string; session: PortalSessionPayload }> {
+  async verifyMagicLink(rawToken: string, meta?: { ipAddress?: string; userAgent?: string }): Promise<{ token: string; session: PortalSessionPayload }> {
     const consumed = await this.engagementStore.consumePortalMagicLink(sha256Hex(rawToken));
     if (!consumed) {
       throw new EngagementError(401, 'MAGIC_LINK_INVALID', 'Magic link is invalid or has expired');
@@ -337,9 +334,7 @@ export class PortalService {
         tasks: visibility.showTasks
           ? projectTasks.map(t => ({ id: t.id, key: t.key, title: t.title, status: t.status, priority: t.priority, dueDate: t.dueDate }))
           : [],
-        milestones: visibility.showMilestones
-          ? p.milestones.map(m => ({ id: m.id, name: m.name, dueDate: m.dueDate, completedAt: m.completedAt }))
-          : [],
+        milestones: visibility.showMilestones ? p.milestones.map(m => ({ id: m.id, name: m.name, dueDate: m.dueDate, completedAt: m.completedAt })) : [],
         files: visibility.showFiles
           ? projectFiles.map(f => ({ id: f.id, name: f.name, mimeType: f.mimeType, sizeBytes: f.sizeBytes, createdAt: f.createdAt }))
           : [],

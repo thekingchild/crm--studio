@@ -96,13 +96,7 @@ export function buildMimeMessage(req: EmailSendRequest): { messageId: string; ra
     };
   }
 
-  const parts: string[] = [
-    ...headers,
-    `Content-Type: multipart/mixed; boundary="${mixedBoundary}"`,
-    '',
-    `--${mixedBoundary}`,
-    altPart,
-  ];
+  const parts: string[] = [...headers, `Content-Type: multipart/mixed; boundary="${mixedBoundary}"`, '', `--${mixedBoundary}`, altPart];
 
   for (const att of req.attachments) {
     const safeFilename = att.filename.replace(/["\r\n]/g, '_');

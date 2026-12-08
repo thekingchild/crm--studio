@@ -1,9 +1,4 @@
-import {
-  formatMoney,
-  type PaperSize,
-  type ProposalBlock,
-  type TaxBreakdownEntry,
-} from '@crm-studio/shared';
+import { formatMoney, type PaperSize, type ProposalBlock, type TaxBreakdownEntry } from '@crm-studio/shared';
 import { renderQrCodeSvg } from './qr.js';
 import { escapeHtml } from './studio-minimal.js';
 import { getPaperDimensions, resolveWatermark } from './templates.js';

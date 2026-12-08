@@ -183,10 +183,7 @@ export const contractRenewalAlerts = pgTable(
     sentAt: timestamp('sent_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [
-    index('contract_renewal_alerts_workspace_idx').on(table.workspaceId),
-    index('contract_renewal_alerts_contract_idx').on(table.contractId),
-  ],
+  table => [index('contract_renewal_alerts_workspace_idx').on(table.workspaceId), index('contract_renewal_alerts_contract_idx').on(table.contractId)],
 );
 
 export const portalSessions = pgTable(
@@ -208,10 +205,7 @@ export const portalSessions = pgTable(
     userAgent: text('user_agent'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [
-    index('portal_sessions_workspace_idx').on(table.workspaceId),
-    index('portal_sessions_contact_idx').on(table.contactId),
-  ],
+  table => [index('portal_sessions_workspace_idx').on(table.workspaceId), index('portal_sessions_contact_idx').on(table.contactId)],
 );
 
 export const portalMagicLinks = pgTable(
@@ -229,10 +223,7 @@ export const portalMagicLinks = pgTable(
     usedAt: timestamp('used_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [
-    index('portal_magic_links_workspace_idx').on(table.workspaceId),
-    index('portal_magic_links_contact_idx').on(table.contactId),
-  ],
+  table => [index('portal_magic_links_workspace_idx').on(table.workspaceId), index('portal_magic_links_contact_idx').on(table.contactId)],
 );
 
 export const projectDiscussions = pgTable(
@@ -253,10 +244,7 @@ export const projectDiscussions = pgTable(
     visibleToClient: boolean('visible_to_client').default(true).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [
-    index('project_discussions_workspace_idx').on(table.workspaceId),
-    index('project_discussions_project_idx').on(table.projectId),
-  ],
+  table => [index('project_discussions_workspace_idx').on(table.workspaceId), index('project_discussions_project_idx').on(table.projectId)],
 );
 
 export const portalTickets = pgTable(
@@ -317,10 +305,7 @@ export const portalTicketReplies = pgTable(
     source: text('source').default('portal').notNull(), // portal | staff | email
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [
-    index('portal_ticket_replies_workspace_idx').on(table.workspaceId),
-    index('portal_ticket_replies_ticket_idx').on(table.ticketId),
-  ],
+  table => [index('portal_ticket_replies_workspace_idx').on(table.workspaceId), index('portal_ticket_replies_ticket_idx').on(table.ticketId)],
 );
 
 export type ProposalTemplateRow = typeof proposalTemplates.$inferSelect;

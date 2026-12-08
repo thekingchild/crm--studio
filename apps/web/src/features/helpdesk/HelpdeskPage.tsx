@@ -42,9 +42,18 @@ function slaBadge(state: 'met' | 'on_track' | 'at_risk' | 'breached' | 'none', m
   if (state === 'none') return null;
   if (state === 'met') return <span className="badge green">{label}: Met</span>;
   if (state === 'breached') return <span className="badge red">{label}: Breached</span>;
-  if (state === 'at_risk') return <span className="badge amber">{label}: {mins}m left</span>;
+  if (state === 'at_risk')
+    return (
+      <span className="badge amber">
+        {label}: {mins}m left
+      </span>
+    );
   const hrs = mins !== null ? Math.max(1, Math.round(mins / 60)) : 0;
-  return <span className="badge blue">{label}: {hrs}h left</span>;
+  return (
+    <span className="badge blue">
+      {label}: {hrs}h left
+    </span>
+  );
 }
 
 export function HelpdeskPage({
@@ -391,7 +400,11 @@ export function HelpdeskPage({
 
           {tickets.length === 0 ? (
             <section className="panel">
-              <EmptyState icon={<LifeBuoy size={20} />} title="No support tickets" text="Create a ticket or let clients submit tickets via Portal or Email Piping." />
+              <EmptyState
+                icon={<LifeBuoy size={20} />}
+                title="No support tickets"
+                text="Create a ticket or let clients submit tickets via Portal or Email Piping."
+              />
             </section>
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 360px) 1fr', gap: 14, alignItems: 'start' }}>
@@ -549,7 +562,9 @@ export function HelpdeskPage({
                             </span>
                           )}
                           <span className="sp" />
-                          <span className="faint" style={{ fontSize: 11 }}>{new Date(r.createdAt).toLocaleString()}</span>
+                          <span className="faint" style={{ fontSize: 11 }}>
+                            {new Date(r.createdAt).toLocaleString()}
+                          </span>
                         </div>
                         <div style={{ whiteSpace: 'pre-wrap', fontSize: 13 }}>{r.body}</div>
                       </div>
@@ -639,12 +654,18 @@ export function HelpdeskPage({
                 <div key={c.id} className="mini" style={{ padding: '8px 0' }}>
                   <div className="col grow">
                     <strong>{c.name}</strong>
-                    <span className="faint" style={{ fontSize: 11.5 }}>{c.articleCount} articles · /{c.slug}</span>
+                    <span className="faint" style={{ fontSize: 11.5 }}>
+                      {c.articleCount} articles · /{c.slug}
+                    </span>
                   </div>
                   <span className={`badge ${c.visibility === 'public' ? 'green' : 'amber'}`}>{c.visibility}</span>
                 </div>
               ))}
-              {kbCategories.length === 0 && <span className="muted" style={{ fontSize: 12.5 }}>No categories yet.</span>}
+              {kbCategories.length === 0 && (
+                <span className="muted" style={{ fontSize: 12.5 }}>
+                  No categories yet.
+                </span>
+              )}
             </div>
 
             {can('tickets:write') && (
@@ -685,7 +706,14 @@ export function HelpdeskPage({
                     <option value="draft">Draft</option>
                   </select>
                 </div>
-                <textarea className="input" rows={5} placeholder="Article content (plain text or HTML)…" value={artBody} onChange={e => setArtBody(e.target.value)} required />
+                <textarea
+                  className="input"
+                  rows={5}
+                  placeholder="Article content (plain text or HTML)…"
+                  value={artBody}
+                  onChange={e => setArtBody(e.target.value)}
+                  required
+                />
                 <button type="submit" className="btn btn-primary btn-sm" disabled={createKbArtMut.isPending}>
                   <Plus size={13} /> Save Article
                 </button>
@@ -748,7 +776,13 @@ export function HelpdeskPage({
             >
               <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                 <input className="input grow" placeholder="Department name" value={deptName} onChange={e => setDeptName(e.target.value)} required />
-                <input className="input" style={{ width: 200 }} placeholder="Email (support@...)" value={deptEmail} onChange={e => setDeptEmail(e.target.value)} />
+                <input
+                  className="input"
+                  style={{ width: 200 }}
+                  placeholder="Email (support@...)"
+                  value={deptEmail}
+                  onChange={e => setDeptEmail(e.target.value)}
+                />
                 <input
                   type="number"
                   className="input"
@@ -822,7 +856,9 @@ export function HelpdeskPage({
                     <strong>{c.title}</strong>
                     {c.shortcut && <code>{c.shortcut}</code>}
                   </div>
-                  <div className="muted" style={{ fontSize: 12.5 }}>{c.body}</div>
+                  <div className="muted" style={{ fontSize: 12.5 }}>
+                    {c.body}
+                  </div>
                 </div>
                 {can('tickets:write') && (
                   <button type="button" className="ibtn ibtn-xs" onClick={() => deleteCannedMut.mutate(c.id)}>
@@ -848,7 +884,9 @@ export function HelpdeskPage({
           </div>
           {pipeCfg?.webhookUrl && (
             <div className="field">
-              <label className="label">Inbound Webhook URL (POST with header <code>x-email-pipe-secret</code>)</label>
+              <label className="label">
+                Inbound Webhook URL (POST with header <code>x-email-pipe-secret</code>)
+              </label>
               <div className="row" style={{ gap: 6 }}>
                 <input className="input grow" readOnly value={pipeCfg.webhookUrl} />
                 <button
@@ -867,7 +905,12 @@ export function HelpdeskPage({
           <div className="grid2" style={{ gap: 10 }}>
             <div className="field">
               <label className="label">Inbound Support Email</label>
-              <input className="input" placeholder="support@yourdomain.com" value={pipeForm.inboundAddress} onChange={e => setPipeForm(p => ({ ...p, inboundAddress: e.target.value }))} />
+              <input
+                className="input"
+                placeholder="support@yourdomain.com"
+                value={pipeForm.inboundAddress}
+                onChange={e => setPipeForm(p => ({ ...p, inboundAddress: e.target.value }))}
+              />
             </div>
             <div className="field">
               <label className="label">
@@ -883,7 +926,12 @@ export function HelpdeskPage({
             </div>
             <div className="field">
               <label className="label">IMAP Host (optional)</label>
-              <input className="input" placeholder="imap.yourdomain.com" value={pipeForm.imapHost} onChange={e => setPipeForm(p => ({ ...p, imapHost: e.target.value }))} />
+              <input
+                className="input"
+                placeholder="imap.yourdomain.com"
+                value={pipeForm.imapHost}
+                onChange={e => setPipeForm(p => ({ ...p, imapHost: e.target.value }))}
+              />
             </div>
             <div className="field">
               <label className="label">IMAP Port</label>
@@ -895,7 +943,12 @@ export function HelpdeskPage({
             </div>
             <div className="field">
               <label className="label">IMAP Password {pipeCfg?.hasImapPassword && <span className="faint">(Saved)</span>}</label>
-              <input type="password" className="input" value={pipeForm.imapPassword} onChange={e => setPipeForm(p => ({ ...p, imapPassword: e.target.value }))} />
+              <input
+                type="password"
+                className="input"
+                value={pipeForm.imapPassword}
+                onChange={e => setPipeForm(p => ({ ...p, imapPassword: e.target.value }))}
+              />
             </div>
           </div>
           {can('workspace:manage') && (

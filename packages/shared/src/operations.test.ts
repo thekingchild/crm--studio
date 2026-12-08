@@ -48,10 +48,7 @@ describe('Phase 6 shared operations helpers', () => {
   });
 
   it('generates RFC 4180 CSV with proper escaping and slugs', () => {
-    const csv = toCsv(
-      ['Customer', 'Notes', 'Amount'],
-      [['Acme, Inc.', 'Said "hello"\nworld', 12500]],
-    );
+    const csv = toCsv(['Customer', 'Notes', 'Amount'], [['Acme, Inc.', 'Said "hello"\nworld', 12500]]);
     expect(csv).toBe('Customer,Notes,Amount\r\n"Acme, Inc.","Said ""hello""\nworld",12500\r\n');
     expect(slugifyText('  How to Pay with Paystack & Flutterwave! ')).toBe('how-to-pay-with-paystack-flutterwave');
   });

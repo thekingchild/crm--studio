@@ -94,15 +94,7 @@ export function resolveMergeFields(template: string, ctx: MergeFieldContext): st
 export const PROPOSAL_STATUSES = ['draft', 'sent', 'viewed', 'accepted', 'declined', 'expired', 'converted'] as const;
 export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number];
 
-export const PROPOSAL_BLOCK_TYPES = [
-  'cover',
-  'rich_text',
-  'pricing_table',
-  'milestones',
-  'image_gallery',
-  'terms',
-  'signature',
-] as const;
+export const PROPOSAL_BLOCK_TYPES = ['cover', 'rich_text', 'pricing_table', 'milestones', 'image_gallery', 'terms', 'signature'] as const;
 export type ProposalBlockType = (typeof PROPOSAL_BLOCK_TYPES)[number];
 
 export const proposalPricingItemSchema = z.object({
@@ -177,7 +169,10 @@ export const proposalImageGalleryBlockSchema = z.object({
   id: z.string().min(1),
   type: z.literal('image_gallery'),
   heading: z.string().max(200).optional().default('Visual Showcase'),
-  columns: z.union([z.literal(2), z.literal(3)]).optional().default(2),
+  columns: z
+    .union([z.literal(2), z.literal(3)])
+    .optional()
+    .default(2),
   images: z.array(proposalImageItemSchema).default([]),
 });
 
@@ -185,10 +180,7 @@ export const proposalTermsBlockSchema = z.object({
   id: z.string().min(1),
   type: z.literal('terms'),
   heading: z.string().max(200).optional().default('Terms & Conditions'),
-  html: z
-    .string()
-    .max(50_000)
-    .default('<p>50% deposit due upon acceptance. Remaining balance due upon completion. Valid until {{document.expiry_date}}.</p>'),
+  html: z.string().max(50_000).default('<p>50% deposit due upon acceptance. Remaining balance due upon completion. Valid until {{document.expiry_date}}.</p>'),
 });
 
 export const proposalSignatureBlockSchema = z.object({
@@ -370,16 +362,7 @@ export interface PublicProposalPayload {
 // 5.2 Contracts & Legal E-Signatures
 // ============================================================================
 
-export const CONTRACT_STATUSES = [
-  'draft',
-  'sent',
-  'viewed',
-  'signed',
-  'active',
-  'expiring_soon',
-  'expired',
-  'terminated',
-] as const;
+export const CONTRACT_STATUSES = ['draft', 'sent', 'viewed', 'signed', 'active', 'expiring_soon', 'expired', 'terminated'] as const;
 export type ContractStatus = (typeof CONTRACT_STATUSES)[number];
 
 export const CONTRACT_TYPES = ['Master Services Agreement', 'Retainer', 'Statement of Work', 'NDA', 'Service Level Agreement', 'Custom'] as const;
@@ -525,15 +508,7 @@ export interface PublicContractPayload {
 // 5.3 Authenticated Client Portal (/portal)
 // ============================================================================
 
-export const PORTAL_PERMISSION_KEYS = [
-  'projects',
-  'proposals',
-  'estimates',
-  'invoices',
-  'credit_notes',
-  'contracts',
-  'tickets',
-] as const;
+export const PORTAL_PERMISSION_KEYS = ['projects', 'proposals', 'estimates', 'invoices', 'credit_notes', 'contracts', 'tickets'] as const;
 export type PortalPermissionKey = (typeof PORTAL_PERMISSION_KEYS)[number];
 
 export type PortalPermissionsMap = Record<PortalPermissionKey, boolean>;

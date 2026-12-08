@@ -657,7 +657,9 @@ export function ProjectDetailPage({
                         </label>
                       ))}
                       <div style={{ paddingTop: 10, marginTop: 6, borderTop: '1px solid var(--border)' }} className="col">
-                        <strong style={{ fontSize: 12.5, marginBottom: 6 }}>Client Portal Discussions ({discussionsQuery.data?.discussions.length ?? 0})</strong>
+                        <strong style={{ fontSize: 12.5, marginBottom: 6 }}>
+                          Client Portal Discussions ({discussionsQuery.data?.discussions.length ?? 0})
+                        </strong>
                         <div className="col" style={{ gap: 6, marginBottom: 8 }}>
                           {(discussionsQuery.data?.discussions ?? []).map(d => (
                             <div key={d.id} style={{ padding: '6px 8px', borderRadius: 6, background: 'var(--surface-2)', fontSize: 12.5 }}>

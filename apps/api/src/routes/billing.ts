@@ -34,6 +34,7 @@ import { BillingError, type BillingStore } from '../services/billing-store.js';
 import type { NotificationService } from '../services/notification-service.js';
 import type { PaymentService } from '../services/payment-service.js';
 import type { PdfService } from '../services/pdf-service.js';
+import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handleBillingError(c: Context, err: unknown) {
   if (err instanceof BillingError) {
@@ -53,7 +54,13 @@ function parsePublicDocType(raw: string): BillingDocType | null {
   return null;
 }
 
-export function createPublicBillingRoutes(billingStore: BillingStore, pdfService: PdfService, env: Env, paymentService?: PaymentService) {
+export function createPublicBillingRoutes(
+  billingStore: BillingStore,
+  pdfService: PdfService,
+  env: Env,
+  paymentService?: PaymentService,
+  webhookDispatcher?: WebhookDispatcher,
+) {
   const router = new Hono();
 
   // Branded Public Invoice JSON
@@ -96,6 +103,16 @@ export function createPublicBillingRoutes(billingStore: BillingStore, pdfService
         userAgent,
       });
       if (!result) return c.json({ error: 'Estimate not found' }, 404);
+      if (webhookDispatcher) {
+        const wsRef = await billingStore.getPublicDocumentRenderEnvelope('estimate', c.req.param('token'), env.APP_URL);
+        if (wsRef?.workspaceId) {
+          await webhookDispatcher.emit(wsRef.workspaceId, 'estimate.accepted', {
+            estimateId: result.estimate.id,
+            estimateNumber: result.estimate.estimateNumber,
+            convertedInvoiceId: result.convertedInvoice?.id ?? null,
+          });
+        }
+      }
       return c.json(result);
     } catch (err) {
       return handleBillingError(c, err);
@@ -183,6 +200,7 @@ export function createBillingRoutes(
   env: Env,
   paymentService?: PaymentService,
   notificationService?: NotificationService,
+  webhookDispatcher?: WebhookDispatcher,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
@@ -373,6 +391,12 @@ export function createBillingRoutes(
       const { user, workspace } = c.get('auth');
       const body = createInvoiceSchema.parse(await c.req.json());
       const invoice = await billingStore.createInvoice(workspace.id, user.id, body);
+      await webhookDispatcher?.emit(workspace.id, 'invoice.created', {
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        totalMinor: invoice.totalMinor,
+        currency: invoice.currency,
+      });
       return c.json({ invoice }, 201);
     } catch (err) {
       return handleBillingError(c, err);

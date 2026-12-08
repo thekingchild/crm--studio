@@ -202,7 +202,10 @@ export interface EngagementStore {
   sendContract(workspaceId: string, contractId: string, actorId: string | null): Promise<ContractDto | null>;
   countersignContract(workspaceId: string, contractId: string, actorId: string | null, input: CountersignContractInput): Promise<ContractDto | null>;
   terminateContract(workspaceId: string, contractId: string, actorId: string | null): Promise<ContractDto | null>;
-  checkContractRenewals(workspaceId?: string, asOfDate?: string): Promise<{ expiring: ContractDto[]; expired: ContractDto[]; alerts: ContractRenewalAlertDto[] }>;
+  checkContractRenewals(
+    workspaceId?: string,
+    asOfDate?: string,
+  ): Promise<{ expiring: ContractDto[]; expired: ContractDto[]; alerts: ContractRenewalAlertDto[] }>;
   listContractRenewalAlerts(workspaceId: string, contractId?: string): Promise<ContractRenewalAlertDto[]>;
 
   getPublicContract(token: string, appUrl: string, trackView?: boolean): Promise<PublicContractPayload | null>;
@@ -504,9 +507,27 @@ export function buildDefaultProposalBlocks(currency: string): ProposalBlock[] {
       type: 'milestones',
       heading: 'Delivery Milestones',
       items: [
-        { id: 'ms_1', title: 'Discovery & Architecture', description: 'Stakeholder interviews, UX wireframes, and technical spec.', durationLabel: 'Weeks 1–2', deliverable: 'Approved Blueprint' },
-        { id: 'ms_2', title: 'Core Build & Integration', description: 'Iterative sprints with staging previews in your Client Portal.', durationLabel: 'Weeks 3–5', deliverable: 'Staging Release' },
-        { id: 'ms_3', title: 'Launch & Handover', description: 'Production rollout, QA sign-off, and team documentation.', durationLabel: 'Week 6', deliverable: 'Live Production Launch' },
+        {
+          id: 'ms_1',
+          title: 'Discovery & Architecture',
+          description: 'Stakeholder interviews, UX wireframes, and technical spec.',
+          durationLabel: 'Weeks 1–2',
+          deliverable: 'Approved Blueprint',
+        },
+        {
+          id: 'ms_2',
+          title: 'Core Build & Integration',
+          description: 'Iterative sprints with staging previews in your Client Portal.',
+          durationLabel: 'Weeks 3–5',
+          deliverable: 'Staging Release',
+        },
+        {
+          id: 'ms_3',
+          title: 'Launch & Handover',
+          description: 'Production rollout, QA sign-off, and team documentation.',
+          durationLabel: 'Week 6',
+          deliverable: 'Live Production Launch',
+        },
       ],
     },
     {

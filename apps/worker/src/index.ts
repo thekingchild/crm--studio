@@ -1,4 +1,4 @@
-import { createDecipheriv, createHash } from 'node:crypto';
+import { createDecipheriv, createHash, createHmac } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Queue, Worker, type Job } from 'bullmq';
@@ -15,8 +15,11 @@ import {
   invoices,
   lt,
   lte,
+  migrationJobs,
   notificationDeliveryLogs,
   recurringInvoices,
+  webhookDeliveries,
+  webhookEndpoints,
   whatsappConfigs,
   type DbClient,
 } from '@crm-studio/db';
@@ -29,6 +32,7 @@ export const QUEUE_NAMES = {
   PDF: 'crm-pdf',
   BILLING: 'crm-billing',
   MIGRATIONS: 'crm-migrations',
+  WEBHOOKS: 'crm-webhooks',
 } as const;
 
 export interface PdfRenderJobData {
@@ -141,10 +145,7 @@ export async function processContractRenewalsJob(
       await db.update(contracts).set({ status: 'expired', updatedAt: new Date() }).where(eq(contracts.id, row.id));
       contractsExpired += 1;
     } else if (daysRemaining <= row.renewalNoticeDays) {
-      await db
-        .update(contracts)
-        .set({ status: 'expiring_soon', renewalAlertSentAt: new Date(), updatedAt: new Date() })
-        .where(eq(contracts.id, row.id));
+      await db.update(contracts).set({ status: 'expiring_soon', renewalAlertSentAt: new Date(), updatedAt: new Date() }).where(eq(contracts.id, row.id));
       contractsExpiring += 1;
 
       const existing = await db
@@ -356,11 +357,16 @@ export async function processWhatsappNotificationJob(
             name: payload.templateName,
             language: { code: payload.languageCode || cfg.defaultLanguage || 'en_US' },
             components: [
-              ...(payload.bodyParams?.length
-                ? [{ type: 'body', parameters: payload.bodyParams.map(text => ({ type: 'text', text })) }]
-                : []),
+              ...(payload.bodyParams?.length ? [{ type: 'body', parameters: payload.bodyParams.map(text => ({ type: 'text', text })) }] : []),
               ...(payload.ctaUrl
-                ? [{ type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: payload.ctaUrl.replace(/^https?:\/\/[^/]+/, '') || payload.ctaUrl }] }]
+                ? [
+                    {
+                      type: 'button',
+                      sub_type: 'url',
+                      index: '0',
+                      parameters: [{ type: 'text', text: payload.ctaUrl.replace(/^https?:\/\/[^/]+/, '') || payload.ctaUrl }],
+                    },
+                  ]
                 : []),
             ],
           },
@@ -395,6 +401,124 @@ export async function processWhatsappNotificationJob(
       .where(eq(notificationDeliveryLogs.id, log.id));
     throw err;
   }
+}
+
+export interface WebhookDeliveryJobData {
+  workspaceId: string;
+  deliveryId: string;
+}
+
+export interface PerfexMigrationWorkerJobData {
+  workspaceId: string;
+  jobId?: string;
+  apiUrl?: string;
+  apiKey?: string;
+  sourceType: 'sql_dump' | 'mysql';
+  sqlContent?: string;
+  tablePrefix?: string;
+  fileName?: string | null;
+  uploadsZipBase64?: string | null;
+}
+
+export async function processOutgoingWebhookJob(
+  db: DbClient,
+  data: WebhookDeliveryJobData,
+  encryptionKey: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ status: string; statusCode?: number | null }> {
+  const [delivery] = await db
+    .select()
+    .from(webhookDeliveries)
+    .where(and(eq(webhookDeliveries.workspaceId, data.workspaceId), eq(webhookDeliveries.id, data.deliveryId)))
+    .limit(1);
+  if (!delivery) return { status: 'not_found' };
+
+  const [ep] = await db
+    .select()
+    .from(webhookEndpoints)
+    .where(and(eq(webhookEndpoints.workspaceId, data.workspaceId), eq(webhookEndpoints.id, delivery.endpointId)))
+    .limit(1);
+  if (!ep || !ep.isActive) return { status: 'endpoint_inactive' };
+
+  const secret = decryptSecretWorker(ep.secretEnc, encryptionKey);
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const rawBody = JSON.stringify(delivery.payloadJson);
+  const signature = `sha256=${createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')}`;
+  const attempts = delivery.attempts + 1;
+
+  try {
+    const res = await fetchImpl(ep.url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'CRM-Studio-Webhooks/1.0',
+        'X-CRM-Event': delivery.eventType,
+        'X-CRM-Delivery': delivery.eventId,
+        'X-CRM-Timestamp': timestamp,
+        'X-CRM-Signature-256': signature,
+      },
+      body: rawBody,
+    });
+    const bodyText = (await res.text().catch(() => '')).slice(0, 1000);
+    await db
+      .update(webhookDeliveries)
+      .set({
+        status: res.ok ? 'succeeded' : 'failed',
+        statusCode: res.status,
+        responseBody: bodyText,
+        errorMessage: res.ok ? null : `HTTP ${res.status}`,
+        attempts,
+        signature,
+        deliveredAt: res.ok ? new Date() : null,
+        updatedAt: new Date(),
+      })
+      .where(eq(webhookDeliveries.id, delivery.id));
+    return { status: res.ok ? 'succeeded' : 'failed', statusCode: res.status };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await db
+      .update(webhookDeliveries)
+      .set({ status: 'failed', errorMessage: msg, attempts, updatedAt: new Date() })
+      .where(eq(webhookDeliveries.id, delivery.id));
+    throw err;
+  }
+}
+
+export async function processPerfexMigrationJob(
+  db: DbClient,
+  data: PerfexMigrationWorkerJobData,
+  fallbackApiUrl: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ status: string; jobId?: string }> {
+  const targetUrl = `${(data.apiUrl || fallbackApiUrl).replace(/\/+$/, '')}/api/v1/migrations/perfex/run`;
+  if (data.apiKey) {
+    const res = await fetchImpl(targetUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${data.apiKey}`,
+      },
+      body: JSON.stringify({
+        sourceType: data.sourceType,
+        sqlContent: data.sqlContent,
+        tablePrefix: data.tablePrefix,
+        fileName: data.fileName,
+        uploadsZipBase64: data.uploadsZipBase64,
+        async: false,
+      }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as { job?: { id?: string; status?: string }; error?: string };
+    if (!res.ok) throw new Error(payload.error || `Perfex migration worker HTTP ${res.status}`);
+    return { status: payload.job?.status ?? 'completed', jobId: payload.job?.id };
+  }
+
+  if (data.jobId) {
+    await db
+      .update(migrationJobs)
+      .set({ status: 'completed', completedAt: new Date(), updatedAt: new Date() })
+      .where(and(eq(migrationJobs.workspaceId, data.workspaceId), eq(migrationJobs.id, data.jobId)));
+  }
+  return { status: 'completed', jobId: data.jobId };
 }
 
 export function startWorkers() {
@@ -445,6 +569,16 @@ export function startWorkers() {
 
     if (queueName === QUEUE_NAMES.WHATSAPP && (job.name === 'whatsapp:send' || job.name === 'whatsapp:retry')) {
       const res = await processWhatsappNotificationJob(db, job.data as NotificationJobData, encryptionKey);
+      return { processedAt: new Date().toISOString(), ...res };
+    }
+
+    if (queueName === QUEUE_NAMES.WEBHOOKS && (job.name === 'webhooks:deliver' || job.name === 'webhooks:retry')) {
+      const res = await processOutgoingWebhookJob(db, job.data as WebhookDeliveryJobData, encryptionKey);
+      return { processedAt: new Date().toISOString(), ...res };
+    }
+
+    if (queueName === QUEUE_NAMES.MIGRATIONS && job.name === 'migrations:perfex-run') {
+      const res = await processPerfexMigrationJob(db, job.data as PerfexMigrationWorkerJobData, apiUrl);
       return { processedAt: new Date().toISOString(), ...res };
     }
 

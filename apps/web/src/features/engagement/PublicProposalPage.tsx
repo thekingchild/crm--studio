@@ -211,7 +211,11 @@ export function PublicProposalPage({ token }: { token: string }) {
                 {block.badgeText || 'PROPOSAL'}
               </span>
               <h1 style={{ margin: '6px 0 8px', fontSize: 28, letterSpacing: '-0.02em' }}>{block.title || proposal.title}</h1>
-              {block.subtitle && <p className="muted" style={{ margin: 0, fontSize: 15 }}>{block.subtitle}</p>}
+              {block.subtitle && (
+                <p className="muted" style={{ margin: 0, fontSize: 15 }}>
+                  {block.subtitle}
+                </p>
+              )}
             </div>
             <div style={{ textAlign: 'right', fontSize: 13 }}>
               <div style={{ fontFamily: 'var(--mono)', fontWeight: 600 }}>{proposal.proposalNumber}</div>
@@ -226,17 +230,32 @@ export function PublicProposalPage({ token }: { token: string }) {
               style={{ width: '100%', maxHeight: 260, objectFit: 'cover', borderRadius: 10, marginTop: 18, display: 'block' }}
             />
           )}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 14, marginTop: 20, paddingTop: 16, borderTop: '1px solid var(--border)' }}>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+              gap: 14,
+              marginTop: 20,
+              paddingTop: 16,
+              borderTop: '1px solid var(--border)',
+            }}
+          >
             <div>
-              <div className="muted" style={{ fontSize: 11, textTransform: 'uppercase' }}>Prepared for</div>
+              <div className="muted" style={{ fontSize: 11, textTransform: 'uppercase' }}>
+                Prepared for
+              </div>
               <strong>{block.preparedFor || customer.companyName}</strong>
             </div>
             <div>
-              <div className="muted" style={{ fontSize: 11, textTransform: 'uppercase' }}>Prepared by</div>
+              <div className="muted" style={{ fontSize: 11, textTransform: 'uppercase' }}>
+                Prepared by
+              </div>
               <strong>{block.preparedBy || workspace.name}</strong>
             </div>
             <div>
-              <div className="muted" style={{ fontSize: 11, textTransform: 'uppercase' }}>Total Investment</div>
+              <div className="muted" style={{ fontSize: 11, textTransform: 'uppercase' }}>
+                Total Investment
+              </div>
               <strong style={{ color: accent, fontSize: 16 }}>{formatMoney(totals.totalMinor, proposal.currency)}</strong>
             </div>
           </div>
@@ -257,7 +276,11 @@ export function PublicProposalPage({ token }: { token: string }) {
       return (
         <section key={block.id} className="panel" style={{ padding: 24 }}>
           {block.heading && <h2 style={{ marginTop: 0, fontSize: 18 }}>{block.heading}</h2>}
-          {block.description && <p className="muted" style={{ marginTop: 0, fontSize: 13 }}>{block.description}</p>}
+          {block.description && (
+            <p className="muted" style={{ marginTop: 0, fontSize: 13 }}>
+              {block.description}
+            </p>
+          )}
           <div style={{ overflowX: 'auto' }}>
             <table className="perm-t" style={{ minWidth: 620 }}>
               <thead>
@@ -283,16 +306,18 @@ export function PublicProposalPage({ token }: { token: string }) {
                               type="checkbox"
                               checked={sel.isSelected}
                               disabled={locked}
-                              onChange={e =>
-                                setSelections(prev => ({ ...prev, [key]: { ...sel, isSelected: e.target.checked } }))
-                              }
+                              onChange={e => setSelections(prev => ({ ...prev, [key]: { ...sel, isSelected: e.target.checked } }))}
                             />
                           )}
                           <div>
                             <div style={{ fontWeight: 600 }}>
                               {it.name} {it.isOptional && <span className="badge">Optional</span>}
                             </div>
-                            {it.description && <div className="muted" style={{ fontSize: 12 }}>{it.description}</div>}
+                            {it.description && (
+                              <div className="muted" style={{ fontSize: 12 }}>
+                                {it.description}
+                              </div>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -319,9 +344,7 @@ export function PublicProposalPage({ token }: { token: string }) {
                         )}
                       </td>
                       <td style={{ textAlign: 'right' }}>{formatMoney(it.unitPriceMinor, proposal.currency)}</td>
-                      <td style={{ textAlign: 'right', paddingRight: 10, fontWeight: 600 }}>
-                        {excluded ? '—' : formatMoney(lineMinor, proposal.currency)}
-                      </td>
+                      <td style={{ textAlign: 'right', paddingRight: 10, fontWeight: 600 }}>{excluded ? '—' : formatMoney(lineMinor, proposal.currency)}</td>
                     </tr>
                   );
                 })}
@@ -362,7 +385,11 @@ export function PublicProposalPage({ token }: { token: string }) {
                     <span className="sp" />
                     <span className="badge">{m.durationLabel || m.dueDate || 'Milestone'}</span>
                   </div>
-                  {m.description && <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>{m.description}</p>}
+                  {m.description && (
+                    <p className="muted" style={{ margin: '4px 0 0', fontSize: 13 }}>
+                      {m.description}
+                    </p>
+                  )}
                   {m.deliverable && <div style={{ fontSize: 12, color: 'var(--accent)', marginTop: 4 }}>Deliverable: {m.deliverable}</div>}
                 </div>
               </div>
@@ -377,12 +404,18 @@ export function PublicProposalPage({ token }: { token: string }) {
         <section key={block.id} className="panel" style={{ padding: 24 }}>
           {block.heading && <h2 style={{ marginTop: 0, fontSize: 18 }}>{block.heading}</h2>}
           <div style={{ display: 'grid', gridTemplateColumns: `repeat(${block.columns ?? 2}, minmax(0, 1fr))`, gap: 12 }}>
-            {block.images.filter(im => im.url).map(im => (
-              <figure key={im.id} style={{ margin: 0, border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
-                <img src={im.url} alt={im.caption} style={{ width: '100%', height: 190, objectFit: 'cover', display: 'block' }} />
-                {im.caption && <figcaption className="muted" style={{ padding: '6px 10px', fontSize: 12 }}>{im.caption}</figcaption>}
-              </figure>
-            ))}
+            {block.images
+              .filter(im => im.url)
+              .map(im => (
+                <figure key={im.id} style={{ margin: 0, border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
+                  <img src={im.url} alt={im.caption} style={{ width: '100%', height: 190, objectFit: 'cover', display: 'block' }} />
+                  {im.caption && (
+                    <figcaption className="muted" style={{ padding: '6px 10px', fontSize: 12 }}>
+                      {im.caption}
+                    </figcaption>
+                  )}
+                </figure>
+              ))}
           </div>
         </section>
       );
@@ -480,7 +513,11 @@ export function PublicProposalPage({ token }: { token: string }) {
                 <div className="row" style={{ gap: 8, color: 'var(--red)', fontWeight: 700 }}>
                   <XCircle size={18} /> Proposal Declined
                 </div>
-                {proposal.declineReason && <p className="muted" style={{ marginBottom: 0 }}>{proposal.declineReason}</p>}
+                {proposal.declineReason && (
+                  <p className="muted" style={{ marginBottom: 0 }}>
+                    {proposal.declineReason}
+                  </p>
+                )}
               </div>
             ) : (
               <form className="col" style={{ gap: 14 }} onSubmit={handleAccept}>
@@ -553,7 +590,14 @@ export function PublicProposalPage({ token }: { token: string }) {
                 <input className="input grow" placeholder="Your name" value={cName} onChange={e => setCName(e.target.value)} required />
                 <input className="input grow" type="email" placeholder="Your email" value={cEmail} onChange={e => setCEmail(e.target.value)} />
               </div>
-              <textarea className="input" rows={2} placeholder="Ask a question about scope or pricing…" value={cBody} onChange={e => setCBody(e.target.value)} required />
+              <textarea
+                className="input"
+                rows={2}
+                placeholder="Ask a question about scope or pricing…"
+                value={cBody}
+                onChange={e => setCBody(e.target.value)}
+                required
+              />
               <div>
                 <button type="submit" className="btn btn-secondary btn-sm" disabled={busy}>
                   Post comment

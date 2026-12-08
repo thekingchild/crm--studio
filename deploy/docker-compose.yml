@@ -1,6 +1,7 @@
 # =====================================================================
 # CRM Studio — Single-Deployment Docker Compose (Coolify & Easypanel Ready)
 # Exposes only `web` (port 80) which reverse-proxies /api, /health, and /mcp.
+# Optional automated nightly DB backup: docker compose --profile backups up -d
 # =====================================================================
 services:
   web:
@@ -13,6 +14,12 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1/ || exit 1']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - crm_internal
 
@@ -23,6 +30,7 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: production
+      LOG_FORMAT: ${LOG_FORMAT:-json}
       APP_NAME: ${APP_NAME:-CRM Studio}
       APP_URL: ${APP_URL:-http://localhost:8080}
       API_PORT: 4000
@@ -43,7 +51,7 @@ services:
       redis:
         condition: service_healthy
       gotenberg:
-        condition: service_started
+        condition: service_healthy
     healthcheck:
       test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:4000/health/live || exit 1']
       interval: 15s
@@ -60,6 +68,8 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: production
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      APP_URL: http://api:4000
       DATABASE_URL: postgresql://${POSTGRES_USER:-crmstudio}:${POSTGRES_PASSWORD:-changeme_db_password}@postgres:5432/${POSTGRES_DB:-crmstudio}
       REDIS_URL: redis://redis:6379
       GOTENBERG_URL: http://gotenberg:3000
@@ -74,7 +84,7 @@ services:
       redis:
         condition: service_healthy
       gotenberg:
-        condition: service_started
+        condition: service_healthy
     networks:
       - crm_internal
 
@@ -87,6 +97,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme_db_password}
     volumes:
       - pg_data:/var/lib/postgresql/data
+      - pg_backups:/backups
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-crmstudio} -d ${POSTGRES_DB:-crmstudio}']
       interval: 10s
@@ -98,7 +109,7 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ['redis-server', '--appendonly', 'yes']
+    command: ['redis-server', '--appendonly', 'yes', '--maxmemory-policy', 'noeviction']
     volumes:
       - redis_data:/data
     healthcheck:
@@ -116,11 +127,45 @@ services:
       - 'gotenberg'
       - '--chromium-disable-javascript=false'
       - '--api-timeout=30s'
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:3000/health || exit 1']
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - crm_internal
+
+  pg_backup:
+    image: postgres:16-alpine
+    profiles: ['backups']
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: ${POSTGRES_USER:-crmstudio}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-changeme_db_password}
+      PGDATABASE: ${POSTGRES_DB:-crmstudio}
+      BACKUP_DIR: /backups
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    volumes:
+      - pg_backups:/backups
+      - ./scripts/backup-postgres.sh:/usr/local/bin/backup-postgres.sh:ro
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        echo "0 3 * * * /usr/local/bin/backup-postgres.sh >> /var/log/pg-backup.log 2>&1" | crontab -
+        crond -f -l 2
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks:
       - crm_internal
 
 volumes:
   pg_data:
+  pg_backups:
   redis_data:
   uploads_data:
 

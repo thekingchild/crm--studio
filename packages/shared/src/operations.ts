@@ -255,7 +255,8 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     name: 'Invoice Issued (WhatsApp)',
     subject: '',
     bodyHtml: '',
-    bodyText: 'Hello {{contact_name}}, invoice {{document_number}} for {{amount_formatted}} (due {{due_date}}) from {{workspace_name}} is ready. View & pay: {{public_url}}',
+    bodyText:
+      'Hello {{contact_name}}, invoice {{document_number}} for {{amount_formatted}} (due {{due_date}}) from {{workspace_name}} is ready. View & pay: {{public_url}}',
     whatsappTemplateName: 'crm_invoice_sent',
     whatsappLanguage: 'en_US',
     whatsappCtaLabel: 'View & Pay Invoice',
@@ -280,7 +281,8 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     name: 'Invoice Overdue Reminder (WhatsApp)',
     subject: '',
     bodyHtml: '',
-    bodyText: 'Hi {{contact_name}}, invoice {{document_number}} ({{balance_due_formatted}}) is {{days_overdue}} day(s) overdue. Please settle via {{public_url}}',
+    bodyText:
+      'Hi {{contact_name}}, invoice {{document_number}} ({{balance_due_formatted}}) is {{days_overdue}} day(s) overdue. Please settle via {{public_url}}',
     whatsappTemplateName: 'crm_invoice_overdue',
     whatsappLanguage: 'en_US',
     whatsappCtaLabel: 'View & Pay Invoice',
