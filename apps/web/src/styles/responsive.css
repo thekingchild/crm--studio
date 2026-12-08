@@ -23,6 +23,7 @@
     left: 0;
     top: 0;
     bottom: 0;
+    height: 100dvh;
     width: 280px;
     z-index: 70;
     transform: translateX(-100%);
@@ -201,6 +202,10 @@
   .modal {
     max-height: 92vh;
     border-radius: 14px 14px 0 0;
+    border-bottom: 0;
+  }
+  .content {
+    padding-bottom: 64px;
   }
   .opts,
   .tmpls {

@@ -1,6 +1,7 @@
 /* ============================================================
    SHELL: SIDEBAR / TOPBAR
    ============================================================ */
+#root,
 #app {
   height: 100%;
 }
@@ -8,6 +9,8 @@
   display: grid;
   grid-template-columns: var(--side-w) minmax(0, 1fr);
   height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 .shell.collapsed {
   grid-template-columns: 52px minmax(0, 1fr);

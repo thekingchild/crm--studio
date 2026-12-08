@@ -37,8 +37,9 @@ import {
   TrendingUp,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { APP_NAME, PROJECT_STATUS_META } from '@crm-studio/shared';
 import { Avatar, DynamicIcon, projectColorHex, ToastProvider } from './components/ui.js';
 import { AuthProvider, useAuth } from './features/auth/AuthContext.js';
@@ -129,6 +130,7 @@ function WorkspaceShell({
   const [drawerTaskId, setDrawerTaskId] = useState<string | null>(null);
   const [modal, setModal] = useState<ActiveModal>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const contentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -139,6 +141,9 @@ function WorkspaceShell({
         setPaletteOpen(false);
         setDrawerTaskId(null);
         setModal(null);
+        setMobileNav(false);
+        const openScrim = document.querySelector<HTMLElement>('.modal-wrap > .scrim');
+        if (openScrim) openScrim.click();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -157,6 +162,9 @@ function WorkspaceShell({
   function go(route: string, params: Record<string, string> = {}) {
     setNav({ route, params });
     setMobileNav(false);
+    if (contentRef.current) {
+      contentRef.current.scrollTop = 0;
+    }
   }
 
   const currentProject = nav.route === 'project' ? data?.projects.find(p => p.id === nav.params.id) : null;
@@ -176,6 +184,11 @@ function WorkspaceShell({
             {!collapsed && (
               <button type="button" className="ibtn ibtn-sm hide-m" onClick={() => setCollapsed(true)} aria-label="Collapse sidebar">
                 <PanelLeft size={15} />
+              </button>
+            )}
+            {mobileNav && (
+              <button type="button" className="ibtn ibtn-sm" onClick={() => setMobileNav(false)} aria-label="Close menu">
+                <X size={15} />
               </button>
             )}
           </div>
@@ -308,7 +321,15 @@ function WorkspaceShell({
               <span>Projects</span>
               <span className="sp" />
               {can('projects:write') && (
-                <button type="button" className="ibtn ibtn-xs" onClick={() => setModal({ type: 'newProject' })} aria-label="New project">
+                <button
+                  type="button"
+                  className="ibtn ibtn-xs"
+                  onClick={() => {
+                    setMobileNav(false);
+                    setModal({ type: 'newProject' });
+                  }}
+                  aria-label="New project"
+                >
                   <Plus size={14} />
                 </button>
               )}
@@ -453,7 +474,7 @@ function WorkspaceShell({
             )}
           </button>
           {can('tasks:write') && (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setModal({ type: 'newTask' })}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setModal({ type: 'newTask' })} aria-label="New task">
               <Plus size={14} />
               <span className="hide-m">New</span>
             </button>
@@ -463,7 +484,7 @@ function WorkspaceShell({
           </button>
         </header>
 
-        <div className="content">
+        <div className="content" ref={contentRef}>
           {bootQuery.isLoading || !data ? (
             <div className="page">
               <div className="panel" style={{ padding: 24 }}>
@@ -479,12 +500,10 @@ function WorkspaceShell({
               {nav.route === 'tasks' && <AllTasksPage data={data} onOpenTask={setDrawerTaskId} onOpenModal={setModal} />}
               {nav.route === 'calendar' && (
                 <div className="page flush">
-                  <div className="page" style={{ paddingBottom: 12 }}>
-                    <div className="ph" style={{ marginBottom: 0 }}>
-                      <div>
-                        <h1>Workspace Calendar</h1>
-                        <p>All scheduled tasks across active projects</p>
-                      </div>
+                  <div className="ph">
+                    <div>
+                      <h1>Workspace Calendar</h1>
+                      <p>All scheduled tasks across active projects</p>
                     </div>
                   </div>
                   <CalendarView tasks={activeTasks} onOpenTask={setDrawerTaskId} />
@@ -492,12 +511,10 @@ function WorkspaceShell({
               )}
               {nav.route === 'timeline' && (
                 <div className="page flush">
-                  <div className="page" style={{ paddingBottom: 12 }}>
-                    <div className="ph" style={{ marginBottom: 0 }}>
-                      <div>
-                        <h1>Workspace Timeline</h1>
-                        <p>Gantt schedule across active projects</p>
-                      </div>
+                  <div className="ph">
+                    <div>
+                      <h1>Workspace Timeline</h1>
+                      <p>Gantt schedule across active projects</p>
                     </div>
                   </div>
                   <TimelineView tasks={activeTasks} onOpenTask={setDrawerTaskId} />

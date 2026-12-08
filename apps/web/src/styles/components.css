@@ -455,6 +455,7 @@
   color: var(--text-2);
   position: relative;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: color var(--dur);
 }
 .tab:hover {

@@ -97,6 +97,20 @@ import {
 
 export class DrizzleBillingStore implements BillingStore {
   private offlineMethodsProvider: ((workspaceId: string, currency: string) => Promise<OfflinePaymentMethodDto[]>) | null = null;
+  private readonly seedInFlight = new Map<string, Promise<void>>();
+
+  private async runSeedOnce(key: string, fn: () => Promise<void>): Promise<void> {
+    const existing = this.seedInFlight.get(key);
+    if (existing) {
+      await existing;
+      return;
+    }
+    const task = fn().finally(() => {
+      this.seedInFlight.delete(key);
+    });
+    this.seedInFlight.set(key, task);
+    await task;
+  }
 
   constructor(
     private readonly db: DbClient,
@@ -480,14 +494,34 @@ export class DrizzleBillingStore implements BillingStore {
   // --- 3.2 Taxes, Currencies, Catalog ---
 
   async listTaxRates(workspaceId: string): Promise<TaxRateDto[]> {
-    let rows = await this.db.select().from(taxRates).where(eq(taxRates.workspaceId, workspaceId)).orderBy(asc(taxRates.name));
+    let rows = await this.db.select().from(taxRates).where(eq(taxRates.workspaceId, workspaceId)).orderBy(asc(taxRates.name), asc(taxRates.createdAt));
     if (rows.length === 0) {
-      rows = await this.db
-        .insert(taxRates)
-        .values(DEFAULT_TAX_RATES.map(t => ({ workspaceId, ...t, isActive: true })))
-        .returning();
+      await this.runSeedOnce(`taxes:${workspaceId}`, async () => {
+        const recheck = await this.db.select({ id: taxRates.id }).from(taxRates).where(eq(taxRates.workspaceId, workspaceId)).limit(1);
+        if (recheck.length === 0) {
+          await this.db.insert(taxRates).values(DEFAULT_TAX_RATES.map(t => ({ workspaceId, ...t, isActive: true })));
+        }
+      });
+      rows = await this.db.select().from(taxRates).where(eq(taxRates.workspaceId, workspaceId)).orderBy(asc(taxRates.name), asc(taxRates.createdAt));
     }
-    return rows.map(r => ({
+
+    // Deduplicate identical default tax rows caused by prior concurrent requests
+    const seen = new Set<string>();
+    const duplicateIds: string[] = [];
+    const uniqueRows = rows.filter(r => {
+      const sig = `${r.code.toUpperCase()}:${r.name.toLowerCase()}:${r.rateBps}:${r.taxType}`;
+      if (seen.has(sig)) {
+        duplicateIds.push(r.id);
+        return false;
+      }
+      seen.add(sig);
+      return true;
+    });
+    if (duplicateIds.length > 0) {
+      await this.db.delete(taxRates).where(and(eq(taxRates.workspaceId, workspaceId), inArray(taxRates.id, duplicateIds)));
+    }
+
+    return uniqueRows.map(r => ({
       id: r.id,
       name: r.name,
       code: r.code,
@@ -576,12 +610,26 @@ export class DrizzleBillingStore implements BillingStore {
       .where(eq(workspaceCurrencies.workspaceId, workspaceId))
       .orderBy(desc(workspaceCurrencies.isBase), asc(workspaceCurrencies.code));
     if (rows.length === 0) {
-      const ws = await this.getWorkspaceRow(workspaceId);
-      const defaults = getDefaultCurrenciesForWorkspace(ws?.defaultCurrency ?? 'NGN');
+      await this.runSeedOnce(`currencies:${workspaceId}`, async () => {
+        const recheck = await this.db
+          .select({ id: workspaceCurrencies.id })
+          .from(workspaceCurrencies)
+          .where(eq(workspaceCurrencies.workspaceId, workspaceId))
+          .limit(1);
+        if (recheck.length === 0) {
+          const ws = await this.getWorkspaceRow(workspaceId);
+          const defaults = getDefaultCurrenciesForWorkspace(ws?.defaultCurrency ?? 'NGN');
+          await this.db
+            .insert(workspaceCurrencies)
+            .values(defaults.map(c => ({ workspaceId, ...c })))
+            .onConflictDoNothing();
+        }
+      });
       rows = await this.db
-        .insert(workspaceCurrencies)
-        .values(defaults.map(c => ({ workspaceId, ...c })))
-        .returning();
+        .select()
+        .from(workspaceCurrencies)
+        .where(eq(workspaceCurrencies.workspaceId, workspaceId))
+        .orderBy(desc(workspaceCurrencies.isBase), asc(workspaceCurrencies.code));
     }
     return rows.map(r => ({
       id: r.id,
@@ -673,20 +721,23 @@ export class DrizzleBillingStore implements BillingStore {
   async listCatalogItems(workspaceId: string): Promise<CatalogItemDto[]> {
     let rows = await this.db.select().from(catalogItems).where(eq(catalogItems.workspaceId, workspaceId)).orderBy(desc(catalogItems.createdAt));
     if (rows.length === 0) {
-      const [ws, taxes] = await Promise.all([this.getWorkspaceRow(workspaceId), this.listTaxRates(workspaceId)]);
-      const defTax = taxes.find(t => t.isDefault);
-      rows = await this.db
-        .insert(catalogItems)
-        .values(
-          DEFAULT_CATALOG_ITEMS.map(item => ({
-            workspaceId,
-            ...item,
-            currency: ws?.defaultCurrency ?? 'NGN',
-            defaultTaxRateIdsJson: defTax ? [defTax.id] : [],
-            isActive: true,
-          })),
-        )
-        .returning();
+      await this.runSeedOnce(`catalog:${workspaceId}`, async () => {
+        const recheck = await this.db.select({ id: catalogItems.id }).from(catalogItems).where(eq(catalogItems.workspaceId, workspaceId)).limit(1);
+        if (recheck.length === 0) {
+          const [ws, taxes] = await Promise.all([this.getWorkspaceRow(workspaceId), this.listTaxRates(workspaceId)]);
+          const defTax = taxes.find(t => t.isDefault);
+          await this.db.insert(catalogItems).values(
+            DEFAULT_CATALOG_ITEMS.map(item => ({
+              workspaceId,
+              ...item,
+              currency: ws?.defaultCurrency ?? 'NGN',
+              defaultTaxRateIdsJson: defTax ? [defTax.id] : [],
+              isActive: true,
+            })),
+          );
+        }
+      });
+      rows = await this.db.select().from(catalogItems).where(eq(catalogItems.workspaceId, workspaceId)).orderBy(desc(catalogItems.createdAt));
     }
     return rows.map(r => ({
       id: r.id,

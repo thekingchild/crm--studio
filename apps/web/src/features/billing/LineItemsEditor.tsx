@@ -241,23 +241,25 @@ export function LineItemsEditor({
             <div className="row" style={{ gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
               <input
                 className="input grow"
-                style={{ height: 28, fontSize: 12 }}
+                style={{ height: 30, fontSize: 12.5, minWidth: 220 }}
                 placeholder="Optional description / deliverables…"
                 value={row.description}
                 onChange={e => updateRow(row.key, { description: e.target.value })}
               />
-              {taxes.map(t => (
-                <label key={t.id} className="row" style={{ gap: 4, fontSize: 11.5, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={row.taxRateIds.includes(t.id)} onChange={() => toggleTax(row.key, t.id)} />
-                  <span>{t.name}</span>
-                </label>
-              ))}
-              {allowOptional && (
-                <label className="row" style={{ gap: 4, fontSize: 11.5, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={row.isOptional} onChange={e => updateRow(row.key, { isOptional: e.target.checked })} />
-                  <span>Optional add-on</span>
-                </label>
-              )}
+              <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
+                {taxes.map(t => (
+                  <label key={t.id} className="row" style={{ gap: 4, fontSize: 11.5, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                    <input type="checkbox" checked={row.taxRateIds.includes(t.id)} onChange={() => toggleTax(row.key, t.id)} />
+                    <span>{t.name}</span>
+                  </label>
+                ))}
+                {allowOptional && (
+                  <label className="row" style={{ gap: 4, fontSize: 11.5, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                    <input type="checkbox" checked={row.isOptional} onChange={e => updateRow(row.key, { isOptional: e.target.checked })} />
+                    <span>Optional add-on</span>
+                  </label>
+                )}
+              </div>
             </div>
           </div>
         ))}

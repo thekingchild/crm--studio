@@ -104,19 +104,51 @@
 }
 .grp {
   display: flex;
+  flex-direction: column;
+  margin-top: 12px;
+}
+.grp-h {
+  display: flex;
   align-items: center;
   gap: 8px;
   height: 36px;
-  padding: 0 8px 0 22px;
-  margin-top: 10px;
+  padding: 0 8px;
   font-size: var(--fs-sm);
   font-weight: 600;
   border-bottom: 1px solid var(--border);
   user-select: none;
 }
+.grp-h .ct,
 .grp .cnt {
   color: var(--text-3);
   font-weight: 500;
+  font-size: var(--fs-xs);
+}
+.grp-b {
+  display: flex;
+  flex-direction: column;
+}
+.grp-b .trow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.grp-b .trow .k {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+.grp-b .trow .tt {
+  font-size: var(--fs);
+  min-width: 0;
+}
+.grp-b .trow .tt.done {
+  color: var(--text-3);
+  text-decoration: line-through;
 }
 .grp .ibtn {
   opacity: 0.6;
@@ -267,5 +299,5 @@
 /* List rows start with an 18px drag handle + 30px checkbox column; pulling the wrapper left by
    the handle+cell inset puts the checkbox (and group chevrons) exactly on the shared gutter. */
 .list-wrap {
-  padding: 0 var(--gutter) 90px calc(var(--gutter) - 26px);
+  padding: 0 var(--gutter) 48px;
 }

@@ -124,34 +124,32 @@ export function LeadsPage({
 
   return (
     <div className="page flush">
-      <div className="page" style={{ paddingBottom: 14 }}>
-        <div className="ph" style={{ marginBottom: 0 }}>
-          <div>
-            <h1>{pipeline.name}</h1>
-            <p>
-              {leads.length} leads · Open pipeline value: <strong>{formatMoney(totalPipelineMinor, defaultCurrency)}</strong>
-            </p>
+      <div className="ph">
+        <div>
+          <h1>{pipeline.name}</h1>
+          <p>
+            {leads.length} leads · Open pipeline value: <strong>{formatMoney(totalPipelineMinor, defaultCurrency)}</strong>
+          </p>
+        </div>
+        <div className="acts">
+          <div className="seg">
+            <button type="button" className={view === 'kanban' ? 'on' : ''} onClick={() => setView('kanban')}>
+              Kanban
+            </button>
+            <button type="button" className={view === 'table' ? 'on' : ''} onClick={() => setView('table')}>
+              Table
+            </button>
           </div>
-          <div className="acts">
-            <div className="seg">
-              <button type="button" className={view === 'kanban' ? 'on' : ''} onClick={() => setView('kanban')}>
-                Kanban
+          {can('leads:write') && (
+            <>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowWebForms(true)}>
+                <Code2 size={14} /> Web-to-Lead ({forms.length})
               </button>
-              <button type="button" className={view === 'table' ? 'on' : ''} onClick={() => setView('table')}>
-                Table
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowNewLead(true)}>
+                <Plus size={14} /> New lead
               </button>
-            </div>
-            {can('leads:write') && (
-              <>
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowWebForms(true)}>
-                  <Code2 size={14} /> Web-to-Lead ({forms.length})
-                </button>
-                <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowNewLead(true)}>
-                  <Plus size={14} /> New lead
-                </button>
-              </>
-            )}
-          </div>
+            </>
+          )}
         </div>
       </div>
 

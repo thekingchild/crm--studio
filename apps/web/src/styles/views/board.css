@@ -1,6 +1,14 @@
 /* ============================================================
    KANBAN
    ============================================================ */
+.board-wrap {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  overflow-x: auto;
+}
 .board {
   display: flex;
   gap: 12px;
@@ -48,9 +56,14 @@
   font-size: var(--fs-sm);
   font-weight: 600;
 }
-.bcol-h .cnt {
+.bcol-h .cnt,
+.bcol-h .ct {
   color: var(--text-3);
   font-weight: 500;
+  font-size: var(--fs-xs);
+}
+.bcol-t {
+  font-weight: 600;
 }
 .bcol-h .acts {
   margin-left: auto;
@@ -71,10 +84,12 @@
   min-height: 60px;
   flex: 1;
 }
-.bcol.over {
+.bcol.over,
+.bcol.drop-over {
   background: color-mix(in srgb, var(--accent) 6%, var(--sunken));
   border-color: var(--accent-line);
 }
+.bcol-b .card,
 .kcard {
   background: var(--surface);
   border-radius: var(--r);
@@ -89,10 +104,30 @@
     box-shadow var(--dur),
     transform var(--dur);
 }
+.bcol-b .card:hover,
 .kcard:hover {
   box-shadow:
     0 2px 6px -2px rgba(0, 0, 0, 0.08),
     0 0 0 1px var(--border-strong);
+}
+.bcol-b .card .ctitle {
+  font-size: var(--fs);
+  line-height: 1.4;
+  font-weight: 450;
+  word-wrap: break-word;
+}
+.bcol-b .card .cfoot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+.bcol-b .card .k {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-3);
 }
 .kcard.dragging {
   opacity: 0.35;

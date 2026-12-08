@@ -287,8 +287,8 @@ export function NotificationSettingsSection() {
   return (
     <div className="col" style={{ gap: 14 }}>
       <div>
-        <h2 style={{ margin: '0 0 4px', fontSize: 17 }}>Email Engine &amp; Meta WhatsApp Cloud API</h2>
-        <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+        <h1>Email Engine &amp; Meta WhatsApp Cloud API</h1>
+        <p className="lead" style={{ marginBottom: 8 }}>
           Event-driven notification dispatcher with AES-256-GCM encrypted credentials, automatic PDF attachments, live merge-tag templates, and Meta
           delivery/read webhooks.
         </p>

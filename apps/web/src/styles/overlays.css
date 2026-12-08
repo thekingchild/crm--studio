@@ -21,14 +21,17 @@
   overflow-y: auto;
 }
 .modal {
+  position: relative;
+  z-index: 62;
   width: 100%;
   max-width: 560px;
   background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 12px;
   box-shadow: var(--shadow-pop);
   display: flex;
   flex-direction: column;
-  max-height: 80vh;
+  max-height: 86vh;
 }
 .modal.enter {
   animation: modalIn 0.26s var(--ease) both;
@@ -616,6 +619,19 @@
   background: var(--surface-2);
 }
 
+.pal {
+  position: relative;
+  z-index: 62;
+  width: min(640px, calc(100vw - 32px));
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  max-height: 75vh;
+}
 .palette {
   position: fixed;
   top: 12vh;

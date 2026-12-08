@@ -160,6 +160,10 @@ function slugify(input: string): string {
   );
 }
 
+function isUuid(v: string | null | undefined): boolean {
+  return Boolean(v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v));
+}
+
 export class DrizzlePmStore implements PmStore {
   constructor(private readonly db: DbClient) {}
 
@@ -193,12 +197,14 @@ export class DrizzlePmStore implements PmStore {
       this.db.select().from(taskComments).where(eq(taskComments.workspaceId, workspaceId)),
       this.db.select().from(files).where(eq(files.workspaceId, workspaceId)).orderBy(desc(files.createdAt)),
       this.db.select().from(activityLogs).where(eq(activityLogs.workspaceId, workspaceId)).orderBy(desc(activityLogs.createdAt)).limit(60),
-      this.db
-        .select()
-        .from(notifications)
-        .where(and(eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, userId)))
-        .orderBy(desc(notifications.createdAt))
-        .limit(50),
+      isUuid(userId)
+        ? this.db
+            .select()
+            .from(notifications)
+            .where(and(eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, userId)))
+            .orderBy(desc(notifications.createdAt))
+            .limit(50)
+        : Promise.resolve([]),
     ]);
 
     if (!ws) throw new Error('Workspace not found');
