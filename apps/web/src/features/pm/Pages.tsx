@@ -1,0 +1,1045 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Activity,
+  Archive,
+  Bell,
+  Building2,
+  Check,
+  CheckCircle2,
+  CreditCard,
+  FolderKanban,
+  Inbox,
+  KeyRound,
+  ListChecks,
+  MessageCircle,
+  Monitor,
+  Moon,
+  Palette,
+  Plus,
+  Receipt,
+  RotateCcw,
+  Shield,
+  ShieldCheck,
+  Star,
+  Sun,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import { useState, type FormEvent } from 'react';
+import { CURRENCY_META, formatDocumentNumber, formatMoney, type WorkspaceBootstrapPayload } from '@crm-studio/shared';
+import {
+  Avatar,
+  AvatarStack,
+  DueBadge,
+  EmptyState,
+  formatRelativeTime,
+  PriorityIcon,
+  ProgressBar,
+  ProjectIcon,
+  ProjectStatusBadge,
+  StatusIcon,
+  useToast,
+} from '../../components/ui.js';
+import { apiFetch } from '../../lib/api.js';
+import { useAuth } from '../auth/AuthContext.js';
+import type { ActiveModal } from './Modals.js';
+import { ListView, TableView } from './ProjectViews.js';
+import { BOOTSTRAP_KEY, usePmMutations } from './useWorkspace.js';
+
+export const ACCENT_SWATCHES = [
+  { key: 'indigo', label: 'Indigo', l: '#4b5bd6', d: '#8e9af3' },
+  { key: 'blue', label: 'Blue', l: '#2f6cd4', d: '#7ba7f2' },
+  { key: 'violet', label: 'Violet', l: '#7348cc', d: '#ad8ff0' },
+  { key: 'teal', label: 'Teal', l: '#1a7f7a', d: '#5ec7c0' },
+  { key: 'rose', label: 'Rose', l: '#b93d68', d: '#eb83a5' },
+  { key: 'graphite', label: 'Graphite', l: '#34332f', d: '#c9c6be' },
+] as const;
+
+export type AccentKey = (typeof ACCENT_SWATCHES)[number]['key'];
+export type ThemeMode = 'light' | 'dark' | 'system';
+
+export function HomePage({
+  data,
+  onNavigate,
+  onOpenTask,
+  onOpenModal,
+}: {
+  data: WorkspaceBootstrapPayload;
+  onNavigate: (route: string, params?: Record<string, string>) => void;
+  onOpenTask: (id: string) => void;
+  onOpenModal: (m: ActiveModal) => void;
+}) {
+  const { session } = useAuth();
+  const meId = session?.user.id;
+  const activeProjects = data.projects.filter(p => !p.isArchived);
+  const activeTasks = data.tasks.filter(t => !t.isArchived);
+  const myOpenTasks = activeTasks.filter(t => t.assigneeId === meId && t.status !== 'done');
+  const completedCount = activeTasks.filter(t => t.status === 'done').length;
+  const memberMap = new Map(data.members.map(m => [m.id, m]));
+
+  return (
+    <div className="page">
+      <div className="ph">
+        <div>
+          <h1>Good day, {session?.user.name.split(' ')[0]}</h1>
+          <p>
+            {myOpenTasks.length} open tasks assigned to you · {activeProjects.length} active projects in {data.workspace.name}.
+          </p>
+        </div>
+        <div className="acts">
+          <button type="button" className="btn btn-secondary" onClick={() => onOpenModal({ type: 'newProject' })}>
+            <Plus size={14} /> New project
+          </button>
+          <button type="button" className="btn btn-primary" onClick={() => onOpenModal({ type: 'newTask' })}>
+            <Plus size={14} /> New task
+          </button>
+        </div>
+      </div>
+
+      <div className="stats" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12, marginBottom: 18 }}>
+        <div className="panel stat" style={{ padding: 14 }}>
+          <div className="faint" style={{ fontSize: 12 }}>
+            Active projects
+          </div>
+          <div className="v" style={{ fontSize: 24, fontWeight: 600, marginTop: 4 }}>
+            {activeProjects.length}
+          </div>
+        </div>
+        <div className="panel stat" style={{ padding: 14 }}>
+          <div className="faint" style={{ fontSize: 12 }}>
+            Open tasks
+          </div>
+          <div className="v" style={{ fontSize: 24, fontWeight: 600, marginTop: 4 }}>
+            {activeTasks.filter(t => t.status !== 'done').length}
+          </div>
+        </div>
+        <div className="panel stat" style={{ padding: 14 }}>
+          <div className="faint" style={{ fontSize: 12 }}>
+            Assigned to me
+          </div>
+          <div className="v" style={{ fontSize: 24, fontWeight: 600, marginTop: 4 }}>
+            {myOpenTasks.length}
+          </div>
+        </div>
+        <div className="panel stat" style={{ padding: 14 }}>
+          <div className="faint" style={{ fontSize: 12 }}>
+            Completed tasks
+          </div>
+          <div className="v" style={{ fontSize: 24, fontWeight: 600, marginTop: 4 }}>
+            {completedCount}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid2">
+        <div className="stack">
+          <section className="panel">
+            <div className="panel-h">
+              <h2>My upcoming tasks</h2>
+              <button type="button" className="link" style={{ fontSize: 12 }} onClick={() => onNavigate('mytasks')}>
+                View all
+              </button>
+            </div>
+            {myOpenTasks.length === 0 ? (
+              <div className="panel-b muted">You&apos;re all caught up.</div>
+            ) : (
+              myOpenTasks.slice(0, 6).map(t => (
+                <div key={t.id} className="mini" onClick={() => onOpenTask(t.id)} role="button" tabIndex={0}>
+                  <StatusIcon status={t.status} size={14} />
+                  <span className="k">{t.key}</span>
+                  <span className="tt trunc">{t.title}</span>
+                  <span className="sp" />
+                  <PriorityIcon priority={t.priority} size={13} />
+                  <DueBadge dueDate={t.dueDate} />
+                </div>
+              ))
+            )}
+          </section>
+
+          <section className="panel">
+            <div className="panel-h">
+              <h2>Active projects</h2>
+              <button type="button" className="link" style={{ fontSize: 12 }} onClick={() => onNavigate('projects')}>
+                All projects
+              </button>
+            </div>
+            {activeProjects.length === 0 ? (
+              <div className="panel-b muted">No projects yet. Create one to get started.</div>
+            ) : (
+              activeProjects.slice(0, 5).map(p => {
+                const pts = activeTasks.filter(t => t.projectId === p.id);
+                const pct = pts.length ? Math.round((pts.filter(t => t.status === 'done').length / pts.length) * 100) : 0;
+                return (
+                  <div key={p.id} className="mini" onClick={() => onNavigate('project', { id: p.id, tab: 'board' })} role="button" tabIndex={0}>
+                    <ProjectIcon project={p} />
+                    <span className="tt trunc">{p.name}</span>
+                    <ProjectStatusBadge status={p.status} />
+                    <div className="row" style={{ width: 96 }}>
+                      <ProgressBar value={pct} />
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </section>
+        </div>
+
+        <section className="panel" style={{ alignSelf: 'start' }}>
+          <div className="panel-h">
+            <h2>Recent activity</h2>
+            <button type="button" className="link" style={{ fontSize: 12 }} onClick={() => onNavigate('activity')}>
+              Full log
+            </button>
+          </div>
+          <div className="panel-b col" style={{ gap: 10 }}>
+            {data.activity.length === 0 ? (
+              <span className="muted">No activity recorded yet.</span>
+            ) : (
+              data.activity.slice(0, 8).map(a => {
+                const actor = a.actorId ? memberMap.get(a.actorId) : null;
+                return (
+                  <div key={a.id} className="row" style={{ gap: 10, fontSize: 13 }}>
+                    <Avatar member={actor} sizeClass="xs" />
+                    <span className="grow">
+                      <strong>{actor?.name ?? 'System'}</strong> {a.verb} {typeof a.metadataJson.key === 'string' && <code>{a.metadataJson.key}</code>}{' '}
+                      {typeof a.metadataJson.name === 'string' && a.metadataJson.name}
+                    </span>
+                    <span className="faint" style={{ fontSize: 11.5 }}>
+                      {formatRelativeTime(a.createdAt)}
+                    </span>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+export function InboxPage({ data }: { data: WorkspaceBootstrapPayload }) {
+  const mut = usePmMutations();
+  const [onlyUnread, setOnlyUnread] = useState(false);
+  const items = onlyUnread ? data.notifications.filter(n => !n.isRead) : data.notifications;
+
+  return (
+    <div className="page">
+      <div className="ph">
+        <div>
+          <h1>Inbox</h1>
+          <p>{data.notifications.filter(n => !n.isRead).length} unread notifications</p>
+        </div>
+        <div className="acts">
+          <div className="seg">
+            <button type="button" className={!onlyUnread ? 'on' : ''} onClick={() => setOnlyUnread(false)}>
+              All
+            </button>
+            <button type="button" className={onlyUnread ? 'on' : ''} onClick={() => setOnlyUnread(true)}>
+              Unread
+            </button>
+          </div>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => mut.markAllNotifsRead.mutate()}>
+            Mark all read
+          </button>
+        </div>
+      </div>
+
+      <section className="panel">
+        {items.length === 0 ? (
+          <EmptyState icon={<Inbox size={20} />} title="Inbox zero" text="Task assignments, comments, and invoice alerts will land here." />
+        ) : (
+          items.map(n => (
+            <div
+              key={n.id}
+              className="mini"
+              style={{ opacity: n.isRead ? 0.65 : 1, padding: '12px 16px' }}
+              onClick={() => !n.isRead && mut.markNotifRead.mutate(n.id)}
+              role="button"
+              tabIndex={0}
+            >
+              <Bell size={15} />
+              <div className="col grow" style={{ gap: 2 }}>
+                <strong style={{ fontWeight: n.isRead ? 500 : 600 }}>{n.title}</strong>
+                {n.body && (
+                  <span className="muted" style={{ fontSize: 12.5 }}>
+                    {n.body}
+                  </span>
+                )}
+              </div>
+              {!n.isRead && <span className="badge">Unread</span>}
+              <span className="faint" style={{ fontSize: 12 }}>
+                {formatRelativeTime(n.createdAt)}
+              </span>
+            </div>
+          ))
+        )}
+      </section>
+    </div>
+  );
+}
+
+export function MyTasksPage({
+  data,
+  onOpenTask,
+  onOpenModal,
+}: {
+  data: WorkspaceBootstrapPayload;
+  onOpenTask: (id: string) => void;
+  onOpenModal: (m: ActiveModal) => void;
+}) {
+  const { session } = useAuth();
+  const [view, setView] = useState<'list' | 'table'>('list');
+  const myTasks = data.tasks.filter(t => !t.isArchived && t.assigneeId === session?.user.id);
+
+  return (
+    <div className="page flush">
+      <div className="page" style={{ paddingBottom: 12 }}>
+        <div className="ph" style={{ marginBottom: 0 }}>
+          <div>
+            <h1>My Tasks</h1>
+            <p>{myTasks.length} tasks assigned to you across all projects</p>
+          </div>
+          <div className="acts">
+            <div className="seg">
+              <button type="button" className={view === 'list' ? 'on' : ''} onClick={() => setView('list')}>
+                List
+              </button>
+              <button type="button" className={view === 'table' ? 'on' : ''} onClick={() => setView('table')}>
+                Table
+              </button>
+            </div>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => onOpenModal({ type: 'newTask' })}>
+              <Plus size={13} /> New task
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {myTasks.length === 0 ? (
+        <EmptyState icon={<CheckCircle2 size={20} />} title="No tasks assigned to you" text="Create a task or assign one from any project board." />
+      ) : view === 'list' ? (
+        <ListView tasks={myTasks} data={data} onOpenTask={onOpenTask} />
+      ) : (
+        <TableView tasks={myTasks} data={data} onOpenTask={onOpenTask} />
+      )}
+    </div>
+  );
+}
+
+export function AllTasksPage({
+  data,
+  onOpenTask,
+  onOpenModal,
+}: {
+  data: WorkspaceBootstrapPayload;
+  onOpenTask: (id: string) => void;
+  onOpenModal: (m: ActiveModal) => void;
+}) {
+  const [q, setQ] = useState('');
+  const tasks = data.tasks.filter(
+    t => !t.isArchived && (!q || t.title.toLowerCase().includes(q.toLowerCase()) || t.key.toLowerCase().includes(q.toLowerCase())),
+  );
+
+  return (
+    <div className="page flush">
+      <div className="page" style={{ paddingBottom: 12 }}>
+        <div className="ph" style={{ marginBottom: 12 }}>
+          <div>
+            <h1>All Tasks</h1>
+            <p>
+              {tasks.length} active tasks across {data.workspace.name}
+            </p>
+          </div>
+          <div className="acts">
+            <input className="input" style={{ width: 220 }} placeholder="Filter tasks…" value={q} onChange={e => setQ(e.target.value)} />
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => onOpenModal({ type: 'newTask' })}>
+              <Plus size={13} /> New task
+            </button>
+          </div>
+        </div>
+      </div>
+      {tasks.length === 0 ? (
+        <EmptyState icon={<ListChecks size={20} />} title="No matching tasks" text="Try clearing your search or creating a new task." />
+      ) : (
+        <ListView tasks={tasks} data={data} onOpenTask={onOpenTask} />
+      )}
+    </div>
+  );
+}
+
+export function ProjectsPage({
+  data,
+  onNavigate,
+  onOpenModal,
+}: {
+  data: WorkspaceBootstrapPayload;
+  onNavigate: (route: string, params?: Record<string, string>) => void;
+  onOpenModal: (m: ActiveModal) => void;
+}) {
+  const [q, setQ] = useState('');
+  const memberMap = new Map(data.members.map(m => [m.id, m]));
+  const projs = data.projects.filter(
+    p => !p.isArchived && (!q || p.name.toLowerCase().includes(q.toLowerCase()) || p.key.toLowerCase().includes(q.toLowerCase())),
+  );
+
+  return (
+    <div className="page wide">
+      <div className="ph">
+        <div>
+          <h1>Projects</h1>
+          <p>{projs.length} active projects</p>
+        </div>
+        <div className="acts">
+          <input className="input" style={{ width: 220 }} placeholder="Search projects…" value={q} onChange={e => setQ(e.target.value)} />
+          <button type="button" className="btn btn-primary" onClick={() => onOpenModal({ type: 'newProject' })}>
+            <Plus size={14} /> New project
+          </button>
+        </div>
+      </div>
+
+      {projs.length === 0 ? (
+        <EmptyState
+          icon={<FolderKanban size={20} />}
+          title="No projects yet"
+          text="Organize client deliverables, tasks, milestones, and billable hours in projects."
+          action={
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => onOpenModal({ type: 'newProject' })}>
+              <Plus size={14} /> Create project
+            </button>
+          }
+        />
+      ) : (
+        <div className="pgrid">
+          {projs.map(p => {
+            const pts = data.tasks.filter(t => t.projectId === p.id && !t.isArchived);
+            const pct = pts.length ? Math.round((pts.filter(t => t.status === 'done').length / pts.length) * 100) : 0;
+            return (
+              <div key={p.id} className="pcard" onClick={() => onNavigate('project', { id: p.id, tab: 'board' })} role="link" tabIndex={0}>
+                <div className="row" style={{ gap: 8 }}>
+                  <ProjectIcon project={p} />
+                  <strong style={{ fontWeight: 600, fontSize: 14 }}>{p.name}</strong>
+                  <span className="sp" />
+                  {p.isFavorite && <Star size={13} style={{ color: 'var(--amber)' }} />}
+                </div>
+                <div className="desc">{p.description || 'No description provided.'}</div>
+                <div className="row" style={{ gap: 8, marginTop: 8 }}>
+                  <ProgressBar value={pct} />
+                  <span className="faint" style={{ fontSize: 12 }}>
+                    {pct}%
+                  </span>
+                </div>
+                <div className="foot">
+                  <ProjectStatusBadge status={p.status} />
+                  <span className="badge">{p.key}</span>
+                  <span className="sp" />
+                  <AvatarStack ids={p.memberIds} membersMap={memberMap} max={4} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPayload; onOpenModal: (m: ActiveModal) => void }) {
+  const { can } = useAuth();
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const [tab, setTab] = useState<'members' | 'teams' | 'roles'>('members');
+  const rolesQuery = useQuery<{ roles: Array<{ id: string; key: string; name: string; permissions: string[] }> }>({
+    queryKey: ['workspace-roles'],
+    queryFn: () => apiFetch('/api/v1/roles'),
+  });
+  const memberMap = new Map(data.members.map(m => [m.id, m]));
+
+  async function changeRole(memberId: string, roleId: string) {
+    try {
+      await apiFetch(`/api/v1/members/${memberId}/role`, { method: 'PATCH', body: JSON.stringify({ roleId }) });
+      void qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+      toast('Member role updated');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Unable to update role');
+    }
+  }
+
+  const allRoles = rolesQuery.data?.roles ?? [];
+
+  return (
+    <div className="page wide">
+      <div className="ph">
+        <div>
+          <h1>Members & Teams</h1>
+          <p>
+            {data.members.length} people in {data.workspace.name}
+          </p>
+        </div>
+        <div className="acts">
+          {can('members:manage') && (
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => onOpenModal({ type: 'newTeam' })}>
+                <Plus size={14} /> New team
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => onOpenModal({ type: 'inviteMember' })}>
+                <UserPlus size={14} /> Invite member
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="tabs" style={{ marginBottom: 14 }}>
+        <button type="button" className={`tab ${tab === 'members' ? 'on' : ''}`} onClick={() => setTab('members')}>
+          Members
+        </button>
+        <button type="button" className={`tab ${tab === 'teams' ? 'on' : ''}`} onClick={() => setTab('teams')}>
+          Teams
+        </button>
+        <button type="button" className={`tab ${tab === 'roles' ? 'on' : ''}`} onClick={() => setTab('roles')}>
+          Roles & Permissions
+        </button>
+      </div>
+
+      {tab === 'members' && (
+        <div className="panel" style={{ overflowX: 'auto' }}>
+          <table className="perm-t" style={{ minWidth: 740 }}>
+            <thead>
+              <tr>
+                <th style={{ paddingLeft: 14, textAlign: 'left' }}>Member</th>
+                <th style={{ textAlign: 'left' }}>Title</th>
+                <th style={{ textAlign: 'left' }}>Role</th>
+                <th style={{ textAlign: 'left' }}>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.members.map(m => (
+                <tr key={m.id}>
+                  <td style={{ paddingLeft: 14, textAlign: 'left' }}>
+                    <div className="row" style={{ gap: 10 }}>
+                      <Avatar member={m} sizeClass="md" />
+                      <div className="col">
+                        <strong style={{ fontWeight: 500 }}>{m.name}</strong>
+                        <span className="faint" style={{ fontSize: 12 }}>
+                          {m.email}
+                        </span>
+                      </div>
+                    </div>
+                  </td>
+                  <td style={{ textAlign: 'left' }} className="muted">
+                    {m.title || '—'}
+                  </td>
+                  <td style={{ textAlign: 'left' }}>
+                    {can('members:manage') && m.role.key !== 'owner' && allRoles.length > 0 ? (
+                      <select
+                        className="input"
+                        style={{ width: 'auto', height: 28, fontSize: 12.5 }}
+                        value={m.role.id}
+                        onChange={e => void changeRole(m.id, e.target.value)}
+                      >
+                        {allRoles
+                          .filter(r => r.key !== 'owner')
+                          .map(r => (
+                            <option key={r.id} value={r.id}>
+                              {r.name}
+                            </option>
+                          ))}
+                      </select>
+                    ) : (
+                      <span className="badge">{m.role.name}</span>
+                    )}
+                  </td>
+                  <td style={{ textAlign: 'left' }}>
+                    <span className={`badge ${m.status === 'active' ? 'green' : 'amber'}`}>
+                      <span className="dot" />
+                      {m.status}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {tab === 'teams' &&
+        (data.teams.length === 0 ? (
+          <EmptyState icon={<Users size={20} />} title="No teams yet" text="Group members by department (Sales, Design, Engineering, Finance)." />
+        ) : (
+          <div className="pgrid">
+            {data.teams.map(t => (
+              <div key={t.id} className="pcard">
+                <div className="row" style={{ gap: 8 }}>
+                  <span className="picon" style={{ ['--c' as string]: t.color }}>
+                    <Users size={14} />
+                  </span>
+                  <strong style={{ fontWeight: 600 }}>{t.name}</strong>
+                </div>
+                <div className="desc">{t.description || 'Workspace team'}</div>
+                <div className="foot">
+                  <span className="faint">{t.memberIds.length} members</span>
+                  <span className="sp" />
+                  <AvatarStack ids={t.memberIds} membersMap={memberMap} />
+                </div>
+              </div>
+            ))}
+          </div>
+        ))}
+
+      {tab === 'roles' && (
+        <div className="panel" style={{ overflowX: 'auto' }}>
+          <table className="perm-t" style={{ minWidth: 640 }}>
+            <thead>
+              <tr>
+                <th style={{ paddingLeft: 14, textAlign: 'left' }}>Permission Scope</th>
+                {allRoles.map(r => (
+                  <th key={r.id}>{r.name}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {[
+                ['workspace:manage', 'Workspace settings'],
+                ['members:manage', 'Members & roles'],
+                ['projects:write', 'Create & edit projects'],
+                ['tasks:write', 'Create & edit tasks'],
+                ['customers:write', 'Manage CRM customers'],
+                ['leads:write', 'Manage leads pipeline'],
+                ['invoices:write', 'Create & send invoices'],
+                ['payments:write', 'Record & approve payments'],
+              ].map(([perm, label]) => (
+                <tr key={perm}>
+                  <td style={{ paddingLeft: 14, textAlign: 'left' }}>{label}</td>
+                  {allRoles.map(r => (
+                    <td key={r.id}>
+                      {r.key === 'owner' || r.permissions.includes(perm!) ? (
+                        <span style={{ color: 'var(--green)', display: 'inline-flex' }}>
+                          <Check size={15} />
+                        </span>
+                      ) : (
+                        <span className="faint">—</span>
+                      )}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ActivityPage({ data }: { data: WorkspaceBootstrapPayload }) {
+  const memberMap = new Map(data.members.map(m => [m.id, m]));
+  return (
+    <div className="page">
+      <div className="ph">
+        <div>
+          <h1>Activity</h1>
+          <p>Audit trail of actions across {data.workspace.name}</p>
+        </div>
+      </div>
+      <section className="panel">
+        <div className="panel-b col" style={{ gap: 12 }}>
+          {data.activity.length === 0 ? (
+            <EmptyState icon={<Activity size={20} />} title="No activity yet" text="Actions performed by team members and integrations appear here." />
+          ) : (
+            data.activity.map(a => {
+              const actor = a.actorId ? memberMap.get(a.actorId) : null;
+              return (
+                <div key={a.id} className="row" style={{ gap: 10, paddingBottom: 10, borderBottom: '1px solid var(--divider)' }}>
+                  <Avatar member={actor} sizeClass="sm" />
+                  <span className="grow">
+                    <strong>{actor?.name ?? 'System'}</strong> {a.verb} {typeof a.metadataJson.key === 'string' && <code>{a.metadataJson.key}</code>}{' '}
+                    {typeof a.metadataJson.title === 'string' && a.metadataJson.title} {typeof a.metadataJson.name === 'string' && a.metadataJson.name}
+                  </span>
+                  <span className="badge">{a.actorType}</span>
+                  <span className="faint" style={{ fontSize: 12 }}>
+                    {formatRelativeTime(a.createdAt)}
+                  </span>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+export function ArchivePage({ data }: { data: WorkspaceBootstrapPayload }) {
+  const mut = usePmMutations();
+  const archivedProjects = data.projects.filter(p => p.isArchived);
+  const archivedTasks = data.tasks.filter(t => t.isArchived);
+
+  return (
+    <div className="page">
+      <div className="ph">
+        <div>
+          <h1>Archive</h1>
+          <p>
+            {archivedProjects.length} projects · {archivedTasks.length} tasks archived
+          </p>
+        </div>
+      </div>
+
+      {archivedProjects.length === 0 && archivedTasks.length === 0 ? (
+        <section className="panel">
+          <EmptyState icon={<Archive size={20} />} title="Archive is empty" text="Archived projects and tasks can be restored here at any time." />
+        </section>
+      ) : (
+        <div className="stack">
+          {archivedProjects.length > 0 && (
+            <section className="panel">
+              <div className="panel-h">
+                <h2>Archived Projects</h2>
+              </div>
+              {archivedProjects.map(p => (
+                <div key={p.id} className="mini">
+                  <ProjectIcon project={p} />
+                  <span className="tt">{p.name}</span>
+                  <span className="sp" />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => mut.updateProject.mutate({ id: p.id, patch: { isArchived: false } })}
+                  >
+                    <RotateCcw size={13} /> Restore
+                  </button>
+                </div>
+              ))}
+            </section>
+          )}
+          {archivedTasks.length > 0 && (
+            <section className="panel">
+              <div className="panel-h">
+                <h2>Archived Tasks</h2>
+              </div>
+              {archivedTasks.map(t => (
+                <div key={t.id} className="mini">
+                  <span className="k">{t.key}</span>
+                  <span className="tt">{t.title}</span>
+                  <span className="sp" />
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => mut.updateTask.mutate({ id: t.id, patch: { isArchived: false } })}>
+                    <RotateCcw size={13} /> Restore
+                  </button>
+                </div>
+              ))}
+            </section>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function SettingsPage({
+  data,
+  theme,
+  accent,
+  onChangeTheme,
+  onChangeAccent,
+}: {
+  data: WorkspaceBootstrapPayload;
+  theme: ThemeMode;
+  accent: AccentKey;
+  onChangeTheme: (t: ThemeMode) => void;
+  onChangeAccent: (a: AccentKey) => void;
+}) {
+  const { session, can, refresh } = useAuth();
+  const { toast } = useToast();
+  const mut = usePmMutations();
+  const [sec, setSec] = useState<'workspace' | 'appearance' | 'security' | 'billing' | 'integrations'>('workspace');
+
+  // Workspace form
+  const [wsName, setWsName] = useState(data.workspace.name);
+  const [wsCurrency, setWsCurrency] = useState(data.workspace.defaultCurrency);
+  const [wsTimezone, setWsTimezone] = useState(data.workspace.timezone);
+
+  // 2FA TOTP enrollment state
+  const [totpSecret, setTotpSecret] = useState<string | null>(null);
+  const [totpUri, setTotpUri] = useState<string | null>(null);
+  const [totpCode, setTotpCode] = useState('');
+  const [disablePw, setDisablePw] = useState('');
+
+  async function saveWorkspace(e: FormEvent) {
+    e.preventDefault();
+    await mut.updateWorkspace.mutateAsync({ name: wsName, defaultCurrency: wsCurrency, timezone: wsTimezone });
+    await refresh();
+  }
+
+  async function startTotp() {
+    try {
+      const res = await apiFetch<{ secret: string; otpAuthUri: string }>('/api/v1/auth/2fa/setup', { method: 'POST' });
+      setTotpSecret(res.secret);
+      setTotpUri(res.otpAuthUri);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Unable to start 2FA setup');
+    }
+  }
+
+  async function confirmTotp(e: FormEvent) {
+    e.preventDefault();
+    try {
+      await apiFetch('/api/v1/auth/2fa/confirm', { method: 'POST', body: JSON.stringify({ code: totpCode }) });
+      setTotpSecret(null);
+      setTotpUri(null);
+      setTotpCode('');
+      await refresh();
+      toast('Two-factor authentication enabled');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Invalid 2FA code');
+    }
+  }
+
+  async function disableTotp(e: FormEvent) {
+    e.preventDefault();
+    try {
+      await apiFetch('/api/v1/auth/2fa/disable', { method: 'POST', body: JSON.stringify({ password: disablePw }) });
+      setDisablePw('');
+      await refresh();
+      toast('Two-factor authentication disabled');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Unable to disable 2FA');
+    }
+  }
+
+  return (
+    <div className="set">
+      <nav className="set-nav" aria-label="Settings">
+        <div className="gh">General</div>
+        <button type="button" className={`sitem ${sec === 'workspace' ? 'on' : ''}`} onClick={() => setSec('workspace')}>
+          <Building2 size={15} /> Workspace
+        </button>
+        <button type="button" className={`sitem ${sec === 'appearance' ? 'on' : ''}`} onClick={() => setSec('appearance')}>
+          <Palette size={15} /> Appearance
+        </button>
+        <div className="gh">Security</div>
+        <button type="button" className={`sitem ${sec === 'security' ? 'on' : ''}`} onClick={() => setSec('security')}>
+          <Shield size={15} /> 2FA & Security
+        </button>
+        <div className="gh">CRM & Billing</div>
+        <button type="button" className={`sitem ${sec === 'billing' ? 'on' : ''}`} onClick={() => setSec('billing')}>
+          <Receipt size={15} /> Numbering & PDF
+        </button>
+        <button type="button" className={`sitem ${sec === 'integrations' ? 'on' : ''}`} onClick={() => setSec('integrations')}>
+          <CreditCard size={15} /> Payments & WhatsApp
+        </button>
+      </nav>
+
+      <div className="set-body">
+        <div className="set-in">
+          {sec === 'workspace' && (
+            <>
+              <h1>Workspace</h1>
+              <p className="lead">Your organization identity, default billing currency, and timezone.</p>
+              <form onSubmit={saveWorkspace} className="sblock col" style={{ gap: 14, maxWidth: 440, marginTop: 0 }}>
+                <div className="field">
+                  <label className="label">Workspace name</label>
+                  <input className="input" value={wsName} onChange={e => setWsName(e.target.value)} disabled={!can('workspace:manage')} />
+                </div>
+                <div className="field">
+                  <label className="label">Default currency</label>
+                  <select className="input" value={wsCurrency} onChange={e => setWsCurrency(e.target.value)} disabled={!can('workspace:manage')}>
+                    {Object.entries(CURRENCY_META).map(([code, meta]) => (
+                      <option key={code} value={code}>
+                        {code} ({meta.symbol}) — {meta.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label className="label">Timezone</label>
+                  <input className="input" value={wsTimezone} onChange={e => setWsTimezone(e.target.value)} disabled={!can('workspace:manage')} />
+                </div>
+                {can('workspace:manage') && (
+                  <div>
+                    <button type="submit" className="btn btn-primary" disabled={mut.updateWorkspace.isPending}>
+                      Save changes
+                    </button>
+                  </div>
+                )}
+              </form>
+            </>
+          )}
+
+          {sec === 'appearance' && (
+            <>
+              <h1>Appearance</h1>
+              <p className="lead">Customize how CRM Studio looks on this device (Gr8r Studio design tokens).</p>
+              <div className="sblock" style={{ marginTop: 0 }}>
+                <h2>Theme</h2>
+                <div className="themecards" style={{ marginTop: 12 }}>
+                  {(
+                    [
+                      ['light', 'Light', Sun],
+                      ['dark', 'Dark', Moon],
+                      ['system', 'System', Monitor],
+                    ] as const
+                  ).map(([k, label, Icon]) => (
+                    <button key={k} type="button" className={`tcard ${theme === k ? 'on' : ''}`} onClick={() => onChangeTheme(k)}>
+                      <span className="row" style={{ fontWeight: 500, fontSize: 13, gap: 6 }}>
+                        <Icon size={14} /> {label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="sblock">
+                <h2>Accent color</h2>
+                <div className="swatches" style={{ marginTop: 10 }}>
+                  {ACCENT_SWATCHES.map(a => (
+                    <button
+                      key={a.key}
+                      type="button"
+                      className={`sw ${accent === a.key ? 'on' : ''}`}
+                      style={{ ['--c' as string]: a.l }}
+                      onClick={() => onChangeAccent(a.key)}
+                      title={a.label}
+                    >
+                      {accent === a.key && <Check size={12} />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          {sec === 'security' && (
+            <>
+              <h1>Two-Factor Authentication</h1>
+              <p className="lead">Protect your CRM Studio account with an RFC 6238 authenticator app (Google Authenticator, 1Password, Authy).</p>
+              <div className="sblock" style={{ marginTop: 0 }}>
+                {session?.user.totpEnabled ? (
+                  <form onSubmit={disableTotp} className="col" style={{ gap: 12, maxWidth: 400 }}>
+                    <div className="row" style={{ gap: 8 }}>
+                      <ShieldCheck size={18} style={{ color: 'var(--green)' }} />
+                      <strong>2FA is currently active on your account.</strong>
+                    </div>
+                    <div className="field">
+                      <label className="label">Confirm current password to disable 2FA</label>
+                      <input type="password" className="input" value={disablePw} onChange={e => setDisablePw(e.target.value)} required />
+                    </div>
+                    <div>
+                      <button type="submit" className="btn btn-secondary">
+                        Disable 2FA
+                      </button>
+                    </div>
+                  </form>
+                ) : totpSecret ? (
+                  <form onSubmit={confirmTotp} className="col" style={{ gap: 12, maxWidth: 460 }}>
+                    <p style={{ margin: 0, fontSize: 13, color: 'var(--text-2)' }}>
+                      Add this Base32 key in your authenticator app, then enter the 6-digit code to activate:
+                    </p>
+                    <code style={{ padding: 10, borderRadius: 6, background: 'var(--surface-2)', userSelect: 'all' }}>{totpSecret}</code>
+                    {totpUri && (
+                      <span className="faint" style={{ fontSize: 11.5, wordBreak: 'break-all' }}>
+                        {totpUri}
+                      </span>
+                    )}
+                    <div className="row" style={{ gap: 8 }}>
+                      <input
+                        className="input"
+                        maxLength={6}
+                        placeholder="123456"
+                        value={totpCode}
+                        onChange={e => setTotpCode(e.target.value.replace(/\D/g, ''))}
+                        style={{ width: 140 }}
+                        required
+                      />
+                      <button type="submit" className="btn btn-primary">
+                        Verify & Enable
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <button type="button" className="btn btn-primary" onClick={() => void startTotp()}>
+                    <KeyRound size={14} /> Set up Authenticator App (2FA)
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+
+          {sec === 'billing' && (
+            <>
+              <h1>Document Numbering & PDF Templates</h1>
+              <p className="lead">Core numbering engine is ready in `@crm-studio/shared`; full interactive settings arrive in Phase 3.1.</p>
+              <div className="panel" style={{ padding: 16 }}>
+                <div className="col" style={{ gap: 10 }}>
+                  <div className="row">
+                    <span className="muted">Serial Invoice preview</span>
+                    <span className="sp" />
+                    <code>{formatDocumentNumber({ mode: 'serial', prefix: 'INV-', padding: 6 }, { sequenceNumber: 1 })}</code>
+                  </div>
+                  <div className="row">
+                    <span className="muted">Date-Serial Estimate preview</span>
+                    <span className="sp" />
+                    <code>{formatDocumentNumber({ mode: 'date_serial', prefix: 'EST-', padding: 4 }, { sequenceNumber: 12 })}</code>
+                  </div>
+                  <div className="row">
+                    <span className="muted">Random Credit Note preview</span>
+                    <span className="sp" />
+                    <code>{formatDocumentNumber({ mode: 'random_alnum', prefix: 'CN-', randomLength: 6 })}</code>
+                  </div>
+                  <div className="row">
+                    <span className="muted">Formatted sample amount</span>
+                    <span className="sp" />
+                    <strong>{formatMoney(15000000, data.workspace.defaultCurrency)}</strong>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {sec === 'integrations' && (
+            <>
+              <h1>Payments & Notifications</h1>
+              <p className="lead">Pluggable adapters scheduled across Phases 4 & 6 using AES-256-GCM encrypted workspace credentials.</p>
+              <div className="grid2">
+                <div className="panel" style={{ padding: 16 }}>
+                  <div className="row" style={{ gap: 8, marginBottom: 8 }}>
+                    <CreditCard size={16} />
+                    <strong>Paystack & Flutterwave + Offline Bank Transfer</strong>
+                  </div>
+                  <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+                    Online checkout on Public Invoice URLs, verified webhooks, refunds, and client proof-of-payment approval workflow (Phase 4).
+                  </p>
+                </div>
+                <div className="panel" style={{ padding: 16 }}>
+                  <div className="row" style={{ gap: 8, marginBottom: 8 }}>
+                    <MessageCircle size={16} />
+                    <strong>Meta WhatsApp Cloud API & Email</strong>
+                  </div>
+                  <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+                    Approved WhatsApp templates with interactive Pay/View buttons, PDF attachments, and delivery/read webhooks (Phase 6).
+                  </p>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function CrmModulePreviewPage({ title, phase, summary }: { title: string; phase: string; summary: string }) {
+  return (
+    <div className="page">
+      <div className="ph">
+        <div>
+          <h1>{title}</h1>
+          <p>Scheduled for {phase} of the CRM Studio roadmap.</p>
+        </div>
+        <span className="badge">{phase}</span>
+      </div>
+      <section className="panel">
+        <EmptyState icon={<Building2 size={20} />} title={`${title} module coming next`} text={summary} />
+      </section>
+    </div>
+  );
+}

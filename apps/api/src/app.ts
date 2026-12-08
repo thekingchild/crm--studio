@@ -1,0 +1,207 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { logger } from 'hono/logger';
+import { Redis } from 'ioredis';
+import { checkDbHealth, createDb, type DbClient } from '@crm-studio/db';
+import { checkGotenbergHealth } from '@crm-studio/pdf-templates';
+import { APP_DESCRIPTION, APP_NAME } from '@crm-studio/shared';
+import type { Env } from './config/env.js';
+import { createAuthRoutes } from './routes/auth.js';
+import { createMemberRoutes } from './routes/members.js';
+import { createPmRoutes } from './routes/pm.js';
+import { AuthService } from './services/auth-service.js';
+import { DrizzleAuthStore, MemoryAuthStore, type AuthStore } from './services/auth-store.js';
+import { DrizzlePmStore, MemoryPmStore, type PmStore } from './services/pm-store.js';
+
+export interface AppDependencies {
+  env: Env;
+  db?: DbClient;
+  redis?: Redis;
+  authStore?: AuthStore;
+  pmStore?: PmStore;
+  close?: () => Promise<void>;
+}
+
+async function checkRedisHealth(redis: Redis | undefined): Promise<{ ok: boolean; latencyMs: number; error?: string }> {
+  if (!redis) return { ok: false, latencyMs: 0, error: 'Redis client not configured' };
+  const start = performance.now();
+  try {
+    if (redis.status === 'wait') {
+      await redis.connect();
+    }
+    const res = await redis.ping();
+    return {
+      ok: res === 'PONG',
+      latencyMs: Math.round(performance.now() - start),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Math.round(performance.now() - start),
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function checkStorageHealth(env: Env): Promise<{ ok: boolean; driver: string; error?: string }> {
+  if (env.STORAGE_DRIVER === 's3') {
+    const configured = Boolean(env.S3_BUCKET && env.S3_ENDPOINT);
+    return {
+      ok: configured,
+      driver: 's3',
+      ...(configured ? {} : { error: 'Missing S3_ENDPOINT or S3_BUCKET' }),
+    };
+  }
+  try {
+    const dir = path.resolve(env.STORAGE_LOCAL_DIR);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.access(dir, fs.constants.W_OK);
+    return { ok: true, driver: 'local' };
+  } catch (err) {
+    return {
+      ok: false,
+      driver: 'local',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export function createRuntimeDeps(env: Env): AppDependencies {
+  const { db, queryClient } = createDb(env.DATABASE_URL);
+  const redis = new Redis(env.REDIS_URL, {
+    lazyConnect: true,
+    maxRetriesPerRequest: 1,
+    connectTimeout: 2500,
+    retryStrategy: () => null,
+  });
+  redis.on('error', () => {
+    /* Handled gracefully in health & queue callers */
+  });
+  return {
+    env,
+    db,
+    redis,
+    close: async () => {
+      redis.disconnect();
+      await queryClient.end({ timeout: 5 });
+    },
+  };
+}
+
+export function createApp(deps: AppDependencies) {
+  const app = new Hono();
+
+  app.use('*', logger());
+  app.use(
+    '*',
+    cors({
+      origin: [deps.env.APP_URL, 'http://localhost:5173', 'http://127.0.0.1:5173'],
+      credentials: true,
+    }),
+  );
+
+  // Fast container liveness probe (Coolify / Easypanel / Docker HEALTHCHECK)
+  app.get('/health/live', c => {
+    return c.json({
+      status: 'ok',
+      app: APP_NAME,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Full dependency readiness probe (PostgreSQL, Redis, Gotenberg, Storage)
+  app.get('/health', async c => {
+    const [dbHealth, redisHealth, gotenbergHealth, storageHealth] = await Promise.all([
+      deps.db ? checkDbHealth(deps.db) : Promise.resolve({ ok: false, latencyMs: 0, error: 'DB not configured' }),
+      checkRedisHealth(deps.redis),
+      checkGotenbergHealth(deps.env.GOTENBERG_URL),
+      checkStorageHealth(deps.env),
+    ]);
+
+    const ready = dbHealth.ok && redisHealth.ok && gotenbergHealth.ok && storageHealth.ok;
+
+    return c.json(
+      {
+        status: ready ? 'ok' : 'degraded',
+        app: APP_NAME,
+        mode: 'single-deployment',
+        timestamp: new Date().toISOString(),
+        services: {
+          postgres: dbHealth,
+          redis: redisHealth,
+          gotenberg: gotenbergHealth,
+          storage: storageHealth,
+        },
+      },
+      ready ? 200 : 503,
+    );
+  });
+
+  app.get('/api/v1/meta', c => {
+    return c.json({
+      name: APP_NAME,
+      description: APP_DESCRIPTION,
+      version: '0.1.0',
+      deploymentMode: 'single',
+      capabilities: {
+        crm: true,
+        projectManagement: true,
+        invoicing: true,
+        payments: ['paystack', 'flutterwave', 'offline'],
+        notifications: ['email', 'meta-whatsapp-cloud-api'],
+        pdfEngine: 'gotenberg',
+        mcpServer: true,
+      },
+    });
+  });
+
+  const authStore = deps.authStore ?? (deps.db ? new DrizzleAuthStore(deps.db) : new MemoryAuthStore());
+  const authService = new AuthService(authStore, deps.env.ENCRYPTION_KEY, deps.env.APP_NAME);
+  const pmStore =
+    deps.pmStore ??
+    (deps.db
+      ? new DrizzlePmStore(deps.db)
+      : new MemoryPmStore(async workspaceId => {
+          const ws = await authStore.getWorkspaceById(workspaceId);
+          const members = await authService.listMembers(workspaceId);
+          return {
+            workspace: ws
+              ? {
+                  id: ws.id,
+                  name: ws.name,
+                  slug: ws.slug,
+                  brandColor: ws.brandColor,
+                  defaultCurrency: ws.defaultCurrency,
+                  timezone: ws.timezone,
+                }
+              : {
+                  id: workspaceId,
+                  name: 'CRM Studio',
+                  slug: 'crm-studio',
+                  brandColor: '#4b5bd6',
+                  defaultCurrency: 'NGN',
+                  timezone: 'UTC',
+                },
+            members: members.map(m => ({
+              id: m.id,
+              email: m.email,
+              name: m.name,
+              title: m.title,
+              avatarColor: m.avatarColor,
+              timezone: m.timezone,
+              status: m.status,
+              role: { id: m.role.id, key: m.role.key, name: m.role.name },
+            })),
+          };
+        }));
+
+  app.route('/api/v1/auth', createAuthRoutes(authService, deps.env));
+  app.route('/api/v1', createMemberRoutes(authService));
+  app.route('/api/v1', createPmRoutes(authService, pmStore));
+
+  app.notFound(c => c.json({ error: 'Not found', path: c.req.path }, 404));
+
+  return app;
+}

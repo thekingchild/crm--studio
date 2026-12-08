@@ -1,0 +1,574 @@
+import {
+  Activity,
+  Archive,
+  Bell,
+  Building2,
+  Calendar,
+  ChartGantt,
+  ChevronRight,
+  CircleCheck,
+  Ellipsis,
+  FileSpreadsheet,
+  FileText,
+  FolderKanban,
+  House,
+  Inbox,
+  LayoutDashboard,
+  List,
+  ListChecks,
+  LogOut,
+  Menu,
+  Moon,
+  PanelLeft,
+  Paperclip,
+  Plus,
+  Receipt,
+  Search,
+  Settings,
+  SquareKanban,
+  Star,
+  Sun,
+  TrendingUp,
+  Users,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { APP_NAME, PROJECT_STATUS_META } from '@crm-studio/shared';
+import { Avatar, DynamicIcon, projectColorHex, ToastProvider } from './components/ui.js';
+import { AuthProvider, useAuth } from './features/auth/AuthContext.js';
+import { AuthScreens } from './features/auth/AuthScreens.js';
+import { CommandPalette, Modals, type ActiveModal } from './features/pm/Modals.js';
+import {
+  ACCENT_SWATCHES,
+  ActivityPage,
+  AllTasksPage,
+  ArchivePage,
+  CrmModulePreviewPage,
+  HomePage,
+  InboxPage,
+  MembersPage,
+  MyTasksPage,
+  ProjectsPage,
+  SettingsPage,
+  type AccentKey,
+  type ThemeMode,
+} from './features/pm/Pages.js';
+import { CalendarView, ProjectDetailPage, TimelineView, type ProjectTab } from './features/pm/ProjectViews.js';
+import { TaskDrawer } from './features/pm/TaskDrawer.js';
+import { useWorkspaceBootstrap } from './features/pm/useWorkspace.js';
+
+interface RouteState {
+  route: string;
+  params: Record<string, string>;
+}
+
+const ROUTE_TITLES: Record<string, string> = {
+  home: 'Home',
+  inbox: 'Inbox',
+  mytasks: 'My Tasks',
+  overview: 'Overview',
+  projects: 'Projects',
+  tasks: 'Tasks',
+  calendar: 'Calendar',
+  timeline: 'Timeline',
+  members: 'Members & Teams',
+  activity: 'Activity',
+  archive: 'Archive',
+  settings: 'Settings',
+  customers: 'Customers',
+  leads: 'Leads Pipeline',
+  proposals: 'Proposals',
+  estimates: 'Estimates',
+  invoices: 'Invoices & Credits',
+};
+
+function WorkspaceShell({
+  theme,
+  accent,
+  onChangeTheme,
+  onChangeAccent,
+}: {
+  theme: ThemeMode;
+  accent: AccentKey;
+  onChangeTheme: (t: ThemeMode) => void;
+  onChangeAccent: (a: AccentKey) => void;
+}) {
+  const { session, logout, can } = useAuth();
+  const bootQuery = useWorkspaceBootstrap(Boolean(session));
+  const [nav, setNav] = useState<RouteState>({ route: 'home', params: {} });
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileNav, setMobileNav] = useState(false);
+  const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
+  const [drawerTaskId, setDrawerTaskId] = useState<string | null>(null);
+  const [modal, setModal] = useState<ActiveModal>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen(v => !v);
+      } else if (e.key === 'Escape') {
+        setPaletteOpen(false);
+        setDrawerTaskId(null);
+        setModal(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  if (!session) return null;
+
+  const data = bootQuery.data;
+  const activeProjects = (data?.projects ?? []).filter(p => !p.isArchived);
+  const activeTasks = (data?.tasks ?? []).filter(t => !t.isArchived);
+  const unreadCount = (data?.notifications ?? []).filter(n => !n.isRead).length;
+  const myOpenCount = activeTasks.filter(t => t.assigneeId === session.user.id && t.status !== 'done').length;
+  const archivedCount = (data?.projects.filter(p => p.isArchived).length ?? 0) + (data?.tasks.filter(t => t.isArchived).length ?? 0);
+
+  function go(route: string, params: Record<string, string> = {}) {
+    setNav({ route, params });
+    setMobileNav(false);
+  }
+
+  const currentProject = nav.route === 'project' ? data?.projects.find(p => p.id === nav.params.id) : null;
+  const drawerTask = drawerTaskId ? (data?.tasks.find(t => t.id === drawerTaskId) ?? null) : null;
+
+  const toggleLightDark = () => onChangeTheme(theme === 'dark' ? 'light' : 'dark');
+
+  return (
+    <div className={`shell ${collapsed ? 'collapsed' : ''} ${mobileNav ? 'mnav' : ''}`}>
+      <nav className="side" aria-label="Main">
+        <div className="side-top">
+          <div className="row" style={{ gap: 2 }}>
+            <button type="button" className="ws grow" onClick={() => go('home')}>
+              <img src="/favicon.svg" alt="" width={22} height={22} style={{ borderRadius: 5 }} />
+              <span className="ws-name trunc">{data?.workspace.name || session.workspace.name || APP_NAME}</span>
+            </button>
+            {!collapsed && (
+              <button type="button" className="ibtn ibtn-sm hide-m" onClick={() => setCollapsed(true)} aria-label="Collapse sidebar">
+                <PanelLeft size={15} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="side-scroll">
+          {collapsed && (
+            <button type="button" className="sitem" onClick={() => setCollapsed(false)} aria-label="Expand sidebar">
+              <PanelLeft size={16} />
+            </button>
+          )}
+
+          <button type="button" className={`sitem ${nav.route === 'home' ? 'on' : ''}`} onClick={() => go('home')}>
+            <House size={16} />
+            <span className="trunc">Home</span>
+          </button>
+          <button type="button" className={`sitem ${nav.route === 'inbox' ? 'on' : ''}`} onClick={() => go('inbox')}>
+            <Inbox size={16} />
+            <span className="trunc">Inbox</span>
+            {unreadCount > 0 && <span className="ct dotc">{unreadCount}</span>}
+          </button>
+          <button type="button" className={`sitem ${nav.route === 'mytasks' ? 'on' : ''}`} onClick={() => go('mytasks')}>
+            <CircleCheck size={16} />
+            <span className="trunc">My Tasks</span>
+            {myOpenCount > 0 && <span className="ct">{myOpenCount}</span>}
+          </button>
+
+          {(can('customers:read') || can('leads:read') || can('invoices:read')) && (
+            <div className="sgroup">
+              <div className="sgroup-h">CRM & Sales</div>
+              {can('customers:read') && (
+                <button type="button" className={`sitem ${nav.route === 'customers' ? 'on' : ''}`} onClick={() => go('customers')}>
+                  <Building2 size={16} />
+                  <span className="trunc">Customers</span>
+                </button>
+              )}
+              {can('leads:read') && (
+                <button type="button" className={`sitem ${nav.route === 'leads' ? 'on' : ''}`} onClick={() => go('leads')}>
+                  <TrendingUp size={16} />
+                  <span className="trunc">Leads Pipeline</span>
+                </button>
+              )}
+              {can('proposals:read') && (
+                <button type="button" className={`sitem ${nav.route === 'proposals' ? 'on' : ''}`} onClick={() => go('proposals')}>
+                  <FileText size={16} />
+                  <span className="trunc">Proposals</span>
+                </button>
+              )}
+              {can('estimates:read') && (
+                <button type="button" className={`sitem ${nav.route === 'estimates' ? 'on' : ''}`} onClick={() => go('estimates')}>
+                  <FileSpreadsheet size={16} />
+                  <span className="trunc">Estimates</span>
+                </button>
+              )}
+              {can('invoices:read') && (
+                <button type="button" className={`sitem ${nav.route === 'invoices' ? 'on' : ''}`} onClick={() => go('invoices')}>
+                  <Receipt size={16} />
+                  <span className="trunc">Invoices & Credits</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="sgroup">
+            <div className="sgroup-h">Workspace</div>
+            <button type="button" className={`sitem ${nav.route === 'projects' ? 'on' : ''}`} onClick={() => go('projects')}>
+              <FolderKanban size={16} />
+              <span className="trunc">Projects</span>
+            </button>
+            <button type="button" className={`sitem ${nav.route === 'tasks' ? 'on' : ''}`} onClick={() => go('tasks')}>
+              <ListChecks size={16} />
+              <span className="trunc">Tasks</span>
+            </button>
+            <button type="button" className={`sitem ${nav.route === 'calendar' ? 'on' : ''}`} onClick={() => go('calendar')}>
+              <Calendar size={16} />
+              <span className="trunc">Calendar</span>
+            </button>
+            <button type="button" className={`sitem ${nav.route === 'timeline' ? 'on' : ''}`} onClick={() => go('timeline')}>
+              <ChartGantt size={16} />
+              <span className="trunc">Timeline</span>
+            </button>
+            <button type="button" className={`sitem ${nav.route === 'members' ? 'on' : ''}`} onClick={() => go('members')}>
+              <Users size={16} />
+              <span className="trunc">Members & Teams</span>
+            </button>
+            <button type="button" className={`sitem ${nav.route === 'activity' ? 'on' : ''}`} onClick={() => go('activity')}>
+              <Activity size={16} />
+              <span className="trunc">Activity</span>
+            </button>
+          </div>
+
+          <div className="sgroup">
+            <div className="sgroup-h">
+              <span>Projects</span>
+              <span className="sp" />
+              {can('projects:write') && (
+                <button type="button" className="ibtn ibtn-xs" onClick={() => setModal({ type: 'newProject' })} aria-label="New project">
+                  <Plus size={14} />
+                </button>
+              )}
+            </div>
+            {activeProjects.map(p => {
+              const open = Boolean(expandedProjects[p.id]);
+              const isActive = nav.route === 'project' && nav.params.id === p.id;
+              return (
+                <div key={p.id} className="sproj">
+                  <div className={`sitem ${isActive ? 'on' : ''}`} onClick={() => go('project', { id: p.id, tab: 'board' })} role="link" tabIndex={0}>
+                    <span
+                      className="pico"
+                      style={{ ['--c' as string]: projectColorHex(p.color) }}
+                      onClick={e => {
+                        e.stopPropagation();
+                        setExpandedProjects(prev => ({ ...prev, [p.id]: !prev[p.id] }));
+                      }}
+                    >
+                      <DynamicIcon name={p.icon} size={12} />
+                    </span>
+                    <span className="trunc">{p.name}</span>
+                    {p.isFavorite && (
+                      <span className="fav">
+                        <Star size={11} />
+                      </span>
+                    )}
+                    <span className="sdot" style={{ background: PROJECT_STATUS_META[p.status]?.color ?? 'var(--blue)' }} />
+                    <span className="hov">
+                      <button
+                        type="button"
+                        className="ibtn ibtn-xs"
+                        onClick={e => {
+                          e.stopPropagation();
+                          setExpandedProjects(prev => ({ ...prev, [p.id]: !prev[p.id] }));
+                        }}
+                        aria-label="Expand project"
+                      >
+                        <ChevronRight size={13} className={`chev ${open ? 'open' : ''}`} />
+                      </button>
+                    </span>
+                  </div>
+                  {open && !collapsed && (
+                    <div className="sub open">
+                      {(
+                        [
+                          ['board', 'Board', SquareKanban],
+                          ['list', 'List', List],
+                          ['timeline', 'Timeline', ChartGantt],
+                          ['files', 'Files', Paperclip],
+                        ] as const
+                      ).map(([tabKey, lbl, Icon]) => (
+                        <button
+                          key={tabKey}
+                          type="button"
+                          className={`sitem ${isActive && nav.params.tab === tabKey ? 'on' : ''}`}
+                          onClick={() => go('project', { id: p.id, tab: tabKey })}
+                        >
+                          <Icon size={14} />
+                          <span>{lbl}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            <button type="button" className={`sitem ${nav.route === 'archive' ? 'on' : ''}`} onClick={() => go('archive')}>
+              <Archive size={16} />
+              <span className="trunc">Archive</span>
+              {archivedCount > 0 && <span className="ct">{archivedCount}</span>}
+            </button>
+          </div>
+        </div>
+
+        <div className="side-bot">
+          <button type="button" className={`sitem ${nav.route === 'settings' ? 'on' : ''}`} onClick={() => go('settings')}>
+            <Settings size={16} />
+            <span className="trunc">Settings</span>
+          </button>
+          <div className="sitem" style={{ height: 36, cursor: 'default' }}>
+            <Avatar member={session.user} sizeClass="sm" />
+            <span className="trunc" style={{ color: 'var(--text)', fontWeight: 500 }}>
+              {session.user.name}
+            </span>
+            <button type="button" className="ibtn ibtn-xs" onClick={() => void logout()} aria-label="Sign out" title="Sign out" style={{ marginLeft: 'auto' }}>
+              <LogOut size={13} />
+            </button>
+          </div>
+        </div>
+      </nav>
+
+      {mobileNav && <div className="side-scrim" onClick={() => setMobileNav(false)} />}
+
+      <main className="main" id="main">
+        <header className="topbar">
+          <button type="button" className="ibtn" id="mnav-btn" style={{ display: 'none' }} onClick={() => setMobileNav(true)} aria-label="Open menu">
+            <Menu size={17} />
+          </button>
+          <style>{`@media(max-width:900px){#mnav-btn{display:inline-flex!important}}`}</style>
+          <nav className="crumbs trunc" aria-label="Breadcrumb">
+            {currentProject ? (
+              <>
+                <button type="button" onClick={() => go('projects')}>
+                  Projects
+                </button>
+                <span className="sep">/</span>
+                <button type="button" className="cur">
+                  {currentProject.name}
+                </button>
+              </>
+            ) : (
+              <button type="button" className="cur">
+                {ROUTE_TITLES[nav.route] ?? 'CRM Studio'}
+              </button>
+            )}
+          </nav>
+          <span className="sp" />
+          <button type="button" className="topsearch" onClick={() => setPaletteOpen(true)} aria-label="Search and commands">
+            <Search size={14} />
+            <span className="lbltxt">Search or jump to…</span>
+            <span className="kbd">⌘K</span>
+          </button>
+          <button type="button" className="ibtn" onClick={() => go('inbox')} aria-label="Notifications" style={{ position: 'relative' }}>
+            <Bell size={16} />
+            {unreadCount > 0 && (
+              <span
+                style={{
+                  position: 'absolute',
+                  top: 6,
+                  right: 7,
+                  width: 7,
+                  height: 7,
+                  borderRadius: '50%',
+                  background: 'var(--accent)',
+                  boxShadow: '0 0 0 2px var(--surface)',
+                }}
+              />
+            )}
+          </button>
+          {can('tasks:write') && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setModal({ type: 'newTask' })}>
+              <Plus size={14} />
+              <span className="hide-m">New</span>
+            </button>
+          )}
+          <button type="button" className="ibtn" onClick={toggleLightDark} aria-label="Toggle theme">
+            {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+          </button>
+        </header>
+
+        <div className="content">
+          {bootQuery.isLoading || !data ? (
+            <div className="page">
+              <div className="panel" style={{ padding: 24 }}>
+                <span className="muted">Loading workspace data…</span>
+              </div>
+            </div>
+          ) : (
+            <>
+              {nav.route === 'home' && <HomePage data={data} onNavigate={go} onOpenTask={setDrawerTaskId} onOpenModal={setModal} />}
+              {nav.route === 'inbox' && <InboxPage data={data} />}
+              {nav.route === 'mytasks' && <MyTasksPage data={data} onOpenTask={setDrawerTaskId} onOpenModal={setModal} />}
+              {nav.route === 'projects' && <ProjectsPage data={data} onNavigate={go} onOpenModal={setModal} />}
+              {nav.route === 'tasks' && <AllTasksPage data={data} onOpenTask={setDrawerTaskId} onOpenModal={setModal} />}
+              {nav.route === 'calendar' && (
+                <div className="page flush">
+                  <div className="page" style={{ paddingBottom: 12 }}>
+                    <div className="ph" style={{ marginBottom: 0 }}>
+                      <div>
+                        <h1>Workspace Calendar</h1>
+                        <p>All scheduled tasks across active projects</p>
+                      </div>
+                    </div>
+                  </div>
+                  <CalendarView tasks={activeTasks} onOpenTask={setDrawerTaskId} />
+                </div>
+              )}
+              {nav.route === 'timeline' && (
+                <div className="page flush">
+                  <div className="page" style={{ paddingBottom: 12 }}>
+                    <div className="ph" style={{ marginBottom: 0 }}>
+                      <div>
+                        <h1>Workspace Timeline</h1>
+                        <p>Gantt schedule across active projects</p>
+                      </div>
+                    </div>
+                  </div>
+                  <TimelineView tasks={activeTasks} onOpenTask={setDrawerTaskId} />
+                </div>
+              )}
+              {nav.route === 'project' && currentProject && (
+                <ProjectDetailPage
+                  project={currentProject}
+                  tab={(nav.params.tab as ProjectTab) || 'board'}
+                  data={data}
+                  onSelectTab={tab => go('project', { id: currentProject.id, tab })}
+                  onOpenTask={setDrawerTaskId}
+                  onOpenModal={setModal}
+                />
+              )}
+              {nav.route === 'members' && <MembersPage data={data} onOpenModal={setModal} />}
+              {nav.route === 'activity' && <ActivityPage data={data} />}
+              {nav.route === 'archive' && <ArchivePage data={data} />}
+              {nav.route === 'settings' && (
+                <SettingsPage data={data} theme={theme} accent={accent} onChangeTheme={onChangeTheme} onChangeAccent={onChangeAccent} />
+              )}
+              {nav.route === 'customers' && (
+                <CrmModulePreviewPage
+                  title="Customers"
+                  phase="Phase 2.1"
+                  summary="Customer 360° profiles, multi-contacts, billing addresses, groups, vault credentials, and custom fields."
+                />
+              )}
+              {nav.route === 'leads' && (
+                <CrmModulePreviewPage
+                  title="Leads Pipeline"
+                  phase="Phase 2.2"
+                  summary="Visual Kanban sales pipeline, lead sources, embeddable web-to-lead forms, and 1-click Lead → Customer conversion."
+                />
+              )}
+              {nav.route === 'proposals' && (
+                <CrmModulePreviewPage
+                  title="Proposals"
+                  phase="Phase 5.1"
+                  summary="Block-based visual proposal designer with interactive pricing, public URLs, e-signatures, and conversion to estimates/invoices."
+                />
+              )}
+              {nav.route === 'estimates' && (
+                <CrmModulePreviewPage
+                  title="Estimates"
+                  phase="Phase 3.4"
+                  summary="Branded estimates with public acceptance URLs, e-signatures, and 1-click/auto conversion to invoices."
+                />
+              )}
+              {nav.route === 'invoices' && (
+                <CrmModulePreviewPage
+                  title="Invoices & Credit Notes"
+                  phase="Phase 3.3–3.6"
+                  summary="Configurable numbering (prefix/serial/random), Gotenberg PDFs, public URLs, Paystack & Flutterwave checkout, offline receipts, and credit notes."
+                />
+              )}
+            </>
+          )}
+        </div>
+
+        <nav className="bottomnav" aria-label="Primary">
+          <button type="button" className={nav.route === 'home' ? 'on' : ''} onClick={() => go('home')}>
+            <LayoutDashboard size={19} />
+            <span>Home</span>
+          </button>
+          <button type="button" className={nav.route === 'mytasks' ? 'on' : ''} onClick={() => go('mytasks')}>
+            <CircleCheck size={19} />
+            <span>Tasks</span>
+          </button>
+          <button type="button" className={nav.route === 'projects' ? 'on' : ''} onClick={() => go('projects')}>
+            <FolderKanban size={19} />
+            <span>Projects</span>
+          </button>
+          <button type="button" className={nav.route === 'inbox' ? 'on' : ''} onClick={() => go('inbox')}>
+            <Inbox size={19} />
+            <span>Inbox</span>
+          </button>
+          <button type="button" onClick={() => setMobileNav(true)}>
+            <Ellipsis size={19} />
+            <span>More</span>
+          </button>
+        </nav>
+      </main>
+
+      {data && <TaskDrawer task={drawerTask} data={data} onClose={() => setDrawerTaskId(null)} />}
+      {data && <Modals modal={modal} data={data} onClose={() => setModal(null)} />}
+      {data && (
+        <CommandPalette
+          open={paletteOpen}
+          data={data}
+          onClose={() => setPaletteOpen(false)}
+          onNavigate={go}
+          onOpenTask={setDrawerTaskId}
+          onOpenModal={setModal}
+        />
+      )}
+    </div>
+  );
+}
+
+function AppRouter() {
+  const { loading, session } = useAuth();
+  const [theme, setTheme] = useState<ThemeMode>('light');
+  const [accent, setAccent] = useState<AccentKey>('indigo');
+
+  useEffect(() => {
+    if (theme === 'system') {
+      delete document.documentElement.dataset.theme;
+    } else {
+      document.documentElement.dataset.theme = theme;
+    }
+    const acc = ACCENT_SWATCHES.find(a => a.key === accent) ?? ACCENT_SWATCHES[0];
+    document.documentElement.style.setProperty('--acc-l', acc.l);
+    document.documentElement.style.setProperty('--acc-d', acc.d);
+  }, [theme, accent]);
+
+  if (loading) {
+    return (
+      <div className="auth" style={{ alignItems: 'center', justifyContent: 'center' }}>
+        <span className="muted">Loading {APP_NAME}…</span>
+      </div>
+    );
+  }
+
+  const effectiveTheme: 'light' | 'dark' = theme === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : theme;
+
+  return session ? (
+    <WorkspaceShell theme={theme} accent={accent} onChangeTheme={setTheme} onChangeAccent={setAccent} />
+  ) : (
+    <AuthScreens theme={effectiveTheme} onToggleTheme={() => setTheme(effectiveTheme === 'light' ? 'dark' : 'light')} />
+  );
+}
+
+export function App() {
+  return (
+    <ToastProvider>
+      <AuthProvider>
+        <AppRouter />
+      </AuthProvider>
+    </ToastProvider>
+  );
+}

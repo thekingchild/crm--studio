@@ -1,7 +1,12 @@
 node_modules/
 dist/
-.vercel/
-.DS_Store
-__MACOSX/
+build/
+.turbo/
+.env
+.env.local
+.env.*.local
+uploads/
 *.log
-.env*
+*.tsbuildinfo
+.DS_Store
+coverage/

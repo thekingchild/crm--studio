@@ -1,3 +1,7 @@
-dist
-node_modules
-package-lock.json
+dist/
+build/
+node_modules/
+pnpm-lock.yaml
+*.tsbuildinfo
+packages/db/drizzle/
+uploads/

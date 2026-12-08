@@ -1,0 +1,38 @@
+FROM node:22-alpine AS base
+ENV PNPM_HOME="/pnpm"
+ENV PATH="$PNPM_HOME:$PATH"
+RUN corepack enable
+
+FROM base AS builder
+WORKDIR /app
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml* tsconfig.base.json ./
+COPY apps/worker/package.json ./apps/worker/
+COPY packages/db/package.json ./packages/db/
+COPY packages/shared/package.json ./packages/shared/
+COPY packages/pdf-templates/package.json ./packages/pdf-templates/
+RUN pnpm install --filter @crm-studio/worker... --frozen-lockfile || pnpm install --filter @crm-studio/worker...
+
+COPY packages/shared ./packages/shared
+COPY packages/db ./packages/db
+COPY packages/pdf-templates ./packages/pdf-templates
+COPY apps/worker ./apps/worker
+
+RUN pnpm --filter @crm-studio/worker... build
+
+FROM node:22-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/packages/shared/package.json ./packages/shared/package.json
+COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
+COPY --from=builder /app/packages/db/package.json ./packages/db/package.json
+COPY --from=builder /app/packages/db/dist ./packages/db/dist
+COPY --from=builder /app/packages/db/node_modules ./packages/db/node_modules
+COPY --from=builder /app/packages/pdf-templates/package.json ./packages/pdf-templates/package.json
+COPY --from=builder /app/packages/pdf-templates/dist ./packages/pdf-templates/dist
+COPY --from=builder /app/apps/worker/package.json ./apps/worker/package.json
+COPY --from=builder /app/apps/worker/dist ./apps/worker/dist
+COPY --from=builder /app/apps/worker/node_modules ./apps/worker/node_modules
+
+RUN mkdir -p /app/uploads
+CMD ["node", "apps/worker/dist/index.js"]

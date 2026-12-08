@@ -1,0 +1,1220 @@
+import { randomUUID } from 'node:crypto';
+import {
+  activityLogs,
+  and,
+  asc,
+  desc,
+  eq,
+  files,
+  notifications,
+  projectMembers,
+  projectMilestones,
+  projects,
+  roles,
+  subtasks,
+  taskComments,
+  tasks,
+  teamMembers,
+  teams,
+  users,
+  workspaces,
+  type DbClient,
+} from '@crm-studio/db';
+import type {
+  PmActivityDto,
+  PmCommentDto,
+  PmProjectDto,
+  PmSubtaskDto,
+  PmTaskDto,
+  PmTeamDto,
+  ProjectBillingType,
+  ProjectStatus,
+  TaskPriority,
+  TaskStatus,
+  WorkspaceBootstrapPayload,
+} from '@crm-studio/shared';
+
+export interface PmStore {
+  getBootstrap(workspaceId: string, userId: string): Promise<WorkspaceBootstrapPayload>;
+  updateWorkspace(
+    workspaceId: string,
+    patch: { name?: string; defaultCurrency?: string; brandColor?: string; timezone?: string },
+  ): Promise<WorkspaceBootstrapPayload['workspace'] | null>;
+
+  createProject(
+    workspaceId: string,
+    actorId: string,
+    input: {
+      name: string;
+      key: string;
+      description: string;
+      icon: string;
+      color: string;
+      status: ProjectStatus;
+      billingType: ProjectBillingType;
+      teamId?: string | null;
+      leadId?: string | null;
+      startDate?: string | null;
+      dueDate?: string | null;
+      isPrivate: boolean;
+    },
+  ): Promise<PmProjectDto>;
+  updateProject(
+    workspaceId: string,
+    projectId: string,
+    actorId: string,
+    patch: Partial<{
+      name: string;
+      description: string;
+      icon: string;
+      color: string;
+      status: ProjectStatus;
+      billingType: ProjectBillingType;
+      teamId: string | null;
+      leadId: string | null;
+      startDate: string | null;
+      dueDate: string | null;
+      isFavorite: boolean;
+      isPrivate: boolean;
+      isArchived: boolean;
+    }>,
+  ): Promise<PmProjectDto | null>;
+  deleteProject(workspaceId: string, projectId: string): Promise<boolean>;
+
+  createTask(
+    workspaceId: string,
+    actorId: string,
+    input: {
+      projectId: string;
+      title: string;
+      description: string;
+      status: TaskStatus;
+      priority: TaskPriority;
+      assigneeId?: string | null;
+      startDate?: string | null;
+      dueDate?: string | null;
+      labels: string[];
+    },
+  ): Promise<PmTaskDto | null>;
+  updateTask(
+    workspaceId: string,
+    taskId: string,
+    actorId: string,
+    patch: Partial<{
+      projectId: string;
+      title: string;
+      description: string;
+      status: TaskStatus;
+      priority: TaskPriority;
+      assigneeId: string | null;
+      startDate: string | null;
+      dueDate: string | null;
+      labels: string[];
+      isFavorite: boolean;
+      isArchived: boolean;
+      sortOrder: number;
+    }>,
+  ): Promise<PmTaskDto | null>;
+  deleteTask(workspaceId: string, taskId: string): Promise<boolean>;
+
+  createSubtask(
+    workspaceId: string,
+    taskId: string,
+    input: { title: string; assigneeId?: string | null; dueDate?: string | null },
+  ): Promise<PmSubtaskDto | null>;
+  updateSubtask(
+    workspaceId: string,
+    subtaskId: string,
+    patch: Partial<{ title: string; isDone: boolean; assigneeId: string | null; dueDate: string | null }>,
+  ): Promise<PmSubtaskDto | null>;
+  deleteSubtask(workspaceId: string, subtaskId: string): Promise<boolean>;
+
+  listTaskComments(workspaceId: string, taskId: string): Promise<PmCommentDto[]>;
+  createTaskComment(workspaceId: string, taskId: string, authorId: string, body: string): Promise<PmCommentDto | null>;
+
+  createTeam(workspaceId: string, actorId: string, input: { name: string; icon: string; color: string; description: string }): Promise<PmTeamDto>;
+  deleteTeam(workspaceId: string, teamId: string): Promise<boolean>;
+
+  markNotificationRead(workspaceId: string, userId: string, notificationId: string): Promise<boolean>;
+  markAllNotificationsRead(workspaceId: string, userId: string): Promise<void>;
+}
+
+function slugify(input: string): string {
+  return (
+    input
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'team'
+  );
+}
+
+export class DrizzlePmStore implements PmStore {
+  constructor(private readonly db: DbClient) {}
+
+  async getBootstrap(workspaceId: string, userId: string): Promise<WorkspaceBootstrapPayload> {
+    const [
+      [ws],
+      memberRows,
+      roleRows,
+      teamRows,
+      teamMemberRows,
+      projectRows,
+      projectMemberRows,
+      milestoneRows,
+      taskRows,
+      subtaskRows,
+      commentRows,
+      fileRows,
+      activityRows,
+      notifRows,
+    ] = await Promise.all([
+      this.db.select().from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1),
+      this.db.select().from(users).where(eq(users.workspaceId, workspaceId)).orderBy(asc(users.name)),
+      this.db.select().from(roles).where(eq(roles.workspaceId, workspaceId)),
+      this.db.select().from(teams).where(eq(teams.workspaceId, workspaceId)).orderBy(asc(teams.name)),
+      this.db.select().from(teamMembers),
+      this.db.select().from(projects).where(eq(projects.workspaceId, workspaceId)).orderBy(asc(projects.sortOrder), asc(projects.createdAt)),
+      this.db.select().from(projectMembers),
+      this.db.select().from(projectMilestones).where(eq(projectMilestones.workspaceId, workspaceId)).orderBy(asc(projectMilestones.sortOrder)),
+      this.db.select().from(tasks).where(eq(tasks.workspaceId, workspaceId)).orderBy(asc(tasks.sortOrder), desc(tasks.createdAt)),
+      this.db.select().from(subtasks).where(eq(subtasks.workspaceId, workspaceId)).orderBy(asc(subtasks.sortOrder)),
+      this.db.select().from(taskComments).where(eq(taskComments.workspaceId, workspaceId)),
+      this.db.select().from(files).where(eq(files.workspaceId, workspaceId)).orderBy(desc(files.createdAt)),
+      this.db.select().from(activityLogs).where(eq(activityLogs.workspaceId, workspaceId)).orderBy(desc(activityLogs.createdAt)).limit(60),
+      this.db
+        .select()
+        .from(notifications)
+        .where(and(eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, userId)))
+        .orderBy(desc(notifications.createdAt))
+        .limit(50),
+    ]);
+
+    if (!ws) throw new Error('Workspace not found');
+
+    const roleMap = new Map(roleRows.map(r => [r.id, r]));
+    const commentCountByTask = new Map<string, number>();
+    for (const c of commentRows) {
+      commentCountByTask.set(c.taskId, (commentCountByTask.get(c.taskId) ?? 0) + 1);
+    }
+
+    const subtasksByTask = new Map<string, PmSubtaskDto[]>();
+    for (const s of subtaskRows) {
+      const list = subtasksByTask.get(s.taskId) ?? [];
+      list.push({
+        id: s.id,
+        taskId: s.taskId,
+        title: s.title,
+        isDone: s.isDone,
+        assigneeId: s.assigneeId,
+        dueDate: s.dueDate,
+        sortOrder: s.sortOrder,
+      });
+      subtasksByTask.set(s.taskId, list);
+    }
+
+    return {
+      workspace: {
+        id: ws.id,
+        name: ws.name,
+        slug: ws.slug,
+        brandColor: ws.brandColor,
+        defaultCurrency: ws.defaultCurrency,
+        timezone: ws.timezone,
+      },
+      members: memberRows.map(m => {
+        const r = roleMap.get(m.roleId);
+        return {
+          id: m.id,
+          email: m.email,
+          name: m.name,
+          title: m.title,
+          avatarColor: m.avatarColor,
+          timezone: m.timezone,
+          status: m.status,
+          role: { id: m.roleId, key: r?.key ?? 'member', name: r?.name ?? 'Member' },
+        };
+      }),
+      teams: teamRows.map(t => ({
+        id: t.id,
+        name: t.name,
+        slug: t.slug,
+        icon: t.icon,
+        color: t.color,
+        description: t.description,
+        memberIds: teamMemberRows.filter(tm => tm.teamId === t.id).map(tm => tm.userId),
+      })),
+      projects: projectRows.map(p => ({
+        id: p.id,
+        key: p.key,
+        name: p.name,
+        description: p.description,
+        icon: p.icon,
+        color: p.color,
+        status: p.status as ProjectStatus,
+        billingType: p.billingType as ProjectBillingType,
+        teamId: p.teamId,
+        leadId: p.leadId,
+        startDate: p.startDate,
+        dueDate: p.dueDate,
+        isFavorite: p.isFavorite,
+        isPrivate: p.isPrivate,
+        isArchived: p.isArchived,
+        sortOrder: p.sortOrder,
+        memberIds: projectMemberRows.filter(pm => pm.projectId === p.id).map(pm => pm.userId),
+        milestones: milestoneRows
+          .filter(ms => ms.projectId === p.id)
+          .map(ms => ({
+            id: ms.id,
+            projectId: ms.projectId,
+            name: ms.name,
+            dueDate: ms.dueDate,
+            completedAt: ms.completedAt?.toISOString() ?? null,
+            sortOrder: ms.sortOrder,
+          })),
+      })),
+      tasks: taskRows.map(t => ({
+        id: t.id,
+        projectId: t.projectId,
+        key: t.key,
+        title: t.title,
+        description: t.description,
+        status: t.status as TaskStatus,
+        priority: t.priority as TaskPriority,
+        assigneeId: t.assigneeId,
+        reporterId: t.reporterId,
+        startDate: t.startDate,
+        dueDate: t.dueDate,
+        labels: t.labels,
+        isFavorite: t.isFavorite,
+        isArchived: t.isArchived,
+        sortOrder: t.sortOrder,
+        completedAt: t.completedAt?.toISOString() ?? null,
+        createdAt: t.createdAt.toISOString(),
+        updatedAt: t.updatedAt.toISOString(),
+        subtasks: subtasksByTask.get(t.id) ?? [],
+        commentCount: commentCountByTask.get(t.id) ?? 0,
+      })),
+      files: fileRows.map(f => ({
+        id: f.id,
+        projectId: f.projectId,
+        taskId: f.taskId,
+        uploadedById: f.uploadedById,
+        name: f.name,
+        mimeType: f.mimeType,
+        sizeBytes: f.sizeBytes,
+        createdAt: f.createdAt.toISOString(),
+      })),
+      activity: activityRows.map(a => ({
+        id: a.id,
+        actorId: a.actorId,
+        actorType: a.actorType,
+        verb: a.verb,
+        entityType: a.entityType,
+        entityId: a.entityId,
+        projectId: a.projectId,
+        metadataJson: a.metadataJson,
+        createdAt: a.createdAt.toISOString(),
+      })),
+      notifications: notifRows.map(n => ({
+        id: n.id,
+        recipientId: n.recipientId,
+        type: n.type,
+        title: n.title,
+        body: n.body,
+        entityType: n.entityType,
+        entityId: n.entityId,
+        isRead: n.isRead,
+        createdAt: n.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  async updateWorkspace(workspaceId: string, patch: { name?: string; defaultCurrency?: string; brandColor?: string; timezone?: string }) {
+    const [ws] = await this.db
+      .update(workspaces)
+      .set({
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.defaultCurrency !== undefined ? { defaultCurrency: patch.defaultCurrency.toUpperCase() } : {}),
+        ...(patch.brandColor !== undefined ? { brandColor: patch.brandColor } : {}),
+        ...(patch.timezone !== undefined ? { timezone: patch.timezone } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(workspaces.id, workspaceId))
+      .returning();
+    if (!ws) return null;
+    return {
+      id: ws.id,
+      name: ws.name,
+      slug: ws.slug,
+      brandColor: ws.brandColor,
+      defaultCurrency: ws.defaultCurrency,
+      timezone: ws.timezone,
+    };
+  }
+
+  async createProject(
+    workspaceId: string,
+    actorId: string,
+    input: {
+      name: string;
+      key: string;
+      description: string;
+      icon: string;
+      color: string;
+      status: ProjectStatus;
+      billingType: ProjectBillingType;
+      teamId?: string | null;
+      leadId?: string | null;
+      startDate?: string | null;
+      dueDate?: string | null;
+      isPrivate: boolean;
+    },
+  ): Promise<PmProjectDto> {
+    const [p] = await this.db
+      .insert(projects)
+      .values({
+        workspaceId,
+        key: input.key.toUpperCase(),
+        name: input.name,
+        description: input.description,
+        icon: input.icon,
+        color: input.color,
+        status: input.status,
+        billingType: input.billingType,
+        teamId: input.teamId ?? null,
+        leadId: input.leadId ?? actorId,
+        startDate: input.startDate ?? null,
+        dueDate: input.dueDate ?? null,
+        isPrivate: input.isPrivate,
+      })
+      .returning();
+    if (!p) throw new Error('Failed to create project');
+
+    await this.db.insert(projectMembers).values({ projectId: p.id, userId: actorId }).onConflictDoNothing();
+    await this.db.insert(activityLogs).values({
+      workspaceId,
+      actorId,
+      actorType: 'user',
+      verb: 'created project',
+      entityType: 'project',
+      entityId: p.id,
+      projectId: p.id,
+      metadataJson: { name: p.name, key: p.key },
+    });
+
+    return {
+      id: p.id,
+      key: p.key,
+      name: p.name,
+      description: p.description,
+      icon: p.icon,
+      color: p.color,
+      status: p.status as ProjectStatus,
+      billingType: p.billingType as ProjectBillingType,
+      teamId: p.teamId,
+      leadId: p.leadId,
+      startDate: p.startDate,
+      dueDate: p.dueDate,
+      isFavorite: p.isFavorite,
+      isPrivate: p.isPrivate,
+      isArchived: p.isArchived,
+      sortOrder: p.sortOrder,
+      memberIds: [actorId],
+      milestones: [],
+    };
+  }
+
+  async updateProject(
+    workspaceId: string,
+    projectId: string,
+    actorId: string,
+    patch: Partial<{
+      name: string;
+      description: string;
+      icon: string;
+      color: string;
+      status: ProjectStatus;
+      billingType: ProjectBillingType;
+      teamId: string | null;
+      leadId: string | null;
+      startDate: string | null;
+      dueDate: string | null;
+      isFavorite: boolean;
+      isPrivate: boolean;
+      isArchived: boolean;
+    }>,
+  ): Promise<PmProjectDto | null> {
+    const [p] = await this.db
+      .update(projects)
+      .set({ ...patch, updatedAt: new Date() })
+      .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
+      .returning();
+    if (!p) return null;
+
+    await this.db.insert(activityLogs).values({
+      workspaceId,
+      actorId,
+      actorType: 'user',
+      verb: patch.isArchived !== undefined ? (patch.isArchived ? 'archived project' : 'restored project') : 'updated project',
+      entityType: 'project',
+      entityId: p.id,
+      projectId: p.id,
+      metadataJson: { name: p.name },
+    });
+
+    const [members, milestones] = await Promise.all([
+      this.db.select().from(projectMembers).where(eq(projectMembers.projectId, p.id)),
+      this.db.select().from(projectMilestones).where(eq(projectMilestones.projectId, p.id)),
+    ]);
+
+    return {
+      id: p.id,
+      key: p.key,
+      name: p.name,
+      description: p.description,
+      icon: p.icon,
+      color: p.color,
+      status: p.status as ProjectStatus,
+      billingType: p.billingType as ProjectBillingType,
+      teamId: p.teamId,
+      leadId: p.leadId,
+      startDate: p.startDate,
+      dueDate: p.dueDate,
+      isFavorite: p.isFavorite,
+      isPrivate: p.isPrivate,
+      isArchived: p.isArchived,
+      sortOrder: p.sortOrder,
+      memberIds: members.map(m => m.userId),
+      milestones: milestones.map(ms => ({
+        id: ms.id,
+        projectId: ms.projectId,
+        name: ms.name,
+        dueDate: ms.dueDate,
+        completedAt: ms.completedAt?.toISOString() ?? null,
+        sortOrder: ms.sortOrder,
+      })),
+    };
+  }
+
+  async deleteProject(workspaceId: string, projectId: string): Promise<boolean> {
+    const deleted = await this.db
+      .delete(projects)
+      .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
+      .returning({ id: projects.id });
+    return deleted.length > 0;
+  }
+
+  async createTask(
+    workspaceId: string,
+    actorId: string,
+    input: {
+      projectId: string;
+      title: string;
+      description: string;
+      status: TaskStatus;
+      priority: TaskPriority;
+      assigneeId?: string | null;
+      startDate?: string | null;
+      dueDate?: string | null;
+      labels: string[];
+    },
+  ): Promise<PmTaskDto | null> {
+    const [proj] = await this.db
+      .select()
+      .from(projects)
+      .where(and(eq(projects.id, input.projectId), eq(projects.workspaceId, workspaceId)))
+      .limit(1);
+    if (!proj) return null;
+
+    const nextSeq = proj.seqCounter + 1;
+    await this.db.update(projects).set({ seqCounter: nextSeq }).where(eq(projects.id, proj.id));
+
+    const [t] = await this.db
+      .insert(tasks)
+      .values({
+        workspaceId,
+        projectId: proj.id,
+        key: `${proj.key}-${nextSeq}`,
+        title: input.title,
+        description: input.description,
+        status: input.status,
+        priority: input.priority,
+        assigneeId: input.assigneeId ?? null,
+        reporterId: actorId,
+        startDate: input.startDate ?? null,
+        dueDate: input.dueDate ?? null,
+        labels: input.labels,
+        completedAt: input.status === 'done' ? new Date() : null,
+      })
+      .returning();
+    if (!t) return null;
+
+    await this.db.insert(activityLogs).values({
+      workspaceId,
+      actorId,
+      actorType: 'user',
+      verb: 'created task',
+      entityType: 'task',
+      entityId: t.id,
+      projectId: proj.id,
+      metadataJson: { key: t.key, title: t.title },
+    });
+
+    if (t.assigneeId && t.assigneeId !== actorId) {
+      await this.db.insert(notifications).values({
+        workspaceId,
+        recipientId: t.assigneeId,
+        type: 'assign',
+        title: `Assigned to ${t.key}`,
+        body: t.title,
+        entityType: 'task',
+        entityId: t.id,
+      });
+    }
+
+    return {
+      id: t.id,
+      projectId: t.projectId,
+      key: t.key,
+      title: t.title,
+      description: t.description,
+      status: t.status as TaskStatus,
+      priority: t.priority as TaskPriority,
+      assigneeId: t.assigneeId,
+      reporterId: t.reporterId,
+      startDate: t.startDate,
+      dueDate: t.dueDate,
+      labels: t.labels,
+      isFavorite: t.isFavorite,
+      isArchived: t.isArchived,
+      sortOrder: t.sortOrder,
+      completedAt: t.completedAt?.toISOString() ?? null,
+      createdAt: t.createdAt.toISOString(),
+      updatedAt: t.updatedAt.toISOString(),
+      subtasks: [],
+      commentCount: 0,
+    };
+  }
+
+  async updateTask(
+    workspaceId: string,
+    taskId: string,
+    actorId: string,
+    patch: Partial<{
+      projectId: string;
+      title: string;
+      description: string;
+      status: TaskStatus;
+      priority: TaskPriority;
+      assigneeId: string | null;
+      startDate: string | null;
+      dueDate: string | null;
+      labels: string[];
+      isFavorite: boolean;
+      isArchived: boolean;
+      sortOrder: number;
+    }>,
+  ): Promise<PmTaskDto | null> {
+    const completedAtPatch = patch.status !== undefined ? { completedAt: patch.status === 'done' ? new Date() : null } : {};
+
+    const [t] = await this.db
+      .update(tasks)
+      .set({ ...patch, ...completedAtPatch, updatedAt: new Date() })
+      .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)))
+      .returning();
+    if (!t) return null;
+
+    await this.db.insert(activityLogs).values({
+      workspaceId,
+      actorId,
+      actorType: 'user',
+      verb: patch.status === 'done' ? 'completed task' : 'updated task',
+      entityType: 'task',
+      entityId: t.id,
+      projectId: t.projectId,
+      metadataJson: { key: t.key, title: t.title, status: t.status },
+    });
+
+    const [subs, comments] = await Promise.all([
+      this.db.select().from(subtasks).where(eq(subtasks.taskId, t.id)).orderBy(asc(subtasks.sortOrder)),
+      this.db.select().from(taskComments).where(eq(taskComments.taskId, t.id)),
+    ]);
+
+    return {
+      id: t.id,
+      projectId: t.projectId,
+      key: t.key,
+      title: t.title,
+      description: t.description,
+      status: t.status as TaskStatus,
+      priority: t.priority as TaskPriority,
+      assigneeId: t.assigneeId,
+      reporterId: t.reporterId,
+      startDate: t.startDate,
+      dueDate: t.dueDate,
+      labels: t.labels,
+      isFavorite: t.isFavorite,
+      isArchived: t.isArchived,
+      sortOrder: t.sortOrder,
+      completedAt: t.completedAt?.toISOString() ?? null,
+      createdAt: t.createdAt.toISOString(),
+      updatedAt: t.updatedAt.toISOString(),
+      subtasks: subs.map(s => ({
+        id: s.id,
+        taskId: s.taskId,
+        title: s.title,
+        isDone: s.isDone,
+        assigneeId: s.assigneeId,
+        dueDate: s.dueDate,
+        sortOrder: s.sortOrder,
+      })),
+      commentCount: comments.length,
+    };
+  }
+
+  async deleteTask(workspaceId: string, taskId: string): Promise<boolean> {
+    const deleted = await this.db
+      .delete(tasks)
+      .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)))
+      .returning({ id: tasks.id });
+    return deleted.length > 0;
+  }
+
+  async createSubtask(
+    workspaceId: string,
+    taskId: string,
+    input: { title: string; assigneeId?: string | null; dueDate?: string | null },
+  ): Promise<PmSubtaskDto | null> {
+    const [existingTask] = await this.db
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)))
+      .limit(1);
+    if (!existingTask) return null;
+
+    const [s] = await this.db
+      .insert(subtasks)
+      .values({
+        workspaceId,
+        taskId,
+        title: input.title,
+        assigneeId: input.assigneeId ?? null,
+        dueDate: input.dueDate ?? null,
+      })
+      .returning();
+    if (!s) return null;
+    return {
+      id: s.id,
+      taskId: s.taskId,
+      title: s.title,
+      isDone: s.isDone,
+      assigneeId: s.assigneeId,
+      dueDate: s.dueDate,
+      sortOrder: s.sortOrder,
+    };
+  }
+
+  async updateSubtask(
+    workspaceId: string,
+    subtaskId: string,
+    patch: Partial<{ title: string; isDone: boolean; assigneeId: string | null; dueDate: string | null }>,
+  ): Promise<PmSubtaskDto | null> {
+    const [s] = await this.db
+      .update(subtasks)
+      .set({ ...patch, updatedAt: new Date() })
+      .where(and(eq(subtasks.id, subtaskId), eq(subtasks.workspaceId, workspaceId)))
+      .returning();
+    if (!s) return null;
+    return {
+      id: s.id,
+      taskId: s.taskId,
+      title: s.title,
+      isDone: s.isDone,
+      assigneeId: s.assigneeId,
+      dueDate: s.dueDate,
+      sortOrder: s.sortOrder,
+    };
+  }
+
+  async deleteSubtask(workspaceId: string, subtaskId: string): Promise<boolean> {
+    const deleted = await this.db
+      .delete(subtasks)
+      .where(and(eq(subtasks.id, subtaskId), eq(subtasks.workspaceId, workspaceId)))
+      .returning({ id: subtasks.id });
+    return deleted.length > 0;
+  }
+
+  async listTaskComments(workspaceId: string, taskId: string): Promise<PmCommentDto[]> {
+    const rows = await this.db
+      .select()
+      .from(taskComments)
+      .where(and(eq(taskComments.workspaceId, workspaceId), eq(taskComments.taskId, taskId)))
+      .orderBy(asc(taskComments.createdAt));
+    return rows.map(c => ({
+      id: c.id,
+      taskId: c.taskId,
+      authorId: c.authorId,
+      body: c.body,
+      createdAt: c.createdAt.toISOString(),
+    }));
+  }
+
+  async createTaskComment(workspaceId: string, taskId: string, authorId: string, body: string): Promise<PmCommentDto | null> {
+    const [existingTask] = await this.db
+      .select()
+      .from(tasks)
+      .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)))
+      .limit(1);
+    if (!existingTask) return null;
+
+    const [c] = await this.db.insert(taskComments).values({ workspaceId, taskId, authorId, body }).returning();
+    if (!c) return null;
+
+    await this.db.insert(activityLogs).values({
+      workspaceId,
+      actorId: authorId,
+      actorType: 'user',
+      verb: 'commented on',
+      entityType: 'task',
+      entityId: existingTask.id,
+      projectId: existingTask.projectId,
+      metadataJson: { key: existingTask.key, title: existingTask.title },
+    });
+
+    return {
+      id: c.id,
+      taskId: c.taskId,
+      authorId: c.authorId,
+      body: c.body,
+      createdAt: c.createdAt.toISOString(),
+    };
+  }
+
+  async createTeam(workspaceId: string, actorId: string, input: { name: string; icon: string; color: string; description: string }): Promise<PmTeamDto> {
+    const [t] = await this.db
+      .insert(teams)
+      .values({
+        workspaceId,
+        name: input.name,
+        slug: slugify(input.name),
+        icon: input.icon,
+        color: input.color,
+        description: input.description,
+      })
+      .returning();
+    if (!t) throw new Error('Failed to create team');
+    await this.db.insert(teamMembers).values({ teamId: t.id, userId: actorId }).onConflictDoNothing();
+    return {
+      id: t.id,
+      name: t.name,
+      slug: t.slug,
+      icon: t.icon,
+      color: t.color,
+      description: t.description,
+      memberIds: [actorId],
+    };
+  }
+
+  async deleteTeam(workspaceId: string, teamId: string): Promise<boolean> {
+    const deleted = await this.db
+      .delete(teams)
+      .where(and(eq(teams.id, teamId), eq(teams.workspaceId, workspaceId)))
+      .returning({ id: teams.id });
+    return deleted.length > 0;
+  }
+
+  async markNotificationRead(workspaceId: string, userId: string, notificationId: string): Promise<boolean> {
+    const updated = await this.db
+      .update(notifications)
+      .set({ isRead: true, readAt: new Date() })
+      .where(and(eq(notifications.id, notificationId), eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, userId)))
+      .returning({ id: notifications.id });
+    return updated.length > 0;
+  }
+
+  async markAllNotificationsRead(workspaceId: string, userId: string): Promise<void> {
+    await this.db
+      .update(notifications)
+      .set({ isRead: true, readAt: new Date() })
+      .where(and(eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, userId)));
+  }
+}
+
+/** In-memory PmStore for fast deterministic API & RBAC tests without a live PostgreSQL server. */
+export class MemoryPmStore implements PmStore {
+  private workspaceMeta = new Map<string, WorkspaceBootstrapPayload['workspace']>();
+  private projectsList: Array<PmProjectDto & { workspaceId: string; seqCounter: number }> = [];
+  private tasksList: Array<PmTaskDto & { workspaceId: string }> = [];
+  private commentsList: Array<PmCommentDto & { workspaceId: string }> = [];
+  private teamsList: Array<PmTeamDto & { workspaceId: string }> = [];
+  private activityList: Array<PmActivityDto & { workspaceId: string }> = [];
+  private notifsList: Array<WorkspaceBootstrapPayload['notifications'][number] & { workspaceId: string }> = [];
+
+  constructor(
+    private readonly resolveAuthMeta?: (
+      workspaceId: string,
+    ) => Promise<{ workspace: WorkspaceBootstrapPayload['workspace']; members: WorkspaceBootstrapPayload['members'] }>,
+  ) {}
+
+  async getBootstrap(workspaceId: string, userId: string): Promise<WorkspaceBootstrapPayload> {
+    const resolved = this.resolveAuthMeta ? await this.resolveAuthMeta(workspaceId) : null;
+    const ws = this.workspaceMeta.get(workspaceId) ??
+      resolved?.workspace ?? {
+        id: workspaceId,
+        name: 'CRM Studio',
+        slug: 'crm-studio',
+        brandColor: '#4b5bd6',
+        defaultCurrency: 'NGN',
+        timezone: 'UTC',
+      };
+
+    return {
+      workspace: ws,
+      members: resolved?.members ?? [],
+      teams: this.teamsList.filter(t => t.workspaceId === workspaceId).map(({ workspaceId: _w, ...t }) => t),
+      projects: this.projectsList.filter(p => p.workspaceId === workspaceId).map(({ workspaceId: _w, seqCounter: _s, ...p }) => p),
+      tasks: this.tasksList.filter(t => t.workspaceId === workspaceId).map(({ workspaceId: _w, ...t }) => t),
+      files: [],
+      activity: this.activityList.filter(a => a.workspaceId === workspaceId).map(({ workspaceId: _w, ...a }) => a),
+      notifications: this.notifsList.filter(n => n.workspaceId === workspaceId && n.recipientId === userId).map(({ workspaceId: _w, ...n }) => n),
+    };
+  }
+
+  async updateWorkspace(workspaceId: string, patch: { name?: string; defaultCurrency?: string; brandColor?: string; timezone?: string }) {
+    const current = (await this.getBootstrap(workspaceId, '')).workspace;
+    const updated = {
+      ...current,
+      ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(patch.defaultCurrency !== undefined ? { defaultCurrency: patch.defaultCurrency.toUpperCase() } : {}),
+      ...(patch.brandColor !== undefined ? { brandColor: patch.brandColor } : {}),
+      ...(patch.timezone !== undefined ? { timezone: patch.timezone } : {}),
+    };
+    this.workspaceMeta.set(workspaceId, updated);
+    return updated;
+  }
+
+  async createProject(
+    workspaceId: string,
+    actorId: string,
+    input: {
+      name: string;
+      key: string;
+      description: string;
+      icon: string;
+      color: string;
+      status: ProjectStatus;
+      billingType: ProjectBillingType;
+      teamId?: string | null;
+      leadId?: string | null;
+      startDate?: string | null;
+      dueDate?: string | null;
+      isPrivate: boolean;
+    },
+  ): Promise<PmProjectDto> {
+    const p = {
+      id: randomUUID(),
+      workspaceId,
+      key: input.key.toUpperCase(),
+      name: input.name,
+      description: input.description,
+      icon: input.icon,
+      color: input.color,
+      status: input.status,
+      billingType: input.billingType,
+      teamId: input.teamId ?? null,
+      leadId: input.leadId ?? actorId,
+      startDate: input.startDate ?? null,
+      dueDate: input.dueDate ?? null,
+      isFavorite: false,
+      isPrivate: input.isPrivate,
+      isArchived: false,
+      sortOrder: this.projectsList.length + 1,
+      seqCounter: 100,
+      memberIds: [actorId],
+      milestones: [],
+    };
+    this.projectsList.push(p);
+    this.activityList.unshift({
+      id: randomUUID(),
+      workspaceId,
+      actorId,
+      actorType: 'user',
+      verb: 'created project',
+      entityType: 'project',
+      entityId: p.id,
+      projectId: p.id,
+      metadataJson: { name: p.name, key: p.key },
+      createdAt: new Date().toISOString(),
+    });
+    const { workspaceId: _w, seqCounter: _s, ...dto } = p;
+    return dto;
+  }
+
+  async updateProject(
+    workspaceId: string,
+    projectId: string,
+    actorId: string,
+    patch: Partial<{
+      name: string;
+      description: string;
+      icon: string;
+      color: string;
+      status: ProjectStatus;
+      billingType: ProjectBillingType;
+      teamId: string | null;
+      leadId: string | null;
+      startDate: string | null;
+      dueDate: string | null;
+      isFavorite: boolean;
+      isPrivate: boolean;
+      isArchived: boolean;
+    }>,
+  ): Promise<PmProjectDto | null> {
+    const p = this.projectsList.find(x => x.id === projectId && x.workspaceId === workspaceId);
+    if (!p) return null;
+    Object.assign(p, patch);
+    this.activityList.unshift({
+      id: randomUUID(),
+      workspaceId,
+      actorId,
+      actorType: 'user',
+      verb: 'updated project',
+      entityType: 'project',
+      entityId: p.id,
+      projectId: p.id,
+      metadataJson: { name: p.name },
+      createdAt: new Date().toISOString(),
+    });
+    const { workspaceId: _w, seqCounter: _s, ...dto } = p;
+    return dto;
+  }
+
+  async deleteProject(workspaceId: string, projectId: string): Promise<boolean> {
+    const before = this.projectsList.length;
+    this.projectsList = this.projectsList.filter(p => !(p.id === projectId && p.workspaceId === workspaceId));
+    this.tasksList = this.tasksList.filter(t => !(t.projectId === projectId && t.workspaceId === workspaceId));
+    return this.projectsList.length < before;
+  }
+
+  async createTask(
+    workspaceId: string,
+    actorId: string,
+    input: {
+      projectId: string;
+      title: string;
+      description: string;
+      status: TaskStatus;
+      priority: TaskPriority;
+      assigneeId?: string | null;
+      startDate?: string | null;
+      dueDate?: string | null;
+      labels: string[];
+    },
+  ): Promise<PmTaskDto | null> {
+    const proj = this.projectsList.find(p => p.id === input.projectId && p.workspaceId === workspaceId);
+    if (!proj) return null;
+    proj.seqCounter += 1;
+    const now = new Date().toISOString();
+    const t = {
+      id: randomUUID(),
+      workspaceId,
+      projectId: proj.id,
+      key: `${proj.key}-${proj.seqCounter}`,
+      title: input.title,
+      description: input.description,
+      status: input.status,
+      priority: input.priority,
+      assigneeId: input.assigneeId ?? null,
+      reporterId: actorId,
+      startDate: input.startDate ?? null,
+      dueDate: input.dueDate ?? null,
+      labels: input.labels,
+      isFavorite: false,
+      isArchived: false,
+      sortOrder: this.tasksList.length + 1,
+      completedAt: input.status === 'done' ? now : null,
+      createdAt: now,
+      updatedAt: now,
+      subtasks: [],
+      commentCount: 0,
+    };
+    this.tasksList.push(t);
+    this.activityList.unshift({
+      id: randomUUID(),
+      workspaceId,
+      actorId,
+      actorType: 'user',
+      verb: 'created task',
+      entityType: 'task',
+      entityId: t.id,
+      projectId: proj.id,
+      metadataJson: { key: t.key, title: t.title },
+      createdAt: now,
+    });
+    if (t.assigneeId && t.assigneeId !== actorId) {
+      this.notifsList.unshift({
+        id: randomUUID(),
+        workspaceId,
+        recipientId: t.assigneeId,
+        type: 'assign',
+        title: `Assigned to ${t.key}`,
+        body: t.title,
+        entityType: 'task',
+        entityId: t.id,
+        isRead: false,
+        createdAt: now,
+      });
+    }
+    const { workspaceId: _w, ...dto } = t;
+    return dto;
+  }
+
+  async updateTask(
+    workspaceId: string,
+    taskId: string,
+    actorId: string,
+    patch: Partial<{
+      projectId: string;
+      title: string;
+      description: string;
+      status: TaskStatus;
+      priority: TaskPriority;
+      assigneeId: string | null;
+      startDate: string | null;
+      dueDate: string | null;
+      labels: string[];
+      isFavorite: boolean;
+      isArchived: boolean;
+      sortOrder: number;
+    }>,
+  ): Promise<PmTaskDto | null> {
+    const t = this.tasksList.find(x => x.id === taskId && x.workspaceId === workspaceId);
+    if (!t) return null;
+    Object.assign(t, patch, {
+      updatedAt: new Date().toISOString(),
+      ...(patch.status !== undefined ? { completedAt: patch.status === 'done' ? new Date().toISOString() : null } : {}),
+    });
+    this.activityList.unshift({
+      id: randomUUID(),
+      workspaceId,
+      actorId,
+      actorType: 'user',
+      verb: patch.status === 'done' ? 'completed task' : 'updated task',
+      entityType: 'task',
+      entityId: t.id,
+      projectId: t.projectId,
+      metadataJson: { key: t.key, title: t.title },
+      createdAt: new Date().toISOString(),
+    });
+    const { workspaceId: _w, ...dto } = t;
+    return dto;
+  }
+
+  async deleteTask(workspaceId: string, taskId: string): Promise<boolean> {
+    const before = this.tasksList.length;
+    this.tasksList = this.tasksList.filter(t => !(t.id === taskId && t.workspaceId === workspaceId));
+    return this.tasksList.length < before;
+  }
+
+  async createSubtask(
+    workspaceId: string,
+    taskId: string,
+    input: { title: string; assigneeId?: string | null; dueDate?: string | null },
+  ): Promise<PmSubtaskDto | null> {
+    const t = this.tasksList.find(x => x.id === taskId && x.workspaceId === workspaceId);
+    if (!t) return null;
+    const sub: PmSubtaskDto = {
+      id: randomUUID(),
+      taskId,
+      title: input.title,
+      isDone: false,
+      assigneeId: input.assigneeId ?? null,
+      dueDate: input.dueDate ?? null,
+      sortOrder: t.subtasks.length + 1,
+    };
+    t.subtasks.push(sub);
+    return sub;
+  }
+
+  async updateSubtask(
+    workspaceId: string,
+    subtaskId: string,
+    patch: Partial<{ title: string; isDone: boolean; assigneeId: string | null; dueDate: string | null }>,
+  ): Promise<PmSubtaskDto | null> {
+    for (const t of this.tasksList) {
+      if (t.workspaceId !== workspaceId) continue;
+      const sub = t.subtasks.find(s => s.id === subtaskId);
+      if (sub) {
+        Object.assign(sub, patch);
+        return sub;
+      }
+    }
+    return null;
+  }
+
+  async deleteSubtask(workspaceId: string, subtaskId: string): Promise<boolean> {
+    for (const t of this.tasksList) {
+      if (t.workspaceId !== workspaceId) continue;
+      const before = t.subtasks.length;
+      t.subtasks = t.subtasks.filter(s => s.id !== subtaskId);
+      if (t.subtasks.length < before) return true;
+    }
+    return false;
+  }
+
+  async listTaskComments(workspaceId: string, taskId: string): Promise<PmCommentDto[]> {
+    return this.commentsList.filter(c => c.workspaceId === workspaceId && c.taskId === taskId).map(({ workspaceId: _w, ...c }) => c);
+  }
+
+  async createTaskComment(workspaceId: string, taskId: string, authorId: string, body: string): Promise<PmCommentDto | null> {
+    const t = this.tasksList.find(x => x.id === taskId && x.workspaceId === workspaceId);
+    if (!t) return null;
+    const comment = {
+      id: randomUUID(),
+      workspaceId,
+      taskId,
+      authorId,
+      body,
+      createdAt: new Date().toISOString(),
+    };
+    this.commentsList.push(comment);
+    t.commentCount += 1;
+    const { workspaceId: _w, ...dto } = comment;
+    return dto;
+  }
+
+  async createTeam(workspaceId: string, actorId: string, input: { name: string; icon: string; color: string; description: string }): Promise<PmTeamDto> {
+    const team = {
+      id: randomUUID(),
+      workspaceId,
+      name: input.name,
+      slug: slugify(input.name),
+      icon: input.icon,
+      color: input.color,
+      description: input.description,
+      memberIds: [actorId],
+    };
+    this.teamsList.push(team);
+    const { workspaceId: _w, ...dto } = team;
+    return dto;
+  }
+
+  async deleteTeam(workspaceId: string, teamId: string): Promise<boolean> {
+    const before = this.teamsList.length;
+    this.teamsList = this.teamsList.filter(t => !(t.id === teamId && t.workspaceId === workspaceId));
+    return this.teamsList.length < before;
+  }
+
+  async markNotificationRead(workspaceId: string, userId: string, notificationId: string): Promise<boolean> {
+    const n = this.notifsList.find(x => x.id === notificationId && x.workspaceId === workspaceId && x.recipientId === userId);
+    if (!n) return false;
+    n.isRead = true;
+    return true;
+  }
+
+  async markAllNotificationsRead(workspaceId: string, userId: string): Promise<void> {
+    for (const n of this.notifsList) {
+      if (n.workspaceId === workspaceId && n.recipientId === userId) n.isRead = true;
+    }
+  }
+}
