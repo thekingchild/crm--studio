@@ -23,6 +23,19 @@ describe('CRM Studio Drizzle core schema', () => {
       schema.savedViews,
       schema.activityLogs,
       schema.notifications,
+      schema.customerGroups,
+      schema.customers,
+      schema.contacts,
+      schema.customerVaultItems,
+      schema.customFieldDefinitions,
+      schema.leadPipelines,
+      schema.leadStages,
+      schema.leadSources,
+      schema.leads,
+      schema.webToLeadForms,
+      schema.timeEntries,
+      schema.expenseCategories,
+      schema.expenses,
     ];
 
     const names = tables.map(t => getTableConfig(t).name);
@@ -45,6 +58,19 @@ describe('CRM Studio Drizzle core schema', () => {
       'saved_views',
       'activity_logs',
       'notifications',
+      'customer_groups',
+      'customers',
+      'contacts',
+      'customer_vault_items',
+      'custom_field_definitions',
+      'lead_pipelines',
+      'lead_stages',
+      'lead_sources',
+      'leads',
+      'web_to_lead_forms',
+      'time_entries',
+      'expense_categories',
+      'expenses',
     ]);
   });
 
@@ -62,6 +88,19 @@ describe('CRM Studio Drizzle core schema', () => {
       schema.savedViews,
       schema.activityLogs,
       schema.notifications,
+      schema.customerGroups,
+      schema.customers,
+      schema.contacts,
+      schema.customerVaultItems,
+      schema.customFieldDefinitions,
+      schema.leadPipelines,
+      schema.leadStages,
+      schema.leadSources,
+      schema.leads,
+      schema.webToLeadForms,
+      schema.timeEntries,
+      schema.expenseCategories,
+      schema.expenses,
     ];
 
     for (const table of scopedTables) {

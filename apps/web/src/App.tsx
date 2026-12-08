@@ -30,12 +30,16 @@ import {
   Sun,
   TrendingUp,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { APP_NAME, PROJECT_STATUS_META } from '@crm-studio/shared';
 import { Avatar, DynamicIcon, projectColorHex, ToastProvider } from './components/ui.js';
 import { AuthProvider, useAuth } from './features/auth/AuthContext.js';
 import { AuthScreens } from './features/auth/AuthScreens.js';
+import { Customer360Page, CustomersPage } from './features/crm/CustomersPage.js';
+import { LeadsPage } from './features/crm/LeadsPage.js';
+import { ExpensesPage } from './features/crm/ProjectFinancialsTab.js';
 import { CommandPalette, Modals, type ActiveModal } from './features/pm/Modals.js';
 import {
   ACCENT_SWATCHES,
@@ -75,10 +79,12 @@ const ROUTE_TITLES: Record<string, string> = {
   archive: 'Archive',
   settings: 'Settings',
   customers: 'Customers',
+  customer: 'Customer 360°',
   leads: 'Leads Pipeline',
   proposals: 'Proposals',
   estimates: 'Estimates',
   invoices: 'Invoices & Credits',
+  expenses: 'Expenses',
 };
 
 function WorkspaceShell({
@@ -206,6 +212,12 @@ function WorkspaceShell({
                 <button type="button" className={`sitem ${nav.route === 'invoices' ? 'on' : ''}`} onClick={() => go('invoices')}>
                   <Receipt size={16} />
                   <span className="trunc">Invoices & Credits</span>
+                </button>
+              )}
+              {can('expenses:read') && (
+                <button type="button" className={`sitem ${nav.route === 'expenses' ? 'on' : ''}`} onClick={() => go('expenses')}>
+                  <Wallet size={16} />
+                  <span className="trunc">Expenses</span>
                 </button>
               )}
             </div>
@@ -451,20 +463,18 @@ function WorkspaceShell({
               {nav.route === 'settings' && (
                 <SettingsPage data={data} theme={theme} accent={accent} onChangeTheme={onChangeTheme} onChangeAccent={onChangeAccent} />
               )}
-              {nav.route === 'customers' && (
-                <CrmModulePreviewPage
-                  title="Customers"
-                  phase="Phase 2.1"
-                  summary="Customer 360° profiles, multi-contacts, billing addresses, groups, vault credentials, and custom fields."
-                />
+              {nav.route === 'customers' && <CustomersPage defaultCurrency={data.workspace.defaultCurrency} onSelectCustomer={id => go('customer', { id })} />}
+              {nav.route === 'customer' && nav.params.id && (
+                <Customer360Page customerId={nav.params.id} onBack={() => go('customers')} onOpenProject={id => go('project', { id, tab: 'board' })} />
               )}
               {nav.route === 'leads' && (
-                <CrmModulePreviewPage
-                  title="Leads Pipeline"
-                  phase="Phase 2.2"
-                  summary="Visual Kanban sales pipeline, lead sources, embeddable web-to-lead forms, and 1-click Lead → Customer conversion."
+                <LeadsPage
+                  defaultCurrency={data.workspace.defaultCurrency}
+                  onOpenCustomer={id => go('customer', { id })}
+                  onOpenProject={id => go('project', { id, tab: 'board' })}
                 />
               )}
+              {nav.route === 'expenses' && <ExpensesPage data={data} />}
               {nav.route === 'proposals' && (
                 <CrmModulePreviewPage
                   title="Proposals"

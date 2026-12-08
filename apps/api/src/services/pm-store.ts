@@ -52,6 +52,9 @@ export interface PmStore {
       color: string;
       status: ProjectStatus;
       billingType: ProjectBillingType;
+      fixedRateMinor?: number | null;
+      hourlyRateMinor?: number | null;
+      customerId?: string | null;
       teamId?: string | null;
       leadId?: string | null;
       startDate?: string | null;
@@ -70,6 +73,9 @@ export interface PmStore {
       color: string;
       status: ProjectStatus;
       billingType: ProjectBillingType;
+      fixedRateMinor: number | null;
+      hourlyRateMinor: number | null;
+      customerId: string | null;
       teamId: string | null;
       leadId: string | null;
       startDate: string | null;
@@ -252,6 +258,9 @@ export class DrizzlePmStore implements PmStore {
         color: p.color,
         status: p.status as ProjectStatus,
         billingType: p.billingType as ProjectBillingType,
+        fixedRateMinor: p.fixedRateMinor,
+        hourlyRateMinor: p.hourlyRateMinor,
+        customerId: p.customerId,
         teamId: p.teamId,
         leadId: p.leadId,
         startDate: p.startDate,
@@ -363,6 +372,9 @@ export class DrizzlePmStore implements PmStore {
       color: string;
       status: ProjectStatus;
       billingType: ProjectBillingType;
+      fixedRateMinor?: number | null;
+      hourlyRateMinor?: number | null;
+      customerId?: string | null;
       teamId?: string | null;
       leadId?: string | null;
       startDate?: string | null;
@@ -381,6 +393,9 @@ export class DrizzlePmStore implements PmStore {
         color: input.color,
         status: input.status,
         billingType: input.billingType,
+        fixedRateMinor: input.fixedRateMinor ?? null,
+        hourlyRateMinor: input.hourlyRateMinor ?? null,
+        customerId: input.customerId ?? null,
         teamId: input.teamId ?? null,
         leadId: input.leadId ?? actorId,
         startDate: input.startDate ?? null,
@@ -411,6 +426,9 @@ export class DrizzlePmStore implements PmStore {
       color: p.color,
       status: p.status as ProjectStatus,
       billingType: p.billingType as ProjectBillingType,
+      fixedRateMinor: p.fixedRateMinor,
+      hourlyRateMinor: p.hourlyRateMinor,
+      customerId: p.customerId,
       teamId: p.teamId,
       leadId: p.leadId,
       startDate: p.startDate,
@@ -435,6 +453,9 @@ export class DrizzlePmStore implements PmStore {
       color: string;
       status: ProjectStatus;
       billingType: ProjectBillingType;
+      fixedRateMinor: number | null;
+      hourlyRateMinor: number | null;
+      customerId: string | null;
       teamId: string | null;
       leadId: string | null;
       startDate: string | null;
@@ -476,6 +497,9 @@ export class DrizzlePmStore implements PmStore {
       color: p.color,
       status: p.status as ProjectStatus,
       billingType: p.billingType as ProjectBillingType,
+      fixedRateMinor: p.fixedRateMinor,
+      hourlyRateMinor: p.hourlyRateMinor,
+      customerId: p.customerId,
       teamId: p.teamId,
       leadId: p.leadId,
       startDate: p.startDate,
@@ -904,6 +928,9 @@ export class MemoryPmStore implements PmStore {
       color: string;
       status: ProjectStatus;
       billingType: ProjectBillingType;
+      fixedRateMinor?: number | null;
+      hourlyRateMinor?: number | null;
+      customerId?: string | null;
       teamId?: string | null;
       leadId?: string | null;
       startDate?: string | null;
@@ -921,6 +948,9 @@ export class MemoryPmStore implements PmStore {
       color: input.color,
       status: input.status,
       billingType: input.billingType,
+      fixedRateMinor: input.fixedRateMinor ?? null,
+      hourlyRateMinor: input.hourlyRateMinor ?? null,
+      customerId: input.customerId ?? null,
       teamId: input.teamId ?? null,
       leadId: input.leadId ?? actorId,
       startDate: input.startDate ?? null,
@@ -961,6 +991,9 @@ export class MemoryPmStore implements PmStore {
       color: string;
       status: ProjectStatus;
       billingType: ProjectBillingType;
+      fixedRateMinor: number | null;
+      hourlyRateMinor: number | null;
+      customerId: string | null;
       teamId: string | null;
       leadId: string | null;
       startDate: string | null;

@@ -1,0 +1,2017 @@
+import { randomUUID } from 'node:crypto';
+import {
+  activityLogs,
+  and,
+  asc,
+  contacts,
+  customerGroups,
+  customers,
+  customerVaultItems,
+  customFieldDefinitions,
+  desc,
+  eq,
+  expenseCategories,
+  expenses,
+  leadPipelines,
+  leads,
+  leadSources,
+  leadStages,
+  projects,
+  timeEntries,
+  webToLeadForms,
+  workspaces,
+  type DbClient,
+} from '@crm-studio/db';
+import type {
+  AddressDto,
+  ContactDto,
+  CustomerDto,
+  CustomerGroupDto,
+  CustomerStatus,
+  CustomerType,
+  CustomerVaultItemDto,
+  CustomFieldDefinitionDto,
+  CustomFieldEntity,
+  CustomFieldType,
+  ExpenseCategoryDto,
+  ExpenseDto,
+  LeadDto,
+  LeadSourceDto,
+  LeadStageDto,
+  LeadStatus,
+  ProjectFinancialSummaryDto,
+  TimeEntryDto,
+  WebToLeadFormDto,
+} from '@crm-studio/shared';
+import { decryptSecret, encryptSecret, generateOpaqueToken } from '../lib/crypto.js';
+import type { PmStore } from './pm-store.js';
+
+export interface Customer360Payload {
+  customer: CustomerDto;
+  contacts: ContactDto[];
+  vaultItems: CustomerVaultItemDto[];
+  projects: Array<{ id: string; key: string; name: string; status: string; billingType: string; dueDate: string | null }>;
+  expenses: ExpenseDto[];
+  activity: Array<{ id: string; verb: string; entityType: string; metadataJson: Record<string, unknown>; createdAt: string }>;
+}
+
+export interface PipelineBootstrapPayload {
+  pipeline: { id: string; name: string };
+  stages: LeadStageDto[];
+  sources: LeadSourceDto[];
+  leads: LeadDto[];
+  forms: WebToLeadFormDto[];
+}
+
+export interface CrmStore {
+  listCustomerGroups(workspaceId: string): Promise<CustomerGroupDto[]>;
+  createCustomerGroup(workspaceId: string, input: { name: string; color: string; description: string }): Promise<CustomerGroupDto>;
+
+  listCustomers(workspaceId: string): Promise<CustomerDto[]>;
+  getCustomer360(workspaceId: string, customerId: string): Promise<Customer360Payload | null>;
+  createCustomer(workspaceId: string, actorId: string, input: Partial<CustomerDto> & { companyName: string }): Promise<CustomerDto>;
+  updateCustomer(workspaceId: string, customerId: string, patch: Partial<CustomerDto>): Promise<CustomerDto | null>;
+  deleteCustomer(workspaceId: string, customerId: string): Promise<boolean>;
+
+  createContact(workspaceId: string, customerId: string, input: Omit<ContactDto, 'id' | 'customerId' | 'createdAt'>): Promise<ContactDto | null>;
+  updateContact(workspaceId: string, contactId: string, patch: Partial<ContactDto>): Promise<ContactDto | null>;
+  deleteContact(workspaceId: string, contactId: string): Promise<boolean>;
+
+  createVaultItem(
+    workspaceId: string,
+    customerId: string,
+    actorId: string,
+    input: { label: string; serverAddress: string; username: string; secret: string; notes: string; visibleToClient: boolean },
+  ): Promise<CustomerVaultItemDto | null>;
+  revealVaultSecret(workspaceId: string, itemId: string): Promise<{ secret: string } | null>;
+  deleteVaultItem(workspaceId: string, itemId: string): Promise<boolean>;
+
+  listCustomFields(workspaceId: string, entityType?: CustomFieldEntity): Promise<CustomFieldDefinitionDto[]>;
+  createCustomField(
+    workspaceId: string,
+    input: { entityType: CustomFieldEntity; key: string; label: string; fieldType: CustomFieldType; options: string[]; isRequired: boolean },
+  ): Promise<CustomFieldDefinitionDto>;
+  deleteCustomField(workspaceId: string, fieldId: string): Promise<boolean>;
+
+  getPipelineBootstrap(workspaceId: string): Promise<PipelineBootstrapPayload>;
+  createLeadStage(
+    workspaceId: string,
+    input: { pipelineId: string; name: string; color: string; probability: number; isWon: boolean; isLost: boolean },
+  ): Promise<LeadStageDto>;
+  createLead(
+    workspaceId: string,
+    actorId: string | null,
+    input: {
+      pipelineId?: string;
+      stageId: string;
+      sourceId?: string | null;
+      assignedToId?: string | null;
+      name: string;
+      company: string;
+      email: string;
+      phone: string;
+      whatsappPhone: string;
+      valueMinor: number;
+      currency: string;
+      notes: string;
+      nextFollowUpAt?: string | null;
+      customFields: Record<string, unknown>;
+    },
+  ): Promise<LeadDto | null>;
+  updateLead(workspaceId: string, leadId: string, patch: Partial<LeadDto>): Promise<LeadDto | null>;
+  deleteLead(workspaceId: string, leadId: string): Promise<boolean>;
+  convertLead(
+    workspaceId: string,
+    leadId: string,
+    actorId: string,
+    opts: { createProject: boolean; projectName?: string; projectKey?: string },
+  ): Promise<{ lead: LeadDto; customer: CustomerDto; projectId: string | null } | null>;
+
+  createWebToLeadForm(
+    workspaceId: string,
+    input: {
+      name: string;
+      pipelineId: string;
+      defaultStageId: string;
+      defaultSourceId?: string | null;
+      assignedToId?: string | null;
+      successMessage: string;
+    },
+  ): Promise<WebToLeadFormDto>;
+  getPublicWebForm(token: string): Promise<{ id: string; name: string; successMessage: string } | null>;
+  submitPublicWebForm(
+    token: string,
+    input: { name: string; company: string; email: string; phone: string; notes: string },
+  ): Promise<{ lead: LeadDto; successMessage: string } | null>;
+
+  listTimeEntries(workspaceId: string, projectId?: string): Promise<TimeEntryDto[]>;
+  startTimer(
+    workspaceId: string,
+    userId: string,
+    input: { projectId: string; taskId?: string | null; description: string; isBillable: boolean; hourlyRateMinor?: number | null },
+  ): Promise<TimeEntryDto | null>;
+  stopTimer(workspaceId: string, userId: string, entryId: string): Promise<TimeEntryDto | null>;
+  createManualTimeEntry(
+    workspaceId: string,
+    userId: string,
+    input: {
+      projectId: string;
+      taskId?: string | null;
+      description: string;
+      startedAt: string;
+      endedAt: string;
+      durationMinutes: number;
+      isBillable: boolean;
+      hourlyRateMinor?: number | null;
+      currency: string;
+    },
+  ): Promise<TimeEntryDto | null>;
+  deleteTimeEntry(workspaceId: string, entryId: string): Promise<boolean>;
+
+  listExpenseCategories(workspaceId: string): Promise<ExpenseCategoryDto[]>;
+  createExpenseCategory(workspaceId: string, input: { name: string; color: string }): Promise<ExpenseCategoryDto>;
+  listExpenses(workspaceId: string, filters?: { projectId?: string; customerId?: string }): Promise<ExpenseDto[]>;
+  createExpense(
+    workspaceId: string,
+    userId: string,
+    input: {
+      categoryId?: string | null;
+      customerId?: string | null;
+      projectId?: string | null;
+      title: string;
+      notes: string;
+      amountMinor: number;
+      currency: string;
+      expenseDate: string;
+      paymentMode: string;
+      reference: string;
+      isBillable: boolean;
+      receiptFileName?: string | null;
+    },
+  ): Promise<ExpenseDto>;
+  deleteExpense(workspaceId: string, expenseId: string): Promise<boolean>;
+
+  getProjectFinancials(workspaceId: string, projectId: string): Promise<ProjectFinancialSummaryDto | null>;
+}
+
+const DEFAULT_STAGES = [
+  { name: 'New Lead', color: '#6B6760', probability: 10, sortOrder: 1, isWon: false, isLost: false },
+  { name: 'Qualified', color: '#3B82C4', probability: 30, sortOrder: 2, isWon: false, isLost: false },
+  { name: 'Proposal Sent', color: '#8662C9', probability: 60, sortOrder: 3, isWon: false, isLost: false },
+  { name: 'Negotiation', color: '#C48A1E', probability: 80, sortOrder: 4, isWon: false, isLost: false },
+  { name: 'Won', color: '#3D8E5F', probability: 100, sortOrder: 5, isWon: true, isLost: false },
+  { name: 'Lost', color: '#B23C30', probability: 0, sortOrder: 6, isWon: false, isLost: true },
+];
+
+const DEFAULT_SOURCES = ['Website', 'Referral', 'WhatsApp', 'LinkedIn', 'Direct'];
+const DEFAULT_EXPENSE_CATS = [
+  { name: 'Software & Cloud', color: '#3B82C4' },
+  { name: 'Subcontractors', color: '#8662C9' },
+  { name: 'Travel & Logistics', color: '#C48A1E' },
+  { name: 'Marketing', color: '#C54B78' },
+];
+
+function computeFinancials(
+  project: { id: string; billingType: string; fixedRateMinor: number | null; hourlyRateMinor: number | null },
+  currency: string,
+  entries: TimeEntryDto[],
+  expList: ExpenseDto[],
+): ProjectFinancialSummaryDto {
+  let totalMinutes = 0;
+  let billableMinutes = 0;
+  let nonBillableMinutes = 0;
+  let unbilledTimeAmountMinor = 0;
+  const unbilledTimeEntries: TimeEntryDto[] = [];
+
+  for (const e of entries) {
+    totalMinutes += e.durationMinutes;
+    if (e.isBillable) {
+      billableMinutes += e.durationMinutes;
+      if (!e.billedInvoiceId && e.durationMinutes > 0) {
+        const rate = e.hourlyRateMinor ?? project.hourlyRateMinor ?? 0;
+        unbilledTimeAmountMinor += Math.round((e.durationMinutes / 60) * rate);
+        unbilledTimeEntries.push(e);
+      }
+    } else {
+      nonBillableMinutes += e.durationMinutes;
+    }
+  }
+
+  let totalExpensesMinor = 0;
+  let billableExpensesMinor = 0;
+  let unbilledExpensesMinor = 0;
+  const unbilledExpenses: ExpenseDto[] = [];
+
+  for (const ex of expList) {
+    totalExpensesMinor += ex.amountMinor;
+    if (ex.isBillable) {
+      billableExpensesMinor += ex.amountMinor;
+      if (!ex.billedInvoiceId) {
+        unbilledExpensesMinor += ex.amountMinor;
+        unbilledExpenses.push(ex);
+      }
+    }
+  }
+
+  const baseRevenue =
+    project.billingType === 'fixed_rate'
+      ? (project.fixedRateMinor ?? 0)
+      : project.billingType === 'project_hours' || project.billingType === 'task_hours'
+        ? unbilledTimeAmountMinor
+        : 0;
+  const estimatedRevenueMinor = baseRevenue + billableExpensesMinor;
+  const estimatedMarginMinor = estimatedRevenueMinor - totalExpensesMinor;
+
+  return {
+    projectId: project.id,
+    currency,
+    billingType: project.billingType,
+    fixedRateMinor: project.fixedRateMinor,
+    hourlyRateMinor: project.hourlyRateMinor,
+    totalMinutes,
+    billableMinutes,
+    nonBillableMinutes,
+    unbilledTimeAmountMinor,
+    totalExpensesMinor,
+    billableExpensesMinor,
+    unbilledExpensesMinor,
+    estimatedRevenueMinor,
+    estimatedMarginMinor,
+    unbilledTimeEntries,
+    unbilledExpenses,
+  };
+}
+
+function makeCode(name: string): string {
+  return (
+    name
+      .replace(/[^A-Za-z0-9]/g, '')
+      .toUpperCase()
+      .slice(0, 4) || 'CUST'
+  );
+}
+
+export class DrizzleCrmStore implements CrmStore {
+  constructor(
+    private readonly db: DbClient,
+    private readonly pmStore: PmStore,
+    private readonly encryptionKey: string,
+  ) {}
+
+  async listCustomerGroups(workspaceId: string): Promise<CustomerGroupDto[]> {
+    const rows = await this.db.select().from(customerGroups).where(eq(customerGroups.workspaceId, workspaceId)).orderBy(asc(customerGroups.name));
+    return rows.map(r => ({ id: r.id, name: r.name, color: r.color, description: r.description }));
+  }
+
+  async createCustomerGroup(workspaceId: string, input: { name: string; color: string; description: string }): Promise<CustomerGroupDto> {
+    const [r] = await this.db
+      .insert(customerGroups)
+      .values({ workspaceId, ...input })
+      .returning();
+    if (!r) throw new Error('Failed to create customer group');
+    return { id: r.id, name: r.name, color: r.color, description: r.description };
+  }
+
+  async listCustomers(workspaceId: string): Promise<CustomerDto[]> {
+    const [custRows, contactRows, projRows] = await Promise.all([
+      this.db.select().from(customers).where(eq(customers.workspaceId, workspaceId)).orderBy(desc(customers.createdAt)),
+      this.db.select({ customerId: contacts.customerId }).from(contacts).where(eq(contacts.workspaceId, workspaceId)),
+      this.db.select({ customerId: projects.customerId }).from(projects).where(eq(projects.workspaceId, workspaceId)),
+    ]);
+
+    const cCounts = new Map<string, number>();
+    for (const c of contactRows) cCounts.set(c.customerId, (cCounts.get(c.customerId) ?? 0) + 1);
+    const pCounts = new Map<string, number>();
+    for (const p of projRows) if (p.customerId) pCounts.set(p.customerId, (pCounts.get(p.customerId) ?? 0) + 1);
+
+    return custRows.map(c => ({
+      id: c.id,
+      type: c.type as CustomerType,
+      companyName: c.companyName,
+      code: c.code,
+      email: c.email,
+      phone: c.phone,
+      whatsappPhone: c.whatsappPhone,
+      website: c.website,
+      taxId: c.taxId,
+      currency: c.currency,
+      groupId: c.groupId,
+      billingAddress: c.billingAddressJson as AddressDto,
+      shippingAddress: c.shippingAddressJson as AddressDto,
+      notes: c.notes,
+      status: c.status as CustomerStatus,
+      customFields: c.customFieldsJson,
+      contactCount: cCounts.get(c.id) ?? 0,
+      projectCount: pCounts.get(c.id) ?? 0,
+      createdAt: c.createdAt.toISOString(),
+    }));
+  }
+
+  async getCustomer360(workspaceId: string, customerId: string): Promise<Customer360Payload | null> {
+    const all = await this.listCustomers(workspaceId);
+    const customer = all.find(c => c.id === customerId);
+    if (!customer) return null;
+
+    const [contactRows, vaultRows, projRows, expRows, actRows] = await Promise.all([
+      this.db
+        .select()
+        .from(contacts)
+        .where(and(eq(contacts.workspaceId, workspaceId), eq(contacts.customerId, customerId)))
+        .orderBy(desc(contacts.isPrimary), asc(contacts.firstName)),
+      this.db
+        .select()
+        .from(customerVaultItems)
+        .where(and(eq(customerVaultItems.workspaceId, workspaceId), eq(customerVaultItems.customerId, customerId)))
+        .orderBy(desc(customerVaultItems.createdAt)),
+      this.db
+        .select()
+        .from(projects)
+        .where(and(eq(projects.workspaceId, workspaceId), eq(projects.customerId, customerId))),
+      this.db
+        .select()
+        .from(expenses)
+        .where(and(eq(expenses.workspaceId, workspaceId), eq(expenses.customerId, customerId)))
+        .orderBy(desc(expenses.expenseDate)),
+      this.db
+        .select()
+        .from(activityLogs)
+        .where(and(eq(activityLogs.workspaceId, workspaceId), eq(activityLogs.entityId, customerId)))
+        .orderBy(desc(activityLogs.createdAt))
+        .limit(30),
+    ]);
+
+    return {
+      customer,
+      contacts: contactRows.map(c => ({
+        id: c.id,
+        customerId: c.customerId,
+        firstName: c.firstName,
+        lastName: c.lastName,
+        email: c.email,
+        phone: c.phone,
+        whatsappPhone: c.whatsappPhone,
+        title: c.title,
+        isPrimary: c.isPrimary,
+        portalEnabled: c.portalEnabled,
+        emailOptIn: c.emailOptIn,
+        whatsappOptIn: c.whatsappOptIn,
+        createdAt: c.createdAt.toISOString(),
+      })),
+      vaultItems: vaultRows.map(v => ({
+        id: v.id,
+        customerId: v.customerId,
+        label: v.label,
+        serverAddress: v.serverAddress,
+        username: v.username,
+        notes: v.notes,
+        visibleToClient: v.visibleToClient,
+        createdAt: v.createdAt.toISOString(),
+      })),
+      projects: projRows.map(p => ({
+        id: p.id,
+        key: p.key,
+        name: p.name,
+        status: p.status,
+        billingType: p.billingType,
+        dueDate: p.dueDate,
+      })),
+      expenses: expRows.map(e => ({
+        id: e.id,
+        categoryId: e.categoryId,
+        customerId: e.customerId,
+        projectId: e.projectId,
+        userId: e.userId,
+        title: e.title,
+        notes: e.notes,
+        amountMinor: e.amountMinor,
+        currency: e.currency,
+        expenseDate: e.expenseDate,
+        paymentMode: e.paymentMode,
+        reference: e.reference,
+        isBillable: e.isBillable,
+        billedInvoiceId: e.billedInvoiceId,
+        receiptFileName: e.receiptFileName,
+        createdAt: e.createdAt.toISOString(),
+      })),
+      activity: actRows.map(a => ({
+        id: a.id,
+        verb: a.verb,
+        entityType: a.entityType,
+        metadataJson: a.metadataJson,
+        createdAt: a.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  async createCustomer(workspaceId: string, actorId: string, input: Partial<CustomerDto> & { companyName: string }): Promise<CustomerDto> {
+    const [c] = await this.db
+      .insert(customers)
+      .values({
+        workspaceId,
+        type: input.type ?? 'company',
+        companyName: input.companyName,
+        code: input.code || makeCode(input.companyName),
+        email: input.email ?? '',
+        phone: input.phone ?? '',
+        whatsappPhone: input.whatsappPhone ?? '',
+        website: input.website ?? '',
+        taxId: input.taxId ?? '',
+        currency: (input.currency ?? 'NGN').toUpperCase(),
+        groupId: input.groupId ?? null,
+        billingAddressJson: (input.billingAddress ?? {}) as Record<string, string>,
+        shippingAddressJson: (input.shippingAddress ?? {}) as Record<string, string>,
+        notes: input.notes ?? '',
+        status: input.status ?? 'active',
+        customFieldsJson: input.customFields ?? {},
+      })
+      .returning();
+    if (!c) throw new Error('Failed to create customer');
+
+    await this.db.insert(activityLogs).values({
+      workspaceId,
+      actorId,
+      actorType: 'user',
+      verb: 'created customer',
+      entityType: 'customer',
+      entityId: c.id,
+      metadataJson: { name: c.companyName, code: c.code },
+    });
+
+    return {
+      id: c.id,
+      type: c.type as CustomerType,
+      companyName: c.companyName,
+      code: c.code,
+      email: c.email,
+      phone: c.phone,
+      whatsappPhone: c.whatsappPhone,
+      website: c.website,
+      taxId: c.taxId,
+      currency: c.currency,
+      groupId: c.groupId,
+      billingAddress: c.billingAddressJson as AddressDto,
+      shippingAddress: c.shippingAddressJson as AddressDto,
+      notes: c.notes,
+      status: c.status as CustomerStatus,
+      customFields: c.customFieldsJson,
+      contactCount: 0,
+      projectCount: 0,
+      createdAt: c.createdAt.toISOString(),
+    };
+  }
+
+  async updateCustomer(workspaceId: string, customerId: string, patch: Partial<CustomerDto>): Promise<CustomerDto | null> {
+    const [c] = await this.db
+      .update(customers)
+      .set({
+        ...(patch.type !== undefined ? { type: patch.type } : {}),
+        ...(patch.companyName !== undefined ? { companyName: patch.companyName } : {}),
+        ...(patch.code !== undefined ? { code: patch.code } : {}),
+        ...(patch.email !== undefined ? { email: patch.email } : {}),
+        ...(patch.phone !== undefined ? { phone: patch.phone } : {}),
+        ...(patch.whatsappPhone !== undefined ? { whatsappPhone: patch.whatsappPhone } : {}),
+        ...(patch.website !== undefined ? { website: patch.website } : {}),
+        ...(patch.taxId !== undefined ? { taxId: patch.taxId } : {}),
+        ...(patch.currency !== undefined ? { currency: patch.currency.toUpperCase() } : {}),
+        ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
+        ...(patch.billingAddress !== undefined ? { billingAddressJson: patch.billingAddress as Record<string, string> } : {}),
+        ...(patch.shippingAddress !== undefined ? { shippingAddressJson: patch.shippingAddress as Record<string, string> } : {}),
+        ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.customFields !== undefined ? { customFieldsJson: patch.customFields } : {}),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
+      .returning();
+    if (!c) return null;
+    const list = await this.listCustomers(workspaceId);
+    return list.find(x => x.id === c.id) ?? null;
+  }
+
+  async deleteCustomer(workspaceId: string, customerId: string): Promise<boolean> {
+    const del = await this.db
+      .delete(customers)
+      .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
+      .returning({ id: customers.id });
+    return del.length > 0;
+  }
+
+  async createContact(workspaceId: string, customerId: string, input: Omit<ContactDto, 'id' | 'customerId' | 'createdAt'>): Promise<ContactDto | null> {
+    const [cust] = await this.db
+      .select({ id: customers.id })
+      .from(customers)
+      .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
+      .limit(1);
+    if (!cust) return null;
+
+    if (input.isPrimary) {
+      await this.db
+        .update(contacts)
+        .set({ isPrimary: false })
+        .where(and(eq(contacts.workspaceId, workspaceId), eq(contacts.customerId, customerId)));
+    }
+
+    const [c] = await this.db
+      .insert(contacts)
+      .values({ workspaceId, customerId, ...input })
+      .returning();
+    if (!c) return null;
+    return {
+      id: c.id,
+      customerId: c.customerId,
+      firstName: c.firstName,
+      lastName: c.lastName,
+      email: c.email,
+      phone: c.phone,
+      whatsappPhone: c.whatsappPhone,
+      title: c.title,
+      isPrimary: c.isPrimary,
+      portalEnabled: c.portalEnabled,
+      emailOptIn: c.emailOptIn,
+      whatsappOptIn: c.whatsappOptIn,
+      createdAt: c.createdAt.toISOString(),
+    };
+  }
+
+  async updateContact(workspaceId: string, contactId: string, patch: Partial<ContactDto>): Promise<ContactDto | null> {
+    const [existing] = await this.db
+      .select()
+      .from(contacts)
+      .where(and(eq(contacts.id, contactId), eq(contacts.workspaceId, workspaceId)))
+      .limit(1);
+    if (!existing) return null;
+
+    if (patch.isPrimary) {
+      await this.db
+        .update(contacts)
+        .set({ isPrimary: false })
+        .where(and(eq(contacts.workspaceId, workspaceId), eq(contacts.customerId, existing.customerId)));
+    }
+
+    const { id: _id, customerId: _cid, createdAt: _ca, ...safePatch } = patch;
+    const [c] = await this.db
+      .update(contacts)
+      .set({ ...safePatch, updatedAt: new Date() })
+      .where(and(eq(contacts.id, contactId), eq(contacts.workspaceId, workspaceId)))
+      .returning();
+    if (!c) return null;
+    return {
+      id: c.id,
+      customerId: c.customerId,
+      firstName: c.firstName,
+      lastName: c.lastName,
+      email: c.email,
+      phone: c.phone,
+      whatsappPhone: c.whatsappPhone,
+      title: c.title,
+      isPrimary: c.isPrimary,
+      portalEnabled: c.portalEnabled,
+      emailOptIn: c.emailOptIn,
+      whatsappOptIn: c.whatsappOptIn,
+      createdAt: c.createdAt.toISOString(),
+    };
+  }
+
+  async deleteContact(workspaceId: string, contactId: string): Promise<boolean> {
+    const del = await this.db
+      .delete(contacts)
+      .where(and(eq(contacts.id, contactId), eq(contacts.workspaceId, workspaceId)))
+      .returning({ id: contacts.id });
+    return del.length > 0;
+  }
+
+  async createVaultItem(
+    workspaceId: string,
+    customerId: string,
+    actorId: string,
+    input: { label: string; serverAddress: string; username: string; secret: string; notes: string; visibleToClient: boolean },
+  ): Promise<CustomerVaultItemDto | null> {
+    const [cust] = await this.db
+      .select({ id: customers.id })
+      .from(customers)
+      .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
+      .limit(1);
+    if (!cust) return null;
+
+    const [v] = await this.db
+      .insert(customerVaultItems)
+      .values({
+        workspaceId,
+        customerId,
+        label: input.label,
+        serverAddress: input.serverAddress,
+        username: input.username,
+        secretEnc: encryptSecret(input.secret, this.encryptionKey),
+        notes: input.notes,
+        visibleToClient: input.visibleToClient,
+        createdById: actorId,
+      })
+      .returning();
+    if (!v) return null;
+    return {
+      id: v.id,
+      customerId: v.customerId,
+      label: v.label,
+      serverAddress: v.serverAddress,
+      username: v.username,
+      notes: v.notes,
+      visibleToClient: v.visibleToClient,
+      createdAt: v.createdAt.toISOString(),
+    };
+  }
+
+  async revealVaultSecret(workspaceId: string, itemId: string): Promise<{ secret: string } | null> {
+    const [v] = await this.db
+      .select()
+      .from(customerVaultItems)
+      .where(and(eq(customerVaultItems.id, itemId), eq(customerVaultItems.workspaceId, workspaceId)))
+      .limit(1);
+    if (!v) return null;
+    return { secret: decryptSecret(v.secretEnc, this.encryptionKey) };
+  }
+
+  async deleteVaultItem(workspaceId: string, itemId: string): Promise<boolean> {
+    const del = await this.db
+      .delete(customerVaultItems)
+      .where(and(eq(customerVaultItems.id, itemId), eq(customerVaultItems.workspaceId, workspaceId)))
+      .returning({ id: customerVaultItems.id });
+    return del.length > 0;
+  }
+
+  async listCustomFields(workspaceId: string, entityType?: CustomFieldEntity): Promise<CustomFieldDefinitionDto[]> {
+    const rows = await this.db
+      .select()
+      .from(customFieldDefinitions)
+      .where(
+        entityType
+          ? and(eq(customFieldDefinitions.workspaceId, workspaceId), eq(customFieldDefinitions.entityType, entityType))
+          : eq(customFieldDefinitions.workspaceId, workspaceId),
+      )
+      .orderBy(asc(customFieldDefinitions.sortOrder));
+    return rows.map(r => ({
+      id: r.id,
+      entityType: r.entityType as CustomFieldEntity,
+      key: r.key,
+      label: r.label,
+      fieldType: r.fieldType as CustomFieldType,
+      options: r.optionsJson,
+      isRequired: r.isRequired,
+      sortOrder: r.sortOrder,
+    }));
+  }
+
+  async createCustomField(
+    workspaceId: string,
+    input: { entityType: CustomFieldEntity; key: string; label: string; fieldType: CustomFieldType; options: string[]; isRequired: boolean },
+  ): Promise<CustomFieldDefinitionDto> {
+    const [r] = await this.db
+      .insert(customFieldDefinitions)
+      .values({
+        workspaceId,
+        entityType: input.entityType,
+        key: input.key,
+        label: input.label,
+        fieldType: input.fieldType,
+        optionsJson: input.options,
+        isRequired: input.isRequired,
+      })
+      .returning();
+    if (!r) throw new Error('Failed to create custom field');
+    return {
+      id: r.id,
+      entityType: r.entityType as CustomFieldEntity,
+      key: r.key,
+      label: r.label,
+      fieldType: r.fieldType as CustomFieldType,
+      options: r.optionsJson,
+      isRequired: r.isRequired,
+      sortOrder: r.sortOrder,
+    };
+  }
+
+  async deleteCustomField(workspaceId: string, fieldId: string): Promise<boolean> {
+    const del = await this.db
+      .delete(customFieldDefinitions)
+      .where(and(eq(customFieldDefinitions.id, fieldId), eq(customFieldDefinitions.workspaceId, workspaceId)))
+      .returning({ id: customFieldDefinitions.id });
+    return del.length > 0;
+  }
+
+  private async ensureDefaultPipeline(workspaceId: string) {
+    let [pipeline] = await this.db.select().from(leadPipelines).where(eq(leadPipelines.workspaceId, workspaceId)).limit(1);
+    if (!pipeline) {
+      [pipeline] = await this.db.insert(leadPipelines).values({ workspaceId, name: 'Default Sales Pipeline', isDefault: true }).returning();
+      if (!pipeline) throw new Error('Failed to create default pipeline');
+      await this.db.insert(leadStages).values(DEFAULT_STAGES.map(s => ({ workspaceId, pipelineId: pipeline!.id, ...s })));
+    }
+    const existingSources = await this.db.select().from(leadSources).where(eq(leadSources.workspaceId, workspaceId));
+    if (existingSources.length === 0) {
+      await this.db.insert(leadSources).values(DEFAULT_SOURCES.map(name => ({ workspaceId, name })));
+    }
+    return pipeline;
+  }
+
+  async getPipelineBootstrap(workspaceId: string): Promise<PipelineBootstrapPayload> {
+    const pipeline = await this.ensureDefaultPipeline(workspaceId);
+    const [stagesRows, sourceRows, leadRows, formRows] = await Promise.all([
+      this.db.select().from(leadStages).where(eq(leadStages.pipelineId, pipeline.id)).orderBy(asc(leadStages.sortOrder)),
+      this.db.select().from(leadSources).where(eq(leadSources.workspaceId, workspaceId)).orderBy(asc(leadSources.name)),
+      this.db.select().from(leads).where(eq(leads.workspaceId, workspaceId)).orderBy(asc(leads.sortOrder), desc(leads.createdAt)),
+      this.db.select().from(webToLeadForms).where(eq(webToLeadForms.workspaceId, workspaceId)).orderBy(desc(webToLeadForms.createdAt)),
+    ]);
+
+    return {
+      pipeline: { id: pipeline.id, name: pipeline.name },
+      stages: stagesRows.map(s => ({
+        id: s.id,
+        pipelineId: s.pipelineId,
+        name: s.name,
+        color: s.color,
+        probability: s.probability,
+        sortOrder: s.sortOrder,
+        isWon: s.isWon,
+        isLost: s.isLost,
+      })),
+      sources: sourceRows.map(s => ({ id: s.id, name: s.name })),
+      leads: leadRows.map(l => ({
+        id: l.id,
+        pipelineId: l.pipelineId,
+        stageId: l.stageId,
+        sourceId: l.sourceId,
+        assignedToId: l.assignedToId,
+        name: l.name,
+        company: l.company,
+        email: l.email,
+        phone: l.phone,
+        whatsappPhone: l.whatsappPhone,
+        valueMinor: l.valueMinor,
+        currency: l.currency,
+        status: l.status as LeadStatus,
+        notes: l.notes,
+        nextFollowUpAt: l.nextFollowUpAt?.toISOString() ?? null,
+        convertedCustomerId: l.convertedCustomerId,
+        convertedProjectId: l.convertedProjectId,
+        customFields: l.customFieldsJson,
+        sortOrder: l.sortOrder,
+        createdAt: l.createdAt.toISOString(),
+      })),
+      forms: formRows.map(f => ({
+        id: f.id,
+        publicToken: f.publicToken,
+        name: f.name,
+        pipelineId: f.pipelineId,
+        defaultStageId: f.defaultStageId,
+        defaultSourceId: f.defaultSourceId,
+        assignedToId: f.assignedToId,
+        successMessage: f.successMessage,
+        isActive: f.isActive,
+        submissionCount: f.submissionCount,
+        createdAt: f.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  async createLeadStage(
+    workspaceId: string,
+    input: { pipelineId: string; name: string; color: string; probability: number; isWon: boolean; isLost: boolean },
+  ): Promise<LeadStageDto> {
+    const existing = await this.db.select().from(leadStages).where(eq(leadStages.pipelineId, input.pipelineId));
+    const [s] = await this.db
+      .insert(leadStages)
+      .values({ workspaceId, ...input, sortOrder: existing.length + 1 })
+      .returning();
+    if (!s) throw new Error('Failed to create stage');
+    return {
+      id: s.id,
+      pipelineId: s.pipelineId,
+      name: s.name,
+      color: s.color,
+      probability: s.probability,
+      sortOrder: s.sortOrder,
+      isWon: s.isWon,
+      isLost: s.isLost,
+    };
+  }
+
+  async createLead(
+    workspaceId: string,
+    actorId: string | null,
+    input: {
+      pipelineId?: string;
+      stageId: string;
+      sourceId?: string | null;
+      assignedToId?: string | null;
+      name: string;
+      company: string;
+      email: string;
+      phone: string;
+      whatsappPhone: string;
+      valueMinor: number;
+      currency: string;
+      notes: string;
+      nextFollowUpAt?: string | null;
+      customFields: Record<string, unknown>;
+    },
+  ): Promise<LeadDto | null> {
+    const [stage] = await this.db
+      .select()
+      .from(leadStages)
+      .where(and(eq(leadStages.id, input.stageId), eq(leadStages.workspaceId, workspaceId)))
+      .limit(1);
+    if (!stage) return null;
+
+    const status: LeadStatus = stage.isWon ? 'won' : stage.isLost ? 'lost' : 'open';
+    const [l] = await this.db
+      .insert(leads)
+      .values({
+        workspaceId,
+        pipelineId: input.pipelineId ?? stage.pipelineId,
+        stageId: stage.id,
+        sourceId: input.sourceId ?? null,
+        assignedToId: input.assignedToId ?? actorId,
+        name: input.name,
+        company: input.company,
+        email: input.email,
+        phone: input.phone,
+        whatsappPhone: input.whatsappPhone,
+        valueMinor: input.valueMinor,
+        currency: input.currency.toUpperCase(),
+        status,
+        notes: input.notes,
+        nextFollowUpAt: input.nextFollowUpAt ? new Date(input.nextFollowUpAt) : null,
+        customFieldsJson: input.customFields,
+      })
+      .returning();
+    if (!l) return null;
+    return {
+      id: l.id,
+      pipelineId: l.pipelineId,
+      stageId: l.stageId,
+      sourceId: l.sourceId,
+      assignedToId: l.assignedToId,
+      name: l.name,
+      company: l.company,
+      email: l.email,
+      phone: l.phone,
+      whatsappPhone: l.whatsappPhone,
+      valueMinor: l.valueMinor,
+      currency: l.currency,
+      status: l.status as LeadStatus,
+      notes: l.notes,
+      nextFollowUpAt: l.nextFollowUpAt?.toISOString() ?? null,
+      convertedCustomerId: l.convertedCustomerId,
+      convertedProjectId: l.convertedProjectId,
+      customFields: l.customFieldsJson,
+      sortOrder: l.sortOrder,
+      createdAt: l.createdAt.toISOString(),
+    };
+  }
+
+  async updateLead(workspaceId: string, leadId: string, patch: Partial<LeadDto>): Promise<LeadDto | null> {
+    let derivedStatus = patch.status;
+    if (patch.stageId && !derivedStatus) {
+      const [st] = await this.db.select().from(leadStages).where(eq(leadStages.id, patch.stageId)).limit(1);
+      if (st) derivedStatus = st.isWon ? 'won' : st.isLost ? 'lost' : 'open';
+    }
+
+    const [l] = await this.db
+      .update(leads)
+      .set({
+        ...(patch.stageId !== undefined ? { stageId: patch.stageId } : {}),
+        ...(patch.sourceId !== undefined ? { sourceId: patch.sourceId } : {}),
+        ...(patch.assignedToId !== undefined ? { assignedToId: patch.assignedToId } : {}),
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.company !== undefined ? { company: patch.company } : {}),
+        ...(patch.email !== undefined ? { email: patch.email } : {}),
+        ...(patch.phone !== undefined ? { phone: patch.phone } : {}),
+        ...(patch.whatsappPhone !== undefined ? { whatsappPhone: patch.whatsappPhone } : {}),
+        ...(patch.valueMinor !== undefined ? { valueMinor: patch.valueMinor } : {}),
+        ...(patch.currency !== undefined ? { currency: patch.currency.toUpperCase() } : {}),
+        ...(derivedStatus !== undefined ? { status: derivedStatus } : {}),
+        ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+        ...(patch.nextFollowUpAt !== undefined ? { nextFollowUpAt: patch.nextFollowUpAt ? new Date(patch.nextFollowUpAt) : null } : {}),
+        ...(patch.sortOrder !== undefined ? { sortOrder: patch.sortOrder } : {}),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(leads.id, leadId), eq(leads.workspaceId, workspaceId)))
+      .returning();
+    if (!l) return null;
+    return {
+      id: l.id,
+      pipelineId: l.pipelineId,
+      stageId: l.stageId,
+      sourceId: l.sourceId,
+      assignedToId: l.assignedToId,
+      name: l.name,
+      company: l.company,
+      email: l.email,
+      phone: l.phone,
+      whatsappPhone: l.whatsappPhone,
+      valueMinor: l.valueMinor,
+      currency: l.currency,
+      status: l.status as LeadStatus,
+      notes: l.notes,
+      nextFollowUpAt: l.nextFollowUpAt?.toISOString() ?? null,
+      convertedCustomerId: l.convertedCustomerId,
+      convertedProjectId: l.convertedProjectId,
+      customFields: l.customFieldsJson,
+      sortOrder: l.sortOrder,
+      createdAt: l.createdAt.toISOString(),
+    };
+  }
+
+  async deleteLead(workspaceId: string, leadId: string): Promise<boolean> {
+    const del = await this.db
+      .delete(leads)
+      .where(and(eq(leads.id, leadId), eq(leads.workspaceId, workspaceId)))
+      .returning({ id: leads.id });
+    return del.length > 0;
+  }
+
+  async convertLead(
+    workspaceId: string,
+    leadId: string,
+    actorId: string,
+    opts: { createProject: boolean; projectName?: string; projectKey?: string },
+  ): Promise<{ lead: LeadDto; customer: CustomerDto; projectId: string | null } | null> {
+    const [l] = await this.db
+      .select()
+      .from(leads)
+      .where(and(eq(leads.id, leadId), eq(leads.workspaceId, workspaceId)))
+      .limit(1);
+    if (!l) return null;
+
+    const companyName = l.company || l.name;
+    const customer = await this.createCustomer(workspaceId, actorId, {
+      type: l.company ? 'company' : 'individual',
+      companyName,
+      email: l.email,
+      phone: l.phone,
+      whatsappPhone: l.whatsappPhone,
+      currency: l.currency,
+      notes: l.notes,
+    });
+
+    if (l.email) {
+      const parts = l.name.trim().split(/\s+/);
+      await this.createContact(workspaceId, customer.id, {
+        firstName: parts[0] || l.name,
+        lastName: parts.slice(1).join(' '),
+        email: l.email,
+        phone: l.phone,
+        whatsappPhone: l.whatsappPhone,
+        title: 'Primary Contact',
+        isPrimary: true,
+        portalEnabled: false,
+        emailOptIn: true,
+        whatsappOptIn: true,
+      });
+    }
+
+    let projectId: string | null = null;
+    if (opts.createProject) {
+      const pName = opts.projectName?.trim() || `${companyName} Onboarding`;
+      const pKey = (opts.projectKey?.trim() || makeCode(companyName)).slice(0, 8);
+      const proj = await this.pmStore.createProject(workspaceId, actorId, {
+        name: pName,
+        key: pKey,
+        description: `Converted from lead "${l.name}".`,
+        icon: 'folder-kanban',
+        color: 'indigo',
+        status: 'active',
+        billingType: l.valueMinor > 0 ? 'fixed_rate' : 'project_hours',
+        fixedRateMinor: l.valueMinor > 0 ? l.valueMinor : null,
+        customerId: customer.id,
+        isPrivate: false,
+      });
+      projectId = proj.id;
+    }
+
+    const [wonStage] = await this.db
+      .select()
+      .from(leadStages)
+      .where(and(eq(leadStages.pipelineId, l.pipelineId), eq(leadStages.isWon, true)))
+      .limit(1);
+
+    const [updated] = await this.db
+      .update(leads)
+      .set({
+        status: 'won',
+        ...(wonStage ? { stageId: wonStage.id } : {}),
+        convertedCustomerId: customer.id,
+        convertedProjectId: projectId,
+        updatedAt: new Date(),
+      })
+      .where(eq(leads.id, l.id))
+      .returning();
+
+    if (!updated) return null;
+    return {
+      customer,
+      projectId,
+      lead: {
+        id: updated.id,
+        pipelineId: updated.pipelineId,
+        stageId: updated.stageId,
+        sourceId: updated.sourceId,
+        assignedToId: updated.assignedToId,
+        name: updated.name,
+        company: updated.company,
+        email: updated.email,
+        phone: updated.phone,
+        whatsappPhone: updated.whatsappPhone,
+        valueMinor: updated.valueMinor,
+        currency: updated.currency,
+        status: updated.status as LeadStatus,
+        notes: updated.notes,
+        nextFollowUpAt: updated.nextFollowUpAt?.toISOString() ?? null,
+        convertedCustomerId: updated.convertedCustomerId,
+        convertedProjectId: updated.convertedProjectId,
+        customFields: updated.customFieldsJson,
+        sortOrder: updated.sortOrder,
+        createdAt: updated.createdAt.toISOString(),
+      },
+    };
+  }
+
+  async createWebToLeadForm(
+    workspaceId: string,
+    input: {
+      name: string;
+      pipelineId: string;
+      defaultStageId: string;
+      defaultSourceId?: string | null;
+      assignedToId?: string | null;
+      successMessage: string;
+    },
+  ): Promise<WebToLeadFormDto> {
+    const [f] = await this.db
+      .insert(webToLeadForms)
+      .values({
+        workspaceId,
+        publicToken: generateOpaqueToken(16),
+        name: input.name,
+        pipelineId: input.pipelineId,
+        defaultStageId: input.defaultStageId,
+        defaultSourceId: input.defaultSourceId ?? null,
+        assignedToId: input.assignedToId ?? null,
+        successMessage: input.successMessage,
+      })
+      .returning();
+    if (!f) throw new Error('Failed to create form');
+    return {
+      id: f.id,
+      publicToken: f.publicToken,
+      name: f.name,
+      pipelineId: f.pipelineId,
+      defaultStageId: f.defaultStageId,
+      defaultSourceId: f.defaultSourceId,
+      assignedToId: f.assignedToId,
+      successMessage: f.successMessage,
+      isActive: f.isActive,
+      submissionCount: f.submissionCount,
+      createdAt: f.createdAt.toISOString(),
+    };
+  }
+
+  async getPublicWebForm(token: string) {
+    const [f] = await this.db.select().from(webToLeadForms).where(eq(webToLeadForms.publicToken, token)).limit(1);
+    if (!f || !f.isActive) return null;
+    return { id: f.id, name: f.name, successMessage: f.successMessage };
+  }
+
+  async submitPublicWebForm(token: string, input: { name: string; company: string; email: string; phone: string; notes: string }) {
+    const [f] = await this.db.select().from(webToLeadForms).where(eq(webToLeadForms.publicToken, token)).limit(1);
+    if (!f || !f.isActive) return null;
+
+    const lead = await this.createLead(f.workspaceId, null, {
+      pipelineId: f.pipelineId,
+      stageId: f.defaultStageId,
+      sourceId: f.defaultSourceId,
+      assignedToId: f.assignedToId,
+      name: input.name,
+      company: input.company,
+      email: input.email,
+      phone: input.phone,
+      whatsappPhone: input.phone,
+      valueMinor: 0,
+      currency: 'NGN',
+      notes: input.notes,
+      customFields: { formId: f.id },
+    });
+    if (!lead) return null;
+
+    await this.db
+      .update(webToLeadForms)
+      .set({ submissionCount: f.submissionCount + 1 })
+      .where(eq(webToLeadForms.id, f.id));
+
+    return { lead, successMessage: f.successMessage };
+  }
+
+  async listTimeEntries(workspaceId: string, projectId?: string): Promise<TimeEntryDto[]> {
+    const rows = await this.db
+      .select()
+      .from(timeEntries)
+      .where(projectId ? and(eq(timeEntries.workspaceId, workspaceId), eq(timeEntries.projectId, projectId)) : eq(timeEntries.workspaceId, workspaceId))
+      .orderBy(desc(timeEntries.startedAt));
+    return rows.map(e => ({
+      id: e.id,
+      projectId: e.projectId,
+      taskId: e.taskId,
+      userId: e.userId,
+      description: e.description,
+      startedAt: e.startedAt.toISOString(),
+      endedAt: e.endedAt?.toISOString() ?? null,
+      durationMinutes: e.durationMinutes,
+      isBillable: e.isBillable,
+      hourlyRateMinor: e.hourlyRateMinor,
+      currency: e.currency,
+      billedInvoiceId: e.billedInvoiceId,
+      createdAt: e.createdAt.toISOString(),
+    }));
+  }
+
+  async startTimer(
+    workspaceId: string,
+    userId: string,
+    input: { projectId: string; taskId?: string | null; description: string; isBillable: boolean; hourlyRateMinor?: number | null },
+  ): Promise<TimeEntryDto | null> {
+    const [proj] = await this.db
+      .select()
+      .from(projects)
+      .where(and(eq(projects.id, input.projectId), eq(projects.workspaceId, workspaceId)))
+      .limit(1);
+    if (!proj) return null;
+
+    const [ws] = await this.db.select({ defaultCurrency: workspaces.defaultCurrency }).from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1);
+
+    const [e] = await this.db
+      .insert(timeEntries)
+      .values({
+        workspaceId,
+        projectId: proj.id,
+        taskId: input.taskId ?? null,
+        userId,
+        description: input.description,
+        startedAt: new Date(),
+        endedAt: null,
+        durationMinutes: 0,
+        isBillable: input.isBillable,
+        hourlyRateMinor: input.hourlyRateMinor ?? proj.hourlyRateMinor ?? null,
+        currency: ws?.defaultCurrency ?? 'NGN',
+      })
+      .returning();
+    if (!e) return null;
+    return {
+      id: e.id,
+      projectId: e.projectId,
+      taskId: e.taskId,
+      userId: e.userId,
+      description: e.description,
+      startedAt: e.startedAt.toISOString(),
+      endedAt: null,
+      durationMinutes: 0,
+      isBillable: e.isBillable,
+      hourlyRateMinor: e.hourlyRateMinor,
+      currency: e.currency,
+      billedInvoiceId: e.billedInvoiceId,
+      createdAt: e.createdAt.toISOString(),
+    };
+  }
+
+  async stopTimer(workspaceId: string, userId: string, entryId: string): Promise<TimeEntryDto | null> {
+    const [existing] = await this.db
+      .select()
+      .from(timeEntries)
+      .where(and(eq(timeEntries.id, entryId), eq(timeEntries.workspaceId, workspaceId), eq(timeEntries.userId, userId)))
+      .limit(1);
+    if (!existing) return null;
+    const endedAt = new Date();
+    const durationMinutes = Math.max(1, Math.round((endedAt.getTime() - existing.startedAt.getTime()) / 60_000));
+    const [e] = await this.db.update(timeEntries).set({ endedAt, durationMinutes, updatedAt: new Date() }).where(eq(timeEntries.id, existing.id)).returning();
+    if (!e) return null;
+    return {
+      id: e.id,
+      projectId: e.projectId,
+      taskId: e.taskId,
+      userId: e.userId,
+      description: e.description,
+      startedAt: e.startedAt.toISOString(),
+      endedAt: e.endedAt?.toISOString() ?? null,
+      durationMinutes: e.durationMinutes,
+      isBillable: e.isBillable,
+      hourlyRateMinor: e.hourlyRateMinor,
+      currency: e.currency,
+      billedInvoiceId: e.billedInvoiceId,
+      createdAt: e.createdAt.toISOString(),
+    };
+  }
+
+  async createManualTimeEntry(
+    workspaceId: string,
+    userId: string,
+    input: {
+      projectId: string;
+      taskId?: string | null;
+      description: string;
+      startedAt: string;
+      endedAt: string;
+      durationMinutes: number;
+      isBillable: boolean;
+      hourlyRateMinor?: number | null;
+      currency: string;
+    },
+  ): Promise<TimeEntryDto | null> {
+    const [proj] = await this.db
+      .select()
+      .from(projects)
+      .where(and(eq(projects.id, input.projectId), eq(projects.workspaceId, workspaceId)))
+      .limit(1);
+    if (!proj) return null;
+
+    const [e] = await this.db
+      .insert(timeEntries)
+      .values({
+        workspaceId,
+        projectId: proj.id,
+        taskId: input.taskId ?? null,
+        userId,
+        description: input.description,
+        startedAt: new Date(input.startedAt),
+        endedAt: new Date(input.endedAt),
+        durationMinutes: input.durationMinutes,
+        isBillable: input.isBillable,
+        hourlyRateMinor: input.hourlyRateMinor ?? proj.hourlyRateMinor ?? null,
+        currency: input.currency.toUpperCase(),
+      })
+      .returning();
+    if (!e) return null;
+    return {
+      id: e.id,
+      projectId: e.projectId,
+      taskId: e.taskId,
+      userId: e.userId,
+      description: e.description,
+      startedAt: e.startedAt.toISOString(),
+      endedAt: e.endedAt?.toISOString() ?? null,
+      durationMinutes: e.durationMinutes,
+      isBillable: e.isBillable,
+      hourlyRateMinor: e.hourlyRateMinor,
+      currency: e.currency,
+      billedInvoiceId: e.billedInvoiceId,
+      createdAt: e.createdAt.toISOString(),
+    };
+  }
+
+  async deleteTimeEntry(workspaceId: string, entryId: string): Promise<boolean> {
+    const del = await this.db
+      .delete(timeEntries)
+      .where(and(eq(timeEntries.id, entryId), eq(timeEntries.workspaceId, workspaceId)))
+      .returning({ id: timeEntries.id });
+    return del.length > 0;
+  }
+
+  async listExpenseCategories(workspaceId: string): Promise<ExpenseCategoryDto[]> {
+    let rows = await this.db.select().from(expenseCategories).where(eq(expenseCategories.workspaceId, workspaceId)).orderBy(asc(expenseCategories.name));
+    if (rows.length === 0) {
+      rows = await this.db
+        .insert(expenseCategories)
+        .values(DEFAULT_EXPENSE_CATS.map(c => ({ workspaceId, ...c })))
+        .returning();
+    }
+    return rows.map(r => ({ id: r.id, name: r.name, color: r.color }));
+  }
+
+  async createExpenseCategory(workspaceId: string, input: { name: string; color: string }): Promise<ExpenseCategoryDto> {
+    const [r] = await this.db
+      .insert(expenseCategories)
+      .values({ workspaceId, ...input })
+      .returning();
+    if (!r) throw new Error('Failed to create expense category');
+    return { id: r.id, name: r.name, color: r.color };
+  }
+
+  async listExpenses(workspaceId: string, filters?: { projectId?: string; customerId?: string }): Promise<ExpenseDto[]> {
+    const conditions = [eq(expenses.workspaceId, workspaceId)];
+    if (filters?.projectId) conditions.push(eq(expenses.projectId, filters.projectId));
+    if (filters?.customerId) conditions.push(eq(expenses.customerId, filters.customerId));
+    const rows = await this.db
+      .select()
+      .from(expenses)
+      .where(and(...conditions))
+      .orderBy(desc(expenses.expenseDate), desc(expenses.createdAt));
+    return rows.map(e => ({
+      id: e.id,
+      categoryId: e.categoryId,
+      customerId: e.customerId,
+      projectId: e.projectId,
+      userId: e.userId,
+      title: e.title,
+      notes: e.notes,
+      amountMinor: e.amountMinor,
+      currency: e.currency,
+      expenseDate: e.expenseDate,
+      paymentMode: e.paymentMode,
+      reference: e.reference,
+      isBillable: e.isBillable,
+      billedInvoiceId: e.billedInvoiceId,
+      receiptFileName: e.receiptFileName,
+      createdAt: e.createdAt.toISOString(),
+    }));
+  }
+
+  async createExpense(
+    workspaceId: string,
+    userId: string,
+    input: {
+      categoryId?: string | null;
+      customerId?: string | null;
+      projectId?: string | null;
+      title: string;
+      notes: string;
+      amountMinor: number;
+      currency: string;
+      expenseDate: string;
+      paymentMode: string;
+      reference: string;
+      isBillable: boolean;
+      receiptFileName?: string | null;
+    },
+  ): Promise<ExpenseDto> {
+    const [e] = await this.db
+      .insert(expenses)
+      .values({
+        workspaceId,
+        userId,
+        categoryId: input.categoryId ?? null,
+        customerId: input.customerId ?? null,
+        projectId: input.projectId ?? null,
+        title: input.title,
+        notes: input.notes,
+        amountMinor: input.amountMinor,
+        currency: input.currency.toUpperCase(),
+        expenseDate: input.expenseDate,
+        paymentMode: input.paymentMode,
+        reference: input.reference,
+        isBillable: input.isBillable,
+        receiptFileName: input.receiptFileName ?? null,
+      })
+      .returning();
+    if (!e) throw new Error('Failed to create expense');
+    return {
+      id: e.id,
+      categoryId: e.categoryId,
+      customerId: e.customerId,
+      projectId: e.projectId,
+      userId: e.userId,
+      title: e.title,
+      notes: e.notes,
+      amountMinor: e.amountMinor,
+      currency: e.currency,
+      expenseDate: e.expenseDate,
+      paymentMode: e.paymentMode,
+      reference: e.reference,
+      isBillable: e.isBillable,
+      billedInvoiceId: e.billedInvoiceId,
+      receiptFileName: e.receiptFileName,
+      createdAt: e.createdAt.toISOString(),
+    };
+  }
+
+  async deleteExpense(workspaceId: string, expenseId: string): Promise<boolean> {
+    const del = await this.db
+      .delete(expenses)
+      .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId)))
+      .returning({ id: expenses.id });
+    return del.length > 0;
+  }
+
+  async getProjectFinancials(workspaceId: string, projectId: string): Promise<ProjectFinancialSummaryDto | null> {
+    const [[proj], [ws], entries, expList] = await Promise.all([
+      this.db
+        .select()
+        .from(projects)
+        .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
+        .limit(1),
+      this.db.select({ defaultCurrency: workspaces.defaultCurrency }).from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1),
+      this.listTimeEntries(workspaceId, projectId),
+      this.listExpenses(workspaceId, { projectId }),
+    ]);
+    if (!proj) return null;
+    return computeFinancials(proj, ws?.defaultCurrency ?? 'NGN', entries, expList);
+  }
+}
+
+/** Deterministic in-memory CrmStore for fast API integration testing. */
+export class MemoryCrmStore implements CrmStore {
+  private groups: Array<CustomerGroupDto & { workspaceId: string }> = [];
+  private custs: Array<CustomerDto & { workspaceId: string }> = [];
+  private contactsList: Array<ContactDto & { workspaceId: string }> = [];
+  private vaultList: Array<CustomerVaultItemDto & { workspaceId: string; secretEnc: string }> = [];
+  private customFields: Array<CustomFieldDefinitionDto & { workspaceId: string }> = [];
+  private pipelines: Array<{ id: string; workspaceId: string; name: string }> = [];
+  private stages: Array<LeadStageDto & { workspaceId: string }> = [];
+  private sources: Array<LeadSourceDto & { workspaceId: string }> = [];
+  private leadsList: Array<LeadDto & { workspaceId: string }> = [];
+  private formsList: Array<WebToLeadFormDto & { workspaceId: string }> = [];
+  private timesList: Array<TimeEntryDto & { workspaceId: string }> = [];
+  private expCats: Array<ExpenseCategoryDto & { workspaceId: string }> = [];
+  private expList: Array<ExpenseDto & { workspaceId: string }> = [];
+
+  constructor(
+    private readonly pmStore: PmStore,
+    private readonly encryptionKey: string,
+  ) {}
+
+  async listCustomerGroups(workspaceId: string) {
+    return this.groups.filter(g => g.workspaceId === workspaceId).map(({ workspaceId: _w, ...g }) => g);
+  }
+
+  async createCustomerGroup(workspaceId: string, input: { name: string; color: string; description: string }) {
+    const g = { id: randomUUID(), workspaceId, ...input };
+    this.groups.push(g);
+    const { workspaceId: _w, ...dto } = g;
+    return dto;
+  }
+
+  async listCustomers(workspaceId: string) {
+    const boot = await this.pmStore.getBootstrap(workspaceId, '');
+    return this.custs
+      .filter(c => c.workspaceId === workspaceId)
+      .map(({ workspaceId: _w, ...c }) => ({
+        ...c,
+        contactCount: this.contactsList.filter(ct => ct.customerId === c.id).length,
+        projectCount: boot.projects.filter(p => p.customerId === c.id).length,
+      }));
+  }
+
+  async getCustomer360(workspaceId: string, customerId: string): Promise<Customer360Payload | null> {
+    const list = await this.listCustomers(workspaceId);
+    const customer = list.find(c => c.id === customerId);
+    if (!customer) return null;
+    const boot = await this.pmStore.getBootstrap(workspaceId, '');
+    return {
+      customer,
+      contacts: this.contactsList.filter(c => c.workspaceId === workspaceId && c.customerId === customerId).map(({ workspaceId: _w, ...c }) => c),
+      vaultItems: this.vaultList.filter(v => v.workspaceId === workspaceId && v.customerId === customerId).map(({ workspaceId: _w, secretEnc: _s, ...v }) => v),
+      projects: boot.projects
+        .filter(p => p.customerId === customerId)
+        .map(p => ({ id: p.id, key: p.key, name: p.name, status: p.status, billingType: p.billingType, dueDate: p.dueDate })),
+      expenses: this.expList.filter(e => e.workspaceId === workspaceId && e.customerId === customerId).map(({ workspaceId: _w, ...e }) => e),
+      activity: [],
+    };
+  }
+
+  async createCustomer(workspaceId: string, _actorId: string, input: Partial<CustomerDto> & { companyName: string }): Promise<CustomerDto> {
+    const c = {
+      id: randomUUID(),
+      workspaceId,
+      type: input.type ?? ('company' as CustomerType),
+      companyName: input.companyName,
+      code: input.code || makeCode(input.companyName),
+      email: input.email ?? '',
+      phone: input.phone ?? '',
+      whatsappPhone: input.whatsappPhone ?? '',
+      website: input.website ?? '',
+      taxId: input.taxId ?? '',
+      currency: (input.currency ?? 'NGN').toUpperCase(),
+      groupId: input.groupId ?? null,
+      billingAddress: input.billingAddress ?? { street: '', city: '', state: '', postalCode: '', country: '' },
+      shippingAddress: input.shippingAddress ?? { street: '', city: '', state: '', postalCode: '', country: '' },
+      notes: input.notes ?? '',
+      status: input.status ?? ('active' as CustomerStatus),
+      customFields: input.customFields ?? {},
+      contactCount: 0,
+      projectCount: 0,
+      createdAt: new Date().toISOString(),
+    };
+    this.custs.unshift(c);
+    const { workspaceId: _w, ...dto } = c;
+    return dto;
+  }
+
+  async updateCustomer(workspaceId: string, customerId: string, patch: Partial<CustomerDto>) {
+    const c = this.custs.find(x => x.id === customerId && x.workspaceId === workspaceId);
+    if (!c) return null;
+    Object.assign(c, patch);
+    const { workspaceId: _w, ...dto } = c;
+    return dto;
+  }
+
+  async deleteCustomer(workspaceId: string, customerId: string) {
+    const before = this.custs.length;
+    this.custs = this.custs.filter(c => !(c.id === customerId && c.workspaceId === workspaceId));
+    return this.custs.length < before;
+  }
+
+  async createContact(workspaceId: string, customerId: string, input: Omit<ContactDto, 'id' | 'customerId' | 'createdAt'>) {
+    if (!this.custs.some(c => c.id === customerId && c.workspaceId === workspaceId)) return null;
+    if (input.isPrimary) {
+      for (const ct of this.contactsList) if (ct.customerId === customerId) ct.isPrimary = false;
+    }
+    const c = { id: randomUUID(), workspaceId, customerId, ...input, createdAt: new Date().toISOString() };
+    this.contactsList.push(c);
+    const { workspaceId: _w, ...dto } = c;
+    return dto;
+  }
+
+  async updateContact(workspaceId: string, contactId: string, patch: Partial<ContactDto>) {
+    const c = this.contactsList.find(x => x.id === contactId && x.workspaceId === workspaceId);
+    if (!c) return null;
+    if (patch.isPrimary) {
+      for (const ct of this.contactsList) if (ct.customerId === c.customerId) ct.isPrimary = false;
+    }
+    Object.assign(c, patch);
+    const { workspaceId: _w, ...dto } = c;
+    return dto;
+  }
+
+  async deleteContact(workspaceId: string, contactId: string) {
+    const before = this.contactsList.length;
+    this.contactsList = this.contactsList.filter(c => !(c.id === contactId && c.workspaceId === workspaceId));
+    return this.contactsList.length < before;
+  }
+
+  async createVaultItem(
+    workspaceId: string,
+    customerId: string,
+    _actorId: string,
+    input: { label: string; serverAddress: string; username: string; secret: string; notes: string; visibleToClient: boolean },
+  ) {
+    if (!this.custs.some(c => c.id === customerId && c.workspaceId === workspaceId)) return null;
+    const item = {
+      id: randomUUID(),
+      workspaceId,
+      customerId,
+      label: input.label,
+      serverAddress: input.serverAddress,
+      username: input.username,
+      secretEnc: encryptSecret(input.secret, this.encryptionKey),
+      notes: input.notes,
+      visibleToClient: input.visibleToClient,
+      createdAt: new Date().toISOString(),
+    };
+    this.vaultList.push(item);
+    const { workspaceId: _w, secretEnc: _s, ...dto } = item;
+    return dto;
+  }
+
+  async revealVaultSecret(workspaceId: string, itemId: string) {
+    const v = this.vaultList.find(x => x.id === itemId && x.workspaceId === workspaceId);
+    if (!v) return null;
+    return { secret: decryptSecret(v.secretEnc, this.encryptionKey) };
+  }
+
+  async deleteVaultItem(workspaceId: string, itemId: string) {
+    const before = this.vaultList.length;
+    this.vaultList = this.vaultList.filter(v => !(v.id === itemId && v.workspaceId === workspaceId));
+    return this.vaultList.length < before;
+  }
+
+  async listCustomFields(workspaceId: string, entityType?: CustomFieldEntity) {
+    return this.customFields.filter(f => f.workspaceId === workspaceId && (!entityType || f.entityType === entityType)).map(({ workspaceId: _w, ...f }) => f);
+  }
+
+  async createCustomField(
+    workspaceId: string,
+    input: { entityType: CustomFieldEntity; key: string; label: string; fieldType: CustomFieldType; options: string[]; isRequired: boolean },
+  ) {
+    const f = { id: randomUUID(), workspaceId, ...input, sortOrder: this.customFields.length + 1 };
+    this.customFields.push(f);
+    const { workspaceId: _w, ...dto } = f;
+    return dto;
+  }
+
+  async deleteCustomField(workspaceId: string, fieldId: string) {
+    const before = this.customFields.length;
+    this.customFields = this.customFields.filter(f => !(f.id === fieldId && f.workspaceId === workspaceId));
+    return this.customFields.length < before;
+  }
+
+  private ensurePipeline(workspaceId: string) {
+    let p = this.pipelines.find(x => x.workspaceId === workspaceId);
+    if (!p) {
+      p = { id: randomUUID(), workspaceId, name: 'Default Sales Pipeline' };
+      this.pipelines.push(p);
+      for (const s of DEFAULT_STAGES) {
+        this.stages.push({ id: randomUUID(), workspaceId, pipelineId: p.id, ...s });
+      }
+      for (const name of DEFAULT_SOURCES) {
+        this.sources.push({ id: randomUUID(), workspaceId, name });
+      }
+    }
+    return p;
+  }
+
+  async getPipelineBootstrap(workspaceId: string): Promise<PipelineBootstrapPayload> {
+    const p = this.ensurePipeline(workspaceId);
+    return {
+      pipeline: { id: p.id, name: p.name },
+      stages: this.stages.filter(s => s.pipelineId === p.id).map(({ workspaceId: _w, ...s }) => s),
+      sources: this.sources.filter(s => s.workspaceId === workspaceId).map(({ workspaceId: _w, ...s }) => s),
+      leads: this.leadsList.filter(l => l.workspaceId === workspaceId).map(({ workspaceId: _w, ...l }) => l),
+      forms: this.formsList.filter(f => f.workspaceId === workspaceId).map(({ workspaceId: _w, ...f }) => f),
+    };
+  }
+
+  async createLeadStage(workspaceId: string, input: { pipelineId: string; name: string; color: string; probability: number; isWon: boolean; isLost: boolean }) {
+    const s = { id: randomUUID(), workspaceId, ...input, sortOrder: this.stages.length + 1 };
+    this.stages.push(s);
+    const { workspaceId: _w, ...dto } = s;
+    return dto;
+  }
+
+  async createLead(
+    workspaceId: string,
+    actorId: string | null,
+    input: {
+      pipelineId?: string;
+      stageId: string;
+      sourceId?: string | null;
+      assignedToId?: string | null;
+      name: string;
+      company: string;
+      email: string;
+      phone: string;
+      whatsappPhone: string;
+      valueMinor: number;
+      currency: string;
+      notes: string;
+      nextFollowUpAt?: string | null;
+      customFields: Record<string, unknown>;
+    },
+  ) {
+    const st = this.stages.find(s => s.id === input.stageId && s.workspaceId === workspaceId);
+    if (!st) return null;
+    const l = {
+      id: randomUUID(),
+      workspaceId,
+      pipelineId: input.pipelineId ?? st.pipelineId,
+      stageId: st.id,
+      sourceId: input.sourceId ?? null,
+      assignedToId: input.assignedToId ?? actorId,
+      name: input.name,
+      company: input.company,
+      email: input.email,
+      phone: input.phone,
+      whatsappPhone: input.whatsappPhone,
+      valueMinor: input.valueMinor,
+      currency: input.currency.toUpperCase(),
+      status: (st.isWon ? 'won' : st.isLost ? 'lost' : 'open') as LeadStatus,
+      notes: input.notes,
+      nextFollowUpAt: input.nextFollowUpAt ?? null,
+      convertedCustomerId: null,
+      convertedProjectId: null,
+      customFields: input.customFields,
+      sortOrder: this.leadsList.length + 1,
+      createdAt: new Date().toISOString(),
+    };
+    this.leadsList.unshift(l);
+    const { workspaceId: _w, ...dto } = l;
+    return dto;
+  }
+
+  async updateLead(workspaceId: string, leadId: string, patch: Partial<LeadDto>) {
+    const l = this.leadsList.find(x => x.id === leadId && x.workspaceId === workspaceId);
+    if (!l) return null;
+    Object.assign(l, patch);
+    if (patch.stageId && !patch.status) {
+      const st = this.stages.find(s => s.id === patch.stageId);
+      if (st) l.status = st.isWon ? 'won' : st.isLost ? 'lost' : 'open';
+    }
+    const { workspaceId: _w, ...dto } = l;
+    return dto;
+  }
+
+  async deleteLead(workspaceId: string, leadId: string) {
+    const before = this.leadsList.length;
+    this.leadsList = this.leadsList.filter(l => !(l.id === leadId && l.workspaceId === workspaceId));
+    return this.leadsList.length < before;
+  }
+
+  async convertLead(workspaceId: string, leadId: string, actorId: string, opts: { createProject: boolean; projectName?: string; projectKey?: string }) {
+    const l = this.leadsList.find(x => x.id === leadId && x.workspaceId === workspaceId);
+    if (!l) return null;
+    const companyName = l.company || l.name;
+    const customer = await this.createCustomer(workspaceId, actorId, {
+      type: l.company ? 'company' : 'individual',
+      companyName,
+      email: l.email,
+      phone: l.phone,
+      whatsappPhone: l.whatsappPhone,
+      currency: l.currency,
+      notes: l.notes,
+    });
+    if (l.email) {
+      const parts = l.name.trim().split(/\s+/);
+      await this.createContact(workspaceId, customer.id, {
+        firstName: parts[0] || l.name,
+        lastName: parts.slice(1).join(' '),
+        email: l.email,
+        phone: l.phone,
+        whatsappPhone: l.whatsappPhone,
+        title: 'Primary Contact',
+        isPrimary: true,
+        portalEnabled: false,
+        emailOptIn: true,
+        whatsappOptIn: true,
+      });
+    }
+    let projectId: string | null = null;
+    if (opts.createProject) {
+      const proj = await this.pmStore.createProject(workspaceId, actorId, {
+        name: opts.projectName?.trim() || `${companyName} Onboarding`,
+        key: (opts.projectKey?.trim() || makeCode(companyName)).slice(0, 8),
+        description: `Converted from lead "${l.name}".`,
+        icon: 'folder-kanban',
+        color: 'indigo',
+        status: 'active',
+        billingType: l.valueMinor > 0 ? 'fixed_rate' : 'project_hours',
+        fixedRateMinor: l.valueMinor > 0 ? l.valueMinor : null,
+        customerId: customer.id,
+        isPrivate: false,
+      });
+      projectId = proj.id;
+    }
+    const won = this.stages.find(s => s.pipelineId === l.pipelineId && s.isWon);
+    if (won) l.stageId = won.id;
+    l.status = 'won';
+    l.convertedCustomerId = customer.id;
+    l.convertedProjectId = projectId;
+    const { workspaceId: _w, ...leadDto } = l;
+    return { lead: leadDto, customer, projectId };
+  }
+
+  async createWebToLeadForm(
+    workspaceId: string,
+    input: {
+      name: string;
+      pipelineId: string;
+      defaultStageId: string;
+      defaultSourceId?: string | null;
+      assignedToId?: string | null;
+      successMessage: string;
+    },
+  ) {
+    const f = {
+      id: randomUUID(),
+      workspaceId,
+      publicToken: generateOpaqueToken(16),
+      name: input.name,
+      pipelineId: input.pipelineId,
+      defaultStageId: input.defaultStageId,
+      defaultSourceId: input.defaultSourceId ?? null,
+      assignedToId: input.assignedToId ?? null,
+      successMessage: input.successMessage,
+      isActive: true,
+      submissionCount: 0,
+      createdAt: new Date().toISOString(),
+    };
+    this.formsList.unshift(f);
+    const { workspaceId: _w, ...dto } = f;
+    return dto;
+  }
+
+  async getPublicWebForm(token: string) {
+    const f = this.formsList.find(x => x.publicToken === token && x.isActive);
+    return f ? { id: f.id, name: f.name, successMessage: f.successMessage } : null;
+  }
+
+  async submitPublicWebForm(token: string, input: { name: string; company: string; email: string; phone: string; notes: string }) {
+    const f = this.formsList.find(x => x.publicToken === token && x.isActive);
+    if (!f) return null;
+    const lead = await this.createLead(f.workspaceId, null, {
+      pipelineId: f.pipelineId,
+      stageId: f.defaultStageId,
+      sourceId: f.defaultSourceId,
+      assignedToId: f.assignedToId,
+      name: input.name,
+      company: input.company,
+      email: input.email,
+      phone: input.phone,
+      whatsappPhone: input.phone,
+      valueMinor: 0,
+      currency: 'NGN',
+      notes: input.notes,
+      customFields: { formId: f.id },
+    });
+    if (!lead) return null;
+    f.submissionCount += 1;
+    return { lead, successMessage: f.successMessage };
+  }
+
+  async listTimeEntries(workspaceId: string, projectId?: string) {
+    return this.timesList.filter(t => t.workspaceId === workspaceId && (!projectId || t.projectId === projectId)).map(({ workspaceId: _w, ...t }) => t);
+  }
+
+  async startTimer(
+    workspaceId: string,
+    userId: string,
+    input: { projectId: string; taskId?: string | null; description: string; isBillable: boolean; hourlyRateMinor?: number | null },
+  ) {
+    const boot = await this.pmStore.getBootstrap(workspaceId, userId);
+    const proj = boot.projects.find(p => p.id === input.projectId);
+    if (!proj) return null;
+    const now = new Date().toISOString();
+    const e = {
+      id: randomUUID(),
+      workspaceId,
+      projectId: proj.id,
+      taskId: input.taskId ?? null,
+      userId,
+      description: input.description,
+      startedAt: now,
+      endedAt: null,
+      durationMinutes: 0,
+      isBillable: input.isBillable,
+      hourlyRateMinor: input.hourlyRateMinor ?? proj.hourlyRateMinor ?? null,
+      currency: boot.workspace.defaultCurrency,
+      billedInvoiceId: null,
+      createdAt: now,
+    };
+    this.timesList.unshift(e);
+    const { workspaceId: _w, ...dto } = e;
+    return dto;
+  }
+
+  async stopTimer(workspaceId: string, userId: string, entryId: string) {
+    const e = this.timesList.find(x => x.id === entryId && x.workspaceId === workspaceId && x.userId === userId);
+    if (!e) return null;
+    const ended = new Date();
+    e.endedAt = ended.toISOString();
+    e.durationMinutes = Math.max(1, Math.round((ended.getTime() - new Date(e.startedAt).getTime()) / 60_000));
+    const { workspaceId: _w, ...dto } = e;
+    return dto;
+  }
+
+  async createManualTimeEntry(
+    workspaceId: string,
+    userId: string,
+    input: {
+      projectId: string;
+      taskId?: string | null;
+      description: string;
+      startedAt: string;
+      endedAt: string;
+      durationMinutes: number;
+      isBillable: boolean;
+      hourlyRateMinor?: number | null;
+      currency: string;
+    },
+  ) {
+    const boot = await this.pmStore.getBootstrap(workspaceId, userId);
+    const proj = boot.projects.find(p => p.id === input.projectId);
+    if (!proj) return null;
+    const e = {
+      id: randomUUID(),
+      workspaceId,
+      projectId: proj.id,
+      taskId: input.taskId ?? null,
+      userId,
+      description: input.description,
+      startedAt: input.startedAt,
+      endedAt: input.endedAt,
+      durationMinutes: input.durationMinutes,
+      isBillable: input.isBillable,
+      hourlyRateMinor: input.hourlyRateMinor ?? proj.hourlyRateMinor ?? null,
+      currency: input.currency.toUpperCase(),
+      billedInvoiceId: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.timesList.unshift(e);
+    const { workspaceId: _w, ...dto } = e;
+    return dto;
+  }
+
+  async deleteTimeEntry(workspaceId: string, entryId: string) {
+    const before = this.timesList.length;
+    this.timesList = this.timesList.filter(t => !(t.id === entryId && t.workspaceId === workspaceId));
+    return this.timesList.length < before;
+  }
+
+  async listExpenseCategories(workspaceId: string) {
+    const existing = this.expCats.filter(c => c.workspaceId === workspaceId);
+    if (existing.length === 0) {
+      for (const c of DEFAULT_EXPENSE_CATS) {
+        this.expCats.push({ id: randomUUID(), workspaceId, ...c });
+      }
+    }
+    return this.expCats.filter(c => c.workspaceId === workspaceId).map(({ workspaceId: _w, ...c }) => c);
+  }
+
+  async createExpenseCategory(workspaceId: string, input: { name: string; color: string }) {
+    const c = { id: randomUUID(), workspaceId, ...input };
+    this.expCats.push(c);
+    const { workspaceId: _w, ...dto } = c;
+    return dto;
+  }
+
+  async listExpenses(workspaceId: string, filters?: { projectId?: string; customerId?: string }) {
+    return this.expList
+      .filter(
+        e =>
+          e.workspaceId === workspaceId &&
+          (!filters?.projectId || e.projectId === filters.projectId) &&
+          (!filters?.customerId || e.customerId === filters.customerId),
+      )
+      .map(({ workspaceId: _w, ...e }) => e);
+  }
+
+  async createExpense(
+    workspaceId: string,
+    userId: string,
+    input: {
+      categoryId?: string | null;
+      customerId?: string | null;
+      projectId?: string | null;
+      title: string;
+      notes: string;
+      amountMinor: number;
+      currency: string;
+      expenseDate: string;
+      paymentMode: string;
+      reference: string;
+      isBillable: boolean;
+      receiptFileName?: string | null;
+    },
+  ) {
+    const e = {
+      id: randomUUID(),
+      workspaceId,
+      userId,
+      categoryId: input.categoryId ?? null,
+      customerId: input.customerId ?? null,
+      projectId: input.projectId ?? null,
+      title: input.title,
+      notes: input.notes,
+      amountMinor: input.amountMinor,
+      currency: input.currency.toUpperCase(),
+      expenseDate: input.expenseDate,
+      paymentMode: input.paymentMode,
+      reference: input.reference,
+      isBillable: input.isBillable,
+      billedInvoiceId: null,
+      receiptFileName: input.receiptFileName ?? null,
+      createdAt: new Date().toISOString(),
+    };
+    this.expList.unshift(e);
+    const { workspaceId: _w, ...dto } = e;
+    return dto;
+  }
+
+  async deleteExpense(workspaceId: string, expenseId: string) {
+    const before = this.expList.length;
+    this.expList = this.expList.filter(e => !(e.id === expenseId && e.workspaceId === workspaceId));
+    return this.expList.length < before;
+  }
+
+  async getProjectFinancials(workspaceId: string, projectId: string): Promise<ProjectFinancialSummaryDto | null> {
+    const boot = await this.pmStore.getBootstrap(workspaceId, '');
+    const proj = boot.projects.find(p => p.id === projectId);
+    if (!proj) return null;
+    const entries = await this.listTimeEntries(workspaceId, projectId);
+    const expList = await this.listExpenses(workspaceId, { projectId });
+    return computeFinancials(proj, boot.workspace.defaultCurrency, entries, expList);
+  }
+}

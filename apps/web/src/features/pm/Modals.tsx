@@ -8,6 +8,7 @@ import {
   TASK_PRIORITY_META,
   TASK_STATUSES,
   TASK_STATUS_META,
+  toMinorUnits,
   type ProjectBillingType,
   type TaskPriority,
   type TaskStatus,
@@ -15,6 +16,7 @@ import {
 } from '@crm-studio/shared';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
+import { useCustomers } from '../crm/useCrm.js';
 import { BOOTSTRAP_KEY, usePmMutations } from './useWorkspace.js';
 
 export type ActiveModal = null | { type: 'newProject' } | { type: 'newTask'; projectId?: string } | { type: 'newTeam' } | { type: 'inviteMember' };
@@ -30,10 +32,13 @@ export function Modals({ modal, data, onClose }: { modal: ActiveModal; data: Wor
 
 function NewProjectModal({ data, onClose }: { data: WorkspaceBootstrapPayload; onClose: () => void }) {
   const mut = usePmMutations();
+  const customersQuery = useCustomers();
   const [name, setName] = useState('');
   const [key, setKey] = useState('');
   const [color, setColor] = useState('indigo');
   const [billingType, setBillingType] = useState<ProjectBillingType>('fixed_rate');
+  const [rateMajor, setRateMajor] = useState('');
+  const [customerId, setCustomerId] = useState('');
   const [teamId, setTeamId] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [description, setDescription] = useState('');
@@ -41,12 +46,17 @@ function NewProjectModal({ data, onClose }: { data: WorkspaceBootstrapPayload; o
   function submit(e: FormEvent) {
     e.preventDefault();
     const derivedKey = (key || name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 3) || 'PRJ').toUpperCase();
+    const rateNum = Number(rateMajor) || 0;
+    const rateMinor = rateNum > 0 ? toMinorUnits(rateNum, data.workspace.defaultCurrency) : null;
     mut.createProject.mutate(
       {
         name: name.trim(),
         key: derivedKey,
         color,
         billingType,
+        fixedRateMinor: billingType === 'fixed_rate' ? rateMinor : null,
+        hourlyRateMinor: billingType === 'project_hours' || billingType === 'task_hours' ? rateMinor : null,
+        customerId: customerId || null,
         teamId: teamId || null,
         dueDate: dueDate || null,
         description,
@@ -95,6 +105,21 @@ function NewProjectModal({ data, onClose }: { data: WorkspaceBootstrapPayload; o
 
           <div className="grid2" style={{ gap: 10 }}>
             <div className="field">
+              <label className="label">Customer (optional)</label>
+              <select className="input" value={customerId} onChange={e => setCustomerId(e.target.value)}>
+                <option value="">Internal project</option>
+                {(customersQuery.data?.customers ?? []).map(c => (
+                  <option key={c.id} value={c.id}>
+                    {c.companyName}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label className="label">Target due date</label>
+              <input type="date" className="input" value={dueDate} onChange={e => setDueDate(e.target.value)} />
+            </div>
+            <div className="field">
               <label className="label">Billing mode</label>
               <select className="input" value={billingType} onChange={e => setBillingType(e.target.value as ProjectBillingType)}>
                 {PROJECT_BILLING_TYPES.map(bt => (
@@ -104,10 +129,14 @@ function NewProjectModal({ data, onClose }: { data: WorkspaceBootstrapPayload; o
                 ))}
               </select>
             </div>
-            <div className="field">
-              <label className="label">Target due date</label>
-              <input type="date" className="input" value={dueDate} onChange={e => setDueDate(e.target.value)} />
-            </div>
+            {billingType !== 'non_billable' && (
+              <div className="field">
+                <label className="label">
+                  {billingType === 'fixed_rate' ? `Fixed price (${data.workspace.defaultCurrency})` : `Hourly rate (${data.workspace.defaultCurrency})`}
+                </label>
+                <input type="number" step="0.01" className="input" value={rateMajor} onChange={e => setRateMajor(e.target.value)} placeholder="0.00" />
+              </div>
+            )}
           </div>
 
           {data.teams.length > 0 && (

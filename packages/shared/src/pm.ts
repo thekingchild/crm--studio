@@ -72,6 +72,9 @@ export const createProjectSchema = z.object({
   color: z.string().max(24).optional().default('indigo'),
   status: z.enum(PROJECT_STATUSES).optional().default('active'),
   billingType: z.enum(PROJECT_BILLING_TYPES).optional().default('non_billable'),
+  fixedRateMinor: z.number().int().min(0).nullable().optional(),
+  hourlyRateMinor: z.number().int().min(0).nullable().optional(),
+  customerId: z.string().uuid().nullable().optional(),
   teamId: z.string().uuid().nullable().optional(),
   leadId: z.string().uuid().nullable().optional(),
   startDate: z.string().nullable().optional(),
@@ -86,6 +89,9 @@ export const updateProjectSchema = z.object({
   color: z.string().max(24).optional(),
   status: z.enum(PROJECT_STATUSES).optional(),
   billingType: z.enum(PROJECT_BILLING_TYPES).optional(),
+  fixedRateMinor: z.number().int().min(0).nullable().optional(),
+  hourlyRateMinor: z.number().int().min(0).nullable().optional(),
+  customerId: z.string().uuid().nullable().optional(),
   teamId: z.string().uuid().nullable().optional(),
   leadId: z.string().uuid().nullable().optional(),
   startDate: z.string().nullable().optional(),
@@ -212,6 +218,9 @@ export interface PmProjectDto {
   color: string;
   status: ProjectStatus;
   billingType: ProjectBillingType;
+  fixedRateMinor: number | null;
+  hourlyRateMinor: number | null;
+  customerId: string | null;
   teamId: string | null;
   leadId: string | null;
   startDate: string | null;

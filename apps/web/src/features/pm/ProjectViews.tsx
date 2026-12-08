@@ -5,12 +5,14 @@ import {
   ChartGantt,
   ChevronLeft,
   ChevronRight,
+  Clock,
   FolderKanban,
   LayoutDashboard,
   List,
   MessageSquare,
   Paperclip,
   Plus,
+  Receipt,
   SquareKanban,
   Star,
   Table2,
@@ -40,6 +42,7 @@ import {
   ProjectStatusBadge,
   StatusIcon,
 } from '../../components/ui.js';
+import { ProjectFinancialsTab, ProjectTimesheetsTab } from '../crm/ProjectFinancialsTab.js';
 import type { ActiveModal } from './Modals.js';
 import { usePmMutations } from './useWorkspace.js';
 
@@ -50,6 +53,8 @@ export const PROJECT_TABS = [
   ['table', 'Table', Table2],
   ['calendar', 'Calendar', CalendarIcon],
   ['timeline', 'Timeline', ChartGantt],
+  ['timesheets', 'Timesheets', Clock],
+  ['financials', 'Expenses & Profit', Receipt],
   ['files', 'Files', Paperclip],
   ['activity', 'Activity', Activity],
 ] as const;
@@ -651,6 +656,8 @@ export function ProjectDetailPage({
         {tab === 'table' && <TableView tasks={projectTasks} data={data} onOpenTask={onOpenTask} />}
         {tab === 'calendar' && <CalendarView tasks={projectTasks} onOpenTask={onOpenTask} />}
         {tab === 'timeline' && <TimelineView tasks={projectTasks} onOpenTask={onOpenTask} />}
+        {tab === 'timesheets' && <ProjectTimesheetsTab project={project} data={data} />}
+        {tab === 'financials' && <ProjectFinancialsTab project={project} data={data} />}
 
         {tab === 'files' && (
           <div className="page" style={{ paddingTop: 8 }}>

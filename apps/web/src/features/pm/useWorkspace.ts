@@ -45,6 +45,9 @@ export function usePmMutations() {
       color?: string;
       status?: ProjectStatus;
       billingType?: ProjectBillingType;
+      fixedRateMinor?: number | null;
+      hourlyRateMinor?: number | null;
+      customerId?: string | null;
       dueDate?: string | null;
       teamId?: string | null;
     }) => apiFetch<{ project: PmProjectDto }>('/api/v1/projects', { method: 'POST', body: JSON.stringify(body) }),

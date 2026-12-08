@@ -1,0 +1,371 @@
+import { Hono, type Context } from 'hono';
+import { z } from 'zod';
+import {
+  convertLeadSchema,
+  createContactSchema,
+  createCustomerGroupSchema,
+  createCustomerSchema,
+  createCustomFieldSchema,
+  createExpenseCategorySchema,
+  createExpenseSchema,
+  createLeadSchema,
+  createLeadStageSchema,
+  createTimeEntrySchema,
+  createVaultItemSchema,
+  createWebToLeadFormSchema,
+  publicWebLeadSubmitSchema,
+  startTimerSchema,
+  updateContactSchema,
+  updateCustomerSchema,
+  updateLeadSchema,
+  type CustomFieldEntity,
+} from '@crm-studio/shared';
+import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
+import type { AuthService } from '../services/auth-service.js';
+import type { CrmStore } from '../services/crm-store.js';
+
+function handleCrmError(c: Context, err: unknown) {
+  if (err instanceof z.ZodError) {
+    return c.json({ error: err.issues[0]?.message ?? 'Validation failed', code: 'VALIDATION_ERROR' }, 400);
+  }
+  console.error('[crm-studio/api] Unhandled CRM error:', err);
+  return c.json({ error: 'Internal server error', code: 'INTERNAL_ERROR' }, 500);
+}
+
+export function createPublicCrmRoutes(crmStore: CrmStore) {
+  const router = new Hono();
+
+  router.get('/forms/:token', async c => {
+    const form = await crmStore.getPublicWebForm(c.req.param('token'));
+    if (!form) return c.json({ error: 'Form not found or inactive' }, 404);
+    return c.json({ form });
+  });
+
+  router.post('/forms/:token/submit', async c => {
+    try {
+      const body = publicWebLeadSubmitSchema.parse(await c.req.json());
+      const res = await crmStore.submitPublicWebForm(c.req.param('token'), body);
+      if (!res) return c.json({ error: 'Form not found or inactive' }, 404);
+      return c.json(res, 201);
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  return router;
+}
+
+export function createCrmRoutes(authService: AuthService, crmStore: CrmStore) {
+  const router = new Hono<{ Variables: AuthContextVariables }>();
+  const requireAuth = createRequireAuth(authService);
+
+  router.use('*', requireAuth);
+
+  // Customer Groups
+  router.get('/customer-groups', requirePermission('customers:read'), async c => {
+    const { workspace } = c.get('auth');
+    return c.json({ groups: await crmStore.listCustomerGroups(workspace.id) });
+  });
+
+  router.post('/customer-groups', requirePermission('customers:write'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const body = createCustomerGroupSchema.parse(await c.req.json());
+      return c.json({ group: await crmStore.createCustomerGroup(workspace.id, body) }, 201);
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  // Customers & Customer 360
+  router.get('/customers', requirePermission('customers:read'), async c => {
+    const { workspace } = c.get('auth');
+    return c.json({ customers: await crmStore.listCustomers(workspace.id) });
+  });
+
+  router.get('/customers/:id', requirePermission('customers:read'), async c => {
+    const { workspace } = c.get('auth');
+    const detail = await crmStore.getCustomer360(workspace.id, c.req.param('id'));
+    if (!detail) return c.json({ error: 'Customer not found' }, 404);
+    return c.json(detail);
+  });
+
+  router.post('/customers', requirePermission('customers:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = createCustomerSchema.parse(await c.req.json());
+      const customer = await crmStore.createCustomer(workspace.id, user.id, body);
+      return c.json({ customer }, 201);
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.patch('/customers/:id', requirePermission('customers:write'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const body = updateCustomerSchema.parse(await c.req.json());
+      const customer = await crmStore.updateCustomer(workspace.id, c.req.param('id'), body);
+      if (!customer) return c.json({ error: 'Customer not found' }, 404);
+      return c.json({ customer });
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.delete('/customers/:id', requirePermission('customers:write'), async c => {
+    const { workspace } = c.get('auth');
+    const ok = await crmStore.deleteCustomer(workspace.id, c.req.param('id'));
+    if (!ok) return c.json({ error: 'Customer not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  // Contacts
+  router.post('/customers/:id/contacts', requirePermission('customers:write'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const body = createContactSchema.parse(await c.req.json());
+      const contact = await crmStore.createContact(workspace.id, c.req.param('id'), body);
+      if (!contact) return c.json({ error: 'Customer not found' }, 404);
+      return c.json({ contact }, 201);
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.patch('/contacts/:id', requirePermission('customers:write'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const body = updateContactSchema.parse(await c.req.json());
+      const contact = await crmStore.updateContact(workspace.id, c.req.param('id'), body);
+      if (!contact) return c.json({ error: 'Contact not found' }, 404);
+      return c.json({ contact });
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.delete('/contacts/:id', requirePermission('customers:write'), async c => {
+    const { workspace } = c.get('auth');
+    const ok = await crmStore.deleteContact(workspace.id, c.req.param('id'));
+    if (!ok) return c.json({ error: 'Contact not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  // Customer Vault (AES-256-GCM encrypted)
+  router.post('/customers/:id/vault', requirePermission('customers:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = createVaultItemSchema.parse(await c.req.json());
+      const item = await crmStore.createVaultItem(workspace.id, c.req.param('id'), user.id, body);
+      if (!item) return c.json({ error: 'Customer not found' }, 404);
+      return c.json({ item }, 201);
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.post('/vault/:id/reveal', requirePermission('customers:write'), async c => {
+    const { workspace } = c.get('auth');
+    const res = await crmStore.revealVaultSecret(workspace.id, c.req.param('id'));
+    if (!res) return c.json({ error: 'Vault entry not found' }, 404);
+    return c.json(res);
+  });
+
+  router.delete('/vault/:id', requirePermission('customers:write'), async c => {
+    const { workspace } = c.get('auth');
+    const ok = await crmStore.deleteVaultItem(workspace.id, c.req.param('id'));
+    if (!ok) return c.json({ error: 'Vault entry not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  // Custom Fields
+  router.get('/custom-fields', async c => {
+    const { workspace } = c.get('auth');
+    const entity = c.req.query('entity') as CustomFieldEntity | undefined;
+    return c.json({ fields: await crmStore.listCustomFields(workspace.id, entity) });
+  });
+
+  router.post('/custom-fields', requirePermission('workspace:manage'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const body = createCustomFieldSchema.parse(await c.req.json());
+      return c.json({ field: await crmStore.createCustomField(workspace.id, body) }, 201);
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.delete('/custom-fields/:id', requirePermission('workspace:manage'), async c => {
+    const { workspace } = c.get('auth');
+    const ok = await crmStore.deleteCustomField(workspace.id, c.req.param('id'));
+    if (!ok) return c.json({ error: 'Custom field not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  // Leads & Sales Pipeline
+  router.get('/leads/pipeline', requirePermission('leads:read'), async c => {
+    const { workspace } = c.get('auth');
+    return c.json(await crmStore.getPipelineBootstrap(workspace.id));
+  });
+
+  router.post('/lead-stages', requirePermission('leads:write'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const body = createLeadStageSchema.parse(await c.req.json());
+      return c.json({ stage: await crmStore.createLeadStage(workspace.id, body) }, 201);
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.post('/leads', requirePermission('leads:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = createLeadSchema.parse(await c.req.json());
+      const lead = await crmStore.createLead(workspace.id, user.id, body);
+      if (!lead) return c.json({ error: 'Lead stage not found' }, 404);
+      return c.json({ lead }, 201);
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.patch('/leads/:id', requirePermission('leads:write'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const body = updateLeadSchema.parse(await c.req.json());
+      const lead = await crmStore.updateLead(workspace.id, c.req.param('id'), body);
+      if (!lead) return c.json({ error: 'Lead not found' }, 404);
+      return c.json({ lead });
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.delete('/leads/:id', requirePermission('leads:write'), async c => {
+    const { workspace } = c.get('auth');
+    const ok = await crmStore.deleteLead(workspace.id, c.req.param('id'));
+    if (!ok) return c.json({ error: 'Lead not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  router.post('/leads/:id/convert', requirePermission('customers:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = convertLeadSchema.parse(await c.req.json().catch(() => ({})));
+      const result = await crmStore.convertLead(workspace.id, c.req.param('id'), user.id, body);
+      if (!result) return c.json({ error: 'Lead not found' }, 404);
+      return c.json(result, 201);
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.post('/web-to-lead-forms', requirePermission('leads:write'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const body = createWebToLeadFormSchema.parse(await c.req.json());
+      const form = await crmStore.createWebToLeadForm(workspace.id, body);
+      return c.json({ form }, 201);
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  // Time Tracking / Timesheets
+  router.get('/time-entries', requirePermission('projects:read'), async c => {
+    const { workspace } = c.get('auth');
+    const projectId = c.req.query('projectId');
+    return c.json({ entries: await crmStore.listTimeEntries(workspace.id, projectId) });
+  });
+
+  router.post('/time-entries/start', requirePermission('tasks:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = startTimerSchema.parse(await c.req.json());
+      const entry = await crmStore.startTimer(workspace.id, user.id, body);
+      if (!entry) return c.json({ error: 'Project not found' }, 404);
+      return c.json({ entry }, 201);
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.post('/time-entries/:id/stop', requirePermission('tasks:write'), async c => {
+    const { user, workspace } = c.get('auth');
+    const entry = await crmStore.stopTimer(workspace.id, user.id, c.req.param('id'));
+    if (!entry) return c.json({ error: 'Running timer not found' }, 404);
+    return c.json({ entry });
+  });
+
+  router.post('/time-entries', requirePermission('tasks:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = createTimeEntrySchema.parse(await c.req.json());
+      const entry = await crmStore.createManualTimeEntry(workspace.id, user.id, body);
+      if (!entry) return c.json({ error: 'Project not found' }, 404);
+      return c.json({ entry }, 201);
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.delete('/time-entries/:id', requirePermission('tasks:write'), async c => {
+    const { workspace } = c.get('auth');
+    const ok = await crmStore.deleteTimeEntry(workspace.id, c.req.param('id'));
+    if (!ok) return c.json({ error: 'Time entry not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  // Expenses & Categories
+  router.get('/expense-categories', requirePermission('expenses:read'), async c => {
+    const { workspace } = c.get('auth');
+    return c.json({ categories: await crmStore.listExpenseCategories(workspace.id) });
+  });
+
+  router.post('/expense-categories', requirePermission('expenses:write'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const body = createExpenseCategorySchema.parse(await c.req.json());
+      return c.json({ category: await crmStore.createExpenseCategory(workspace.id, body) }, 201);
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.get('/expenses', requirePermission('expenses:read'), async c => {
+    const { workspace } = c.get('auth');
+    const projectId = c.req.query('projectId');
+    const customerId = c.req.query('customerId');
+    return c.json({ expenses: await crmStore.listExpenses(workspace.id, { projectId, customerId }) });
+  });
+
+  router.post('/expenses', requirePermission('expenses:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = createExpenseSchema.parse(await c.req.json());
+      const expense = await crmStore.createExpense(workspace.id, user.id, body);
+      return c.json({ expense }, 201);
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.delete('/expenses/:id', requirePermission('expenses:write'), async c => {
+    const { workspace } = c.get('auth');
+    const ok = await crmStore.deleteExpense(workspace.id, c.req.param('id'));
+    if (!ok) return c.json({ error: 'Expense not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  // Project Financials & Billables Summary
+  router.get('/projects/:id/financials', requirePermission('projects:read'), async c => {
+    const { workspace } = c.get('auth');
+    const summary = await crmStore.getProjectFinancials(workspace.id, c.req.param('id'));
+    if (!summary) return c.json({ error: 'Project not found' }, 404);
+    return c.json({ summary });
+  });
+
+  return router;
+}

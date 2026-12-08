@@ -1,0 +1,366 @@
+import { z } from 'zod';
+
+export const CUSTOMER_TYPES = ['company', 'individual'] as const;
+export type CustomerType = (typeof CUSTOMER_TYPES)[number];
+
+export const CUSTOMER_STATUSES = ['active', 'inactive'] as const;
+export type CustomerStatus = (typeof CUSTOMER_STATUSES)[number];
+
+export const CUSTOM_FIELD_ENTITIES = ['customer', 'contact', 'lead', 'project', 'invoice'] as const;
+export type CustomFieldEntity = (typeof CUSTOM_FIELD_ENTITIES)[number];
+
+export const CUSTOM_FIELD_TYPES = ['text', 'number', 'date', 'select', 'boolean', 'url'] as const;
+export type CustomFieldType = (typeof CUSTOM_FIELD_TYPES)[number];
+
+export const LEAD_STATUSES = ['open', 'won', 'lost'] as const;
+export type LeadStatus = (typeof LEAD_STATUSES)[number];
+
+export const addressSchema = z
+  .object({
+    street: z.string().max(200).optional().default(''),
+    city: z.string().max(100).optional().default(''),
+    state: z.string().max(100).optional().default(''),
+    postalCode: z.string().max(40).optional().default(''),
+    country: z.string().max(100).optional().default(''),
+  })
+  .default({});
+export type AddressDto = z.infer<typeof addressSchema>;
+
+export const createCustomerGroupSchema = z.object({
+  name: z.string().trim().min(1, 'Group name is required').max(80),
+  color: z.string().max(24).optional().default('#5A67D8'),
+  description: z.string().max(300).optional().default(''),
+});
+
+export const createCustomerSchema = z.object({
+  type: z.enum(CUSTOMER_TYPES).optional().default('company'),
+  companyName: z.string().trim().min(1, 'Customer/company name is required').max(160),
+  code: z.string().trim().max(24).optional().default(''),
+  email: z.string().trim().email('Valid email required').or(z.literal('')).optional().default(''),
+  phone: z.string().trim().max(40).optional().default(''),
+  whatsappPhone: z.string().trim().max(40).optional().default(''),
+  website: z.string().trim().max(200).optional().default(''),
+  taxId: z.string().trim().max(60).optional().default(''),
+  currency: z.string().trim().length(3).optional().default('NGN'),
+  groupId: z.string().uuid().nullable().optional(),
+  billingAddress: addressSchema.optional(),
+  shippingAddress: addressSchema.optional(),
+  notes: z.string().max(5000).optional().default(''),
+  status: z.enum(CUSTOMER_STATUSES).optional().default('active'),
+  customFields: z.record(z.unknown()).optional().default({}),
+});
+
+export const updateCustomerSchema = createCustomerSchema.partial();
+
+export const createContactSchema = z.object({
+  firstName: z.string().trim().min(1, 'First name is required').max(80),
+  lastName: z.string().trim().max(80).optional().default(''),
+  email: z.string().trim().email('Valid email is required').toLowerCase(),
+  phone: z.string().trim().max(40).optional().default(''),
+  whatsappPhone: z.string().trim().max(40).optional().default(''),
+  title: z.string().trim().max(80).optional().default(''),
+  isPrimary: z.boolean().optional().default(false),
+  portalEnabled: z.boolean().optional().default(false),
+  emailOptIn: z.boolean().optional().default(true),
+  whatsappOptIn: z.boolean().optional().default(true),
+});
+
+export const updateContactSchema = createContactSchema.partial();
+
+export const createVaultItemSchema = z.object({
+  label: z.string().trim().min(1, 'Label is required').max(120),
+  serverAddress: z.string().trim().max(240).optional().default(''),
+  username: z.string().trim().max(160).optional().default(''),
+  secret: z.string().min(1, 'Password or secret value is required').max(4000),
+  notes: z.string().max(2000).optional().default(''),
+  visibleToClient: z.boolean().optional().default(false),
+});
+
+export const createCustomFieldSchema = z.object({
+  entityType: z.enum(CUSTOM_FIELD_ENTITIES),
+  key: z
+    .string()
+    .trim()
+    .min(2)
+    .max(48)
+    .regex(/^[a-z][a-z0-9_]*$/, 'Key must be lowercase snake_case'),
+  label: z.string().trim().min(1).max(80),
+  fieldType: z.enum(CUSTOM_FIELD_TYPES).default('text'),
+  options: z.array(z.string()).optional().default([]),
+  isRequired: z.boolean().optional().default(false),
+});
+
+export const createLeadStageSchema = z.object({
+  pipelineId: z.string().uuid(),
+  name: z.string().trim().min(1).max(60),
+  color: z.string().max(24).optional().default('#5A67D8'),
+  probability: z.number().int().min(0).max(100).optional().default(20),
+  isWon: z.boolean().optional().default(false),
+  isLost: z.boolean().optional().default(false),
+});
+
+export const createLeadSchema = z.object({
+  pipelineId: z.string().uuid().optional(),
+  stageId: z.string().uuid(),
+  sourceId: z.string().uuid().nullable().optional(),
+  assignedToId: z.string().uuid().nullable().optional(),
+  name: z.string().trim().min(1, 'Lead name is required').max(140),
+  company: z.string().trim().max(140).optional().default(''),
+  email: z.string().trim().email('Valid email required').or(z.literal('')).optional().default(''),
+  phone: z.string().trim().max(40).optional().default(''),
+  whatsappPhone: z.string().trim().max(40).optional().default(''),
+  valueMinor: z.number().int().min(0).optional().default(0),
+  currency: z.string().trim().length(3).optional().default('NGN'),
+  notes: z.string().max(5000).optional().default(''),
+  nextFollowUpAt: z.string().nullable().optional(),
+  customFields: z.record(z.unknown()).optional().default({}),
+});
+
+export const updateLeadSchema = createLeadSchema.partial().extend({
+  status: z.enum(LEAD_STATUSES).optional(),
+  sortOrder: z.number().int().optional(),
+});
+
+export const convertLeadSchema = z.object({
+  createProject: z.boolean().optional().default(false),
+  projectName: z.string().trim().max(120).optional(),
+  projectKey: z.string().trim().max(8).optional(),
+});
+
+export const createWebToLeadFormSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  pipelineId: z.string().uuid(),
+  defaultStageId: z.string().uuid(),
+  defaultSourceId: z.string().uuid().nullable().optional(),
+  assignedToId: z.string().uuid().nullable().optional(),
+  successMessage: z.string().max(400).optional().default('Thank you! Our team will reach out shortly.'),
+});
+
+export const publicWebLeadSubmitSchema = z.object({
+  name: z.string().trim().min(1, 'Name is required').max(140),
+  company: z.string().trim().max(140).optional().default(''),
+  email: z.string().trim().email('Valid email is required'),
+  phone: z.string().trim().max(40).optional().default(''),
+  notes: z.string().max(4000).optional().default(''),
+});
+
+export const startTimerSchema = z.object({
+  projectId: z.string().uuid('Project is required'),
+  taskId: z.string().uuid().nullable().optional(),
+  description: z.string().max(500).optional().default(''),
+  isBillable: z.boolean().optional().default(true),
+  hourlyRateMinor: z.number().int().min(0).nullable().optional(),
+});
+
+export const createTimeEntrySchema = z.object({
+  projectId: z.string().uuid('Project is required'),
+  taskId: z.string().uuid().nullable().optional(),
+  description: z.string().max(500).optional().default(''),
+  startedAt: z.string(),
+  endedAt: z.string(),
+  durationMinutes: z.number().int().min(1, 'Duration must be at least 1 minute'),
+  isBillable: z.boolean().optional().default(true),
+  hourlyRateMinor: z.number().int().min(0).nullable().optional(),
+  currency: z.string().trim().length(3).optional().default('NGN'),
+});
+
+export const createExpenseCategorySchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  color: z.string().max(24).optional().default('#C48A1E'),
+});
+
+export const createExpenseSchema = z.object({
+  categoryId: z.string().uuid().nullable().optional(),
+  customerId: z.string().uuid().nullable().optional(),
+  projectId: z.string().uuid().nullable().optional(),
+  title: z.string().trim().min(1, 'Expense title is required').max(160),
+  notes: z.string().max(2000).optional().default(''),
+  amountMinor: z.number().int().min(1, 'Amount must be greater than zero'),
+  currency: z.string().trim().length(3).optional().default('NGN'),
+  expenseDate: z.string(),
+  paymentMode: z.string().max(60).optional().default('bank_transfer'),
+  reference: z.string().max(120).optional().default(''),
+  isBillable: z.boolean().optional().default(false),
+  receiptFileName: z.string().max(200).nullable().optional(),
+});
+
+// DTOs
+export interface CustomerGroupDto {
+  id: string;
+  name: string;
+  color: string;
+  description: string;
+}
+
+export interface ContactDto {
+  id: string;
+  customerId: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+  whatsappPhone: string;
+  title: string;
+  isPrimary: boolean;
+  portalEnabled: boolean;
+  emailOptIn: boolean;
+  whatsappOptIn: boolean;
+  createdAt: string;
+}
+
+export interface CustomerVaultItemDto {
+  id: string;
+  customerId: string;
+  label: string;
+  serverAddress: string;
+  username: string;
+  notes: string;
+  visibleToClient: boolean;
+  createdAt: string;
+}
+
+export interface CustomerDto {
+  id: string;
+  type: CustomerType;
+  companyName: string;
+  code: string;
+  email: string;
+  phone: string;
+  whatsappPhone: string;
+  website: string;
+  taxId: string;
+  currency: string;
+  groupId: string | null;
+  billingAddress: AddressDto;
+  shippingAddress: AddressDto;
+  notes: string;
+  status: CustomerStatus;
+  customFields: Record<string, unknown>;
+  contactCount: number;
+  projectCount: number;
+  createdAt: string;
+}
+
+export interface CustomFieldDefinitionDto {
+  id: string;
+  entityType: CustomFieldEntity;
+  key: string;
+  label: string;
+  fieldType: CustomFieldType;
+  options: string[];
+  isRequired: boolean;
+  sortOrder: number;
+}
+
+export interface LeadStageDto {
+  id: string;
+  pipelineId: string;
+  name: string;
+  color: string;
+  probability: number;
+  sortOrder: number;
+  isWon: boolean;
+  isLost: boolean;
+}
+
+export interface LeadSourceDto {
+  id: string;
+  name: string;
+}
+
+export interface LeadDto {
+  id: string;
+  pipelineId: string;
+  stageId: string;
+  sourceId: string | null;
+  assignedToId: string | null;
+  name: string;
+  company: string;
+  email: string;
+  phone: string;
+  whatsappPhone: string;
+  valueMinor: number;
+  currency: string;
+  status: LeadStatus;
+  notes: string;
+  nextFollowUpAt: string | null;
+  convertedCustomerId: string | null;
+  convertedProjectId: string | null;
+  customFields: Record<string, unknown>;
+  sortOrder: number;
+  createdAt: string;
+}
+
+export interface WebToLeadFormDto {
+  id: string;
+  publicToken: string;
+  name: string;
+  pipelineId: string;
+  defaultStageId: string;
+  defaultSourceId: string | null;
+  assignedToId: string | null;
+  successMessage: string;
+  isActive: boolean;
+  submissionCount: number;
+  createdAt: string;
+}
+
+export interface TimeEntryDto {
+  id: string;
+  projectId: string;
+  taskId: string | null;
+  userId: string;
+  description: string;
+  startedAt: string;
+  endedAt: string | null;
+  durationMinutes: number;
+  isBillable: boolean;
+  hourlyRateMinor: number | null;
+  currency: string;
+  billedInvoiceId: string | null;
+  createdAt: string;
+}
+
+export interface ExpenseCategoryDto {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface ExpenseDto {
+  id: string;
+  categoryId: string | null;
+  customerId: string | null;
+  projectId: string | null;
+  userId: string | null;
+  title: string;
+  notes: string;
+  amountMinor: number;
+  currency: string;
+  expenseDate: string;
+  paymentMode: string;
+  reference: string;
+  isBillable: boolean;
+  billedInvoiceId: string | null;
+  receiptFileName: string | null;
+  createdAt: string;
+}
+
+export interface ProjectFinancialSummaryDto {
+  projectId: string;
+  currency: string;
+  billingType: string;
+  fixedRateMinor: number | null;
+  hourlyRateMinor: number | null;
+  totalMinutes: number;
+  billableMinutes: number;
+  nonBillableMinutes: number;
+  unbilledTimeAmountMinor: number;
+  totalExpensesMinor: number;
+  billableExpensesMinor: number;
+  unbilledExpensesMinor: number;
+  estimatedRevenueMinor: number;
+  estimatedMarginMinor: number;
+  unbilledTimeEntries: TimeEntryDto[];
+  unbilledExpenses: ExpenseDto[];
+}

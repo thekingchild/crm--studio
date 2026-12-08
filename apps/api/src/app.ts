@@ -9,10 +9,12 @@ import { checkGotenbergHealth } from '@crm-studio/pdf-templates';
 import { APP_DESCRIPTION, APP_NAME } from '@crm-studio/shared';
 import type { Env } from './config/env.js';
 import { createAuthRoutes } from './routes/auth.js';
+import { createCrmRoutes, createPublicCrmRoutes } from './routes/crm.js';
 import { createMemberRoutes } from './routes/members.js';
 import { createPmRoutes } from './routes/pm.js';
 import { AuthService } from './services/auth-service.js';
 import { DrizzleAuthStore, MemoryAuthStore, type AuthStore } from './services/auth-store.js';
+import { DrizzleCrmStore, MemoryCrmStore, type CrmStore } from './services/crm-store.js';
 import { DrizzlePmStore, MemoryPmStore, type PmStore } from './services/pm-store.js';
 
 export interface AppDependencies {
@@ -21,6 +23,7 @@ export interface AppDependencies {
   redis?: Redis;
   authStore?: AuthStore;
   pmStore?: PmStore;
+  crmStore?: CrmStore;
   close?: () => Promise<void>;
 }
 
@@ -197,9 +200,14 @@ export function createApp(deps: AppDependencies) {
           };
         }));
 
+  const crmStore =
+    deps.crmStore ?? (deps.db ? new DrizzleCrmStore(deps.db, pmStore, deps.env.ENCRYPTION_KEY) : new MemoryCrmStore(pmStore, deps.env.ENCRYPTION_KEY));
+
+  app.route('/api/v1/public', createPublicCrmRoutes(crmStore));
   app.route('/api/v1/auth', createAuthRoutes(authService, deps.env));
   app.route('/api/v1', createMemberRoutes(authService));
   app.route('/api/v1', createPmRoutes(authService, pmStore));
+  app.route('/api/v1', createCrmRoutes(authService, crmStore));
 
   app.notFound(c => c.json({ error: 'Not found', path: c.req.path }, 404));
 
