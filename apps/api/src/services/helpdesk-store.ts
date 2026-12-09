@@ -14,6 +14,8 @@ import {
   kbCategories,
   portalTicketReplies,
   portalTickets,
+  slaContracts,
+  slaPolicies,
   sql,
   ticketDepartments,
   type CannedReplyRow,
@@ -23,10 +25,16 @@ import {
   type KbCategoryRow,
   type PortalTicketReplyRow,
   type PortalTicketRow,
+  type SlaContractRow,
+  type SlaPolicyRow,
   type TicketDepartmentRow,
 } from '@crm-studio/db';
 import {
+  addSlaMinutes,
+  computeEffectiveSlaContractStatus,
   computeTicketSlaState,
+  DEFAULT_SLA_POLICY_PRESETS,
+  resolveCustomerSlaEntitlement,
   slugifyText,
   type CannedReplyDto,
   type EmailPipingConfigDto,
@@ -38,12 +46,19 @@ import {
   type KbVisibility,
   type PortalTicketPriority,
   type PortalTicketStatus,
+  type SlaBusinessHoursConfig,
+  type SlaBusinessHoursMode,
+  type SlaContractDto,
+  type SlaContractStatus,
+  type SlaPolicyDto,
+  type SlaPriorityTargetsMap,
   type TicketDepartmentDto,
   type TicketSource,
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import { sanitizeHtml } from '../lib/sanitize.js';
+import type { BillingStore } from './billing-store.js';
 import type { CrmStore } from './crm-store.js';
 import type { PmStore } from './pm-store.js';
 
@@ -125,6 +140,7 @@ export interface CreateHelpdeskTicketInput {
   source?: TicketSource;
   emailMessageId?: string | null;
   tags?: string[];
+  customFields?: Record<string, unknown>;
 }
 
 export interface UpdateHelpdeskTicketInput {
@@ -136,6 +152,20 @@ export interface UpdateHelpdeskTicketInput {
   projectId?: string | null;
   linkedTaskId?: string | null;
   tags?: string[];
+  customFields?: Record<string, unknown>;
+}
+
+export type CreateSlaPolicyInput = Omit<SlaPolicyDto, 'id' | 'createdAt' | 'updatedAt'>;
+export type UpdateSlaPolicyInput = Partial<CreateSlaPolicyInput>;
+export type CreateSlaContractInput = Omit<SlaContractDto, 'id' | 'slaPolicyName' | 'customerName' | 'effectiveStatus' | 'createdAt' | 'updatedAt'>;
+export type UpdateSlaContractInput = Partial<CreateSlaContractInput>;
+
+export interface SlaEntitlementPreview {
+  policy: SlaPolicyDto | null;
+  contract: SlaContractDto | null;
+  coverage: 'contact_contract' | 'customer_contract' | 'default_policy' | 'expired_contract_fallback' | 'none';
+  estimatedFirstResponseDueAt: string | null;
+  estimatedResolutionDueAt: string | null;
 }
 
 export interface ReplyHelpdeskTicketInput {
@@ -169,6 +199,22 @@ export interface HelpdeskStore {
   createDepartment(workspaceId: string, data: Omit<TicketDepartmentDto, 'id' | 'createdAt'>): Promise<TicketDepartmentDto>;
   updateDepartment(workspaceId: string, id: string, patch: Partial<Omit<TicketDepartmentDto, 'id' | 'createdAt'>>): Promise<TicketDepartmentDto | null>;
   deleteDepartment(workspaceId: string, id: string): Promise<boolean>;
+
+  // SLA Policies (Tiers) & Customer/Contact SLA Contracts
+  listSlaPolicies(workspaceId: string): Promise<SlaPolicyDto[]>;
+  createSlaPolicy(workspaceId: string, data: CreateSlaPolicyInput): Promise<SlaPolicyDto>;
+  updateSlaPolicy(workspaceId: string, id: string, patch: UpdateSlaPolicyInput): Promise<SlaPolicyDto | null>;
+  deleteSlaPolicy(workspaceId: string, id: string): Promise<boolean>;
+  listSlaContracts(workspaceId: string, filter?: { customerId?: string; status?: string }): Promise<SlaContractDto[]>;
+  createSlaContract(workspaceId: string, data: CreateSlaContractInput): Promise<SlaContractDto>;
+  updateSlaContract(workspaceId: string, id: string, patch: UpdateSlaContractInput): Promise<SlaContractDto | null>;
+  deleteSlaContract(workspaceId: string, id: string): Promise<boolean>;
+  previewSlaEntitlement(
+    workspaceId: string,
+    customerId: string,
+    contactId?: string | null,
+    priority?: PortalTicketPriority,
+  ): Promise<SlaEntitlementPreview>;
 
   // Canned Replies
   listCannedReplies(workspaceId: string, departmentId?: string): Promise<CannedReplyDto[]>;
@@ -292,8 +338,10 @@ function stripHtmlToText(html: string): string {
 }
 
 function extractTicketNumberFromSubject(subject: string): string | null {
-  const m = subject.match(/\[?#?(TKT-\d+)\]?/i);
-  return m?.[1]?.toUpperCase() ?? null;
+  const bracketed = subject.match(/\[#?([A-Z]{2,12}-[A-Z0-9-]{2,28})\]/i);
+  if (bracketed?.[1]) return bracketed[1].toUpperCase();
+  const legacy = subject.match(/#?(TKT-[A-Z0-9-]+)/i);
+  return legacy?.[1]?.toUpperCase() ?? null;
 }
 
 abstract class BaseHelpdeskStore implements HelpdeskStore {
@@ -301,7 +349,101 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
     protected readonly env: Env,
     protected readonly crmStore: CrmStore,
     protected readonly pmStore: PmStore,
+    protected readonly billingStore?: BillingStore,
   ) {}
+
+  protected async allocateTicketNumber(workspaceId: string, customerId: string, fallbackSeq: () => string): Promise<string> {
+    if (this.billingStore) {
+      try {
+        const cust = await this.crmStore.getCustomer360(workspaceId, customerId).catch(() => null);
+        const clientCode = cust?.customer.companyName
+          ? cust.customer.companyName
+              .replace(/[^A-Za-z0-9]/g, '')
+              .toUpperCase()
+              .slice(0, 4)
+          : undefined;
+        return await this.billingStore.allocateDocumentNumber(workspaceId, 'ticket', { clientCode });
+      } catch {
+        // Fallback to sequential numbering if billingStore allocation is unavailable
+      }
+    }
+    return fallbackSeq();
+  }
+
+  async previewSlaEntitlement(
+    workspaceId: string,
+    customerId: string,
+    contactId?: string | null,
+    priority: PortalTicketPriority = 'medium',
+  ): Promise<SlaEntitlementPreview> {
+    const [policies, contracts] = await Promise.all([this.listSlaPolicies(workspaceId), this.listSlaContracts(workspaceId, { customerId })]);
+    const now = new Date();
+    const resolved = resolveCustomerSlaEntitlement({ policies, contracts, customerId, contactId, now });
+    if (!resolved.policy) {
+      return {
+        policy: null,
+        contract: null,
+        coverage: resolved.coverage,
+        estimatedFirstResponseDueAt: null,
+        estimatedResolutionDueAt: null,
+      };
+    }
+    const target = resolved.policy.targets[priority] ?? resolved.policy.targets.medium;
+    const frDue = addSlaMinutes(now, target.firstResponseMinutes, resolved.policy.businessHoursMode, resolved.policy.businessHours);
+    const resDue = addSlaMinutes(now, target.resolutionMinutes, resolved.policy.businessHoursMode, resolved.policy.businessHours);
+    return {
+      policy: resolved.policy,
+      contract: resolved.contract,
+      coverage: resolved.coverage,
+      estimatedFirstResponseDueAt: frDue.toISOString(),
+      estimatedResolutionDueAt: resDue.toISOString(),
+    };
+  }
+
+  protected async computeSlaPauseUpdate(
+    workspaceId: string,
+    current: {
+      slaPolicyId: string | null;
+      status: string;
+      slaPausedAt: string | null;
+      slaTotalPausedMinutes: number;
+      slaResolutionDueAt: string | null;
+    },
+    nextStatus: PortalTicketStatus,
+    now: Date,
+  ): Promise<{
+    slaPausedAt: string | null;
+    slaTotalPausedMinutes: number;
+    slaResolutionDueAt: string | null;
+  }> {
+    let pauseStatuses: PortalTicketStatus[] = ['on_hold', 'answered'];
+    if (current.slaPolicyId) {
+      const policies = await this.listSlaPolicies(workspaceId);
+      const matched = policies.find(p => p.id === current.slaPolicyId);
+      if (matched) pauseStatuses = matched.pauseOnStatuses;
+    }
+
+    const shouldPause = pauseStatuses.includes(nextStatus);
+    const wasPaused = Boolean(current.slaPausedAt);
+    let slaPausedAt = current.slaPausedAt;
+    let slaTotalPausedMinutes = current.slaTotalPausedMinutes;
+    let slaResolutionDueAt = current.slaResolutionDueAt;
+
+    if (shouldPause && !wasPaused && nextStatus !== 'closed') {
+      slaPausedAt = now.toISOString();
+    } else if (!shouldPause && wasPaused && current.slaPausedAt) {
+      const pausedMins = Math.max(0, Math.round((now.getTime() - Date.parse(current.slaPausedAt)) / 60_000));
+      slaTotalPausedMinutes += pausedMins;
+      if (slaResolutionDueAt && pausedMins > 0) {
+        slaResolutionDueAt = new Date(Date.parse(slaResolutionDueAt) + pausedMins * 60_000).toISOString();
+      }
+      slaPausedAt = null;
+    } else if (nextStatus === 'closed') {
+      slaPausedAt = null;
+    }
+
+    return { slaPausedAt, slaTotalPausedMinutes, slaResolutionDueAt };
+  }
 
   protected decryptSafe(enc: string | null): string {
     if (!enc) return '';
@@ -487,6 +629,14 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
     patch: Partial<Omit<TicketDepartmentDto, 'id' | 'createdAt'>>,
   ): Promise<TicketDepartmentDto | null>;
   abstract deleteDepartment(workspaceId: string, id: string): Promise<boolean>;
+  abstract listSlaPolicies(workspaceId: string): Promise<SlaPolicyDto[]>;
+  abstract createSlaPolicy(workspaceId: string, data: CreateSlaPolicyInput): Promise<SlaPolicyDto>;
+  abstract updateSlaPolicy(workspaceId: string, id: string, patch: UpdateSlaPolicyInput): Promise<SlaPolicyDto | null>;
+  abstract deleteSlaPolicy(workspaceId: string, id: string): Promise<boolean>;
+  abstract listSlaContracts(workspaceId: string, filter?: { customerId?: string; status?: string }): Promise<SlaContractDto[]>;
+  abstract createSlaContract(workspaceId: string, data: CreateSlaContractInput): Promise<SlaContractDto>;
+  abstract updateSlaContract(workspaceId: string, id: string, patch: UpdateSlaContractInput): Promise<SlaContractDto | null>;
+  abstract deleteSlaContract(workspaceId: string, id: string): Promise<boolean>;
   abstract listCannedReplies(workspaceId: string, departmentId?: string): Promise<CannedReplyDto[]>;
   abstract createCannedReply(
     workspaceId: string,
@@ -602,11 +752,18 @@ interface MemoryTicketRecord {
   subject: string;
   description: string;
   tags: string[];
+  slaPolicyId: string | null;
+  slaContractId: string | null;
+  slaTierName: string;
+  slaCoverage: 'contact_contract' | 'customer_contract' | 'default_policy' | 'expired_contract_fallback' | 'none';
+  slaPausedAt: string | null;
+  slaTotalPausedMinutes: number;
   slaFirstResponseDueAt: string | null;
   slaResolutionDueAt: string | null;
   firstResponseAt: string | null;
   resolvedAt: string | null;
   slaBreached: boolean;
+  customFields: Record<string, unknown>;
   replies: HelpdeskTicketReplyDto[];
   createdAt: string;
   updatedAt: string;
@@ -629,6 +786,8 @@ interface MemoryPipingRecord {
 
 export class MemoryHelpdeskStore extends BaseHelpdeskStore {
   private readonly departments = new Map<string, TicketDepartmentDto[]>();
+  private readonly slaPoliciesMap = new Map<string, SlaPolicyDto[]>();
+  private readonly slaContractsMap = new Map<string, SlaContractDto[]>();
   private readonly canned = new Map<string, CannedReplyDto[]>();
   private readonly piping = new Map<string, MemoryPipingRecord>();
   private readonly tickets: MemoryTicketRecord[] = [];
@@ -636,6 +795,132 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
   private readonly kbArts = new Map<string, Array<Omit<KbArticleDto, 'categoryName'>>>();
   private readonly kbVotes = new Set<string>();
   private ticketSeq = 1;
+
+  private ensureSlaPolicies(workspaceId: string): SlaPolicyDto[] {
+    let list = this.slaPoliciesMap.get(workspaceId);
+    if (!list) {
+      const now = new Date().toISOString();
+      list = DEFAULT_SLA_POLICY_PRESETS.map(p => ({
+        id: randomUUID(),
+        ...p,
+        businessHours: { ...p.businessHours, workDays: [...p.businessHours.workDays] },
+        targets: {
+          urgent: { ...p.targets.urgent },
+          high: { ...p.targets.high },
+          medium: { ...p.targets.medium },
+          low: { ...p.targets.low },
+        },
+        pauseOnStatuses: [...p.pauseOnStatuses],
+        escalationNotifyRoles: [...p.escalationNotifyRoles],
+        createdAt: now,
+        updatedAt: now,
+      }));
+      this.slaPoliciesMap.set(workspaceId, list);
+    }
+    return list;
+  }
+
+  async listSlaPolicies(workspaceId: string): Promise<SlaPolicyDto[]> {
+    return this.ensureSlaPolicies(workspaceId).map(p => ({ ...p }));
+  }
+
+  async createSlaPolicy(workspaceId: string, data: CreateSlaPolicyInput): Promise<SlaPolicyDto> {
+    const list = this.ensureSlaPolicies(workspaceId);
+    if (data.isDefault) list.forEach(p => (p.isDefault = false));
+    const now = new Date().toISOString();
+    const created: SlaPolicyDto = {
+      id: randomUUID(),
+      ...data,
+      createdAt: now,
+      updatedAt: now,
+    };
+    list.push(created);
+    return { ...created };
+  }
+
+  async updateSlaPolicy(workspaceId: string, id: string, patch: UpdateSlaPolicyInput): Promise<SlaPolicyDto | null> {
+    const list = this.ensureSlaPolicies(workspaceId);
+    const item = list.find(p => p.id === id);
+    if (!item) return null;
+    if (patch.isDefault) list.forEach(p => (p.isDefault = false));
+    Object.assign(item, patch, { updatedAt: new Date().toISOString() });
+    return { ...item };
+  }
+
+  async deleteSlaPolicy(workspaceId: string, id: string): Promise<boolean> {
+    const contracts = this.slaContractsMap.get(workspaceId) ?? [];
+    if (contracts.some(c => c.slaPolicyId === id)) {
+      throw new HelpdeskError(409, 'SLA_POLICY_IN_USE', 'Cannot delete an SLA policy that is assigned to one or more customer SLA contracts');
+    }
+    const list = this.ensureSlaPolicies(workspaceId);
+    const idx = list.findIndex(p => p.id === id);
+    if (idx < 0) return false;
+    list.splice(idx, 1);
+    return true;
+  }
+
+  private async hydrateMemoryContract(workspaceId: string, c: SlaContractDto): Promise<SlaContractDto> {
+    const policy = this.ensureSlaPolicies(workspaceId).find(p => p.id === c.slaPolicyId);
+    const cust = await this.crmStore.getCustomer360(workspaceId, c.customerId).catch(() => null);
+    return {
+      ...c,
+      slaPolicyName: policy?.name ?? 'SLA Policy',
+      customerName: cust?.customer.companyName ?? 'Customer',
+      effectiveStatus: computeEffectiveSlaContractStatus(c),
+    };
+  }
+
+  async listSlaContracts(workspaceId: string, filter?: { customerId?: string; status?: string }): Promise<SlaContractDto[]> {
+    const list = this.slaContractsMap.get(workspaceId) ?? [];
+    const hydrated = await Promise.all(list.map(c => this.hydrateMemoryContract(workspaceId, c)));
+    return hydrated
+      .filter(c => (!filter?.customerId ? true : c.customerId === filter.customerId))
+      .filter(c => (!filter?.status ? true : c.effectiveStatus === filter.status || c.status === filter.status))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async createSlaContract(workspaceId: string, data: CreateSlaContractInput): Promise<SlaContractDto> {
+    if (data.endsAt < data.startsAt) {
+      throw new HelpdeskError(400, 'INVALID_SLA_DATES', 'SLA contract end date must be on or after start date');
+    }
+    const policy = this.ensureSlaPolicies(workspaceId).find(p => p.id === data.slaPolicyId);
+    if (!policy) throw new HelpdeskError(404, 'SLA_POLICY_NOT_FOUND', 'SLA policy not found');
+    const list = this.slaContractsMap.get(workspaceId) ?? [];
+    const now = new Date().toISOString();
+    const created: SlaContractDto = {
+      id: randomUUID(),
+      ...data,
+      contactIds: [...(data.contactIds ?? [])],
+      effectiveStatus: computeEffectiveSlaContractStatus(data),
+      createdAt: now,
+      updatedAt: now,
+    };
+    list.unshift(created);
+    this.slaContractsMap.set(workspaceId, list);
+    return this.hydrateMemoryContract(workspaceId, created);
+  }
+
+  async updateSlaContract(workspaceId: string, id: string, patch: UpdateSlaContractInput): Promise<SlaContractDto | null> {
+    const list = this.slaContractsMap.get(workspaceId) ?? [];
+    const item = list.find(c => c.id === id);
+    if (!item) return null;
+    const nextStart = patch.startsAt ?? item.startsAt;
+    const nextEnd = patch.endsAt ?? item.endsAt;
+    if (nextEnd < nextStart) {
+      throw new HelpdeskError(400, 'INVALID_SLA_DATES', 'SLA contract end date must be on or after start date');
+    }
+    Object.assign(item, patch, { updatedAt: new Date().toISOString() });
+    if (patch.contactIds) item.contactIds = [...patch.contactIds];
+    return this.hydrateMemoryContract(workspaceId, item);
+  }
+
+  async deleteSlaContract(workspaceId: string, id: string): Promise<boolean> {
+    const list = this.slaContractsMap.get(workspaceId) ?? [];
+    const idx = list.findIndex(c => c.id === id);
+    if (idx < 0) return false;
+    list.splice(idx, 1);
+    return true;
+  }
 
   private ensureDepts(workspaceId: string): TicketDepartmentDto[] {
     let list = this.departments.get(workspaceId);
@@ -681,12 +966,19 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
       subject: rec.subject,
       description: rec.description,
       tags: [...rec.tags],
+      slaPolicyId: rec.slaPolicyId,
+      slaContractId: rec.slaContractId,
+      slaTierName: rec.slaTierName,
+      slaCoverage: rec.slaCoverage,
+      slaPausedAt: rec.slaPausedAt,
+      slaTotalPausedMinutes: rec.slaTotalPausedMinutes,
       slaFirstResponseDueAt: rec.slaFirstResponseDueAt,
       slaResolutionDueAt: rec.slaResolutionDueAt,
       firstResponseAt: rec.firstResponseAt,
       resolvedAt: rec.resolvedAt,
       slaBreached,
       sla,
+      customFields: { ...rec.customFields },
       replies: excludeInternalReplies ? rec.replies.filter(r => !r.isInternal) : [...rec.replies],
       createdAt: rec.createdAt,
       updatedAt: rec.updatedAt,
@@ -858,16 +1150,27 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
       depts.find(d => d.isDefault) ??
       depts[0];
 
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
+    const now = new Date();
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+    const priority = input.priority ?? 'medium';
+    const entitlement = await this.previewSlaEntitlement(input.workspaceId, input.customerId, input.contactId ?? null, priority);
+    const ticketNumber = await this.allocateTicketNumber(
+      input.workspaceId,
+      input.customerId,
+      () => `TKT-${String(this.ticketSeq++).padStart(5, '0')}`,
+    );
+
     const frMins = dept?.slaFirstResponseMinutes ?? 240;
     const resMins = dept?.slaResolutionMinutes ?? 2880;
-    const priorityFactor = input.priority === 'urgent' ? 0.25 : input.priority === 'high' ? 0.5 : 1;
+    const priorityFactor = priority === 'urgent' ? 0.25 : priority === 'high' ? 0.5 : 1;
+    const slaFirstResponseDueAt = entitlement.estimatedFirstResponseDueAt ?? new Date(nowMs + Math.round(frMins * priorityFactor) * 60_000).toISOString();
+    const slaResolutionDueAt = entitlement.estimatedResolutionDueAt ?? new Date(nowMs + Math.round(resMins * priorityFactor) * 60_000).toISOString();
 
     const rec: MemoryTicketRecord = {
       id: randomUUID(),
       workspaceId: input.workspaceId,
-      ticketNumber: `TKT-${String(this.ticketSeq++).padStart(5, '0')}`,
+      ticketNumber,
       customerId: input.customerId,
       contactId: input.contactId ?? null,
       projectId: input.projectId ?? null,
@@ -877,16 +1180,23 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
       linkedTaskId: null,
       source: input.source ?? 'staff',
       emailMessageId: input.emailMessageId ?? null,
-      priority: input.priority ?? 'medium',
+      priority,
       status: 'open',
       subject: input.subject,
       description: input.description,
       tags: input.tags ?? [],
-      slaFirstResponseDueAt: new Date(nowMs + Math.round(frMins * priorityFactor) * 60_000).toISOString(),
-      slaResolutionDueAt: new Date(nowMs + Math.round(resMins * priorityFactor) * 60_000).toISOString(),
+      slaPolicyId: entitlement.policy?.id ?? null,
+      slaContractId: entitlement.contract?.id ?? null,
+      slaTierName: entitlement.policy?.name ?? '',
+      slaCoverage: entitlement.coverage,
+      slaPausedAt: null,
+      slaTotalPausedMinutes: 0,
+      slaFirstResponseDueAt,
+      slaResolutionDueAt,
       firstResponseAt: null,
       resolvedAt: null,
       slaBreached: false,
+      customFields: { ...(input.customFields ?? {}) },
       replies: [],
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -898,6 +1208,7 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
   async updateTicket(workspaceId: string, ticketId: string, patch: UpdateHelpdeskTicketInput): Promise<HelpdeskTicketDto | null> {
     const rec = this.tickets.find(t => t.workspaceId === workspaceId && t.id === ticketId);
     if (!rec) return null;
+    const now = new Date();
     if (patch.departmentId !== undefined) {
       rec.departmentId = patch.departmentId;
       const dept = this.ensureDepts(workspaceId).find(d => d.id === patch.departmentId);
@@ -905,9 +1216,13 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
     }
     if (patch.department !== undefined) rec.department = patch.department;
     if (patch.status !== undefined) {
+      const pauseUpdate = await this.computeSlaPauseUpdate(workspaceId, rec, patch.status, now);
+      rec.slaPausedAt = pauseUpdate.slaPausedAt;
+      rec.slaTotalPausedMinutes = pauseUpdate.slaTotalPausedMinutes;
+      rec.slaResolutionDueAt = pauseUpdate.slaResolutionDueAt;
       rec.status = patch.status;
       if (patch.status === 'closed' && !rec.resolvedAt) {
-        rec.resolvedAt = new Date().toISOString();
+        rec.resolvedAt = now.toISOString();
       } else if (patch.status !== 'closed') {
         rec.resolvedAt = null;
       }
@@ -917,14 +1232,16 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
     if (patch.projectId !== undefined) rec.projectId = patch.projectId;
     if (patch.linkedTaskId !== undefined) rec.linkedTaskId = patch.linkedTaskId;
     if (patch.tags !== undefined) rec.tags = [...patch.tags];
-    rec.updatedAt = new Date().toISOString();
+    if (patch.customFields !== undefined) rec.customFields = { ...patch.customFields };
+    rec.updatedAt = now.toISOString();
     return this.hydrateTicket(rec);
   }
 
   async replyTicket(input: ReplyHelpdeskTicketInput): Promise<HelpdeskTicketReplyDto | null> {
     const rec = this.tickets.find(t => t.workspaceId === input.workspaceId && t.id === input.ticketId);
     if (!rec) return null;
-    const now = new Date().toISOString();
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
     const reply: HelpdeskTicketReplyDto = {
       id: randomUUID(),
       ticketId: rec.id,
@@ -943,7 +1260,12 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
       }
     }
     if (!input.isInternal) {
-      rec.status = input.nextStatus ?? (input.authorType === 'staff' ? 'answered' : 'open');
+      const nextStatus = input.nextStatus ?? (input.authorType === 'staff' ? 'answered' : 'open');
+      const pauseUpdate = await this.computeSlaPauseUpdate(input.workspaceId, rec, nextStatus, nowDate);
+      rec.slaPausedAt = pauseUpdate.slaPausedAt;
+      rec.slaTotalPausedMinutes = pauseUpdate.slaTotalPausedMinutes;
+      rec.slaResolutionDueAt = pauseUpdate.slaResolutionDueAt;
+      rec.status = nextStatus;
       if (rec.status === 'closed' && !rec.resolvedAt) rec.resolvedAt = now;
     }
     rec.updatedAt = now;
@@ -1218,14 +1540,239 @@ function mapCannedRow(r: CannedReplyRow): CannedReplyDto {
   };
 }
 
+function mapSlaPolicyRow(r: SlaPolicyRow): SlaPolicyDto {
+  return {
+    id: r.id,
+    name: r.name,
+    code: r.code,
+    description: r.description,
+    isDefault: r.isDefault,
+    isActive: r.isActive,
+    businessHoursMode: (r.businessHoursMode || 'business_hours') as SlaBusinessHoursMode,
+    businessHours: r.businessHoursJson as SlaBusinessHoursConfig,
+    targets: r.targetsJson as SlaPriorityTargetsMap,
+    warningThresholdPct: r.warningThresholdPct,
+    pauseOnStatuses: (r.pauseOnStatuses ?? ['on_hold', 'answered']) as PortalTicketStatus[],
+    escalationNotifyRoles: r.escalationNotifyRoles ?? ['owner', 'admin'],
+    createdAt: r.createdAt.toISOString(),
+    updatedAt: r.updatedAt.toISOString(),
+  };
+}
+
+function mapSlaContractRow(r: SlaContractRow, policyName?: string, customerName?: string): SlaContractDto {
+  const status = (r.status || 'active') as SlaContractStatus;
+  return {
+    id: r.id,
+    slaPolicyId: r.slaPolicyId,
+    slaPolicyName: policyName,
+    customerId: r.customerId,
+    customerName,
+    contractId: r.contractId,
+    name: r.name,
+    contactIds: r.contactIds ?? [],
+    startsAt: r.startsAt,
+    endsAt: r.endsAt,
+    status,
+    effectiveStatus: computeEffectiveSlaContractStatus({ startsAt: r.startsAt, endsAt: r.endsAt, status }),
+    includedTicketsPerMonth: r.includedTicketsPerMonth,
+    includedSupportHours: r.includedSupportHours,
+    autoRenew: r.autoRenew,
+    notes: r.notes,
+    createdAt: r.createdAt.toISOString(),
+    updatedAt: r.updatedAt.toISOString(),
+  };
+}
+
 export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
   constructor(
     private readonly db: DbClient,
     env: Env,
     crmStore: CrmStore,
     pmStore: PmStore,
+    billingStore?: BillingStore,
   ) {
-    super(env, crmStore, pmStore);
+    super(env, crmStore, pmStore, billingStore);
+  }
+
+  private async ensureSlaPolicies(workspaceId: string): Promise<SlaPolicyDto[]> {
+    const rows = await this.db.select().from(slaPolicies).where(eq(slaPolicies.workspaceId, workspaceId)).orderBy(asc(slaPolicies.createdAt));
+    if (rows.length > 0) return rows.map(mapSlaPolicyRow);
+    const inserted = await this.db
+      .insert(slaPolicies)
+      .values(
+        DEFAULT_SLA_POLICY_PRESETS.map(p => ({
+          workspaceId,
+          name: p.name,
+          code: p.code,
+          description: p.description,
+          isDefault: p.isDefault,
+          isActive: p.isActive,
+          businessHoursMode: p.businessHoursMode,
+          businessHoursJson: p.businessHours,
+          targetsJson: p.targets,
+          warningThresholdPct: p.warningThresholdPct,
+          pauseOnStatuses: p.pauseOnStatuses,
+          escalationNotifyRoles: p.escalationNotifyRoles,
+        })),
+      )
+      .returning();
+    return inserted.map(mapSlaPolicyRow);
+  }
+
+  async listSlaPolicies(workspaceId: string): Promise<SlaPolicyDto[]> {
+    return this.ensureSlaPolicies(workspaceId);
+  }
+
+  async createSlaPolicy(workspaceId: string, data: CreateSlaPolicyInput): Promise<SlaPolicyDto> {
+    if (data.isDefault) {
+      await this.db.update(slaPolicies).set({ isDefault: false }).where(eq(slaPolicies.workspaceId, workspaceId));
+    }
+    const [row] = await this.db
+      .insert(slaPolicies)
+      .values({
+        workspaceId,
+        name: data.name,
+        code: data.code,
+        description: data.description,
+        isDefault: data.isDefault,
+        isActive: data.isActive,
+        businessHoursMode: data.businessHoursMode,
+        businessHoursJson: data.businessHours,
+        targetsJson: data.targets,
+        warningThresholdPct: data.warningThresholdPct,
+        pauseOnStatuses: data.pauseOnStatuses,
+        escalationNotifyRoles: data.escalationNotifyRoles,
+      })
+      .returning();
+    return mapSlaPolicyRow(row!);
+  }
+
+  async updateSlaPolicy(workspaceId: string, id: string, patch: UpdateSlaPolicyInput): Promise<SlaPolicyDto | null> {
+    if (patch.isDefault) {
+      await this.db.update(slaPolicies).set({ isDefault: false }).where(eq(slaPolicies.workspaceId, workspaceId));
+    }
+    const setObj: Record<string, unknown> = { updatedAt: new Date() };
+    if (patch.name !== undefined) setObj.name = patch.name;
+    if (patch.code !== undefined) setObj.code = patch.code;
+    if (patch.description !== undefined) setObj.description = patch.description;
+    if (patch.isDefault !== undefined) setObj.isDefault = patch.isDefault;
+    if (patch.isActive !== undefined) setObj.isActive = patch.isActive;
+    if (patch.businessHoursMode !== undefined) setObj.businessHoursMode = patch.businessHoursMode;
+    if (patch.businessHours !== undefined) setObj.businessHoursJson = patch.businessHours;
+    if (patch.targets !== undefined) setObj.targetsJson = patch.targets;
+    if (patch.warningThresholdPct !== undefined) setObj.warningThresholdPct = patch.warningThresholdPct;
+    if (patch.pauseOnStatuses !== undefined) setObj.pauseOnStatuses = patch.pauseOnStatuses;
+    if (patch.escalationNotifyRoles !== undefined) setObj.escalationNotifyRoles = patch.escalationNotifyRoles;
+
+    const [row] = await this.db
+      .update(slaPolicies)
+      .set(setObj)
+      .where(and(eq(slaPolicies.workspaceId, workspaceId), eq(slaPolicies.id, id)))
+      .returning();
+    return row ? mapSlaPolicyRow(row) : null;
+  }
+
+  async deleteSlaPolicy(workspaceId: string, id: string): Promise<boolean> {
+    const linked = await this.db
+      .select({ id: slaContracts.id })
+      .from(slaContracts)
+      .where(and(eq(slaContracts.workspaceId, workspaceId), eq(slaContracts.slaPolicyId, id)))
+      .limit(1);
+    if (linked.length > 0) {
+      throw new HelpdeskError(409, 'SLA_POLICY_IN_USE', 'Cannot delete an SLA policy that is assigned to one or more customer SLA contracts');
+    }
+    const deleted = await this.db
+      .delete(slaPolicies)
+      .where(and(eq(slaPolicies.workspaceId, workspaceId), eq(slaPolicies.id, id)))
+      .returning({ id: slaPolicies.id });
+    return deleted.length > 0;
+  }
+
+  async listSlaContracts(workspaceId: string, filter?: { customerId?: string; status?: string }): Promise<SlaContractDto[]> {
+    const conds = [eq(slaContracts.workspaceId, workspaceId)];
+    if (filter?.customerId) conds.push(eq(slaContracts.customerId, filter.customerId));
+    const [rows, policies, custRows] = await Promise.all([
+      this.db
+        .select()
+        .from(slaContracts)
+        .where(and(...conds))
+        .orderBy(desc(slaContracts.updatedAt)),
+      this.ensureSlaPolicies(workspaceId),
+      this.db.select({ id: customers.id, companyName: customers.companyName }).from(customers).where(eq(customers.workspaceId, workspaceId)),
+    ]);
+    const policyMap = new Map(policies.map(p => [p.id, p.name]));
+    const custMap = new Map(custRows.map(c => [c.id, c.companyName]));
+    const mapped = rows.map(r => mapSlaContractRow(r, policyMap.get(r.slaPolicyId), custMap.get(r.customerId)));
+    return filter?.status ? mapped.filter(c => c.effectiveStatus === filter.status || c.status === filter.status) : mapped;
+  }
+
+  async createSlaContract(workspaceId: string, data: CreateSlaContractInput): Promise<SlaContractDto> {
+    if (data.endsAt < data.startsAt) {
+      throw new HelpdeskError(400, 'INVALID_SLA_DATES', 'SLA contract end date must be on or after start date');
+    }
+    const policies = await this.ensureSlaPolicies(workspaceId);
+    const policy = policies.find(p => p.id === data.slaPolicyId);
+    if (!policy) throw new HelpdeskError(404, 'SLA_POLICY_NOT_FOUND', 'SLA policy not found');
+    const [row] = await this.db
+      .insert(slaContracts)
+      .values({
+        workspaceId,
+        slaPolicyId: data.slaPolicyId,
+        customerId: data.customerId,
+        contractId: data.contractId ?? null,
+        name: data.name,
+        contactIds: data.contactIds ?? [],
+        startsAt: data.startsAt,
+        endsAt: data.endsAt,
+        status: data.status ?? 'active',
+        includedTicketsPerMonth: data.includedTicketsPerMonth ?? null,
+        includedSupportHours: data.includedSupportHours ?? null,
+        autoRenew: data.autoRenew ?? false,
+        notes: data.notes ?? '',
+      })
+      .returning();
+    const cust = await this.crmStore.getCustomer360(workspaceId, data.customerId).catch(() => null);
+    return mapSlaContractRow(row!, policy.name, cust?.customer.companyName);
+  }
+
+  async updateSlaContract(workspaceId: string, id: string, patch: UpdateSlaContractInput): Promise<SlaContractDto | null> {
+    const [existing] = await this.db
+      .select()
+      .from(slaContracts)
+      .where(and(eq(slaContracts.workspaceId, workspaceId), eq(slaContracts.id, id)))
+      .limit(1);
+    if (!existing) return null;
+    const nextStart = patch.startsAt ?? existing.startsAt;
+    const nextEnd = patch.endsAt ?? existing.endsAt;
+    if (nextEnd < nextStart) {
+      throw new HelpdeskError(400, 'INVALID_SLA_DATES', 'SLA contract end date must be on or after start date');
+    }
+    const setObj: Record<string, unknown> = { updatedAt: new Date() };
+    if (patch.slaPolicyId !== undefined) setObj.slaPolicyId = patch.slaPolicyId;
+    if (patch.customerId !== undefined) setObj.customerId = patch.customerId;
+    if (patch.contractId !== undefined) setObj.contractId = patch.contractId;
+    if (patch.name !== undefined) setObj.name = patch.name;
+    if (patch.contactIds !== undefined) setObj.contactIds = patch.contactIds;
+    if (patch.startsAt !== undefined) setObj.startsAt = patch.startsAt;
+    if (patch.endsAt !== undefined) setObj.endsAt = patch.endsAt;
+    if (patch.status !== undefined) setObj.status = patch.status;
+    if (patch.includedTicketsPerMonth !== undefined) setObj.includedTicketsPerMonth = patch.includedTicketsPerMonth;
+    if (patch.includedSupportHours !== undefined) setObj.includedSupportHours = patch.includedSupportHours;
+    if (patch.autoRenew !== undefined) setObj.autoRenew = patch.autoRenew;
+    if (patch.notes !== undefined) setObj.notes = patch.notes;
+    const [row] = await this.db.update(slaContracts).set(setObj).where(eq(slaContracts.id, existing.id)).returning();
+    if (!row) return null;
+    const policies = await this.ensureSlaPolicies(workspaceId);
+    const cust = await this.crmStore.getCustomer360(workspaceId, row.customerId).catch(() => null);
+    return mapSlaContractRow(row, policies.find(p => p.id === row.slaPolicyId)?.name, cust?.customer.companyName);
+  }
+
+  async deleteSlaContract(workspaceId: string, id: string): Promise<boolean> {
+    const deleted = await this.db
+      .delete(slaContracts)
+      .where(and(eq(slaContracts.workspaceId, workspaceId), eq(slaContracts.id, id)))
+      .returning({ id: slaContracts.id });
+    return deleted.length > 0;
   }
 
   private async ensureDepts(workspaceId: string): Promise<TicketDepartmentDto[]> {
@@ -1438,12 +1985,14 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     const slaResolutionDueAt = t.slaResolutionDueAt ? t.slaResolutionDueAt.toISOString() : null;
     const firstResponseAt = t.firstResponseAt ? t.firstResponseAt.toISOString() : null;
     const resolvedAt = t.resolvedAt ? t.resolvedAt.toISOString() : null;
+    const slaPausedAt = t.slaPausedAt ? t.slaPausedAt.toISOString() : null;
     const sla = computeTicketSlaState({
       status: t.status,
       slaFirstResponseDueAt,
       slaResolutionDueAt,
       firstResponseAt,
       resolvedAt,
+      slaPausedAt,
     });
     return {
       id: t.id,
@@ -1464,12 +2013,19 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       subject: t.subject,
       description: t.description,
       tags: t.tagsJson ?? [],
+      slaPolicyId: t.slaPolicyId ?? null,
+      slaContractId: t.slaContractId ?? null,
+      slaTierName: t.slaTierName ?? '',
+      slaCoverage: (t.slaCoverage || 'none') as HelpdeskTicketDto['slaCoverage'],
+      slaPausedAt,
+      slaTotalPausedMinutes: t.slaTotalPausedMinutes ?? 0,
       slaFirstResponseDueAt,
       slaResolutionDueAt,
       firstResponseAt,
       resolvedAt,
       slaBreached: t.slaBreached || sla.firstResponseStatus === 'breached' || sla.resolutionStatus === 'breached',
       sla,
+      customFields: (t.customFieldsJson ?? {}) as Record<string, unknown>,
       replies: mappedReplies,
       createdAt: t.createdAt.toISOString(),
       updatedAt: t.updatedAt.toISOString(),
@@ -1591,11 +2147,24 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       depts.find(d => d.isDefault) ??
       depts[0];
     const nowMs = Date.now();
+    const priority = input.priority ?? 'medium';
+    const entitlement = await this.previewSlaEntitlement(input.workspaceId, input.customerId, input.contactId ?? null, priority);
+    const countRows = await this.db.select({ id: portalTickets.id }).from(portalTickets).where(eq(portalTickets.workspaceId, input.workspaceId));
+    const ticketNumber = await this.allocateTicketNumber(
+      input.workspaceId,
+      input.customerId,
+      () => `TKT-${String(countRows.length + 1).padStart(5, '0')}`,
+    );
+
     const frMins = dept?.slaFirstResponseMinutes ?? 240;
     const resMins = dept?.slaResolutionMinutes ?? 2880;
-    const priorityFactor = input.priority === 'urgent' ? 0.25 : input.priority === 'high' ? 0.5 : 1;
-    const countRows = await this.db.select({ id: portalTickets.id }).from(portalTickets).where(eq(portalTickets.workspaceId, input.workspaceId));
-    const ticketNumber = `TKT-${String(countRows.length + 1).padStart(5, '0')}`;
+    const priorityFactor = priority === 'urgent' ? 0.25 : priority === 'high' ? 0.5 : 1;
+    const frDueDate = entitlement.estimatedFirstResponseDueAt
+      ? new Date(entitlement.estimatedFirstResponseDueAt)
+      : new Date(nowMs + Math.round(frMins * priorityFactor) * 60_000);
+    const resDueDate = entitlement.estimatedResolutionDueAt
+      ? new Date(entitlement.estimatedResolutionDueAt)
+      : new Date(nowMs + Math.round(resMins * priorityFactor) * 60_000);
 
     const [row] = await this.db
       .insert(portalTickets)
@@ -1609,13 +2178,20 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
         ticketNumber,
         subject: input.subject,
         department: input.department || dept?.name || 'General Support',
-        priority: input.priority ?? 'medium',
+        priority,
         status: 'open',
         source: input.source ?? 'staff',
         emailMessageId: input.emailMessageId ?? null,
         tagsJson: input.tags ?? [],
-        slaFirstResponseDueAt: new Date(nowMs + Math.round(frMins * priorityFactor) * 60_000),
-        slaResolutionDueAt: new Date(nowMs + Math.round(resMins * priorityFactor) * 60_000),
+        slaPolicyId: entitlement.policy?.id ?? null,
+        slaContractId: entitlement.contract?.id ?? null,
+        slaTierName: entitlement.policy?.name ?? '',
+        slaCoverage: entitlement.coverage,
+        slaPausedAt: null,
+        slaTotalPausedMinutes: 0,
+        slaFirstResponseDueAt: frDueDate,
+        slaResolutionDueAt: resDueDate,
+        customFieldsJson: input.customFields ?? {},
         description: input.description,
       })
       .returning();
@@ -1636,7 +2212,8 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       departmentName = depts.find(d => d.id === patch.departmentId)?.name;
     }
 
-    const updateSet: Record<string, unknown> = { updatedAt: new Date() };
+    const now = new Date();
+    const updateSet: Record<string, unknown> = { updatedAt: now };
     if (patch.departmentId !== undefined) updateSet.departmentId = patch.departmentId;
     if (departmentName !== undefined) updateSet.department = departmentName;
     if (patch.priority !== undefined) updateSet.priority = patch.priority;
@@ -1644,9 +2221,25 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     if (patch.projectId !== undefined) updateSet.projectId = patch.projectId;
     if (patch.linkedTaskId !== undefined) updateSet.linkedTaskId = patch.linkedTaskId;
     if (patch.tags !== undefined) updateSet.tagsJson = patch.tags;
+    if (patch.customFields !== undefined) updateSet.customFieldsJson = patch.customFields;
     if (patch.status !== undefined) {
+      const pauseUpdate = await this.computeSlaPauseUpdate(
+        workspaceId,
+        {
+          slaPolicyId: existing.slaPolicyId ?? null,
+          status: existing.status,
+          slaPausedAt: existing.slaPausedAt ? existing.slaPausedAt.toISOString() : null,
+          slaTotalPausedMinutes: existing.slaTotalPausedMinutes ?? 0,
+          slaResolutionDueAt: existing.slaResolutionDueAt ? existing.slaResolutionDueAt.toISOString() : null,
+        },
+        patch.status,
+        now,
+      );
+      updateSet.slaPausedAt = pauseUpdate.slaPausedAt ? new Date(pauseUpdate.slaPausedAt) : null;
+      updateSet.slaTotalPausedMinutes = pauseUpdate.slaTotalPausedMinutes;
+      updateSet.slaResolutionDueAt = pauseUpdate.slaResolutionDueAt ? new Date(pauseUpdate.slaResolutionDueAt) : null;
       updateSet.status = patch.status;
-      if (patch.status === 'closed' && !existing.resolvedAt) updateSet.resolvedAt = new Date();
+      if (patch.status === 'closed' && !existing.resolvedAt) updateSet.resolvedAt = now;
       else if (patch.status !== 'closed') updateSet.resolvedAt = null;
     }
 
@@ -1687,6 +2280,21 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     }
     if (!input.isInternal) {
       const nextStatus = input.nextStatus ?? (input.authorType === 'staff' ? 'answered' : 'open');
+      const pauseUpdate = await this.computeSlaPauseUpdate(
+        input.workspaceId,
+        {
+          slaPolicyId: ticket.slaPolicyId ?? null,
+          status: ticket.status,
+          slaPausedAt: ticket.slaPausedAt ? ticket.slaPausedAt.toISOString() : null,
+          slaTotalPausedMinutes: ticket.slaTotalPausedMinutes ?? 0,
+          slaResolutionDueAt: ticket.slaResolutionDueAt ? ticket.slaResolutionDueAt.toISOString() : null,
+        },
+        nextStatus,
+        now,
+      );
+      ticketPatch.slaPausedAt = pauseUpdate.slaPausedAt ? new Date(pauseUpdate.slaPausedAt) : null;
+      ticketPatch.slaTotalPausedMinutes = pauseUpdate.slaTotalPausedMinutes;
+      ticketPatch.slaResolutionDueAt = pauseUpdate.slaResolutionDueAt ? new Date(pauseUpdate.slaResolutionDueAt) : null;
       ticketPatch.status = nextStatus;
       if (nextStatus === 'closed' && !ticket.resolvedAt) ticketPatch.resolvedAt = now;
     }

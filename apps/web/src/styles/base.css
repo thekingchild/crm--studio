@@ -21,6 +21,27 @@ body {
   overflow: hidden;
   font-feature-settings: 'ss01', 'cv11';
 }
+/* Standalone public document / receipt / proposal / contract / KB pages scroll naturally across full document height and mobile viewports */
+:root[data-public-page='true'],
+:root[data-public-page='true'] body,
+:root[data-public-page='true'] #root,
+:root[data-public-page='true'] #app {
+  height: auto !important;
+  min-height: 100%;
+  overflow-y: auto !important;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+@media print {
+  html,
+  body,
+  #root,
+  #app {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+}
 button,
 input,
 select,

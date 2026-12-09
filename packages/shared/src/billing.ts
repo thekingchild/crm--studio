@@ -638,6 +638,7 @@ export const DOCUMENT_TYPE_LABELS: Record<DocumentType, string> = {
   credit_note: 'Credit Notes',
   contract: 'Contracts',
   payment_receipt: 'Payment Receipts',
+  ticket: 'Support Tickets',
 };
 
 export const VALID_DOCUMENT_TYPES = new Set<string>(DOCUMENT_TYPES);

@@ -69,6 +69,7 @@ import {
 import type { ProjectTab } from './features/pm/ProjectViews.js';
 import { TaskDrawer } from './features/pm/TaskDrawer.js';
 import { useWorkspaceBootstrap } from './features/pm/useWorkspace.js';
+import { useWorkspaceCustomCode } from './lib/customCode.js';
 import { useRealtimeSync } from './lib/realtime.js';
 import { buildWorkspacePath, parseWorkspacePath, type RouteState } from './lib/router.js';
 
@@ -80,7 +81,7 @@ const PublicDocumentPage = lazy(() => import('./features/billing/PublicDocumentP
 const CustomersPage = lazy(() => import('./features/crm/CustomersPage.js').then(m => ({ default: m.CustomersPage })));
 const Customer360Page = lazy(() => import('./features/crm/CustomersPage.js').then(m => ({ default: m.Customer360Page })));
 const LeadsPage = lazy(() => import('./features/crm/LeadsPage.js').then(m => ({ default: m.LeadsPage })));
-const ExpensesPage = lazy(() => import('./features/crm/ProjectFinancialsTab.js').then(m => ({ default: m.ExpensesPage })));
+const ExpensesPage = lazy(() => import('./features/crm/ExpensesPage.js').then(m => ({ default: m.ExpensesPage })));
 const ContractsPage = lazy(() => import('./features/engagement/ContractsPage.js').then(m => ({ default: m.ContractsPage })));
 const ProposalsPage = lazy(() => import('./features/engagement/ProposalsPage.js').then(m => ({ default: m.ProposalsPage })));
 const PublicContractPage = lazy(() => import('./features/engagement/PublicContractPage.js').then(m => ({ default: m.PublicContractPage })));
@@ -147,6 +148,7 @@ function WorkspaceShell({
   onApplyAppearance: (patch: { theme?: UserThemeMode; accent?: UserAccentKey; density?: UserDensity; sidebarDensity?: UserDensity }) => void;
 }) {
   const { session, logout, can } = useAuth();
+  useWorkspaceCustomCode('workspace', Boolean(session));
   const bootQuery = useWorkspaceBootstrap(Boolean(session));
   const realtime = useRealtimeSync(Boolean(session));
   const [nav, setNav] = useState<RouteState>(() => parseWorkspacePath(window.location.pathname, window.location.search));
@@ -795,6 +797,21 @@ function AppRouter() {
     document.documentElement.style.setProperty('--acc-l', acc.l);
     document.documentElement.style.setProperty('--acc-d', acc.d);
   }, [theme, accent, density, sidebarDensity]);
+
+  const isStandalonePublic = Boolean(publicRoute && publicRoute.kind !== 'portal');
+
+  useEffect(() => {
+    if (isStandalonePublic) {
+      document.documentElement.dataset.publicPage = 'true';
+    } else {
+      delete document.documentElement.dataset.publicPage;
+    }
+    return () => {
+      delete document.documentElement.dataset.publicPage;
+    };
+  }, [isStandalonePublic]);
+
+  useWorkspaceCustomCode('public', isStandalonePublic);
 
   const effectiveTheme: 'light' | 'dark' = theme === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : theme;
 

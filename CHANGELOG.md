@@ -3,6 +3,32 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] — 2026-12-09
+
+### Fixed
+- **Public Invoice & Standalone Document Scrolling & Mobile Layout**: Unlocked vertical scrolling on standalone public routes (`/p/invoice/*`, `/p/estimate/*`, `/p/proposal/*`, `/p/contract/*`, `/p/receipt/*`, `/kb/*`) via `:root[data-public-page='true']` override and multi-page `@media print` rules; added mobile-responsive card layout for invoice line items (`<= 640px`) and stacked two-column headers (`<= 720px`).
+
+### Added
+- **Professional Expense Management (`apps/web/src/features/crm/ExpensesPage.tsx`, `/api/v1/expenses/*`)**:
+  - Vendor/merchant tracking, tax-inclusive & tax-exclusive reclaimable tax engine, receipt file upload/download (`POST/GET /api/v1/expenses/:id/receipt`), approval workflow (`draft → submitted → approved/rejected → reimbursed`), reimbursable staff tracking, recurring expense schedules, billable markup %, 1-click **Convert to Draft Invoice**, custom fields, CSV export, and 5 live KPI cards.
+- **Enterprise ITIL Helpdesk — Configurable Ticket Numbering & Customer/Contact SLA Contracts**:
+  - Added `'ticket'` to the enterprise document numbering engine (`PATCH /api/v1/billing/numbering/ticket`) with configurable prefix, format modes (`serial`, `date_serial`, `year_serial`, `custom`), `{CLIENT_CODE}` tokens, padding, and reset cycles.
+  - Added **SLA Tiers/Policies** (`sla_policies`, `/api/v1/tickets/sla-policies`) supporting 24×7 vs timezone-aware Business Hours calendars, per-priority first-response & resolution targets, automatic SLA clock pause/resume on `on_hold`/`answered`, and auto-seeded ITIL presets (`Standard`, `Business Priority`, `Enterprise 24×7`).
+  - Added **Customer & Contact SLA Contracts** (`sla_contracts`, `/api/v1/tickets/sla-contracts`, `/api/v1/tickets/sla-preview`) binding SLA tiers to customers or specific VIP contacts with explicit contract validity periods (`startsAt` → `endsAt`), monthly ticket & support hour allowances, auto-renew flags, and automatic precedence resolution (`contact_contract > customer_contract > default_policy`).
+- **Branded Styled HTML Email Notification Templates**:
+  - Responsive, email-client-safe branded HTML email wrapper (`packages/shared/src/email-layout.ts`) automatically applied across transactional and event-driven emails with workspace logo/monogram, brand accent color, summary cards, and CTA buttons.
+  - Added Desktop/Mobile sandboxed `<iframe>` live preview and **Reset Default** (`POST /api/v1/notifications/templates/reset`) in **Settings → Email & WhatsApp**.
+- **Scoped Custom CSS & JavaScript (`Settings → Custom CSS & JS`)**:
+  - Independently configurable CSS and explicitly opted-in JS across **Workspace App**, **Client Portal**, and **Public Document/KB Pages** (`GET/PUT /api/v1/settings/custom-code`, `GET /api/v1/public/custom-code?scope=...`) with master kill-switch and per-scope JS safety toggles.
+- **Application-Wide Custom Fields (`Settings → Custom Fields`)**:
+  - Expanded custom field definitions across all 11 application areas (`customer`, `contact`, `lead`, `project`, `task`, `invoice`, `estimate`, `proposal`, `contract`, `expense`, `ticket`) and 12 field types (`text`, `textarea`, `number`, `currency`, `date`, `datetime`, `select`, `multiselect`, `boolean`, `url`, `email`, `phone`) with table/portal/PDF visibility flags and reusable `<CustomFieldsInputs>` renderer.
+- **Event-Driven Workflow Automations (`Settings → Automations`)**:
+  - Full automation engine (`automation_rules`, `automation_runs`, `/api/v1/automations/*`) supporting 19 application triggers, multi-condition evaluation, 6 action types (`notify_staff`, `send_email`, `send_whatsapp`, `create_task`, `update_ticket`, `trigger_webhook`), 6 one-click presets, manual test runs, and execution history.
+- **OpenAPI 3.1 & Native MCP Server Expansion**:
+  - Documented all new Expenses, Helpdesk SLA, Custom Fields, Automations, and Custom Code endpoints in `/api/openapi.json` & `/api/docs`.
+  - Added 10 new RBAC-scoped MCP tools on `/mcp`: `list_expenses`, `create_expense`, `update_expense_status`, `list_custom_fields`, `list_tickets`, `create_ticket`, `reply_ticket`, `list_sla_policies`, `list_sla_contracts`, and `list_automations`.
+- **Database Migration**: Added `packages/db/drizzle/0009_needy_elektra.sql` and registered new tables in `BackupService`.
+
 ## [1.0.0] — 2026-12-09
 
 First production release of **CRM Studio** — a complete single-deployment, self-hosted CRM, Project Management, Invoicing, Payments, Client Portal, Helpdesk, and AI/MCP platform.

@@ -342,29 +342,42 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
         };
 
   return (
-    <div className="pub-doc-shell" style={{ minHeight: '100vh', background: 'var(--bg)', padding: '20px 16px 72px' }}>
+    <div className="pub-doc-shell" style={{ minHeight: '100dvh', background: 'var(--bg)', padding: '20px 16px 72px', width: '100%', boxSizing: 'border-box' }}>
       <style>{`
+        .pub-doc-container { max-width: 880px; width: 100%; margin: 0 auto; }
+        .pub-bar { position: sticky; top: 12px; z-index: 20; }
         .pub-bar-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-left: auto; }
         .pub-sheet-body { padding: 28px 32px; }
         .pub-sheet-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
         .pub-sheet-head-right { text-align: right; }
+        .pub-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+        .pub-items-mobile { display: none; }
+        .pub-items-desktop { display: block; overflow-x: auto; }
+        @media (max-width: 720px) {
+          .pub-grid2 { grid-template-columns: minmax(0, 1fr); }
+          .pub-bar { position: static; }
+        }
         @media (max-width: 640px) {
-          .pub-doc-shell { padding: 12px 10px 48px !important; }
-          .pub-sheet-body { padding: 18px 14px !important; }
+          .pub-doc-shell { padding: 10px 10px 56px !important; }
+          .pub-sheet-body { padding: 16px 14px !important; }
           .pub-bar-actions { width: 100%; margin-left: 0; }
-          .pub-bar-actions > * { flex: 1 1 auto; justify-content: center; }
-          .pub-sheet-head-right { text-align: left !important; }
+          .pub-bar-actions > * { flex: 1 1 calc(50% - 6px); justify-content: center; }
+          .pub-sheet-head-right { text-align: left !important; width: 100%; }
+          .pub-items-desktop { display: none; }
+          .pub-items-mobile { display: flex; flex-direction: column; gap: 10px; }
         }
         @media print {
-          .pub-doc-shell { background: #ffffff !important; padding: 0 !important; }
+          .pub-doc-shell { background: #ffffff !important; padding: 0 !important; min-height: auto !important; }
           .pub-no-print { display: none !important; }
           .pub-doc-sheet { box-shadow: none !important; border: none !important; margin: 0 !important; }
+          .pub-items-desktop { display: block !important; }
+          .pub-items-mobile { display: none !important; }
         }
       `}</style>
-      <div style={{ maxWidth: 880, margin: '0 auto' }} className="col">
+      <div className="pub-doc-container col">
         {/* Sticky Executive Action Bar */}
         <div
-          className="row pub-no-print"
+          className="row pub-bar pub-no-print"
           style={{
             gap: 10,
             marginBottom: 16,
@@ -373,9 +386,6 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
             background: 'var(--surface)',
             border: '1px solid var(--border)',
             boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
-            position: 'sticky',
-            top: 12,
-            zIndex: 20,
             flexWrap: 'wrap',
           }}
         >
@@ -559,7 +569,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
               </div>
             </div>
 
-            <div className="grid2" style={{ gap: 16, marginTop: 18 }}>
+            <div className="pub-grid2" style={{ marginTop: 18 }}>
               <div style={{ padding: 14, borderRadius: 10, background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
                 <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase', fontWeight: 700 }}>
                   Bill To
@@ -600,56 +610,119 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
               </div>
             </div>
 
-            {/* Line Items */}
-            <div style={{ overflowX: 'auto', marginTop: 22 }}>
-              <table className="perm-t" style={{ width: '100%' }}>
-                <thead>
-                  <tr>
-                    <th style={{ textAlign: 'left', paddingLeft: 8 }}>Item & Description</th>
-                    <th style={{ textAlign: 'right' }}>Qty</th>
-                    <th style={{ textAlign: 'right' }}>Unit Price</th>
-                    <th style={{ textAlign: 'right', paddingRight: 8 }}>Amount</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {doc.items.map(it => {
-                    const isOpt = payload.documentType === 'estimate' && it.isOptional;
-                    const checked = !isOpt || (estimateCanAct ? selectedOptionalIds.includes(it.id) : it.isSelected);
-                    return (
-                      <tr key={it.id} style={{ opacity: checked ? 1 : 0.48 }}>
-                        <td style={{ textAlign: 'left', paddingLeft: 8 }}>
-                          <div className="row" style={{ gap: 8 }}>
-                            {isOpt && estimateCanAct && (
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={e => setSelectedOptionalIds(prev => (e.target.checked ? [...prev, it.id] : prev.filter(id => id !== it.id)))}
-                              />
-                            )}
-                            <div>
-                              <strong>{it.name}</strong> {isOpt && <span className="badge">Optional Add-On</span>}
-                              {it.description && (
-                                <div className="muted" style={{ fontSize: 12 }}>
-                                  {it.description}
-                                </div>
+            {/* Line Items — Desktop Table & Mobile Cards */}
+            <div style={{ marginTop: 22 }}>
+              <div className="pub-items-desktop">
+                <table className="perm-t" style={{ width: '100%' }}>
+                  <thead>
+                    <tr>
+                      <th style={{ textAlign: 'left', paddingLeft: 8 }}>Item &amp; Description</th>
+                      <th style={{ textAlign: 'right' }}>Qty</th>
+                      <th style={{ textAlign: 'right' }}>Unit Price</th>
+                      <th style={{ textAlign: 'right', paddingRight: 8 }}>Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {doc.items.map(it => {
+                      const isOpt = payload.documentType === 'estimate' && it.isOptional;
+                      const checked = !isOpt || (estimateCanAct ? selectedOptionalIds.includes(it.id) : it.isSelected);
+                      return (
+                        <tr key={it.id} style={{ opacity: checked ? 1 : 0.48 }}>
+                          <td style={{ textAlign: 'left', paddingLeft: 8 }}>
+                            <div className="row" style={{ gap: 8 }}>
+                              {isOpt && estimateCanAct && (
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={e => setSelectedOptionalIds(prev => (e.target.checked ? [...prev, it.id] : prev.filter(id => id !== it.id)))}
+                                />
                               )}
+                              <div>
+                                <strong>{it.name}</strong> {isOpt && <span className="badge">Optional Add-On</span>}
+                                {it.description && (
+                                  <div className="muted" style={{ fontSize: 12 }}>
+                                    {it.description}
+                                  </div>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          {it.quantity} {it.unit}
-                        </td>
-                        <td style={{ textAlign: 'right' }}>{formatMoney(it.unitPriceMinor, doc.currency)}</td>
-                        <td style={{ textAlign: 'right', paddingRight: 8, fontWeight: 600 }}>{formatMoney(it.lineSubtotalMinor, doc.currency)}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {it.quantity} {it.unit}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>{formatMoney(it.unitPriceMinor, doc.currency)}</td>
+                          <td style={{ textAlign: 'right', paddingRight: 8, fontWeight: 600 }}>{formatMoney(it.lineSubtotalMinor, doc.currency)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="pub-items-mobile">
+                <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.06em' }}>
+                  Line Items ({doc.items.length})
+                </div>
+                {doc.items.map(it => {
+                  const isOpt = payload.documentType === 'estimate' && it.isOptional;
+                  const checked = !isOpt || (estimateCanAct ? selectedOptionalIds.includes(it.id) : it.isSelected);
+                  return (
+                    <div
+                      key={it.id}
+                      style={{
+                        padding: '12px 12px',
+                        borderRadius: 10,
+                        background: 'var(--surface-2)',
+                        border: '1px solid var(--border)',
+                        opacity: checked ? 1 : 0.5,
+                      }}
+                    >
+                      <div className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
+                        {isOpt && estimateCanAct && (
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            style={{ marginTop: 3 }}
+                            onChange={e => setSelectedOptionalIds(prev => (e.target.checked ? [...prev, it.id] : prev.filter(id => id !== it.id)))}
+                          />
+                        )}
+                        <div className="grow" style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 600, fontSize: 13.5, wordBreak: 'break-word' }}>{it.name}</div>
+                          {isOpt && <span className="badge" style={{ marginTop: 4 }}>Optional Add-On</span>}
+                          {it.description && (
+                            <div className="muted" style={{ fontSize: 12, marginTop: 3, wordBreak: 'break-word' }}>
+                              {it.description}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <div
+                        className="row"
+                        style={{
+                          marginTop: 10,
+                          paddingTop: 8,
+                          borderTop: '1px solid var(--divider)',
+                          fontSize: 12.5,
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: 6,
+                        }}
+                      >
+                        <span className="muted">
+                          {it.quantity} {it.unit} × {formatMoney(it.unitPriceMinor, doc.currency)}
+                        </span>
+                        <strong style={{ fontSize: 13.5, fontVariantNumeric: 'tabular-nums' }}>
+                          {formatMoney(it.lineSubtotalMinor, doc.currency)}
+                        </strong>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Totals & Bank Info */}
-            <div className="grid2" style={{ gap: 20, marginTop: 22, alignItems: 'start' }}>
+            <div className="pub-grid2" style={{ gap: 20, marginTop: 22, alignItems: 'start' }}>
               <div className="col" style={{ gap: 12 }}>
                 {payload.documentType === 'invoice' && payload.paymentOptions.offlineMethods.length > 0 ? (
                   <div className="panel" style={{ padding: 12, background: 'var(--surface-2)' }}>

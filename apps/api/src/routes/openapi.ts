@@ -241,10 +241,10 @@ export function buildOpenApiSpec(appUrl: string) {
         },
       },
       '/api/v1/expenses': {
-        get: { tags: ['CRM'], summary: 'List expenses', responses: { '200': { description: 'Expenses' } } },
+        get: { tags: ['Expenses'], summary: 'List expenses with status, category, customer, project, and billable filters', responses: { '200': { description: 'Expenses list' } } },
         post: {
-          tags: ['CRM'],
-          summary: 'Create expense',
+          tags: ['Expenses'],
+          summary: 'Create an expense with vendor, tax inclusive/exclusive calculation, markup %, and custom fields',
           parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }],
           responses: { '201': { description: 'Expense created' } },
         },
@@ -374,6 +374,57 @@ export function buildOpenApiSpec(appUrl: string) {
           summary: 'Run idempotent PerfexCRM import with verbatim numbers, counter fast-forward, and financial reconciliation',
           responses: { '201': { description: 'Migration completed or queued' } },
         },
+      },
+      '/api/v1/expenses/{id}': {
+        get: { tags: ['Expenses'], summary: 'Get expense detail', responses: { '200': { description: 'Expense detail' } } },
+        patch: { tags: ['Expenses'], summary: 'Update expense details', responses: { '200': { description: 'Expense updated' } } },
+        delete: { tags: ['Expenses'], summary: 'Delete expense', responses: { '200': { description: 'Expense deleted' } } },
+      },
+      '/api/v1/expenses/{id}/status': {
+        post: { tags: ['Expenses'], summary: 'Transition expense status (draft → submitted → approved/rejected → reimbursed)', responses: { '200': { description: 'Expense status updated' } } },
+      },
+      '/api/v1/expenses/{id}/receipt': {
+        post: { tags: ['Expenses'], summary: 'Upload expense receipt file (PDF/image)', responses: { '200': { description: 'Receipt attached' } } },
+        get: { tags: ['Expenses'], summary: 'Download expense receipt attachment', responses: { '200': { description: 'Receipt binary stream' } } },
+      },
+      '/api/v1/expenses/{id}/convert-to-invoice': {
+        post: { tags: ['Expenses'], summary: 'Convert a billable expense (with optional markup %) into a customer draft invoice', responses: { '201': { description: 'Draft invoice created' } } },
+      },
+      '/api/v1/tickets/sla-policies': {
+        get: { tags: ['Helpdesk & SLA'], summary: 'List SLA tiers/policies (24x7 vs business hours & per-priority targets)', responses: { '200': { description: 'SLA policies' } } },
+        post: { tags: ['Helpdesk & SLA'], summary: 'Create an SLA policy tier', responses: { '201': { description: 'SLA policy created' } } },
+      },
+      '/api/v1/tickets/sla-contracts': {
+        get: { tags: ['Helpdesk & SLA'], summary: 'List customer & contact SLA contracts with validity periods', responses: { '200': { description: 'SLA contracts' } } },
+        post: { tags: ['Helpdesk & SLA'], summary: 'Assign an SLA tier to a customer (and optional specific contacts) for a contract period', responses: { '201': { description: 'SLA contract created' } } },
+      },
+      '/api/v1/tickets/sla-preview': {
+        get: { tags: ['Helpdesk & SLA'], summary: 'Resolve effective SLA entitlement and deadlines for a customer/contact/priority', responses: { '200': { description: 'SLA entitlement preview' } } },
+      },
+      '/api/v1/custom-fields': {
+        get: { tags: ['Custom Fields'], summary: 'List custom field definitions across all 11 application areas', responses: { '200': { description: 'Custom field definitions' } } },
+        post: { tags: ['Custom Fields'], summary: 'Create a custom field definition (12 field types supported)', responses: { '201': { description: 'Custom field created' } } },
+      },
+      '/api/v1/custom-fields/{id}': {
+        patch: { tags: ['Custom Fields'], summary: 'Update a custom field definition', responses: { '200': { description: 'Custom field updated' } } },
+        delete: { tags: ['Custom Fields'], summary: 'Delete a custom field definition', responses: { '200': { description: 'Custom field deleted' } } },
+      },
+      '/api/v1/automations': {
+        get: { tags: ['Automations'], summary: 'List workspace workflow automation rules', responses: { '200': { description: 'Automation rules' } } },
+        post: { tags: ['Automations'], summary: 'Create an event-driven automation rule', responses: { '201': { description: 'Automation rule created' } } },
+      },
+      '/api/v1/automations/{id}/test': {
+        post: { tags: ['Automations'], summary: 'Execute a manual test run of an automation rule', responses: { '200': { description: 'Automation run result' } } },
+      },
+      '/api/v1/automations/runs': {
+        get: { tags: ['Automations'], summary: 'List recent automation execution history', responses: { '200': { description: 'Automation runs' } } },
+      },
+      '/api/v1/settings/custom-code': {
+        get: { tags: ['Platform & Webhooks'], summary: 'Get workspace Custom CSS & JS settings (Workspace, Portal, Public scopes)', responses: { '200': { description: 'Custom CSS/JS config' } } },
+        put: { tags: ['Platform & Webhooks'], summary: 'Save workspace Custom CSS & JS settings', responses: { '200': { description: 'Updated custom CSS/JS config' } } },
+      },
+      '/api/v1/public/custom-code': {
+        get: { tags: ['Platform & Webhooks'], summary: 'Fetch active scoped Custom CSS & JS for runtime injection', responses: { '200': { description: 'Scoped CSS/JS payload' } } },
       },
       '/mcp': {
         post: {

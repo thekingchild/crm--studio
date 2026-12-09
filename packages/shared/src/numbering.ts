@@ -71,6 +71,15 @@ export const DEFAULT_NUMBERING_CONFIGS: Record<
     customPattern: '{PREFIX}{YYYY}-{SEQ:6}{SUFFIX}',
     resetCycle: 'never',
   },
+  ticket: {
+    mode: 'date_serial',
+    prefix: 'TKT-',
+    suffix: '',
+    padding: 4,
+    randomLength: 6,
+    customPattern: '{PREFIX}{YYYY}-{SEQ:4}{SUFFIX}',
+    resetCycle: 'yearly',
+  },
 };
 
 export function getResetPeriodKey(cycle: NumberingResetCycle, date: Date = new Date()): string | null {

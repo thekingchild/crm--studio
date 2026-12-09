@@ -6,11 +6,62 @@ export type CustomerType = (typeof CUSTOMER_TYPES)[number];
 export const CUSTOMER_STATUSES = ['active', 'inactive'] as const;
 export type CustomerStatus = (typeof CUSTOMER_STATUSES)[number];
 
-export const CUSTOM_FIELD_ENTITIES = ['customer', 'contact', 'lead', 'project', 'invoice'] as const;
+export const CUSTOM_FIELD_ENTITIES = [
+  'customer',
+  'contact',
+  'lead',
+  'project',
+  'task',
+  'invoice',
+  'estimate',
+  'proposal',
+  'contract',
+  'expense',
+  'ticket',
+] as const;
 export type CustomFieldEntity = (typeof CUSTOM_FIELD_ENTITIES)[number];
 
-export const CUSTOM_FIELD_TYPES = ['text', 'number', 'date', 'select', 'boolean', 'url'] as const;
+export const CUSTOM_FIELD_TYPES = [
+  'text',
+  'textarea',
+  'number',
+  'currency',
+  'date',
+  'datetime',
+  'select',
+  'multiselect',
+  'boolean',
+  'url',
+  'email',
+  'phone',
+] as const;
 export type CustomFieldType = (typeof CUSTOM_FIELD_TYPES)[number];
+
+export const EXPENSE_STATUSES = ['draft', 'submitted', 'approved', 'rejected', 'reimbursed'] as const;
+export type ExpenseStatus = (typeof EXPENSE_STATUSES)[number];
+
+export const EXPENSE_PAYMENT_MODES = ['bank_transfer', 'corporate_card', 'personal_card', 'cash', 'mobile_money', 'cheque', 'other'] as const;
+export type ExpensePaymentMode = (typeof EXPENSE_PAYMENT_MODES)[number];
+
+export const EXPENSE_RECURRING_FREQUENCIES = ['weekly', 'monthly', 'quarterly', 'yearly'] as const;
+export type ExpenseRecurringFrequency = (typeof EXPENSE_RECURRING_FREQUENCIES)[number];
+
+/** Computes net, tax, and gross minor units for an expense given a tax rate in basis points (e.g. 750 = 7.5%). */
+export function computeExpenseTax(
+  amountMinor: number,
+  taxRateBps = 0,
+  taxInclusive = false,
+): { netMinor: number; taxAmountMinor: number; totalMinor: number } {
+  const amt = Math.max(0, Math.round(amountMinor));
+  const bps = Math.max(0, Math.round(taxRateBps));
+  if (bps === 0) return { netMinor: amt, taxAmountMinor: 0, totalMinor: amt };
+  if (taxInclusive) {
+    const netMinor = Math.round((amt * 10_000) / (10_000 + bps));
+    return { netMinor, taxAmountMinor: amt - netMinor, totalMinor: amt };
+  }
+  const taxAmountMinor = Math.round((amt * bps) / 10_000);
+  return { netMinor: amt, taxAmountMinor, totalMinor: amt + taxAmountMinor };
+}
 
 export const LEAD_STATUSES = ['open', 'won', 'lost'] as const;
 export type LeadStatus = (typeof LEAD_STATUSES)[number];
@@ -110,7 +161,17 @@ export const createCustomFieldSchema = z.object({
   fieldType: z.enum(CUSTOM_FIELD_TYPES).default('text'),
   options: z.array(z.string()).optional().default([]),
   isRequired: z.boolean().optional().default(false),
+  placeholder: z.string().max(160).optional().default(''),
+  helpText: z.string().max(300).optional().default(''),
+  defaultValue: z.string().max(200).optional().default(''),
+  showInTable: z.boolean().optional().default(false),
+  showInPortal: z.boolean().optional().default(false),
+  showOnPdf: z.boolean().optional().default(false),
+  isActive: z.boolean().optional().default(true),
+  sortOrder: z.coerce.number().int().min(0).max(9999).optional().default(0),
 });
+
+export const updateCustomFieldSchema = createCustomFieldSchema.omit({ entityType: true, key: true }).partial();
 
 export const createLeadStageSchema = z.object({
   pipelineId: z.string().uuid(),
@@ -196,15 +257,32 @@ export const createExpenseSchema = z.object({
   categoryId: z.string().uuid().nullable().optional(),
   customerId: z.string().uuid().nullable().optional(),
   projectId: z.string().uuid().nullable().optional(),
+  vendor: z.string().trim().max(160).optional().default(''),
   title: z.string().trim().min(1, 'Expense title is required').max(160),
-  notes: z.string().max(2000).optional().default(''),
+  notes: z.string().max(4000).optional().default(''),
   amountMinor: z.number().int().min(1, 'Amount must be greater than zero'),
   currency: z.string().trim().length(3).optional().default('NGN'),
-  expenseDate: z.string(),
+  expenseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expense date must be YYYY-MM-DD'),
   paymentMode: z.string().max(60).optional().default('bank_transfer'),
   reference: z.string().max(120).optional().default(''),
+  status: z.enum(EXPENSE_STATUSES).optional().default('approved'),
+  taxRateId: z.string().uuid().nullable().optional(),
+  taxName: z.string().trim().max(80).optional().default(''),
+  taxRateBps: z.coerce.number().int().min(0).max(5000).optional().default(0),
+  taxInclusive: z.boolean().optional().default(false),
   isBillable: z.boolean().optional().default(false),
+  reimbursable: z.boolean().optional().default(false),
+  markupBps: z.coerce.number().int().min(0).max(50_000).optional().default(0),
+  recurringFrequency: z.enum(EXPENSE_RECURRING_FREQUENCIES).nullable().optional().default(null),
   receiptFileName: z.string().max(200).nullable().optional(),
+  customFields: z.record(z.unknown()).optional().default({}),
+});
+
+export const updateExpenseSchema = createExpenseSchema.partial();
+
+export const updateExpenseStatusSchema = z.object({
+  status: z.enum(EXPENSE_STATUSES),
+  rejectionReason: z.string().max(500).optional().default(''),
 });
 
 // DTOs
@@ -275,6 +353,13 @@ export interface CustomFieldDefinitionDto {
   fieldType: CustomFieldType;
   options: string[];
   isRequired: boolean;
+  placeholder?: string;
+  helpText?: string;
+  defaultValue?: string;
+  showInTable?: boolean;
+  showInPortal?: boolean;
+  showOnPdf?: boolean;
+  isActive?: boolean;
   sortOrder: number;
 }
 
@@ -359,16 +444,31 @@ export interface ExpenseDto {
   customerId: string | null;
   projectId: string | null;
   userId: string | null;
+  vendor: string;
   title: string;
   notes: string;
   amountMinor: number;
+  taxRateId: string | null;
+  taxName: string;
+  taxRateBps: number;
+  taxAmountMinor: number;
+  taxInclusive: boolean;
   currency: string;
   expenseDate: string;
   paymentMode: string;
   reference: string;
+  status: ExpenseStatus;
   isBillable: boolean;
+  reimbursable: boolean;
+  markupBps: number;
+  recurringFrequency: ExpenseRecurringFrequency | null;
   billedInvoiceId: string | null;
   receiptFileName: string | null;
+  receiptUrl?: string | null;
+  approvedById?: string | null;
+  approvedAt?: string | null;
+  rejectionReason?: string;
+  customFields?: Record<string, unknown>;
   createdAt: string;
 }
 

@@ -2,13 +2,15 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { APP_NAME, hasPermission, type Permission } from '@crm-studio/shared';
+import { APP_NAME, CUSTOM_FIELD_ENTITIES, EXPENSE_STATUSES, hasPermission, type CustomFieldEntity, type ExpenseStatus, type Permission } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { extractSessionToken } from '../middleware/auth.js';
 import type { AuthService } from './auth-service.js';
+import type { AutomationService } from './automation-service.js';
 import type { BillingStore } from './billing-store.js';
 import type { CrmStore } from './crm-store.js';
 import type { EngagementStore } from './engagement-store.js';
+import type { HelpdeskStore } from './helpdesk-store.js';
 import type { NotificationService } from './notification-service.js';
 import type { PaymentService } from './payment-service.js';
 import type { PlatformStore } from './platform-store.js';
@@ -26,6 +28,8 @@ export interface McpRouteDeps {
   engagementStore: EngagementStore;
   notificationService: NotificationService;
   reportService: ReportService;
+  helpdeskStore?: HelpdeskStore;
+  automationService?: AutomationService;
 }
 
 interface McpActorContext {
@@ -780,6 +784,242 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       };
     },
   );
+
+  // ---- Expenses, Helpdesk SLA, Custom Fields & Automations Tools ----
+  server.registerTool(
+    'list_expenses',
+    {
+      description: 'List workspace expenses with optional filtering by status, customerId, projectId, or billable flag.',
+      inputSchema: {
+        status: z.enum(EXPENSE_STATUSES).optional(),
+        customerId: z.string().uuid().optional(),
+        projectId: z.string().uuid().optional(),
+        billable: z.boolean().optional(),
+      },
+    },
+    async args => {
+      const denied = checkScope('expenses:read');
+      if (denied) return errorText(denied);
+      const expenses = await deps.crmStore.listExpenses(actor.workspaceId, args);
+      await audit('mcp:list_expenses', 'expense', null, { count: expenses.length });
+      return jsonText({ count: expenses.length, expenses });
+    },
+  );
+
+  server.registerTool(
+    'create_expense',
+    {
+      description: 'Record a business expense (minor currency units) with vendor, tax rate, billable/reimbursable flags, and approval status.',
+      inputSchema: {
+        title: z.string().min(1),
+        vendor: z.string().optional(),
+        amountMinor: z.number().int().positive(),
+        currency: z.string().optional(),
+        taxRateBps: z.number().int().min(0).max(10000).optional(),
+        taxInclusive: z.boolean().optional(),
+        expenseDate: z.string().optional(),
+        customerId: z.string().uuid().optional(),
+        projectId: z.string().uuid().optional(),
+        billable: z.boolean().optional(),
+        reimbursable: z.boolean().optional(),
+        status: z.enum(EXPENSE_STATUSES).optional(),
+        notes: z.string().optional(),
+      },
+    },
+    async args => {
+      const denied = checkScope('expenses:write');
+      if (denied) return errorText(denied);
+      const expense = await deps.crmStore.createExpense(actor.workspaceId, actor.actorId, {
+        title: args.title,
+        vendor: args.vendor ?? '',
+        notes: args.notes ?? '',
+        amountMinor: args.amountMinor,
+        currency: args.currency ?? 'NGN',
+        taxRateBps: args.taxRateBps ?? 0,
+        taxInclusive: args.taxInclusive ?? false,
+        expenseDate: args.expenseDate ?? new Date().toISOString().slice(0, 10),
+        customerId: args.customerId ?? null,
+        projectId: args.projectId ?? null,
+        paymentMode: 'bank_transfer',
+        reference: '',
+        isBillable: Boolean(args.billable),
+        reimbursable: Boolean(args.reimbursable),
+        status: args.status,
+      });
+      await audit('mcp:create_expense', 'expense', expense.id, { title: expense.title, amountMinor: expense.amountMinor });
+      return jsonText({ expense });
+    },
+  );
+
+  server.registerTool(
+    'update_expense_status',
+    {
+      description: 'Transition an expense through its approval lifecycle (draft, submitted, approved, rejected, reimbursed).',
+      inputSchema: {
+        expenseId: z.string().uuid(),
+        status: z.enum(EXPENSE_STATUSES),
+        rejectionReason: z.string().optional(),
+      },
+    },
+    async args => {
+      const denied = checkScope('expenses:write');
+      if (denied) return errorText(denied);
+      const expense = await deps.crmStore.updateExpenseStatus(
+        actor.workspaceId,
+        args.expenseId,
+        actor.actorId,
+        args.status as ExpenseStatus,
+        args.rejectionReason,
+      );
+      if (!expense) return errorText(`Expense ${args.expenseId} not found.`);
+      await audit('mcp:update_expense_status', 'expense', expense.id, { status: expense.status });
+      return jsonText({ expense });
+    },
+  );
+
+  server.registerTool(
+    'list_custom_fields',
+    {
+      description: 'List custom field definitions configured across CRM, Billing, Projects, Expenses, and Helpdesk.',
+      inputSchema: {
+        entityType: z.enum(CUSTOM_FIELD_ENTITIES).optional(),
+      },
+    },
+    async args => {
+      const denied = checkScope('customers:read');
+      if (denied) return errorText(denied);
+      const fields = await deps.crmStore.listCustomFields(actor.workspaceId, args.entityType as CustomFieldEntity | undefined);
+      await audit('mcp:list_custom_fields', 'custom_field', null, { count: fields.length });
+      return jsonText({ count: fields.length, fields });
+    },
+  );
+
+  if (deps.helpdeskStore) {
+    const hd = deps.helpdeskStore;
+    server.registerTool(
+      'list_tickets',
+      {
+        description: 'List support helpdesk tickets with SLA tier, contract coverage, and countdown status.',
+        inputSchema: {
+          customerId: z.string().uuid().optional(),
+          status: z.enum(['open', 'in_progress', 'answered', 'on_hold', 'closed']).optional(),
+          priority: z.enum(['low', 'medium', 'high', 'urgent']).optional(),
+          search: z.string().optional(),
+        },
+      },
+      async args => {
+        const denied = checkScope('tickets:read');
+        if (denied) return errorText(denied);
+        const tickets = await hd.listTickets(actor.workspaceId, args);
+        await audit('mcp:list_tickets', 'ticket', null, { count: tickets.length });
+        return jsonText({ count: tickets.length, tickets });
+      },
+    );
+
+    server.registerTool(
+      'create_ticket',
+      {
+        description: 'Create a support ticket; automatically allocates configurable ticket number and resolves Customer/Contact SLA tier.',
+        inputSchema: {
+          customerId: z.string().uuid(),
+          contactId: z.string().uuid().optional(),
+          priority: z.enum(['low', 'medium', 'high', 'urgent']).optional(),
+          subject: z.string().min(2),
+          description: z.string().min(1),
+          tags: z.array(z.string()).optional(),
+        },
+      },
+      async args => {
+        const denied = checkScope('tickets:write');
+        if (denied) return errorText(denied);
+        const ticket = await hd.createTicket({ workspaceId: actor.workspaceId, ...args, source: 'staff' });
+        await audit('mcp:create_ticket', 'ticket', ticket.id, { ticketNumber: ticket.ticketNumber, slaTier: ticket.slaTierName });
+        return jsonText({ ticket });
+      },
+    );
+
+    server.registerTool(
+      'reply_ticket',
+      {
+        description: 'Add a staff reply or internal note to a support ticket.',
+        inputSchema: {
+          ticketId: z.string().uuid(),
+          body: z.string().min(1),
+          isInternal: z.boolean().optional(),
+          nextStatus: z.enum(['open', 'in_progress', 'answered', 'on_hold', 'closed']).optional(),
+        },
+      },
+      async args => {
+        const denied = checkScope('tickets:write');
+        if (denied) return errorText(denied);
+        const reply = await hd.replyTicket({
+          workspaceId: actor.workspaceId,
+          ticketId: args.ticketId,
+          authorType: 'staff',
+          authorUserId: actor.actorId,
+          authorName: `AI Agent (${actor.apiKeyName})`,
+          body: args.body,
+          isInternal: args.isInternal ?? false,
+          source: 'staff',
+          nextStatus: args.nextStatus,
+        });
+        if (!reply) return errorText(`Ticket ${args.ticketId} not found.`);
+        await audit('mcp:reply_ticket', 'ticket', args.ticketId, { replyId: reply.id, isInternal: reply.isInternal });
+        return jsonText({ reply });
+      },
+    );
+
+    server.registerTool(
+      'list_sla_policies',
+      {
+        description: 'List Helpdesk SLA tiers/policies (24x7 vs business hours and per-priority response/resolution targets).',
+        inputSchema: {},
+      },
+      async () => {
+        const denied = checkScope('tickets:read');
+        if (denied) return errorText(denied);
+        const policies = await hd.listSlaPolicies(actor.workspaceId);
+        await audit('mcp:list_sla_policies', 'sla_policy', null, { count: policies.length });
+        return jsonText({ count: policies.length, policies });
+      },
+    );
+
+    server.registerTool(
+      'list_sla_contracts',
+      {
+        description: 'List Customer & Contact SLA contracts with active/expiring/expired period coverage.',
+        inputSchema: {
+          customerId: z.string().uuid().optional(),
+          status: z.enum(['active', 'expiring_soon', 'expired', 'suspended']).optional(),
+        },
+      },
+      async args => {
+        const denied = checkScope('tickets:read');
+        if (denied) return errorText(denied);
+        const contracts = await hd.listSlaContracts(actor.workspaceId, args);
+        await audit('mcp:list_sla_contracts', 'sla_contract', null, { count: contracts.length });
+        return jsonText({ count: contracts.length, contracts });
+      },
+    );
+  }
+
+  if (deps.automationService) {
+    const auto = deps.automationService;
+    server.registerTool(
+      'list_automations',
+      {
+        description: 'List workspace workflow automation rules and their run statistics.',
+        inputSchema: {},
+      },
+      async () => {
+        const denied = checkScope('workspace:manage');
+        if (denied) return errorText(denied);
+        const rules = await auto.listRules(actor.workspaceId);
+        await audit('mcp:list_automations', 'automation_rule', null, { count: rules.length });
+        return jsonText({ count: rules.length, rules });
+      },
+    );
+  }
 
   return server;
 }

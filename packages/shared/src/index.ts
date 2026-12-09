@@ -1,8 +1,10 @@
 export * from './auth.js';
+export * from './automations.js';
 export * from './billing.js';
 export * from './constants.js';
 export * from './crm.js';
 export * from './dashboard.js';
+export * from './email-layout.js';
 export * from './engagement.js';
 export * from './money.js';
 export * from './numbering.js';
@@ -10,3 +12,4 @@ export * from './operations.js';
 export * from './payments.js';
 export * from './platform.js';
 export * from './pm.js';
+export * from './sla.js';

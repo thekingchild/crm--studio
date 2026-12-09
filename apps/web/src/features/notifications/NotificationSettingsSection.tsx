@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, CheckCheck, Copy, Eye, FileText, Mail, MessageCircle, Paperclip, RefreshCw, Send, ShieldCheck, XCircle } from 'lucide-react';
+import { Check, CheckCheck, Copy, Eye, FileText, Mail, MessageCircle, Monitor, Paperclip, RefreshCw, RotateCcw, Send, ShieldCheck, Smartphone, XCircle } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   EMAIL_PROVIDERS,
@@ -11,7 +11,6 @@ import {
   type NotificationTemplateDto,
   type WhatsappConfigDto,
 } from '@crm-studio/shared';
-import { SafeHtml } from '../../components/SafeHtml.js';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
@@ -157,6 +156,7 @@ export function NotificationSettingsSection() {
     isActive: true,
   });
   const [previewOut, setPreviewOut] = useState<{ subject: string; bodyHtml: string; bodyText: string } | null>(null);
+  const [previewViewport, setPreviewViewport] = useState<'desktop' | 'mobile'>('desktop');
 
   useEffect(() => {
     if (!activeTpl) return;
@@ -201,6 +201,27 @@ export function NotificationSettingsSection() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['notifications', 'templates'] });
       toast('Notification template saved');
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+
+  const resetTplMut = useMutation({
+    mutationFn: (body: { eventType: string; channel: NotificationChannel }) =>
+      apiFetch<{ template: NotificationTemplateDto }>('/api/v1/notifications/templates/reset', { method: 'POST', body: JSON.stringify(body) }),
+    onSuccess: res => {
+      void qc.invalidateQueries({ queryKey: ['notifications', 'templates'] });
+      setTplDraft({
+        name: res.template.name,
+        subject: res.template.subject,
+        bodyHtml: res.template.bodyHtml,
+        bodyText: res.template.bodyText,
+        whatsappTemplateName: res.template.whatsappTemplateName,
+        whatsappLanguage: res.template.whatsappLanguage,
+        whatsappCtaLabel: res.template.whatsappCtaLabel,
+        attachPdf: res.template.attachPdf,
+        isActive: res.template.isActive,
+      });
+      toast('Template reset to branded styled default');
     },
     onError: (err: Error) => toast(err.message),
   });
@@ -739,6 +760,17 @@ export function NotificationSettingsSection() {
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => void runPreview()}>
                   <Eye size={13} /> Live Preview
                 </button>
+                {canManage && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={resetTplMut.isPending}
+                    onClick={() => resetTplMut.mutate({ eventType: activeTpl.eventType, channel: activeTpl.channel })}
+                    title="Restore professionally styled default template"
+                  >
+                    <RotateCcw size={13} /> Reset Default
+                  </button>
+                )}
               </div>
 
               <div className="col" style={{ gap: 10 }}>
@@ -826,12 +858,47 @@ export function NotificationSettingsSection() {
 
                 {previewOut && (
                   <div className="panel" style={{ padding: 12, background: 'var(--surface-2)', marginTop: 6 }}>
-                    <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', marginBottom: 6 }}>
-                      Live Merge-Tag Preview
+                    <div className="row" style={{ marginBottom: 8, gap: 8 }}>
+                      <span className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 700 }}>
+                        Branded Email Preview
+                      </span>
+                      <span className="sp" />
+                      {activeTpl.channel === 'email' && (
+                        <div className="row" style={{ gap: 4 }}>
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${previewViewport === 'desktop' ? 'btn-primary' : 'btn-secondary'}`}
+                            onClick={() => setPreviewViewport('desktop')}
+                          >
+                            <Monitor size={12} /> Desktop
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${previewViewport === 'mobile' ? 'btn-primary' : 'btn-secondary'}`}
+                            onClick={() => setPreviewViewport('mobile')}
+                          >
+                            <Smartphone size={12} /> Mobile
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    {previewOut.subject && <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 13 }}>Subject: {previewOut.subject}</div>}
+                    {previewOut.subject && <div style={{ fontWeight: 600, marginBottom: 8, fontSize: 13 }}>Subject: {previewOut.subject}</div>}
                     {previewOut.bodyHtml && activeTpl.channel === 'email' ? (
-                      <SafeHtml style={{ fontSize: 12.5 }} html={previewOut.bodyHtml} />
+                      <div style={{ display: 'flex', justifyContent: 'center', background: '#eae8e3', borderRadius: 10, padding: 10, overflowX: 'auto' }}>
+                        <iframe
+                          title="Branded Email Preview"
+                          sandbox=""
+                          srcDoc={previewOut.bodyHtml}
+                          style={{
+                            width: previewViewport === 'mobile' ? 375 : '100%',
+                            maxWidth: 660,
+                            height: 460,
+                            border: '1px solid var(--border)',
+                            borderRadius: 10,
+                            background: '#ffffff',
+                          }}
+                        />
+                      </div>
                     ) : (
                       <div style={{ fontSize: 12.5, whiteSpace: 'pre-wrap' }}>{previewOut.bodyText}</div>
                     )}

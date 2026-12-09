@@ -50,6 +50,7 @@ import {
 import { TurnstileWidget } from '../../components/TurnstileWidget.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
+import { useWorkspaceCustomCode } from '../../lib/customCode.js';
 import { toSameOriginApiUrl } from '../../lib/publicUrl.js';
 import { contractStatusBadge } from '../engagement/ContractsPage.js';
 import { proposalStatusBadge } from '../engagement/ProposalsPage.js';
@@ -68,6 +69,7 @@ export function PortalApp({
   onApplyAppearance?: (patch: { theme?: UserThemeMode; accent?: UserAccentKey; density?: UserDensity }) => void;
 }) {
   const { toast } = useToast();
+  useWorkspaceCustomCode('portal', true);
   const [session, setSession] = useState<PortalSessionPayload | null>(null);
   const [loadingAuth, setLoadingAuth] = useState(true);
 

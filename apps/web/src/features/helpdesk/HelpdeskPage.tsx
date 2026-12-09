@@ -14,6 +14,7 @@ import {
   Plus,
   Send,
   Settings,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ import {
   PORTAL_TICKET_PRIORITIES,
   PORTAL_TICKET_STATUSES,
   type CannedReplyDto,
+  type ContactDto,
   type CustomerDto,
   type EmailPipingConfigDto,
   type HelpdeskTicketDto,
@@ -31,17 +33,21 @@ import {
   type KbVisibility,
   type PortalTicketPriority,
   type PortalTicketStatus,
+  type SlaPolicyDto,
   type TicketDepartmentDto,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
+import { CustomFieldsDisplay, CustomFieldsInputs } from '../../components/CustomFields.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { queryKeys } from '../../lib/queryKeys.js';
 import { useAuth } from '../auth/AuthContext.js';
+import { HelpdeskSlaPanel } from './HelpdeskSlaPanel.js';
 
-function slaBadge(state: 'met' | 'on_track' | 'at_risk' | 'breached' | 'none', mins: number | null, label: string) {
+function slaBadge(state: 'met' | 'on_track' | 'at_risk' | 'breached' | 'paused' | 'none', mins: number | null, label: string) {
   if (state === 'none') return null;
   if (state === 'met') return <span className="badge green">{label}: Met</span>;
+  if (state === 'paused') return <span className="badge">{label}: Paused</span>;
   if (state === 'breached') return <span className="badge red">{label}: Breached</span>;
   if (state === 'at_risk')
     return (
@@ -63,13 +69,13 @@ export function HelpdeskPage({
   onOpenTask,
 }: {
   data: WorkspaceBootstrapPayload;
-  initialTab?: 'tickets' | 'kb' | 'departments' | 'canned' | 'piping';
+  initialTab?: 'tickets' | 'sla' | 'kb' | 'departments' | 'canned' | 'piping';
   onOpenTask?: (taskId: string) => void;
 }) {
   const { can } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [tab, setTab] = useState<'tickets' | 'kb' | 'departments' | 'canned' | 'piping'>(initialTab);
+  const [tab, setTab] = useState<'tickets' | 'sla' | 'kb' | 'departments' | 'canned' | 'piping'>(initialTab);
 
   useEffect(() => {
     setTab(initialTab);
@@ -138,10 +144,35 @@ export function HelpdeskPage({
 
   // New ticket form
   const [ntCustomerId, setNtCustomerId] = useState('');
+  const [ntContactId, setNtContactId] = useState('');
   const [ntDeptId, setNtDeptId] = useState('');
   const [ntPriority, setNtPriority] = useState<PortalTicketPriority>('medium');
   const [ntSubject, setNtSubject] = useState('');
   const [ntDesc, setNtDesc] = useState('');
+  const [ntCustomFields, setNtCustomFields] = useState<Record<string, unknown>>({});
+
+  const ntCustomer360Query = useQuery({
+    queryKey: ['crm', 'customer360', ntCustomerId],
+    queryFn: () => apiFetch<{ contacts: ContactDto[] }>(`/api/v1/customers/${ntCustomerId}`),
+    enabled: Boolean(showNewTicket && ntCustomerId),
+  });
+
+  const ntSlaPreviewQuery = useQuery({
+    queryKey: ['helpdesk', 'sla-preview', ntCustomerId, ntContactId, ntPriority],
+    queryFn: () => {
+      const qs = new URLSearchParams({ customerId: ntCustomerId, priority: ntPriority });
+      if (ntContactId) qs.set('contactId', ntContactId);
+      return apiFetch<{
+        preview: {
+          policy: SlaPolicyDto | null;
+          coverage: string;
+          estimatedFirstResponseDueAt: string | null;
+          estimatedResolutionDueAt: string | null;
+        };
+      }>(`/api/v1/tickets/sla-preview?${qs}`);
+    },
+    enabled: Boolean(showNewTicket && ntCustomerId),
+  });
 
   // Department form
   const [deptName, setDeptName] = useState('');
@@ -310,10 +341,12 @@ export function HelpdeskPage({
     if (!ntCustomerId || !ntSubject.trim()) return;
     createTicketMut.mutate({
       customerId: ntCustomerId,
+      contactId: ntContactId || null,
       departmentId: ntDeptId || undefined,
       priority: ntPriority,
       subject: ntSubject.trim(),
       description: ntDesc.trim(),
+      customFields: ntCustomFields,
     });
   }
 
@@ -357,11 +390,14 @@ export function HelpdeskPage({
         <button type="button" className={`tab ${tab === 'tickets' ? 'on' : ''}`} onClick={() => setTab('tickets')}>
           <LifeBuoy size={14} /> Tickets ({tickets.length})
         </button>
+        <button type="button" className={`tab ${tab === 'sla' ? 'on' : ''}`} onClick={() => setTab('sla')}>
+          <ShieldCheck size={14} /> SLA Tiers, Contracts &amp; Numbering
+        </button>
         <button type="button" className={`tab ${tab === 'kb' ? 'on' : ''}`} onClick={() => setTab('kb')}>
           <BookOpen size={14} /> Knowledge Base ({kbArticles.length})
         </button>
         <button type="button" className={`tab ${tab === 'departments' ? 'on' : ''}`} onClick={() => setTab('departments')}>
-          <Clock size={14} /> Departments &amp; SLAs ({departments.length})
+          <Clock size={14} /> Departments ({departments.length})
         </button>
         <button type="button" className={`tab ${tab === 'canned' ? 'on' : ''}`} onClick={() => setTab('canned')}>
           <MessageSquare size={14} /> Canned Replies ({cannedReplies.length})
@@ -438,6 +474,7 @@ export function HelpdeskPage({
                         <strong style={{ fontSize: 13 }}>{t.subject}</strong>
                         <span className="faint" style={{ fontSize: 11.5 }}>
                           {t.customerName} · {t.department} · via {t.source}
+                          {t.slaTierName ? ` · SLA: ${t.slaTierName}` : ''}
                         </span>
                         {t.slaBreached && (
                           <span style={{ fontSize: 11, color: 'var(--red)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -455,6 +492,14 @@ export function HelpdeskPage({
                   <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
                     <code>{activeTicket.ticketNumber}</code>
                     <h2 style={{ margin: 0, fontSize: 17 }}>{activeTicket.subject}</h2>
+                    {activeTicket.slaTierName && (
+                      <span
+                        className={`badge ${activeTicket.slaCoverage === 'contact_contract' || activeTicket.slaCoverage === 'customer_contract' ? 'green' : activeTicket.slaCoverage === 'expired_contract_fallback' ? 'amber' : 'blue'}`}
+                        title={`SLA Coverage: ${activeTicket.slaCoverage || 'default'}`}
+                      >
+                        <ShieldCheck size={11} /> {activeTicket.slaTierName}
+                      </span>
+                    )}
                     <span className="sp" />
                     {slaBadge(activeTicket.sla.firstResponseStatus, activeTicket.sla.firstResponseRemainingMinutes, 'First Resp')}
                     {slaBadge(activeTicket.sla.resolutionStatus, activeTicket.sla.resolutionRemainingMinutes, 'Resolution')}
@@ -541,6 +586,7 @@ export function HelpdeskPage({
                       {activeTicket.contactName || activeTicket.customerName} · Opened {new Date(activeTicket.createdAt).toLocaleString()}
                     </div>
                     <div style={{ whiteSpace: 'pre-wrap', fontSize: 13.5 }}>{activeTicket.description}</div>
+                    <CustomFieldsDisplay entityType="ticket" values={activeTicket.customFields} />
                   </div>
 
                   <div className="col" style={{ gap: 10, marginBottom: 16 }}>
@@ -963,6 +1009,8 @@ export function HelpdeskPage({
         </form>
       )}
 
+      {tab === 'sla' && <HelpdeskSlaPanel customers={customers} />}
+
       {showNewTicket && (
         <div className="modal-wrap">
           <div className="scrim" onClick={() => setShowNewTicket(false)} />
@@ -974,17 +1022,55 @@ export function HelpdeskPage({
               </button>
             </div>
             <div className="modal-b col" style={{ gap: 10 }}>
-              <div className="field">
-                <label className="label">Customer</label>
-                <select className="input" value={ntCustomerId} onChange={e => setNtCustomerId(e.target.value)} required>
-                  <option value="">Select customer…</option>
-                  {customers.map(c => (
-                    <option key={c.id} value={c.id}>
-                      {c.companyName}
-                    </option>
-                  ))}
-                </select>
+              <div className="grid2" style={{ gap: 8 }}>
+                <div className="field">
+                  <label className="label">Customer</label>
+                  <select
+                    className="input"
+                    value={ntCustomerId}
+                    onChange={e => {
+                      setNtCustomerId(e.target.value);
+                      setNtContactId('');
+                    }}
+                    required
+                  >
+                    <option value="">Select customer…</option>
+                    {customers.map(c => (
+                      <option key={c.id} value={c.id}>
+                        {c.companyName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label className="label">Contact (for Contact-scoped SLA)</label>
+                  <select className="input" value={ntContactId} onChange={e => setNtContactId(e.target.value)} disabled={!ntCustomerId}>
+                    <option value="">Customer-wide / Primary Contact</option>
+                    {(ntCustomer360Query.data?.contacts ?? []).map(ct => (
+                      <option key={ct.id} value={ct.id}>
+                        {ct.firstName} {ct.lastName} ({ct.email})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
+              {ntSlaPreviewQuery.data?.preview.policy && (
+                <div className="panel" style={{ padding: 10, background: 'var(--surface-2)', fontSize: 12 }}>
+                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    <ShieldCheck size={13} style={{ color: 'var(--accent)' }} />
+                    <strong>Resolved SLA Tier: {ntSlaPreviewQuery.data.preview.policy.name}</strong>
+                    <span className="badge">{ntSlaPreviewQuery.data.preview.coverage.replace(/_/g, ' ')}</span>
+                  </div>
+                  {ntSlaPreviewQuery.data.preview.estimatedFirstResponseDueAt && (
+                    <div className="faint" style={{ marginTop: 4 }}>
+                      First Response Due: {new Date(ntSlaPreviewQuery.data.preview.estimatedFirstResponseDueAt).toLocaleString()} · Resolution Due:{' '}
+                      {ntSlaPreviewQuery.data.preview.estimatedResolutionDueAt
+                        ? new Date(ntSlaPreviewQuery.data.preview.estimatedResolutionDueAt).toLocaleString()
+                        : '—'}
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="grid2" style={{ gap: 8 }}>
                 <div className="field">
                   <label className="label">Department</label>
@@ -1016,6 +1102,7 @@ export function HelpdeskPage({
                 <label className="label">Description</label>
                 <textarea className="input" rows={4} value={ntDesc} onChange={e => setNtDesc(e.target.value)} required />
               </div>
+              <CustomFieldsInputs entityType="ticket" values={ntCustomFields} onChange={setNtCustomFields} />
             </div>
             <div className="modal-f">
               <button type="button" className="btn btn-secondary" onClick={() => setShowNewTicket(false)}>

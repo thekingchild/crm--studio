@@ -2,6 +2,7 @@ import { Hono, type Context } from 'hono';
 import {
   dispatchDocumentNotificationSchema,
   NOTIFICATION_CHANNELS,
+  NOTIFICATION_EVENT_TYPES,
   NOTIFICATION_STATUSES,
   previewNotificationTemplateSchema,
   sendTestNotificationSchema,
@@ -10,6 +11,7 @@ import {
   upsertWhatsappConfigSchema,
   type NotificationChannel,
   type NotificationDeliveryStatus,
+  type NotificationEventType,
 } from '@crm-studio/shared';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
@@ -105,6 +107,30 @@ export function createNotificationRoutes(authService: AuthService, notificationS
     const { workspace } = c.get('auth');
     const preview = await notificationService.previewTemplate(workspace.id, parsed.data);
     return c.json(preview);
+  });
+
+  router.post('/notifications/templates/reset', requirePermission('workspace:manage'), async c => {
+    const body = (await c.req.json().catch(() => ({}))) as { all?: boolean; eventType?: string; channel?: string };
+    const { workspace } = c.get('auth');
+    if (body.all) {
+      const templates = await notificationService.resetAllTemplates(workspace.id);
+      return c.json({ templates });
+    }
+    if (
+      !body.eventType ||
+      !NOTIFICATION_EVENT_TYPES.includes(body.eventType as NotificationEventType) ||
+      !body.channel ||
+      !NOTIFICATION_CHANNELS.includes(body.channel as NotificationChannel)
+    ) {
+      return c.json({ error: 'Valid eventType and channel (or all: true) are required' }, 400);
+    }
+    const template = await notificationService.resetTemplate(
+      workspace.id,
+      body.eventType as NotificationEventType,
+      body.channel as NotificationChannel,
+    );
+    if (!template) return c.json({ error: 'Default template not found for this event/channel' }, 404);
+    return c.json({ template });
   });
 
   // ---- Test Dispatch ----

@@ -24,26 +24,29 @@ import {
   workspaces,
   type DbClient,
 } from '@crm-studio/db';
-import type {
-  AddressDto,
-  ContactDto,
-  CustomerDto,
-  CustomerGroupDto,
-  CustomerStatus,
-  CustomerType,
-  CustomerVaultItemDto,
-  CustomFieldDefinitionDto,
-  CustomFieldEntity,
-  CustomFieldType,
-  ExpenseCategoryDto,
-  ExpenseDto,
-  LeadDto,
-  LeadSourceDto,
-  LeadStageDto,
-  LeadStatus,
-  ProjectFinancialSummaryDto,
-  TimeEntryDto,
-  WebToLeadFormDto,
+import {
+  computeExpenseTax,
+  type AddressDto,
+  type ContactDto,
+  type CustomerDto,
+  type CustomerGroupDto,
+  type CustomerStatus,
+  type CustomerType,
+  type CustomerVaultItemDto,
+  type CustomFieldDefinitionDto,
+  type CustomFieldEntity,
+  type CustomFieldType,
+  type ExpenseCategoryDto,
+  type ExpenseDto,
+  type ExpenseRecurringFrequency,
+  type ExpenseStatus,
+  type LeadDto,
+  type LeadSourceDto,
+  type LeadStageDto,
+  type LeadStatus,
+  type ProjectFinancialSummaryDto,
+  type TimeEntryDto,
+  type WebToLeadFormDto,
 } from '@crm-studio/shared';
 import { decryptSecret, encryptSecret, generateOpaqueToken } from '../lib/crypto.js';
 import type { PmStore } from './pm-store.js';
@@ -98,8 +101,41 @@ export interface CrmStore {
   listCustomFields(workspaceId: string, entityType?: CustomFieldEntity): Promise<CustomFieldDefinitionDto[]>;
   createCustomField(
     workspaceId: string,
-    input: { entityType: CustomFieldEntity; key: string; label: string; fieldType: CustomFieldType; options: string[]; isRequired: boolean },
+    input: {
+      entityType: CustomFieldEntity;
+      key: string;
+      label: string;
+      fieldType: CustomFieldType;
+      options: string[];
+      isRequired: boolean;
+      placeholder?: string;
+      helpText?: string;
+      defaultValue?: string;
+      showInTable?: boolean;
+      showInPortal?: boolean;
+      showOnPdf?: boolean;
+      isActive?: boolean;
+      sortOrder?: number;
+    },
   ): Promise<CustomFieldDefinitionDto>;
+  updateCustomField(
+    workspaceId: string,
+    fieldId: string,
+    patch: Partial<{
+      label: string;
+      fieldType: CustomFieldType;
+      options: string[];
+      isRequired: boolean;
+      placeholder: string;
+      helpText: string;
+      defaultValue: string;
+      showInTable: boolean;
+      showInPortal: boolean;
+      showOnPdf: boolean;
+      isActive: boolean;
+      sortOrder: number;
+    }>,
+  ): Promise<CustomFieldDefinitionDto | null>;
   deleteCustomField(workspaceId: string, fieldId: string): Promise<boolean>;
 
   getPipelineBootstrap(workspaceId: string): Promise<PipelineBootstrapPayload>;
@@ -179,7 +215,8 @@ export interface CrmStore {
 
   listExpenseCategories(workspaceId: string): Promise<ExpenseCategoryDto[]>;
   createExpenseCategory(workspaceId: string, input: { name: string; color: string }): Promise<ExpenseCategoryDto>;
-  listExpenses(workspaceId: string, filters?: { projectId?: string; customerId?: string }): Promise<ExpenseDto[]>;
+  listExpenses(workspaceId: string, filters?: { projectId?: string; customerId?: string; status?: ExpenseStatus }): Promise<ExpenseDto[]>;
+  getExpense(workspaceId: string, expenseId: string): Promise<ExpenseDto | null>;
   createExpense(
     workspaceId: string,
     userId: string,
@@ -187,17 +224,72 @@ export interface CrmStore {
       categoryId?: string | null;
       customerId?: string | null;
       projectId?: string | null;
+      vendor?: string;
       title: string;
       notes: string;
       amountMinor: number;
+      taxRateId?: string | null;
+      taxName?: string;
+      taxRateBps?: number;
+      taxInclusive?: boolean;
       currency: string;
       expenseDate: string;
       paymentMode: string;
       reference: string;
+      status?: ExpenseStatus;
       isBillable: boolean;
+      reimbursable?: boolean;
+      markupBps?: number;
+      recurringFrequency?: ExpenseRecurringFrequency | null;
       receiptFileName?: string | null;
+      customFields?: Record<string, unknown>;
     },
   ): Promise<ExpenseDto>;
+  updateExpense(
+    workspaceId: string,
+    expenseId: string,
+    patch: Partial<{
+      categoryId: string | null;
+      customerId: string | null;
+      projectId: string | null;
+      vendor: string;
+      title: string;
+      notes: string;
+      amountMinor: number;
+      taxRateId: string | null;
+      taxName: string;
+      taxRateBps: number;
+      taxInclusive: boolean;
+      currency: string;
+      expenseDate: string;
+      paymentMode: string;
+      reference: string;
+      status: ExpenseStatus;
+      isBillable: boolean;
+      reimbursable: boolean;
+      markupBps: number;
+      recurringFrequency: ExpenseRecurringFrequency | null;
+      billedInvoiceId: string | null;
+      receiptFileName: string | null;
+      customFields: Record<string, unknown>;
+    }>,
+  ): Promise<ExpenseDto | null>;
+  updateExpenseStatus(
+    workspaceId: string,
+    expenseId: string,
+    actorId: string,
+    status: ExpenseStatus,
+    rejectionReason?: string,
+  ): Promise<ExpenseDto | null>;
+  attachExpenseReceipt(
+    workspaceId: string,
+    expenseId: string,
+    receipt: { fileName: string; storageKey: string; mimeType: string },
+  ): Promise<ExpenseDto | null>;
+  getExpenseReceiptMeta(
+    workspaceId: string,
+    expenseId: string,
+  ): Promise<{ fileName: string; storageKey: string; mimeType: string } | null>;
   deleteExpense(workspaceId: string, expenseId: string): Promise<boolean>;
 
   getProjectFinancials(workspaceId: string, projectId: string): Promise<ProjectFinancialSummaryDto | null>;
@@ -447,24 +539,7 @@ export class DrizzleCrmStore implements CrmStore {
         billingType: p.billingType,
         dueDate: p.dueDate,
       })),
-      expenses: expRows.map(e => ({
-        id: e.id,
-        categoryId: e.categoryId,
-        customerId: e.customerId,
-        projectId: e.projectId,
-        userId: e.userId,
-        title: e.title,
-        notes: e.notes,
-        amountMinor: e.amountMinor,
-        currency: e.currency,
-        expenseDate: e.expenseDate,
-        paymentMode: e.paymentMode,
-        reference: e.reference,
-        isBillable: e.isBillable,
-        billedInvoiceId: e.billedInvoiceId,
-        receiptFileName: e.receiptFileName,
-        createdAt: e.createdAt.toISOString(),
-      })),
+      expenses: expRows.map(e => this.mapExpenseRow(e)),
       activity: actRows.map(a => ({
         id: a.id,
         verb: a.verb,
@@ -850,7 +925,7 @@ export class DrizzleCrmStore implements CrmStore {
           ? and(eq(customFieldDefinitions.workspaceId, workspaceId), eq(customFieldDefinitions.entityType, entityType))
           : eq(customFieldDefinitions.workspaceId, workspaceId),
       )
-      .orderBy(asc(customFieldDefinitions.sortOrder));
+      .orderBy(asc(customFieldDefinitions.sortOrder), asc(customFieldDefinitions.createdAt));
     return rows.map(r => ({
       id: r.id,
       entityType: r.entityType as CustomFieldEntity,
@@ -859,13 +934,35 @@ export class DrizzleCrmStore implements CrmStore {
       fieldType: r.fieldType as CustomFieldType,
       options: r.optionsJson,
       isRequired: r.isRequired,
+      placeholder: r.placeholder,
+      helpText: r.helpText,
+      defaultValue: r.defaultValue,
+      showInTable: r.showInTable,
+      showInPortal: r.showInPortal,
+      showOnPdf: r.showOnPdf,
+      isActive: r.isActive,
       sortOrder: r.sortOrder,
     }));
   }
 
   async createCustomField(
     workspaceId: string,
-    input: { entityType: CustomFieldEntity; key: string; label: string; fieldType: CustomFieldType; options: string[]; isRequired: boolean },
+    input: {
+      entityType: CustomFieldEntity;
+      key: string;
+      label: string;
+      fieldType: CustomFieldType;
+      options: string[];
+      isRequired: boolean;
+      placeholder?: string;
+      helpText?: string;
+      defaultValue?: string;
+      showInTable?: boolean;
+      showInPortal?: boolean;
+      showOnPdf?: boolean;
+      isActive?: boolean;
+      sortOrder?: number;
+    },
   ): Promise<CustomFieldDefinitionDto> {
     const [r] = await this.db
       .insert(customFieldDefinitions)
@@ -877,6 +974,14 @@ export class DrizzleCrmStore implements CrmStore {
         fieldType: input.fieldType,
         optionsJson: input.options,
         isRequired: input.isRequired,
+        placeholder: input.placeholder ?? '',
+        helpText: input.helpText ?? '',
+        defaultValue: input.defaultValue ?? '',
+        showInTable: input.showInTable ?? false,
+        showInPortal: input.showInPortal ?? false,
+        showOnPdf: input.showOnPdf ?? false,
+        isActive: input.isActive ?? true,
+        sortOrder: input.sortOrder ?? 0,
       })
       .returning();
     if (!r) throw new Error('Failed to create custom field');
@@ -888,6 +993,60 @@ export class DrizzleCrmStore implements CrmStore {
       fieldType: r.fieldType as CustomFieldType,
       options: r.optionsJson,
       isRequired: r.isRequired,
+      placeholder: r.placeholder,
+      helpText: r.helpText,
+      defaultValue: r.defaultValue,
+      showInTable: r.showInTable,
+      showInPortal: r.showInPortal,
+      showOnPdf: r.showOnPdf,
+      isActive: r.isActive,
+      sortOrder: r.sortOrder,
+    };
+  }
+
+  async updateCustomField(
+    workspaceId: string,
+    fieldId: string,
+    patch: Partial<{
+      label: string;
+      fieldType: CustomFieldType;
+      options: string[];
+      isRequired: boolean;
+      placeholder: string;
+      helpText: string;
+      defaultValue: string;
+      showInTable: boolean;
+      showInPortal: boolean;
+      showOnPdf: boolean;
+      isActive: boolean;
+      sortOrder: number;
+    }>,
+  ): Promise<CustomFieldDefinitionDto | null> {
+    const { options, ...rest } = patch;
+    const [r] = await this.db
+      .update(customFieldDefinitions)
+      .set({
+        ...rest,
+        ...(options !== undefined ? { optionsJson: options } : {}),
+      })
+      .where(and(eq(customFieldDefinitions.id, fieldId), eq(customFieldDefinitions.workspaceId, workspaceId)))
+      .returning();
+    if (!r) return null;
+    return {
+      id: r.id,
+      entityType: r.entityType as CustomFieldEntity,
+      key: r.key,
+      label: r.label,
+      fieldType: r.fieldType as CustomFieldType,
+      options: r.optionsJson,
+      isRequired: r.isRequired,
+      placeholder: r.placeholder,
+      helpText: r.helpText,
+      defaultValue: r.defaultValue,
+      showInTable: r.showInTable,
+      showInPortal: r.showInPortal,
+      showOnPdf: r.showOnPdf,
+      isActive: r.isActive,
       sortOrder: r.sortOrder,
     };
   }
@@ -1495,33 +1654,62 @@ export class DrizzleCrmStore implements CrmStore {
     return { id: r.id, name: r.name, color: r.color };
   }
 
-  async listExpenses(workspaceId: string, filters?: { projectId?: string; customerId?: string }): Promise<ExpenseDto[]> {
-    const conditions = [eq(expenses.workspaceId, workspaceId)];
-    if (filters?.projectId) conditions.push(eq(expenses.projectId, filters.projectId));
-    if (filters?.customerId) conditions.push(eq(expenses.customerId, filters.customerId));
-    const rows = await this.db
-      .select()
-      .from(expenses)
-      .where(and(...conditions))
-      .orderBy(desc(expenses.expenseDate), desc(expenses.createdAt));
-    return rows.map(e => ({
+  private mapExpenseRow(e: typeof expenses.$inferSelect): ExpenseDto {
+    return {
       id: e.id,
       categoryId: e.categoryId,
       customerId: e.customerId,
       projectId: e.projectId,
       userId: e.userId,
+      vendor: e.vendor,
       title: e.title,
       notes: e.notes,
       amountMinor: e.amountMinor,
+      taxRateId: e.taxRateId ?? null,
+      taxName: e.taxName,
+      taxRateBps: e.taxRateBps,
+      taxAmountMinor: e.taxAmountMinor,
+      taxInclusive: e.taxInclusive,
       currency: e.currency,
       expenseDate: e.expenseDate,
       paymentMode: e.paymentMode,
       reference: e.reference,
+      status: e.status as ExpenseStatus,
       isBillable: e.isBillable,
+      reimbursable: e.reimbursable,
+      markupBps: e.markupBps,
+      recurringFrequency: (e.recurringFrequency as ExpenseRecurringFrequency | null) ?? null,
       billedInvoiceId: e.billedInvoiceId,
       receiptFileName: e.receiptFileName,
+      receiptUrl: e.receiptStorageKey ? `/api/v1/expenses/${e.id}/receipt` : null,
+      approvedById: e.approvedById ?? null,
+      approvedAt: e.approvedAt?.toISOString() ?? null,
+      rejectionReason: e.rejectionReason,
+      customFields: e.customFieldsJson ?? {},
       createdAt: e.createdAt.toISOString(),
-    }));
+    };
+  }
+
+  async listExpenses(workspaceId: string, filters?: { projectId?: string; customerId?: string; status?: ExpenseStatus }): Promise<ExpenseDto[]> {
+    const conditions = [eq(expenses.workspaceId, workspaceId)];
+    if (filters?.projectId) conditions.push(eq(expenses.projectId, filters.projectId));
+    if (filters?.customerId) conditions.push(eq(expenses.customerId, filters.customerId));
+    if (filters?.status) conditions.push(eq(expenses.status, filters.status));
+    const rows = await this.db
+      .select()
+      .from(expenses)
+      .where(and(...conditions))
+      .orderBy(desc(expenses.expenseDate), desc(expenses.createdAt));
+    return rows.map(e => this.mapExpenseRow(e));
+  }
+
+  async getExpense(workspaceId: string, expenseId: string): Promise<ExpenseDto | null> {
+    const [e] = await this.db
+      .select()
+      .from(expenses)
+      .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId)))
+      .limit(1);
+    return e ? this.mapExpenseRow(e) : null;
   }
 
   async createExpense(
@@ -1531,17 +1719,28 @@ export class DrizzleCrmStore implements CrmStore {
       categoryId?: string | null;
       customerId?: string | null;
       projectId?: string | null;
+      vendor?: string;
       title: string;
       notes: string;
       amountMinor: number;
+      taxRateId?: string | null;
+      taxName?: string;
+      taxRateBps?: number;
+      taxInclusive?: boolean;
       currency: string;
       expenseDate: string;
       paymentMode: string;
       reference: string;
+      status?: ExpenseStatus;
       isBillable: boolean;
+      reimbursable?: boolean;
+      markupBps?: number;
+      recurringFrequency?: ExpenseRecurringFrequency | null;
       receiptFileName?: string | null;
+      customFields?: Record<string, unknown>;
     },
   ): Promise<ExpenseDto> {
+    const taxCalc = computeExpenseTax(input.amountMinor, input.taxRateBps ?? 0, Boolean(input.taxInclusive));
     const [e] = await this.db
       .insert(expenses)
       .values({
@@ -1550,35 +1749,141 @@ export class DrizzleCrmStore implements CrmStore {
         categoryId: input.categoryId ?? null,
         customerId: input.customerId ?? null,
         projectId: input.projectId ?? null,
+        vendor: input.vendor ?? '',
         title: input.title,
         notes: input.notes,
-        amountMinor: input.amountMinor,
+        amountMinor: taxCalc.totalMinor,
+        taxRateId: input.taxRateId ?? null,
+        taxName: input.taxName ?? '',
+        taxRateBps: input.taxRateBps ?? 0,
+        taxAmountMinor: taxCalc.taxAmountMinor,
+        taxInclusive: Boolean(input.taxInclusive),
         currency: input.currency.toUpperCase(),
         expenseDate: input.expenseDate,
         paymentMode: input.paymentMode,
         reference: input.reference,
+        status: input.status ?? 'approved',
         isBillable: input.isBillable,
+        reimbursable: Boolean(input.reimbursable),
+        markupBps: input.markupBps ?? 0,
+        recurringFrequency: input.recurringFrequency ?? null,
         receiptFileName: input.receiptFileName ?? null,
+        customFieldsJson: input.customFields ?? {},
       })
       .returning();
     if (!e) throw new Error('Failed to create expense');
+    return this.mapExpenseRow(e);
+  }
+
+  async updateExpense(
+    workspaceId: string,
+    expenseId: string,
+    patch: Partial<{
+      categoryId: string | null;
+      customerId: string | null;
+      projectId: string | null;
+      vendor: string;
+      title: string;
+      notes: string;
+      amountMinor: number;
+      taxRateId: string | null;
+      taxName: string;
+      taxRateBps: number;
+      taxInclusive: boolean;
+      currency: string;
+      expenseDate: string;
+      paymentMode: string;
+      reference: string;
+      status: ExpenseStatus;
+      isBillable: boolean;
+      reimbursable: boolean;
+      markupBps: number;
+      recurringFrequency: ExpenseRecurringFrequency | null;
+      billedInvoiceId: string | null;
+      receiptFileName: string | null;
+      customFields: Record<string, unknown>;
+    }>,
+  ): Promise<ExpenseDto | null> {
+    const [existing] = await this.db
+      .select()
+      .from(expenses)
+      .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId)))
+      .limit(1);
+    if (!existing) return null;
+
+    const { customFields, ...rest } = patch;
+    const nextAmount = patch.amountMinor ?? existing.amountMinor;
+    const nextBps = patch.taxRateBps ?? existing.taxRateBps;
+    const nextIncl = patch.taxInclusive ?? existing.taxInclusive;
+    const recalcTax = patch.amountMinor !== undefined || patch.taxRateBps !== undefined || patch.taxInclusive !== undefined;
+    const taxCalc = recalcTax ? computeExpenseTax(nextAmount, nextBps, nextIncl) : null;
+
+    const [updated] = await this.db
+      .update(expenses)
+      .set({
+        ...rest,
+        ...(rest.currency ? { currency: rest.currency.toUpperCase() } : {}),
+        ...(taxCalc ? { amountMinor: taxCalc.totalMinor, taxAmountMinor: taxCalc.taxAmountMinor } : {}),
+        ...(customFields !== undefined ? { customFieldsJson: customFields } : {}),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId)))
+      .returning();
+    return updated ? this.mapExpenseRow(updated) : null;
+  }
+
+  async updateExpenseStatus(
+    workspaceId: string,
+    expenseId: string,
+    actorId: string,
+    status: ExpenseStatus,
+    rejectionReason = '',
+  ): Promise<ExpenseDto | null> {
+    const [updated] = await this.db
+      .update(expenses)
+      .set({
+        status,
+        ...(status === 'approved' || status === 'reimbursed' ? { approvedById: actorId, approvedAt: new Date(), rejectionReason: '' } : {}),
+        ...(status === 'rejected' ? { rejectionReason } : {}),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId)))
+      .returning();
+    return updated ? this.mapExpenseRow(updated) : null;
+  }
+
+  async attachExpenseReceipt(
+    workspaceId: string,
+    expenseId: string,
+    receipt: { fileName: string; storageKey: string; mimeType: string },
+  ): Promise<ExpenseDto | null> {
+    const [updated] = await this.db
+      .update(expenses)
+      .set({
+        receiptFileName: receipt.fileName,
+        receiptStorageKey: receipt.storageKey,
+        receiptMimeType: receipt.mimeType,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId)))
+      .returning();
+    return updated ? this.mapExpenseRow(updated) : null;
+  }
+
+  async getExpenseReceiptMeta(
+    workspaceId: string,
+    expenseId: string,
+  ): Promise<{ fileName: string; storageKey: string; mimeType: string } | null> {
+    const [e] = await this.db
+      .select({ fileName: expenses.receiptFileName, storageKey: expenses.receiptStorageKey, mimeType: expenses.receiptMimeType })
+      .from(expenses)
+      .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId)))
+      .limit(1);
+    if (!e || !e.storageKey) return null;
     return {
-      id: e.id,
-      categoryId: e.categoryId,
-      customerId: e.customerId,
-      projectId: e.projectId,
-      userId: e.userId,
-      title: e.title,
-      notes: e.notes,
-      amountMinor: e.amountMinor,
-      currency: e.currency,
-      expenseDate: e.expenseDate,
-      paymentMode: e.paymentMode,
-      reference: e.reference,
-      isBillable: e.isBillable,
-      billedInvoiceId: e.billedInvoiceId,
-      receiptFileName: e.receiptFileName,
-      createdAt: e.createdAt.toISOString(),
+      fileName: e.fileName ?? 'receipt.bin',
+      storageKey: e.storageKey,
+      mimeType: e.mimeType ?? 'application/octet-stream',
     };
   }
 
@@ -1646,24 +1951,7 @@ export class DrizzleCrmStore implements CrmStore {
       .set({ billedInvoiceId: invoiceId, updatedAt: new Date() })
       .where(and(eq(expenses.workspaceId, workspaceId), inArray(expenses.id, expenseIds), isNull(expenses.billedInvoiceId)))
       .returning();
-    return updated.map(e => ({
-      id: e.id,
-      categoryId: e.categoryId,
-      customerId: e.customerId,
-      projectId: e.projectId,
-      userId: e.userId,
-      title: e.title,
-      notes: e.notes,
-      amountMinor: e.amountMinor,
-      currency: e.currency,
-      expenseDate: e.expenseDate,
-      paymentMode: e.paymentMode,
-      reference: e.reference,
-      isBillable: e.isBillable,
-      billedInvoiceId: e.billedInvoiceId,
-      receiptFileName: e.receiptFileName,
-      createdAt: e.createdAt.toISOString(),
-    }));
+    return updated.map(e => this.mapExpenseRow(e));
   }
 }
 
@@ -1681,7 +1969,7 @@ export class MemoryCrmStore implements CrmStore {
   private formsList: Array<WebToLeadFormDto & { workspaceId: string }> = [];
   private timesList: Array<TimeEntryDto & { workspaceId: string }> = [];
   private expCats: Array<ExpenseCategoryDto & { workspaceId: string }> = [];
-  private expList: Array<ExpenseDto & { workspaceId: string }> = [];
+  private expList: Array<ExpenseDto & { workspaceId: string; receiptStorageKey?: string | null; receiptMimeType?: string | null }> = [];
 
   constructor(
     private readonly pmStore: PmStore,
@@ -1885,15 +2173,75 @@ export class MemoryCrmStore implements CrmStore {
   }
 
   async listCustomFields(workspaceId: string, entityType?: CustomFieldEntity) {
-    return this.customFields.filter(f => f.workspaceId === workspaceId && (!entityType || f.entityType === entityType)).map(({ workspaceId: _w, ...f }) => f);
+    return this.customFields
+      .filter(f => f.workspaceId === workspaceId && (!entityType || f.entityType === entityType))
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map(({ workspaceId: _w, ...f }) => f);
   }
 
   async createCustomField(
     workspaceId: string,
-    input: { entityType: CustomFieldEntity; key: string; label: string; fieldType: CustomFieldType; options: string[]; isRequired: boolean },
+    input: {
+      entityType: CustomFieldEntity;
+      key: string;
+      label: string;
+      fieldType: CustomFieldType;
+      options: string[];
+      isRequired: boolean;
+      placeholder?: string;
+      helpText?: string;
+      defaultValue?: string;
+      showInTable?: boolean;
+      showInPortal?: boolean;
+      showOnPdf?: boolean;
+      isActive?: boolean;
+      sortOrder?: number;
+    },
   ) {
-    const f = { id: randomUUID(), workspaceId, ...input, sortOrder: this.customFields.length + 1 };
+    const f = {
+      id: randomUUID(),
+      workspaceId,
+      entityType: input.entityType,
+      key: input.key,
+      label: input.label,
+      fieldType: input.fieldType,
+      options: input.options,
+      isRequired: input.isRequired,
+      placeholder: input.placeholder ?? '',
+      helpText: input.helpText ?? '',
+      defaultValue: input.defaultValue ?? '',
+      showInTable: input.showInTable ?? false,
+      showInPortal: input.showInPortal ?? false,
+      showOnPdf: input.showOnPdf ?? false,
+      isActive: input.isActive ?? true,
+      sortOrder: input.sortOrder ?? this.customFields.length + 1,
+    };
     this.customFields.push(f);
+    const { workspaceId: _w, ...dto } = f;
+    return dto;
+  }
+
+  async updateCustomField(
+    workspaceId: string,
+    fieldId: string,
+    patch: Partial<{
+      label: string;
+      fieldType: CustomFieldType;
+      options: string[];
+      isRequired: boolean;
+      placeholder: string;
+      helpText: string;
+      defaultValue: string;
+      showInTable: boolean;
+      showInPortal: boolean;
+      showOnPdf: boolean;
+      isActive: boolean;
+      sortOrder: number;
+    }>,
+  ) {
+    const f = this.customFields.find(x => x.id === fieldId && x.workspaceId === workspaceId);
+    if (!f) return null;
+    Object.assign(f, patch);
     const { workspaceId: _w, ...dto } = f;
     return dto;
   }
@@ -2222,15 +2570,26 @@ export class MemoryCrmStore implements CrmStore {
     return dto;
   }
 
-  async listExpenses(workspaceId: string, filters?: { projectId?: string; customerId?: string }) {
+  private stripMemExpense(e: ExpenseDto & { workspaceId: string; receiptStorageKey?: string | null; receiptMimeType?: string | null }): ExpenseDto {
+    const { workspaceId: _w, receiptStorageKey, receiptMimeType: _m, ...dto } = e;
+    return { ...dto, receiptUrl: receiptStorageKey ? `/api/v1/expenses/${e.id}/receipt` : null };
+  }
+
+  async listExpenses(workspaceId: string, filters?: { projectId?: string; customerId?: string; status?: ExpenseStatus }) {
     return this.expList
       .filter(
         e =>
           e.workspaceId === workspaceId &&
           (!filters?.projectId || e.projectId === filters.projectId) &&
-          (!filters?.customerId || e.customerId === filters.customerId),
+          (!filters?.customerId || e.customerId === filters.customerId) &&
+          (!filters?.status || e.status === filters.status),
       )
-      .map(({ workspaceId: _w, ...e }) => e);
+      .map(e => this.stripMemExpense(e));
+  }
+
+  async getExpense(workspaceId: string, expenseId: string) {
+    const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
+    return e ? this.stripMemExpense(e) : null;
   }
 
   async createExpense(
@@ -2240,17 +2599,28 @@ export class MemoryCrmStore implements CrmStore {
       categoryId?: string | null;
       customerId?: string | null;
       projectId?: string | null;
+      vendor?: string;
       title: string;
       notes: string;
       amountMinor: number;
+      taxRateId?: string | null;
+      taxName?: string;
+      taxRateBps?: number;
+      taxInclusive?: boolean;
       currency: string;
       expenseDate: string;
       paymentMode: string;
       reference: string;
+      status?: ExpenseStatus;
       isBillable: boolean;
+      reimbursable?: boolean;
+      markupBps?: number;
+      recurringFrequency?: ExpenseRecurringFrequency | null;
       receiptFileName?: string | null;
+      customFields?: Record<string, unknown>;
     },
   ) {
+    const taxCalc = computeExpenseTax(input.amountMinor, input.taxRateBps ?? 0, Boolean(input.taxInclusive));
     const e = {
       id: randomUUID(),
       workspaceId,
@@ -2258,21 +2628,121 @@ export class MemoryCrmStore implements CrmStore {
       categoryId: input.categoryId ?? null,
       customerId: input.customerId ?? null,
       projectId: input.projectId ?? null,
+      vendor: input.vendor ?? '',
       title: input.title,
       notes: input.notes,
-      amountMinor: input.amountMinor,
+      amountMinor: taxCalc.totalMinor,
+      taxRateId: input.taxRateId ?? null,
+      taxName: input.taxName ?? '',
+      taxRateBps: input.taxRateBps ?? 0,
+      taxAmountMinor: taxCalc.taxAmountMinor,
+      taxInclusive: Boolean(input.taxInclusive),
       currency: input.currency.toUpperCase(),
       expenseDate: input.expenseDate,
       paymentMode: input.paymentMode,
       reference: input.reference,
+      status: input.status ?? ('approved' as ExpenseStatus),
       isBillable: input.isBillable,
+      reimbursable: Boolean(input.reimbursable),
+      markupBps: input.markupBps ?? 0,
+      recurringFrequency: input.recurringFrequency ?? null,
       billedInvoiceId: null,
       receiptFileName: input.receiptFileName ?? null,
+      receiptStorageKey: null as string | null,
+      receiptMimeType: null as string | null,
+      approvedById: null as string | null,
+      approvedAt: null as string | null,
+      rejectionReason: '',
+      customFields: input.customFields ?? {},
       createdAt: new Date().toISOString(),
     };
     this.expList.unshift(e);
-    const { workspaceId: _w, ...dto } = e;
-    return dto;
+    return this.stripMemExpense(e);
+  }
+
+  async updateExpense(
+    workspaceId: string,
+    expenseId: string,
+    patch: Partial<{
+      categoryId: string | null;
+      customerId: string | null;
+      projectId: string | null;
+      vendor: string;
+      title: string;
+      notes: string;
+      amountMinor: number;
+      taxRateId: string | null;
+      taxName: string;
+      taxRateBps: number;
+      taxInclusive: boolean;
+      currency: string;
+      expenseDate: string;
+      paymentMode: string;
+      reference: string;
+      status: ExpenseStatus;
+      isBillable: boolean;
+      reimbursable: boolean;
+      markupBps: number;
+      recurringFrequency: ExpenseRecurringFrequency | null;
+      billedInvoiceId: string | null;
+      receiptFileName: string | null;
+      customFields: Record<string, unknown>;
+    }>,
+  ) {
+    const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
+    if (!e) return null;
+    const recalcTax = patch.amountMinor !== undefined || patch.taxRateBps !== undefined || patch.taxInclusive !== undefined;
+    Object.assign(e, patch);
+    if (patch.currency) e.currency = patch.currency.toUpperCase();
+    if (recalcTax) {
+      const calc = computeExpenseTax(e.amountMinor, e.taxRateBps, e.taxInclusive);
+      e.amountMinor = calc.totalMinor;
+      e.taxAmountMinor = calc.taxAmountMinor;
+    }
+    return this.stripMemExpense(e);
+  }
+
+  async updateExpenseStatus(
+    workspaceId: string,
+    expenseId: string,
+    actorId: string,
+    status: ExpenseStatus,
+    rejectionReason = '',
+  ) {
+    const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
+    if (!e) return null;
+    e.status = status;
+    if (status === 'approved' || status === 'reimbursed') {
+      e.approvedById = actorId;
+      e.approvedAt = new Date().toISOString();
+      e.rejectionReason = '';
+    } else if (status === 'rejected') {
+      e.rejectionReason = rejectionReason;
+    }
+    return this.stripMemExpense(e);
+  }
+
+  async attachExpenseReceipt(
+    workspaceId: string,
+    expenseId: string,
+    receipt: { fileName: string; storageKey: string; mimeType: string },
+  ) {
+    const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
+    if (!e) return null;
+    e.receiptFileName = receipt.fileName;
+    e.receiptStorageKey = receipt.storageKey;
+    e.receiptMimeType = receipt.mimeType;
+    return this.stripMemExpense(e);
+  }
+
+  async getExpenseReceiptMeta(workspaceId: string, expenseId: string) {
+    const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
+    if (!e || !e.receiptStorageKey) return null;
+    return {
+      fileName: e.receiptFileName ?? 'receipt.bin',
+      storageKey: e.receiptStorageKey,
+      mimeType: e.receiptMimeType ?? 'application/octet-stream',
+    };
   }
 
   async deleteExpense(workspaceId: string, expenseId: string) {

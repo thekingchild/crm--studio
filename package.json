@@ -1,6 +1,6 @@
 {
   "name": "crm-studio",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "CRM Studio — Full-fledged CRM, Project Management, and Invoicing workspace.",
   "type": "module",

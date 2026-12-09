@@ -1,0 +1,938 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  CheckCircle2,
+  Download,
+  Edit3,
+  FileCheck2,
+  FileSpreadsheet,
+  Paperclip,
+  Plus,
+  Receipt,
+  Repeat,
+  Send,
+  Trash2,
+  Upload,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  computeExpenseTax,
+  EXPENSE_PAYMENT_MODES,
+  EXPENSE_RECURRING_FREQUENCIES,
+  EXPENSE_STATUSES,
+  formatMoney,
+  toMinorUnits,
+  type CustomerDto,
+  type ExpenseCategoryDto,
+  type ExpenseDto,
+  type ExpenseRecurringFrequency,
+  type ExpenseStatus,
+  type WorkspaceBootstrapPayload,
+} from '@crm-studio/shared';
+import { CustomFieldsDisplay, CustomFieldsInputs } from '../../components/CustomFields.js';
+import { EmptyState, useToast } from '../../components/ui.js';
+import { apiFetch } from '../../lib/api.js';
+import { queryKeys } from '../../lib/queryKeys.js';
+import { useAuth } from '../auth/AuthContext.js';
+
+const STATUS_META: Record<ExpenseStatus, { label: string; cls: string }> = {
+  draft: { label: 'Draft', cls: '' },
+  submitted: { label: 'Submitted', cls: 'amber' },
+  approved: { label: 'Approved', cls: 'blue' },
+  rejected: { label: 'Rejected', cls: 'red' },
+  reimbursed: { label: 'Reimbursed', cls: 'green' },
+};
+
+const PAYMENT_LABELS: Record<string, string> = {
+  bank_transfer: 'Bank Transfer',
+  corporate_card: 'Corporate Card',
+  cash: 'Cash / Petty Cash',
+  mobile_money: 'Mobile Money',
+  cheque: 'Cheque',
+  other: 'Other',
+};
+
+interface ExpenseFormState {
+  title: string;
+  vendor: string;
+  categoryId: string;
+  customerId: string;
+  projectId: string;
+  amount: string;
+  currency: string;
+  taxName: string;
+  taxRatePct: string;
+  taxInclusive: boolean;
+  expenseDate: string;
+  paymentMode: string;
+  reference: string;
+  status: ExpenseStatus;
+  isBillable: boolean;
+  reimbursable: boolean;
+  markupPct: string;
+  recurringFrequency: string;
+  notes: string;
+  customFields: Record<string, unknown>;
+}
+
+function makeEmptyForm(defaultCurrency: string): ExpenseFormState {
+  return {
+    title: '',
+    vendor: '',
+    categoryId: '',
+    customerId: '',
+    projectId: '',
+    amount: '',
+    currency: defaultCurrency,
+    taxName: 'VAT',
+    taxRatePct: '0',
+    taxInclusive: false,
+    expenseDate: new Date().toISOString().slice(0, 10),
+    paymentMode: 'bank_transfer',
+    reference: '',
+    status: 'submitted',
+    isBillable: false,
+    reimbursable: false,
+    markupPct: '0',
+    recurringFrequency: '',
+    notes: '',
+    customFields: {},
+  };
+}
+
+export function ExpensesPage({ data }: { data: WorkspaceBootstrapPayload }) {
+  const { can } = useAuth();
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const canWrite = can('expenses:write');
+  const canInvoice = can('invoices:write');
+  const defaultCurrency = data.workspace.defaultCurrency || 'NGN';
+
+  // Filters
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [billableOnly, setBillableOnly] = useState(false);
+
+  // Create / Edit modal state
+  const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [form, setForm] = useState<ExpenseFormState>(() => makeEmptyForm(defaultCurrency));
+  const [pendingReceiptFile, setPendingReceiptFile] = useState<File | null>(null);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [showCatAdd, setShowCatAdd] = useState(false);
+  const rowFileInputRef = useRef<HTMLInputElement>(null);
+  const [uploadTargetId, setUploadTargetId] = useState<string | null>(null);
+
+  const expensesQuery = useQuery({
+    queryKey: ['crm', 'expenses', statusFilter, categoryFilter, billableOnly],
+    queryFn: () => {
+      const qs = new URLSearchParams();
+      if (statusFilter) qs.set('status', statusFilter);
+      if (categoryFilter) qs.set('categoryId', categoryFilter);
+      if (billableOnly) qs.set('billable', 'true');
+      return apiFetch<{ expenses: ExpenseDto[] }>(`/api/v1/expenses${qs.toString() ? `?${qs}` : ''}`);
+    },
+  });
+
+  const categoriesQuery = useQuery({
+    queryKey: ['crm', 'expense-categories'],
+    queryFn: () => apiFetch<{ categories: ExpenseCategoryDto[] }>('/api/v1/expense-categories'),
+  });
+
+  const customersQuery = useQuery({
+    queryKey: queryKeys.crm.customers,
+    queryFn: () => apiFetch<{ customers: CustomerDto[] }>('/api/v1/customers'),
+  });
+
+  const expenses = expensesQuery.data?.expenses ?? [];
+  const categories = categoriesQuery.data?.categories ?? [];
+  const customers = customersQuery.data?.customers ?? [];
+  const catMap = useMemo(() => new Map(categories.map(c => [c.id, c.name])), [categories]);
+  const custMap = useMemo(() => new Map(customers.map(c => [c.id, c.companyName])), [customers]);
+  const projMap = useMemo(() => new Map(data.projects.map(p => [p.id, `${p.key} · ${p.name}`])), [data.projects]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return expenses;
+    return expenses.filter(
+      e =>
+        e.title.toLowerCase().includes(q) ||
+        (e.vendor ?? '').toLowerCase().includes(q) ||
+        (e.reference ?? '').toLowerCase().includes(q) ||
+        (e.notes ?? '').toLowerCase().includes(q) ||
+        (e.customerId ? (custMap.get(e.customerId) ?? '').toLowerCase().includes(q) : false),
+    );
+  }, [expenses, search, custMap]);
+
+  // Live KPI metrics
+  const kpis = useMemo(() => {
+    let totalMinor = 0;
+    let unbilledMinor = 0;
+    let pendingMinor = 0;
+    let pendingCount = 0;
+    let reimbursableMinor = 0;
+    let taxMinor = 0;
+    for (const e of expenses) {
+      if (e.status === 'rejected') continue;
+      totalMinor += e.amountMinor;
+      taxMinor += e.taxAmountMinor ?? 0;
+      if (e.isBillable && !e.billedInvoiceId) unbilledMinor += e.amountMinor;
+      if (e.status === 'submitted') {
+        pendingMinor += e.amountMinor;
+        pendingCount += 1;
+      }
+      if (e.reimbursable && e.status !== 'reimbursed') reimbursableMinor += e.amountMinor;
+    }
+    return { totalMinor, unbilledMinor, pendingMinor, pendingCount, reimbursableMinor, taxMinor };
+  }, [expenses]);
+
+  // Live tax & billable preview for form
+  const formPreview = useMemo(() => {
+    const rawMinor = toMinorUnits(Number(form.amount) || 0);
+    const rateBps = Math.round((Number(form.taxRatePct) || 0) * 100);
+    const calc = computeExpenseTax(rawMinor, rateBps, form.taxInclusive);
+    const markupBps = Math.round((Number(form.markupPct) || 0) * 100);
+    const billableTotalMinor = calc.totalMinor + Math.round((calc.totalMinor * markupBps) / 10_000);
+    return { ...calc, billableTotalMinor };
+  }, [form.amount, form.taxRatePct, form.taxInclusive, form.markupPct]);
+
+  async function uploadReceiptFile(expenseId: string, file: File) {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch(`/api/v1/expenses/${expenseId}/receipt`, {
+      method: 'POST',
+      credentials: 'include',
+      body: fd,
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || 'Receipt upload failed');
+    }
+  }
+
+  const saveMut = useMutation({
+    mutationFn: async () => {
+      const amountMinor = toMinorUnits(Number(form.amount) || 0);
+      if (amountMinor <= 0) throw new Error('Amount must be greater than zero');
+      const payload = {
+        title: form.title.trim(),
+        vendor: form.vendor.trim(),
+        categoryId: form.categoryId || null,
+        customerId: form.customerId || null,
+        projectId: form.projectId || null,
+        amountMinor,
+        currency: form.currency.trim().toUpperCase() || defaultCurrency,
+        taxName: form.taxName.trim(),
+        taxRateBps: Math.round((Number(form.taxRatePct) || 0) * 100),
+        taxInclusive: form.taxInclusive,
+        expenseDate: form.expenseDate,
+        paymentMode: form.paymentMode,
+        reference: form.reference.trim(),
+        status: form.status,
+        isBillable: form.isBillable,
+        reimbursable: form.reimbursable,
+        markupBps: Math.round((Number(form.markupPct) || 0) * 100),
+        recurringFrequency: (form.recurringFrequency || null) as ExpenseRecurringFrequency | null,
+        notes: form.notes.trim(),
+        customFields: form.customFields,
+      };
+      let saved: ExpenseDto;
+      if (editingId) {
+        const res = await apiFetch<{ expense: ExpenseDto }>(`/api/v1/expenses/${editingId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        saved = res.expense;
+      } else {
+        const res = await apiFetch<{ expense: ExpenseDto }>('/api/v1/expenses', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        saved = res.expense;
+      }
+      if (pendingReceiptFile) {
+        await uploadReceiptFile(saved.id, pendingReceiptFile);
+      }
+      return saved;
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['crm', 'expenses'] });
+      toast(editingId ? 'Expense updated' : 'Expense recorded');
+      setShowForm(false);
+      setEditingId(null);
+      setPendingReceiptFile(null);
+      setForm(makeEmptyForm(defaultCurrency));
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+
+  const statusMut = useMutation({
+    mutationFn: ({ id, status, rejectionReason }: { id: string; status: ExpenseStatus; rejectionReason?: string }) =>
+      apiFetch<{ expense: ExpenseDto }>(`/api/v1/expenses/${id}/status`, {
+        method: 'POST',
+        body: JSON.stringify({ status, rejectionReason }),
+      }),
+    onSuccess: res => {
+      void qc.invalidateQueries({ queryKey: ['crm', 'expenses'] });
+      toast(`Expense marked as ${STATUS_META[res.expense.status].label}`);
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+
+  const convertMut = useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<{ invoice: { invoiceNumber: string } }>(`/api/v1/expenses/${id}/convert-to-invoice`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }),
+    onSuccess: res => {
+      void qc.invalidateQueries({ queryKey: ['crm', 'expenses'] });
+      toast(`Converted to draft invoice ${res.invoice.invoiceNumber}`);
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+
+  const deleteMut = useMutation({
+    mutationFn: (id: string) => apiFetch(`/api/v1/expenses/${id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['crm', 'expenses'] });
+      toast('Expense deleted');
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+
+  const addCatMut = useMutation({
+    mutationFn: (name: string) => apiFetch('/api/v1/expense-categories', { method: 'POST', body: JSON.stringify({ name }) }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['crm', 'expense-categories'] });
+      setNewCategoryName('');
+      setShowCatAdd(false);
+      toast('Expense category added');
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+
+  function openEdit(e: ExpenseDto) {
+    setEditingId(e.id);
+    setPendingReceiptFile(null);
+    setForm({
+      title: e.title,
+      vendor: e.vendor ?? '',
+      categoryId: e.categoryId ?? '',
+      customerId: e.customerId ?? '',
+      projectId: e.projectId ?? '',
+      amount: (e.amountMinor / 100).toFixed(2),
+      currency: e.currency || defaultCurrency,
+      taxName: e.taxName ?? 'VAT',
+      taxRatePct: ((e.taxRateBps ?? 0) / 100).toString(),
+      taxInclusive: Boolean(e.taxInclusive),
+      expenseDate: e.expenseDate,
+      paymentMode: e.paymentMode || 'bank_transfer',
+      reference: e.reference ?? '',
+      status: e.status ?? 'submitted',
+      isBillable: e.isBillable,
+      reimbursable: Boolean(e.reimbursable),
+      markupPct: ((e.markupBps ?? 0) / 100).toString(),
+      recurringFrequency: e.recurringFrequency ?? '',
+      notes: e.notes ?? '',
+      customFields: e.customFields ?? {},
+    });
+    setShowForm(true);
+  }
+
+  function exportCsv() {
+    const header = ['Date', 'Title', 'Vendor', 'Category', 'Customer', 'Status', 'Payment Mode', 'Currency', 'Total', 'Tax', 'Billable', 'Reimbursable', 'Reference'];
+    const rows = filtered.map(e => [
+      e.expenseDate,
+      e.title,
+      e.vendor ?? '',
+      e.categoryId ? (catMap.get(e.categoryId) ?? '') : '',
+      e.customerId ? (custMap.get(e.customerId) ?? '') : '',
+      e.status ?? 'submitted',
+      e.paymentMode,
+      e.currency,
+      (e.amountMinor / 100).toFixed(2),
+      ((e.taxAmountMinor ?? 0) / 100).toFixed(2),
+      e.isBillable ? 'Yes' : 'No',
+      e.reimbursable ? 'Yes' : 'No',
+      e.reference ?? '',
+    ]);
+    const csv = [header, ...rows].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `expenses-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function handleFormSubmit(ev: FormEvent) {
+    ev.preventDefault();
+    saveMut.mutate();
+  }
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <h1>Expense Management</h1>
+          <p className="lead">
+            Track vendor expenses with reclaimable tax, receipt attachments, approval workflows, staff reimbursements, and 1-click client re-billing.
+          </p>
+        </div>
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={exportCsv} disabled={filtered.length === 0}>
+            <Download size={13} /> Export CSV
+          </button>
+          {canWrite && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowCatAdd(v => !v)}>
+              <Plus size={13} /> Category
+            </button>
+          )}
+          {canWrite && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                setEditingId(null);
+                setPendingReceiptFile(null);
+                setForm(makeEmptyForm(defaultCurrency));
+                setShowForm(true);
+              }}
+            >
+              <Plus size={14} /> Record Expense
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, marginBottom: 14 }}>
+        <div className="panel" style={{ padding: 14 }}>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>Total Recorded Spend</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(kpis.totalMinor, defaultCurrency)}</div>
+          <div className="faint" style={{ fontSize: 11.5 }}>{expenses.length} entries</div>
+        </div>
+        <div className="panel" style={{ padding: 14 }}>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>Billable Unbilled</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--accent)' }}>{formatMoney(kpis.unbilledMinor, defaultCurrency)}</div>
+          <div className="faint" style={{ fontSize: 11.5 }}>Ready to invoice</div>
+        </div>
+        <div className="panel" style={{ padding: 14 }}>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>Pending Approval</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--amber)' }}>{formatMoney(kpis.pendingMinor, defaultCurrency)}</div>
+          <div className="faint" style={{ fontSize: 11.5 }}>{kpis.pendingCount} awaiting review</div>
+        </div>
+        <div className="panel" style={{ padding: 14 }}>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>Reimbursable Due</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(kpis.reimbursableMinor, defaultCurrency)}</div>
+          <div className="faint" style={{ fontSize: 11.5 }}>Staff out-of-pocket</div>
+        </div>
+        <div className="panel" style={{ padding: 14 }}>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>Reclaimable Tax</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>{formatMoney(kpis.taxMinor, defaultCurrency)}</div>
+          <div className="faint" style={{ fontSize: 11.5 }}>Input VAT / GST</div>
+        </div>
+      </div>
+
+      {showCatAdd && (
+        <div className="panel" style={{ padding: 12, marginBottom: 12 }}>
+          <div className="row" style={{ gap: 8 }}>
+            <input
+              className="input grow"
+              placeholder="New expense category (e.g. Cloud Hosting, Travel, Software Licenses, Subcontractors)"
+              value={newCategoryName}
+              onChange={e => setNewCategoryName(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={!newCategoryName.trim() || addCatMut.isPending}
+              onClick={() => addCatMut.mutate(newCategoryName.trim())}
+            >
+              Add Category
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowCatAdd(false)}>
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showForm && (
+        <form onSubmit={handleFormSubmit} className="panel" style={{ padding: 16, marginBottom: 14 }}>
+          <div className="row" style={{ marginBottom: 12 }}>
+            <Receipt size={16} />
+            <strong>{editingId ? 'Edit Expense' : 'Record New Expense'}</strong>
+            <span className="sp" />
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowForm(false)}>
+              <X size={14} /> Close
+            </button>
+          </div>
+
+          <div className="grid3" style={{ gap: 10 }}>
+            <div className="field">
+              <label className="label">Expense Title *</label>
+              <input
+                className="input"
+                required
+                placeholder="e.g. AWS Production Hosting — March"
+                value={form.title}
+                onChange={e => setForm(p => ({ ...p, title: e.target.value }))}
+              />
+            </div>
+            <div className="field">
+              <label className="label">Vendor / Merchant</label>
+              <input
+                className="input"
+                placeholder="e.g. Amazon Web Services, Figma, Emirates"
+                value={form.vendor}
+                onChange={e => setForm(p => ({ ...p, vendor: e.target.value }))}
+              />
+            </div>
+            <div className="field">
+              <label className="label">Category</label>
+              <select className="input" value={form.categoryId} onChange={e => setForm(p => ({ ...p, categoryId: e.target.value }))}>
+                <option value="">Uncategorized</option>
+                {categories.map(c => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid3" style={{ gap: 10, marginTop: 10 }}>
+            <div className="field">
+              <label className="label">Amount ({form.currency}) *</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                className="input"
+                required
+                placeholder="0.00"
+                value={form.amount}
+                onChange={e => setForm(p => ({ ...p, amount: e.target.value }))}
+              />
+            </div>
+            <div className="field">
+              <label className="label">Tax Rate (%) &amp; Name</label>
+              <div className="row" style={{ gap: 6 }}>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="100"
+                  className="input"
+                  style={{ width: 90 }}
+                  value={form.taxRatePct}
+                  onChange={e => setForm(p => ({ ...p, taxRatePct: e.target.value }))}
+                />
+                <input
+                  className="input grow"
+                  placeholder="VAT / GST"
+                  value={form.taxName}
+                  onChange={e => setForm(p => ({ ...p, taxName: e.target.value }))}
+                />
+              </div>
+            </div>
+            <div className="field">
+              <label className="label">Expense Date *</label>
+              <input
+                type="date"
+                className="input"
+                required
+                value={form.expenseDate}
+                onChange={e => setForm(p => ({ ...p, expenseDate: e.target.value }))}
+              />
+            </div>
+          </div>
+
+          <div className="row" style={{ gap: 16, flexWrap: 'wrap', marginTop: 8, padding: '8px 12px', background: 'var(--surface-2)', borderRadius: 8, fontSize: 12.5 }}>
+            <label className="row" style={{ gap: 6 }}>
+              <input type="checkbox" checked={form.taxInclusive} onChange={e => setForm(p => ({ ...p, taxInclusive: e.target.checked }))} />
+              Amount includes tax
+            </label>
+            <span className="muted">Net: <strong>{formatMoney(formPreview.netMinor, form.currency)}</strong></span>
+            <span className="muted">Tax: <strong>{formatMoney(formPreview.taxAmountMinor, form.currency)}</strong></span>
+            <span>Total: <strong>{formatMoney(formPreview.totalMinor, form.currency)}</strong></span>
+            {form.isBillable && Number(form.markupPct) > 0 && (
+              <span style={{ color: 'var(--accent)' }}>
+                Client Billable (+{form.markupPct}%): <strong>{formatMoney(formPreview.billableTotalMinor, form.currency)}</strong>
+              </span>
+            )}
+          </div>
+
+          <div className="grid3" style={{ gap: 10, marginTop: 10 }}>
+            <div className="field">
+              <label className="label">Payment Method</label>
+              <select className="input" value={form.paymentMode} onChange={e => setForm(p => ({ ...p, paymentMode: e.target.value }))}>
+                {EXPENSE_PAYMENT_MODES.map(m => (
+                  <option key={m} value={m}>
+                    {PAYMENT_LABELS[m] ?? m}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label className="label">Receipt / Invoice Ref #</label>
+              <input
+                className="input"
+                placeholder="e.g. REC-2026-081"
+                value={form.reference}
+                onChange={e => setForm(p => ({ ...p, reference: e.target.value }))}
+              />
+            </div>
+            <div className="field">
+              <label className="label">Initial Status</label>
+              <select className="input" value={form.status} onChange={e => setForm(p => ({ ...p, status: e.target.value as ExpenseStatus }))}>
+                {EXPENSE_STATUSES.map(st => (
+                  <option key={st} value={st}>
+                    {STATUS_META[st].label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid3" style={{ gap: 10, marginTop: 10 }}>
+            <div className="field">
+              <label className="label">Customer (for client billing)</label>
+              <select className="input" value={form.customerId} onChange={e => setForm(p => ({ ...p, customerId: e.target.value }))}>
+                <option value="">Internal / Workspace Expense</option>
+                {customers.map(c => (
+                  <option key={c.id} value={c.id}>
+                    {c.companyName}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label className="label">Project</label>
+              <select className="input" value={form.projectId} onChange={e => setForm(p => ({ ...p, projectId: e.target.value }))}>
+                <option value="">No linked project</option>
+                {data.projects.map(p => (
+                  <option key={p.id} value={p.id}>
+                    {p.key} · {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label className="label">Recurring Schedule</label>
+              <select className="input" value={form.recurringFrequency} onChange={e => setForm(p => ({ ...p, recurringFrequency: e.target.value }))}>
+                <option value="">One-time expense</option>
+                {EXPENSE_RECURRING_FREQUENCIES.map(freq => (
+                  <option key={freq} value={freq}>
+                    {freq.charAt(0).toUpperCase() + freq.slice(1)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="row" style={{ gap: 16, flexWrap: 'wrap', marginTop: 10 }}>
+            <label className="row" style={{ gap: 6, fontSize: 13 }}>
+              <input type="checkbox" checked={form.isBillable} onChange={e => setForm(p => ({ ...p, isBillable: e.target.checked }))} />
+              Billable to Customer
+            </label>
+            {form.isBillable && (
+              <div className="row" style={{ gap: 6 }}>
+                <span className="faint" style={{ fontSize: 12 }}>Markup %:</span>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  max="500"
+                  className="input"
+                  style={{ width: 84 }}
+                  value={form.markupPct}
+                  onChange={e => setForm(p => ({ ...p, markupPct: e.target.value }))}
+                />
+              </div>
+            )}
+            <label className="row" style={{ gap: 6, fontSize: 13 }}>
+              <input type="checkbox" checked={form.reimbursable} onChange={e => setForm(p => ({ ...p, reimbursable: e.target.checked }))} />
+              Staff Reimbursable
+            </label>
+            <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+              <Upload size={13} />
+              <span>{pendingReceiptFile ? `Receipt: ${pendingReceiptFile.name}` : 'Attach Receipt (PDF/PNG/JPG)'}</span>
+              <input
+                type="file"
+                accept="image/*,.pdf"
+                style={{ display: 'none' }}
+                onChange={e => setPendingReceiptFile(e.target.files?.[0] ?? null)}
+              />
+            </label>
+          </div>
+
+          <div className="field" style={{ marginTop: 10 }}>
+            <label className="label">Accounting Notes &amp; Justification</label>
+            <textarea
+              className="input"
+              rows={2}
+              placeholder="Business purpose, cost center, or approval justification…"
+              value={form.notes}
+              onChange={e => setForm(p => ({ ...p, notes: e.target.value }))}
+            />
+          </div>
+
+          <CustomFieldsInputs
+            entityType="expense"
+            values={form.customFields}
+            onChange={cf => setForm(p => ({ ...p, customFields: cf }))}
+          />
+
+          <div className="row" style={{ marginTop: 14 }}>
+            <span className="sp" />
+            <button type="submit" className="btn btn-primary btn-sm" disabled={saveMut.isPending}>
+              {saveMut.isPending ? 'Saving…' : editingId ? 'Save Changes' : 'Save Expense'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Filter Bar */}
+      <div className="panel" style={{ padding: 12, marginBottom: 12 }}>
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <input
+            className="input grow"
+            style={{ minWidth: 200 }}
+            placeholder="Search title, vendor, customer, or reference…"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+          />
+          <select className="input" style={{ width: 155 }} value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+            <option value="">All Statuses</option>
+            {EXPENSE_STATUSES.map(st => (
+              <option key={st} value={st}>
+                {STATUS_META[st].label}
+              </option>
+            ))}
+          </select>
+          <select className="input" style={{ width: 170 }} value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)}>
+            <option value="">All Categories</option>
+            {categories.map(c => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
+            <input type="checkbox" checked={billableOnly} onChange={e => setBillableOnly(e.target.checked)} />
+            Billable only
+          </label>
+        </div>
+      </div>
+
+      {/* Hidden row receipt uploader */}
+      <input
+        ref={rowFileInputRef}
+        type="file"
+        accept="image/*,.pdf"
+        style={{ display: 'none' }}
+        onChange={async e => {
+          const f = e.target.files?.[0];
+          const targetId = uploadTargetId;
+          e.target.value = '';
+          if (!f || !targetId) return;
+          try {
+            await uploadReceiptFile(targetId, f);
+            void qc.invalidateQueries({ queryKey: ['crm', 'expenses'] });
+            toast('Receipt uploaded');
+          } catch (err) {
+            toast(err instanceof Error ? err.message : 'Upload failed');
+          }
+        }}
+      />
+
+      {filtered.length === 0 ? (
+        <EmptyState
+          icon={<Receipt size={24} />}
+          title="No expenses recorded"
+          text="Record vendor bills, staff expenses, and client-billable outlays with full tax, receipt, and approval tracking."
+        />
+      ) : (
+        <div className="panel" style={{ overflowX: 'auto' }}>
+          <table className="perm-t" style={{ minWidth: 920 }}>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Expense &amp; Vendor</th>
+                <th>Category / Link</th>
+                <th>Status</th>
+                <th style={{ textAlign: 'right' }}>Total &amp; Tax</th>
+                <th>Receipt</th>
+                <th style={{ textAlign: 'right' }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map(exp => {
+                const st = exp.status ?? 'submitted';
+                const stMeta = STATUS_META[st] ?? STATUS_META.submitted;
+                return (
+                  <tr key={exp.id}>
+                    <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>{exp.expenseDate}</td>
+                    <td>
+                      <div className="col" style={{ gap: 2 }}>
+                        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                          <strong>{exp.title}</strong>
+                          {exp.recurringFrequency && (
+                            <span className="badge blue" title={`Recurring ${exp.recurringFrequency}`}>
+                              <Repeat size={10} /> {exp.recurringFrequency}
+                            </span>
+                          )}
+                          {exp.isBillable && (
+                            <span className={`badge ${exp.billedInvoiceId ? 'green' : 'blue'}`}>
+                              {exp.billedInvoiceId ? 'Billed' : `Billable${exp.markupBps ? ` +${exp.markupBps / 100}%` : ''}`}
+                            </span>
+                          )}
+                          {exp.reimbursable && <span className="badge amber">Reimbursable</span>}
+                        </div>
+                        <span className="faint" style={{ fontSize: 11.5 }}>
+                          {[exp.vendor, PAYMENT_LABELS[exp.paymentMode] ?? exp.paymentMode, exp.reference && `Ref: ${exp.reference}`]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                        {exp.rejectionReason && (
+                          <span style={{ fontSize: 11.5, color: 'var(--red)' }}>Rejected: {exp.rejectionReason}</span>
+                        )}
+                        <CustomFieldsDisplay entityType="expense" values={exp.customFields} />
+                      </div>
+                    </td>
+                    <td>
+                      <div className="col" style={{ gap: 2, fontSize: 12 }}>
+                        <span>{exp.categoryId ? (catMap.get(exp.categoryId) ?? 'Category') : 'Uncategorized'}</span>
+                        {exp.customerId && <span className="faint">{custMap.get(exp.customerId) ?? 'Customer'}</span>}
+                        {exp.projectId && <span className="faint">{projMap.get(exp.projectId) ?? 'Project'}</span>}
+                      </div>
+                    </td>
+                    <td>
+                      <span className={`badge ${stMeta.cls}`}>{stMeta.label}</span>
+                    </td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <div style={{ fontWeight: 700 }}>{formatMoney(exp.amountMinor, exp.currency)}</div>
+                      {(exp.taxAmountMinor ?? 0) > 0 && (
+                        <div className="faint" style={{ fontSize: 11 }}>
+                          incl. {formatMoney(exp.taxAmountMinor ?? 0, exp.currency)} {exp.taxName || 'Tax'}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      {exp.receiptFileName || exp.receiptUrl ? (
+                        <a
+                          href={`/api/v1/expenses/${exp.id}/receipt`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="btn btn-ghost btn-sm"
+                          title={exp.receiptFileName || 'Download receipt'}
+                        >
+                          <Paperclip size={13} /> View
+                        </a>
+                      ) : canWrite ? (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => {
+                            setUploadTargetId(exp.id);
+                            rowFileInputRef.current?.click();
+                          }}
+                        >
+                          <Upload size={12} /> Attach
+                        </button>
+                      ) : (
+                        <span className="faint">—</span>
+                      )}
+                    </td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <div className="row" style={{ gap: 4, justifyContent: 'flex-end' }}>
+                        {canWrite && st === 'draft' && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => statusMut.mutate({ id: exp.id, status: 'submitted' })}
+                            title="Submit for approval"
+                          >
+                            <Send size={12} /> Submit
+                          </button>
+                        )}
+                        {canWrite && st === 'submitted' && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              style={{ color: 'var(--green)' }}
+                              onClick={() => statusMut.mutate({ id: exp.id, status: 'approved' })}
+                              title="Approve expense"
+                            >
+                              <CheckCircle2 size={12} /> Approve
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ color: 'var(--red)' }}
+                              onClick={() => {
+                                const reason = window.prompt('Rejection reason (optional):') ?? '';
+                                statusMut.mutate({ id: exp.id, status: 'rejected', rejectionReason: reason });
+                              }}
+                              title="Reject expense"
+                            >
+                              <XCircle size={12} />
+                            </button>
+                          </>
+                        )}
+                        {canWrite && st === 'approved' && exp.reimbursable && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => statusMut.mutate({ id: exp.id, status: 'reimbursed' })}
+                            title="Mark reimbursed to staff"
+                          >
+                            <FileCheck2 size={12} /> Reimburse
+                          </button>
+                        )}
+                        {canInvoice && exp.isBillable && exp.customerId && !exp.billedInvoiceId && st !== 'rejected' && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={convertMut.isPending}
+                            onClick={() => convertMut.mutate(exp.id)}
+                            title="Convert to draft customer invoice"
+                          >
+                            <FileSpreadsheet size={12} /> Invoice
+                          </button>
+                        )}
+                        {canWrite && (
+                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => openEdit(exp)} title="Edit expense">
+                            <Edit3 size={13} />
+                          </button>
+                        )}
+                        {canWrite && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            style={{ color: 'var(--red)' }}
+                            onClick={() => deleteMut.mutate(exp.id)}
+                            title="Delete expense"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}

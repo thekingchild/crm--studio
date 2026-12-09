@@ -1,4 +1,5 @@
-import { boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, date, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import type { SlaBusinessHoursConfig, SlaPriorityTargetsMap } from '@crm-studio/shared';
 import { users, workspaces } from './core.js';
 import { contacts, customers } from './crm.js';
 
@@ -249,6 +250,76 @@ export const kbArticleVotes = pgTable(
   ],
 );
 
+export const slaPolicies = pgTable(
+  'sla_policies',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    code: text('code').default('').notNull(),
+    description: text('description').default('').notNull(),
+    isDefault: boolean('is_default').default(false).notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+    businessHoursMode: text('business_hours_mode').default('business_hours').notNull(), // 24x7 | business_hours
+    businessHoursJson: jsonb('business_hours_json')
+      .$type<SlaBusinessHoursConfig>()
+      .default({ timezone: 'UTC', workDays: [1, 2, 3, 4, 5], startHour: 9, endHour: 17 })
+      .notNull(),
+    targetsJson: jsonb('targets_json')
+      .$type<SlaPriorityTargetsMap>()
+      .default({
+        urgent: { firstResponseMinutes: 60, resolutionMinutes: 240 },
+        high: { firstResponseMinutes: 120, resolutionMinutes: 480 },
+        medium: { firstResponseMinutes: 240, resolutionMinutes: 1440 },
+        low: { firstResponseMinutes: 480, resolutionMinutes: 2880 },
+      })
+      .notNull(),
+    warningThresholdPct: integer('warning_threshold_pct').default(80).notNull(),
+    pauseOnStatuses: text('pause_on_statuses').array().default(['on_hold', 'answered']).notNull(),
+    escalationNotifyRoles: text('escalation_notify_roles').array().default(['owner', 'admin']).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [index('sla_policies_workspace_idx').on(table.workspaceId)],
+);
+
+export const slaContracts = pgTable(
+  'sla_contracts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    slaPolicyId: uuid('sla_policy_id')
+      .notNull()
+      .references(() => slaPolicies.id, { onDelete: 'restrict' }),
+    customerId: uuid('customer_id')
+      .notNull()
+      .references(() => customers.id, { onDelete: 'cascade' }),
+    contractId: uuid('contract_id'),
+    name: text('name').notNull(),
+    contactIds: text('contact_ids').array().default([]).notNull(),
+    startsAt: date('starts_at').notNull(),
+    endsAt: date('ends_at').notNull(),
+    status: text('status').default('active').notNull(), // active | expiring_soon | expired | suspended
+    includedTicketsPerMonth: integer('included_tickets_per_month'),
+    includedSupportHours: integer('included_support_hours'),
+    autoRenew: boolean('auto_renew').default(false).notNull(),
+    notes: text('notes').default('').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [
+    index('sla_contracts_workspace_idx').on(table.workspaceId),
+    index('sla_contracts_customer_idx').on(table.customerId),
+    index('sla_contracts_policy_idx').on(table.slaPolicyId),
+  ],
+);
+
+export type SlaPolicyRow = typeof slaPolicies.$inferSelect;
+export type SlaContractRow = typeof slaContracts.$inferSelect;
 export type EmailProviderConfigRow = typeof emailProviderConfigs.$inferSelect;
 export type WhatsappConfigRow = typeof whatsappConfigs.$inferSelect;
 export type NotificationTemplateRow = typeof notificationTemplates.$inferSelect;

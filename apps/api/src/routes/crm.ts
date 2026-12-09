@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { applyListQuery, parseListQuery } from '../lib/pagination.js';
@@ -18,13 +19,19 @@ import {
   startTimerSchema,
   updateContactSchema,
   updateCustomerSchema,
+  updateCustomFieldSchema,
+  updateExpenseSchema,
+  updateExpenseStatusSchema,
   updateLeadSchema,
   type CustomFieldEntity,
+  type ExpenseStatus,
 } from '@crm-studio/shared';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
+import type { BillingStore } from '../services/billing-store.js';
 import type { CrmStore } from '../services/crm-store.js';
 import { SecurityAccessError, type SecurityAccessService } from '../services/security-access-service.js';
+import type { StorageService } from '../services/storage-service.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handleCrmError(c: Context, err: unknown) {
@@ -75,7 +82,14 @@ export function createPublicCrmRoutes(crmStore: CrmStore, securityService?: Secu
   return router;
 }
 
-export function createCrmRoutes(authService: AuthService, crmStore: CrmStore, webhookDispatcher?: WebhookDispatcher) {
+export function createCrmRoutes(
+  authService: AuthService,
+  crmStore: CrmStore,
+  webhookDispatcher?: WebhookDispatcher,
+  storageService?: StorageService,
+  billingStore?: BillingStore,
+  onAutomationEvent?: (workspaceId: string, trigger: string, payload: Record<string, unknown>) => void,
+) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
 
@@ -261,6 +275,18 @@ export function createCrmRoutes(authService: AuthService, crmStore: CrmStore, we
     }
   });
 
+  router.patch('/custom-fields/:id', requirePermission('workspace:manage'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const body = updateCustomFieldSchema.parse(await c.req.json());
+      const field = await crmStore.updateCustomField(workspace.id, c.req.param('id'), body);
+      if (!field) return c.json({ error: 'Custom field not found' }, 404);
+      return c.json({ field });
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
   router.delete('/custom-fields/:id', requirePermission('workspace:manage'), async c => {
     const { workspace } = c.get('auth');
     const ok = await crmStore.deleteCustomField(workspace.id, c.req.param('id'));
@@ -422,16 +448,26 @@ export function createCrmRoutes(authService: AuthService, crmStore: CrmStore, we
     const { workspace } = c.get('auth');
     const projectId = c.req.query('projectId');
     const customerId = c.req.query('customerId');
-    const all = await crmStore.listExpenses(workspace.id, { projectId, customerId });
+    const status = c.req.query('status') as ExpenseStatus | undefined;
+    const all = await crmStore.listExpenses(workspace.id, { projectId, customerId, status });
     const { items, meta } = applyListQuery(all, parseListQuery(c), {
-      searchFields: e => [e.title, e.reference, e.paymentMode, e.notes, e.currency],
+      searchFields: e => [e.title, e.vendor, e.reference, e.paymentMode, e.notes, e.currency, e.status],
       sortAccessors: {
         expenseDate: e => e.expenseDate,
         amountMinor: e => e.amountMinor,
         title: e => e.title,
+        vendor: e => e.vendor,
+        status: e => e.status,
       },
     });
     return c.json({ expenses: items, meta });
+  });
+
+  router.get('/expenses/:id', requirePermission('expenses:read'), async c => {
+    const { workspace } = c.get('auth');
+    const expense = await crmStore.getExpense(workspace.id, c.req.param('id'));
+    if (!expense) return c.json({ error: 'Expense not found' }, 404);
+    return c.json({ expense });
   });
 
   router.post('/expenses', requirePermission('expenses:write'), async c => {
@@ -439,10 +475,140 @@ export function createCrmRoutes(authService: AuthService, crmStore: CrmStore, we
       const { user, workspace } = c.get('auth');
       const body = createExpenseSchema.parse(await c.req.json());
       const expense = await crmStore.createExpense(workspace.id, user.id, body);
+      if (expense.status === 'submitted') {
+        onAutomationEvent?.(workspace.id, 'expense.submitted', expense as unknown as Record<string, unknown>);
+      }
       return c.json({ expense }, 201);
     } catch (err) {
       return handleCrmError(c, err);
     }
+  });
+
+  router.patch('/expenses/:id', requirePermission('expenses:write'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const body = updateExpenseSchema.parse(await c.req.json());
+      const expense = await crmStore.updateExpense(workspace.id, c.req.param('id'), body);
+      if (!expense) return c.json({ error: 'Expense not found' }, 404);
+      return c.json({ expense });
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.post('/expenses/:id/status', requirePermission('expenses:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = updateExpenseStatusSchema.parse(await c.req.json());
+      const expense = await crmStore.updateExpenseStatus(workspace.id, c.req.param('id'), user.id, body.status, body.rejectionReason);
+      if (!expense) return c.json({ error: 'Expense not found' }, 404);
+      if (body.status === 'submitted') {
+        onAutomationEvent?.(workspace.id, 'expense.submitted', expense as unknown as Record<string, unknown>);
+      } else if (body.status === 'approved') {
+        onAutomationEvent?.(workspace.id, 'expense.approved', expense as unknown as Record<string, unknown>);
+      }
+      return c.json({ expense });
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.post('/expenses/:id/receipt', requirePermission('expenses:write'), async c => {
+    if (!storageService) return c.json({ error: 'File storage unavailable' }, 503);
+    const { workspace } = c.get('auth');
+    const exp = await crmStore.getExpense(workspace.id, c.req.param('id'));
+    if (!exp) return c.json({ error: 'Expense not found' }, 404);
+    try {
+      let fileName = 'receipt.pdf';
+      let mimeType = 'application/pdf';
+      let bytes: Uint8Array;
+      const ct = (c.req.header('content-type') || '').toLowerCase();
+      if (ct.includes('multipart/form-data')) {
+        const form = await c.req.formData();
+        const file = form.get('file');
+        if (!(file instanceof File)) return c.json({ error: 'Receipt file is required in "file" field' }, 400);
+        fileName = file.name.replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 140) || 'receipt.bin';
+        mimeType = file.type || 'application/octet-stream';
+        bytes = new Uint8Array(await file.arrayBuffer());
+      } else {
+        const raw = (await c.req.json().catch(() => null)) as { fileName?: string; mimeType?: string; dataBase64?: string } | null;
+        if (!raw?.dataBase64) return c.json({ error: 'Provide multipart "file" or JSON "dataBase64"' }, 400);
+        fileName = (raw.fileName || 'receipt.png').replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 140);
+        mimeType = raw.mimeType || 'image/png';
+        const cleaned = raw.dataBase64.replace(/^data:[^;]+;base64,/, '');
+        bytes = new Uint8Array(Buffer.from(cleaned, 'base64'));
+      }
+      if (bytes.byteLength === 0 || bytes.byteLength > 10 * 1024 * 1024) {
+        return c.json({ error: 'Receipt must be between 1 byte and 10 MB' }, 400);
+      }
+      const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'application/pdf'];
+      if (!allowed.includes(mimeType.split(';')[0]!.trim().toLowerCase())) {
+        return c.json({ error: 'Receipts must be PNG, JPEG, WebP, GIF, or PDF' }, 400);
+      }
+      const storageKey = `expense-receipts/${workspace.id}/${exp.id}-${randomUUID()}`;
+      await storageService.putObject(storageKey, bytes, mimeType);
+      const updated = await crmStore.attachExpenseReceipt(workspace.id, exp.id, { fileName, storageKey, mimeType });
+      return c.json({ expense: updated });
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.get('/expenses/:id/receipt', requirePermission('expenses:read'), async c => {
+    if (!storageService) return c.json({ error: 'File storage unavailable' }, 503);
+    const { workspace } = c.get('auth');
+    const meta = await crmStore.getExpenseReceiptMeta(workspace.id, c.req.param('id'));
+    if (!meta) return c.json({ error: 'Receipt not found' }, 404);
+    const bytes = await storageService.getObject(meta.storageKey);
+    if (!bytes) return c.json({ error: 'Receipt file missing in storage' }, 404);
+    const body = new Uint8Array(bytes.byteLength);
+    body.set(bytes);
+    return new Response(body, {
+      status: 200,
+      headers: {
+        'Content-Type': meta.mimeType,
+        'Content-Disposition': `inline; filename="${meta.fileName}"`,
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  });
+
+  router.post('/expenses/:id/convert-to-invoice', requirePermission('invoices:write'), async c => {
+    if (!billingStore) return c.json({ error: 'Billing store unavailable' }, 503);
+    const { user, workspace } = c.get('auth');
+    const exp = await crmStore.getExpense(workspace.id, c.req.param('id'));
+    if (!exp) return c.json({ error: 'Expense not found' }, 404);
+    if (!exp.isBillable) return c.json({ error: 'Only billable expenses can be converted to an invoice' }, 400);
+    if (exp.billedInvoiceId) return c.json({ error: 'This expense has already been billed on an invoice' }, 409);
+    if (!exp.customerId) return c.json({ error: 'Assign a customer to this expense before converting to an invoice' }, 400);
+
+    const markedUpMinor = exp.markupBps > 0 ? Math.round((exp.amountMinor * (10_000 + exp.markupBps)) / 10_000) : exp.amountMinor;
+    const today = new Date().toISOString().slice(0, 10);
+    const due = new Date(Date.now() + 14 * 86400 * 1000).toISOString().slice(0, 10);
+    const invoice = await billingStore.createInvoice(workspace.id, user.id, {
+      customerId: exp.customerId,
+      projectId: exp.projectId,
+      issueDate: today,
+      dueDate: due,
+      currency: exp.currency,
+      status: 'draft',
+      notes: exp.vendor ? `Rebilled expense from ${exp.vendor} (${exp.expenseDate})` : `Rebilled expense (${exp.expenseDate})`,
+      items: [
+        {
+          name: exp.title,
+          description: [exp.vendor ? `Vendor: ${exp.vendor}` : '', exp.reference ? `Ref: ${exp.reference}` : '', exp.notes].filter(Boolean).join(' · '),
+          quantity: 1,
+          unit: 'expense',
+          unitPriceMinor: markedUpMinor,
+          discountBps: 0,
+          taxRateIds: [],
+          isOptional: false,
+          isSelected: true,
+        },
+      ],
+    });
+    const updated = await crmStore.updateExpense(workspace.id, exp.id, { billedInvoiceId: invoice.id });
+    return c.json({ invoice, expense: updated }, 201);
   });
 
   router.delete('/expenses/:id', requirePermission('expenses:write'), async c => {

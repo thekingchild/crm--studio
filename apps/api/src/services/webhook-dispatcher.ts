@@ -28,6 +28,7 @@ export interface WebhookDispatcherOptions {
 export class WebhookDispatcher {
   private readonly requireHttps: boolean;
   private readonly queueDispatcher?: WebhookQueueDispatcher;
+  private readonly listeners: Array<(workspaceId: string, eventType: string, data: Record<string, unknown>) => Promise<void> | void> = [];
 
   constructor(
     private readonly store: PlatformStore,
@@ -38,7 +39,20 @@ export class WebhookDispatcher {
     this.queueDispatcher = opts.queueDispatcher;
   }
 
+  onEvent(listener: (workspaceId: string, eventType: string, data: Record<string, unknown>) => Promise<void> | void) {
+    this.listeners.push(listener);
+  }
+
   async emit(workspaceId: string, eventType: WebhookEventType | string, data: Record<string, unknown>): Promise<WebhookDeliveryDto[]> {
+    if (!data.__fromAutomation && this.listeners.length > 0) {
+      for (const listener of this.listeners) {
+        try {
+          await listener(workspaceId, String(eventType), data);
+        } catch {
+          // Listeners must never break primary request flow
+        }
+      }
+    }
     const endpoints = await this.store.listActiveWebhookEndpointsForEvent(workspaceId, eventType);
     if (endpoints.length === 0) return [];
 

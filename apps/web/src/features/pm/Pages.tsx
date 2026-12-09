@@ -7,6 +7,7 @@ import {
   Building2,
   Check,
   CheckCircle2,
+  Code2,
   CreditCard,
   Database,
   DatabaseBackup,
@@ -24,11 +25,13 @@ import {
   RotateCcw,
   Shield,
   ShieldCheck,
+  SlidersHorizontal,
   Star,
   Sun,
   UserPlus,
   Users,
   Webhook,
+  Zap,
 } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react';
 import { CURRENCY_META, type WorkspaceBootstrapPayload } from '@crm-studio/shared';
@@ -58,6 +61,9 @@ const NotificationSettingsSection = lazy(() =>
 const PaymentSettingsSection = lazy(() => import('../payments/PaymentSettingsSection.js').then(m => ({ default: m.PaymentSettingsSection })));
 const DataTransferSection = lazy(() => import('../platform/DataTransferSection.js').then(m => ({ default: m.DataTransferSection })));
 const DeveloperSettingsSection = lazy(() => import('../platform/DeveloperSettingsSection.js').then(m => ({ default: m.DeveloperSettingsSection })));
+const CustomFieldsSettingsSection = lazy(() => import('../platform/CustomFieldsSettingsSection.js').then(m => ({ default: m.CustomFieldsSettingsSection })));
+const AutomationsSettingsSection = lazy(() => import('../platform/AutomationsSettingsSection.js').then(m => ({ default: m.AutomationsSettingsSection })));
+const CustomCodeSettingsSection = lazy(() => import('../platform/CustomCodeSettingsSection.js').then(m => ({ default: m.CustomCodeSettingsSection })));
 const PerfexMigrationSection = lazy(() => import('../platform/PerfexMigrationSection.js').then(m => ({ default: m.PerfexMigrationSection })));
 const RolesSettingsSection = lazy(() => import('../auth/RolesSettingsSection.js').then(m => ({ default: m.RolesSettingsSection })));
 const SecurityAccessSettingsSection = lazy(() =>
@@ -734,6 +740,9 @@ export type SettingsSectionKey =
   | 'billing'
   | 'integrations'
   | 'notifications'
+  | 'custom_fields'
+  | 'automations'
+  | 'custom_code'
   | 'developer'
   | 'backup'
   | 'data'
@@ -748,6 +757,9 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionKey>([
   'billing',
   'integrations',
   'notifications',
+  'custom_fields',
+  'automations',
+  'custom_code',
   'developer',
   'backup',
   'data',
@@ -922,6 +934,16 @@ export function SettingsPage({
         </button>
         <button type="button" className={`sitem ${sec === 'notifications' ? 'on' : ''}`} onClick={() => setSec('notifications')}>
           <Bell size={15} /> Email &amp; WhatsApp
+        </button>
+        <div className="gh">Customization &amp; Automation</div>
+        <button type="button" className={`sitem ${sec === 'custom_fields' ? 'on' : ''}`} onClick={() => setSec('custom_fields')}>
+          <SlidersHorizontal size={15} /> Custom Fields
+        </button>
+        <button type="button" className={`sitem ${sec === 'automations' ? 'on' : ''}`} onClick={() => setSec('automations')}>
+          <Zap size={15} /> Automations
+        </button>
+        <button type="button" className={`sitem ${sec === 'custom_code' ? 'on' : ''}`} onClick={() => setSec('custom_code')}>
+          <Code2 size={15} /> Custom CSS &amp; JS
         </button>
         <div className="gh">Developer &amp; Backup</div>
         <button type="button" className={`sitem ${sec === 'developer' ? 'on' : ''}`} onClick={() => setSec('developer')}>
@@ -1172,6 +1194,12 @@ export function SettingsPage({
             {sec === 'integrations' && <PaymentSettingsSection />}
 
             {sec === 'notifications' && <NotificationSettingsSection />}
+
+            {sec === 'custom_fields' && <CustomFieldsSettingsSection />}
+
+            {sec === 'automations' && <AutomationsSettingsSection />}
+
+            {sec === 'custom_code' && <CustomCodeSettingsSection />}
 
             {sec === 'developer' && <DeveloperSettingsSection />}
 

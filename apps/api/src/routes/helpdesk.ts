@@ -4,21 +4,27 @@ import {
   createCannedReplySchema,
   createKbArticleSchema,
   createKbCategorySchema,
+  createSlaContractSchema,
+  createSlaPolicySchema,
   createStaffTicketReplySchema,
   createStaffTicketSchema,
   createTicketDepartmentSchema,
   createTicketLinkedTaskSchema,
   emailPipeInboundSchema,
+  PORTAL_TICKET_PRIORITIES,
   PORTAL_TICKET_STATUSES,
   updateCannedReplySchema,
   updateKbArticleSchema,
   updateKbCategorySchema,
+  updateSlaContractSchema,
+  updateSlaPolicySchema,
   updateStaffTicketSchema,
   updateTicketDepartmentSchema,
   upsertEmailPipingConfigSchema,
   voteKbArticleSchema,
   type KbArticleStatus,
   type KbVisibility,
+  type PortalTicketPriority,
   type PortalTicketStatus,
 } from '@crm-studio/shared';
 import { sha256Hex } from '../lib/crypto.js';
@@ -105,6 +111,7 @@ export function createHelpdeskRoutes(
   helpdeskStore: HelpdeskStore,
   notificationService?: NotificationService,
   webhookDispatcher?: WebhookDispatcher,
+  onAutomationEvent?: (workspaceId: string, trigger: string, payload: Record<string, unknown>) => Promise<void> | void,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
@@ -138,6 +145,94 @@ export function createHelpdeskRoutes(
     const deleted = await helpdeskStore.deleteDepartment(workspace.id, c.req.param('id'));
     if (!deleted) return c.json({ error: 'Department not found' }, 404);
     return c.json({ ok: true });
+  });
+
+  // ---- SLA Policies (Tiers) ----
+  router.get('/tickets/sla-policies', requirePermission('tickets:read'), async c => {
+    const { workspace } = c.get('auth');
+    const policies = await helpdeskStore.listSlaPolicies(workspace.id);
+    return c.json({ policies });
+  });
+
+  router.post('/tickets/sla-policies', requirePermission('tickets:write'), async c => {
+    const parsed = createSlaPolicySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid SLA policy' }, 400);
+    const { workspace } = c.get('auth');
+    const policy = await helpdeskStore.createSlaPolicy(workspace.id, parsed.data);
+    return c.json({ policy }, 201);
+  });
+
+  router.patch('/tickets/sla-policies/:id', requirePermission('tickets:write'), async c => {
+    const parsed = updateSlaPolicySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid SLA policy update' }, 400);
+    const { workspace } = c.get('auth');
+    const policy = await helpdeskStore.updateSlaPolicy(workspace.id, c.req.param('id'), parsed.data);
+    if (!policy) return c.json({ error: 'SLA policy not found' }, 404);
+    return c.json({ policy });
+  });
+
+  router.delete('/tickets/sla-policies/:id', requirePermission('tickets:write'), async c => {
+    const { workspace } = c.get('auth');
+    try {
+      const deleted = await helpdeskStore.deleteSlaPolicy(workspace.id, c.req.param('id'));
+      if (!deleted) return c.json({ error: 'SLA policy not found' }, 404);
+      return c.json({ ok: true });
+    } catch (err) {
+      return handleHelpdeskError(c, err);
+    }
+  });
+
+  // ---- Customer & Contact SLA Contracts ----
+  router.get('/tickets/sla-contracts', requirePermission('tickets:read'), async c => {
+    const { workspace } = c.get('auth');
+    const contracts = await helpdeskStore.listSlaContracts(workspace.id, {
+      customerId: c.req.query('customerId') || undefined,
+      status: c.req.query('status') || undefined,
+    });
+    return c.json({ contracts });
+  });
+
+  router.post('/tickets/sla-contracts', requirePermission('tickets:write'), async c => {
+    const parsed = createSlaContractSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid SLA contract' }, 400);
+    const { workspace } = c.get('auth');
+    try {
+      const contract = await helpdeskStore.createSlaContract(workspace.id, parsed.data);
+      return c.json({ contract }, 201);
+    } catch (err) {
+      return handleHelpdeskError(c, err);
+    }
+  });
+
+  router.patch('/tickets/sla-contracts/:id', requirePermission('tickets:write'), async c => {
+    const parsed = updateSlaContractSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid SLA contract update' }, 400);
+    const { workspace } = c.get('auth');
+    try {
+      const contract = await helpdeskStore.updateSlaContract(workspace.id, c.req.param('id'), parsed.data);
+      if (!contract) return c.json({ error: 'SLA contract not found' }, 404);
+      return c.json({ contract });
+    } catch (err) {
+      return handleHelpdeskError(c, err);
+    }
+  });
+
+  router.delete('/tickets/sla-contracts/:id', requirePermission('tickets:write'), async c => {
+    const { workspace } = c.get('auth');
+    const deleted = await helpdeskStore.deleteSlaContract(workspace.id, c.req.param('id'));
+    if (!deleted) return c.json({ error: 'SLA contract not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  router.get('/tickets/sla-preview', requirePermission('tickets:read'), async c => {
+    const customerId = c.req.query('customerId');
+    if (!customerId) return c.json({ error: 'customerId is required' }, 400);
+    const contactId = c.req.query('contactId') || null;
+    const rawPriority = c.req.query('priority') || 'medium';
+    const priority = PORTAL_TICKET_PRIORITIES.includes(rawPriority as PortalTicketPriority) ? (rawPriority as PortalTicketPriority) : 'medium';
+    const { workspace } = c.get('auth');
+    const preview = await helpdeskStore.previewSlaEntitlement(workspace.id, customerId, contactId, priority);
+    return c.json({ preview });
   });
 
   // ---- Canned Replies ----
@@ -224,6 +319,7 @@ export function createHelpdeskRoutes(
         ticketSubject: ticket.subject,
         customerId: ticket.customerId,
         contactId: ticket.contactId,
+        slaTier: ticket.slaTierName || 'Standard',
       });
     }
     await webhookDispatcher?.emit(workspace.id, 'ticket.created', {
@@ -231,7 +327,11 @@ export function createHelpdeskRoutes(
       ticketNumber: ticket.ticketNumber,
       subject: ticket.subject,
       customerId: ticket.customerId,
+      customerName: ticket.customerName,
+      department: ticket.department,
       priority: ticket.priority,
+      slaTierName: ticket.slaTierName || 'Standard',
+      slaCoverage: ticket.slaCoverage || 'none',
     });
     return c.json({ ticket }, 201);
   });
@@ -249,6 +349,17 @@ export function createHelpdeskRoutes(
     const { workspace } = c.get('auth');
     const ticket = await helpdeskStore.updateTicket(workspace.id, c.req.param('id'), parsed.data);
     if (!ticket) return c.json({ error: 'Ticket not found' }, 404);
+    if (parsed.data.status === 'closed') {
+      await onAutomationEvent?.(workspace.id, 'ticket.closed', {
+        ticket_id: ticket.id,
+        ticket_number: ticket.ticketNumber,
+        ticket_subject: ticket.subject,
+        customer_id: ticket.customerId,
+        customer_name: ticket.customerName,
+        priority: ticket.priority,
+        sla_tier: ticket.slaTierName || 'Standard',
+      });
+    }
     return c.json({ ticket });
   });
 
@@ -295,9 +406,16 @@ export function createHelpdeskRoutes(
       }
     }
 
+    const ticketAfterReply = !parsed.data.isInternal ? await helpdeskStore.getTicket(workspace.id, c.req.param('id')) : null;
     await webhookDispatcher?.emit(workspace.id, 'ticket.replied', {
       ticketId: c.req.param('id'),
+      ticketNumber: ticketAfterReply?.ticketNumber,
+      subject: ticketAfterReply?.subject,
+      customerId: ticketAfterReply?.customerId,
+      customerName: ticketAfterReply?.customerName,
+      priority: ticketAfterReply?.priority,
       replyId: reply.id,
+      replyBody: parsed.data.body,
       authorType: reply.authorType,
       isInternal: parsed.data.isInternal,
     });

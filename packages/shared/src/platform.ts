@@ -379,3 +379,64 @@ export interface MigrationJobDto {
   createdAt: string;
   updatedAt: string;
 }
+
+// ============================================================================
+// Workspace Custom CSS & Custom JS Injection Settings
+// ============================================================================
+
+export interface WorkspaceCustomCodeDto {
+  enabled: boolean;
+  workspaceCss: string;
+  workspaceJs: string;
+  workspaceJsEnabled: boolean;
+  portalCss: string;
+  portalJs: string;
+  portalJsEnabled: boolean;
+  publicCss: string;
+  publicJs: string;
+  publicJsEnabled: boolean;
+  updatedAt?: string;
+}
+
+export const DEFAULT_WORKSPACE_CUSTOM_CODE: WorkspaceCustomCodeDto = {
+  enabled: false,
+  workspaceCss: '',
+  workspaceJs: '',
+  workspaceJsEnabled: false,
+  portalCss: '',
+  portalJs: '',
+  portalJsEnabled: false,
+  publicCss: '',
+  publicJs: '',
+  publicJsEnabled: false,
+};
+
+export const updateWorkspaceCustomCodeSchema = z.object({
+  enabled: z.boolean().optional(),
+  workspaceCss: z.string().max(100_000).optional(),
+  workspaceJs: z.string().max(100_000).optional(),
+  workspaceJsEnabled: z.boolean().optional(),
+  portalCss: z.string().max(100_000).optional(),
+  portalJs: z.string().max(100_000).optional(),
+  portalJsEnabled: z.boolean().optional(),
+  publicCss: z.string().max(100_000).optional(),
+  publicJs: z.string().max(100_000).optional(),
+  publicJsEnabled: z.boolean().optional(),
+});
+
+export function normalizeWorkspaceCustomCode(raw?: Record<string, unknown> | null): WorkspaceCustomCodeDto {
+  const s = raw && typeof raw === 'object' ? raw : {};
+  return {
+    enabled: Boolean(s.enabled),
+    workspaceCss: typeof s.workspaceCss === 'string' ? s.workspaceCss : '',
+    workspaceJs: typeof s.workspaceJs === 'string' ? s.workspaceJs : '',
+    workspaceJsEnabled: Boolean(s.workspaceJsEnabled),
+    portalCss: typeof s.portalCss === 'string' ? s.portalCss : '',
+    portalJs: typeof s.portalJs === 'string' ? s.portalJs : '',
+    portalJsEnabled: Boolean(s.portalJsEnabled),
+    publicCss: typeof s.publicCss === 'string' ? s.publicCss : '',
+    publicJs: typeof s.publicJs === 'string' ? s.publicJs : '',
+    publicJsEnabled: Boolean(s.publicJsEnabled),
+    updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : undefined,
+  };
+}

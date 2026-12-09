@@ -1,6 +1,8 @@
 import {
+  DEFAULT_NOTIFICATION_TEMPLATES,
   formatMoney,
   getSampleNotificationVariables,
+  renderBrandedEmailHtml,
   renderNotificationTemplate,
   type EmailProviderConfigDto,
   type EmailProviderType,
@@ -272,6 +274,103 @@ export class NotificationService {
     });
   }
 
+  async resetTemplate(
+    workspaceId: string,
+    eventType: NotificationEventType,
+    channel: NotificationChannel,
+  ): Promise<NotificationTemplateDto | null> {
+    const seed = DEFAULT_NOTIFICATION_TEMPLATES.find(t => t.eventType === eventType && t.channel === channel);
+    if (!seed) return null;
+    return this.store.upsertTemplate(workspaceId, {
+      ...seed,
+      isActive: true,
+    });
+  }
+
+  async resetAllTemplates(workspaceId: string): Promise<NotificationTemplateDto[]> {
+    const out: NotificationTemplateDto[] = [];
+    for (const seed of DEFAULT_NOTIFICATION_TEMPLATES) {
+      out.push(await this.store.upsertTemplate(workspaceId, { ...seed, isActive: true }));
+    }
+    return out;
+  }
+
+  private async getWorkspaceBranding(workspaceId: string): Promise<{
+    workspaceName: string;
+    brandColor: string;
+    logoUrl: string | null;
+    companyAddress: string;
+  }> {
+    const [boot, branding] = await Promise.all([
+      this.deps.pmStore ? this.deps.pmStore.getBootstrap(workspaceId, '').catch(() => null) : Promise.resolve(null),
+      this.deps.billingStore ? this.deps.billingStore.getBillingBranding(workspaceId).catch(() => null) : Promise.resolve(null),
+    ]);
+    return {
+      workspaceName: boot?.workspace.name || this.env.APP_NAME,
+      brandColor: branding?.brandColor || boot?.workspace.brandColor || '#4b5bd6',
+      logoUrl: branding?.logoUrl || null,
+      companyAddress: branding?.companyAddress || '',
+    };
+  }
+
+  private getEmailBadgeMeta(eventType: NotificationEventType): { badgeText: string; badgeTone: 'accent' | 'green' | 'amber' | 'red' } {
+    switch (eventType) {
+      case 'invoice.sent':
+        return { badgeText: 'Invoice', badgeTone: 'accent' };
+      case 'invoice.overdue':
+        return { badgeText: 'Payment Reminder', badgeTone: 'amber' };
+      case 'estimate.sent':
+        return { badgeText: 'Estimate', badgeTone: 'accent' };
+      case 'proposal.sent':
+        return { badgeText: 'Proposal', badgeTone: 'accent' };
+      case 'credit_note.sent':
+        return { badgeText: 'Credit Note', badgeTone: 'green' };
+      case 'contract.sent':
+        return { badgeText: 'Contract & Signature', badgeTone: 'accent' };
+      case 'payment.receipt':
+        return { badgeText: 'Payment Confirmed', badgeTone: 'green' };
+      case 'ticket.created':
+      case 'ticket.replied':
+        return { badgeText: 'Support Helpdesk', badgeTone: 'accent' };
+      case 'ticket.sla_warning':
+        return { badgeText: 'SLA Warning', badgeTone: 'amber' };
+      case 'ticket.sla_breached':
+        return { badgeText: 'SLA Escalation', badgeTone: 'red' };
+      case 'expense.approved':
+        return { badgeText: 'Expense Update', badgeTone: 'green' };
+      case 'portal.magic_link':
+      case 'auth.password_reset':
+      case 'auth.staff_invite':
+        return { badgeText: 'Account Security', badgeTone: 'accent' };
+      default:
+        return { badgeText: 'Notification', badgeTone: 'accent' };
+    }
+  }
+
+  private async wrapBrandedEmail(
+    workspaceId: string,
+    opts: { eventType: NotificationEventType; subject: string; bodyHtml: string; preheader?: string },
+  ): Promise<string> {
+    const trimmed = opts.bodyHtml.trim();
+    if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) {
+      return trimmed;
+    }
+    const branding = await this.getWorkspaceBranding(workspaceId);
+    const badge = this.getEmailBadgeMeta(opts.eventType);
+    return renderBrandedEmailHtml({
+      workspaceName: branding.workspaceName,
+      brandColor: branding.brandColor,
+      logoUrl: branding.logoUrl,
+      companyAddress: branding.companyAddress,
+      preheader: opts.preheader || opts.subject,
+      badgeText: badge.badgeText,
+      badgeTone: badge.badgeTone,
+      headline: opts.subject,
+      bodyHtml: trimmed,
+      footerNote: `Sent automatically by ${branding.workspaceName}.`,
+    });
+  }
+
   /**
    * Sends a transactional system email (e.g., password reset, staff invite, portal magic link)
    * using the workspace's configured email provider and records a full delivery audit entry.
@@ -291,7 +390,13 @@ export class NotificationService {
   ): Promise<NotificationDeliveryLogDto> {
     const emailCfg = await this.getDecryptedEmailConfig(workspaceId);
     const providerName = emailCfg?.provider ?? 'smtp';
-    const safeHtml = sanitizeHtml(input.html);
+    const safeInnerHtml = sanitizeHtml(input.html);
+    const wrappedHtml = await this.wrapBrandedEmail(workspaceId, {
+      eventType: input.eventType,
+      subject: input.subject,
+      bodyHtml: safeInnerHtml,
+      preheader: input.text.slice(0, 140),
+    });
     const created = await this.store.createDeliveryLog({
       workspaceId,
       customerId: input.customerId ?? null,
@@ -310,7 +415,7 @@ export class NotificationService {
       payloadJson: {
         to: input.to.trim(),
         subject: input.subject,
-        html: safeHtml,
+        html: wrappedHtml,
         text: input.text,
       },
       metadataJson: { eventType: input.eventType, transactional: true },
@@ -342,16 +447,28 @@ export class NotificationService {
       variables?: Record<string, string>;
     },
   ) {
-    const boot = this.deps.pmStore ? await this.deps.pmStore.getBootstrap(workspaceId, '').catch(() => null) : null;
-    const sample = { ...getSampleNotificationVariables(boot?.workspace.name || this.env.APP_NAME), ...(input.variables ?? {}) };
+    const branding = await this.getWorkspaceBranding(workspaceId);
+    const sample = { ...getSampleNotificationVariables(branding.workspaceName), ...(input.variables ?? {}) };
     const existing = await this.store.getTemplate(workspaceId, input.eventType, input.channel);
     const subjTpl = input.subject || existing?.subject || '';
     const htmlTpl = input.bodyHtml || existing?.bodyHtml || '';
     const textTpl = input.bodyText || existing?.bodyText || '';
+    const renderedSubject = renderNotificationTemplate(subjTpl, sample);
+    const renderedInnerHtml = sanitizeHtml(renderNotificationTemplate(htmlTpl, sample));
+    const renderedText = renderNotificationTemplate(textTpl, sample);
+    const bodyHtml =
+      input.channel === 'email'
+        ? await this.wrapBrandedEmail(workspaceId, {
+            eventType: input.eventType,
+            subject: renderedSubject || branding.workspaceName,
+            bodyHtml: renderedInnerHtml,
+            preheader: renderedText.slice(0, 140),
+          })
+        : renderedInnerHtml;
     return {
-      subject: renderNotificationTemplate(subjTpl, sample),
-      bodyHtml: renderNotificationTemplate(htmlTpl, sample),
-      bodyText: renderNotificationTemplate(textTpl, sample),
+      subject: renderedSubject,
+      bodyHtml,
+      bodyText: renderedText,
       variables: sample,
     };
   }
@@ -415,9 +532,15 @@ export class NotificationService {
         const providerName = emailCfg?.provider ?? 'smtp';
         const subject = renderNotificationTemplate(template?.subject || `Update from ${this.env.APP_NAME}`, input.variables);
         const rawHtml = sanitizeHtml(renderNotificationTemplate(template?.bodyHtml || '<p>{{document_title}}</p>', input.variables));
-        const html = input.customMessage ? `<p>${escapeHtmlText(input.customMessage)}</p>${rawHtml}` : rawHtml;
+        const innerHtml = input.customMessage ? `<p>${escapeHtmlText(input.customMessage)}</p>${rawHtml}` : rawHtml;
         const rawText = renderNotificationTemplate(template?.bodyText || subject, input.variables);
         const text = input.customMessage ? `${input.customMessage}\n\n${rawText}` : rawText;
+        const html = await this.wrapBrandedEmail(input.workspaceId, {
+          eventType: input.eventType,
+          subject,
+          bodyHtml: innerHtml,
+          preheader: text.slice(0, 140),
+        });
         const shouldAttach = input.attachPdf ?? template?.attachPdf ?? false;
         const attachment = shouldAttach ? input.attachment : null;
 
@@ -1207,6 +1330,7 @@ export class NotificationService {
       customerId: string;
       contactId?: string | null;
       replyBody?: string;
+      slaTier?: string;
     },
   ): Promise<NotificationDeliveryLogDto[]> {
     const channels = await this.resolveActiveChannels(workspaceId);
@@ -1231,6 +1355,7 @@ export class NotificationService {
         ticket_number: info.ticketNumber,
         ticket_subject: info.ticketSubject,
         reply_body: info.replyBody ?? '',
+        sla_tier: info.slaTier ?? 'Standard',
         public_url: publicUrl,
       },
     });

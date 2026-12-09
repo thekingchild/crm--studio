@@ -151,6 +151,16 @@ export interface PmStore {
 
   markNotificationRead(workspaceId: string, userId: string, notificationId: string): Promise<boolean>;
   markAllNotificationsRead(workspaceId: string, userId: string): Promise<void>;
+  createNotification(input: {
+    workspaceId: string;
+    recipientId: string;
+    actorId?: string | null;
+    kind: string;
+    title: string;
+    body?: string;
+    entityType?: string | null;
+    entityId?: string | null;
+  }): Promise<void>;
 }
 
 function slugify(input: string): string {
@@ -897,6 +907,28 @@ export class DrizzlePmStore implements PmStore {
       .set({ isRead: true, readAt: new Date() })
       .where(and(eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, userId)));
   }
+
+  async createNotification(input: {
+    workspaceId: string;
+    recipientId: string;
+    actorId?: string | null;
+    kind: string;
+    title: string;
+    body?: string;
+    entityType?: string | null;
+    entityId?: string | null;
+  }): Promise<void> {
+    await this.db.insert(notifications).values({
+      workspaceId: input.workspaceId,
+      recipientId: input.recipientId,
+      type: input.kind,
+      title: input.title,
+      body: input.body ?? '',
+      entityType: input.entityType ?? null,
+      entityId: input.entityId ?? null,
+      isRead: false,
+    });
+  }
 }
 
 /** In-memory PmStore for fast deterministic API & RBAC tests without a live PostgreSQL server. */
@@ -1300,5 +1332,29 @@ export class MemoryPmStore implements PmStore {
     for (const n of this.notifsList) {
       if (n.workspaceId === workspaceId && n.recipientId === userId) n.isRead = true;
     }
+  }
+
+  async createNotification(input: {
+    workspaceId: string;
+    recipientId: string;
+    actorId?: string | null;
+    kind: string;
+    title: string;
+    body?: string;
+    entityType?: string | null;
+    entityId?: string | null;
+  }): Promise<void> {
+    this.notifsList.unshift({
+      id: randomUUID(),
+      workspaceId: input.workspaceId,
+      recipientId: input.recipientId,
+      type: input.kind,
+      title: input.title,
+      body: input.body ?? '',
+      entityType: input.entityType ?? null,
+      entityId: input.entityId ?? null,
+      isRead: false,
+      createdAt: new Date().toISOString(),
+    });
   }
 }

@@ -1,5 +1,5 @@
 import { bigint, boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import type { PerfexReconciliationReport, PerfexTableSummary } from '@crm-studio/shared';
+import type { AutomationAction, AutomationCondition, PerfexReconciliationReport, PerfexTableSummary } from '@crm-studio/shared';
 import { users, workspaces } from './core.js';
 
 export const apiKeys = pgTable(
@@ -185,6 +185,51 @@ export const backupRuns = pgTable(
   table => [index('backup_runs_workspace_idx').on(table.workspaceId), index('backup_runs_created_idx').on(table.workspaceId, table.createdAt)],
 );
 
+export const automationRules = pgTable(
+  'automation_rules',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description').default('').notNull(),
+    trigger: text('trigger').notNull(),
+    conditionsJson: jsonb('conditions_json').$type<AutomationCondition[]>().default([]).notNull(),
+    actionsJson: jsonb('actions_json').$type<AutomationAction[]>().default([]).notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+    runCount: integer('run_count').default(0).notNull(),
+    lastRunAt: timestamp('last_run_at', { withTimezone: true }),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [index('automation_rules_workspace_idx').on(table.workspaceId), index('automation_rules_trigger_idx').on(table.workspaceId, table.trigger)],
+);
+
+export const automationRuns = pgTable(
+  'automation_runs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    ruleId: uuid('rule_id')
+      .notNull()
+      .references(() => automationRules.id, { onDelete: 'cascade' }),
+    ruleName: text('rule_name').notNull(),
+    trigger: text('trigger').notNull(),
+    status: text('status').default('succeeded').notNull(), // succeeded | failed | skipped
+    actionsExecuted: integer('actions_executed').default(0).notNull(),
+    payloadSummaryJson: jsonb('payload_summary_json').$type<Record<string, unknown>>().default({}).notNull(),
+    errorMessage: text('error_message'),
+    executedAt: timestamp('executed_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [index('automation_runs_workspace_idx').on(table.workspaceId), index('automation_runs_rule_idx').on(table.ruleId)],
+);
+
+export type AutomationRuleRecord = typeof automationRules.$inferSelect;
+export type AutomationRunRecord = typeof automationRuns.$inferSelect;
 export type BackupRunRecord = typeof backupRuns.$inferSelect;
 export type ApiKeyRecord = typeof apiKeys.$inferSelect;
 export type IdempotencyKeyRecord = typeof idempotencyKeys.$inferSelect;
