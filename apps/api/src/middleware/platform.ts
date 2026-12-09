@@ -4,6 +4,7 @@ import { RateLimiterMemory, RateLimiterRedis, RateLimiterRes } from 'rate-limite
 import { sha256Hex } from '../lib/crypto.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { PlatformStore } from '../services/platform-store.js';
+import type { PortalService } from '../services/portal-service.js';
 
 export interface RateLimiterOptions {
   redis?: Redis;
@@ -115,11 +116,19 @@ export function createRateLimitMiddleware(authService: AuthService, opts: RateLi
   });
 }
 
+const IDEMPOTENCY_EXCLUDED_PREFIXES = [
+  '/api/v1/auth/',
+  '/api/v1/portal/auth/',
+  '/api/v1/api-keys',
+  '/api/v1/members/invite',
+  '/api/v1/webhooks/endpoints',
+];
+
 /**
  * Idempotency-Key middleware for mutating /api/v1/* endpoints (POST/PUT/PATCH).
- * Replays stored JSON responses for identical key+method+path+body; rejects body conflicts with 409.
+ * Replays stored JSON responses for identical actor+key+method+path+body; rejects body conflicts with 409.
  */
-export function createIdempotencyMiddleware(platformStore: PlatformStore, authService: AuthService) {
+export function createIdempotencyMiddleware(platformStore: PlatformStore, authService: AuthService, portalService?: PortalService) {
   return createMiddleware(async (c, next) => {
     const method = c.req.method.toUpperCase();
     if (!['POST', 'PUT', 'PATCH'].includes(method)) {
@@ -133,30 +142,66 @@ export function createIdempotencyMiddleware(platformStore: PlatformStore, authSe
       return;
     }
 
-    // Scope idempotency per workspace if authenticated, otherwise per anonymous namespace
+    const reqPath = c.req.path;
+    if (IDEMPOTENCY_EXCLUDED_PREFIXES.some(prefix => reqPath === prefix || reqPath.startsWith(prefix))) {
+      await next();
+      return;
+    }
+
+    // Scope idempotency strictly per (workspace, authenticated actor identity, role/scope)
     const authHeader = c.req.header('authorization');
     const apiKeyHeader = c.req.header('x-api-key');
     const cookieHeader = c.req.header('cookie') || '';
-    const sessionCookieMatch = cookieHeader.match(/(?:^|;\s*)crm_studio_session=([^;]+)/);
-    const token = apiKeyHeader?.trim() || (authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '') || sessionCookieMatch?.[1] || '';
+    const staffCookieMatch = cookieHeader.match(/(?:^|;\s*)crm_studio_session=([^;]+)/);
+    const portalCookieMatch = cookieHeader.match(/(?:^|;\s*)crm_studio_portal_session=([^;]+)/);
+    const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const staffOrApiToken = apiKeyHeader?.trim() || bearerToken || staffCookieMatch?.[1] || '';
 
-    let workspaceId = 'global';
-    if (token.startsWith('crm_live_')) {
-      const resolved = await authService.resolveApiKeySession(token);
-      if (resolved) workspaceId = resolved.session.workspace.id;
-    } else if (token) {
-      const resolved = await authService.resolveSession(token);
-      if (resolved) workspaceId = resolved.workspace.id;
+    let workspaceId: string | null = null;
+    let actorScope: string | null = null;
+
+    if (staffOrApiToken.startsWith('crm_live_')) {
+      const resolved = await authService.resolveApiKeySession(staffOrApiToken);
+      if (resolved) {
+        workspaceId = resolved.session.workspace.id;
+        actorScope = `api_key:${resolved.apiKey.id}`;
+      }
+    } else if (reqPath.startsWith('/api/v1/portal/')) {
+      const portalToken = portalCookieMatch?.[1] || bearerToken;
+      if (portalToken && portalService) {
+        const portalSession = await portalService.resolveSession(portalToken);
+        if (portalSession) {
+          workspaceId = portalSession.workspace.id;
+          actorScope = `portal:${portalSession.contact.id}:${portalSession.customer.id}`;
+        }
+      }
+    } else if (staffOrApiToken) {
+      const resolved = await authService.resolveSession(staffOrApiToken);
+      if (resolved) {
+        workspaceId = resolved.workspace.id;
+        actorScope = `user:${resolved.user.id}:${resolved.user.role.id}`;
+      }
     }
 
-    const reqPath = c.req.path;
+    if (!workspaceId || !actorScope) {
+      // Only allow anonymous idempotency caching on intentionally public/webhook endpoints
+      if (reqPath.startsWith('/api/v1/public/') || reqPath.startsWith('/api/v1/webhooks/')) {
+        workspaceId = 'global';
+        actorScope = 'public';
+      } else {
+        await next();
+        return;
+      }
+    }
+
+    const scopedKey = `${sha256Hex(actorScope).slice(0, 16)}:${idempotencyKey}`;
     const rawBody = await c.req.raw
       .clone()
       .text()
       .catch(() => '');
     const requestHash = sha256Hex(`${method}:${reqPath}:${rawBody}`);
 
-    const existing = await platformStore.getIdempotencyRecord(workspaceId, idempotencyKey, method, reqPath);
+    const existing = await platformStore.getIdempotencyRecord(workspaceId, scopedKey, method, reqPath);
     if (existing) {
       if (existing.requestHash !== requestHash) {
         return c.json(
@@ -175,13 +220,13 @@ export function createIdempotencyMiddleware(platformStore: PlatformStore, authSe
     await next();
 
     const contentType = c.res.headers.get('content-type') || '';
-    if (c.res.status >= 200 && c.res.status < 500 && contentType.includes('application/json')) {
+    if (c.res.status >= 200 && c.res.status < 500 && c.res.status !== 401 && c.res.status !== 403 && contentType.includes('application/json')) {
       try {
         const cloned = c.res.clone();
         const body = await cloned.json();
         await platformStore.saveIdempotencyRecord({
           workspaceId,
-          idempotencyKey,
+          idempotencyKey: scopedKey,
           method,
           path: reqPath,
           requestHash,

@@ -439,13 +439,16 @@ export function buildOpenApiSpec(appUrl: string) {
 
 export function createOpenApiRoutes(env: Env) {
   const router = new Hono();
+  const docsEnabled = env.ENABLE_API_DOCS ?? true;
 
   router.get('/openapi.json', c => {
-    const origin = c.req.header('x-forwarded-host') ? `${c.req.header('x-forwarded-proto') || 'https'}://${c.req.header('x-forwarded-host')}` : env.APP_URL;
-    return c.json(buildOpenApiSpec(origin));
+    if (!docsEnabled) return c.json({ error: 'API documentation is disabled on this instance.' }, 404);
+    // Always derive server origin from validated APP_URL (never spoofable X-Forwarded-Host)
+    return c.json(buildOpenApiSpec(env.APP_URL));
   });
 
   router.get('/docs', c => {
+    if (!docsEnabled) return c.json({ error: 'API documentation is disabled on this instance.' }, 404);
     const html = `<!doctype html>
 <html lang="en">
   <head>
@@ -462,7 +465,7 @@ export function createOpenApiRoutes(env: Env) {
       data-url="/api/openapi.json"
       data-configuration='${JSON.stringify({ theme: 'default', layout: 'modern', hideClientButton: false })}'>
     </script>
-    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.28.11" crossorigin="anonymous"></script>
   </body>
 </html>`;
     return c.html(html);

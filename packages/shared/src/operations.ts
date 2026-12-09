@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { partialSchema } from './zod-helpers.js';
 import type { PortalTicketPriority, PortalTicketStatus } from './engagement.js';
 
 // ============================================================================
@@ -512,7 +513,7 @@ export const createTicketDepartmentSchema = z.object({
   isDefault: z.boolean().optional().default(false),
   isActive: z.boolean().optional().default(true),
 });
-export const updateTicketDepartmentSchema = createTicketDepartmentSchema.partial();
+export const updateTicketDepartmentSchema = partialSchema(createTicketDepartmentSchema);
 
 export interface TicketDepartmentDto {
   id: string;
@@ -532,7 +533,7 @@ export const createCannedReplySchema = z.object({
   shortcut: z.string().trim().max(40).optional().default(''),
   body: z.string().trim().min(1, 'Reply body is required').max(8000),
 });
-export const updateCannedReplySchema = createCannedReplySchema.partial();
+export const updateCannedReplySchema = partialSchema(createCannedReplySchema);
 
 export interface CannedReplyDto {
   id: string;
@@ -583,7 +584,7 @@ export const createStaffTicketSchema = z.object({
   subject: z.string().trim().min(2, 'Subject is required').max(200),
   description: z.string().trim().min(2, 'Description is required').max(10_000),
   tags: z.array(z.string().trim().max(40)).optional().default([]),
-  customFields: z.record(z.unknown()).optional().default({}),
+  customFields: z.record(z.string(), z.unknown()).optional().default({}),
 });
 
 export const updateStaffTicketSchema = z.object({
@@ -595,7 +596,7 @@ export const updateStaffTicketSchema = z.object({
   projectId: z.string().uuid().nullable().optional(),
   linkedTaskId: z.string().uuid().nullable().optional(),
   tags: z.array(z.string().trim().max(40)).optional(),
-  customFields: z.record(z.unknown()).optional(),
+  customFields: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const createStaffTicketReplySchema = z.object({
@@ -735,7 +736,7 @@ export const createKbCategorySchema = z.object({
   visibility: z.enum(KB_VISIBILITIES).optional().default('public'),
   sortOrder: z.coerce.number().int().optional().default(0),
 });
-export const updateKbCategorySchema = createKbCategorySchema.partial();
+export const updateKbCategorySchema = partialSchema(createKbCategorySchema);
 
 export interface KbCategoryDto {
   id: string;
@@ -759,7 +760,7 @@ export const createKbArticleSchema = z.object({
   status: z.enum(KB_ARTICLE_STATUSES).optional().default('published'),
   tags: z.array(z.string().trim().max(40)).optional().default([]),
 });
-export const updateKbArticleSchema = createKbArticleSchema.partial();
+export const updateKbArticleSchema = partialSchema(createKbArticleSchema);
 
 export const voteKbArticleSchema = z.object({
   helpful: z.boolean(),

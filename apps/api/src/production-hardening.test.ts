@@ -348,15 +348,16 @@ describe('Production Readiness Hardening', () => {
     });
     expect(saveEmailRes.status).toBe(200);
 
-    // 1. Trigger forgot-password -> sends email, omits devResetToken in production
+    // 1. Trigger forgot-password -> sends email, omits devResetToken & emailDispatched in production (prevents account enumeration)
     const forgotRes = await app.request('/api/v1/auth/forgot-password', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ email: 'owner@prodco.test' }),
     });
     expect(forgotRes.status).toBe(200);
-    const forgotBody = (await forgotRes.json()) as { ok: boolean; emailDispatched: boolean; devResetToken?: string };
-    expect(forgotBody.emailDispatched).toBe(true);
+    const forgotBody = (await forgotRes.json()) as { ok: boolean; emailDispatched?: boolean; devResetToken?: string };
+    expect(forgotBody.ok).toBe(true);
+    expect(forgotBody.emailDispatched).toBeUndefined();
     expect(forgotBody.devResetToken).toBeUndefined();
     expect(sentEmails.length).toBe(1);
     expect(sentEmails[0]?.to).toBe('owner@prodco.test');
@@ -378,11 +379,14 @@ describe('Production Readiness Hardening', () => {
       }),
     });
     expect(inviteRes.status).toBe(201);
-    const inviteBody = (await inviteRes.json()) as { inviteEmailSent: boolean; temporaryPassword: string };
+    const inviteBody = (await inviteRes.json()) as { inviteEmailSent: boolean; passwordSetupRequired?: boolean; temporaryPassword?: string };
     expect(inviteBody.inviteEmailSent).toBe(true);
+    expect(inviteBody.passwordSetupRequired).toBe(true);
+    expect(inviteBody.temporaryPassword).toBeUndefined();
     expect(sentEmails.length).toBe(2);
     expect(sentEmails[1]?.to).toBe('designer@prodco.test');
-    expect(sentEmails[1]?.text).toContain(inviteBody.temporaryPassword);
+    expect(sentEmails[1]?.text).toContain('https://crm.prodco.test/reset-password?token=');
+    expect(sentEmails[1]?.html).toContain('https://crm.prodco.test/reset-password?token=');
   });
 
   it('hardens HTML sanitization, Argon2id/HKDF crypto, TOTP replay defense, Portal CSRF, webhook SSRF, SVG spoof, and RBAC', async () => {

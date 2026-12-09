@@ -17,6 +17,7 @@ import {
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { createRequireAuth, extractSessionToken, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
+import { extractTrustedClientIp } from '../middleware/security.js';
 import type { AuthService } from '../services/auth-service.js';
 import { EngagementError, type EngagementStore } from '../services/engagement-store.js';
 import type { PmStore } from '../services/pm-store.js';
@@ -32,7 +33,7 @@ function handlePortalError(c: Context, err: unknown) {
 }
 
 function getClientIp(c: Context): string | undefined {
-  return c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || undefined;
+  return extractTrustedClientIp(c);
 }
 
 interface PortalContextVariables {

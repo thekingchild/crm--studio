@@ -89,7 +89,7 @@
           "image": "gotenberg/gotenberg:8"
         },
         "deploy": {
-          "command": "gotenberg --chromium-disable-javascript=true --api-timeout=30s"
+          "command": "gotenberg --chromium-disable-javascript=true --chromium-deny-list=^file:///.*|^https?://(localhost|127\\..*|10\\..*|172\\.(1[6-9]|2[0-9]|3[0-1])\\..*|192\\.168\\..*|169\\.254\\..*|0\\.0\\.0\\.0|\\[::1\\]|api|postgres|redis|gotenberg|worker|web|metadata\\.google\\.internal|metadata\\.goog)(:|/|$) --api-timeout=30s"
         }
       }
     },
@@ -163,7 +163,7 @@
         "domains": [
           {
             "host": "$(PRIMARY_DOMAIN)",
-            "port": 80,
+            "port": 8080,
             "https": true
           }
         ]

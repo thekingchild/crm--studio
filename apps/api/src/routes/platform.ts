@@ -59,6 +59,19 @@ export function createPlatformRoutes(authService: AuthService, platformStore: Pl
     if (!parsed.success) {
       return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid API key payload', code: 'VALIDATION_ERROR' }, 400);
     }
+    if (auth.user.role.key !== 'owner') {
+      const held = new Set<string>(auth.user.role.permissions);
+      const disallowed = parsed.data.scopes.filter(scope => !held.has(scope));
+      if (disallowed.length > 0) {
+        return c.json(
+          {
+            error: `Cannot mint API key with scopes you do not hold: ${disallowed.slice(0, 5).join(', ')}`,
+            code: 'PRIVILEGE_ESCALATION_DENIED',
+          },
+          403,
+        );
+      }
+    }
     const created = await platformStore.createApiKey(auth.workspace.id, auth.user.id, {
       name: parsed.data.name,
       scopes: parsed.data.scopes as Permission[],

@@ -1,7 +1,23 @@
+import type { Context } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import type { Redis } from 'ioredis';
 import { RateLimiterMemory, RateLimiterRedis, RateLimiterRes } from 'rate-limiter-flexible';
 import type { Env } from '../config/env.js';
+
+/**
+ * Extracts client IP preferring reverse-proxy-overwritten `X-Real-IP` before `X-Forwarded-For`
+ * to prevent client-supplied `X-Forwarded-For` header spoofing.
+ */
+export function extractTrustedClientIp(c: Context): string | undefined {
+  const xRealIp = c.req.header('x-real-ip')?.trim();
+  if (xRealIp) return xRealIp;
+  const xff = c.req.header('x-forwarded-for');
+  if (xff) {
+    const first = xff.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  return undefined;
+}
 
 /**
  * Sets standard production HTTP security headers on every response.
@@ -32,8 +48,13 @@ export function createSecurityHeadersMiddleware(env: Env) {
 
     c.header('X-Frame-Options', 'DENY');
 
-    // Allow Scalar interactive API docs CDN on /api/docs; strict CSP with Cloudflare Turnstile & Google Fonts/OAuth elsewhere
-    if (!c.req.path.startsWith('/api/docs')) {
+    // Dedicated strict CSP for Scalar interactive API docs on /api/docs; strict CSP elsewhere
+    if (c.req.path.startsWith('/api/docs')) {
+      c.header(
+        'Content-Security-Policy',
+        "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' data: https://cdn.jsdelivr.net https://fonts.gstatic.com; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; connect-src 'self'; frame-ancestors 'none'",
+      );
+    } else {
       c.header(
         'Content-Security-Policy',
         "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self' https://challenges.cloudflare.com; frame-src 'self' https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; frame-ancestors 'none'",
@@ -109,9 +130,9 @@ export function createCsrfProtectionMiddleware(env: Env) {
 
     const reqOrigin = extractOrigin(c.req.header('origin')) ?? extractOrigin(c.req.header('referer'));
 
-    // In production, cookie-authenticated state-changing requests MUST provide Origin/Referer or safe Sec-Fetch-Site
+    // In production, cookie-authenticated state-changing requests MUST provide Origin/Referer or same-origin Sec-Fetch-Site
     if (!reqOrigin) {
-      if (env.NODE_ENV === 'production' && secFetchSite !== 'same-origin' && secFetchSite !== 'same-site' && secFetchSite !== 'none') {
+      if (env.NODE_ENV === 'production' && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
         return c.json(
           {
             error: 'Missing Origin or Referer header on authenticated request.',
@@ -154,11 +175,18 @@ export interface AuthBruteForceOptions {
  */
 export function createAuthBruteForceMiddleware(opts: AuthBruteForceOptions = {}) {
   const maxAttempts = opts.maxAttempts ?? 10;
+  const maxIpAttempts = Math.max(maxAttempts * 3, 25);
   const durationSec = Math.max(1, Math.ceil((opts.windowMs ?? 15 * 60_000) / 1000));
 
   const memLimiter = new RateLimiterMemory({
     keyPrefix: 'authbf',
     points: maxAttempts,
+    duration: durationSec,
+  });
+
+  const memIpLimiter = new RateLimiterMemory({
+    keyPrefix: 'authbf_ip',
+    points: maxIpAttempts,
     duration: durationSec,
   });
 
@@ -172,16 +200,23 @@ export function createAuthBruteForceMiddleware(opts: AuthBruteForceOptions = {})
       })
     : null;
 
+  const redisIpLimiter = opts.redis
+    ? new RateLimiterRedis({
+        storeClient: opts.redis,
+        keyPrefix: 'authbf_ip',
+        points: maxIpAttempts,
+        duration: durationSec,
+        insuranceLimiter: memIpLimiter,
+      })
+    : null;
+
   return createMiddleware(async (c, next) => {
     if (c.req.method.toUpperCase() !== 'POST') {
       await next();
       return;
     }
 
-    // Prefer X-Real-IP (set by trusted reverse proxy) or rightmost forwarded hop / first value fallback
-    const xRealIp = c.req.header('x-real-ip')?.trim();
-    const xff = c.req.header('x-forwarded-for');
-    const ip = xRealIp || (xff ? xff.split(',')[0]?.trim() : '') || 'local';
+    const ip = extractTrustedClientIp(c) || 'local';
 
     let emailPart = '';
     try {
@@ -192,10 +227,17 @@ export function createAuthBruteForceMiddleware(opts: AuthBruteForceOptions = {})
     }
 
     const bucketKey = `${c.req.path}:${ip}:${emailPart || 'any'}`;
-    const activeLimiter = redisLimiter && opts.redis?.status === 'ready' ? redisLimiter : memLimiter;
+    const ipBucketKey = `${c.req.path}:${ip}`;
+    const useRedis = Boolean(opts.redis?.status === 'ready');
+    const activeLimiter = useRedis && redisLimiter ? redisLimiter : memLimiter;
+    const activeIpLimiter = useRedis && redisIpLimiter ? redisIpLimiter : memIpLimiter;
 
     try {
       await activeLimiter.consume(bucketKey, 1);
+      if (emailPart) {
+        // Secondary per-IP cap defeats multi-account password spraying from a single IP
+        await activeIpLimiter.consume(ipBucketKey, 1);
+      }
     } catch (rej) {
       const rlRes = rej instanceof RateLimiterRes ? rej : null;
       const retryAfterSec = rlRes ? Math.max(1, Math.ceil(rlRes.msBeforeNext / 1000)) : durationSec;

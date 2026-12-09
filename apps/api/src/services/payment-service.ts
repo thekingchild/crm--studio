@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { fileTypeFromBuffer } from 'file-type';
 import {
   DEFAULT_GATEWAY_CURRENCIES,
   PAYMENT_PROVIDERS,
@@ -49,6 +50,9 @@ const DEFAULT_DISPLAY_NAMES: Record<PaymentProvider, string> = {
 };
 
 const MAX_PROOF_BYTES = 5 * 1024 * 1024; // 5 MB
+const ALLOWED_PROOF_MIMES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif', 'application/pdf']);
+const ALLOWED_PROOF_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf']);
+const ACTIVE_MARKUP_RE = /<(?:svg|html|head|body|script|iframe|object|embed|form|meta)|<!doctype|<\?xml|javascript:/i;
 
 function safeDecrypt(enc: string | null | undefined, key: string): string {
   if (!enc) return '';
@@ -996,6 +1000,11 @@ export class PaymentService {
       throw new PaymentError(400, 'INVALID_PAYMENT_AMOUNT', `Reported amount must be between 1 and ${formatMoney(invoice.balanceDueMinor, invoice.currency)}`);
     }
 
+    const existingInvoiceOffline = (await this.repo.listPayments(workspaceId, { invoiceId: invoice.id })).filter(p => p.provider === 'offline');
+    if (existingInvoiceOffline.length >= 5) {
+      throw new PaymentError(429, 'PROOF_UPLOAD_LIMIT_REACHED', 'Maximum number of offline payment submissions (5) reached for this invoice.');
+    }
+
     // Ensure unique reference per workspace
     const existingRef = await this.repo.findPaymentByReference(input.reference, workspaceId);
     const reference = existingRef ? `${input.reference}-${randomBytes(2).toString('hex').toUpperCase()}` : input.reference;
@@ -1014,7 +1023,20 @@ export class PaymentService {
         throw new PaymentError(400, 'PROOF_FILE_TOO_LARGE', 'Proof of payment file exceeds 5 MB limit');
       }
       proofFileName = sanitizeFilename(input.proofFileName || 'receipt.png');
-      proofFileMime = input.proofFileMime || 'application/octet-stream';
+      const normalizedMime = (input.proofFileMime || 'application/octet-stream').toLowerCase().split(';')[0]!.trim();
+      const ext = path.extname(proofFileName).toLowerCase();
+      if (!ALLOWED_PROOF_EXTENSIONS.has(ext) || !ALLOWED_PROOF_MIMES.has(normalizedMime)) {
+        throw new PaymentError(400, 'INVALID_PROOF_FILE_TYPE', 'Payment proof must be a PNG, JPEG, WebP, GIF, or PDF file.');
+      }
+      const detected = await fileTypeFromBuffer(buf);
+      if (detected && !ALLOWED_PROOF_MIMES.has(detected.mime)) {
+        throw new PaymentError(400, 'INVALID_PROOF_FILE_TYPE', `Detected file signature "${detected.mime}" is not permitted for payment proofs.`);
+      }
+      const head = buf.subarray(0, 1024).toString('utf8');
+      if (ACTIVE_MARKUP_RE.test(head)) {
+        throw new PaymentError(400, 'INVALID_PROOF_FILE_TYPE', 'Payment proof payload contains disallowed active markup (HTML/SVG/XML).');
+      }
+      proofFileMime = detected?.mime ?? (normalizedMime === 'image/jpg' ? 'image/jpeg' : normalizedMime);
       const storageKey = `payment-proofs/${Date.now()}_${randomBytes(6).toString('hex')}_${proofFileName}`;
       await this.storage.putObject(storageKey, new Uint8Array(buf), proofFileMime);
       proofFileKey = storageKey;

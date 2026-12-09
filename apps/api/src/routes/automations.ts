@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
 import {
   AUTOMATION_TRIGGERS,
   AUTOMATION_TRIGGER_META,
@@ -8,10 +9,12 @@ import {
   updateWorkspaceCustomCodeSchema,
   type AutomationTrigger,
 } from '@crm-studio/shared';
-import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
+import type { Env } from '../config/env.js';
+import { createRequireAuth, extractSessionToken, requirePermission, SESSION_COOKIE_NAME, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { AuthStore } from '../services/auth-store.js';
 import type { AutomationService } from '../services/automation-service.js';
+import { PORTAL_SESSION_COOKIE_NAME, type PortalService } from '../services/portal-service.js';
 
 export function createAutomationRoutes(authService: AuthService, automationService: AutomationService) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
@@ -79,7 +82,13 @@ export function createAutomationRoutes(authService: AuthService, automationServi
   return router;
 }
 
-export function createCustomCodeRoutes(authService: AuthService, authStore: AuthStore) {
+function isCustomJsAllowed(env?: Env): boolean {
+  if (!env) return true;
+  if (env.ALLOW_CUSTOM_JS !== undefined) return env.ALLOW_CUSTOM_JS;
+  return env.NODE_ENV !== 'production';
+}
+
+export function createCustomCodeRoutes(authService: AuthService, authStore: AuthStore, env?: Env) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('/settings/custom-code', createRequireAuth(authService));
 
@@ -87,17 +96,49 @@ export function createCustomCodeRoutes(authService: AuthService, authStore: Auth
     const { workspace } = c.get('auth');
     const ws = await authStore.getWorkspaceById(workspace.id);
     const raw = ((ws?.settingsJson ?? {}) as Record<string, unknown>).customCode as Record<string, unknown> | undefined;
-    return c.json({ customCode: normalizeWorkspaceCustomCode(raw) });
+    return c.json({ customCode: normalizeWorkspaceCustomCode(raw), customJsAllowed: isCustomJsAllowed(env) });
   });
 
   router.put('/settings/custom-code', requirePermission('workspace:manage'), async c => {
     const parsed = updateWorkspaceCustomCodeSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid custom code payload' }, 400);
-    const { workspace } = c.get('auth');
+    const { workspace, user } = c.get('auth');
+    const ws = await authStore.getWorkspaceById(workspace.id);
+    const prev = normalizeWorkspaceCustomCode(((ws?.settingsJson ?? {}) as Record<string, unknown>).customCode as Record<string, unknown> | undefined);
+
+    const touchesJs =
+      (parsed.data.workspaceJsEnabled === true && !prev.workspaceJsEnabled) ||
+      (parsed.data.portalJsEnabled === true && !prev.portalJsEnabled) ||
+      (parsed.data.publicJsEnabled === true && !prev.publicJsEnabled) ||
+      (parsed.data.workspaceJs !== undefined && parsed.data.workspaceJs !== prev.workspaceJs && parsed.data.workspaceJs.trim().length > 0) ||
+      (parsed.data.portalJs !== undefined && parsed.data.portalJs !== prev.portalJs && parsed.data.portalJs.trim().length > 0) ||
+      (parsed.data.publicJs !== undefined && parsed.data.publicJs !== prev.publicJs && parsed.data.publicJs.trim().length > 0);
+
+    if (touchesJs) {
+      if (!isCustomJsAllowed(env)) {
+        return c.json(
+          {
+            error: 'Custom JavaScript injection is disabled in production by server policy (set ALLOW_CUSTOM_JS=true to opt in).',
+            code: 'CUSTOM_JS_DISABLED',
+          },
+          403,
+        );
+      }
+      if (user.role.key !== 'owner') {
+        return c.json(
+          {
+            error: 'Only the workspace Owner can configure or enable Custom JavaScript.',
+            code: 'OWNER_ONLY_CUSTOM_JS',
+          },
+          403,
+        );
+      }
+    }
+
     const updated = await authStore.updateWorkspaceSettings(workspace.id, current => {
-      const prev = normalizeWorkspaceCustomCode(current.customCode as Record<string, unknown> | undefined);
+      const currentCfg = normalizeWorkspaceCustomCode(current.customCode as Record<string, unknown> | undefined);
       const merged = normalizeWorkspaceCustomCode({
-        ...prev,
+        ...currentCfg,
         ...parsed.data,
         updatedAt: new Date().toISOString(),
       });
@@ -111,11 +152,35 @@ export function createCustomCodeRoutes(authService: AuthService, authStore: Auth
   return router;
 }
 
-export function createPublicCustomCodeRoutes(authStore: AuthStore) {
+export function createPublicCustomCodeRoutes(authStore: AuthStore, authService?: AuthService, portalService?: PortalService, env?: Env) {
   const router = new Hono();
 
   router.get('/custom-code', async c => {
     const scope = (c.req.query('scope') || 'public') as 'workspace' | 'portal' | 'public';
+
+    // Restrict internal workspace and portal custom code scopes to authenticated callers
+    if (scope === 'workspace' && authService) {
+      const token = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'), c.req.header('x-api-key'));
+      const session = token
+        ? token.startsWith('crm_live_')
+          ? (await authService.resolveApiKeySession(token))?.session ?? null
+          : await authService.resolveSession(token)
+        : null;
+      if (!session) {
+        return c.json({ error: 'Authentication required for workspace custom code.', code: 'UNAUTHENTICATED' }, 401);
+      }
+    } else if (scope === 'portal' && (portalService || authService)) {
+      const portalToken = extractSessionToken(getCookie(c, PORTAL_SESSION_COOKIE_NAME), c.req.header('authorization'));
+      const portalSession = portalToken && portalService ? await portalService.resolveSession(portalToken) : null;
+      if (!portalSession) {
+        const staffToken = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'), c.req.header('x-api-key'));
+        const staffSession = staffToken && authService ? await authService.resolveSession(staffToken) : null;
+        if (!staffSession) {
+          return c.json({ error: 'Authentication required for portal custom code.', code: 'UNAUTHENTICATED' }, 401);
+        }
+      }
+    }
+
     const ws = await authStore.getFirstWorkspace();
     if (!ws) {
       return c.json({ enabled: false, css: '', js: '', updatedAt: new Date(0).toISOString() });
@@ -125,11 +190,13 @@ export function createPublicCustomCodeRoutes(authStore: AuthStore) {
       return c.json({ enabled: false, css: '', js: '', updatedAt: cfg.updatedAt });
     }
 
+    const allowJs = isCustomJsAllowed(env);
+
     if (scope === 'workspace') {
       return c.json({
         enabled: true,
         css: cfg.workspaceCss,
-        js: cfg.workspaceJsEnabled ? cfg.workspaceJs : '',
+        js: allowJs && cfg.workspaceJsEnabled ? cfg.workspaceJs : '',
         updatedAt: cfg.updatedAt,
       });
     }
@@ -137,14 +204,14 @@ export function createPublicCustomCodeRoutes(authStore: AuthStore) {
       return c.json({
         enabled: true,
         css: cfg.portalCss,
-        js: cfg.portalJsEnabled ? cfg.portalJs : '',
+        js: allowJs && cfg.portalJsEnabled ? cfg.portalJs : '',
         updatedAt: cfg.updatedAt,
       });
     }
     return c.json({
       enabled: true,
       css: cfg.publicCss,
-      js: cfg.publicJsEnabled ? cfg.publicJs : '',
+      js: allowJs && cfg.publicJsEnabled ? cfg.publicJs : '',
       updatedAt: cfg.updatedAt,
     });
   });

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { partialSchema } from './zod-helpers.js';
 import type { PortalTicketPriority, PortalTicketStatus } from './engagement.js';
 
 export const SLA_BUSINESS_HOURS_MODES = ['24x7', 'business_hours'] as const;
@@ -72,7 +73,7 @@ export const createSlaPolicySchema = z.object({
   escalationNotifyRoles: z.array(z.string().trim().min(1).max(40)).optional().default(['owner', 'admin']),
 });
 
-export const updateSlaPolicySchema = createSlaPolicySchema.partial();
+export const updateSlaPolicySchema = partialSchema(createSlaPolicySchema);
 
 export interface SlaPolicyDto {
   id: string;
@@ -107,7 +108,7 @@ export const createSlaContractSchema = z.object({
   notes: z.string().max(2000).optional().default(''),
 });
 
-export const updateSlaContractSchema = createSlaContractSchema.partial();
+export const updateSlaContractSchema = partialSchema(createSlaContractSchema);
 
 export interface SlaContractDto {
   id: string;

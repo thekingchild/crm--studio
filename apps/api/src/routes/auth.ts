@@ -11,6 +11,7 @@ import {
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { createRequireAuth, extractSessionToken, SESSION_COOKIE_NAME, type AuthContextVariables } from '../middleware/auth.js';
+import { extractTrustedClientIp } from '../middleware/security.js';
 import { AuthError, type AuthService } from '../services/auth-service.js';
 import type { NotificationService } from '../services/notification-service.js';
 import { SecurityAccessError, type SecurityAccessService } from '../services/security-access-service.js';
@@ -64,7 +65,7 @@ export function createAuthRoutes(
     try {
       const body = setupWorkspaceSchema.parse(await c.req.json());
       const result = await authService.completeInitialSetup(body, {
-        ipAddress: c.req.header('x-forwarded-for') ?? c.req.header('x-real-ip'),
+        ipAddress: extractTrustedClientIp(c),
         userAgent: c.req.header('user-agent'),
       });
       writeSessionCookie(c, result.sessionToken, result.expiresAt);
@@ -77,7 +78,7 @@ export function createAuthRoutes(
   router.post('/login', async c => {
     try {
       const body = loginSchema.parse(await c.req.json());
-      const clientIp = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? c.req.header('x-real-ip');
+      const clientIp = extractTrustedClientIp(c);
       if (securityService) {
         await securityService.assertTurnstileVerified('staffLogin', body.turnstileToken, 'staff_login', clientIp);
       }
@@ -182,7 +183,7 @@ export function createAuthRoutes(
   router.post('/forgot-password', async c => {
     try {
       const body = forgotPasswordSchema.parse(await c.req.json());
-      const clientIp = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? c.req.header('x-real-ip');
+      const clientIp = extractTrustedClientIp(c);
       if (securityService) {
         await securityService.assertTurnstileVerified('staffForgotPassword', body.turnstileToken, 'forgot_password', clientIp);
       }
@@ -205,9 +206,8 @@ export function createAuthRoutes(
       }
       return c.json({
         ok: true,
-        emailDispatched,
         message: 'If an account matches that email, a password reset link has been issued.',
-        ...(env.NODE_ENV !== 'production' && resetToken ? { devResetToken: resetToken } : {}),
+        ...(env.NODE_ENV !== 'production' ? { emailDispatched, ...(resetToken ? { devResetToken: resetToken } : {}) } : {}),
       });
     } catch (err) {
       return handleRouteError(c, err);
@@ -228,7 +228,8 @@ export function createAuthRoutes(
   router.post('/2fa/setup', requireAuth, async c => {
     try {
       const { user } = c.get('auth');
-      const enrollment = await authService.beginTotpEnrollment(user.id);
+      const rawBody = (await c.req.json().catch(() => ({}))) as { password?: string } | null;
+      const enrollment = await authService.beginTotpEnrollment(user.id, typeof rawBody?.password === 'string' ? rawBody.password : undefined);
       return c.json(enrollment);
     } catch (err) {
       return handleRouteError(c, err);

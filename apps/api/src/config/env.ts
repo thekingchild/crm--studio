@@ -27,6 +27,8 @@ const envSchema = z.object({
   TURNSTILE_SITE_KEY: z.string().optional(),
   TURNSTILE_SECRET_KEY: z.string().optional(),
   TURNSTILE_HOSTNAMES: z.string().optional(),
+  ALLOW_CUSTOM_JS: booleanEnv.optional(),
+  ENABLE_API_DOCS: booleanEnv.optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

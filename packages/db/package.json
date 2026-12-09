@@ -27,12 +27,12 @@
   "dependencies": {
     "@crm-studio/shared": "workspace:*",
     "@node-rs/argon2": "^2.2.2",
-    "drizzle-orm": "^0.41.0",
+    "drizzle-orm": "^0.45.4",
     "postgres": "^3.4.5"
   },
   "devDependencies": {
     "@types/node": "^22.15.3",
-    "drizzle-kit": "^0.30.6",
+    "drizzle-kit": "^0.31.11",
     "tsx": "^4.19.3"
   }
 }

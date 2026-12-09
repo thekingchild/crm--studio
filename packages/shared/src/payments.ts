@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { partialSchema } from './zod-helpers.js';
 
 export const PAYMENT_PROVIDERS = ['paystack', 'flutterwave'] as const;
 export type PaymentProvider = (typeof PAYMENT_PROVIDERS)[number];
@@ -95,7 +96,7 @@ export const createOfflinePaymentMethodSchema = z.object({
   isActive: z.boolean().optional().default(true),
 });
 
-export const updateOfflinePaymentMethodSchema = createOfflinePaymentMethodSchema.partial();
+export const updateOfflinePaymentMethodSchema = partialSchema(createOfflinePaymentMethodSchema);
 
 export interface OfflinePaymentMethodDto {
   id: string;

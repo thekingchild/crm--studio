@@ -95,7 +95,7 @@ const EMPTY_ADDR = { street: '', city: '', state: '', postalCode: '', country: '
 
 const importRequestSchema = z.object({
   csvText: z.string().min(1, 'CSV content is required').max(5_000_000),
-  mapping: z.record(z.string()).optional(),
+  mapping: z.record(z.string(), z.string()).optional(),
   dryRun: z.boolean().default(false),
 });
 

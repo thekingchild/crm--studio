@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { fileTypeFromBuffer } from 'file-type';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { renderBillingDocumentHtml } from '@crm-studio/pdf-templates';
@@ -9,6 +10,7 @@ import {
   acceptEstimateSchema,
   applyCreditNoteSchema,
   billingBrandingSchema,
+  partialSchema,
   convertEstimateSchema,
   createCatalogItemSchema,
   createCreditNoteSchema,
@@ -102,8 +104,19 @@ export function createPublicBillingRoutes(
     const bytes = await storageService.getObject(`logos/${wsId}/${file}`);
     if (!bytes) return c.json({ error: 'Logo not found' }, 404);
     const ext = file.split('.').pop()?.toLowerCase() ?? 'png';
-    const contentType =
-      ext === 'svg' ? 'image/svg+xml' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
+    if (ext === 'svg') {
+      return new Response(Buffer.from(bytes), {
+        status: 200,
+        headers: {
+          'content-type': 'application/octet-stream',
+          'content-disposition': `attachment; filename="${file}"`,
+          'cache-control': 'public, max-age=31536000, immutable',
+          'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'; sandbox",
+        },
+      });
+    }
+    const contentType = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
     return new Response(Buffer.from(bytes), {
       status: 200,
       headers: {
@@ -334,7 +347,7 @@ export function createBillingRoutes(
   router.patch('/billing/branding', requirePermission('workspace:manage'), async c => {
     try {
       const { workspace } = c.get('auth');
-      const body = billingBrandingSchema.partial().parse(await c.req.json());
+      const body = partialSchema(billingBrandingSchema).parse(await c.req.json());
       const branding = await billingStore.updateBillingBranding(workspace.id, body);
       return c.json({ branding });
     } catch (err) {
@@ -364,9 +377,9 @@ export function createBillingRoutes(
             dataUrl: z.string().min(10).max(3_000_000),
           })
           .parse(await c.req.json());
-        const m = body.dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp|svg\+xml));base64,([a-zA-Z0-9+/=\s]+)$/i);
+        const m = body.dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([a-zA-Z0-9+/=\s]+)$/i);
         if (!m?.[1] || !m?.[2]) {
-          return c.json({ error: 'Unsupported image format. Upload PNG, JPG, WebP, or SVG.' }, 400);
+          return c.json({ error: 'Unsupported image format. Upload PNG, JPG, or WebP.' }, 400);
         }
         mimeType = m[1].toLowerCase();
         bytes = new Uint8Array(Buffer.from(m[2], 'base64'));
@@ -378,15 +391,24 @@ export function createBillingRoutes(
         'image/jpeg': 'jpg',
         'image/jpg': 'jpg',
         'image/webp': 'webp',
-        'image/svg+xml': 'svg',
       };
-      const ext = extMap[mimeType];
+      const normalizedMime = mimeType.toLowerCase().split(';')[0]!.trim();
+      const ext = extMap[normalizedMime];
       if (!ext) {
-        return c.json({ error: 'Logo must be PNG, JPEG, WebP, or SVG.' }, 400);
+        return c.json({ error: 'Logo must be PNG, JPEG, or WebP (SVG is not permitted).' }, 400);
       }
+      const detected = await fileTypeFromBuffer(bytes);
+      if (detected && !['image/png', 'image/jpeg', 'image/webp'].includes(detected.mime)) {
+        return c.json({ error: `Detected file signature "${detected.mime}" is not permitted for logos.` }, 400);
+      }
+      const head = Buffer.from(bytes.subarray(0, 512)).toString('utf8').trimStart().toLowerCase();
+      if (head.startsWith('<svg') || head.startsWith('<?xml') || head.startsWith('<!doctype') || head.startsWith('<html') || head.includes('<script')) {
+        return c.json({ error: 'Logo payload contains disallowed active markup (SVG/HTML).' }, 400);
+      }
+      const finalMime = detected?.mime ?? (normalizedMime === 'image/jpg' ? 'image/jpeg' : normalizedMime);
       const fileName = `logo-${randomUUID().slice(0, 10)}.${ext}`;
       const storageKey = `logos/${workspace.id}/${fileName}`;
-      await storageService.putObject(storageKey, bytes, mimeType);
+      await storageService.putObject(storageKey, bytes, finalMime);
       const logoUrl = `/api/v1/public/logos/${workspace.id}/${fileName}`;
       const branding = await billingStore.updateBillingBranding(workspace.id, { logoUrl });
       return c.json({ logoUrl, branding }, 201);

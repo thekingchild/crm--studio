@@ -21,6 +21,9 @@ async function extractArchiveFromRequest(c: Context): Promise<{ bytes: Uint8Arra
     if (!(file instanceof File)) {
       throw new Error('Backup file is required in multipart form field "file".');
     }
+    if (file.size > 100 * 1024 * 1024) {
+      throw new Error('Backup archive exceeds maximum allowed size (100 MB).');
+    }
     const buf = new Uint8Array(await file.arrayBuffer());
     return {
       bytes: buf,

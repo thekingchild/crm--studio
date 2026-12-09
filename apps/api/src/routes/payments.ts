@@ -16,7 +16,7 @@ import {
   type PaymentProvider,
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
-import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
+import { createRequireAuth, requireAnyPermission, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import { BillingError } from '../services/billing-store.js';
 import type { NotificationService } from '../services/notification-service.js';
@@ -26,7 +26,7 @@ import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handlePaymentError(c: Context, err: unknown) {
   if (err instanceof PaymentError || err instanceof PaymentGatewayError || err instanceof BillingError) {
-    return c.json({ error: err.message, code: err.code }, err.status as 400 | 401 | 404 | 409 | 500 | 502);
+    return c.json({ error: err.message, code: err.code }, err.status as 400 | 401 | 404 | 409 | 429 | 500 | 502);
   }
   if (err instanceof z.ZodError) {
     return c.json({ error: err.issues[0]?.message ?? 'Validation failed', code: 'VALIDATION_ERROR' }, 400);
@@ -189,7 +189,7 @@ export function createPaymentRoutes(
 
   // --- 4.1 Payment Gateway Configs ---
 
-  router.get('/payments/gateways', async c => {
+  router.get('/payments/gateways', requireAnyPermission('payments:read', 'workspace:manage'), async c => {
     const { workspace } = c.get('auth');
     const gateways = await paymentService.listGatewayConfigs(workspace.id, env.APP_URL);
     return c.json({ gateways });
@@ -429,11 +429,16 @@ export function createPaymentRoutes(
     const { workspace } = c.get('auth');
     const file = await paymentService.getPaymentProofFile(workspace.id, c.req.param('id'));
     if (!file) return c.json({ error: 'Proof of payment file not found' }, 404);
+    const safeMime = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'application/pdf'].includes(file.mime.toLowerCase())
+      ? file.mime
+      : 'application/octet-stream';
     return new Response(Buffer.from(file.bytes), {
       status: 200,
       headers: {
-        'content-type': file.mime,
-        'content-disposition': `inline; filename="${file.filename}"`,
+        'content-type': safeMime,
+        'content-disposition': `attachment; filename="${file.filename.replace(/"/g, '')}"`,
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': "default-src 'none'; sandbox",
       },
     });
   });

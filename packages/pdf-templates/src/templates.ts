@@ -1,4 +1,5 @@
 import { formatMoney, type PaperSize, type PaymentScheduleItemDto, type PdfTemplateKey, type TaxBreakdownEntry } from '@crm-studio/shared';
+import { isSafePdfImageSrc } from './engagement-templates.js';
 import { renderQrCodeSvg } from './qr.js';
 import { escapeHtml } from './studio-minimal.js';
 
@@ -121,7 +122,7 @@ function formatAddress(addr?: Record<string, string>): string {
 }
 
 function renderLogoHtml(logoUrl: string | null | undefined, workspaceName: string, templateKey: PdfTemplateKey): string {
-  if (!logoUrl) {
+  if (!logoUrl || !isSafePdfImageSrc(logoUrl)) {
     const initials =
       workspaceName
         .split(/\s+/)

@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { Redis } from 'ioredis';
@@ -187,6 +188,46 @@ export function createApp(deps: AppDependencies) {
     }),
   );
   app.use('*', createCsrfProtectionMiddleware(deps.env));
+
+  // Route-aware request body size limits to mitigate memory exhaustion & oversized payload DoS
+  const largeTransferLimit = bodyLimit({
+    maxSize: 100 * 1024 * 1024,
+    onError: c => c.json({ error: 'Request payload exceeds 100 MB limit.', code: 'PAYLOAD_TOO_LARGE' }, 413),
+  });
+  const uploadBodyLimit = bodyLimit({
+    maxSize: Math.max(10, Math.ceil(deps.env.MAX_UPLOAD_MB * 1.4)) * 1024 * 1024,
+    onError: c => c.json({ error: `Upload payload exceeds maximum allowed size (${deps.env.MAX_UPLOAD_MB} MB).`, code: 'PAYLOAD_TOO_LARGE' }, 413),
+  });
+  const csvImportBodyLimit = bodyLimit({
+    maxSize: 8 * 1024 * 1024,
+    onError: c => c.json({ error: 'CSV import payload exceeds 8 MB limit.', code: 'PAYLOAD_TOO_LARGE' }, 413),
+  });
+  const defaultApiBodyLimit = bodyLimit({
+    maxSize: 2 * 1024 * 1024,
+    onError: c => c.json({ error: 'Request payload exceeds 2 MB limit.', code: 'PAYLOAD_TOO_LARGE' }, 413),
+  });
+  app.use('/api/v1/*', async (c, next) => {
+    const p = c.req.path;
+    if (p.startsWith('/api/v1/migrations/') || p.startsWith('/api/v1/backups') || p.startsWith('/api/v1/auth/setup/restore')) {
+      return largeTransferLimit(c, next);
+    }
+    if (
+      p === '/api/v1/files' ||
+      p.startsWith('/api/v1/files/') ||
+      p === '/api/v1/billing/branding/logo' ||
+      p.endsWith('/proof-upload') ||
+      p.endsWith('/pay/offline') ||
+      p.endsWith('/receipt')
+    ) {
+      return uploadBodyLimit(c, next);
+    }
+    if (p.startsWith('/api/v1/data/import/')) {
+      return csvImportBodyLimit(c, next);
+    }
+    return defaultApiBodyLimit(c, next);
+  });
+  app.use('/mcp', defaultApiBodyLimit);
+  app.use('/mcp/*', defaultApiBodyLimit);
 
   // Fast container liveness probe (Coolify / Easypanel / Docker HEALTHCHECK)
   app.get('/health/live', c => {
@@ -396,8 +437,14 @@ export function createApp(deps: AppDependencies) {
   });
   app.use('/api/v1/auth/login', authBruteForce);
   app.use('/api/v1/auth/setup', authBruteForce);
+  app.use('/api/v1/auth/setup/restore', authBruteForce);
+  app.use('/api/v1/auth/setup/restore/validate', authBruteForce);
   app.use('/api/v1/auth/forgot-password', authBruteForce);
   app.use('/api/v1/auth/reset-password', authBruteForce);
+  app.use('/api/v1/auth/change-password', authBruteForce);
+  app.use('/api/v1/auth/2fa/confirm', authBruteForce);
+  app.use('/api/v1/auth/2fa/disable', authBruteForce);
+  app.use('/api/v1/auth/google/token', authBruteForce);
   app.use('/api/v1/portal/auth/login', authBruteForce);
   app.use('/api/v1/portal/auth/magic-link', authBruteForce);
   app.use('/api/v1/portal/auth/magic-link/verify', authBruteForce);
@@ -411,7 +458,7 @@ export function createApp(deps: AppDependencies) {
   app.use('/api/v1/*', rateLimitMiddleware);
   app.use('/mcp', rateLimitMiddleware);
   app.use('/mcp/*', rateLimitMiddleware);
-  app.use('/api/v1/*', createIdempotencyMiddleware(platformStore, authService));
+  app.use('/api/v1/*', createIdempotencyMiddleware(platformStore, authService, portalService));
   app.use('/api/v1/*', createRealtimeBroadcastMiddleware(authService, realtimeBus));
 
   // Native Streamable HTTP MCP Server (/mcp)
@@ -446,7 +493,7 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/webhooks', createHelpdeskWebhookRoutes(helpdeskStore, notificationService));
   app.route('/api/v1/webhooks', createPaymentWebhookRoutes(paymentService, deps.env));
   app.route('/api/v1/public', createPublicCrmRoutes(crmStore, securityService, webhookDispatcher));
-  app.route('/api/v1/public', createPublicCustomCodeRoutes(authStore));
+  app.route('/api/v1/public', createPublicCustomCodeRoutes(authStore, authService, portalService, deps.env));
   app.route('/api/v1/public', createPublicKbRoutes(helpdeskStore));
   app.route('/api/v1/public', createPublicEngagementRoutes(engagementStore, pdfService, deps.env, webhookDispatcher));
   app.route('/api/v1/public', createPublicBillingRoutes(billingStore, pdfService, deps.env, paymentService, webhookDispatcher, storageService));
@@ -467,7 +514,7 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1', createNotificationRoutes(authService, notificationService));
   app.route('/api/v1', createHelpdeskRoutes(authService, helpdeskStore, notificationService, webhookDispatcher, onAutomationEvent));
   app.route('/api/v1', createAutomationRoutes(authService, automationService));
-  app.route('/api/v1', createCustomCodeRoutes(authService, authStore));
+  app.route('/api/v1', createCustomCodeRoutes(authService, authStore, deps.env));
   app.route('/api/v1', createReportRoutes(authService, reportService, pdfService));
   app.route('/api/v1', createDashboardRoutes(authService, dashboardService));
   app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env));

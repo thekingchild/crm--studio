@@ -111,7 +111,7 @@ export const updateSecuritySettingsSchema = z.object({
       approvalMode: z.enum(['auto', 'manual']).default('manual'),
       allowGoogleSignup: z.boolean().default(true),
       defaultCustomerType: z.enum(['company', 'individual']).default('company'),
-      defaultPortalPermissions: z.record(z.boolean()).optional(),
+      defaultPortalPermissions: z.record(z.string(), z.boolean()).optional(),
       welcomeMessage: z.string().max(600).default(''),
       notifyAdminOnRegistration: z.boolean().default(true),
     })
@@ -146,7 +146,7 @@ export const reviewClientRegistrationSchema = z.object({
   action: z.enum(['approve', 'reject']),
   rejectionReason: z.string().trim().max(500).optional().default(''),
   groupId: z.string().uuid().nullable().optional(),
-  portalPermissions: z.record(z.boolean()).optional(),
+  portalPermissions: z.record(z.string(), z.boolean()).optional(),
 });
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, Permission[]> = {

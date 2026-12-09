@@ -5,19 +5,27 @@ import { escapeHtml } from './studio-minimal.js';
 import { getPaperDimensions, resolveWatermark } from './templates.js';
 
 const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+$/i;
+const SAFE_RELATIVE_LOGO_RE = /^\/api\/v1\/public\/logos\/[a-zA-Z0-9-]+\/[a-zA-Z0-9._-]+$/;
 const PRIVATE_HOST_RE =
-  /^(?:localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.0\.0\.0|\[::1\]|::1|.*\.local|.*\.internal)$/i;
+  /^(?:localhost|localhost\.localdomain|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?|\[?::ffff:.*\]?|\[?f[cd][0-9a-f]{2}:.*\]?|\[?fe[89ab][0-9a-f]:.*\]?|.*\.localhost|.*\.local|.*\.internal|.*\.home\.arpa|metadata\.google\.internal|metadata\.goog|instance-data)$/i;
+const NUMERIC_OR_HEX_IP_RE = /^(?:0x[0-9a-f]+|\d+|0[0-7]+(?:\.0?[0-7]+){0,3})$/i;
 
-function isSafePdfImageSrc(raw: string): boolean {
+export function isSafePdfImageSrc(raw: string): boolean {
   const src = raw.trim();
   if (!src) return false;
   if (src.toLowerCase().startsWith('data:')) {
     return SAFE_DATA_IMAGE_RE.test(src);
   }
+  if (SAFE_RELATIVE_LOGO_RE.test(src)) {
+    return true;
+  }
   try {
     const parsed = new URL(src);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    if (PRIVATE_HOST_RE.test(parsed.hostname)) return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (!host || !host.includes('.')) return false; // Block single-label internal Docker/K8s hostnames
+    if (PRIVATE_HOST_RE.test(host) || NUMERIC_OR_HEX_IP_RE.test(host)) return false;
     return true;
   } catch {
     return false;
@@ -182,8 +190,8 @@ export interface PdfContractRenderInput {
 }
 
 function renderSignatureVisual(type: 'drawn' | 'typed', data: string): string {
-  if (type === 'drawn' && data.startsWith('data:image/')) {
-    return `<img src="${escapeHtml(data)}" alt="Signature" style="max-height:56px;max-width:240px;object-fit:contain;display:block;" />`;
+  if (type === 'drawn' && SAFE_DATA_IMAGE_RE.test(data.trim())) {
+    return `<img src="${escapeHtml(data.trim())}" alt="Signature" style="max-height:56px;max-width:240px;object-fit:contain;display:block;" />`;
   }
   return `<div class="sig-typed">${escapeHtml(data)}</div>`;
 }
@@ -199,7 +207,7 @@ export function renderProposalHtml(input: PdfProposalRenderInput): string {
     ? `<section class="cover-card" style="border-top:5px solid ${escapeHtml(accent)};">
         <div class="cover-top">
           <div>
-            ${input.workspace.logoUrl ? `<div class="brand-logo-wrap"><img class="brand-logo" src="${escapeHtml(input.workspace.logoUrl)}" alt="${escapeHtml(input.workspace.name)}" /></div>` : ''}
+            ${input.workspace.logoUrl && isSafePdfImageSrc(input.workspace.logoUrl) ? `<div class="brand-logo-wrap"><img class="brand-logo" src="${escapeHtml(input.workspace.logoUrl)}" alt="${escapeHtml(input.workspace.name)}" /></div>` : ''}
             <div class="badge" style="color:${escapeHtml(accent)};background:${escapeHtml(accent)}14;">PROPOSAL</div>
             <h1 class="cover-title">${escapeHtml(input.title)}</h1>
           </div>
@@ -224,7 +232,7 @@ export function renderProposalHtml(input: PdfProposalRenderInput): string {
         return `<section class="cover-card" style="border-top:5px solid ${escapeHtml(coverAccent)};">
           <div class="cover-top">
             <div>
-              ${input.workspace.logoUrl ? `<div class="brand-logo-wrap"><img class="brand-logo" src="${escapeHtml(input.workspace.logoUrl)}" alt="${escapeHtml(input.workspace.name)}" /></div>` : ''}
+              ${input.workspace.logoUrl && isSafePdfImageSrc(input.workspace.logoUrl) ? `<div class="brand-logo-wrap"><img class="brand-logo" src="${escapeHtml(input.workspace.logoUrl)}" alt="${escapeHtml(input.workspace.name)}" /></div>` : ''}
               <div class="badge" style="color:${escapeHtml(coverAccent)};background:${escapeHtml(coverAccent)}14;">${escapeHtml(block.badgeText || 'PROPOSAL')}</div>
               <h1 class="cover-title">${escapeHtml(block.title || input.title)}</h1>
               ${block.subtitle ? `<p class="cover-sub">${escapeHtml(block.subtitle)}</p>` : ''}
@@ -235,7 +243,7 @@ export function renderProposalHtml(input: PdfProposalRenderInput): string {
               <div>Valid until: ${escapeHtml(input.expiryDate)}</div>
             </div>
           </div>
-          ${block.coverImageUrl ? `<div class="cover-img-wrap"><img src="${escapeHtml(block.coverImageUrl)}" alt="" class="cover-img" /></div>` : ''}
+          ${block.coverImageUrl && isSafePdfImageSrc(block.coverImageUrl) ? `<div class="cover-img-wrap"><img src="${escapeHtml(block.coverImageUrl)}" alt="" class="cover-img" /></div>` : ''}
           <div class="cover-parties">
             <div><span class="lbl">Prepared for</span><strong>${escapeHtml(block.preparedFor || input.customer.companyName)}</strong></div>
             <div><span class="lbl">Prepared by</span><strong>${escapeHtml(block.preparedBy || input.workspace.name)}</strong></div>
@@ -536,7 +544,7 @@ ${watermark ? `<div class="wm">${escapeHtml(watermark)}</div>` : ''}
     <div class="mono" style="color:#6b6760;">${escapeHtml(input.contractNumber)}</div>
   </div>
   <div style="text-align:right;color:#5f5b54;font-size:10px;">
-    ${input.workspace.logoUrl ? `<img class="brand-logo" src="${escapeHtml(input.workspace.logoUrl)}" alt="${escapeHtml(input.workspace.name)}" />` : ''}
+    ${input.workspace.logoUrl && isSafePdfImageSrc(input.workspace.logoUrl) ? `<img class="brand-logo" src="${escapeHtml(input.workspace.logoUrl)}" alt="${escapeHtml(input.workspace.name)}" />` : ''}
     <div><strong>${escapeHtml(input.workspace.name)}</strong></div>
     ${input.workspace.companyAddress ? `<div>${escapeHtml(input.workspace.companyAddress)}</div>` : ''}
     ${input.workspace.taxId ? `<div>Tax ID: ${escapeHtml(input.workspace.taxId)}</div>` : ''}
@@ -639,7 +647,7 @@ export function renderContractCertificateHtml(input: PdfContractRenderInput): st
 </head>
 <body>
 <div class="frame">
-  ${input.workspace.logoUrl ? `<img src="${escapeHtml(input.workspace.logoUrl)}" alt="${escapeHtml(input.workspace.name)}" style="max-height:42px;max-width:170px;object-fit:contain;display:block;margin-bottom:10px;" />` : ''}
+  ${input.workspace.logoUrl && isSafePdfImageSrc(input.workspace.logoUrl) ? `<img src="${escapeHtml(input.workspace.logoUrl)}" alt="${escapeHtml(input.workspace.name)}" style="max-height:42px;max-width:170px;object-fit:contain;display:block;margin-bottom:10px;" />` : ''}
   <div class="eyebrow">Certificate of Electronic Execution & Audit Trail</div>
   <h1>${escapeHtml(input.title)}</h1>
   <p class="sub">Contract <strong class="mono">${escapeHtml(input.contractNumber)}</strong> · Issued by ${escapeHtml(input.workspace.name)}</p>

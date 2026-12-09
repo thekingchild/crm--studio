@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { clientSelfRegisterSchema, reviewClientRegistrationSchema, updateSecuritySettingsSchema } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { createRequireAuth, requireAnyPermission, SESSION_COOKIE_NAME, type AuthContextVariables } from '../middleware/auth.js';
+import { extractTrustedClientIp } from '../middleware/security.js';
 import { AuthError, type AuthService } from '../services/auth-service.js';
 import { PORTAL_SESSION_COOKIE_NAME } from '../services/portal-service.js';
 import { SecurityAccessError, type SecurityAccessService } from '../services/security-access-service.js';
@@ -11,7 +12,7 @@ import { SecurityAccessError, type SecurityAccessService } from '../services/sec
 const GOOGLE_OAUTH_COOKIE = 'crm_studio_google_oauth';
 
 function getClientIp(c: Context): string | undefined {
-  return c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || undefined;
+  return extractTrustedClientIp(c);
 }
 
 function handleSecError(c: Context, err: unknown) {

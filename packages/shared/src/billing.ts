@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { partialSchema } from './zod-helpers.js';
 import { DOCUMENT_TYPES, NUMBERING_MODES, NUMBERING_RESET_CYCLES, type DocumentType, type NumberingMode, type NumberingResetCycle } from './constants.js';
 import type { TaxBreakdownEntry } from './money.js';
 import { INVOICE_PAYMENT_METHOD_KEYS, type InvoicePaymentMethodKey, type PublicInvoicePaymentOptionsDto, type PublicPaymentSummaryDto } from './payments.js';
@@ -98,7 +99,7 @@ export const createTaxRateSchema = z.object({
   isActive: z.boolean().optional().default(true),
   description: z.string().max(300).optional().default(''),
 });
-export const updateTaxRateSchema = createTaxRateSchema.partial();
+export const updateTaxRateSchema = partialSchema(createTaxRateSchema);
 
 export interface TaxRateDto {
   id: string;
@@ -149,7 +150,7 @@ export const createCatalogItemSchema = z.object({
   category: z.string().trim().max(80).optional().default('Services'),
   isActive: z.boolean().optional().default(true),
 });
-export const updateCatalogItemSchema = createCatalogItemSchema.partial();
+export const updateCatalogItemSchema = partialSchema(createCatalogItemSchema);
 
 export interface CatalogItemDto {
   id: string;
@@ -333,7 +334,7 @@ export const createRecurringInvoiceSchema = z.object({
   items: z.array(documentLineItemInputSchema).min(1, 'At least one line item is required'),
 });
 
-export const updateRecurringInvoiceSchema = createRecurringInvoiceSchema.partial().extend({
+export const updateRecurringInvoiceSchema = partialSchema(createRecurringInvoiceSchema).extend({
   status: z.enum(RECURRING_STATUSES).optional(),
 });
 
@@ -401,7 +402,7 @@ export const createEstimateSchema = z.object({
   status: z.enum(['draft', 'sent']).optional().default('draft'),
 });
 
-export const updateEstimateSchema = createEstimateSchema.partial();
+export const updateEstimateSchema = partialSchema(createEstimateSchema);
 
 export const acceptEstimateSchema = z.object({
   signerName: z.string().trim().min(1, 'Signer name is required').max(140),

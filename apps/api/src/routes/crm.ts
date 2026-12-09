@@ -27,6 +27,7 @@ import {
   type ExpenseStatus,
 } from '@crm-studio/shared';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
+import { extractTrustedClientIp } from '../middleware/security.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { BillingStore } from '../services/billing-store.js';
 import type { CrmStore } from '../services/crm-store.js';
@@ -57,7 +58,7 @@ export function createPublicCrmRoutes(crmStore: CrmStore, securityService?: Secu
   router.post('/forms/:token/submit', async c => {
     try {
       const body = publicWebLeadSubmitSchema.parse(await c.req.json());
-      const ip = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? c.req.header('x-real-ip');
+      const ip = extractTrustedClientIp(c);
       if (securityService) {
         await securityService.assertTurnstileVerified('webToLead', body.turnstileToken, 'web_to_lead', ip);
       }

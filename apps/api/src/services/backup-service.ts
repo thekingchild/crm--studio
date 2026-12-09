@@ -365,12 +365,29 @@ function computeArchiveChecksum(tables: Record<string, Array<Record<string, unkn
   return createHash('sha256').update(payload, 'utf8').digest('hex');
 }
 
+const MAX_BACKUP_COMPRESSED_BYTES = 100 * 1024 * 1024; // 100 MB compressed upload cap
+const MAX_BACKUP_DECOMPRESSED_BYTES = 150 * 1024 * 1024; // 150 MB decompressed JSON cap (prevents gzip bombs)
+
 function parseArchiveBytes(rawBytes: Uint8Array): BackupArchivePayload {
+  if (rawBytes.byteLength > MAX_BACKUP_COMPRESSED_BYTES) {
+    throw new Error('Backup archive exceeds maximum allowed size (100 MB).');
+  }
   let jsonText: string;
   // Detect gzip magic bytes (0x1f 0x8b)
   if (rawBytes.length >= 2 && rawBytes[0] === 0x1f && rawBytes[1] === 0x8b) {
-    jsonText = gunzipSync(Buffer.from(rawBytes)).toString('utf8');
+    try {
+      jsonText = gunzipSync(Buffer.from(rawBytes), { maxOutputLength: MAX_BACKUP_DECOMPRESSED_BYTES }).toString('utf8');
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'ERR_BUFFER_TOO_LARGE') {
+        throw new Error('Backup archive decompressed payload exceeds maximum allowed safety limit (150 MB).');
+      }
+      throw err;
+    }
   } else {
+    if (rawBytes.byteLength > MAX_BACKUP_DECOMPRESSED_BYTES) {
+      throw new Error('Backup archive exceeds maximum allowed size.');
+    }
     jsonText = Buffer.from(rawBytes).toString('utf8');
   }
   const parsed = JSON.parse(jsonText) as BackupArchivePayload;

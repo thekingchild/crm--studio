@@ -79,6 +79,46 @@ export function validateWebhookUrlSyntax(rawUrl: string, opts: { requireHttps?: 
 }
 
 /**
+ * Validates a raw hostname or IP address for non-HTTP outbound connectors (e.g. MySQL migration).
+ * Blocks loopback, RFC 1918 private networks, link-local/cloud metadata IPs, and single-label Docker service names.
+ */
+export async function assertSafeHost(rawHost: string, opts: { resolveDns?: boolean } = {}): Promise<void> {
+  const host = rawHost.trim().toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
+  if (!host) {
+    throw new Error('SSRF_BLOCKED: Host must not be empty.');
+  }
+  if (
+    BLOCKED_HOSTNAMES.has(host) ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.home.arpa')
+  ) {
+    throw new Error(`SSRF_BLOCKED: Target host "${host}" is not permitted.`);
+  }
+  if (ipaddr.isValid(host)) {
+    if (!isPublicUnicastIp(host)) {
+      throw new Error(`SSRF_BLOCKED: Target IP "${host}" is in a private or reserved network range.`);
+    }
+    return;
+  }
+  if (!host.includes('.')) {
+    throw new Error(`SSRF_BLOCKED: Target host "${host}" must be a fully qualified domain name.`);
+  }
+  if (opts.resolveDns === false) return;
+
+  const records = await lookup(host, { all: true, verbatim: true });
+  if (!records.length) {
+    throw new Error(`SSRF_BLOCKED: Host "${host}" did not resolve to any IP address.`);
+  }
+  for (const rec of records) {
+    if (!isPublicUnicastIp(rec.address)) {
+      throw new Error(`SSRF_BLOCKED: Host "${host}" resolved to private/reserved IP "${rec.address}".`);
+    }
+  }
+}
+
+/**
  * Full outbound SSRF check: validates URL syntax, blocks private/reserved IP literals,
  * and (when `resolveDns` is true) resolves DNS and ensures every A/AAAA record is public unicast.
  */

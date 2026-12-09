@@ -1,5 +1,6 @@
 import yauzl from 'yauzl';
 import type { PerfexMysqlConnectionInput } from '@crm-studio/shared';
+import { assertSafeHost } from '../lib/ssrf.js';
 
 export type PerfexRow = Record<string, string | number | null>;
 
@@ -337,6 +338,9 @@ export function parsePerfexSqlDump(sqlContent: string, explicitPrefix?: string):
  * Extracts PerfexCRM tables directly from a live MySQL / MariaDB database using a read-only session.
  */
 export async function extractPerfexFromMysql(config: PerfexMysqlConnectionInput): Promise<PerfexDataset> {
+  if (process.env.ALLOW_PRIVATE_MIGRATION_HOSTS !== 'true') {
+    await assertSafeHost(config.host);
+  }
   const mysql = await import('mysql2/promise');
   const prefix = config.tablePrefix ?? 'tbl';
   const connection = await mysql.createConnection({

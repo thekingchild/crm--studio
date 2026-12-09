@@ -366,9 +366,17 @@ export class AuthService {
     await this.store.deleteAllUserSessions(record.userId);
   }
 
-  async beginTotpEnrollment(userId: string): Promise<{ secret: string; otpAuthUri: string }> {
+  async beginTotpEnrollment(userId: string, currentPassword?: string): Promise<{ secret: string; otpAuthUri: string }> {
     const user = await this.store.getUserById(userId);
     if (!user) throw new AuthError(404, 'USER_NOT_FOUND', 'User not found.');
+    if (user.totpEnabled) {
+      if (!currentPassword) {
+        throw new AuthError(403, 'TOTP_ALREADY_ENABLED', 'Two-factor authentication is already enabled. Provide your current password to re-enroll.');
+      }
+      if (!(await verifyPassword(currentPassword, user.passwordHash))) {
+        throw new AuthError(401, 'INVALID_PASSWORD', 'Current password is incorrect.');
+      }
+    }
     const secret = generateTotpSecret();
     await this.store.updateUser(user.id, {
       totpSecretEnc: encryptSecret(secret, this.encryptionKey),
@@ -496,9 +504,26 @@ export class AuthService {
     });
   }
 
+  private assertPermissionsWithinCallerScope(
+    caller: { id: string; role: { id: string; key: string; permissions: readonly string[] } } | undefined,
+    targetPermissions: readonly string[],
+  ): void {
+    if (!caller || caller.role.key === 'owner') return;
+    const held = new Set<string>(caller.role.permissions);
+    const disallowed = targetPermissions.filter(p => !held.has(p));
+    if (disallowed.length > 0) {
+      throw new AuthError(
+        403,
+        'PRIVILEGE_ESCALATION_DENIED',
+        `Cannot grant or manage permissions you do not hold: ${disallowed.slice(0, 5).join(', ')}.`,
+      );
+    }
+  }
+
   async inviteMember(
     workspaceId: string,
     input: { email: string; name: string; title?: string; roleId: string },
+    caller?: { id: string; role: { id: string; key: string; permissions: readonly string[] } },
   ): Promise<{ member: AuthUserSummary; temporaryPassword: string }> {
     const existing = await this.store.getUserByEmail(input.email);
     if (existing) {
@@ -511,6 +536,7 @@ export class AuthService {
     if (role.key === 'owner') {
       throw new AuthError(403, 'OWNER_ROLE_RESTRICTED', 'Cannot directly invite a user as Owner.');
     }
+    this.assertPermissionsWithinCallerScope(caller, role.permissions);
 
     const temporaryPassword = generateOpaqueToken(12);
     const palette = ['#5A67D8', '#C54B78', '#3B82C4', '#23918A', '#C48A1E', '#8662C9', '#3D8E5F', '#C0612B'];
@@ -533,7 +559,12 @@ export class AuthService {
     };
   }
 
-  async updateMemberRole(workspaceId: string, memberId: string, roleId: string): Promise<AuthUserSummary> {
+  async updateMemberRole(
+    workspaceId: string,
+    memberId: string,
+    roleId: string,
+    caller?: { id: string; role: { id: string; key: string; permissions: readonly string[] } },
+  ): Promise<AuthUserSummary> {
     const [member, newRole] = await Promise.all([this.store.getUserById(memberId), this.store.getRoleById(roleId)]);
     if (!member || member.workspaceId !== workspaceId) {
       throw new AuthError(404, 'MEMBER_NOT_FOUND', 'Member not found.');
@@ -544,6 +575,18 @@ export class AuthService {
     const currentRole = await this.store.getRoleById(member.roleId);
     if (currentRole?.key === 'owner') {
       throw new AuthError(403, 'OWNER_IMMUTABLE', 'Cannot change the role of the workspace Owner.');
+    }
+    if (newRole.key === 'owner') {
+      throw new AuthError(403, 'OWNER_ROLE_RESTRICTED', 'Cannot promote a member directly to the Owner role.');
+    }
+    if (caller && caller.role.key !== 'owner') {
+      if (member.id === caller.id) {
+        throw new AuthError(403, 'CANNOT_MODIFY_OWN_ROLE', 'You cannot modify your own role.');
+      }
+      this.assertPermissionsWithinCallerScope(caller, newRole.permissions);
+      if (currentRole) {
+        this.assertPermissionsWithinCallerScope(caller, currentRole.permissions);
+      }
     }
     const updated = await this.store.updateUser(member.id, { roleId: newRole.id });
     if (!updated) throw new AuthError(404, 'MEMBER_NOT_FOUND', 'Member not found.');
@@ -573,6 +616,7 @@ export class AuthService {
   async createRole(
     workspaceId: string,
     input: { name: string; key?: string; description?: string; permissions: Permission[]; cloneFromRoleId?: string },
+    caller?: { id: string; role: { id: string; key: string; permissions: readonly string[] } },
   ): Promise<RoleDto> {
     const existingRoles = await this.store.listRoles(workspaceId);
     let key = (input.key || slugify(input.name)).replace(/[^a-z0-9_-]/g, '-').slice(0, 40) || 'custom-role';
@@ -593,6 +637,8 @@ export class AuthService {
         perms = (source.key === 'owner' ? [...PERMISSIONS] : source.permissions) as Permission[];
       }
     }
+
+    this.assertPermissionsWithinCallerScope(caller, perms);
 
     const created = await this.store.createRole({
       workspaceId,
@@ -617,13 +663,25 @@ export class AuthService {
     };
   }
 
-  async updateRolePermissions(workspaceId: string, roleId: string, patch: { name?: string; description?: string; permissions: Permission[] }): Promise<RoleDto> {
+  async updateRolePermissions(
+    workspaceId: string,
+    roleId: string,
+    patch: { name?: string; description?: string; permissions: Permission[] },
+    caller?: { id: string; role: { id: string; key: string; permissions: readonly string[] } },
+  ): Promise<RoleDto> {
     const role = await this.store.getRoleById(roleId);
     if (!role || role.workspaceId !== workspaceId) {
       throw new AuthError(404, 'ROLE_NOT_FOUND', 'Role not found.');
     }
     if (role.key === 'owner') {
       throw new AuthError(403, 'OWNER_ROLE_IMMUTABLE', 'Owner role always retains full permissions.');
+    }
+    if (caller && caller.role.key !== 'owner') {
+      if (role.id === caller.role.id) {
+        throw new AuthError(403, 'CANNOT_MODIFY_OWN_ROLE', 'You cannot modify the permissions of your own role.');
+      }
+      this.assertPermissionsWithinCallerScope(caller, role.permissions);
+      this.assertPermissionsWithinCallerScope(caller, patch.permissions);
     }
     const updated = await this.store.updateRole(role.id, {
       ...(role.isSystem ? {} : { name: patch.name }),

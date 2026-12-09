@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { partialSchema } from './zod-helpers.js';
 
 export const CUSTOMER_TYPES = ['company', 'individual'] as const;
 export type CustomerType = (typeof CUSTOMER_TYPES)[number];
@@ -74,7 +75,7 @@ export const addressSchema = z
     postalCode: z.string().max(40).optional().default(''),
     country: z.string().max(100).optional().default(''),
   })
-  .default({});
+  .default({ street: '', city: '', state: '', postalCode: '', country: '' });
 export type AddressDto = z.infer<typeof addressSchema>;
 
 export const createCustomerGroupSchema = z.object({
@@ -119,10 +120,10 @@ export const createCustomerSchema = z.object({
     .trim()
     .regex(/^\d{4}-\d{2}-\d{2}$/, 'Joining date must be YYYY-MM-DD')
     .optional(),
-  customFields: z.record(z.unknown()).optional().default({}),
+  customFields: z.record(z.string(), z.unknown()).optional().default({}),
 });
 
-export const updateCustomerSchema = createCustomerSchema.partial();
+export const updateCustomerSchema = partialSchema(createCustomerSchema);
 
 export const createContactSchema = z.object({
   firstName: z.string().trim().min(1, 'First name is required').max(80),
@@ -133,12 +134,12 @@ export const createContactSchema = z.object({
   title: z.string().trim().max(80).optional().default(''),
   isPrimary: z.boolean().optional().default(false),
   portalEnabled: z.boolean().optional().default(false),
-  portalPermissions: z.record(z.boolean()).optional(),
+  portalPermissions: z.record(z.string(), z.boolean()).optional(),
   emailOptIn: z.boolean().optional().default(true),
   whatsappOptIn: z.boolean().optional().default(true),
 });
 
-export const updateContactSchema = createContactSchema.partial();
+export const updateContactSchema = partialSchema(createContactSchema);
 
 export const createVaultItemSchema = z.object({
   label: z.string().trim().min(1, 'Label is required').max(120),
@@ -171,7 +172,7 @@ export const createCustomFieldSchema = z.object({
   sortOrder: z.coerce.number().int().min(0).max(9999).optional().default(0),
 });
 
-export const updateCustomFieldSchema = createCustomFieldSchema.omit({ entityType: true, key: true }).partial();
+export const updateCustomFieldSchema = partialSchema(createCustomFieldSchema.omit({ entityType: true, key: true }));
 
 export const createLeadStageSchema = z.object({
   pipelineId: z.string().uuid(),
@@ -196,10 +197,10 @@ export const createLeadSchema = z.object({
   currency: z.string().trim().length(3).optional().default('NGN'),
   notes: z.string().max(5000).optional().default(''),
   nextFollowUpAt: z.string().nullable().optional(),
-  customFields: z.record(z.unknown()).optional().default({}),
+  customFields: z.record(z.string(), z.unknown()).optional().default({}),
 });
 
-export const updateLeadSchema = createLeadSchema.partial().extend({
+export const updateLeadSchema = partialSchema(createLeadSchema).extend({
   status: z.enum(LEAD_STATUSES).optional(),
   sortOrder: z.number().int().optional(),
 });
@@ -275,10 +276,10 @@ export const createExpenseSchema = z.object({
   markupBps: z.coerce.number().int().min(0).max(50_000).optional().default(0),
   recurringFrequency: z.enum(EXPENSE_RECURRING_FREQUENCIES).nullable().optional().default(null),
   receiptFileName: z.string().max(200).nullable().optional(),
-  customFields: z.record(z.unknown()).optional().default({}),
+  customFields: z.record(z.string(), z.unknown()).optional().default({}),
 });
 
-export const updateExpenseSchema = createExpenseSchema.partial();
+export const updateExpenseSchema = partialSchema(createExpenseSchema);
 
 export const updateExpenseStatusSchema = z.object({
   status: z.enum(EXPENSE_STATUSES),

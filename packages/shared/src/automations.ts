@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { partialSchema } from './zod-helpers.js';
 
 export const AUTOMATION_TRIGGERS = [
   'lead.created',
@@ -67,7 +68,7 @@ export type AutomationCondition = z.infer<typeof automationConditionSchema>;
 
 export const automationActionSchema = z.object({
   type: z.enum(AUTOMATION_ACTION_TYPES),
-  config: z.record(z.unknown()).default({}),
+  config: z.record(z.string(), z.unknown()).default({}),
 });
 export type AutomationAction = z.infer<typeof automationActionSchema>;
 
@@ -80,7 +81,7 @@ export const createAutomationRuleSchema = z.object({
   isActive: z.boolean().optional().default(true),
 });
 
-export const updateAutomationRuleSchema = createAutomationRuleSchema.partial();
+export const updateAutomationRuleSchema = partialSchema(createAutomationRuleSchema);
 
 export interface AutomationRuleDto {
   id: string;

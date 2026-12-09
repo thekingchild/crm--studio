@@ -45,26 +45,39 @@ export function createMemberRoutes(authService: AuthService, notificationService
     try {
       const { workspace, user: inviter } = c.get('auth');
       const body = inviteMemberSchema.parse(await c.req.json());
-      const result = await authService.inviteMember(workspace.id, body);
+      const result = await authService.inviteMember(workspace.id, body, inviter);
+      const { resetToken } = await authService.requestPasswordReset(result.member.email);
+      const appBase = (env?.APP_URL ?? 'http://localhost:5173').replace(/\/$/, '');
+      const setupUrl = resetToken ? `${appBase}/reset-password?token=${encodeURIComponent(resetToken)}` : `${appBase}/login`;
       let inviteEmailSent = false;
       if (notificationService) {
-        const loginUrl = `${(env?.APP_URL ?? 'http://localhost:5173').replace(/\/$/, '')}/login`;
         const safeName = result.member.name.replace(/[<>&"]/g, '');
         const safeWs = workspace.name.replace(/[<>&"]/g, '');
         const safeInviter = inviter.name.replace(/[<>&"]/g, '');
+        const safeRole = result.member.role.name.replace(/[<>&"]/g, '');
         const log = await notificationService
           .sendTransactionalEmail(workspace.id, {
             eventType: 'auth.staff_invite',
             to: result.member.email,
             subject: `You're invited to ${workspace.name}`,
-            html: `<p>Hi ${safeName},</p><p>${safeInviter} invited you to join <strong>${safeWs}</strong> as <strong>${result.member.role.name}</strong>.</p><p><strong>Sign-in email:</strong> ${result.member.email}<br/><strong>Temporary password:</strong> <code>${result.temporaryPassword}</code></p><p><a href="${loginUrl}" style="display:inline-block;padding:10px 18px;background:#4b5bd6;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">Sign In to ${safeWs}</a></p><p style="color:#666;font-size:12px">Please change your password or enable 2FA after signing in.</p>`,
-            text: `Hi ${safeName},\n\n${safeInviter} invited you to join ${workspace.name} as ${result.member.role.name}.\n\nSign in at: ${loginUrl}\nEmail: ${result.member.email}\nTemporary password: ${result.temporaryPassword}\n`,
-            publicUrl: loginUrl,
+            html: `<p>Hi ${safeName},</p><p>${safeInviter} invited you to join <strong>${safeWs}</strong> as <strong>${safeRole}</strong>.</p><p><strong>Sign-in email:</strong> ${result.member.email}</p><p>Click the one-time link below within 30 minutes to set your password and activate your account:</p><p><a href="${setupUrl}" style="display:inline-block;padding:10px 18px;background:#4b5bd6;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">Set Password &amp; Join ${safeWs}</a></p><p style="color:#666;font-size:12px">Or copy this link: ${setupUrl}</p>`,
+            text: `Hi ${safeName},\n\n${safeInviter} invited you to join ${workspace.name} as ${result.member.role.name}.\n\nEmail: ${result.member.email}\nSet your password (valid for 30 minutes): ${setupUrl}\n`,
+            publicUrl: setupUrl,
           })
           .catch(() => null);
         inviteEmailSent = Boolean(log && (log.status === 'sent' || log.status === 'queued'));
       }
-      return c.json({ ...result, inviteEmailSent }, 201);
+      // In production when email delivery succeeds, omit plaintext temporaryPassword from the API payload
+      const omitTempPassword = env?.NODE_ENV === 'production' && inviteEmailSent;
+      return c.json(
+        {
+          member: result.member,
+          inviteEmailSent,
+          passwordSetupRequired: true,
+          ...(omitTempPassword ? {} : { temporaryPassword: result.temporaryPassword }),
+        },
+        201,
+      );
     } catch (err) {
       return handleRouteError(c, err);
     }
@@ -72,10 +85,10 @@ export function createMemberRoutes(authService: AuthService, notificationService
 
   router.patch('/members/:id/role', requirePermission('members:manage'), async c => {
     try {
-      const { workspace } = c.get('auth');
+      const { workspace, user } = c.get('auth');
       const memberId = c.req.param('id');
       const body = updateMemberRoleSchema.parse(await c.req.json());
-      const member = await authService.updateMemberRole(workspace.id, memberId, body.roleId);
+      const member = await authService.updateMemberRole(workspace.id, memberId, body.roleId, user);
       return c.json({ member });
     } catch (err) {
       return handleRouteError(c, err);
@@ -94,9 +107,9 @@ export function createMemberRoutes(authService: AuthService, notificationService
 
   router.post('/roles', requireAnyPermission('roles:manage', 'members:manage'), async c => {
     try {
-      const { workspace } = c.get('auth');
+      const { workspace, user } = c.get('auth');
       const body = createRoleSchema.parse(await c.req.json());
-      const role = await authService.createRole(workspace.id, body);
+      const role = await authService.createRole(workspace.id, body, user);
       return c.json({ role }, 201);
     } catch (err) {
       return handleRouteError(c, err);
@@ -105,10 +118,10 @@ export function createMemberRoutes(authService: AuthService, notificationService
 
   router.patch('/roles/:id', requireAnyPermission('roles:manage', 'members:manage'), async c => {
     try {
-      const { workspace } = c.get('auth');
+      const { workspace, user } = c.get('auth');
       const roleId = c.req.param('id');
       const body = updateRolePermissionsSchema.parse(await c.req.json());
-      const role = await authService.updateRolePermissions(workspace.id, roleId, body);
+      const role = await authService.updateRolePermissions(workspace.id, roleId, body, user);
       return c.json({ role });
     } catch (err) {
       return handleRouteError(c, err);

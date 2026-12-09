@@ -1,6 +1,7 @@
 # =====================================================================
 # CRM Studio — Single-Deployment Docker Compose (Coolify & Easypanel Ready)
-# Exposes only `web` (port 80) which reverse-proxies /api, /health, and /mcp.
+# Exposes only `web` (unprivileged Nginx on 8080) which reverse-proxies /api, /health, and /mcp.
+# Required env vars: POSTGRES_PASSWORD, REDIS_PASSWORD, SESSION_SECRET, ENCRYPTION_KEY, APP_URL
 # Optional automated nightly DB backup: docker compose --profile backups up -d
 # =====================================================================
 services:
@@ -9,15 +10,20 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.web
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 256m
     environment:
       API_UPSTREAM: api:4000
     ports:
-      - '${APP_PORT:-8080}:80'
+      - '${APP_PORT:-8080}:8080'
     depends_on:
       api:
         condition: service_healthy
     healthcheck:
-      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1/ || exit 1']
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:8080/ || exit 1']
       interval: 30s
       timeout: 5s
       retries: 3
@@ -30,14 +36,19 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.api
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 1g
     environment:
       NODE_ENV: production
       LOG_FORMAT: ${LOG_FORMAT:-json}
       APP_NAME: ${APP_NAME:-CRM Studio}
       APP_URL: ${APP_URL:-http://localhost:8080}
       API_PORT: 4000
-      DATABASE_URL: postgresql://${POSTGRES_USER:-crmstudio}:${POSTGRES_PASSWORD:-changeme_db_password}@postgres:5432/${POSTGRES_DB:-crmstudio}
-      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgresql://${POSTGRES_USER:-crmstudio}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-crmstudio}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379
       GOTENBERG_URL: http://gotenberg:3000
       STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       STORAGE_LOCAL_DIR: /app/uploads
@@ -48,8 +59,10 @@ services:
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
       S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:-}
       AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
-      SESSION_SECRET: ${SESSION_SECRET:-changeme_generate_64_hex_secret}
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-changeme_generate_64_hex_key}
+      ALLOW_CUSTOM_JS: ${ALLOW_CUSTOM_JS:-false}
+      ENABLE_API_DOCS: ${ENABLE_API_DOCS:-false}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set}
     volumes:
       - uploads_data:/app/uploads
     depends_on:
@@ -73,13 +86,18 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.worker
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 1g
     environment:
       NODE_ENV: production
       LOG_FORMAT: ${LOG_FORMAT:-json}
       APP_URL: ${APP_URL:-http://localhost:8080}
       INTERNAL_API_URL: http://api:4000
-      DATABASE_URL: postgresql://${POSTGRES_USER:-crmstudio}:${POSTGRES_PASSWORD:-changeme_db_password}@postgres:5432/${POSTGRES_DB:-crmstudio}
-      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgresql://${POSTGRES_USER:-crmstudio}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-crmstudio}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379
       GOTENBERG_URL: http://gotenberg:3000
       STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       STORAGE_LOCAL_DIR: /app/uploads
@@ -88,7 +106,7 @@ services:
       S3_REGION: ${S3_REGION:-auto}
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-changeme_generate_64_hex_key}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set}
     volumes:
       - uploads_data:/app/uploads
     depends_on:
@@ -106,10 +124,13 @@ services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-crmstudio}
       POSTGRES_USER: ${POSTGRES_USER:-crmstudio}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme_db_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
     volumes:
       - pg_data:/var/lib/postgresql/data
       - pg_backups:/backups
@@ -124,11 +145,19 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ['redis-server', '--appendonly', 'yes', '--maxmemory-policy', 'noeviction']
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+    command:
+      - '/bin/sh'
+      - '-c'
+      - 'exec redis-server --appendonly yes --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"'
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ['CMD', 'redis-cli', 'ping']
+      test: ['CMD-SHELL', 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']
       interval: 10s
       timeout: 5s
       retries: 5
@@ -138,9 +167,15 @@ services:
   gotenberg:
     image: gotenberg/gotenberg:8
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 1g
     command:
       - 'gotenberg'
       - '--chromium-disable-javascript=true'
+      - '--chromium-deny-list=^file:///.*|^https?://(localhost|127\..*|10\..*|172\.(1[6-9]|2[0-9]|3[0-1])\..*|192\.168\..*|169\.254\..*|0\.0\.0\.0|\[::1\]|api|postgres|redis|gotenberg|worker|web|metadata\.google\.internal|metadata\.goog)(:|/|$)'
       - '--api-timeout=30s'
     healthcheck:
       test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:3000/health || exit 1']
@@ -155,11 +190,13 @@ services:
     image: postgres:16-alpine
     profiles: ['backups']
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       PGHOST: postgres
       PGPORT: 5432
       PGUSER: ${POSTGRES_USER:-crmstudio}
-      PGPASSWORD: ${POSTGRES_PASSWORD:-changeme_db_password}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       PGDATABASE: ${POSTGRES_DB:-crmstudio}
       BACKUP_DIR: /backups
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}

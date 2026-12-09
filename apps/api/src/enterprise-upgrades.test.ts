@@ -319,7 +319,8 @@ describe('Enterprise Upgrades: Expenses, Helpdesk SLA & Numbering, Branded Email
     expect(pubCode.css).toContain('border-radius: 16px');
     expect(pubCode.js).toBe(''); // JS toggle is false!
 
-    const wsCodeRes = await app.request('/api/v1/public/custom-code?scope=workspace');
+    const wsCodeRes = await app.request('/api/v1/public/custom-code?scope=workspace', { headers });
+    expect(wsCodeRes.status).toBe(200);
     const wsCode = (await wsCodeRes.json()) as { js: string };
     expect(wsCode.js).toContain('window.__wsReady = true');
 

@@ -85,19 +85,23 @@ const jsonUploadSchema = z.object({
   taskId: z.string().uuid().nullable().optional(),
 });
 
-async function extractUploadFromRequest(c: Context): Promise<{
+async function extractUploadFromRequest(c: Context, maxMb: number): Promise<{
   name: string;
   mimeType: string;
   bytes: Uint8Array;
   projectId: string | null;
   taskId: string | null;
 }> {
+  const maxBytes = maxMb * 1024 * 1024;
   const ct = c.req.header('content-type') || '';
   if (ct.includes('multipart/form-data')) {
     const form = await c.req.formData();
     const entry = form.get('file');
     if (!(entry instanceof File)) {
       throw new Error('Missing multipart "file" field.');
+    }
+    if (entry.size > maxBytes) {
+      throw new Error(`File exceeds maximum allowed size of ${maxMb} MB.`);
     }
     const bytes = new Uint8Array(await entry.arrayBuffer());
     const projectId = typeof form.get('projectId') === 'string' && form.get('projectId') ? String(form.get('projectId')) : null;
@@ -141,7 +145,7 @@ export function createFileRoutes(authService: AuthService, fileStore: FileStore,
   router.post('/files', requirePermission('projects:write'), async c => {
     try {
       const { user, workspace } = c.get('auth');
-      const upload = await extractUploadFromRequest(c);
+      const upload = await extractUploadFromRequest(c, env.MAX_UPLOAD_MB);
       const errMsg = await validateUpload(upload.name, upload.mimeType, upload.bytes, env.MAX_UPLOAD_MB);
       if (errMsg) return c.json({ error: errMsg, code: 'INVALID_UPLOAD' }, 400);
 
@@ -167,7 +171,7 @@ export function createFileRoutes(authService: AuthService, fileStore: FileStore,
   router.post('/files/logo', requirePermission('workspace:manage'), async c => {
     try {
       const { user, workspace } = c.get('auth');
-      const upload = await extractUploadFromRequest(c);
+      const upload = await extractUploadFromRequest(c, 5);
       if (!upload.mimeType.startsWith('image/') || upload.mimeType.includes('svg')) {
         return c.json({ error: 'Workspace logo must be a PNG, JPEG, or WebP image.', code: 'INVALID_LOGO' }, 400);
       }
@@ -228,8 +232,14 @@ export function createPublicFileRoutes(billingStore: BillingStore, fileStore: Fi
     try {
       const ref = await billingStore.getInvoiceByPublicToken(c.req.param('token'));
       if (!ref) return c.json({ error: 'Invoice not found', code: 'NOT_FOUND' }, 404);
-      const upload = await extractUploadFromRequest(c);
-      const errMsg = await validateUpload(upload.name, upload.mimeType, upload.bytes, Math.min(10, env.MAX_UPLOAD_MB));
+      const proofPrefix = `workspaces/${ref.workspaceId}/payment-proofs/${ref.invoice.id}/`;
+      const existingProofs = (await fileStore.listFiles(ref.workspaceId)).filter(f => f.storageKey.startsWith(proofPrefix));
+      if (existingProofs.length >= 5) {
+        return c.json({ error: 'Maximum number of proof-of-payment files (5) reached for this invoice.', code: 'PROOF_UPLOAD_LIMIT_REACHED' }, 429);
+      }
+      const maxProofMb = Math.min(10, env.MAX_UPLOAD_MB);
+      const upload = await extractUploadFromRequest(c, maxProofMb);
+      const errMsg = await validateUpload(upload.name, upload.mimeType, upload.bytes, maxProofMb);
       if (errMsg) return c.json({ error: errMsg, code: 'INVALID_UPLOAD' }, 400);
 
       const storageKey = `workspaces/${ref.workspaceId}/payment-proofs/${ref.invoice.id}/${randomUUID()}_${upload.name}`;

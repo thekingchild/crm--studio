@@ -10,6 +10,7 @@ import {
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { decryptSecret, encryptSecret, generateOpaqueToken, hashPassword } from '../lib/crypto.js';
+import { escapeHtmlText } from '../lib/sanitize.js';
 import type { AuthService } from './auth-service.js';
 import type { CrmStore } from './crm-store.js';
 import type { NotificationService } from './notification-service.js';
@@ -840,7 +841,7 @@ export class SecurityAccessService {
             eventType: 'custom',
             to: admin.email,
             subject: `New Client Registration Pending Approval: ${dto.companyName}`,
-            html: `<p>Hi ${admin.name},</p><p><strong>${dto.firstName} ${dto.lastName}</strong> (${dto.email}) from <strong>${dto.companyName}</strong> submitted a client registration request.</p><p><a href="${reviewUrl}" style="display:inline-block;padding:10px 18px;background:#4b5bd6;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">Review &amp; Approve</a></p>`,
+            html: `<p>Hi ${escapeHtmlText(admin.name)},</p><p><strong>${escapeHtmlText(dto.firstName)} ${escapeHtmlText(dto.lastName)}</strong> (${escapeHtmlText(dto.email)}) from <strong>${escapeHtmlText(dto.companyName)}</strong> submitted a client registration request.</p><p><a href="${reviewUrl}" style="display:inline-block;padding:10px 18px;background:#4b5bd6;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">Review &amp; Approve</a></p>`,
             text: `New client registration from ${dto.firstName} ${dto.lastName} (${dto.email}) — ${dto.companyName}. Review at ${reviewUrl}`,
             publicUrl: reviewUrl,
           })
@@ -952,7 +953,7 @@ export class SecurityAccessService {
           eventType: 'custom',
           to: dto.email,
           subject: `Your ${ws?.name || 'CRM Studio'} Client Account is Approved`,
-          html: `<p>Hi ${dto.firstName},</p><p>Your client account for <strong>${dto.companyName}</strong> has been approved! You can now sign in to the Client Portal.</p><p><a href="${portalUrl}" style="display:inline-block;padding:10px 18px;background:#4b5bd6;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">Open Client Portal</a></p>`,
+          html: `<p>Hi ${escapeHtmlText(dto.firstName)},</p><p>Your client account for <strong>${escapeHtmlText(dto.companyName)}</strong> has been approved! You can now sign in to the Client Portal.</p><p><a href="${portalUrl}" style="display:inline-block;padding:10px 18px;background:#4b5bd6;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">Open Client Portal</a></p>`,
           text: `Hi ${dto.firstName}, your client account for ${dto.companyName} has been approved! Sign in at ${portalUrl}`,
           publicUrl: portalUrl,
         })

@@ -147,7 +147,7 @@ export function createNotificationRoutes(authService: AuthService, notificationS
   });
 
   // ---- Delivery Logs & Retries ----
-  router.get('/notifications/logs', async c => {
+  router.get('/notifications/logs', requirePermission('workspace:manage'), async c => {
     const { workspace } = c.get('auth');
     const channelParam = c.req.query('channel');
     const statusParam = c.req.query('status');

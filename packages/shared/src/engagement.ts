@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { partialSchema } from './zod-helpers.js';
 import {
   passwordSchema,
   USER_ACCENT_KEYS,
@@ -222,7 +223,7 @@ export const createProposalTemplateSchema = z.object({
   currency: z.string().trim().length(3).optional().default('NGN'),
   blocks: z.array(proposalBlockSchema).min(1, 'At least one block is required'),
 });
-export const updateProposalTemplateSchema = createProposalTemplateSchema.partial();
+export const updateProposalTemplateSchema = partialSchema(createProposalTemplateSchema);
 
 export interface ProposalTemplateDto {
   id: string;
@@ -253,7 +254,7 @@ export const createProposalSchema = z.object({
   blocks: z.array(proposalBlockSchema).min(1, 'At least one block is required'),
   status: z.enum(['draft', 'sent']).optional().default('draft'),
 });
-export const updateProposalSchema = createProposalSchema.partial();
+export const updateProposalSchema = partialSchema(createProposalSchema);
 
 export const acceptProposalSchema = z.object({
   signerName: z.string().trim().min(2, 'Full name is required').max(140),
@@ -387,7 +388,7 @@ export const createContractTemplateSchema = z.object({
   defaultTerms: z.string().max(10_000).optional().default(''),
   defaultRenewalNoticeDays: z.number().int().min(1).max(365).optional().default(30),
 });
-export const updateContractTemplateSchema = createContractTemplateSchema.partial();
+export const updateContractTemplateSchema = partialSchema(createContractTemplateSchema);
 
 export interface ContractTemplateDto {
   id: string;
@@ -419,7 +420,7 @@ export const createContractSchema = z.object({
   notes: z.string().max(4000).optional().default(''),
   status: z.enum(['draft', 'sent']).optional().default('draft'),
 });
-export const updateContractSchema = createContractSchema.partial();
+export const updateContractSchema = partialSchema(createContractSchema);
 
 export const signContractSchema = z.object({
   signerName: z.string().trim().min(2, 'Full legal name is required').max(140),
@@ -581,7 +582,7 @@ export function normalizeProjectPortalVisibility(raw?: Record<string, boolean> |
 export const updateContactPortalAccessSchema = z.object({
   portalEnabled: z.boolean(),
   password: z.string().min(8, 'Password must be at least 8 characters').max(128).optional(),
-  permissions: z.record(z.boolean()).optional(),
+  permissions: z.record(z.string(), z.boolean()).optional(),
 });
 
 export const portalLoginSchema = z.object({
