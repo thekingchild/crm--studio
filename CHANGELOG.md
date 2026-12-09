@@ -3,6 +3,20 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] — 2026-12-09
+
+### Security
+- **RBAC Privilege Escalation Fixes**: Blocked promoting members directly to `owner` in `PATCH /api/v1/members/:id/role`, prevented non-owners from modifying their own role, and enforced strict permission-subset checks (`requested ⊆ caller`) across `inviteMember`, `updateMemberRole`, `createRole`, `updateRolePermissions`, and `POST /api/v1/api-keys`.
+- **Upload & Inline Rendering Hardening**: Added MIME/extension allowlists, `file-type` magic-byte verification, and active HTML/SVG/XML markup rejection to public offline payment proof uploads (`POST /api/v1/public/invoice/:token/pay/offline`) and branding logo uploads (`POST /api/v1/billing/branding/logo`); switched `GET /api/v1/payments/:id/proof` to `Content-Disposition: attachment` with `nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`; capped public invoice proof uploads to 5 per invoice.
+- **Actor-Scoped Idempotency Cache**: Scoped `Idempotency-Key` records by authenticated actor identity & role/scope (including Client Portal sessions) and excluded auth and secret-minting endpoints from response caching.
+- **SSRF Protection**: Added DNS-resolving `assertSafeHost()` validation to PerfexCRM MySQL migration connections; hardened `isSafePdfImageSrc()` across PDF templates (blocking single-label Docker hostnames, numeric/hex/private IPs, and SVG data URIs); configured Gotenberg 8 with `--chromium-deny-list`.
+- **Auth, 2FA, CSRF & Brute-Force Hardening**: Required current password verification before re-enrolling already-enabled TOTP 2FA on `/api/v1/auth/2fa/setup`; added secondary per-IP password-spraying brute-force limits and extended coverage to `/auth/google/token`, `/auth/2fa/*`, `/auth/change-password`, and `/auth/setup/restore*`; standardized trusted `X-Real-IP` extraction; removed `emailDispatched` enumeration oracle from production `/forgot-password` responses; tightened production missing-Origin CSRF fallback to `Sec-Fetch-Site: same-origin` only; replaced plaintext staff invite passwords in emails with single-use `/reset-password?token=` links; escaped client self-registration fields in HTML emails.
+- **DoS & Resource Protection**: Capped backup `gunzipSync()` decompressed output to 150 MB (100 MB compressed), mounted route-aware Hono `bodyLimit` middleware across `/api/v1/*` and `/mcp`, and added pre-buffering multipart `file.size` checks.
+- **RBAC Read Guards & Custom Code Access**: Guarded `GET /api/v1/notifications/logs` (`workspace:manage`) and `GET /api/v1/payments/gateways` (`payments:read` / `workspace:manage`); required authentication for `scope=workspace` and `scope=portal` on `/api/v1/public/custom-code`; gated Custom JS editing to `owner` + `ALLOW_CUSTOM_JS` (default `false` in production).
+- **Infrastructure, Headers, OpenAPI & CI**: Fixed Nginx `add_header` inheritance in `deploy/nginx.conf` so `/index.html` and `/assets/` always emit security headers + SPA CSP; switched `deploy/Dockerfile.web` to `nginxinc/nginx-unprivileged:1.27-alpine` (port 8080); required `POSTGRES_PASSWORD` & `REDIS_PASSWORD` (`--requirepass`) with `no-new-privileges` and `cap_drop: [ALL]` in `deploy/docker-compose.yml`; pinned Scalar `/api/docs` with CSP, `ENABLE_API_DOCS` toggle, and fixed OpenAPI `APP_URL` origin; added `pnpm audit --prod`, Gitleaks, and Trivy Docker scanning to `.github/workflows/ci.yml`.
+- **Dependencies**: Upgraded `drizzle-orm` (`^0.45.4`), `zod` (`^4.6.7`, with Zod v4-safe `partialSchema()`), `@hono/node-server` (`^2.1.11`), `vitest` (`^4.1.12`), and `drizzle-kit` (`^0.31.11`), achieving 0 production advisories in `pnpm audit --prod`.
+- **Tests**: Added 9 automated security regression tests in `apps/api/src/security-remediations.test.ts`.
+
 ## [1.1.0] — 2026-12-09
 
 ### Fixed
