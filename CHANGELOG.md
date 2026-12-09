@@ -3,6 +3,27 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] — 2026-12-09
+
+### Added
+- **Professional Helpdesk Departments & Per-Department IMAP Routing**: Full CRUD panel (`Settings → Helpdesk Departments` and Helpdesk), email identity (`fromName`, `replyToEmail`, color swatch), default priority, SLA policy targets, auto-assignment modes (`none`, `specific`, `round_robin`, `least_busy`), Client Portal visibility (`isPublic`), safe default reassignment on delete, encrypted per-department IMAP credentials (`backup-service.ts`), and zero-dependency live IMAP connection testing (`POST /api/v1/tickets/departments/:id/test-imap`).
+- **Notification Limits, Anti-Spam & WhatsApp Cost Regulation**: Workspace notification policy (`GET/PUT /api/v1/notifications/policy`) and live usage meters (`GET /api/v1/notifications/usage`) regulating per-recipient and workspace Email & WhatsApp daily/hourly/monthly caps, per-event cooldowns, WhatsApp event allowlists, invoice reminder channels, reminder spacing/max counts, quiet hours, contact opt-in enforcement, and `throttled`/`skipped` delivery logs.
+- **Privileged Admin Customer Portal Impersonation**: Granular `customers:impersonate` RBAC permission, audited 60-minute impersonation sessions (`POST /api/v1/customers/:id/portal/impersonate`, `POST /api/v1/contacts/:id/portal/impersonate`, `POST /api/v1/portal/impersonation/exit`) that preserve the admin's staff session, block API key/MCP actors and portal password changes during impersonation, and render a sticky amber exit banner in the Client Portal.
+- **Searchable, Filterable & Sortable Entity Pickers**: Portal-rendered `<SearchableSelect />` and `<CustomerSelect />` with live search, `A→Z` / `Z→A` / `Default` sorting, keyboard navigation, subtitles, and badges across Invoices, Estimates, Line Items catalog, Payments, Expenses, Project Financials, Helpdesk Tickets, SLA Contracts, Proposals, Contracts, and Project/Task modals.
+- **Visual Automation Condition Builder**: Trigger-aware field catalog across all 19 triggers (`GET /api/v1/automations/schema`), 14 operators (`in`, `not_in`, `starts_with`, `ends_with`, `is_empty`, `is_not_empty`, etc.), Match ALL/ANY (`conditionLogic`) toggles, Edit Rule support, plain-English rule summaries, and per-condition test previews.
+- **Helpdesk HTML Email & Rich Conversation Support**: Sanitized HTML preservation across IMAP polling (`apps/worker/src/imap-poller.ts`), inbound email piping, DB storage, outbound threading headers (`In-Reply-To`/`References`), and Staff + Client Portal rich-text composers (`<RichTextEditor />`) and renderers (`<SafeHtml />`).
+- **Helpdesk Agent Signatures**: Per-agent sanitized rich-text signatures (`helpdeskSignatureHtml`, `helpdeskSignatureAutoInsert`) configurable in **My Profile** and Helpdesk quick modal, automatically appended server-side to public ticket replies and outbound emails (never internal notes).
+- **Log Growth & Retention Management**: Composite DB indexes (`0010_medical_doctor_octopus.sql`), dual-store retention policies (`GET /api/v1/logs/overview`, `PUT /api/v1/logs/policy`), hard row caps, notification payload compaction, expired session/token sweeps, dry-run/manual pruning, `.json.gz` archive exports, paginated/searchable activity logs (`GET /api/v1/logs/activity`), daily worker cron (`15 3 * * *`), and **Settings → Logs & Retention** UI.
+
+### Fixed
+- **PDF & Print Previews Across the Application**: Moved Nginx `X-Frame-Options: DENY` / `frame-ancestors 'none'` out of the `server {}` block so `/api/` framing headers are not overridden; introduced `<DocumentPreviewModal />` with live unsaved template preview (`POST /api/v1/billing/templates/:key/preview`), report HTML preview (`GET /api/v1/reports/:type/export.html`), and graceful `503 PDF_ENGINE_UNAVAILABLE` handling across Billing, Proposals, Contracts, Certificates, Payments, Receipts, and Reports.
+
+### Security
+- **IMAP SSRF & Credential Exfiltration Prevention**: Enforced DNS-resolving `assertSafeHost()` and 64 KB buffer limits in `testImapConnection()`; blocked sending stored IMAP passwords whenever `imapHost`, `imapPort`, or `imapUser` is overridden during connection testing.
+- **Preview & Input Validation**: Added strict Zod validation (hex `brandColor`, safe `logoUrl` allowlist) and `invoices:read` RBAC on live PDF template previews, plus `sandbox="allow-same-origin allow-modals"` (scripts disabled) on `<DocumentPreviewModal />` iframes.
+- **Audit Log RBAC, Impersonation Idempotency & Defense-in-Depth**: Filtered sensitive security/impersonation audit verbs on `GET /api/v1/logs/activity` unless caller has `workspace:manage` or `api_keys:manage`, excluded `/portal/impersonate`, `/portal/impersonation/`, and `/portal/magic-link` from idempotency caching, blocked `__proto__`/`constructor`/`prototype` traversal in automation condition path resolution, stripped CRLF characters from SMTP/MIME headers, and hardened the worker inbound HTML sanitizer against `<svg>`, `<math>`, `<template>`, and `srcdoc`.
+- **Verification**: `pnpm audit --prod` reports 0 vulnerabilities; added 8 end-to-end feature & security regression tests in `apps/api/src/v1-improvements.test.ts` (all 18 API test files / 58 tests green).
+
 ## [1.1.1] — 2026-12-09
 
 ### Security

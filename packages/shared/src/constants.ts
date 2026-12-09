@@ -1,5 +1,5 @@
 export const APP_NAME = 'CRM Studio';
-export const APP_VERSION = '1.1.1';
+export const APP_VERSION = '1.2.0';
 export const APP_DESCRIPTION = 'A calm, structured CRM, Project Management, and Invoicing workspace.';
 
 export const DOCUMENT_TYPES = ['invoice', 'estimate', 'proposal', 'credit_note', 'contract', 'payment_receipt', 'ticket'] as const;
