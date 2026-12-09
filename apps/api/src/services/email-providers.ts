@@ -13,6 +13,8 @@ export interface EmailSendRequest {
   fromName: string;
   fromEmail: string;
   replyTo?: string;
+  inReplyTo?: string;
+  references?: string;
   to: string;
   subject: string;
   html: string;
@@ -69,6 +71,8 @@ export async function buildMimeMessage(req: EmailSendRequest): Promise<{ message
     from: formatFromAddress(req),
     to: req.to,
     ...(req.replyTo ? { replyTo: req.replyTo } : {}),
+    ...(req.inReplyTo ? { inReplyTo: req.inReplyTo } : {}),
+    ...(req.references ? { references: req.references } : {}),
     subject: req.subject,
     text: req.text || '',
     html: req.html || req.text || '',

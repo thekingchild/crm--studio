@@ -4,11 +4,14 @@ import {
   desc,
   emailProviderConfigs,
   eq,
+  gte,
+  inArray,
   notificationDeliveryLogs,
   notificationTemplates,
   or,
   sql,
   whatsappConfigs,
+  workspaces,
   type DbClient,
   type EmailProviderConfigRow,
   type NotificationDeliveryLogRow,
@@ -17,11 +20,13 @@ import {
 } from '@crm-studio/db';
 import {
   DEFAULT_NOTIFICATION_TEMPLATES,
+  normalizeNotificationPolicy,
   type EmailProviderType,
   type NotificationChannel,
   type NotificationDeliveryLogDto,
   type NotificationDeliveryStatus,
   type NotificationEventType,
+  type NotificationPolicyDto,
   type NotificationTemplateDto,
 } from '@crm-studio/shared';
 
@@ -119,6 +124,20 @@ export interface NotificationStore {
     workspaceId: string,
     filter?: { customerId?: string; channel?: NotificationChannel; status?: NotificationDeliveryStatus; limit?: number },
   ): Promise<NotificationDeliveryLogDto[]>;
+
+  getNotificationPolicy(workspaceId: string): Promise<NotificationPolicyDto>;
+  saveNotificationPolicy(workspaceId: string, patch: Partial<NotificationPolicyDto>): Promise<NotificationPolicyDto>;
+  countDeliveryLogs(
+    workspaceId: string,
+    filter: {
+      channel?: NotificationChannel;
+      recipient?: string;
+      eventType?: NotificationEventType;
+      documentId?: string;
+      statuses?: NotificationDeliveryStatus[];
+      since: Date;
+    },
+  ): Promise<number>;
 }
 
 function mapEmailRow(r: EmailProviderConfigRow): StoredEmailConfig {
@@ -217,6 +236,7 @@ export class MemoryNotificationStore implements NotificationStore {
   private readonly whatsappConfigs = new Map<string, StoredWhatsappConfig>();
   private readonly templates = new Map<string, NotificationTemplateDto[]>();
   private readonly logs = new Map<string, DeliveryLogWithPayload>();
+  private readonly policies = new Map<string, NotificationPolicyDto>();
 
   private ensureDefaults(workspaceId: string): NotificationTemplateDto[] {
     let list = this.templates.get(workspaceId);
@@ -372,6 +392,48 @@ export class MemoryNotificationStore implements NotificationStore {
       .sort((a, b) => b.dto.createdAt.localeCompare(a.dto.createdAt))
       .map(r => r.dto);
     return filter?.limit ? all.slice(0, filter.limit) : all;
+  }
+
+  async getNotificationPolicy(workspaceId: string): Promise<NotificationPolicyDto> {
+    return this.policies.get(workspaceId) ?? normalizeNotificationPolicy(null);
+  }
+
+  async saveNotificationPolicy(workspaceId: string, patch: Partial<NotificationPolicyDto>): Promise<NotificationPolicyDto> {
+    const current = await this.getNotificationPolicy(workspaceId);
+    const next = normalizeNotificationPolicy({
+      ...current,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    });
+    this.policies.set(workspaceId, next);
+    return next;
+  }
+
+  async countDeliveryLogs(
+    workspaceId: string,
+    filter: {
+      channel?: NotificationChannel;
+      recipient?: string;
+      eventType?: NotificationEventType;
+      documentId?: string;
+      statuses?: NotificationDeliveryStatus[];
+      since: Date;
+    },
+  ): Promise<number> {
+    const sinceMs = filter.since.getTime();
+    const recipLower = filter.recipient?.trim().toLowerCase();
+    let count = 0;
+    for (const entry of this.logs.values()) {
+      if (entry.workspaceId !== workspaceId) continue;
+      if (Date.parse(entry.dto.createdAt) < sinceMs) continue;
+      if (filter.channel && entry.dto.channel !== filter.channel) continue;
+      if (recipLower && entry.dto.recipient.trim().toLowerCase() !== recipLower) continue;
+      if (filter.eventType && entry.dto.eventType !== filter.eventType) continue;
+      if (filter.documentId && entry.dto.documentId !== filter.documentId) continue;
+      if (filter.statuses && !filter.statuses.includes(entry.dto.status)) continue;
+      count += 1;
+    }
+    return count;
   }
 }
 
@@ -569,5 +631,54 @@ export class DrizzleNotificationStore implements NotificationStore {
       .limit(filter?.limit ?? 100);
     const rows = await q;
     return rows.map(r => mapLogRow(r).dto);
+  }
+
+  async getNotificationPolicy(workspaceId: string): Promise<NotificationPolicyDto> {
+    const [ws] = await this.db.select({ settingsJson: workspaces.settingsJson }).from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1);
+    const raw = (ws?.settingsJson as Record<string, unknown> | undefined)?.notificationPolicy as Record<string, unknown> | undefined;
+    return normalizeNotificationPolicy(raw ?? null);
+  }
+
+  async saveNotificationPolicy(workspaceId: string, patch: Partial<NotificationPolicyDto>): Promise<NotificationPolicyDto> {
+    const [ws] = await this.db.select({ settingsJson: workspaces.settingsJson }).from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1);
+    const existingSettings = ((ws?.settingsJson ?? {}) as Record<string, unknown>) || {};
+    const current = normalizeNotificationPolicy((existingSettings.notificationPolicy as Record<string, unknown> | undefined) ?? null);
+    const next = normalizeNotificationPolicy({
+      ...current,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    });
+    await this.db
+      .update(workspaces)
+      .set({
+        settingsJson: { ...existingSettings, notificationPolicy: next },
+        updatedAt: new Date(),
+      })
+      .where(eq(workspaces.id, workspaceId));
+    return next;
+  }
+
+  async countDeliveryLogs(
+    workspaceId: string,
+    filter: {
+      channel?: NotificationChannel;
+      recipient?: string;
+      eventType?: NotificationEventType;
+      documentId?: string;
+      statuses?: NotificationDeliveryStatus[];
+      since: Date;
+    },
+  ): Promise<number> {
+    const conds = [eq(notificationDeliveryLogs.workspaceId, workspaceId), gte(notificationDeliveryLogs.createdAt, filter.since)];
+    if (filter.channel) conds.push(eq(notificationDeliveryLogs.channel, filter.channel));
+    if (filter.recipient) conds.push(sql`lower(${notificationDeliveryLogs.recipient}) = ${filter.recipient.trim().toLowerCase()}`);
+    if (filter.eventType) conds.push(eq(notificationDeliveryLogs.eventType, filter.eventType));
+    if (filter.documentId) conds.push(eq(notificationDeliveryLogs.documentId, filter.documentId));
+    if (filter.statuses && filter.statuses.length > 0) conds.push(inArray(notificationDeliveryLogs.status, filter.statuses));
+    const [row] = await this.db
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(notificationDeliveryLogs)
+      .where(and(...conds));
+    return Number(row?.cnt ?? 0);
   }
 }

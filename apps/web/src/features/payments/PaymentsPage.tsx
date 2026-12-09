@@ -1,5 +1,5 @@
 import { CheckCircle2, CreditCard, Download, ExternalLink, Eye, FileCheck2, Plus, Printer, RotateCcw, X, XCircle } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   formatMoney,
   fromMinorUnits,
@@ -10,6 +10,7 @@ import {
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
 import { PaginationBar } from '../../components/PaginationBar.js';
+import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState } from '../../components/ui.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useInvoices } from '../billing/useBilling.js';
@@ -80,14 +81,19 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
         <div className="modal-b col" style={{ gap: 12 }}>
           <div className="field">
             <label className="label">Invoice</label>
-            <select className="input" value={invoiceId} onChange={e => handleSelectInvoice(e.target.value)} required>
-              {payableInvoices.length === 0 && <option value="">No open invoices with balance due</option>}
-              {payableInvoices.map(inv => (
-                <option key={inv.id} value={inv.id}>
-                  {inv.invoiceNumber} — {inv.customerName} (Due: {formatMoney(inv.balanceDueMinor, inv.currency)})
-                </option>
-              ))}
-            </select>
+            <SearchableSelect
+              options={payableInvoices.map(inv => ({
+                value: inv.id,
+                label: `${inv.invoiceNumber} — ${inv.customerName}`,
+                subtitle: `Balance due: ${formatMoney(inv.balanceDueMinor, inv.currency)} · Due ${inv.dueDate}`,
+                badge: inv.status,
+              }))}
+              value={invoiceId}
+              onChange={handleSelectInvoice}
+              placeholder={payableInvoices.length === 0 ? 'No open invoices with balance due' : 'Search invoice # or customer…'}
+              searchPlaceholder="Search by invoice number or customer name…"
+              disabled={payableInvoices.length === 0}
+            />
           </div>
           <div className="grid2" style={{ gap: 10 }}>
             <div className="field">
@@ -158,8 +164,30 @@ export function PaymentDetailModal({
   onRefund?: (p: PaymentDto) => void;
 }) {
   const [viewTab, setViewTab] = useState<'details' | 'receipt'>('details');
+  const [receiptHtml, setReceiptHtml] = useState<string>('');
+  const [receiptLoading, setReceiptLoading] = useState(false);
   const hasReceipt = Boolean(payment.receiptNumber && ['succeeded', 'partially_refunded', 'refunded'].includes(payment.status));
   const refundable = Math.max(0, payment.amountMinor - payment.refundedMinor);
+
+  useEffect(() => {
+    if (viewTab !== 'receipt' || !hasReceipt) return;
+    let cancelled = false;
+    setReceiptLoading(true);
+    fetch(`/api/v1/payments/${payment.id}/receipt/html`, { credentials: 'include' })
+      .then(r => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then(html => {
+        if (!cancelled) setReceiptHtml(html);
+      })
+      .catch(() => {
+        if (!cancelled) setReceiptHtml('<p style="padding:20px;font-family:sans-serif;color:#b91c1c;">Unable to load receipt preview.</p>');
+      })
+      .finally(() => {
+        if (!cancelled) setReceiptLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewTab, hasReceipt, payment.id]);
 
   return (
     <div className="modal-wrap">
@@ -199,11 +227,15 @@ export function PaymentDetailModal({
 
         <div className="modal-b" style={{ overflowY: 'auto', flex: 1 }}>
           {viewTab === 'receipt' && hasReceipt ? (
-            <iframe
-              src={`/api/v1/payments/${payment.id}/receipt/html`}
-              title={`Receipt ${payment.receiptNumber}`}
-              style={{ width: '100%', height: 540, border: '1px solid var(--border)', borderRadius: 8, background: '#f1f5f9' }}
-            />
+            receiptLoading ? (
+              <div style={{ padding: 32, textAlign: 'center', color: 'var(--text-3)' }}>Loading receipt preview…</div>
+            ) : (
+              <iframe
+                srcDoc={receiptHtml}
+                title={`Receipt ${payment.receiptNumber}`}
+                style={{ width: '100%', height: 540, border: '1px solid var(--border)', borderRadius: 8, background: '#ffffff' }}
+              />
+            )
           ) : (
             <div className="col" style={{ gap: 16 }}>
               <div

@@ -100,6 +100,7 @@ export const webhookDeliveries = pgTable(
     index('webhook_deliveries_workspace_idx').on(table.workspaceId),
     index('webhook_deliveries_endpoint_idx').on(table.endpointId),
     index('webhook_deliveries_status_idx').on(table.workspaceId, table.status),
+    index('webhook_deliveries_ws_created_idx').on(table.workspaceId, table.createdAt),
   ],
 );
 
@@ -195,6 +196,7 @@ export const automationRules = pgTable(
     name: text('name').notNull(),
     description: text('description').default('').notNull(),
     trigger: text('trigger').notNull(),
+    conditionLogic: text('condition_logic').default('all').notNull(), // all | any
     conditionsJson: jsonb('conditions_json').$type<AutomationCondition[]>().default([]).notNull(),
     actionsJson: jsonb('actions_json').$type<AutomationAction[]>().default([]).notNull(),
     isActive: boolean('is_active').default(true).notNull(),
@@ -225,7 +227,11 @@ export const automationRuns = pgTable(
     errorMessage: text('error_message'),
     executedAt: timestamp('executed_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [index('automation_runs_workspace_idx').on(table.workspaceId), index('automation_runs_rule_idx').on(table.ruleId)],
+  table => [
+    index('automation_runs_workspace_idx').on(table.workspaceId),
+    index('automation_runs_rule_idx').on(table.ruleId),
+    index('automation_runs_ws_executed_idx').on(table.workspaceId, table.executedAt),
+  ],
 );
 
 export type AutomationRuleRecord = typeof automationRules.$inferSelect;

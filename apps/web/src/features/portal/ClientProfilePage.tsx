@@ -626,6 +626,23 @@ export function ClientProfilePage({
                       : 'Set a password so you can sign in with email & password in addition to Magic Links.'}
                   </p>
 
+                  {session.impersonation ? (
+                    <div
+                      className="panel"
+                      style={{
+                        padding: 16,
+                        maxWidth: 480,
+                        background: 'rgba(245, 158, 11, 0.1)',
+                        borderColor: 'rgba(245, 158, 11, 0.4)',
+                        fontSize: 13,
+                      }}
+                    >
+                      <strong>Password changes are disabled during Admin Impersonation.</strong>
+                      <div className="muted" style={{ marginTop: 4 }}>
+                        Exit impersonation and use Customer 360 → Contacts → Portal Access if you need to reset this contact&apos;s portal password.
+                      </div>
+                    </div>
+                  ) : (
                   <form onSubmit={handlePasswordSave} className="sblock col" style={{ gap: 12, maxWidth: 440, marginTop: 0 }}>
                     <div className="row" style={{ gap: 6 }}>
                       <KeyRound size={15} />
@@ -681,6 +698,7 @@ export function ClientProfilePage({
                       </button>
                     </div>
                   </form>
+                  )}
                 </>
               )}
             </>

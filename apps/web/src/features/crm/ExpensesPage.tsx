@@ -31,6 +31,8 @@ import {
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
 import { CustomFieldsDisplay, CustomFieldsInputs } from '../../components/CustomFields.js';
+import { CustomerSelect } from '../../components/CustomerSelect.js';
+import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { queryKeys } from '../../lib/queryKeys.js';
@@ -603,25 +605,38 @@ export function ExpensesPage({ data }: { data: WorkspaceBootstrapPayload }) {
           <div className="grid3" style={{ gap: 10, marginTop: 10 }}>
             <div className="field">
               <label className="label">Customer (for client billing)</label>
-              <select className="input" value={form.customerId} onChange={e => setForm(p => ({ ...p, customerId: e.target.value }))}>
-                <option value="">Internal / Workspace Expense</option>
-                {customers.map(c => (
-                  <option key={c.id} value={c.id}>
-                    {c.companyName}
-                  </option>
-                ))}
-              </select>
+              <CustomerSelect
+                customers={customers}
+                value={form.customerId}
+                onChange={val => setForm(p => ({ ...p, customerId: val }))}
+                allowClear
+                clearLabel="Internal / Workspace Expense"
+                placeholder="Internal / Workspace Expense"
+              />
             </div>
             <div className="field">
               <label className="label">Project</label>
-              <select className="input" value={form.projectId} onChange={e => setForm(p => ({ ...p, projectId: e.target.value }))}>
-                <option value="">No linked project</option>
-                {data.projects.map(p => (
-                  <option key={p.id} value={p.id}>
-                    {p.key} · {p.name}
-                  </option>
-                ))}
-              </select>
+              <SearchableSelect
+                options={data.projects
+                  .slice()
+                  .sort((a, b) => {
+                    const aMatch = form.customerId && a.customerId === form.customerId ? 0 : 1;
+                    const bMatch = form.customerId && b.customerId === form.customerId ? 0 : 1;
+                    return aMatch - bMatch || a.name.localeCompare(b.name);
+                  })
+                  .map(p => ({
+                    value: p.id,
+                    label: p.name,
+                    subtitle: p.key,
+                    badge: form.customerId && p.customerId === form.customerId ? 'Client project' : undefined,
+                  }))}
+                value={form.projectId}
+                onChange={val => setForm(p => ({ ...p, projectId: val }))}
+                allowClear
+                clearLabel="No linked project"
+                placeholder="Search project…"
+                defaultSort="default"
+              />
             </div>
             <div className="field">
               <label className="label">Recurring Schedule</label>

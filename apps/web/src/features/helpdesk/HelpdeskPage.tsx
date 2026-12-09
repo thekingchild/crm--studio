@@ -11,7 +11,9 @@ import {
   Lock,
   Mail,
   MessageSquare,
+  PenTool,
   Plus,
+  RefreshCw,
   Send,
   Settings,
   ShieldCheck,
@@ -22,6 +24,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import {
   PORTAL_TICKET_PRIORITIES,
   PORTAL_TICKET_STATUSES,
+  type AuthSessionPayload,
   type CannedReplyDto,
   type ContactDto,
   type CustomerDto,
@@ -38,11 +41,29 @@ import {
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
 import { CustomFieldsDisplay, CustomFieldsInputs } from '../../components/CustomFields.js';
+import { CustomerSelect } from '../../components/CustomerSelect.js';
+import { RichTextEditor } from '../../components/RichTextEditor.js';
+import { SafeHtml } from '../../components/SafeHtml.js';
+import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { queryKeys } from '../../lib/queryKeys.js';
 import { useAuth } from '../auth/AuthContext.js';
+import { DepartmentsSettingsPanel } from './DepartmentsSettingsPanel.js';
 import { HelpdeskSlaPanel } from './HelpdeskSlaPanel.js';
+
+function htmlToPlainText(html: string): string {
+  return html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6]|blockquote)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
 
 function slaBadge(state: 'met' | 'on_track' | 'at_risk' | 'breached' | 'paused' | 'none', mins: number | null, label: string) {
   if (state === 'none') return null;
@@ -72,7 +93,7 @@ export function HelpdeskPage({
   initialTab?: 'tickets' | 'sla' | 'kb' | 'departments' | 'canned' | 'piping';
   onOpenTask?: (taskId: string) => void;
 }) {
-  const { can } = useAuth();
+  const { can, session, setSession } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
   const [tab, setTab] = useState<'tickets' | 'sla' | 'kb' | 'departments' | 'canned' | 'piping'>(initialTab);
@@ -84,16 +105,18 @@ export function HelpdeskPage({
   // Ticket filters & selection
   const [statusFilter, setStatusFilter] = useState('');
   const [priorityFilter, setPriorityFilter] = useState('');
+  const [deptFilter, setDeptFilter] = useState('');
   const [search, setSearch] = useState('');
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [showNewTicket, setShowNewTicket] = useState(false);
 
   const ticketsQuery = useQuery({
-    queryKey: ['helpdesk', 'tickets', statusFilter, priorityFilter, search],
+    queryKey: ['helpdesk', 'tickets', statusFilter, priorityFilter, deptFilter, search],
     queryFn: () => {
       const qs = new URLSearchParams();
       if (statusFilter) qs.set('status', statusFilter);
       if (priorityFilter) qs.set('priority', priorityFilter);
+      if (deptFilter) qs.set('departmentId', deptFilter);
       if (search.trim()) qs.set('q', search.trim());
       return apiFetch<{ tickets: HelpdeskTicketDto[] }>(`/api/v1/tickets${qs.toString() ? `?${qs}` : ''}`);
     },
@@ -137,10 +160,23 @@ export function HelpdeskPage({
   const kbArticles = kbArtsQuery.data?.articles ?? [];
   const activeTicket = tickets.find(t => t.id === selectedTicketId) ?? tickets[0] ?? null;
 
-  // Reply state
-  const [replyBody, setReplyBody] = useState('');
+  // Reply state (HTML rich text + agent signature)
+  const agentSigHtml = session?.user.prefs?.helpdeskSignatureHtml ?? '';
+  const agentSigDefault = session?.user.prefs?.helpdeskSignatureAutoInsert ?? true;
+  const [replyHtml, setReplyHtml] = useState('');
   const [isInternalNote, setIsInternalNote] = useState(false);
+  const [includeSignature, setIncludeSignature] = useState(Boolean(agentSigHtml && agentSigDefault));
+  const [showSigModal, setShowSigModal] = useState(false);
+  const [sigDraftHtml, setSigDraftHtml] = useState(agentSigHtml);
+  const [sigDraftAuto, setSigDraftAuto] = useState(agentSigDefault);
+  const [savingSig, setSavingSig] = useState(false);
   const [linkProjectId, setLinkProjectId] = useState(data.projects[0]?.id ?? '');
+
+  useEffect(() => {
+    setIncludeSignature(Boolean(agentSigHtml && agentSigDefault));
+    setSigDraftHtml(agentSigHtml);
+    setSigDraftAuto(agentSigDefault);
+  }, [agentSigHtml, agentSigDefault]);
 
   // New ticket form
   const [ntCustomerId, setNtCustomerId] = useState('');
@@ -148,7 +184,7 @@ export function HelpdeskPage({
   const [ntDeptId, setNtDeptId] = useState('');
   const [ntPriority, setNtPriority] = useState<PortalTicketPriority>('medium');
   const [ntSubject, setNtSubject] = useState('');
-  const [ntDesc, setNtDesc] = useState('');
+  const [ntDescHtml, setNtDescHtml] = useState('');
   const [ntCustomFields, setNtCustomFields] = useState<Record<string, unknown>>({});
 
   const ntCustomer360Query = useQuery({
@@ -174,12 +210,6 @@ export function HelpdeskPage({
     enabled: Boolean(showNewTicket && ntCustomerId),
   });
 
-  // Department form
-  const [deptName, setDeptName] = useState('');
-  const [deptEmail, setDeptEmail] = useState('');
-  const [deptFrMins, setDeptFrMins] = useState(240);
-  const [deptResMins, setDeptResMins] = useState(2880);
-
   // Canned reply form
   const [canTitle, setCanTitle] = useState('');
   const [canShortcut, setCanShortcut] = useState('');
@@ -195,7 +225,9 @@ export function HelpdeskPage({
     imapSecure: true,
     imapUser: '',
     imapPassword: '',
+    defaultDepartmentId: '',
   });
+  const [pipeImapStatus, setPipeImapStatus] = useState<{ ok: boolean; message: string } | null>(null);
 
   useEffect(() => {
     const c = pipingQuery.data?.config;
@@ -208,6 +240,7 @@ export function HelpdeskPage({
       imapPort: c.imapPort,
       imapSecure: c.imapSecure,
       imapUser: c.imapUser,
+      defaultDepartmentId: c.defaultDepartmentId ?? '',
       webhookSecret: '',
       imapPassword: '',
     }));
@@ -230,7 +263,7 @@ export function HelpdeskPage({
       setSelectedTicketId(res.ticket.id);
       setShowNewTicket(false);
       setNtSubject('');
-      setNtDesc('');
+      setNtDescHtml('');
       toast(`Ticket ${res.ticket.ticketNumber} created`);
     },
     onError: (err: Error) => toast(err.message),
@@ -247,15 +280,73 @@ export function HelpdeskPage({
   });
 
   const replyMut = useMutation({
-    mutationFn: ({ id, body, isInternal }: { id: string; body: string; isInternal: boolean }) =>
-      apiFetch(`/api/v1/tickets/${id}/replies`, { method: 'POST', body: JSON.stringify({ body, isInternal }) }),
+    mutationFn: ({
+      id,
+      body,
+      bodyHtml,
+      isInternal,
+      includeSig,
+    }: {
+      id: string;
+      body: string;
+      bodyHtml: string;
+      isInternal: boolean;
+      includeSig: boolean;
+    }) =>
+      apiFetch(`/api/v1/tickets/${id}/replies`, {
+        method: 'POST',
+        body: JSON.stringify({ body, bodyHtml, isInternal, includeSignature: includeSig }),
+      }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['helpdesk', 'tickets'] });
-      setReplyBody('');
+      setReplyHtml('');
       toast(isInternalNote ? 'Internal note added' : 'Reply sent to customer');
     },
     onError: (err: Error) => toast(err.message),
   });
+
+  const testPipeImapMut = useMutation({
+    mutationFn: async () => {
+      const res = await fetch('/api/v1/tickets/email-piping/test-imap', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          imapHost: pipeForm.imapHost,
+          imapPort: Number(pipeForm.imapPort) || 993,
+          imapSecure: pipeForm.imapSecure,
+          imapUser: pipeForm.imapUser,
+          imapPassword: pipeForm.imapPassword || undefined,
+        }),
+      });
+      return (await res.json()) as { ok: boolean; message: string };
+    },
+    onSuccess: res => setPipeImapStatus(res),
+    onError: err => setPipeImapStatus({ ok: false, message: err instanceof Error ? err.message : 'IMAP test failed' }),
+  });
+
+  async function saveAgentSignature(e: FormEvent) {
+    e.preventDefault();
+    setSavingSig(true);
+    try {
+      const updated = await apiFetch<AuthSessionPayload>('/api/v1/auth/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          prefs: {
+            helpdeskSignatureHtml: sigDraftHtml,
+            helpdeskSignatureAutoInsert: sigDraftAuto,
+          },
+        }),
+      });
+      setSession(updated);
+      setShowSigModal(false);
+      toast('Helpdesk agent signature saved');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Unable to save signature');
+    } finally {
+      setSavingSig(false);
+    }
+  }
 
   const linkTaskMut = useMutation({
     mutationFn: ({ id, projectId }: { id: string; projectId: string }) =>
@@ -264,17 +355,6 @@ export function HelpdeskPage({
       void qc.invalidateQueries({ queryKey: queryKeys.helpdesk.tickets });
       void qc.invalidateQueries({ queryKey: queryKeys.workspace.bootstrap });
       toast(`Created & linked task ${res.taskKey}`);
-    },
-    onError: (err: Error) => toast(err.message),
-  });
-
-  const createDeptMut = useMutation({
-    mutationFn: (body: Record<string, unknown>) => apiFetch('/api/v1/tickets/departments', { method: 'POST', body: JSON.stringify(body) }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['helpdesk', 'departments'] });
-      setDeptName('');
-      setDeptEmail('');
-      toast('Department added');
     },
     onError: (err: Error) => toast(err.message),
   });
@@ -338,14 +418,16 @@ export function HelpdeskPage({
 
   function handleCreateTicket(e: FormEvent) {
     e.preventDefault();
-    if (!ntCustomerId || !ntSubject.trim()) return;
+    const plainDesc = htmlToPlainText(ntDescHtml);
+    if (!ntCustomerId || !ntSubject.trim() || !plainDesc) return;
     createTicketMut.mutate({
       customerId: ntCustomerId,
       contactId: ntContactId || null,
       departmentId: ntDeptId || undefined,
       priority: ntPriority,
       subject: ntSubject.trim(),
-      description: ntDesc.trim(),
+      description: plainDesc,
+      descriptionHtml: ntDescHtml,
       customFields: ntCustomFields,
     });
   }
@@ -359,6 +441,7 @@ export function HelpdeskPage({
       imapPort: Number(pipeForm.imapPort) || 993,
       imapSecure: pipeForm.imapSecure,
       imapUser: pipeForm.imapUser,
+      defaultDepartmentId: pipeForm.defaultDepartmentId || null,
     };
     if (pipeForm.webhookSecret.trim()) payload.webhookSecret = pipeForm.webhookSecret.trim();
     if (pipeForm.imapPassword.trim()) payload.imapPassword = pipeForm.imapPassword.trim();
@@ -375,6 +458,11 @@ export function HelpdeskPage({
           <p>Support tickets with SLA timers, internal notes, canned replies, email piping, task linking, and self-service KB.</p>
         </div>
         <div className="row" style={{ gap: 8 }}>
+          {can('tickets:write') && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowSigModal(true)}>
+              <PenTool size={13} /> My Signature
+            </button>
+          )}
           <a href="/kb" target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
             <ExternalLink size={13} /> Public KB
           </a>
@@ -430,6 +518,14 @@ export function HelpdeskPage({
               {PORTAL_TICKET_PRIORITIES.map(p => (
                 <option key={p} value={p}>
                   {p}
+                </option>
+              ))}
+            </select>
+            <select className="input" style={{ width: 170 }} value={deptFilter} onChange={e => setDeptFilter(e.target.value)}>
+              <option value="">All departments</option>
+              {departments.map(d => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
                 </option>
               ))}
             </select>
@@ -538,6 +634,21 @@ export function HelpdeskPage({
                     <select
                       className="input"
                       style={{ width: 165 }}
+                      value={activeTicket.departmentId ?? ''}
+                      disabled={!can('tickets:write')}
+                      onChange={e => updateTicketMut.mutate({ id: activeTicket.id, body: { departmentId: e.target.value || null } })}
+                      title="Department"
+                    >
+                      <option value="">No department</option>
+                      {departments.map(d => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className="input"
+                      style={{ width: 165 }}
                       value={activeTicket.assignedToId ?? ''}
                       disabled={!can('tickets:write')}
                       onChange={e => updateTicketMut.mutate({ id: activeTicket.id, body: { assignedToId: e.target.value || null } })}
@@ -582,10 +693,16 @@ export function HelpdeskPage({
                   </div>
 
                   <div className="panel" style={{ padding: 12, background: 'var(--surface-2)', marginBottom: 14 }}>
-                    <div className="faint" style={{ fontSize: 11.5, marginBottom: 4 }}>
-                      {activeTicket.contactName || activeTicket.customerName} · Opened {new Date(activeTicket.createdAt).toLocaleString()}
+                    <div className="faint" style={{ fontSize: 11.5, marginBottom: 6 }}>
+                      {activeTicket.contactName || activeTicket.customerName}
+                      {activeTicket.emailFrom ? ` <${activeTicket.emailFrom}>` : ''} · Opened {new Date(activeTicket.createdAt).toLocaleString()}
+                      {activeTicket.source === 'email' && <span className="badge blue" style={{ marginLeft: 6 }}>Email HTML</span>}
                     </div>
-                    <div style={{ whiteSpace: 'pre-wrap', fontSize: 13.5 }}>{activeTicket.description}</div>
+                    {activeTicket.descriptionHtml ? (
+                      <SafeHtml html={activeTicket.descriptionHtml} className="ticket-html" style={{ fontSize: 13.5, lineHeight: 1.55 }} />
+                    ) : (
+                      <div style={{ whiteSpace: 'pre-wrap', fontSize: 13.5 }}>{activeTicket.description}</div>
+                    )}
                     <CustomFieldsDisplay entityType="ticket" values={activeTicket.customFields} />
                   </div>
 
@@ -600,9 +717,10 @@ export function HelpdeskPage({
                           borderColor: r.isInternal ? 'var(--amber)' : 'var(--border)',
                         }}
                       >
-                        <div className="row" style={{ gap: 6, marginBottom: 4 }}>
+                        <div className="row" style={{ gap: 6, marginBottom: 6 }}>
                           <strong style={{ fontSize: 12.5 }}>{r.authorName}</strong>
                           <span className="badge">{r.authorType}</span>
+                          {r.source === 'email' && <span className="badge blue">email</span>}
                           {r.isInternal && (
                             <span className="badge amber">
                               <Lock size={10} /> Internal Note
@@ -613,7 +731,11 @@ export function HelpdeskPage({
                             {new Date(r.createdAt).toLocaleString()}
                           </span>
                         </div>
-                        <div style={{ whiteSpace: 'pre-wrap', fontSize: 13 }}>{r.body}</div>
+                        {r.bodyHtml ? (
+                          <SafeHtml html={r.bodyHtml} className="ticket-html" style={{ fontSize: 13, lineHeight: 1.55 }} />
+                        ) : (
+                          <div style={{ whiteSpace: 'pre-wrap', fontSize: 13 }}>{r.body}</div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -624,18 +746,28 @@ export function HelpdeskPage({
                       style={{ gap: 8 }}
                       onSubmit={e => {
                         e.preventDefault();
-                        if (!replyBody.trim()) return;
-                        replyMut.mutate({ id: activeTicket.id, body: replyBody.trim(), isInternal: isInternalNote });
+                        const plain = htmlToPlainText(replyHtml);
+                        if (!plain) return;
+                        replyMut.mutate({
+                          id: activeTicket.id,
+                          body: plain,
+                          bodyHtml: replyHtml,
+                          isInternal: isInternalNote,
+                          includeSig: !isInternalNote && includeSignature,
+                        });
                       }}
                     >
-                      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                      <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                         <select
                           className="input"
                           style={{ width: 220 }}
                           value=""
                           onChange={e => {
                             const found = cannedReplies.find(c => c.id === e.target.value);
-                            if (found) setReplyBody(prev => (prev ? `${prev}\n${found.body}` : found.body));
+                            if (found) {
+                              const escaped = found.body.replace(/\n/g, '<br/>');
+                              setReplyHtml(prev => (prev ? `${prev}<p>${escaped}</p>` : `<p>${escaped}</p>`));
+                            }
                           }}
                         >
                           <option value="">Insert canned reply…</option>
@@ -645,18 +777,53 @@ export function HelpdeskPage({
                             </option>
                           ))}
                         </select>
-                        <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
+                        <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
                           <input type="checkbox" checked={isInternalNote} onChange={e => setIsInternalNote(e.target.checked)} />
-                          <Lock size={12} /> Internal Note (hidden from client portal)
+                          <Lock size={12} /> Internal Note
                         </label>
+                        {!isInternalNote && (
+                          <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={includeSignature}
+                              disabled={!agentSigHtml}
+                              onChange={e => setIncludeSignature(e.target.checked)}
+                            />
+                            <PenTool size={12} /> Include signature
+                          </label>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ fontSize: 11.5 }}
+                          onClick={() => setShowSigModal(true)}
+                        >
+                          {agentSigHtml ? 'Edit signature' : 'Set up signature'}
+                        </button>
                       </div>
-                      <textarea
-                        className="input"
-                        rows={3}
-                        placeholder={isInternalNote ? 'Write an internal note for your team…' : 'Write a reply to the customer…'}
-                        value={replyBody}
-                        onChange={e => setReplyBody(e.target.value)}
+                      <RichTextEditor
+                        value={replyHtml}
+                        onChange={setReplyHtml}
+                        minHeight={120}
+                        placeholder={isInternalNote ? 'Write an internal note for your team…' : 'Write a formatted HTML reply to the customer…'}
                       />
+                      {!isInternalNote && includeSignature && agentSigHtml && (
+                        <div
+                          style={{
+                            padding: '8px 12px',
+                            borderRadius: 8,
+                            background: 'var(--surface-2)',
+                            border: '1px dashed var(--border)',
+                            fontSize: 12,
+                            color: 'var(--text-2)',
+                          }}
+                        >
+                          <div className="faint" style={{ fontSize: 10.5, marginBottom: 4 }}>
+                            Signature that will be appended automatically:
+                          </div>
+                          <SafeHtml html={agentSigHtml} />
+                        </div>
+                      )}
                       <div className="row">
                         <span className="sp" />
                         <button type="submit" className="btn btn-primary btn-sm" disabled={replyMut.isPending}>
@@ -804,71 +971,7 @@ export function HelpdeskPage({
         </div>
       )}
 
-      {tab === 'departments' && (
-        <div className="col" style={{ gap: 14 }}>
-          {can('tickets:write') && (
-            <form
-              className="panel"
-              style={{ padding: 14 }}
-              onSubmit={e => {
-                e.preventDefault();
-                if (!deptName.trim()) return;
-                createDeptMut.mutate({
-                  name: deptName.trim(),
-                  email: deptEmail.trim(),
-                  slaFirstResponseMinutes: Number(deptFrMins) || 240,
-                  slaResolutionMinutes: Number(deptResMins) || 2880,
-                });
-              }}
-            >
-              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                <input className="input grow" placeholder="Department name" value={deptName} onChange={e => setDeptName(e.target.value)} required />
-                <input
-                  className="input"
-                  style={{ width: 200 }}
-                  placeholder="Email (support@...)"
-                  value={deptEmail}
-                  onChange={e => setDeptEmail(e.target.value)}
-                />
-                <input
-                  type="number"
-                  className="input"
-                  style={{ width: 140 }}
-                  title="First Response SLA (minutes)"
-                  value={deptFrMins}
-                  onChange={e => setDeptFrMins(Number(e.target.value))}
-                />
-                <input
-                  type="number"
-                  className="input"
-                  style={{ width: 140 }}
-                  title="Resolution SLA (minutes)"
-                  value={deptResMins}
-                  onChange={e => setDeptResMins(Number(e.target.value))}
-                />
-                <button type="submit" className="btn btn-primary btn-sm">
-                  <Plus size={13} /> Add Department
-                </button>
-              </div>
-            </form>
-          )}
-          <div className="panel">
-            {departments.map(d => (
-              <div key={d.id} className="mini" style={{ padding: '12px 14px' }}>
-                <div className="col grow">
-                  <div className="row" style={{ gap: 6 }}>
-                    <strong>{d.name}</strong>
-                    {d.isDefault && <span className="badge green">Default</span>}
-                  </div>
-                  <span className="faint" style={{ fontSize: 12 }}>
-                    {d.email || 'No email'} · First response SLA: {d.slaFirstResponseMinutes}m · Resolution SLA: {d.slaResolutionMinutes}m
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {tab === 'departments' && <DepartmentsSettingsPanel canWrite={can('tickets:write')} />}
 
       {tab === 'canned' && (
         <div className="col" style={{ gap: 14 }}>
@@ -997,9 +1100,45 @@ export function HelpdeskPage({
                 onChange={e => setPipeForm(p => ({ ...p, imapPassword: e.target.value }))}
               />
             </div>
+            <div className="field">
+              <label className="label">Fallback Department for Unmatched Addresses</label>
+              <select
+                className="input"
+                value={pipeForm.defaultDepartmentId}
+                onChange={e => setPipeForm(p => ({ ...p, defaultDepartmentId: e.target.value }))}
+              >
+                <option value="">Workspace default department</option>
+                {departments.filter(d => d.isActive).map(d => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field" style={{ justifyContent: 'flex-end' }}>
+              <label className="row" style={{ gap: 6, fontSize: 12.5, paddingTop: 18, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={pipeForm.imapSecure}
+                  onChange={e => setPipeForm(p => ({ ...p, imapSecure: e.target.checked }))}
+                />
+                Use SSL/TLS (port 993)
+              </label>
+            </div>
           </div>
+          {pipeImapStatus && (
+            <div style={{ fontSize: 12.5, color: pipeImapStatus.ok ? 'var(--green)' : 'var(--red)' }}>{pipeImapStatus.message}</div>
+          )}
           {can('workspace:manage') && (
-            <div className="row">
+            <div className="row" style={{ gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={testPipeImapMut.isPending || !pipeForm.imapHost}
+                onClick={() => testPipeImapMut.mutate()}
+              >
+                <RefreshCw size={12} /> {testPipeImapMut.isPending ? 'Testing IMAP…' : 'Test IMAP Connection'}
+              </button>
               <span className="sp" />
               <button type="submit" className="btn btn-primary btn-sm" disabled={savePipingMut.isPending}>
                 Save Email Piping Settings
@@ -1024,34 +1163,32 @@ export function HelpdeskPage({
             <div className="modal-b col" style={{ gap: 10 }}>
               <div className="grid2" style={{ gap: 8 }}>
                 <div className="field">
-                  <label className="label">Customer</label>
-                  <select
-                    className="input"
+                  <label className="label">Customer *</label>
+                  <CustomerSelect
+                    customers={customers}
                     value={ntCustomerId}
-                    onChange={e => {
-                      setNtCustomerId(e.target.value);
+                    onChange={val => {
+                      setNtCustomerId(val);
                       setNtContactId('');
                     }}
-                    required
-                  >
-                    <option value="">Select customer…</option>
-                    {customers.map(c => (
-                      <option key={c.id} value={c.id}>
-                        {c.companyName}
-                      </option>
-                    ))}
-                  </select>
+                    placeholder="Search & select customer…"
+                  />
                 </div>
                 <div className="field">
                   <label className="label">Contact (for Contact-scoped SLA)</label>
-                  <select className="input" value={ntContactId} onChange={e => setNtContactId(e.target.value)} disabled={!ntCustomerId}>
-                    <option value="">Customer-wide / Primary Contact</option>
-                    {(ntCustomer360Query.data?.contacts ?? []).map(ct => (
-                      <option key={ct.id} value={ct.id}>
-                        {ct.firstName} {ct.lastName} ({ct.email})
-                      </option>
-                    ))}
-                  </select>
+                  <SearchableSelect
+                    options={(ntCustomer360Query.data?.contacts ?? []).map(ct => ({
+                      value: ct.id,
+                      label: `${ct.firstName} ${ct.lastName}`.trim() || ct.email,
+                      subtitle: ct.email,
+                    }))}
+                    value={ntContactId}
+                    onChange={setNtContactId}
+                    allowClear
+                    clearLabel="Customer-wide / Primary Contact"
+                    placeholder="Customer-wide / Primary Contact"
+                    disabled={!ntCustomerId}
+                  />
                 </div>
               </div>
               {ntSlaPreviewQuery.data?.preview.policy && (
@@ -1076,7 +1213,7 @@ export function HelpdeskPage({
                   <label className="label">Department</label>
                   <select className="input" value={ntDeptId} onChange={e => setNtDeptId(e.target.value)}>
                     <option value="">Default department</option>
-                    {departments.map(d => (
+                    {departments.filter(d => d.isActive).map(d => (
                       <option key={d.id} value={d.id}>
                         {d.name}
                       </option>
@@ -1099,8 +1236,8 @@ export function HelpdeskPage({
                 <input className="input" value={ntSubject} onChange={e => setNtSubject(e.target.value)} required />
               </div>
               <div className="field">
-                <label className="label">Description</label>
-                <textarea className="input" rows={4} value={ntDesc} onChange={e => setNtDesc(e.target.value)} required />
+                <label className="label">Description (supports rich HTML formatting)</label>
+                <RichTextEditor value={ntDescHtml} onChange={setNtDescHtml} minHeight={130} placeholder="Describe the issue or request…" />
               </div>
               <CustomFieldsInputs entityType="ticket" values={ntCustomFields} onChange={setNtCustomFields} />
             </div>
@@ -1110,6 +1247,50 @@ export function HelpdeskPage({
               </button>
               <button type="submit" className="btn btn-primary" disabled={createTicketMut.isPending}>
                 Create Ticket
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {showSigModal && (
+        <div className="modal-wrap">
+          <div className="scrim" onClick={() => setShowSigModal(false)} />
+          <form className="modal fx-modal" onSubmit={saveAgentSignature} style={{ maxWidth: 620 }}>
+            <div className="modal-h">
+              <h2>My Helpdesk Agent Signature</h2>
+              <button type="button" className="ibtn ibtn-sm" onClick={() => setShowSigModal(false)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="modal-b col" style={{ gap: 12 }}>
+              <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
+                Your signature is sanitized and automatically appended to public ticket replies and outbound support emails (never added to internal notes).
+              </p>
+              <RichTextEditor
+                value={sigDraftHtml}
+                onChange={setSigDraftHtml}
+                minHeight={130}
+                placeholder="e.g. Best regards, Jane Doe — Senior Support Engineer"
+              />
+              <label className="row" style={{ gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+                <input type="checkbox" checked={sigDraftAuto} onChange={e => setSigDraftAuto(e.target.checked)} />
+                Automatically check &quot;Include signature&quot; on public ticket replies
+              </label>
+              {sigDraftHtml && (
+                <div className="panel" style={{ padding: 12, background: 'var(--surface-2)' }}>
+                  <div className="faint" style={{ fontSize: 11, marginBottom: 6 }}>
+                    Live Preview
+                  </div>
+                  <SafeHtml html={sigDraftHtml} style={{ fontSize: 13 }} />
+                </div>
+              )}
+            </div>
+            <div className="modal-f">
+              <button type="button" className="btn btn-secondary" onClick={() => setShowSigModal(false)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={savingSig}>
+                {savingSig ? 'Saving…' : 'Save Signature'}
               </button>
             </div>
           </form>

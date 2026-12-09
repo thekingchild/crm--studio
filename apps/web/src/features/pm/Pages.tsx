@@ -14,8 +14,10 @@ import {
   FileSpreadsheet,
   FolderKanban,
   Globe,
+  HardDrive,
   Inbox,
   KeyRound,
+  LifeBuoy,
   ListChecks,
   Monitor,
   Moon,
@@ -63,6 +65,8 @@ const DataTransferSection = lazy(() => import('../platform/DataTransferSection.j
 const DeveloperSettingsSection = lazy(() => import('../platform/DeveloperSettingsSection.js').then(m => ({ default: m.DeveloperSettingsSection })));
 const CustomFieldsSettingsSection = lazy(() => import('../platform/CustomFieldsSettingsSection.js').then(m => ({ default: m.CustomFieldsSettingsSection })));
 const AutomationsSettingsSection = lazy(() => import('../platform/AutomationsSettingsSection.js').then(m => ({ default: m.AutomationsSettingsSection })));
+const DepartmentsSettingsPanel = lazy(() => import('../helpdesk/DepartmentsSettingsPanel.js').then(m => ({ default: m.DepartmentsSettingsPanel })));
+const LogRetentionSettingsSection = lazy(() => import('../platform/LogRetentionSettingsSection.js').then(m => ({ default: m.LogRetentionSettingsSection })));
 const CustomCodeSettingsSection = lazy(() => import('../platform/CustomCodeSettingsSection.js').then(m => ({ default: m.CustomCodeSettingsSection })));
 const PerfexMigrationSection = lazy(() => import('../platform/PerfexMigrationSection.js').then(m => ({ default: m.PerfexMigrationSection })));
 const RolesSettingsSection = lazy(() => import('../auth/RolesSettingsSection.js').then(m => ({ default: m.RolesSettingsSection })));
@@ -629,30 +633,118 @@ export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPay
 
 export function ActivityPage({ data }: { data: WorkspaceBootstrapPayload }) {
   const memberMap = new Map(data.members.map(m => [m.id, m]));
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState('');
+  const [actorType, setActorType] = useState('');
+  const [entityType, setEntityType] = useState('');
+
+  const logsQuery = useQuery<{
+    items: Array<{
+      id: string;
+      actorId: string | null;
+      actorName: string;
+      actorType: string;
+      verb: string;
+      entityType: string;
+      entityId: string | null;
+      metadata: Record<string, unknown>;
+      createdAt: string;
+    }>;
+    total: number;
+    page: number;
+    pageSize: number;
+    totalPages: number;
+  }>({
+    queryKey: ['logs', 'activity', page, search, actorType, entityType],
+    queryFn: () => {
+      const qs = new URLSearchParams({ page: String(page), pageSize: '40' });
+      if (search.trim()) qs.set('search', search.trim());
+      if (actorType) qs.set('actorType', actorType);
+      if (entityType) qs.set('entityType', entityType);
+      return apiFetch(`/api/v1/logs/activity?${qs}`);
+    },
+  });
+
+  const items = logsQuery.data?.items ?? [];
+  const total = logsQuery.data?.total ?? 0;
+  const totalPages = logsQuery.data?.totalPages ?? 1;
+
   return (
     <div className="page">
       <div className="ph">
         <div>
-          <h1>Activity</h1>
-          <p>Audit trail of actions across {data.workspace.name}</p>
+          <h1>Activity &amp; Audit Trail</h1>
+          <p>
+            Searchable, paginated audit trail across {data.workspace.name} ({total.toLocaleString()} total entries)
+          </p>
         </div>
       </div>
+
+      <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+        <input
+          className="input grow"
+          style={{ maxWidth: 320 }}
+          placeholder="Search action, entity, or metadata…"
+          value={search}
+          onChange={e => {
+            setSearch(e.target.value);
+            setPage(1);
+          }}
+        />
+        <select
+          className="input"
+          style={{ width: 160 }}
+          value={actorType}
+          onChange={e => {
+            setActorType(e.target.value);
+            setPage(1);
+          }}
+        >
+          <option value="">All actor types</option>
+          <option value="user">Staff User</option>
+          <option value="client">Client Portal</option>
+          <option value="api_key">API Key</option>
+          <option value="mcp_agent">MCP Agent</option>
+          <option value="system">System</option>
+        </select>
+        <input
+          className="input"
+          style={{ width: 170 }}
+          placeholder="Entity (e.g. invoice, task)"
+          value={entityType}
+          onChange={e => {
+            setEntityType(e.target.value);
+            setPage(1);
+          }}
+        />
+      </div>
+
       <section className="panel">
         <div className="panel-b col" style={{ gap: 12 }}>
-          {data.activity.length === 0 ? (
-            <EmptyState icon={<Activity size={20} />} title="No activity yet" text="Actions performed by team members and integrations appear here." />
+          {logsQuery.isLoading ? (
+            <div className="muted" style={{ padding: 16 }}>
+              Loading activity logs…
+            </div>
+          ) : items.length === 0 ? (
+            <EmptyState icon={<Activity size={20} />} title="No matching activity" text="Actions performed by team members and integrations appear here." />
           ) : (
-            data.activity.map(a => {
+            items.map(a => {
               const actor = a.actorId ? memberMap.get(a.actorId) : null;
               return (
                 <div key={a.id} className="row" style={{ gap: 10, paddingBottom: 10, borderBottom: '1px solid var(--divider)' }}>
                   <Avatar member={actor} sizeClass="sm" />
-                  <span className="grow">
-                    <strong>{actor?.name ?? 'System'}</strong> {a.verb} {typeof a.metadataJson.key === 'string' && <code>{a.metadataJson.key}</code>}{' '}
-                    {typeof a.metadataJson.title === 'string' && a.metadataJson.title} {typeof a.metadataJson.name === 'string' && a.metadataJson.name}
+                  <span className="grow" style={{ fontSize: 13 }}>
+                    <strong>{actor?.name ?? a.actorName ?? 'System'}</strong> {a.verb}{' '}
+                    <span className="badge" style={{ marginLeft: 4 }}>
+                      {a.entityType}
+                    </span>{' '}
+                    {typeof a.metadata.key === 'string' && <code>{a.metadata.key}</code>}{' '}
+                    {typeof a.metadata.title === 'string' && a.metadata.title}{' '}
+                    {typeof a.metadata.name === 'string' && a.metadata.name}{' '}
+                    {typeof a.metadata.customerName === 'string' && `(${a.metadata.customerName})`}
                   </span>
                   <span className="badge">{a.actorType}</span>
-                  <span className="faint" style={{ fontSize: 12 }}>
+                  <span className="faint" style={{ fontSize: 12, whiteSpace: 'nowrap' }} title={new Date(a.createdAt).toLocaleString()}>
                     {formatRelativeTime(a.createdAt)}
                   </span>
                 </div>
@@ -660,6 +752,26 @@ export function ActivityPage({ data }: { data: WorkspaceBootstrapPayload }) {
             })
           )}
         </div>
+        {totalPages > 1 && (
+          <div className="row" style={{ padding: '10px 16px', borderTop: '1px solid var(--border)', justifyContent: 'space-between' }}>
+            <span className="faint" style={{ fontSize: 12 }}>
+              Page {page} of {totalPages} ({total.toLocaleString()} records)
+            </span>
+            <div className="row" style={{ gap: 6 }}>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={page <= 1} onClick={() => setPage(p => Math.max(1, p - 1))}>
+                Previous
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={page >= totalPages}
+                onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );
@@ -740,11 +852,13 @@ export type SettingsSectionKey =
   | 'billing'
   | 'integrations'
   | 'notifications'
+  | 'helpdesk'
   | 'custom_fields'
   | 'automations'
   | 'custom_code'
   | 'developer'
   | 'backup'
+  | 'logs'
   | 'data'
   | 'migration';
 
@@ -757,11 +871,13 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionKey>([
   'billing',
   'integrations',
   'notifications',
+  'helpdesk',
   'custom_fields',
   'automations',
   'custom_code',
   'developer',
   'backup',
+  'logs',
   'data',
   'migration',
 ]);
@@ -933,7 +1049,10 @@ export function SettingsPage({
           <CreditCard size={15} /> Payments &amp; Gateways
         </button>
         <button type="button" className={`sitem ${sec === 'notifications' ? 'on' : ''}`} onClick={() => setSec('notifications')}>
-          <Bell size={15} /> Email &amp; WhatsApp
+          <Bell size={15} /> Email, WhatsApp &amp; Limits
+        </button>
+        <button type="button" className={`sitem ${sec === 'helpdesk' ? 'on' : ''}`} onClick={() => setSec('helpdesk')}>
+          <LifeBuoy size={15} /> Helpdesk Departments
         </button>
         <div className="gh">Customization &amp; Automation</div>
         <button type="button" className={`sitem ${sec === 'custom_fields' ? 'on' : ''}`} onClick={() => setSec('custom_fields')}>
@@ -951,6 +1070,9 @@ export function SettingsPage({
         </button>
         <button type="button" className={`sitem ${sec === 'backup' ? 'on' : ''}`} onClick={() => setSec('backup')}>
           <DatabaseBackup size={15} /> Backup &amp; Restore
+        </button>
+        <button type="button" className={`sitem ${sec === 'logs' ? 'on' : ''}`} onClick={() => setSec('logs')}>
+          <HardDrive size={15} /> Logs &amp; Retention
         </button>
         <button type="button" className={`sitem ${sec === 'data' ? 'on' : ''}`} onClick={() => setSec('data')}>
           <FileSpreadsheet size={15} /> CSV Import &amp; Export
@@ -1195,6 +1317,8 @@ export function SettingsPage({
 
             {sec === 'notifications' && <NotificationSettingsSection />}
 
+            {sec === 'helpdesk' && <DepartmentsSettingsPanel canWrite={can('tickets:write')} />}
+
             {sec === 'custom_fields' && <CustomFieldsSettingsSection />}
 
             {sec === 'automations' && <AutomationsSettingsSection />}
@@ -1204,6 +1328,8 @@ export function SettingsPage({
             {sec === 'developer' && <DeveloperSettingsSection />}
 
             {sec === 'backup' && <BackupRestoreSection />}
+
+            {sec === 'logs' && <LogRetentionSettingsSection />}
 
             {sec === 'data' && <DataTransferSection />}
 

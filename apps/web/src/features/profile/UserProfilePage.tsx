@@ -29,6 +29,8 @@ import {
   type UserPreferencesDto,
   type UserThemeMode,
 } from '@crm-studio/shared';
+import { RichTextEditor } from '../../components/RichTextEditor.js';
+import { SafeHtml } from '../../components/SafeHtml.js';
 import { Avatar, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
@@ -121,6 +123,8 @@ export function UserProfilePage({
   const [timezone, setTimezone] = useState(session?.user.timezone ?? 'UTC');
   const [bio, setBio] = useState(initialPrefs.bio);
   const [phone, setPhone] = useState(initialPrefs.phone);
+  const [helpdeskSignatureHtml, setHelpdeskSignatureHtml] = useState(initialPrefs.helpdeskSignatureHtml);
+  const [helpdeskSignatureAutoInsert, setHelpdeskSignatureAutoInsert] = useState(initialPrefs.helpdeskSignatureAutoInsert);
   const [savingIdentity, setSavingIdentity] = useState(false);
 
   // Preferences state
@@ -152,6 +156,8 @@ export function UserProfilePage({
     setTimezone(session.user.timezone);
     setBio(p.bio);
     setPhone(p.phone);
+    setHelpdeskSignatureHtml(p.helpdeskSignatureHtml);
+    setHelpdeskSignatureAutoInsert(p.helpdeskSignatureAutoInsert);
     setPrefs(p);
   }, [session?.user.id]);
 
@@ -189,6 +195,8 @@ export function UserProfilePage({
           prefs: {
             bio: bio.trim(),
             phone: phone.trim(),
+            helpdeskSignatureHtml,
+            helpdeskSignatureAutoInsert,
           },
         }),
       });
@@ -464,6 +472,28 @@ export function UserProfilePage({
                       </button>
                     ))}
                   </div>
+                </div>
+
+                <div className="field">
+                  <label className="label">Helpdesk Agent Email Signature</label>
+                  <span className="hint" style={{ marginBottom: 6 }}>
+                    Appended automatically to public helpdesk replies and outbound client emails when enabled.
+                  </span>
+                  <RichTextEditor value={helpdeskSignatureHtml} onChange={setHelpdeskSignatureHtml} minHeight={110} />
+                  <label className="row" style={{ gap: 8, fontSize: 12.5, marginTop: 8, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={helpdeskSignatureAutoInsert}
+                      onChange={e => setHelpdeskSignatureAutoInsert(e.target.checked)}
+                    />
+                    Automatically include signature on public ticket replies
+                  </label>
+                  {helpdeskSignatureHtml && (
+                    <div className="panel" style={{ padding: 10, background: 'var(--surface-2)', marginTop: 8 }}>
+                      <div className="faint" style={{ fontSize: 11, marginBottom: 4 }}>Signature preview</div>
+                      <SafeHtml html={helpdeskSignatureHtml} style={{ fontSize: 12.5 }} />
+                    </div>
+                  )}
                 </div>
 
                 <div>

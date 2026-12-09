@@ -19,6 +19,7 @@ import {
   documentNumberingConfigs,
   emailProviderConfigs,
   eq,
+  gte,
   inArray,
   invoices,
   lt,
@@ -26,10 +27,12 @@ import {
   migrationJobs,
   notificationDeliveryLogs,
   recurringInvoices,
+  sql,
   taxRates,
   webhookDeliveries,
   webhookEndpoints,
   whatsappConfigs,
+  workspaces,
   type DbClient,
 } from '@crm-studio/db';
 import { getPaperDimensions, renderBillingDocumentHtml, renderHtmlToPdf, type PdfDocumentRenderInput } from '@crm-studio/pdf-templates';
@@ -38,8 +41,11 @@ import {
   formatDocumentNumber,
   formatMoney,
   getResetPeriodKey,
+  normalizeNotificationPolicy,
   shouldResetCounter,
   type DocumentLineItemInput,
+  type NotificationEventType,
+  type NotificationPolicyDto,
   type NumberingConfig,
   type NumberingResetCycle,
   type PaperSize,
@@ -98,6 +104,16 @@ function addDays(dateIso: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+async function loadWorkspaceNotificationPolicy(db: DbClient, workspaceId: string): Promise<NotificationPolicyDto> {
+  try {
+    const [ws] = await db.select().from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1);
+    const raw = (ws?.settingsJson as Record<string, unknown> | undefined)?.notificationPolicy as Record<string, unknown> | undefined;
+    return normalizeNotificationPolicy(raw ?? null);
+  } catch {
+    return normalizeNotificationPolicy(null);
+  }
+}
+
 async function resolveCustomerRecipient(
   db: DbClient,
   workspaceId: string,
@@ -109,6 +125,8 @@ async function resolveCustomerRecipient(
   contactName: string;
   email: string;
   phone: string;
+  emailOptIn: boolean;
+  whatsappOptIn: boolean;
 }> {
   const [cust] = await db
     .select()
@@ -126,7 +144,9 @@ async function resolveCustomerRecipient(
     contactId: primary?.id ?? null,
     contactName: primary ? `${primary.firstName} ${primary.lastName}`.trim() || primary.email : (cust?.companyName ?? 'Customer'),
     email: primary?.email || cust?.email || '',
-    phone: primary?.phone || cust?.phone || '',
+    phone: primary?.whatsappPhone || primary?.phone || cust?.whatsappPhone || cust?.phone || '',
+    emailOptIn: primary ? primary.emailOptIn !== false : true,
+    whatsappOptIn: primary ? primary.whatsappOptIn !== false : true,
   };
 }
 
@@ -171,6 +191,59 @@ async function allocateInvoiceNumberInWorker(db: DbClient, workspaceId: string, 
   return formatted;
 }
 
+async function checkWorkerChannelPolicy(
+  db: DbClient,
+  workspaceId: string,
+  channel: 'email' | 'whatsapp',
+  eventType: string,
+  recipient: string,
+  policy: NotificationPolicyDto,
+): Promise<{ allowed: true } | { allowed: false; status: 'throttled' | 'skipped'; reason: string }> {
+  if (channel === 'email' && !policy.emailEnabled) {
+    return { allowed: false, status: 'skipped', reason: 'Email channel paused by Notification Limits policy.' };
+  }
+  if (channel === 'whatsapp' && !policy.whatsappEnabled) {
+    return { allowed: false, status: 'skipped', reason: 'WhatsApp channel paused by Notification Limits policy.' };
+  }
+  if (channel === 'whatsapp' && !policy.whatsappAllowedEventTypes.includes(eventType as NotificationEventType)) {
+    return { allowed: false, status: 'skipped', reason: `Event "${eventType}" excluded from WhatsApp to reduce API costs.` };
+  }
+  const now = new Date();
+  const startOfDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const recentLogs = await db
+    .select()
+    .from(notificationDeliveryLogs)
+    .where(and(eq(notificationDeliveryLogs.workspaceId, workspaceId), eq(notificationDeliveryLogs.channel, channel), gte(notificationDeliveryLogs.createdAt, startOfMonth)));
+  const counted = recentLogs.filter(
+    l =>
+      l.workspaceId === workspaceId &&
+      l.channel === channel &&
+      ['queued', 'sent', 'delivered', 'read'].includes(l.status) &&
+      (!l.createdAt || new Date(l.createdAt).getTime() >= startOfMonth.getTime()),
+  );
+  const countedToday = counted.filter(l => !l.createdAt || new Date(l.createdAt).getTime() >= startOfDay.getTime());
+  const recipLower = recipient.trim().toLowerCase();
+  const recipToday = countedToday.filter(l => (l.recipient || '').trim().toLowerCase() === recipLower);
+
+  if (channel === 'whatsapp') {
+    if (counted.length >= policy.whatsappMaxPerWorkspacePerMonth) {
+      return { allowed: false, status: 'throttled', reason: `Monthly WhatsApp API cap reached (${counted.length}/${policy.whatsappMaxPerWorkspacePerMonth}).` };
+    }
+    if (countedToday.length >= policy.whatsappMaxPerWorkspacePerDay) {
+      return { allowed: false, status: 'throttled', reason: `Daily WhatsApp workspace cap reached (${countedToday.length}/${policy.whatsappMaxPerWorkspacePerDay}).` };
+    }
+    if (recipToday.length >= policy.whatsappMaxPerRecipientPerDay) {
+      return { allowed: false, status: 'throttled', reason: `Recipient daily WhatsApp cap reached (${recipToday.length}/${policy.whatsappMaxPerRecipientPerDay}).` };
+    }
+  } else {
+    if (recipToday.length >= policy.emailMaxPerRecipientPerDay) {
+      return { allowed: false, status: 'throttled', reason: `Recipient daily email cap reached (${recipToday.length}/${policy.emailMaxPerRecipientPerDay}).` };
+    }
+  }
+  return { allowed: true };
+}
+
 async function enqueueNotificationLog(
   db: DbClient,
   queues: NotificationQueueHooks | undefined,
@@ -187,9 +260,34 @@ async function enqueueNotificationLog(
     html?: string;
     text: string;
     publicUrl: string;
+    policy?: NotificationPolicyDto;
   },
 ): Promise<boolean> {
   if (!params.recipient) return false;
+  const policy = params.policy ?? (await loadWorkspaceNotificationPolicy(db, params.workspaceId));
+  const decision = await checkWorkerChannelPolicy(db, params.workspaceId, params.channel, params.eventType, params.recipient, policy);
+  if (!decision.allowed) {
+    await db.insert(notificationDeliveryLogs).values({
+      workspaceId: params.workspaceId,
+      customerId: params.customerId,
+      contactId: params.contactId,
+      channel: params.channel,
+      provider: params.channel === 'email' ? 'smtp' : 'meta_whatsapp',
+      eventType: params.eventType,
+      documentType: params.documentType,
+      documentId: params.documentId,
+      recipient: params.recipient,
+      subject: params.subject,
+      bodyPreview: params.text.slice(0, 260),
+      status: decision.status,
+      errorMessage: decision.reason,
+      publicUrl: params.publicUrl,
+      payloadJson: {},
+      metadataJson: { eventType: params.eventType, automated: true, blockedByPolicy: true },
+    });
+    return false;
+  }
+
   const [log] = await db
     .insert(notificationDeliveryLogs)
     .values({
@@ -240,27 +338,61 @@ export async function processOverdueInvoicesJob(
   const rows = await db
     .select()
     .from(invoices)
-    .where(and(inArray(invoices.status, ['sent', 'viewed', 'partially_paid']), lt(invoices.dueDate, today)));
+    .where(and(inArray(invoices.status, ['sent', 'viewed', 'partially_paid', 'overdue']), lt(invoices.dueDate, today)));
 
   let overdueFlagged = 0;
   let remindersQueued = 0;
   let notificationsQueued = 0;
+  const policyCache = new Map<string, NotificationPolicyDto>();
 
   for (const row of rows) {
     if (row.balanceDueMinor <= 0) continue;
+    let policy = policyCache.get(row.workspaceId);
+    if (!policy) {
+      policy = await loadWorkspaceNotificationPolicy(db, row.workspaceId);
+      policyCache.set(row.workspaceId, policy);
+    }
+
     const daysOverdue = Math.max(1, Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${row.dueDate}T00:00:00Z`)) / 86_400_000));
-    await db
-      .update(invoices)
-      .set({
-        status: 'overdue',
-        pdfVersion: row.pdfVersion + 1,
-        pdfCacheKey: null,
-        reminderCount: row.reminderCount + 1,
-        lastReminderSentAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(invoices.id, row.id));
-    overdueFlagged += 1;
+    const newlyOverdue = row.status !== 'overdue';
+
+    // Respect anti-spam reminder cap & minimum spacing between reminders
+    const canSendReminder =
+      policy.overdueInvoiceRemindersEnabled &&
+      (policy.maxRemindersPerInvoice === 0 || row.reminderCount < policy.maxRemindersPerInvoice) &&
+      (!row.lastReminderSentAt ||
+        Math.floor((Date.parse(`${today}T00:00:00Z`) - new Date(row.lastReminderSentAt).getTime()) / 86_400_000) >= policy.minDaysBetweenInvoiceReminders);
+
+    if (newlyOverdue) {
+      await db
+        .update(invoices)
+        .set({
+          status: 'overdue',
+          pdfVersion: row.pdfVersion + 1,
+          pdfCacheKey: null,
+          ...(canSendReminder ? { reminderCount: row.reminderCount + 1, lastReminderSentAt: new Date() } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(invoices.id, row.id));
+      overdueFlagged += 1;
+    } else if (canSendReminder) {
+      // Only send follow-up overdue reminder on configured schedule days (or if schedule empty, when min spacing passed)
+      const matchesSchedule =
+        policy.overdueReminderDaysAfter.length === 0 || policy.overdueReminderDaysAfter.includes(daysOverdue);
+      if (!matchesSchedule) continue;
+      await db
+        .update(invoices)
+        .set({
+          reminderCount: row.reminderCount + 1,
+          lastReminderSentAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(invoices.id, row.id));
+    } else {
+      continue;
+    }
+
+    if (!canSendReminder) continue;
 
     await db.insert(billingReminders).values({
       workspaceId: row.workspaceId,
@@ -278,7 +410,7 @@ export async function processOverdueInvoicesJob(
     const publicUrl = `${appUrl.replace(/\/+$/, '')}/p/invoice/${row.publicToken}`;
     const text = `Hi ${recipient.contactName}, Invoice ${row.invoiceNumber} (${amountFmt} balance due) is ${daysOverdue} day(s) overdue. View & pay online: ${publicUrl}`;
 
-    if (recipient.email) {
+    if (recipient.email && policy.invoiceReminderChannels.includes('email') && (!policy.respectContactOptIn || recipient.emailOptIn)) {
       const ok = await enqueueNotificationLog(db, queues, {
         workspaceId: row.workspaceId,
         customerId: row.customerId,
@@ -292,11 +424,12 @@ export async function processOverdueInvoicesJob(
         html: `<p>Hi ${recipient.contactName},</p><p>Invoice <strong>${row.invoiceNumber}</strong> with balance due <strong>${amountFmt}</strong> is now ${daysOverdue} day(s) past due (due ${row.dueDate}).</p><p><a href="${publicUrl}" style="display:inline-block;padding:10px 18px;background:#4b5bd6;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">View & Pay Invoice</a></p>`,
         text,
         publicUrl,
+        policy,
       });
       if (ok) notificationsQueued += 1;
     }
 
-    if (recipient.phone) {
+    if (recipient.phone && policy.invoiceReminderChannels.includes('whatsapp') && (!policy.respectContactOptIn || recipient.whatsappOptIn)) {
       const ok = await enqueueNotificationLog(db, queues, {
         workspaceId: row.workspaceId,
         customerId: row.customerId,
@@ -309,6 +442,7 @@ export async function processOverdueInvoicesJob(
         subject: `invoice.overdue`,
         text,
         publicUrl,
+        policy,
       });
       if (ok) notificationsQueued += 1;
     }
@@ -774,6 +908,9 @@ export async function processEmailNotificationJob(
     subject?: string;
     html?: string;
     text?: string;
+    fromNameOverride?: string | null;
+    replyToOverride?: string | null;
+    inReplyTo?: string | null;
     attachmentFilename?: string | null;
     attachmentBase64?: string | null;
     attachmentContentType?: string | null;
@@ -785,7 +922,9 @@ export async function processEmailNotificationJob(
     const subject = payload.subject || log.subject;
     const html = payload.html || log.bodyPreview;
     const text = payload.text || log.bodyPreview;
-    const fromHeader = `${cfg.fromName} <${cfg.fromEmail}>`;
+    const effectiveFromName = payload.fromNameOverride || cfg.fromName;
+    const fromHeader = `${effectiveFromName} <${cfg.fromEmail}>`;
+    const replyToHeader = payload.replyToOverride || cfg.replyTo || undefined;
 
     if (cfg.provider === 'resend') {
       const apiKey = decryptSecretWorker(cfg.apiKeyEnc, encryptionKey);
@@ -795,6 +934,8 @@ export async function processEmailNotificationJob(
         body: JSON.stringify({
           from: fromHeader,
           to: [recipient],
+          ...(replyToHeader ? { reply_to: replyToHeader } : {}),
+          ...(payload.inReplyTo ? { headers: { 'In-Reply-To': payload.inReplyTo, References: payload.inReplyTo } } : {}),
           subject,
           html,
           text,
@@ -1232,6 +1373,7 @@ export function startWorkers() {
   void billingQueue.upsertJobScheduler('daily-contract-renewals', { pattern: '0 7 * * *' }, { name: 'contracts:check-renewals', data: {} });
   void billingQueue.upsertJobScheduler('daily-overdue-reminders', { pattern: '0 8 * * *' }, { name: 'billing:check-overdue', data: {} });
   void billingQueue.upsertJobScheduler('hourly-backup-scheduler', { pattern: '5 * * * *' }, { name: 'backups:run-scheduled', data: {} });
+  void billingQueue.upsertJobScheduler('daily-log-retention', { pattern: '15 3 * * *' }, { name: 'logs:run-retention', data: {} });
   void helpdeskQueue.upsertJobScheduler('poll-imap-inboxes', { pattern: '*/5 * * * *' }, { name: 'helpdesk:poll-imap', data: {} });
 
   async function handleJob(queueName: string, job: Job): Promise<unknown> {
@@ -1262,6 +1404,19 @@ export function startWorkers() {
       });
       const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) throw new Error(String(payload.error || `Scheduled backup trigger HTTP ${res.status}`));
+      return { processedAt: new Date().toISOString(), ...payload };
+    }
+
+    if (queueName === QUEUE_NAMES.BILLING && job.name === 'logs:run-retention') {
+      const ts = String(Date.now());
+      const sig = createHmac('sha256', encryptionKey).update(`logs-retention-cron:${ts}`).digest('hex');
+      const res = await fetch(`${internalApiUrl.replace(/\/+$/, '')}/api/v1/auth/internal/logs/run-retention`, {
+        method: 'POST',
+        headers: { 'x-crm-worker-ts': ts, 'x-crm-worker-sig': sig },
+        signal: AbortSignal.timeout(120_000),
+      });
+      const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) throw new Error(String(payload.error || `Log retention trigger HTTP ${res.status}`));
       return { processedAt: new Date().toISOString(), ...payload };
     }
 

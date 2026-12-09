@@ -417,16 +417,28 @@ export function createBillingRoutes(
     }
   });
 
-  // Live visual template preview (distinct HTML preview of any of the 4 PDF templates)
-  router.get('/billing/templates/:templateKey/preview', async c => {
-    const { workspace } = c.get('auth');
-    const rawKey = c.req.param('templateKey');
+  // Live visual template preview (distinct HTML preview of any of the 4 PDF templates; supports unsaved branding overrides via POST)
+  const buildSamplePreviewHtml = async (
+    workspace: { id: string; name: string; brandColor?: string | null; defaultCurrency?: string | null },
+    rawKey: string,
+    overrides?: Partial<{
+      paperSize: 'A4' | 'Letter';
+      brandColor: string;
+      logoUrl: string | null;
+      companyAddress: string;
+      taxId: string;
+      bankDetails: string;
+      footerText: string;
+      defaultInvoiceTerms: string;
+    }>,
+  ) => {
     const templateKey = (PDF_TEMPLATES as readonly string[]).includes(rawKey) ? (rawKey as PdfTemplateKey) : 'studio_minimal';
     const branding = await billingStore.getBillingBranding(workspace.id);
+    const paperSize = overrides?.paperSize ?? branding.paperSize;
     const cur = workspace.defaultCurrency || 'USD';
     const html = renderBillingDocumentHtml({
       templateKey,
-      paperSize: branding.paperSize,
+      paperSize,
       documentKind: 'INVOICE',
       documentNumber: 'INV-2026-0042',
       status: 'sent',
@@ -438,12 +450,12 @@ export function createBillingRoutes(
       publicUrl: `${env.APP_URL.replace(/\/$/, '')}/p/invoice/sample-preview`,
       workspace: {
         name: workspace.name,
-        brandColor: branding.brandColor || workspace.brandColor || '#4b5bd6',
-        logoUrl: branding.logoUrl ?? null,
-        companyAddress: branding.companyAddress || '14 Admiralty Way, Victoria Island, Lagos',
-        taxId: branding.taxId || 'TIN-88410293',
-        bankDetails: branding.bankDetails || 'Bank: Zenith Bank\nAccount Name: ' + workspace.name + '\nAccount Number: 1012345678',
-        footerText: branding.footerText || 'Thank you for your business.',
+        brandColor: overrides?.brandColor || branding.brandColor || workspace.brandColor || '#4b5bd6',
+        logoUrl: overrides?.logoUrl !== undefined ? overrides.logoUrl : (branding.logoUrl ?? null),
+        companyAddress: overrides?.companyAddress ?? (branding.companyAddress || '14 Admiralty Way, Victoria Island, Lagos'),
+        taxId: overrides?.taxId ?? (branding.taxId || 'TIN-88410293'),
+        bankDetails: overrides?.bankDetails ?? (branding.bankDetails || 'Bank: Zenith Bank\nAccount Name: ' + workspace.name + '\nAccount Number: 1012345678'),
+        footerText: overrides?.footerText ?? (branding.footerText || 'Thank you for your business.'),
       },
       customer: {
         companyName: 'Meridian Technologies Ltd',
@@ -486,9 +498,58 @@ export function createBillingRoutes(
       balanceDueMinor: 1_005_000_00,
       taxBreakdown: [{ name: 'VAT 7.5%', rateBps: 750, amountMinor: 105_000_00, isCompound: false, isWithholding: false }],
       notes: 'Thank you for partnering with us on this milestone.',
-      terms: branding.defaultInvoiceTerms || 'Payment due within 14 days of invoice date.',
+      terms: overrides?.defaultInvoiceTerms ?? (branding.defaultInvoiceTerms || 'Payment due within 14 days of invoice date.'),
     });
+    return { html, paperSize, templateKey };
+  };
+
+  router.get('/billing/templates/:templateKey/preview', async c => {
+    const { workspace } = c.get('auth');
+    const { html } = await buildSamplePreviewHtml(workspace, c.req.param('templateKey'));
+    c.header('Cache-Control', 'no-store');
     return c.html(html);
+  });
+
+  router.post('/billing/templates/:templateKey/preview', async c => {
+    const { workspace } = c.get('auth');
+    const body = (await c.req.json().catch(() => ({}))) as Partial<{
+      paperSize: 'A4' | 'Letter';
+      brandColor: string;
+      logoUrl: string | null;
+      companyAddress: string;
+      taxId: string;
+      bankDetails: string;
+      footerText: string;
+      defaultInvoiceTerms: string;
+    }>;
+    const { html } = await buildSamplePreviewHtml(workspace, c.req.param('templateKey'), body);
+    c.header('Cache-Control', 'no-store');
+    return c.html(html);
+  });
+
+  router.get('/billing/templates/:templateKey/preview.pdf', async c => {
+    const { workspace } = c.get('auth');
+    const { html, paperSize, templateKey } = await buildSamplePreviewHtml(workspace, c.req.param('templateKey'));
+    try {
+      const bytes = await pdfService.renderSampleHtmlToPdf(html, paperSize);
+      const disp = c.req.query('download') === '1' ? 'attachment' : 'inline';
+      return new Response(Buffer.from(bytes), {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': `${disp}; filename="sample-${templateKey}.pdf"`,
+          'cache-control': 'no-store',
+        },
+      });
+    } catch (err) {
+      return c.json(
+        {
+          error: err instanceof Error ? err.message : 'PDF rendering engine unavailable',
+          code: 'PDF_ENGINE_UNAVAILABLE',
+        },
+        503,
+      );
+    }
   });
 
   // --- 3.2 Tax Rates, Currencies & Catalog Items ---
@@ -1020,27 +1081,37 @@ export function createBillingRoutes(
   // --- Authenticated PDF & HTML Downloads ---
 
   router.get('/billing/documents/:type/:id/html', async c => {
-    const { workspace } = c.get('auth');
+    const { workspace, user } = c.get('auth');
     const docType = parsePublicDocType(c.req.param('type'));
     if (!docType) return c.json({ error: 'Invalid document type' }, 400);
+    const reqPerm = docType === 'invoice' ? 'invoices:read' : docType === 'estimate' ? 'estimates:read' : 'credit_notes:read';
+    if (!user.role.permissions.includes(reqPerm)) {
+      return c.json({ error: `Missing required permission: ${reqPerm}` }, 403);
+    }
     const envelope = await billingStore.getPrivateDocumentRenderEnvelope(workspace.id, docType, c.req.param('id'), env.APP_URL);
     if (!envelope) return c.json({ error: 'Document not found' }, 404);
+    c.header('Cache-Control', 'no-store');
     return c.html(pdfService.renderHtml(envelope));
   });
 
   router.get('/billing/documents/:type/:id/pdf', async c => {
-    const { workspace } = c.get('auth');
+    const { workspace, user } = c.get('auth');
     const docType = parsePublicDocType(c.req.param('type'));
     if (!docType) return c.json({ error: 'Invalid document type' }, 400);
+    const reqPerm = docType === 'invoice' ? 'invoices:read' : docType === 'estimate' ? 'estimates:read' : 'credit_notes:read';
+    if (!user.role.permissions.includes(reqPerm)) {
+      return c.json({ error: `Missing required permission: ${reqPerm}` }, 403);
+    }
     const envelope = await billingStore.getPrivateDocumentRenderEnvelope(workspace.id, docType, c.req.param('id'), env.APP_URL);
     if (!envelope) return c.json({ error: 'Document not found' }, 404);
     try {
       const { bytes, filename, cacheHit } = await pdfService.renderPdf(envelope);
+      const disp = c.req.query('disposition') === 'inline' ? 'inline' : 'attachment';
       return new Response(Buffer.from(bytes), {
         status: 200,
         headers: {
           'content-type': 'application/pdf',
-          'content-disposition': `attachment; filename="${filename}"`,
+          'content-disposition': `${disp}; filename="${filename}"`,
           'x-pdf-cache': cacheHit ? 'HIT' : 'MISS',
         },
       });

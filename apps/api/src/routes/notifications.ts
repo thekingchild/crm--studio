@@ -4,6 +4,7 @@ import {
   NOTIFICATION_CHANNELS,
   NOTIFICATION_EVENT_TYPES,
   NOTIFICATION_STATUSES,
+  notificationPolicySchema,
   previewNotificationTemplateSchema,
   sendTestNotificationSchema,
   upsertEmailProviderConfigSchema,
@@ -84,6 +85,27 @@ export function createNotificationRoutes(authService: AuthService, notificationS
     const { workspace } = c.get('auth');
     const config = await notificationService.saveWhatsappConfig(workspace.id, parsed.data);
     return c.json({ config });
+  });
+
+  // ---- Notification Anti-Spam Policy, Reminder Cadence & WhatsApp Cost Caps ----
+  router.get('/notifications/policy', requirePermission('workspace:manage'), async c => {
+    const { workspace } = c.get('auth');
+    const policy = await notificationService.getNotificationPolicy(workspace.id);
+    return c.json({ policy });
+  });
+
+  router.put('/notifications/policy', requirePermission('workspace:manage'), async c => {
+    const parsed = notificationPolicySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid notification policy' }, 400);
+    const { workspace } = c.get('auth');
+    const policy = await notificationService.saveNotificationPolicy(workspace.id, parsed.data);
+    return c.json({ policy });
+  });
+
+  router.get('/notifications/usage', requirePermission('workspace:manage'), async c => {
+    const { workspace } = c.get('auth');
+    const usage = await notificationService.getUsageStats(workspace.id);
+    return c.json({ usage });
   });
 
   // ---- Editable Templates & Live Merge-Tag Preview ----

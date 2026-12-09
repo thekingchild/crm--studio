@@ -39,7 +39,10 @@ import {
   type RecurringFrequency,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
+import { CustomerSelect } from '../../components/CustomerSelect.js';
+import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { PaginationBar } from '../../components/PaginationBar.js';
+import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useCustomers, useProjectFinancials } from '../crm/useCrm.js';
@@ -65,6 +68,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(initialInvoiceId ?? null);
+  const [previewDoc, setPreviewDoc] = useState<{ title: string; htmlUrl: string; pdfUrl: string; filename: string } | null>(null);
   const [editingInvoice, setEditingInvoice] = useState<InvoiceDto | null>(null);
   const [viewPayment, setViewPayment] = useState<PaymentDto | null>(null);
 
@@ -582,6 +586,21 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                             <a href={`/p/invoice/${inv.publicToken}`} target="_blank" rel="noreferrer" className="ibtn ibtn-xs" title="Open public URL">
                               <ExternalLink size={13} />
                             </a>
+                            <button
+                              type="button"
+                              className="ibtn ibtn-xs"
+                              title="Preview / Print PDF"
+                              onClick={() =>
+                                setPreviewDoc({
+                                  title: `Invoice ${inv.invoiceNumber}`,
+                                  htmlUrl: `/api/v1/billing/documents/invoice/${inv.id}/html`,
+                                  pdfUrl: `/api/v1/billing/documents/invoice/${inv.id}/pdf`,
+                                  filename: `${inv.invoiceNumber}.pdf`,
+                                })
+                              }
+                            >
+                              <Printer size={13} />
+                            </button>
                             <a
                               href={`/api/v1/billing/documents/invoice/${inv.id}/pdf`}
                               target="_blank"
@@ -874,21 +893,27 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                 <a href={`/p/invoice/${detailQuery.data.invoice.publicToken}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
                   <ExternalLink size={13} /> Public Page
                 </a>
-                <a
-                  href={`/api/v1/billing/documents/invoice/${detailQuery.data.invoice.id}/html`}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  type="button"
                   className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    setPreviewDoc({
+                      title: `Invoice ${detailQuery.data!.invoice.invoiceNumber}`,
+                      htmlUrl: `/api/v1/billing/documents/invoice/${detailQuery.data!.invoice.id}/html`,
+                      pdfUrl: `/api/v1/billing/documents/invoice/${detailQuery.data!.invoice.id}/pdf`,
+                      filename: `${detailQuery.data!.invoice.invoiceNumber}.pdf`,
+                    })
+                  }
                 >
-                  Print HTML
-                </a>
+                  <Printer size={13} /> Preview &amp; PDF
+                </button>
                 <a
                   href={`/api/v1/billing/documents/invoice/${detailQuery.data.invoice.id}/pdf`}
                   target="_blank"
                   rel="noreferrer"
                   className="btn btn-secondary btn-sm"
                 >
-                  <Download size={13} /> PDF
+                  <Download size={13} /> Download PDF
                 </a>
                 <span className="sp" />
                 {can('invoices:write') && detailQuery.data.invoice.status !== 'void' && detailQuery.data.invoice.status !== 'paid' && (
@@ -1104,28 +1129,37 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
             <div className="modal-b col" style={{ gap: 12, maxHeight: '72vh', overflowY: 'auto' }}>
               <div className="grid2" style={{ gap: 10 }}>
                 <div className="field">
-                  <label className="label">Customer</label>
-                  <select className="input" value={customerId} onChange={e => setCustomerId(e.target.value)} required disabled={Boolean(editingInvoice)}>
-                    <option value="">Select customer…</option>
-                    {customers.map(c => (
-                      <option key={c.id} value={c.id}>
-                        {c.companyName}
-                      </option>
-                    ))}
-                  </select>
+                  <label className="label">Customer *</label>
+                  <CustomerSelect
+                    customers={customers}
+                    value={customerId}
+                    onChange={val => setCustomerId(val)}
+                    disabled={Boolean(editingInvoice)}
+                  />
                 </div>
                 <div className="field">
                   <label className="label">Project (optional — import unbilled time/expenses)</label>
-                  <select className="input" value={projectId} onChange={e => setProjectId(e.target.value)}>
-                    <option value="">None</option>
-                    {data.projects
+                  <SearchableSelect
+                    options={data.projects
                       .filter(p => !p.isArchived)
-                      .map(p => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                  </select>
+                      .sort((a, b) => {
+                        const aMatch = customerId && a.customerId === customerId ? 0 : 1;
+                        const bMatch = customerId && b.customerId === customerId ? 0 : 1;
+                        return aMatch - bMatch || a.name.localeCompare(b.name);
+                      })
+                      .map(p => ({
+                        value: p.id,
+                        label: p.name,
+                        subtitle: p.key,
+                        badge: customerId && p.customerId === customerId ? 'Client project' : undefined,
+                      }))}
+                    value={projectId}
+                    onChange={setProjectId}
+                    allowClear
+                    clearLabel="None"
+                    placeholder="Search project…"
+                    defaultSort="default"
+                  />
                 </div>
                 <div className="field">
                   <label className="label">Issue Date</label>
@@ -1274,15 +1308,8 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                   <input className="input" value={recTitle} onChange={e => setRecTitle(e.target.value)} placeholder="Monthly Retainer" required />
                 </div>
                 <div className="field">
-                  <label className="label">Customer</label>
-                  <select className="input" value={customerId} onChange={e => setCustomerId(e.target.value)} required>
-                    <option value="">Select customer…</option>
-                    {customers.map(c => (
-                      <option key={c.id} value={c.id}>
-                        {c.companyName}
-                      </option>
-                    ))}
-                  </select>
+                  <label className="label">Customer *</label>
+                  <CustomerSelect customers={customers} value={customerId} onChange={setCustomerId} />
                 </div>
                 <div className="field">
                   <label className="label">Frequency</label>
@@ -1345,15 +1372,8 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
             <div className="modal-b col" style={{ gap: 12, maxHeight: '72vh', overflowY: 'auto' }}>
               <div className="grid2" style={{ gap: 10 }}>
                 <div className="field">
-                  <label className="label">Customer</label>
-                  <select className="input" value={customerId} onChange={e => setCustomerId(e.target.value)} required>
-                    <option value="">Select customer…</option>
-                    {customers.map(c => (
-                      <option key={c.id} value={c.id}>
-                        {c.companyName}
-                      </option>
-                    ))}
-                  </select>
+                  <label className="label">Customer *</label>
+                  <CustomerSelect customers={customers} value={customerId} onChange={setCustomerId} />
                 </div>
                 <div className="field">
                   <label className="label">Reason</label>
@@ -1405,9 +1425,8 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
               </div>
               <div className="field">
                 <label className="label">Target Open Invoice</label>
-                <select className="input" value={allocInvoiceId} onChange={e => setAllocInvoiceId(e.target.value)} required>
-                  <option value="">Select invoice…</option>
-                  {allInvoices
+                <SearchableSelect
+                  options={allInvoices
                     .filter(
                       (i: InvoiceDto) =>
                         i.customerId === applyModalCredit.customerId &&
@@ -1415,12 +1434,16 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                         i.balanceDueMinor > 0 &&
                         i.status !== 'void',
                     )
-                    .map((i: InvoiceDto) => (
-                      <option key={i.id} value={i.id}>
-                        {i.invoiceNumber} — Balance {formatMoney(i.balanceDueMinor, i.currency)}
-                      </option>
-                    ))}
-                </select>
+                    .map((i: InvoiceDto) => ({
+                      value: i.id,
+                      label: i.invoiceNumber,
+                      subtitle: `Balance ${formatMoney(i.balanceDueMinor, i.currency)} · Due ${i.dueDate}`,
+                      badge: i.status,
+                    }))}
+                  value={allocInvoiceId}
+                  onChange={setAllocInvoiceId}
+                  placeholder="Search open invoice…"
+                />
               </div>
               <div className="field">
                 <label className="label">Amount to Apply ({applyModalCredit.currency})</label>
@@ -1500,6 +1523,16 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
 
       {manualPaymentInvoiceId && (
         <ManualPaymentModal invoices={allInvoices} defaultInvoiceId={manualPaymentInvoiceId} onClose={() => setManualPaymentInvoiceId(null)} />
+      )}
+      {previewDoc && (
+        <DocumentPreviewModal
+          open={Boolean(previewDoc)}
+          title={previewDoc.title}
+          htmlUrl={previewDoc.htmlUrl}
+          pdfUrl={previewDoc.pdfUrl}
+          pdfFilename={previewDoc.filename}
+          onClose={() => setPreviewDoc(null)}
+        />
       )}
     </div>
   );

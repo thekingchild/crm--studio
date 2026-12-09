@@ -14,6 +14,7 @@ import {
   type PublicEstimatePayload,
   type PublicInvoicePayload,
 } from '@crm-studio/shared';
+import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { apiFetch } from '../../lib/api.js';
 import { toSameOriginApiUrl, workspaceMonogram } from '../../lib/publicUrl.js';
 
@@ -1181,25 +1182,12 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
         </section>
       </div>
 
-      {previewReceiptUrl && (
-        <div className="modal-wrap pub-no-print">
-          <div className="scrim" onClick={() => setPreviewReceiptUrl(null)} />
-          <div className="modal fx-modal" style={{ maxWidth: 880, width: '94vw', height: '86vh', display: 'flex', flexDirection: 'column' }}>
-            <div className="modal-h">
-              <h2>Payment Receipt Preview</h2>
-              <div className="row" style={{ gap: 8 }}>
-                <a href={previewReceiptUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
-                  <ExternalLink size={13} /> Open Print View
-                </a>
-                <button type="button" className="ibtn ibtn-sm" onClick={() => setPreviewReceiptUrl(null)}>
-                  <X size={15} />
-                </button>
-              </div>
-            </div>
-            <iframe src={previewReceiptUrl} title="Payment Receipt" style={{ flex: 1, width: '100%', border: 'none', background: '#f1f5f9' }} />
-          </div>
-        </div>
-      )}
+      <DocumentPreviewModal
+        open={!!previewReceiptUrl}
+        title="Payment Receipt Preview"
+        htmlUrl={previewReceiptUrl ?? undefined}
+        onClose={() => setPreviewReceiptUrl(null)}
+      />
     </div>
   );
 }

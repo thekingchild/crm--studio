@@ -191,17 +191,22 @@ export function createEngagementRoutes(
     const envp = await store.getProposalRenderEnvelope(auth.workspace.id, c.req.param('id'), env.APP_URL);
     if (!envp) return c.json({ error: 'Proposal not found' }, 404);
     if (c.req.query('format') === 'html') {
+      c.header('Cache-Control', 'no-store');
       return c.html(pdfService.renderProposalHtml(envp));
     }
-    const { bytes, filename, cacheHit } = await pdfService.renderProposalPdf(envp);
-    return new Response(Buffer.from(bytes), {
-      status: 200,
-      headers: {
-        'content-type': 'application/pdf',
-        'content-disposition': `inline; filename="${filename}"`,
-        'x-pdf-cache': cacheHit ? 'hit' : 'miss',
-      },
-    });
+    try {
+      const { bytes, filename, cacheHit } = await pdfService.renderProposalPdf(envp);
+      return new Response(Buffer.from(bytes), {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': `inline; filename="${filename}"`,
+          'x-pdf-cache': cacheHit ? 'hit' : 'miss',
+        },
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'PDF rendering engine unavailable', code: 'PDF_ENGINE_UNAVAILABLE' }, 503);
+    }
   });
 
   // ---- 5.2 Contract Templates ----
@@ -349,17 +354,22 @@ export function createEngagementRoutes(
     const envp = await store.getContractRenderEnvelope(auth.workspace.id, c.req.param('id'), env.APP_URL);
     if (!envp) return c.json({ error: 'Contract not found' }, 404);
     if (c.req.query('format') === 'html') {
+      c.header('Cache-Control', 'no-store');
       return c.html(pdfService.renderContractHtml(envp));
     }
-    const { bytes, filename, cacheHit } = await pdfService.renderContractPdf(envp);
-    return new Response(Buffer.from(bytes), {
-      status: 200,
-      headers: {
-        'content-type': 'application/pdf',
-        'content-disposition': `inline; filename="${filename}"`,
-        'x-pdf-cache': cacheHit ? 'hit' : 'miss',
-      },
-    });
+    try {
+      const { bytes, filename, cacheHit } = await pdfService.renderContractPdf(envp);
+      return new Response(Buffer.from(bytes), {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': `inline; filename="${filename}"`,
+          'x-pdf-cache': cacheHit ? 'hit' : 'miss',
+        },
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'PDF rendering engine unavailable', code: 'PDF_ENGINE_UNAVAILABLE' }, 503);
+    }
   });
 
   router.get('/contracts/:id/certificate-pdf', requirePermission('contracts:read'), async c => {
@@ -367,17 +377,22 @@ export function createEngagementRoutes(
     const envp = await store.getContractRenderEnvelope(auth.workspace.id, c.req.param('id'), env.APP_URL);
     if (!envp) return c.json({ error: 'Contract not found' }, 404);
     if (c.req.query('format') === 'html') {
+      c.header('Cache-Control', 'no-store');
       return c.html(pdfService.renderContractCertificateHtml(envp));
     }
-    const { bytes, filename, cacheHit } = await pdfService.renderContractCertificatePdf(envp);
-    return new Response(Buffer.from(bytes), {
-      status: 200,
-      headers: {
-        'content-type': 'application/pdf',
-        'content-disposition': `inline; filename="${filename}"`,
-        'x-pdf-cache': cacheHit ? 'hit' : 'miss',
-      },
-    });
+    try {
+      const { bytes, filename, cacheHit } = await pdfService.renderContractCertificatePdf(envp);
+      return new Response(Buffer.from(bytes), {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': `inline; filename="${filename}"`,
+          'x-pdf-cache': cacheHit ? 'hit' : 'miss',
+        },
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'PDF rendering engine unavailable', code: 'PDF_ENGINE_UNAVAILABLE' }, 503);
+    }
   });
 
   return router;
@@ -463,15 +478,19 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
     if (c.req.query('format') === 'html') {
       return c.html(pdfService.renderProposalHtml(envp));
     }
-    const { bytes, filename, cacheHit } = await pdfService.renderProposalPdf(envp);
-    return new Response(Buffer.from(bytes), {
-      status: 200,
-      headers: {
-        'content-type': 'application/pdf',
-        'content-disposition': `inline; filename="${filename}"`,
-        'x-pdf-cache': cacheHit ? 'hit' : 'miss',
-      },
-    });
+    try {
+      const { bytes, filename, cacheHit } = await pdfService.renderProposalPdf(envp);
+      return new Response(Buffer.from(bytes), {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': `inline; filename="${filename}"`,
+          'x-pdf-cache': cacheHit ? 'hit' : 'miss',
+        },
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'PDF rendering engine unavailable', code: 'PDF_ENGINE_UNAVAILABLE' }, 503);
+    }
   });
 
   // ---- Public Contract URLs ----
@@ -532,15 +551,19 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
     if (c.req.query('format') === 'html') {
       return c.html(pdfService.renderContractHtml(envp));
     }
-    const { bytes, filename, cacheHit } = await pdfService.renderContractPdf(envp);
-    return new Response(Buffer.from(bytes), {
-      status: 200,
-      headers: {
-        'content-type': 'application/pdf',
-        'content-disposition': `inline; filename="${filename}"`,
-        'x-pdf-cache': cacheHit ? 'hit' : 'miss',
-      },
-    });
+    try {
+      const { bytes, filename, cacheHit } = await pdfService.renderContractPdf(envp);
+      return new Response(Buffer.from(bytes), {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': `inline; filename="${filename}"`,
+          'x-pdf-cache': cacheHit ? 'hit' : 'miss',
+        },
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'PDF rendering engine unavailable', code: 'PDF_ENGINE_UNAVAILABLE' }, 503);
+    }
   });
 
   router.get('/contract/:token/certificate-pdf', async c => {
@@ -549,15 +572,19 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
     if (c.req.query('format') === 'html') {
       return c.html(pdfService.renderContractCertificateHtml(envp));
     }
-    const { bytes, filename, cacheHit } = await pdfService.renderContractCertificatePdf(envp);
-    return new Response(Buffer.from(bytes), {
-      status: 200,
-      headers: {
-        'content-type': 'application/pdf',
-        'content-disposition': `inline; filename="${filename}"`,
-        'x-pdf-cache': cacheHit ? 'hit' : 'miss',
-      },
-    });
+    try {
+      const { bytes, filename, cacheHit } = await pdfService.renderContractCertificatePdf(envp);
+      return new Response(Buffer.from(bytes), {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': `inline; filename="${filename}"`,
+          'x-pdf-cache': cacheHit ? 'hit' : 'miss',
+        },
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'PDF rendering engine unavailable', code: 'PDF_ENGINE_UNAVAILABLE' }, 503);
+    }
   });
 
   return router;

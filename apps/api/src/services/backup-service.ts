@@ -154,6 +154,7 @@ const ENCRYPTED_COLUMNS: Record<string, string[]> = {
   email_provider_configs: ['smtpPassEnc', 'apiKeyEnc', 'sesSecretAccessKeyEnc'],
   whatsapp_configs: ['accessTokenEnc', 'webhookVerifyTokenEnc', 'appSecretEnc'],
   email_piping_configs: ['webhookSecretEnc', 'imapPasswordEnc'],
+  ticket_departments: ['imapPasswordEnc'],
   webhook_endpoints: ['secretEnc'],
 };
 

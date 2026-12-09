@@ -37,6 +37,7 @@ import {
   resolveCustomerSlaEntitlement,
   slugifyText,
   type CannedReplyDto,
+  type DepartmentAutoAssignMode,
   type EmailPipingConfigDto,
   type HelpdeskTicketDto,
   type HelpdeskTicketReplyDto,
@@ -44,6 +45,7 @@ import {
   type KbArticleStatus,
   type KbCategoryDto,
   type KbVisibility,
+  type PortalPublicDepartmentDto,
   type PortalTicketPriority,
   type PortalTicketStatus,
   type SlaBusinessHoursConfig,
@@ -78,33 +80,77 @@ function maskSecret(plaintext: string | null): string {
   return `${plaintext.slice(0, 4)}••••${plaintext.slice(-4)}`;
 }
 
-const DEFAULT_DEPARTMENTS: Array<Omit<TicketDepartmentDto, 'id' | 'createdAt'>> = [
+export interface CreateDepartmentInput {
+  name: string;
+  email?: string;
+  fromName?: string;
+  replyToEmail?: string;
+  description?: string;
+  color?: string;
+  defaultPriority?: PortalTicketPriority;
+  autoAssignMode?: DepartmentAutoAssignMode;
+  defaultAssigneeId?: string | null;
+  slaPolicyId?: string | null;
+  slaFirstResponseMinutes?: number;
+  slaResolutionMinutes?: number;
+  isDefault?: boolean;
+  isActive?: boolean;
+  isPublic?: boolean;
+  autoReplyEnabled?: boolean;
+  imapEnabled?: boolean;
+  imapHost?: string;
+  imapPort?: number;
+  imapSecure?: boolean;
+  imapUser?: string;
+  imapPassword?: string;
+  imapFolder?: string;
+  imapDeleteAfterImport?: boolean;
+}
+
+export type UpdateDepartmentInput = Partial<CreateDepartmentInput>;
+
+const DEFAULT_DEPARTMENTS: Array<Required<Pick<CreateDepartmentInput, 'name' | 'email' | 'description' | 'color' | 'defaultPriority' | 'autoAssignMode' | 'slaFirstResponseMinutes' | 'slaResolutionMinutes' | 'isDefault' | 'isActive' | 'isPublic' | 'autoReplyEnabled'>>> = [
   {
     name: 'General Support',
-    email: 'support@studio.local',
+    email: '',
     description: 'General client questions, onboarding, and workspace support',
+    color: '#4b5bd6',
+    defaultPriority: 'medium',
+    autoAssignMode: 'none',
     slaFirstResponseMinutes: 240,
     slaResolutionMinutes: 2880,
     isDefault: true,
     isActive: true,
+    isPublic: true,
+    autoReplyEnabled: true,
   },
   {
     name: 'Billing & Payments',
-    email: 'billing@studio.local',
+    email: '',
     description: 'Invoices, payment verification, receipts, and credit notes',
+    color: '#16a34a',
+    defaultPriority: 'medium',
+    autoAssignMode: 'none',
     slaFirstResponseMinutes: 180,
     slaResolutionMinutes: 1440,
     isDefault: false,
     isActive: true,
+    isPublic: true,
+    autoReplyEnabled: true,
   },
   {
     name: 'Technical Support',
-    email: 'tech@studio.local',
+    email: '',
     description: 'Bugs, infrastructure, deployments, and integrations',
+    color: '#ea580c',
+    defaultPriority: 'high',
+    autoAssignMode: 'none',
     slaFirstResponseMinutes: 120,
     slaResolutionMinutes: 1440,
     isDefault: false,
     isActive: true,
+    isPublic: true,
+    autoReplyEnabled: true,
   },
 ];
 
@@ -137,8 +183,12 @@ export interface CreateHelpdeskTicketInput {
   priority?: PortalTicketPriority;
   subject: string;
   description: string;
+  descriptionHtml?: string | null;
   source?: TicketSource;
   emailMessageId?: string | null;
+  emailReferences?: string | null;
+  emailFrom?: string | null;
+  emailTo?: string | null;
   tags?: string[];
   customFields?: Record<string, unknown>;
 }
@@ -176,6 +226,8 @@ export interface ReplyHelpdeskTicketInput {
   authorContactId?: string | null;
   authorName: string;
   body: string;
+  bodyHtml?: string | null;
+  emailMessageId?: string | null;
   isInternal?: boolean;
   source?: TicketSource;
   nextStatus?: PortalTicketStatus;
@@ -191,14 +243,23 @@ export interface EmailPipeInput {
   bodyHtml?: string;
   messageId?: string;
   inReplyTo?: string;
+  references?: string;
 }
 
 export interface HelpdeskStore {
   // Departments
   listDepartments(workspaceId: string): Promise<TicketDepartmentDto[]>;
-  createDepartment(workspaceId: string, data: Omit<TicketDepartmentDto, 'id' | 'createdAt'>): Promise<TicketDepartmentDto>;
-  updateDepartment(workspaceId: string, id: string, patch: Partial<Omit<TicketDepartmentDto, 'id' | 'createdAt'>>): Promise<TicketDepartmentDto | null>;
+  listPublicDepartments(workspaceId: string): Promise<PortalPublicDepartmentDto[]>;
+  createDepartment(workspaceId: string, data: CreateDepartmentInput): Promise<TicketDepartmentDto>;
+  updateDepartment(workspaceId: string, id: string, patch: UpdateDepartmentInput): Promise<TicketDepartmentDto | null>;
   deleteDepartment(workspaceId: string, id: string): Promise<boolean>;
+  getDepartmentImapCredentials(
+    workspaceId: string,
+    id: string,
+  ): Promise<{ host: string; port: number; secure: boolean; user: string; password: string; folder: string } | null>;
+  getEmailPipingImapCredentials(
+    workspaceId: string,
+  ): Promise<{ host: string; port: number; secure: boolean; user: string; password: string; folder: string } | null>;
 
   // SLA Policies (Tiers) & Customer/Contact SLA Contracts
   listSlaPolicies(workspaceId: string): Promise<SlaPolicyDto[]>;
@@ -536,10 +597,11 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
   }
 
   async ingestPipedEmail(input: EmailPipeInput, resolvedWorkspaceId: string): Promise<{ action: 'replied' | 'created'; ticket: HelpdeskTicketDto }> {
-    const body = (input.bodyText?.trim() || (input.bodyHtml ? stripHtmlToText(input.bodyHtml) : '') || '(Empty email body)').slice(0, 8000);
+    const sanitizedHtml = input.bodyHtml?.trim() ? sanitizeHtml(input.bodyHtml).slice(0, 60_000) : null;
+    const body = (input.bodyText?.trim() || (sanitizedHtml ? stripHtmlToText(sanitizedHtml) : '') || '(Empty email body)').slice(0, 30_000);
     const existingTickets = await this.listTickets(resolvedWorkspaceId);
 
-    // 1. Try matching existing ticket by subject tag [#TKT-00001] or In-Reply-To message ID
+    // 1. Try matching existing ticket by subject tag [#TKT-00001], In-Reply-To, or References
     const subjectTicketNum = extractTicketNumberFromSubject(input.subject);
     let matched: HelpdeskTicketDto | undefined;
     if (subjectTicketNum) {
@@ -547,6 +609,16 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
     }
     if (!matched && input.inReplyTo) {
       matched = await this.findTicketByEmailMessageId(resolvedWorkspaceId, input.inReplyTo);
+    }
+    if (!matched && input.references) {
+      const refIds = input.references
+        .split(/\s+/)
+        .map(s => s.trim())
+        .filter(Boolean);
+      for (const refId of refIds.reverse()) {
+        matched = await this.findTicketByEmailMessageId(resolvedWorkspaceId, refId);
+        if (matched) break;
+      }
     }
 
     if (matched) {
@@ -557,6 +629,8 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
         authorContactId: matched.contactId,
         authorName: input.fromName || input.fromEmail,
         body,
+        bodyHtml: sanitizedHtml,
+        emailMessageId: input.messageId ?? null,
         isInternal: false,
         source: 'email',
         nextStatus: 'open',
@@ -601,7 +675,17 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
     const depts = await this.listDepartments(resolvedWorkspaceId);
     const toLower = (input.toEmail || '').trim().toLowerCase();
     const matchedDept =
-      (toLower ? depts.find(d => d.email.trim().toLowerCase() === toLower && d.isActive) : undefined) ?? depts.find(d => d.isDefault && d.isActive) ?? depts[0];
+      (toLower
+        ? depts.find(
+            d =>
+              d.isActive &&
+              ((d.email && d.email.trim().toLowerCase() === toLower) ||
+                (d.replyToEmail && d.replyToEmail.trim().toLowerCase() === toLower)),
+          )
+        : undefined) ??
+      depts.find(d => d.isDefault && d.isActive) ??
+      depts.find(d => d.isActive) ??
+      depts[0];
 
     const created = await this.createTicket({
       workspaceId: resolvedWorkspaceId,
@@ -609,26 +693,74 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
       contactId,
       departmentId: matchedDept?.id ?? null,
       department: matchedDept?.name ?? 'General Support',
-      priority: 'medium',
+      priority: matchedDept?.defaultPriority ?? 'medium',
       subject: input.subject.trim().slice(0, 200),
       description: body,
+      descriptionHtml: sanitizedHtml,
       source: 'email',
       emailMessageId: input.messageId ?? null,
+      emailReferences: input.references ?? null,
+      emailFrom: lowerFrom,
+      emailTo: toLower || null,
       tags: ['email'],
     });
     return { action: 'created', ticket: created };
   }
 
+  protected async resolveDepartmentAutoAssignee(
+    workspaceId: string,
+    dept: TicketDepartmentDto | undefined,
+    openTicketsByAssignee: Map<string, number>,
+  ): Promise<string | null> {
+    if (!dept || dept.autoAssignMode === 'none') return null;
+    if (dept.autoAssignMode === 'specific') return dept.defaultAssigneeId ?? null;
+    const boot = await this.pmStore.getBootstrap(workspaceId, '').catch(() => null);
+    const staffIds = (boot?.members ?? []).map(m => m.id);
+    if (staffIds.length === 0) return dept.defaultAssigneeId ?? null;
+    if (dept.autoAssignMode === 'least_busy') {
+      let bestId = staffIds[0]!;
+      let bestCount = openTicketsByAssignee.get(bestId) ?? 0;
+      for (const id of staffIds.slice(1)) {
+        const count = openTicketsByAssignee.get(id) ?? 0;
+        if (count < bestCount) {
+          bestCount = count;
+          bestId = id;
+        }
+      }
+      return bestId;
+    }
+    // round_robin: deterministic rotation based on total open ticket count across staff
+    let total = 0;
+    for (const c of openTicketsByAssignee.values()) total += c;
+    return staffIds[total % staffIds.length] ?? staffIds[0] ?? null;
+  }
+
+  async listPublicDepartments(workspaceId: string): Promise<PortalPublicDepartmentDto[]> {
+    const depts = await this.listDepartments(workspaceId);
+    return depts
+      .filter(d => d.isActive && d.isPublic)
+      .map(d => ({
+        id: d.id,
+        name: d.name,
+        description: d.description,
+        color: d.color,
+        isDefault: d.isDefault,
+      }));
+  }
+
   protected abstract findTicketByEmailMessageId(workspaceId: string, messageId: string): Promise<HelpdeskTicketDto | undefined>;
 
   abstract listDepartments(workspaceId: string): Promise<TicketDepartmentDto[]>;
-  abstract createDepartment(workspaceId: string, data: Omit<TicketDepartmentDto, 'id' | 'createdAt'>): Promise<TicketDepartmentDto>;
-  abstract updateDepartment(
+  abstract createDepartment(workspaceId: string, data: CreateDepartmentInput): Promise<TicketDepartmentDto>;
+  abstract updateDepartment(workspaceId: string, id: string, patch: UpdateDepartmentInput): Promise<TicketDepartmentDto | null>;
+  abstract deleteDepartment(workspaceId: string, id: string): Promise<boolean>;
+  abstract getDepartmentImapCredentials(
     workspaceId: string,
     id: string,
-    patch: Partial<Omit<TicketDepartmentDto, 'id' | 'createdAt'>>,
-  ): Promise<TicketDepartmentDto | null>;
-  abstract deleteDepartment(workspaceId: string, id: string): Promise<boolean>;
+  ): Promise<{ host: string; port: number; secure: boolean; user: string; password: string; folder: string } | null>;
+  abstract getEmailPipingImapCredentials(
+    workspaceId: string,
+  ): Promise<{ host: string; port: number; secure: boolean; user: string; password: string; folder: string } | null>;
   abstract listSlaPolicies(workspaceId: string): Promise<SlaPolicyDto[]>;
   abstract createSlaPolicy(workspaceId: string, data: CreateSlaPolicyInput): Promise<SlaPolicyDto>;
   abstract updateSlaPolicy(workspaceId: string, id: string, patch: UpdateSlaPolicyInput): Promise<SlaPolicyDto | null>;
@@ -747,10 +879,14 @@ interface MemoryTicketRecord {
   linkedTaskId: string | null;
   source: TicketSource;
   emailMessageId: string | null;
+  emailReferences: string | null;
+  emailFrom: string | null;
+  emailTo: string | null;
   priority: PortalTicketPriority;
   status: PortalTicketStatus;
   subject: string;
   description: string;
+  descriptionHtml: string | null;
   tags: string[];
   slaPolicyId: string | null;
   slaContractId: string | null;
@@ -784,8 +920,12 @@ interface MemoryPipingRecord {
   updatedAt: string;
 }
 
+interface MemoryDeptRecord extends Omit<TicketDepartmentDto, 'hasImapPassword' | 'ticketCount'> {
+  imapPasswordEnc: string | null;
+}
+
 export class MemoryHelpdeskStore extends BaseHelpdeskStore {
-  private readonly departments = new Map<string, TicketDepartmentDto[]>();
+  private readonly departments = new Map<string, MemoryDeptRecord[]>();
   private readonly slaPoliciesMap = new Map<string, SlaPolicyDto[]>();
   private readonly slaContractsMap = new Map<string, SlaContractDto[]>();
   private readonly canned = new Map<string, CannedReplyDto[]>();
@@ -922,14 +1062,54 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
     return true;
   }
 
-  private ensureDepts(workspaceId: string): TicketDepartmentDto[] {
+  private ensureDepts(workspaceId: string): MemoryDeptRecord[] {
     let list = this.departments.get(workspaceId);
     if (!list) {
       const now = new Date().toISOString();
-      list = DEFAULT_DEPARTMENTS.map(d => ({ id: randomUUID(), ...d, createdAt: now }));
+      list = DEFAULT_DEPARTMENTS.map(d => ({
+        id: randomUUID(),
+        name: d.name,
+        email: d.email,
+        fromName: '',
+        replyToEmail: '',
+        description: d.description,
+        color: d.color,
+        defaultPriority: d.defaultPriority,
+        autoAssignMode: d.autoAssignMode,
+        defaultAssigneeId: null,
+        slaPolicyId: null,
+        slaFirstResponseMinutes: d.slaFirstResponseMinutes,
+        slaResolutionMinutes: d.slaResolutionMinutes,
+        isDefault: d.isDefault,
+        isActive: d.isActive,
+        isPublic: d.isPublic,
+        autoReplyEnabled: d.autoReplyEnabled,
+        imapEnabled: false,
+        imapHost: '',
+        imapPort: 993,
+        imapSecure: true,
+        imapUser: '',
+        imapPasswordEnc: null,
+        imapFolder: 'INBOX',
+        imapDeleteAfterImport: false,
+        lastPolledAt: null,
+        lastPollError: null,
+        createdAt: now,
+        updatedAt: now,
+      }));
       this.departments.set(workspaceId, list);
     }
     return list;
+  }
+
+  private toDeptDto(workspaceId: string, d: MemoryDeptRecord): TicketDepartmentDto {
+    const { imapPasswordEnc, ...rest } = d;
+    const ticketCount = this.tickets.filter(t => t.workspaceId === workspaceId && t.departmentId === d.id).length;
+    return {
+      ...rest,
+      hasImapPassword: Boolean(imapPasswordEnc),
+      ticketCount,
+    };
   }
 
   private ensureCanned(workspaceId: string): CannedReplyDto[] {
@@ -965,6 +1145,10 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
       status: rec.status,
       subject: rec.subject,
       description: rec.description,
+      descriptionHtml: rec.descriptionHtml,
+      emailMessageId: rec.emailMessageId,
+      emailFrom: rec.emailFrom,
+      emailTo: rec.emailTo,
       tags: [...rec.tags],
       slaPolicyId: rec.slaPolicyId,
       slaContractId: rec.slaContractId,
@@ -986,32 +1170,103 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
   }
 
   async listDepartments(workspaceId: string): Promise<TicketDepartmentDto[]> {
-    return [...this.ensureDepts(workspaceId)];
+    return this.ensureDepts(workspaceId).map(d => this.toDeptDto(workspaceId, d));
   }
 
-  async createDepartment(workspaceId: string, data: Omit<TicketDepartmentDto, 'id' | 'createdAt'>): Promise<TicketDepartmentDto> {
+  async createDepartment(workspaceId: string, data: CreateDepartmentInput): Promise<TicketDepartmentDto> {
     const list = this.ensureDepts(workspaceId);
     if (data.isDefault) list.forEach(d => (d.isDefault = false));
-    const created: TicketDepartmentDto = { id: randomUUID(), ...data, createdAt: new Date().toISOString() };
+    const now = new Date().toISOString();
+    const created: MemoryDeptRecord = {
+      id: randomUUID(),
+      name: data.name,
+      email: data.email ?? '',
+      fromName: data.fromName ?? '',
+      replyToEmail: data.replyToEmail ?? '',
+      description: data.description ?? '',
+      color: data.color ?? '#4b5bd6',
+      defaultPriority: data.defaultPriority ?? 'medium',
+      autoAssignMode: data.autoAssignMode ?? 'none',
+      defaultAssigneeId: data.defaultAssigneeId ?? null,
+      slaPolicyId: data.slaPolicyId ?? null,
+      slaFirstResponseMinutes: data.slaFirstResponseMinutes ?? 240,
+      slaResolutionMinutes: data.slaResolutionMinutes ?? 2880,
+      isDefault: data.isDefault ?? list.length === 0,
+      isActive: data.isActive ?? true,
+      isPublic: data.isPublic ?? true,
+      autoReplyEnabled: data.autoReplyEnabled ?? true,
+      imapEnabled: data.imapEnabled ?? false,
+      imapHost: data.imapHost ?? '',
+      imapPort: data.imapPort ?? 993,
+      imapSecure: data.imapSecure ?? true,
+      imapUser: data.imapUser ?? '',
+      imapPasswordEnc: data.imapPassword ? encryptSecret(data.imapPassword, this.env.ENCRYPTION_KEY) : null,
+      imapFolder: data.imapFolder ?? 'INBOX',
+      imapDeleteAfterImport: data.imapDeleteAfterImport ?? false,
+      lastPolledAt: null,
+      lastPollError: null,
+      createdAt: now,
+      updatedAt: now,
+    };
     list.push(created);
-    return created;
+    return this.toDeptDto(workspaceId, created);
   }
 
-  async updateDepartment(workspaceId: string, id: string, patch: Partial<Omit<TicketDepartmentDto, 'id' | 'createdAt'>>): Promise<TicketDepartmentDto | null> {
+  async updateDepartment(workspaceId: string, id: string, patch: UpdateDepartmentInput): Promise<TicketDepartmentDto | null> {
     const list = this.ensureDepts(workspaceId);
     const item = list.find(d => d.id === id);
     if (!item) return null;
     if (patch.isDefault) list.forEach(d => (d.isDefault = false));
-    Object.assign(item, patch);
-    return { ...item };
+    const { imapPassword, ...rest } = patch;
+    Object.assign(item, rest, { updatedAt: new Date().toISOString() });
+    if (imapPassword !== undefined && imapPassword !== '') {
+      item.imapPasswordEnc = encryptSecret(imapPassword, this.env.ENCRYPTION_KEY);
+    }
+    return this.toDeptDto(workspaceId, item);
   }
 
   async deleteDepartment(workspaceId: string, id: string): Promise<boolean> {
     const list = this.ensureDepts(workspaceId);
     const idx = list.findIndex(d => d.id === id);
     if (idx < 0) return false;
+    const wasDefault = list[idx]!.isDefault;
     list.splice(idx, 1);
+    if (wasDefault && list.length > 0) {
+      const nextDef = list.find(d => d.isActive) ?? list[0]!;
+      nextDef.isDefault = true;
+    }
     return true;
+  }
+
+  async getDepartmentImapCredentials(
+    workspaceId: string,
+    id: string,
+  ): Promise<{ host: string; port: number; secure: boolean; user: string; password: string; folder: string } | null> {
+    const item = this.ensureDepts(workspaceId).find(d => d.id === id);
+    if (!item) return null;
+    return {
+      host: item.imapHost,
+      port: item.imapPort,
+      secure: item.imapSecure,
+      user: item.imapUser,
+      password: this.decryptSafe(item.imapPasswordEnc) ?? '',
+      folder: item.imapFolder || 'INBOX',
+    };
+  }
+
+  async getEmailPipingImapCredentials(
+    workspaceId: string,
+  ): Promise<{ host: string; port: number; secure: boolean; user: string; password: string; folder: string } | null> {
+    const rec = this.piping.get(workspaceId);
+    if (!rec) return null;
+    return {
+      host: rec.imapHost,
+      port: rec.imapPort,
+      secure: rec.imapSecure,
+      user: rec.imapUser,
+      password: this.decryptSafe(rec.imapPasswordEnc) ?? '',
+      folder: 'INBOX',
+    };
   }
 
   async listCannedReplies(workspaceId: string, departmentId?: string): Promise<CannedReplyDto[]> {
@@ -1143,23 +1398,38 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
   }
 
   async createTicket(input: CreateHelpdeskTicketInput): Promise<HelpdeskTicketDto> {
-    const depts = this.ensureDepts(input.workspaceId);
+    const depts = this.ensureDepts(input.workspaceId).map(d => this.toDeptDto(input.workspaceId, d));
     const dept =
       (input.departmentId ? depts.find(d => d.id === input.departmentId) : undefined) ??
       (input.department ? depts.find(d => d.name.toLowerCase() === input.department!.toLowerCase()) : undefined) ??
-      depts.find(d => d.isDefault) ??
+      depts.find(d => d.isDefault && d.isActive) ??
+      depts.find(d => d.isActive) ??
       depts[0];
 
     const now = new Date();
     const nowMs = now.getTime();
     const nowIso = now.toISOString();
-    const priority = input.priority ?? 'medium';
+    const priority = input.priority ?? dept?.defaultPriority ?? 'medium';
     const entitlement = await this.previewSlaEntitlement(input.workspaceId, input.customerId, input.contactId ?? null, priority);
     const ticketNumber = await this.allocateTicketNumber(
       input.workspaceId,
       input.customerId,
       () => `TKT-${String(this.ticketSeq++).padStart(5, '0')}`,
     );
+
+    let assignedToId = input.assignedToId ?? null;
+    if (!assignedToId && dept && dept.autoAssignMode !== 'none') {
+      const openByAssignee = new Map<string, number>();
+      for (const t of this.tickets) {
+        if (t.workspaceId === input.workspaceId && t.status !== 'closed' && t.assignedToId) {
+          openByAssignee.set(t.assignedToId, (openByAssignee.get(t.assignedToId) ?? 0) + 1);
+        }
+      }
+      assignedToId = await this.resolveDepartmentAutoAssignee(input.workspaceId, dept, openByAssignee);
+    }
+
+    const sanitizedDescHtml = input.descriptionHtml?.trim() ? sanitizeHtml(input.descriptionHtml) : null;
+    const plainDescription = input.description.trim() || (sanitizedDescHtml ? stripHtmlToText(sanitizedDescHtml) : '');
 
     const frMins = dept?.slaFirstResponseMinutes ?? 240;
     const resMins = dept?.slaResolutionMinutes ?? 2880;
@@ -1176,14 +1446,18 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
       projectId: input.projectId ?? null,
       departmentId: dept?.id ?? null,
       department: input.department || dept?.name || 'General Support',
-      assignedToId: input.assignedToId ?? null,
+      assignedToId,
       linkedTaskId: null,
       source: input.source ?? 'staff',
       emailMessageId: input.emailMessageId ?? null,
+      emailReferences: input.emailReferences ?? null,
+      emailFrom: input.emailFrom ?? null,
+      emailTo: input.emailTo ?? null,
       priority,
       status: 'open',
       subject: input.subject,
-      description: input.description,
+      description: plainDescription,
+      descriptionHtml: sanitizedDescHtml,
       tags: input.tags ?? [],
       slaPolicyId: entitlement.policy?.id ?? null,
       slaContractId: entitlement.contract?.id ?? null,
@@ -1242,12 +1516,16 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
     if (!rec) return null;
     const nowDate = new Date();
     const now = nowDate.toISOString();
+    const sanitizedBodyHtml = input.bodyHtml?.trim() ? sanitizeHtml(input.bodyHtml) : null;
+    const plainBody = input.body.trim() || (sanitizedBodyHtml ? stripHtmlToText(sanitizedBodyHtml) : '');
     const reply: HelpdeskTicketReplyDto = {
       id: randomUUID(),
       ticketId: rec.id,
       authorType: input.authorType,
       authorName: input.authorName,
-      body: input.body,
+      body: plainBody,
+      bodyHtml: sanitizedBodyHtml,
+      emailMessageId: input.emailMessageId ?? null,
       isInternal: Boolean(input.isInternal),
       source: input.source ?? (input.authorType === 'staff' ? 'staff' : 'portal'),
       createdAt: now,
@@ -1514,17 +1792,38 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
   }
 }
 
-function mapDeptRow(r: TicketDepartmentRow): TicketDepartmentDto {
+function mapDeptRow(r: TicketDepartmentRow, ticketCount?: number): TicketDepartmentDto {
   return {
     id: r.id,
     name: r.name,
     email: r.email,
+    fromName: r.fromName ?? '',
+    replyToEmail: r.replyToEmail ?? '',
     description: r.description,
+    color: r.color ?? '#4b5bd6',
+    defaultPriority: (r.defaultPriority || 'medium') as PortalTicketPriority,
+    autoAssignMode: (r.autoAssignMode || 'none') as DepartmentAutoAssignMode,
+    defaultAssigneeId: r.defaultAssigneeId ?? null,
+    slaPolicyId: r.slaPolicyId ?? null,
     slaFirstResponseMinutes: r.slaFirstResponseMinutes,
     slaResolutionMinutes: r.slaResolutionMinutes,
     isDefault: r.isDefault,
     isActive: r.isActive,
+    isPublic: r.isPublic ?? true,
+    autoReplyEnabled: r.autoReplyEnabled ?? true,
+    imapEnabled: r.imapEnabled ?? false,
+    imapHost: r.imapHost ?? '',
+    imapPort: r.imapPort ?? 993,
+    imapSecure: r.imapSecure ?? true,
+    imapUser: r.imapUser ?? '',
+    hasImapPassword: Boolean(r.imapPasswordEnc),
+    imapFolder: r.imapFolder ?? 'INBOX',
+    imapDeleteAfterImport: r.imapDeleteAfterImport ?? false,
+    lastPolledAt: r.lastPolledAt ? r.lastPolledAt.toISOString() : null,
+    lastPollError: r.lastPollError ?? null,
+    ...(ticketCount !== undefined ? { ticketCount } : {}),
     createdAt: r.createdAt.toISOString(),
+    updatedAt: r.updatedAt.toISOString(),
   };
 }
 
@@ -1777,47 +2076,142 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
 
   private async ensureDepts(workspaceId: string): Promise<TicketDepartmentDto[]> {
     const rows = await this.db.select().from(ticketDepartments).where(eq(ticketDepartments.workspaceId, workspaceId)).orderBy(asc(ticketDepartments.name));
-    if (rows.length > 0) return rows.map(mapDeptRow);
-    const inserted = await this.db
-      .insert(ticketDepartments)
-      .values(DEFAULT_DEPARTMENTS.map(d => ({ workspaceId, ...d })))
-      .returning();
-    return inserted.map(mapDeptRow);
+    let finalRows = rows;
+    if (finalRows.length === 0) {
+      finalRows = await this.db
+        .insert(ticketDepartments)
+        .values(DEFAULT_DEPARTMENTS.map(d => ({ workspaceId, ...d })))
+        .returning();
+    }
+    const counts = await this.db
+      .select({ departmentId: portalTickets.departmentId, cnt: sql<number>`count(*)::int` })
+      .from(portalTickets)
+      .where(eq(portalTickets.workspaceId, workspaceId))
+      .groupBy(portalTickets.departmentId);
+    const countMap = new Map<string, number>();
+    for (const c of counts) {
+      if (c.departmentId) countMap.set(c.departmentId, Number(c.cnt) || 0);
+    }
+    return finalRows.map(r => mapDeptRow(r, countMap.get(r.id) ?? 0));
   }
 
   async listDepartments(workspaceId: string): Promise<TicketDepartmentDto[]> {
     return this.ensureDepts(workspaceId);
   }
 
-  async createDepartment(workspaceId: string, data: Omit<TicketDepartmentDto, 'id' | 'createdAt'>): Promise<TicketDepartmentDto> {
+  async createDepartment(workspaceId: string, data: CreateDepartmentInput): Promise<TicketDepartmentDto> {
     if (data.isDefault) {
       await this.db.update(ticketDepartments).set({ isDefault: false }).where(eq(ticketDepartments.workspaceId, workspaceId));
     }
+    const { imapPassword, ...rest } = data;
     const [row] = await this.db
       .insert(ticketDepartments)
-      .values({ workspaceId, ...data })
+      .values({
+        workspaceId,
+        name: rest.name,
+        email: rest.email ?? '',
+        fromName: rest.fromName ?? '',
+        replyToEmail: rest.replyToEmail ?? '',
+        description: rest.description ?? '',
+        color: rest.color ?? '#4b5bd6',
+        defaultPriority: rest.defaultPriority ?? 'medium',
+        autoAssignMode: rest.autoAssignMode ?? 'none',
+        defaultAssigneeId: rest.defaultAssigneeId ?? null,
+        slaPolicyId: rest.slaPolicyId ?? null,
+        slaFirstResponseMinutes: rest.slaFirstResponseMinutes ?? 240,
+        slaResolutionMinutes: rest.slaResolutionMinutes ?? 2880,
+        isDefault: rest.isDefault ?? false,
+        isActive: rest.isActive ?? true,
+        isPublic: rest.isPublic ?? true,
+        autoReplyEnabled: rest.autoReplyEnabled ?? true,
+        imapEnabled: rest.imapEnabled ?? false,
+        imapHost: rest.imapHost ?? '',
+        imapPort: rest.imapPort ?? 993,
+        imapSecure: rest.imapSecure ?? true,
+        imapUser: rest.imapUser ?? '',
+        imapPasswordEnc: imapPassword ? encryptSecret(imapPassword, this.env.ENCRYPTION_KEY) : null,
+        imapFolder: rest.imapFolder ?? 'INBOX',
+        imapDeleteAfterImport: rest.imapDeleteAfterImport ?? false,
+      })
       .returning();
-    return mapDeptRow(row!);
+    return mapDeptRow(row!, 0);
   }
 
-  async updateDepartment(workspaceId: string, id: string, patch: Partial<Omit<TicketDepartmentDto, 'id' | 'createdAt'>>): Promise<TicketDepartmentDto | null> {
+  async updateDepartment(workspaceId: string, id: string, patch: UpdateDepartmentInput): Promise<TicketDepartmentDto | null> {
     if (patch.isDefault) {
       await this.db.update(ticketDepartments).set({ isDefault: false }).where(eq(ticketDepartments.workspaceId, workspaceId));
     }
+    const { imapPassword, ...rest } = patch;
+    const updateSet: Record<string, unknown> = { ...rest, updatedAt: new Date() };
+    if (imapPassword !== undefined && imapPassword !== '') {
+      updateSet.imapPasswordEnc = encryptSecret(imapPassword, this.env.ENCRYPTION_KEY);
+    }
     const [row] = await this.db
       .update(ticketDepartments)
-      .set({ ...patch, updatedAt: new Date() })
+      .set(updateSet)
       .where(and(eq(ticketDepartments.workspaceId, workspaceId), eq(ticketDepartments.id, id)))
       .returning();
     return row ? mapDeptRow(row) : null;
   }
 
   async deleteDepartment(workspaceId: string, id: string): Promise<boolean> {
+    const [target] = await this.db
+      .select()
+      .from(ticketDepartments)
+      .where(and(eq(ticketDepartments.workspaceId, workspaceId), eq(ticketDepartments.id, id)))
+      .limit(1);
+    if (!target) return false;
     const deleted = await this.db
       .delete(ticketDepartments)
       .where(and(eq(ticketDepartments.workspaceId, workspaceId), eq(ticketDepartments.id, id)))
       .returning({ id: ticketDepartments.id });
+    if (deleted.length > 0 && target.isDefault) {
+      const remaining = await this.db
+        .select()
+        .from(ticketDepartments)
+        .where(eq(ticketDepartments.workspaceId, workspaceId))
+        .orderBy(asc(ticketDepartments.name));
+      const nextDef = remaining.find(r => r.isActive) ?? remaining[0];
+      if (nextDef) {
+        await this.db.update(ticketDepartments).set({ isDefault: true }).where(eq(ticketDepartments.id, nextDef.id));
+      }
+    }
     return deleted.length > 0;
+  }
+
+  async getDepartmentImapCredentials(
+    workspaceId: string,
+    id: string,
+  ): Promise<{ host: string; port: number; secure: boolean; user: string; password: string; folder: string } | null> {
+    const [row] = await this.db
+      .select()
+      .from(ticketDepartments)
+      .where(and(eq(ticketDepartments.workspaceId, workspaceId), eq(ticketDepartments.id, id)))
+      .limit(1);
+    if (!row) return null;
+    return {
+      host: row.imapHost,
+      port: row.imapPort,
+      secure: row.imapSecure,
+      user: row.imapUser,
+      password: this.decryptSafe(row.imapPasswordEnc) ?? '',
+      folder: row.imapFolder || 'INBOX',
+    };
+  }
+
+  async getEmailPipingImapCredentials(
+    workspaceId: string,
+  ): Promise<{ host: string; port: number; secure: boolean; user: string; password: string; folder: string } | null> {
+    const [row] = await this.db.select().from(emailPipingConfigs).where(eq(emailPipingConfigs.workspaceId, workspaceId)).limit(1);
+    if (!row) return null;
+    return {
+      host: row.imapHost,
+      port: row.imapPort,
+      secure: row.imapSecure,
+      user: row.imapUser,
+      password: this.decryptSafe(row.imapPasswordEnc) ?? '',
+      folder: 'INBOX',
+    };
   }
 
   async listCannedReplies(workspaceId: string, departmentId?: string): Promise<CannedReplyDto[]> {
@@ -1977,6 +2371,8 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
         authorType: r.authorType as 'staff' | 'client',
         authorName: r.authorName,
         body: r.body,
+        bodyHtml: r.bodyHtml ?? null,
+        emailMessageId: r.emailMessageId ?? null,
         isInternal: r.isInternal,
         source: (r.source || 'portal') as TicketSource,
         createdAt: r.createdAt.toISOString(),
@@ -2012,6 +2408,10 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       status: t.status as PortalTicketStatus,
       subject: t.subject,
       description: t.description,
+      descriptionHtml: t.descriptionHtml ?? null,
+      emailMessageId: t.emailMessageId ?? null,
+      emailFrom: t.emailFrom ?? null,
+      emailTo: t.emailTo ?? null,
       tags: t.tagsJson ?? [],
       slaPolicyId: t.slaPolicyId ?? null,
       slaContractId: t.slaContractId ?? null,
@@ -2144,17 +2544,35 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     const dept =
       (input.departmentId ? depts.find(d => d.id === input.departmentId) : undefined) ??
       (input.department ? depts.find(d => d.name.toLowerCase() === input.department!.toLowerCase()) : undefined) ??
-      depts.find(d => d.isDefault) ??
+      depts.find(d => d.isDefault && d.isActive) ??
+      depts.find(d => d.isActive) ??
       depts[0];
     const nowMs = Date.now();
-    const priority = input.priority ?? 'medium';
+    const priority = input.priority ?? dept?.defaultPriority ?? 'medium';
     const entitlement = await this.previewSlaEntitlement(input.workspaceId, input.customerId, input.contactId ?? null, priority);
-    const countRows = await this.db.select({ id: portalTickets.id }).from(portalTickets).where(eq(portalTickets.workspaceId, input.workspaceId));
+    const countRows = await this.db
+      .select({ id: portalTickets.id, assignedToId: portalTickets.assignedToId, status: portalTickets.status })
+      .from(portalTickets)
+      .where(eq(portalTickets.workspaceId, input.workspaceId));
     const ticketNumber = await this.allocateTicketNumber(
       input.workspaceId,
       input.customerId,
       () => `TKT-${String(countRows.length + 1).padStart(5, '0')}`,
     );
+
+    let assignedToId = input.assignedToId ?? null;
+    if (!assignedToId && dept && dept.autoAssignMode !== 'none') {
+      const openByAssignee = new Map<string, number>();
+      for (const t of countRows) {
+        if (t.status !== 'closed' && t.assignedToId) {
+          openByAssignee.set(t.assignedToId, (openByAssignee.get(t.assignedToId) ?? 0) + 1);
+        }
+      }
+      assignedToId = await this.resolveDepartmentAutoAssignee(input.workspaceId, dept, openByAssignee);
+    }
+
+    const sanitizedDescHtml = input.descriptionHtml?.trim() ? sanitizeHtml(input.descriptionHtml) : null;
+    const plainDescription = input.description.trim() || (sanitizedDescHtml ? stripHtmlToText(sanitizedDescHtml) : '');
 
     const frMins = dept?.slaFirstResponseMinutes ?? 240;
     const resMins = dept?.slaResolutionMinutes ?? 2880;
@@ -2174,7 +2592,7 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
         contactId: input.contactId ?? null,
         projectId: input.projectId ?? null,
         departmentId: dept?.id ?? null,
-        assignedToId: input.assignedToId ?? null,
+        assignedToId,
         ticketNumber,
         subject: input.subject,
         department: input.department || dept?.name || 'General Support',
@@ -2182,6 +2600,9 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
         status: 'open',
         source: input.source ?? 'staff',
         emailMessageId: input.emailMessageId ?? null,
+        emailReferences: input.emailReferences ?? null,
+        emailFrom: input.emailFrom ?? null,
+        emailTo: input.emailTo ?? null,
         tagsJson: input.tags ?? [],
         slaPolicyId: entitlement.policy?.id ?? null,
         slaContractId: entitlement.contract?.id ?? null,
@@ -2192,7 +2613,8 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
         slaFirstResponseDueAt: frDueDate,
         slaResolutionDueAt: resDueDate,
         customFieldsJson: input.customFields ?? {},
-        description: input.description,
+        description: plainDescription,
+        descriptionHtml: sanitizedDescHtml,
       })
       .returning();
     return this.hydrateTicketRow(row!, []);
@@ -2255,6 +2677,8 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       .limit(1);
     if (!ticket) return null;
 
+    const sanitizedBodyHtml = input.bodyHtml?.trim() ? sanitizeHtml(input.bodyHtml) : null;
+    const plainBody = input.body.trim() || (sanitizedBodyHtml ? stripHtmlToText(sanitizedBodyHtml) : '');
     const now = new Date();
     const [reply] = await this.db
       .insert(portalTicketReplies)
@@ -2265,7 +2689,9 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
         authorUserId: input.authorUserId ?? null,
         authorContactId: input.authorContactId ?? null,
         authorName: input.authorName,
-        body: input.body,
+        body: plainBody,
+        bodyHtml: sanitizedBodyHtml,
+        emailMessageId: input.emailMessageId ?? null,
         isInternal: Boolean(input.isInternal),
         source: input.source ?? (input.authorType === 'staff' ? 'staff' : 'portal'),
       })
@@ -2306,6 +2732,8 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       authorType: reply!.authorType as 'staff' | 'client',
       authorName: reply!.authorName,
       body: reply!.body,
+      bodyHtml: reply!.bodyHtml ?? null,
+      emailMessageId: reply!.emailMessageId ?? null,
       isInternal: reply!.isInternal,
       source: (reply!.source || 'portal') as TicketSource,
       createdAt: reply!.createdAt.toISOString(),

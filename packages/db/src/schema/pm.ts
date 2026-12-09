@@ -231,7 +231,11 @@ export const activityLogs = pgTable(
     metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().default({}).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [index('activity_workspace_idx').on(table.workspaceId), index('activity_project_idx').on(table.projectId)],
+  table => [
+    index('activity_workspace_idx').on(table.workspaceId),
+    index('activity_project_idx').on(table.projectId),
+    index('activity_ws_created_idx').on(table.workspaceId, table.createdAt),
+  ],
 );
 
 export const notifications = pgTable(

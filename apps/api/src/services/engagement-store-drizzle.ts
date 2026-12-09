@@ -1691,6 +1691,10 @@ export class DrizzleEngagementStore implements EngagementStore {
     expiresAt: Date;
     ipAddress?: string;
     userAgent?: string;
+    impersonatedByUserId?: string | null;
+    impersonatedByName?: string | null;
+    impersonatedByEmail?: string | null;
+    impersonationReason?: string | null;
   }): Promise<StoredPortalSession> {
     const [s] = await this.db
       .insert(portalSessions)
@@ -1702,6 +1706,10 @@ export class DrizzleEngagementStore implements EngagementStore {
         expiresAt: input.expiresAt,
         ipAddress: input.ipAddress ?? null,
         userAgent: input.userAgent ?? null,
+        impersonatedByUserId: input.impersonatedByUserId ?? null,
+        impersonatedByName: input.impersonatedByName ?? null,
+        impersonatedByEmail: input.impersonatedByEmail ?? null,
+        impersonationReason: input.impersonationReason ?? null,
       })
       .returning();
     if (!s) throw new EngagementError(500, 'SESSION_CREATE_FAILED', 'Unable to create portal session');
@@ -1712,6 +1720,11 @@ export class DrizzleEngagementStore implements EngagementStore {
       customerId: s.customerId,
       tokenHash: s.tokenHash,
       expiresAt: s.expiresAt.toISOString(),
+      impersonatedByUserId: s.impersonatedByUserId ?? null,
+      impersonatedByName: s.impersonatedByName ?? null,
+      impersonatedByEmail: s.impersonatedByEmail ?? null,
+      impersonationReason: s.impersonationReason ?? null,
+      createdAt: s.createdAt.toISOString(),
     };
   }
 
@@ -1725,6 +1738,11 @@ export class DrizzleEngagementStore implements EngagementStore {
       customerId: s.customerId,
       tokenHash: s.tokenHash,
       expiresAt: s.expiresAt.toISOString(),
+      impersonatedByUserId: s.impersonatedByUserId ?? null,
+      impersonatedByName: s.impersonatedByName ?? null,
+      impersonatedByEmail: s.impersonatedByEmail ?? null,
+      impersonationReason: s.impersonationReason ?? null,
+      createdAt: s.createdAt.toISOString(),
     };
   }
 

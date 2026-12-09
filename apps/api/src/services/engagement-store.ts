@@ -126,6 +126,11 @@ export interface StoredPortalSession {
   customerId: string;
   tokenHash: string;
   expiresAt: string;
+  impersonatedByUserId?: string | null;
+  impersonatedByName?: string | null;
+  impersonatedByEmail?: string | null;
+  impersonationReason?: string | null;
+  createdAt?: string;
 }
 
 export interface StoredPortalMagicLink {
@@ -223,6 +228,10 @@ export interface EngagementStore {
     expiresAt: Date;
     ipAddress?: string;
     userAgent?: string;
+    impersonatedByUserId?: string | null;
+    impersonatedByName?: string | null;
+    impersonatedByEmail?: string | null;
+    impersonationReason?: string | null;
   }): Promise<StoredPortalSession>;
   findPortalSessionByTokenHash(tokenHash: string): Promise<StoredPortalSession | null>;
   deletePortalSessionByTokenHash(tokenHash: string): Promise<void>;

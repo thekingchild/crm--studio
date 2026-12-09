@@ -28,6 +28,8 @@ import {
   type PortalTicketStatus,
 } from '@crm-studio/shared';
 import { sha256Hex } from '../lib/crypto.js';
+import { testImapConnection } from '../lib/imap-test.js';
+import { sanitizeHtml } from '../lib/sanitize.js';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import { HelpdeskError, type HelpdeskStore } from '../services/helpdesk-store.js';
@@ -145,6 +147,29 @@ export function createHelpdeskRoutes(
     const deleted = await helpdeskStore.deleteDepartment(workspace.id, c.req.param('id'));
     if (!deleted) return c.json({ error: 'Department not found' }, 404);
     return c.json({ ok: true });
+  });
+
+  router.post('/tickets/departments/:id/test-imap', requirePermission('tickets:write'), async c => {
+    const { workspace } = c.get('auth');
+    const override = (await c.req.json().catch(() => ({}))) as {
+      imapHost?: string;
+      imapPort?: number;
+      imapSecure?: boolean;
+      imapUser?: string;
+      imapPassword?: string;
+      imapFolder?: string;
+    };
+    const saved = await helpdeskStore.getDepartmentImapCredentials(workspace.id, c.req.param('id'));
+    if (!saved) return c.json({ error: 'Department not found' }, 404);
+    const result = await testImapConnection({
+      host: override.imapHost?.trim() || saved.host,
+      port: override.imapPort ?? saved.port,
+      secure: override.imapSecure ?? saved.secure,
+      user: override.imapUser?.trim() || saved.user,
+      password: override.imapPassword || saved.password,
+      folder: override.imapFolder?.trim() || saved.folder,
+    });
+    return c.json(result, result.ok ? 200 : 400);
   });
 
   // ---- SLA Policies (Tiers) ----
@@ -281,6 +306,28 @@ export function createHelpdeskRoutes(
     return c.json({ config });
   });
 
+  router.post('/tickets/email-piping/test-imap', requirePermission('workspace:manage'), async c => {
+    const { workspace } = c.get('auth');
+    const override = (await c.req.json().catch(() => ({}))) as {
+      imapHost?: string;
+      imapPort?: number;
+      imapSecure?: boolean;
+      imapUser?: string;
+      imapPassword?: string;
+      imapFolder?: string;
+    };
+    const saved = await helpdeskStore.getEmailPipingImapCredentials(workspace.id);
+    const result = await testImapConnection({
+      host: override.imapHost?.trim() || saved?.host || '',
+      port: override.imapPort ?? saved?.port ?? 993,
+      secure: override.imapSecure ?? saved?.secure ?? true,
+      user: override.imapUser?.trim() || saved?.user || '',
+      password: override.imapPassword || saved?.password || '',
+      folder: override.imapFolder?.trim() || saved?.folder || 'INBOX',
+    });
+    return c.json(result, result.ok ? 200 : 400);
+  });
+
   // ---- Support Tickets ----
   router.get('/tickets', requirePermission('tickets:read'), async c => {
     const { workspace } = c.get('auth');
@@ -379,13 +426,37 @@ export function createHelpdeskRoutes(
     const parsed = createStaffTicketReplySchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid reply' }, 400);
     const { workspace, user } = c.get('auth');
+
+    const rawSigHtml = !parsed.data.isInternal && parsed.data.includeSignature ? (user.prefs?.helpdeskSignatureHtml?.trim() ?? '') : '';
+    const sigHtml = rawSigHtml ? sanitizeHtml(rawSigHtml) : '';
+    const sigText = sigHtml
+      ? sigHtml
+          .replace(/<br\s*\/?>/gi, '\n')
+          .replace(/<\/p>/gi, '\n')
+          .replace(/<[^>]+>/g, '')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim()
+      : '';
+
+    const escapeHtml = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\n/g, '<br/>');
+
+    const baseHtml = parsed.data.bodyHtml?.trim() ? sanitizeHtml(parsed.data.bodyHtml) : `<p>${escapeHtml(parsed.data.body)}</p>`;
+    const finalBodyHtml = sigHtml
+      ? `${baseHtml}<div class="ticket-signature" data-signature="true" style="margin-top:14px;padding-top:10px;border-top:1px solid #e5e7eb;color:#6b7280;font-size:12.5px;">${sigHtml}</div>`
+      : parsed.data.bodyHtml?.trim()
+        ? baseHtml
+        : null;
+    const finalBodyText = sigText ? `${parsed.data.body.trim()}\n\n--\n${sigText}` : parsed.data.body.trim();
+
     const reply = await helpdeskStore.replyTicket({
       workspaceId: workspace.id,
       ticketId: c.req.param('id'),
       authorType: 'staff',
       authorUserId: user.id,
       authorName: user.name,
-      body: parsed.data.body,
+      body: finalBodyText,
+      bodyHtml: finalBodyHtml,
       isInternal: parsed.data.isInternal,
       source: 'staff',
       nextStatus: parsed.data.nextStatus ?? (parsed.data.isInternal ? undefined : 'answered'),
@@ -395,13 +466,21 @@ export function createHelpdeskRoutes(
     if (notificationService && !parsed.data.isInternal) {
       const ticket = await helpdeskStore.getTicket(workspace.id, c.req.param('id'));
       if (ticket) {
+        const depts = await helpdeskStore.listDepartments(workspace.id);
+        const dept = depts.find(d => d.id === ticket.departmentId) ?? depts.find(d => d.name === ticket.department);
+        const piping = await helpdeskStore.getEmailPipingConfig(workspace.id).catch(() => null);
+        const replyToAddress = dept?.replyToEmail || dept?.email || piping?.inboundAddress || undefined;
         void notificationService.notifyTicket(workspace.id, 'ticket.replied', {
           ticketId: ticket.id,
           ticketNumber: ticket.ticketNumber,
           ticketSubject: ticket.subject,
           customerId: ticket.customerId,
           contactId: ticket.contactId,
-          replyBody: parsed.data.body,
+          replyBody: finalBodyText,
+          replyBodyHtml: finalBodyHtml ?? `<p>${escapeHtml(finalBodyText)}</p>`,
+          fromNameOverride: dept?.fromName || undefined,
+          replyToOverride: replyToAddress,
+          inReplyTo: ticket.emailMessageId || undefined,
         });
       }
     }
@@ -415,7 +494,7 @@ export function createHelpdeskRoutes(
       customerName: ticketAfterReply?.customerName,
       priority: ticketAfterReply?.priority,
       replyId: reply.id,
-      replyBody: parsed.data.body,
+      replyBody: finalBodyText,
       authorType: reply.authorType,
       isInternal: parsed.data.isInternal,
     });

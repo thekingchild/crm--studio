@@ -1,6 +1,8 @@
 import { Clock, Play, Plus, Receipt, Square, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { CURRENCY_META, formatMoney, toMinorUnits, type PmProjectDto, type WorkspaceBootstrapPayload } from '@crm-studio/shared';
+import { CustomerSelect } from '../../components/CustomerSelect.js';
+import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { useBillingMutations } from '../billing/useBilling.js';
 import { useCrmMutations, useCustomers, useExpenseCategories, useExpenses, useProjectFinancials, useTimeEntries } from './useCrm.js';
@@ -403,24 +405,34 @@ export function ExpensesPage({ data }: { data: WorkspaceBootstrapPayload }) {
               </option>
             ))}
           </select>
-          <select className="input" style={{ width: 160 }} value={customerId} onChange={e => setCustomerId(e.target.value)}>
-            <option value="">Customer (optional)</option>
-            {(customersQuery.data?.customers ?? []).map(c => (
-              <option key={c.id} value={c.id}>
-                {c.companyName}
-              </option>
-            ))}
-          </select>
-          <select className="input" style={{ width: 160 }} value={projectId} onChange={e => setProjectId(e.target.value)}>
-            <option value="">Project (optional)</option>
-            {data.projects
-              .filter(p => !p.isArchived)
-              .map(p => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-          </select>
+          <div style={{ width: 200 }}>
+            <CustomerSelect
+              customers={customersQuery.data?.customers ?? []}
+              value={customerId}
+              onChange={setCustomerId}
+              placeholder="Customer (optional)"
+              allowClear
+              clearLabel="No customer"
+            />
+          </div>
+          <div style={{ width: 200 }}>
+            <SearchableSelect
+              value={projectId}
+              onChange={setProjectId}
+              placeholder="Project (optional)"
+              searchPlaceholder="Search project…"
+              allowClear
+              clearLabel="No project"
+              options={data.projects
+                .filter(p => !p.isArchived)
+                .map(p => ({
+                  value: p.id,
+                  label: p.name,
+                  badge: p.key,
+                  keywords: `${p.key}`,
+                }))}
+            />
+          </div>
           <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
             <input type="checkbox" checked={isBillable} onChange={e => setIsBillable(e.target.checked)} />
             Billable

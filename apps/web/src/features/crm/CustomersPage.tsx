@@ -11,6 +11,7 @@ import {
   Globe,
   KeyRound,
   LifeBuoy,
+  LogIn,
   Mail,
   MessageCircle,
   Pencil,
@@ -552,6 +553,33 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
     queryKey: ['helpdesk', 'tickets', 'customer', customerId],
     queryFn: () => apiFetch<{ tickets: HelpdeskTicketDto[] }>(`/api/v1/tickets?customerId=${encodeURIComponent(customerId)}`),
   });
+  const [showImpersonateModal, setShowImpersonateModal] = useState(false);
+  const [impContactId, setImpContactId] = useState('');
+  const [impReason, setImpReason] = useState('');
+  const [impBusy, setImpBusy] = useState(false);
+
+  async function launchImpersonation(contactIdOverride?: string, reasonText = '') {
+    setImpBusy(true);
+    try {
+      const endpoint = contactIdOverride
+        ? `/api/v1/contacts/${contactIdOverride}/portal/impersonate`
+        : `/api/v1/customers/${customerId}/portal/impersonate`;
+      const res = await apiFetch<{ portalUrl: string }>(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(contactIdOverride ? {} : impContactId ? { contactId: impContactId } : {}),
+          reason: reasonText.trim(),
+        }),
+      });
+      setShowImpersonateModal(false);
+      setImpReason('');
+      window.location.assign(res.portalUrl || '/portal');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Unable to start customer impersonation');
+    } finally {
+      setImpBusy(false);
+    }
+  }
   const commsQuery = useQuery({
     queryKey: ['notifications', 'logs', 'customer', customerId],
     queryFn: () => apiFetch<{ logs: NotificationDeliveryLogDto[] }>(`/api/v1/notifications/logs?customerId=${encodeURIComponent(customerId)}`),
@@ -689,6 +717,22 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
         </div>
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
           <span className={`badge ${customer.status === 'active' ? 'green' : 'gray'}`}>{customer.status}</span>
+          {can('customers:impersonate') && contacts.some(ct => ct.portalEnabled) && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                const portalCts = contacts.filter(ct => ct.portalEnabled);
+                const def = portalCts.find(ct => ct.isPrimary) ?? portalCts[0];
+                setImpContactId(def?.id ?? '');
+                setImpReason('');
+                setShowImpersonateModal(true);
+              }}
+              title="Sign in to Client Portal as this customer (audited, preserves your staff session)"
+            >
+              <LogIn size={13} /> Login as Customer
+            </button>
+          )}
           {can('customers:write') && (
             <>
               <button
@@ -864,6 +908,21 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                     </span>
                   </div>
                   {ct.portalEnabled && <span className="badge green">Portal Active</span>}
+                  {ct.portalEnabled && can('customers:impersonate') && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={impBusy}
+                      onClick={() => {
+                        setImpContactId(ct.id);
+                        setImpReason('');
+                        setShowImpersonateModal(true);
+                      }}
+                      title="Impersonate this contact in the Client Portal (audited)"
+                    >
+                      <LogIn size={12} /> Impersonate
+                    </button>
+                  )}
                   {can('customers:write') && (
                     <button
                       type="button"
@@ -1532,6 +1591,71 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
               </button>
               <button type="submit" className="btn btn-primary" disabled={payMut.refundPayment.isPending}>
                 Process Refund
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {showImpersonateModal && (
+        <div className="modal-wrap">
+          <div className="scrim" onClick={() => setShowImpersonateModal(false)} />
+          <form
+            className="modal fx-modal"
+            style={{ maxWidth: 480 }}
+            onSubmit={e => {
+              e.preventDefault();
+              void launchImpersonation(impContactId || undefined, impReason);
+            }}
+          >
+            <div className="modal-h">
+              <h2>Impersonate Customer Portal</h2>
+              <button type="button" className="ibtn ibtn-sm" onClick={() => setShowImpersonateModal(false)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="modal-b col" style={{ gap: 12 }}>
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  background: 'rgba(245, 158, 11, 0.12)',
+                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  fontSize: 12.5,
+                  color: 'var(--text)',
+                }}
+              >
+                You are about to open the Client Portal as <strong>{customer.companyName}</strong>. Your staff administrator session stays intact,
+                the impersonation session expires automatically after 60 minutes, and this action is recorded in the Audit Trail.
+              </div>
+              <div className="field">
+                <label className="label">Portal Contact</label>
+                <select className="input" value={impContactId} onChange={e => setImpContactId(e.target.value)} required>
+                  {contacts
+                    .filter(ct => ct.portalEnabled)
+                    .map(ct => (
+                      <option key={ct.id} value={ct.id}>
+                        {ct.firstName} {ct.lastName} ({ct.email}){ct.isPrimary ? ' — Primary' : ''}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div className="field">
+                <label className="label">Audit Reason (optional)</label>
+                <input
+                  className="input"
+                  placeholder="e.g. Verifying invoice visibility for support ticket #TKT-0012"
+                  value={impReason}
+                  onChange={e => setImpReason(e.target.value)}
+                  maxLength={300}
+                />
+              </div>
+            </div>
+            <div className="modal-f">
+              <button type="button" className="btn btn-secondary" onClick={() => setShowImpersonateModal(false)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={impBusy || !impContactId}>
+                <LogIn size={13} /> {impBusy ? 'Opening Portal…' : 'Open Client Portal'}
               </button>
             </div>
           </form>

@@ -1,4 +1,5 @@
 import { Plus, Trash2 } from 'lucide-react';
+import { SearchableSelect } from '../../components/SearchableSelect.js';
 import {
   computeDocumentTotals,
   formatMoney,
@@ -181,21 +182,20 @@ export function LineItemsEditor({
         <strong style={{ fontSize: 13 }}>Line Items</strong>
         <span className="sp" />
         {catalog.length > 0 && (
-          <select
-            className="input"
-            style={{ width: 220, height: 30, fontSize: 12.5 }}
+          <SearchableSelect
+            options={catalog.map(c => ({
+              value: c.id,
+              label: c.name,
+              subtitle: formatMoney(c.unitPriceMinor, c.currency),
+            }))}
             value=""
-            onChange={e => {
-              if (e.target.value) addCatalogItem(e.target.value);
+            onChange={val => {
+              if (val) addCatalogItem(val);
             }}
-          >
-            <option value="">+ Add from Catalog…</option>
-            {catalog.map(c => (
-              <option key={c.id} value={c.id}>
-                {c.name} ({formatMoney(c.unitPriceMinor, c.currency)})
-              </option>
-            ))}
-          </select>
+            placeholder="+ Add from Catalog…"
+            searchPlaceholder="Search catalog items…"
+            style={{ width: 240 }}
+          />
         )}
         <button type="button" className="btn btn-secondary btn-sm" onClick={() => onChange([...items, createBlankLineItem(defaultTaxIds)])}>
           <Plus size={13} /> Add blank line

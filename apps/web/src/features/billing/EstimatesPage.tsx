@@ -1,4 +1,4 @@
-import { ArrowRight, CheckCircle2, Copy, Download, ExternalLink, Eye, FileSpreadsheet, Pencil, Plus, Send, X } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Copy, Download, ExternalLink, Eye, FileSpreadsheet, Pencil, Plus, Printer, Send, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import {
   CURRENCY_META,
@@ -12,7 +12,10 @@ import {
   type PdfTemplateKey,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
+import { CustomerSelect } from '../../components/CustomerSelect.js';
+import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { PaginationBar } from '../../components/PaginationBar.js';
+import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { useCustomers } from '../crm/useCrm.js';
 import { LineItemsEditor, createBlankLineItem, fromLineItemDtos, toLineItemInputs, type EditableLineItem } from './LineItemsEditor.js';
@@ -32,6 +35,7 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
   const [sortOption, setSortOption] = useState('issueDate:desc');
   const [page, setPage] = useState(1);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [previewEst, setPreviewEst] = useState<EstimateDto | null>(null);
   const [editingEstimate, setEditingEstimate] = useState<EstimateDto | null>(null);
   const [showNew, setShowNew] = useState(false);
 
@@ -299,6 +303,9 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                         <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedId(est.id)}>
                           <Eye size={12} /> View
                         </button>
+                        <button type="button" className="ibtn ibtn-xs" title="Preview / Print PDF" onClick={() => setPreviewEst(est)}>
+                          <Printer size={13} />
+                        </button>
                         {est.status !== 'invoiced' && (
                           <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditModal(est)}>
                             <Pencil size={12} /> Edit
@@ -357,21 +364,20 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                 <a href={`/p/estimate/${detailQuery.data.estimate.publicToken}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
                   <ExternalLink size={13} /> Public Page
                 </a>
-                <a
-                  href={`/api/v1/billing/documents/estimate/${detailQuery.data.estimate.id}/html`}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  type="button"
                   className="btn btn-secondary btn-sm"
+                  onClick={() => setPreviewEst(detailQuery.data!.estimate)}
                 >
-                  Print HTML
-                </a>
+                  <Printer size={13} /> Preview &amp; PDF
+                </button>
                 <a
                   href={`/api/v1/billing/documents/estimate/${detailQuery.data.estimate.id}/pdf`}
                   target="_blank"
                   rel="noreferrer"
                   className="btn btn-secondary btn-sm"
                 >
-                  <Download size={13} /> PDF
+                  <Download size={13} /> Download PDF
                 </a>
                 <span className="sp" />
                 {detailQuery.data.estimate.status !== 'invoiced' && (
@@ -485,28 +491,37 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
             <div className="modal-b col" style={{ gap: 12, maxHeight: '72vh', overflowY: 'auto' }}>
               <div className="grid2" style={{ gap: 10 }}>
                 <div className="field">
-                  <label className="label">Customer</label>
-                  <select className="input" value={customerId} onChange={e => setCustomerId(e.target.value)} required disabled={Boolean(editingEstimate)}>
-                    <option value="">Select customer…</option>
-                    {customers.map(c => (
-                      <option key={c.id} value={c.id}>
-                        {c.companyName}
-                      </option>
-                    ))}
-                  </select>
+                  <label className="label">Customer *</label>
+                  <CustomerSelect
+                    customers={customers}
+                    value={customerId}
+                    onChange={setCustomerId}
+                    disabled={Boolean(editingEstimate)}
+                  />
                 </div>
                 <div className="field">
                   <label className="label">Project (optional)</label>
-                  <select className="input" value={projectId} onChange={e => setProjectId(e.target.value)}>
-                    <option value="">None</option>
-                    {data.projects
+                  <SearchableSelect
+                    options={data.projects
                       .filter(p => !p.isArchived)
-                      .map(p => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                  </select>
+                      .sort((a, b) => {
+                        const aMatch = customerId && a.customerId === customerId ? 0 : 1;
+                        const bMatch = customerId && b.customerId === customerId ? 0 : 1;
+                        return aMatch - bMatch || a.name.localeCompare(b.name);
+                      })
+                      .map(p => ({
+                        value: p.id,
+                        label: p.name,
+                        subtitle: p.key,
+                        badge: customerId && p.customerId === customerId ? 'Client project' : undefined,
+                      }))}
+                    value={projectId}
+                    onChange={setProjectId}
+                    allowClear
+                    clearLabel="None"
+                    placeholder="Search project…"
+                    defaultSort="default"
+                  />
                 </div>
                 <div className="field">
                   <label className="label">Issue Date</label>
@@ -588,6 +603,16 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
             </div>
           </form>
         </div>
+      )}
+      {previewEst && (
+        <DocumentPreviewModal
+          open={Boolean(previewEst)}
+          title={`Estimate ${previewEst.estimateNumber}`}
+          htmlUrl={`/api/v1/billing/documents/estimate/${previewEst.id}/html`}
+          pdfUrl={`/api/v1/billing/documents/estimate/${previewEst.id}/pdf`}
+          pdfFilename={`${previewEst.estimateNumber}.pdf`}
+          onClose={() => setPreviewEst(null)}
+        />
       )}
     </div>
   );

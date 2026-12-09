@@ -35,13 +35,18 @@ export function createSecurityHeadersMiddleware(env: Env) {
 
     const isPrintHtmlPreview =
       c.req.path.endsWith('/html') ||
-      c.req.path.includes('/templates/') && c.req.path.endsWith('/preview');
+      c.req.path.endsWith('/export.html') ||
+      c.req.path.endsWith('/pdf') ||
+      c.req.path.endsWith('/certificate-pdf') ||
+      c.req.path.endsWith('/export.pdf') ||
+      c.req.path.endsWith('/preview.pdf') ||
+      (c.req.path.includes('/templates/') && c.req.path.endsWith('/preview'));
 
     if (isPrintHtmlPreview) {
       c.header('X-Frame-Options', 'SAMEORIGIN');
       c.header(
         'Content-Security-Policy',
-        "default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'self'",
+        "default-src 'self'; img-src 'self' data: blob: https: http:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self'; frame-ancestors 'self'",
       );
       return;
     }

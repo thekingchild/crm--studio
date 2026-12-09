@@ -20,6 +20,7 @@ import {
   Plus,
   Receipt,
   Send,
+  ShieldAlert,
   Sparkles,
   Sun,
   User as UserIcon,
@@ -38,6 +39,7 @@ import {
   type PaymentDto,
   type PortalDashboardPayload,
   type PortalProjectDetailDto,
+  type PortalPublicDepartmentDto,
   type PortalSessionPayload,
   type PortalTicketDto,
   type PortalTicketPriority,
@@ -47,6 +49,7 @@ import {
   type UserDensity,
   type UserThemeMode,
 } from '@crm-studio/shared';
+import { SafeHtml } from '../../components/SafeHtml.js';
 import { TurnstileWidget } from '../../components/TurnstileWidget.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
@@ -110,10 +113,12 @@ export function PortalApp({
   const [creditNotes, setCreditNotes] = useState<CreditNoteDto[]>([]);
   const [contracts, setContracts] = useState<ContractDto[]>([]);
   const [tickets, setTickets] = useState<PortalTicketDto[]>([]);
+  const [departments, setDepartments] = useState<PortalPublicDepartmentDto[]>([]);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [replyBody, setReplyBody] = useState('');
   const [showNewTicket, setShowNewTicket] = useState(false);
   const [tSubject, setTSubject] = useState('');
+  const [tDeptId, setTDeptId] = useState('');
   const [tDept, setTDept] = useState('General Support');
   const [tPriority, setTPriority] = useState<PortalTicketPriority>('medium');
   const [tDesc, setTDesc] = useState('');
@@ -184,8 +189,17 @@ export function PortalApp({
         const res = await apiFetch<{ contracts: ContractDto[] }>('/api/v1/portal/contracts');
         setContracts(res.contracts);
       } else if (target === 'tickets' && activeSession.contact.permissions.tickets) {
-        const res = await apiFetch<{ tickets: PortalTicketDto[] }>('/api/v1/portal/tickets');
+        const [res, deptRes] = await Promise.all([
+          apiFetch<{ tickets: PortalTicketDto[] }>('/api/v1/portal/tickets'),
+          apiFetch<{ departments: PortalPublicDepartmentDto[] }>('/api/v1/portal/departments').catch(() => ({ departments: [] })),
+        ]);
         setTickets(res.tickets);
+        setDepartments(deptRes.departments);
+        if (deptRes.departments.length > 0) {
+          const def = deptRes.departments.find(d => d.isDefault) ?? deptRes.departments[0]!;
+          setTDeptId(prev => prev || def.id);
+          setTDept(prev => (prev === 'General Support' ? def.name : prev));
+        }
       }
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Unable to load portal data');
@@ -289,9 +303,19 @@ export function PortalApp({
   }
 
   async function handleLogout() {
-    await apiFetch('/api/v1/portal/auth/logout', { method: 'POST' }).catch(() => undefined);
+    const res = await apiFetch<{ wasImpersonating?: boolean; returnUrl?: string }>('/api/v1/portal/auth/logout', { method: 'POST' }).catch(
+      () => null,
+    );
     setSession(null);
     setDashboard(null);
+    if (res?.wasImpersonating && res.returnUrl) {
+      window.location.assign(res.returnUrl);
+    }
+  }
+
+  async function handleExitImpersonation() {
+    const res = await apiFetch<{ returnUrl?: string }>('/api/v1/portal/impersonation/exit', { method: 'POST' }).catch(() => null);
+    window.location.assign(res?.returnUrl || (session?.customer.id ? `/customers/${session.customer.id}` : '/customers'));
   }
 
   async function handlePostDiscussion(e: FormEvent) {
@@ -314,9 +338,16 @@ export function PortalApp({
     e.preventDefault();
     if (!session || !tSubject.trim() || !tDesc.trim()) return;
     try {
+      const chosenDept = departments.find(d => d.id === tDeptId);
       await apiFetch('/api/v1/portal/tickets', {
         method: 'POST',
-        body: JSON.stringify({ subject: tSubject.trim(), department: tDept, priority: tPriority, description: tDesc.trim() }),
+        body: JSON.stringify({
+          subject: tSubject.trim(),
+          departmentId: chosenDept?.id ?? null,
+          department: chosenDept?.name ?? tDept,
+          priority: tPriority,
+          description: tDesc.trim(),
+        }),
       });
       setShowNewTicket(false);
       setTSubject('');
@@ -730,6 +761,39 @@ export function PortalApp({
       </nav>
 
       <main className="main">
+        {session.impersonation && (
+          <div
+            style={{
+              background: '#d97706',
+              color: '#ffffff',
+              padding: '8px 18px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+              fontSize: 12.5,
+              fontWeight: 500,
+              zIndex: 50,
+            }}
+          >
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <ShieldAlert size={15} />
+              <span>
+                <strong>Admin Impersonation Mode:</strong> Viewing as <strong>{session.contact.fullName}</strong> ({session.customer.companyName}) ·
+                Signed in by {session.impersonation.staffName} · Expires {new Date(session.impersonation.expiresAt).toLocaleTimeString()}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ background: '#ffffff', color: '#92400e', border: 'none', fontWeight: 600 }}
+              onClick={() => void handleExitImpersonation()}
+            >
+              <LogOut size={13} /> Exit Impersonation &amp; Return to Staff App
+            </button>
+          </div>
+        )}
         <header className="topbar">
           <nav className="crumbs">
             <span className="cur" style={{ fontWeight: 600 }}>
@@ -1185,9 +1249,19 @@ export function PortalApp({
                         <td style={{ textAlign: 'right' }}>{formatMoney(cn.totalMinor, cn.currency)}</td>
                         <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(cn.remainingMinor, cn.currency)}</td>
                         <td style={{ textAlign: 'right', paddingRight: 14 }}>
-                          <a className="btn btn-secondary btn-sm" href={`/p/credit-note/${cn.publicToken}`} target="_blank" rel="noreferrer">
-                            Open
-                          </a>
+                          <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+                            <a className="btn btn-secondary btn-sm" href={`/p/credit-note/${cn.publicToken}`} target="_blank" rel="noreferrer">
+                              <ExternalLink size={12} /> Open
+                            </a>
+                            <a
+                              className="btn btn-secondary btn-sm"
+                              href={`/api/v1/public/credit-note/${cn.publicToken}/pdf`}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              <Download size={12} /> PDF
+                            </a>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1301,7 +1375,11 @@ export function PortalApp({
                       <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>
                         Original request · {new Date(selectedTicket.createdAt).toLocaleString()}
                       </div>
-                      <div style={{ whiteSpace: 'pre-wrap', fontSize: 14 }}>{selectedTicket.description}</div>
+                      {selectedTicket.descriptionHtml ? (
+                        <SafeHtml html={selectedTicket.descriptionHtml} style={{ fontSize: 14, lineHeight: 1.55 }} />
+                      ) : (
+                        <div style={{ whiteSpace: 'pre-wrap', fontSize: 14 }}>{selectedTicket.description}</div>
+                      )}
                     </section>
                     {selectedTicket.replies.map(r => (
                       <section
@@ -1317,7 +1395,11 @@ export function PortalApp({
                           <span className="sp" />
                           <span className="muted">{new Date(r.createdAt).toLocaleString()}</span>
                         </div>
-                        <div style={{ whiteSpace: 'pre-wrap', fontSize: 13.5 }}>{r.body}</div>
+                        {r.bodyHtml ? (
+                          <SafeHtml html={r.bodyHtml} style={{ fontSize: 13.5, lineHeight: 1.55 }} />
+                        ) : (
+                          <div style={{ whiteSpace: 'pre-wrap', fontSize: 13.5 }}>{r.body}</div>
+                        )}
                       </section>
                     ))}
                     <form className="panel col" style={{ padding: 16, gap: 10 }} onSubmit={handleReplyTicket}>
@@ -1409,11 +1491,29 @@ export function PortalApp({
                       <div className="row" style={{ gap: 10 }}>
                         <div className="field grow">
                           <label className="label">Department</label>
-                          <select className="input" value={tDept} onChange={e => setTDept(e.target.value)}>
-                            <option value="General Support">General Support</option>
-                            <option value="Billing & Accounts">Billing &amp; Accounts</option>
-                            <option value="Technical Delivery">Technical Delivery</option>
-                          </select>
+                          {departments.length > 0 ? (
+                            <select
+                              className="input"
+                              value={tDeptId}
+                              onChange={e => {
+                                setTDeptId(e.target.value);
+                                const found = departments.find(d => d.id === e.target.value);
+                                if (found) setTDept(found.name);
+                              }}
+                            >
+                              {departments.map(d => (
+                                <option key={d.id} value={d.id}>
+                                  {d.name}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <select className="input" value={tDept} onChange={e => setTDept(e.target.value)}>
+                              <option value="General Support">General Support</option>
+                              <option value="Billing & Payments">Billing &amp; Payments</option>
+                              <option value="Technical Support">Technical Support</option>
+                            </select>
+                          )}
                         </div>
                         <div className="field" style={{ width: 150 }}>
                           <label className="label">Priority</label>

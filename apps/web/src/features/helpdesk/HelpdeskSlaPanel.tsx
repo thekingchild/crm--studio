@@ -15,6 +15,7 @@ import {
   type SlaContractDto,
   type SlaPolicyDto,
 } from '@crm-studio/shared';
+import { CustomerSelect } from '../../components/CustomerSelect.js';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
@@ -523,22 +524,15 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
             <div className="grid3" style={{ gap: 10 }}>
               <div className="field">
                 <label className="label">Customer *</label>
-                <select
-                  className="input"
-                  required
+                <CustomerSelect
+                  customers={customers}
                   value={conCustomerId}
-                  onChange={e => {
-                    setConCustomerId(e.target.value);
+                  onChange={val => {
+                    setConCustomerId(val);
                     setConContactIds([]);
                   }}
-                >
-                  <option value="">Select customer…</option>
-                  {customers.map(c => (
-                    <option key={c.id} value={c.id}>
-                      {c.companyName}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="Search & select customer…"
+                />
               </div>
               <div className="field">
                 <label className="label">SLA Tier / Policy *</label>

@@ -186,7 +186,18 @@ export class PdfService {
     const safeId = envelope.contractId.replace(/[^a-zA-Z0-9-]/g, '');
     const cacheKey = `contract_cert_${safeId}_v${envelope.pdfVersion}_${envelope.paperSize}.pdf`;
     const filename = `${envelope.contractNumber.replace(/[^a-zA-Z0-9._-]/g, '_')}_Certificate.pdf`;
-    return this.renderWithCache(cacheKey, filename, envelope.paperSize, () => this.renderContractCertificateHtml(envelope));
+    return this.renderWithCache(cacheKey, filename, envelope.paperSize, async () => {
+      const resolvedLogo = await this.resolveLogoForPdf(envelope.renderInput.workspace.logoUrl);
+      return renderContractCertificateHtml({
+        ...envelope.renderInput,
+        workspace: { ...envelope.renderInput.workspace, logoUrl: resolvedLogo },
+      });
+    });
+  }
+
+  async renderSampleHtmlToPdf(html: string, paperSize: 'A4' | 'Letter' = 'A4'): Promise<Uint8Array> {
+    const dims = getPaperDimensions(paperSize);
+    return this.renderer({ html, paperWidth: dims.paperWidth, paperHeight: dims.paperHeight });
   }
 
   renderReportHtml(input: PdfReportRenderInput): string {

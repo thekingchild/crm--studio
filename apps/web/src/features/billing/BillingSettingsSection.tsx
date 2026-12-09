@@ -16,6 +16,7 @@ import {
   type PdfTemplateKey,
   type TaxType,
 } from '@crm-studio/shared';
+import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { toSameOriginApiUrl } from '../../lib/publicUrl.js';
@@ -433,7 +434,7 @@ export function BillingSettingsSection() {
                     {canManage && (
                       <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer', flexShrink: 0 }}>
                         <Upload size={13} /> {logoUploading ? 'Uploading…' : 'Upload'}
-                        <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden onChange={handleLogoUpload} />
+                        <input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={handleLogoUpload} />
                       </label>
                     )}
                   </div>
@@ -616,36 +617,26 @@ export function BillingSettingsSection() {
           </section>
         </div>
       )}
-      {previewTemplate && (
-        <div className="modal-wrap">
-          <div className="scrim" onClick={() => setPreviewTemplate(null)} />
-          <div className="modal fx-modal" style={{ maxWidth: 920, width: '94vw', height: '88vh', display: 'flex', flexDirection: 'column' }}>
-            <div className="modal-h">
-              <h2>PDF Template Preview — {TEMPLATE_META[previewTemplate].label}</h2>
-              <div className="row" style={{ gap: 8 }}>
-                {PDF_TEMPLATES.map(k => (
-                  <button
-                    key={k}
-                    type="button"
-                    className={`btn btn-sm ${previewTemplate === k ? 'btn-primary' : 'btn-secondary'}`}
-                    onClick={() => setPreviewTemplate(k)}
-                  >
-                    {TEMPLATE_META[k].label}
-                  </button>
-                ))}
-                <button type="button" className="ibtn ibtn-sm" onClick={() => setPreviewTemplate(null)}>
-                  <X size={15} />
-                </button>
-              </div>
-            </div>
-            <iframe
-              key={previewTemplate}
-              src={`/api/v1/billing/templates/${previewTemplate}/preview`}
-              title={`Template preview: ${previewTemplate}`}
-              style={{ flex: 1, width: '100%', border: 'none', background: '#eef2f6' }}
-            />
-          </div>
-        </div>
+      {previewTemplate && branding && (
+        <DocumentPreviewModal
+          open={Boolean(previewTemplate)}
+          title={`PDF Template Preview — ${TEMPLATE_META[previewTemplate].label}`}
+          subtitle="Live preview reflecting your current branding edits (even before saving)"
+          htmlUrl={`/api/v1/billing/templates/${previewTemplate}/preview`}
+          postBody={{
+            paperSize: branding.paperSize,
+            brandColor: branding.brandColor,
+            logoUrl: branding.logoUrl,
+            companyAddress: branding.companyAddress,
+            taxId: branding.taxId,
+            bankDetails: branding.bankDetails,
+            footerText: branding.footerText,
+            defaultInvoiceTerms: branding.defaultInvoiceTerms,
+          }}
+          pdfUrl={`/api/v1/billing/templates/${previewTemplate}/preview.pdf?download=1`}
+          pdfFilename={`sample-${previewTemplate}.pdf`}
+          onClose={() => setPreviewTemplate(null)}
+        />
       )}
     </div>
   );

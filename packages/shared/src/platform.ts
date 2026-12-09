@@ -440,3 +440,144 @@ export function normalizeWorkspaceCustomCode(raw?: Record<string, unknown> | nul
     updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : undefined,
   };
 }
+
+// ============================================================================
+// Log Retention, Archiving & Storage Management
+// ============================================================================
+
+export const LOG_RETENTION_CATEGORIES = [
+  'activity_logs',
+  'notification_delivery_logs',
+  'webhook_deliveries',
+  'automation_runs',
+  'billing_reminders',
+  'notifications',
+  'expired_tokens',
+] as const;
+export type LogRetentionCategory = (typeof LOG_RETENTION_CATEGORIES)[number];
+
+export interface LogRetentionPolicyDto {
+  autoPruneEnabled: boolean;
+  activityLogsRetentionDays: number;
+  activityLogsMaxRows: number;
+  notificationLogsRetentionDays: number;
+  notificationLogsMaxRows: number;
+  stripNotificationPayloadsAfterDays: number;
+  webhookDeliveriesRetentionDays: number;
+  webhookDeliveriesMaxRows: number;
+  automationRunsRetentionDays: number;
+  automationRunsMaxRows: number;
+  billingRemindersRetentionDays: number;
+  readInAppNotificationsRetentionDays: number;
+  pruneExpiredSessionsAndTokens: boolean;
+  lastRunAt: string | null;
+  lastRunDeletedTotal: number;
+  updatedAt?: string;
+}
+
+export const DEFAULT_LOG_RETENTION_POLICY: LogRetentionPolicyDto = {
+  autoPruneEnabled: true,
+  activityLogsRetentionDays: 180,
+  activityLogsMaxRows: 100_000,
+  notificationLogsRetentionDays: 90,
+  notificationLogsMaxRows: 50_000,
+  stripNotificationPayloadsAfterDays: 14,
+  webhookDeliveriesRetentionDays: 60,
+  webhookDeliveriesMaxRows: 50_000,
+  automationRunsRetentionDays: 90,
+  automationRunsMaxRows: 25_000,
+  billingRemindersRetentionDays: 365,
+  readInAppNotificationsRetentionDays: 60,
+  pruneExpiredSessionsAndTokens: true,
+  lastRunAt: null,
+  lastRunDeletedTotal: 0,
+};
+
+export const updateLogRetentionPolicySchema = z.object({
+  autoPruneEnabled: z.boolean().optional(),
+  activityLogsRetentionDays: z.coerce.number().int().min(7).max(3650).optional(),
+  activityLogsMaxRows: z.coerce.number().int().min(500).max(2_000_000).optional(),
+  notificationLogsRetentionDays: z.coerce.number().int().min(7).max(3650).optional(),
+  notificationLogsMaxRows: z.coerce.number().int().min(500).max(2_000_000).optional(),
+  stripNotificationPayloadsAfterDays: z.coerce.number().int().min(1).max(365).optional(),
+  webhookDeliveriesRetentionDays: z.coerce.number().int().min(7).max(3650).optional(),
+  webhookDeliveriesMaxRows: z.coerce.number().int().min(500).max(2_000_000).optional(),
+  automationRunsRetentionDays: z.coerce.number().int().min(7).max(3650).optional(),
+  automationRunsMaxRows: z.coerce.number().int().min(500).max(1_000_000).optional(),
+  billingRemindersRetentionDays: z.coerce.number().int().min(30).max(3650).optional(),
+  readInAppNotificationsRetentionDays: z.coerce.number().int().min(7).max(730).optional(),
+  pruneExpiredSessionsAndTokens: z.boolean().optional(),
+});
+
+export const runLogPruneSchema = z.object({
+  dryRun: z.boolean().optional().default(false),
+  categories: z.array(z.enum(LOG_RETENTION_CATEGORIES)).optional(),
+});
+
+export function normalizeLogRetentionPolicy(raw?: Record<string, unknown> | null): LogRetentionPolicyDto {
+  const s = raw && typeof raw === 'object' ? raw : {};
+  const clampInt = (v: unknown, min: number, max: number, fallback: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+  };
+  return {
+    autoPruneEnabled: typeof s.autoPruneEnabled === 'boolean' ? s.autoPruneEnabled : DEFAULT_LOG_RETENTION_POLICY.autoPruneEnabled,
+    activityLogsRetentionDays: clampInt(s.activityLogsRetentionDays, 7, 3650, DEFAULT_LOG_RETENTION_POLICY.activityLogsRetentionDays),
+    activityLogsMaxRows: clampInt(s.activityLogsMaxRows, 500, 2_000_000, DEFAULT_LOG_RETENTION_POLICY.activityLogsMaxRows),
+    notificationLogsRetentionDays: clampInt(s.notificationLogsRetentionDays, 7, 3650, DEFAULT_LOG_RETENTION_POLICY.notificationLogsRetentionDays),
+    notificationLogsMaxRows: clampInt(s.notificationLogsMaxRows, 500, 2_000_000, DEFAULT_LOG_RETENTION_POLICY.notificationLogsMaxRows),
+    stripNotificationPayloadsAfterDays: clampInt(
+      s.stripNotificationPayloadsAfterDays,
+      1,
+      365,
+      DEFAULT_LOG_RETENTION_POLICY.stripNotificationPayloadsAfterDays,
+    ),
+    webhookDeliveriesRetentionDays: clampInt(s.webhookDeliveriesRetentionDays, 7, 3650, DEFAULT_LOG_RETENTION_POLICY.webhookDeliveriesRetentionDays),
+    webhookDeliveriesMaxRows: clampInt(s.webhookDeliveriesMaxRows, 500, 2_000_000, DEFAULT_LOG_RETENTION_POLICY.webhookDeliveriesMaxRows),
+    automationRunsRetentionDays: clampInt(s.automationRunsRetentionDays, 7, 3650, DEFAULT_LOG_RETENTION_POLICY.automationRunsRetentionDays),
+    automationRunsMaxRows: clampInt(s.automationRunsMaxRows, 500, 1_000_000, DEFAULT_LOG_RETENTION_POLICY.automationRunsMaxRows),
+    billingRemindersRetentionDays: clampInt(s.billingRemindersRetentionDays, 30, 3650, DEFAULT_LOG_RETENTION_POLICY.billingRemindersRetentionDays),
+    readInAppNotificationsRetentionDays: clampInt(
+      s.readInAppNotificationsRetentionDays,
+      7,
+      730,
+      DEFAULT_LOG_RETENTION_POLICY.readInAppNotificationsRetentionDays,
+    ),
+    pruneExpiredSessionsAndTokens:
+      typeof s.pruneExpiredSessionsAndTokens === 'boolean'
+        ? s.pruneExpiredSessionsAndTokens
+        : DEFAULT_LOG_RETENTION_POLICY.pruneExpiredSessionsAndTokens,
+    lastRunAt: typeof s.lastRunAt === 'string' ? s.lastRunAt : null,
+    lastRunDeletedTotal: typeof s.lastRunDeletedTotal === 'number' && Number.isFinite(s.lastRunDeletedTotal) ? s.lastRunDeletedTotal : 0,
+    updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : undefined,
+  };
+}
+
+export interface LogCategoryStatsDto {
+  category: LogRetentionCategory;
+  label: string;
+  description: string;
+  rowCount: number;
+  eligibleForPruneCount: number;
+  oldestAt: string | null;
+  newestAt: string | null;
+  estimatedSizeBytes: number;
+  retentionDays: number | null;
+  maxRows: number | null;
+}
+
+export interface LogOverviewDto {
+  policy: LogRetentionPolicyDto;
+  categories: LogCategoryStatsDto[];
+  totalRows: number;
+  totalEligibleForPrune: number;
+  totalEstimatedSizeBytes: number;
+}
+
+export interface LogCleanupResultDto {
+  dryRun: boolean;
+  executedAt: string;
+  deletedByCategory: Record<LogRetentionCategory, number>;
+  strippedNotificationPayloads: number;
+  totalDeleted: number;
+}

@@ -20,6 +20,7 @@ import { createDataTransferRoutes } from './routes/data-transfer.js';
 import { createEngagementRoutes, createPublicEngagementRoutes } from './routes/engagement.js';
 import { createFileRoutes, createPublicFileRoutes } from './routes/files.js';
 import { createHelpdeskRoutes, createHelpdeskWebhookRoutes, createPublicKbRoutes } from './routes/helpdesk.js';
+import { createInternalLogRetentionRoutes, createLogManagementRoutes } from './routes/logs.js';
 import { createMemberRoutes } from './routes/members.js';
 import { createMigrationRoutes, type MigrationQueueDispatcher } from './routes/migrations.js';
 import { createNotificationRoutes, createNotificationWebhookRoutes } from './routes/notifications.js';
@@ -45,6 +46,7 @@ import { MemoryEngagementStore } from './services/engagement-store-memory.js';
 import type { EngagementStore } from './services/engagement-store.js';
 import { DrizzleFileStore, MemoryFileStore, type FileStore } from './services/file-store.js';
 import { DrizzleHelpdeskStore, MemoryHelpdeskStore, type HelpdeskStore } from './services/helpdesk-store.js';
+import { DrizzleLogRetentionService, MemoryLogRetentionService, type LogRetentionService } from './services/log-retention-service.js';
 import { createMcpRoutes } from './services/mcp-server.js';
 import { NotificationService, type NotificationQueueDispatcher } from './services/notification-service.js';
 import { DrizzleNotificationStore, MemoryNotificationStore, type NotificationStore } from './services/notification-store.js';
@@ -393,6 +395,9 @@ export function createApp(deps: AppDependencies) {
     deps.portalService ?? new PortalService(engagementStore, crmStore, pmStore, billingStore, paymentService, helpdeskStore, notificationService);
   const backupService =
     deps.backupService ?? new BackupService(deps.db, authStore, authService, storageService, deps.env.ENCRYPTION_KEY, webhookDispatcher);
+  const logRetentionService: LogRetentionService = deps.db
+    ? new DrizzleLogRetentionService(deps.db)
+    : new MemoryLogRetentionService(platformStore);
   const securityService =
     deps.securityService ??
     new SecurityAccessService(
@@ -499,11 +504,13 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/public', createPublicBillingRoutes(billingStore, pdfService, deps.env, paymentService, webhookDispatcher, storageService));
   app.route('/api/v1/public', createPublicPaymentRoutes(paymentService, pdfService, deps.env, webhookDispatcher));
   app.route('/api/v1/public', createPublicFileRoutes(billingStore, fileStore, storageService, deps.env));
-  app.route('/api/v1/portal', createPortalRoutes(portalService, deps.env, securityService));
+  app.route('/api/v1/portal', createPortalRoutes(portalService, deps.env, securityService, platformStore));
   app.route('/api/v1/auth', createPublicAuthAccessRoutes(securityService, deps.env));
   app.route('/api/v1/auth', createFreshInstallRestoreRoutes(authService, backupService, deps.env.ENCRYPTION_KEY));
+  app.route('/api/v1/auth', createInternalLogRetentionRoutes(logRetentionService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createAuthRoutes(authService, deps.env, notificationService, securityService));
   app.route('/api/v1', createBackupRoutes(authService, backupService));
+  app.route('/api/v1', createLogManagementRoutes(authService, logRetentionService, platformStore));
   app.route('/api/v1', createSecurityAdminRoutes(authService, securityService, deps.env));
   app.route('/api/v1', createMemberRoutes(authService, notificationService, deps.env));
   app.route('/api/v1', createPmRoutes(authService, pmStore, webhookDispatcher));
@@ -517,7 +524,7 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1', createCustomCodeRoutes(authService, authStore, deps.env));
   app.route('/api/v1', createReportRoutes(authService, reportService, pdfService));
   app.route('/api/v1', createDashboardRoutes(authService, dashboardService));
-  app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env));
+  app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env, platformStore));
 
   app.notFound(c => c.json({ error: 'Not found', path: c.req.path }, 404));
 

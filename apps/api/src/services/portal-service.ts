@@ -9,9 +9,11 @@ import {
   type InvoiceDto,
   type PaymentDto,
   type PortalDashboardPayload,
+  type PortalImpersonationInfo,
   type PortalPermissionKey,
   type PortalProfileDto,
   type PortalProjectDetailDto,
+  type PortalPublicDepartmentDto,
   type PortalSessionPayload,
   type PortalTicketDto,
   type PortalTicketPriority,
@@ -49,7 +51,11 @@ export class PortalService {
     return normalizeClientPortalPreferences(raw);
   }
 
-  private async buildSessionPayload(workspaceId: string, contactId: string): Promise<PortalSessionPayload | null> {
+  private async buildSessionPayload(
+    workspaceId: string,
+    contactId: string,
+    impersonation?: PortalImpersonationInfo | null,
+  ): Promise<PortalSessionPayload | null> {
     const record = await this.crmStore.getContactAuthRecord(workspaceId, contactId);
     if (!record || !record.contact.portalEnabled) return null;
 
@@ -93,6 +99,7 @@ export class PortalService {
         logoUrl: branding?.logoUrl ?? null,
         defaultCurrency: boot.workspace.defaultCurrency,
       },
+      impersonation: impersonation ?? null,
     };
   }
 
@@ -225,6 +232,9 @@ export class PortalService {
   }
 
   async changePassword(session: PortalSessionPayload, input: { currentPassword?: string; newPassword: string }): Promise<void> {
+    if (session.impersonation) {
+      throw new EngagementError(403, 'IMPERSONATION_ACTION_BLOCKED', 'Password changes are blocked while impersonating a customer account.');
+    }
     const record = await this.crmStore.getContactAuthRecord(session.workspace.id, session.contact.id);
     if (!record) throw new EngagementError(404, 'CONTACT_NOT_FOUND', 'Contact not found');
     if (record.portalPasswordHash) {
@@ -417,14 +427,104 @@ export class PortalService {
     return { token: sessionToken, session };
   }
 
+  async startImpersonation(
+    workspaceId: string,
+    contactId: string,
+    staff: { id: string; name: string; email: string },
+    opts?: { reason?: string; ipAddress?: string; userAgent?: string; ttlMinutes?: number },
+  ): Promise<{ token: string; session: PortalSessionPayload; ttlSeconds: number }> {
+    const record = await this.crmStore.getContactAuthRecord(workspaceId, contactId);
+    if (!record) throw new EngagementError(404, 'CONTACT_NOT_FOUND', 'Contact not found');
+    if (!record.contact.portalEnabled) {
+      throw new EngagementError(400, 'PORTAL_DISABLED', 'Enable Client Portal access for this contact before impersonating.');
+    }
+    const ttlMinutes = Math.min(120, Math.max(10, opts?.ttlMinutes ?? 60));
+    const ttlSeconds = ttlMinutes * 60;
+    const rawToken = generateOpaqueToken(32);
+    const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
+    const reason = (opts?.reason ?? '').trim();
+
+    const stored = await this.engagementStore.createPortalSession({
+      workspaceId,
+      contactId: record.contact.id,
+      customerId: record.contact.customerId,
+      tokenHash: sha256Hex(rawToken),
+      expiresAt,
+      ipAddress: opts?.ipAddress,
+      userAgent: opts?.userAgent,
+      impersonatedByUserId: staff.id,
+      impersonatedByName: staff.name,
+      impersonatedByEmail: staff.email,
+      impersonationReason: reason,
+    });
+
+    const impersonation: PortalImpersonationInfo = {
+      staffUserId: staff.id,
+      staffName: staff.name,
+      staffEmail: staff.email,
+      reason,
+      startedAt: stored.createdAt ?? new Date().toISOString(),
+      expiresAt: expiresAt.toISOString(),
+    };
+    const session = await this.buildSessionPayload(workspaceId, record.contact.id, impersonation);
+    if (!session) throw new EngagementError(403, 'PORTAL_DISABLED', 'Portal access is disabled');
+    return { token: rawToken, session, ttlSeconds };
+  }
+
+  async startCustomerImpersonation(
+    workspaceId: string,
+    customerId: string,
+    staff: { id: string; name: string; email: string },
+    opts?: { contactId?: string; reason?: string; ipAddress?: string; userAgent?: string },
+  ): Promise<{ token: string; session: PortalSessionPayload; ttlSeconds: number }> {
+    const detail = await this.crmStore.getCustomer360(workspaceId, customerId);
+    if (!detail) throw new EngagementError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+    const portalContacts = detail.contacts.filter(c => c.portalEnabled);
+    if (portalContacts.length === 0) {
+      throw new EngagementError(400, 'NO_PORTAL_CONTACT', 'This customer has no contact with Client Portal access enabled.');
+    }
+    const target =
+      (opts?.contactId ? portalContacts.find(c => c.id === opts.contactId) : undefined) ??
+      portalContacts.find(c => c.isPrimary) ??
+      portalContacts[0]!;
+    return this.startImpersonation(workspaceId, target.id, staff, opts);
+  }
+
   async resolveSession(rawToken: string): Promise<PortalSessionPayload | null> {
     const stored = await this.engagementStore.findPortalSessionByTokenHash(sha256Hex(rawToken));
     if (!stored) return null;
-    return this.buildSessionPayload(stored.workspaceId, stored.contactId);
+    const impersonation: PortalImpersonationInfo | null = stored.impersonatedByUserId
+      ? {
+          staffUserId: stored.impersonatedByUserId,
+          staffName: stored.impersonatedByName ?? 'Administrator',
+          staffEmail: stored.impersonatedByEmail ?? '',
+          reason: stored.impersonationReason ?? '',
+          startedAt: stored.createdAt ?? new Date().toISOString(),
+          expiresAt: stored.expiresAt,
+        }
+      : null;
+    return this.buildSessionPayload(stored.workspaceId, stored.contactId, impersonation);
   }
 
-  async logout(rawToken: string): Promise<void> {
-    await this.engagementStore.deletePortalSessionByTokenHash(sha256Hex(rawToken));
+  async logout(rawToken: string): Promise<{
+    workspaceId: string;
+    customerId: string;
+    contactId: string;
+    impersonatedByUserId?: string | null;
+    impersonatedByEmail?: string | null;
+  } | null> {
+    const hash = sha256Hex(rawToken);
+    const stored = await this.engagementStore.findPortalSessionByTokenHash(hash);
+    await this.engagementStore.deletePortalSessionByTokenHash(hash);
+    return stored
+      ? {
+          workspaceId: stored.workspaceId,
+          customerId: stored.customerId,
+          contactId: stored.contactId,
+          impersonatedByUserId: stored.impersonatedByUserId,
+          impersonatedByEmail: stored.impersonatedByEmail,
+        }
+      : null;
   }
 
   assertPermission(session: PortalSessionPayload, permission: PortalPermissionKey): void {
@@ -815,9 +915,26 @@ export class PortalService {
     return this.engagementStore.listPortalTickets(session.workspace.id, { customerId: session.customer.id });
   }
 
+  async listPublicDepartments(session: PortalSessionPayload): Promise<PortalPublicDepartmentDto[]> {
+    if (this.helpdeskStore) {
+      return this.helpdeskStore.listPublicDepartments(session.workspace.id);
+    }
+    return [
+      { id: 'general', name: 'General Support', description: 'General client questions', color: '#4b5bd6', isDefault: true },
+    ];
+  }
+
   async createTicket(
     session: PortalSessionPayload,
-    input: { subject: string; department: string; priority: PortalTicketPriority; projectId?: string | null; description: string },
+    input: {
+      subject: string;
+      departmentId?: string | null;
+      department: string;
+      priority: PortalTicketPriority;
+      projectId?: string | null;
+      description: string;
+      descriptionHtml?: string;
+    },
   ): Promise<PortalTicketDto> {
     this.assertPermission(session, 'tickets');
     if (this.helpdeskStore) {
@@ -826,10 +943,12 @@ export class PortalService {
         customerId: session.customer.id,
         contactId: session.contact.id,
         projectId: input.projectId ?? null,
+        departmentId: input.departmentId ?? null,
         subject: input.subject,
         department: input.department,
         priority: input.priority,
         description: input.description,
+        descriptionHtml: input.descriptionHtml ?? null,
         source: 'portal',
       });
       if (this.notificationService) {
@@ -855,7 +974,7 @@ export class PortalService {
     });
   }
 
-  async replyTicket(session: PortalSessionPayload, ticketId: string, body: string): Promise<PortalTicketReplyDto> {
+  async replyTicket(session: PortalSessionPayload, ticketId: string, body: string, bodyHtml?: string): Promise<PortalTicketReplyDto> {
     this.assertPermission(session, 'tickets');
     if (this.helpdeskStore) {
       const ticket = await this.helpdeskStore.getTicket(session.workspace.id, ticketId, { excludeInternalReplies: true });
@@ -869,6 +988,7 @@ export class PortalService {
         authorContactId: session.contact.id,
         authorName: session.contact.fullName,
         body,
+        bodyHtml: bodyHtml ?? null,
         isInternal: false,
         source: 'portal',
       });

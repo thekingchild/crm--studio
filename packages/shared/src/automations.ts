@@ -46,8 +46,238 @@ export const AUTOMATION_TRIGGER_META: Record<AutomationTrigger, { label: string;
   'expense.approved': { label: 'Expense Approved', category: 'Expenses', description: 'Fires when an expense is approved for reimbursement/billing' },
 };
 
-export const AUTOMATION_CONDITION_OPERATORS = ['equals', 'not_equals', 'contains', 'gt', 'gte', 'lt', 'lte', 'in'] as const;
+export const AUTOMATION_CONDITION_OPERATORS = [
+  'equals',
+  'not_equals',
+  'contains',
+  'not_contains',
+  'starts_with',
+  'ends_with',
+  'gt',
+  'gte',
+  'lt',
+  'lte',
+  'in',
+  'not_in',
+  'is_empty',
+  'is_not_empty',
+] as const;
 export type AutomationConditionOperator = (typeof AUTOMATION_CONDITION_OPERATORS)[number];
+
+export const AUTOMATION_CONDITION_OPERATOR_META: Record<
+  AutomationConditionOperator,
+  { label: string; requiresValue: boolean; valueHint?: string; types: Array<'string' | 'number' | 'enum' | 'boolean'> }
+> = {
+  equals: { label: 'equals', requiresValue: true, types: ['string', 'number', 'enum', 'boolean'] },
+  not_equals: { label: 'does not equal', requiresValue: true, types: ['string', 'number', 'enum', 'boolean'] },
+  contains: { label: 'contains', requiresValue: true, valueHint: 'substring to match', types: ['string'] },
+  not_contains: { label: 'does not contain', requiresValue: true, valueHint: 'substring to exclude', types: ['string'] },
+  starts_with: { label: 'starts with', requiresValue: true, valueHint: 'prefix', types: ['string'] },
+  ends_with: { label: 'ends with', requiresValue: true, valueHint: 'suffix', types: ['string'] },
+  gt: { label: 'is greater than (>)', requiresValue: true, valueHint: 'number', types: ['number'] },
+  gte: { label: 'is at least (≥)', requiresValue: true, valueHint: 'number', types: ['number'] },
+  lt: { label: 'is less than (<)', requiresValue: true, valueHint: 'number', types: ['number'] },
+  lte: { label: 'is at most (≤)', requiresValue: true, valueHint: 'number', types: ['number'] },
+  in: { label: 'is one of', requiresValue: true, valueHint: 'comma-separated values', types: ['string', 'enum', 'number'] },
+  not_in: { label: 'is not one of', requiresValue: true, valueHint: 'comma-separated values', types: ['string', 'enum', 'number'] },
+  is_empty: { label: 'is empty / missing', requiresValue: false, types: ['string', 'number', 'enum', 'boolean'] },
+  is_not_empty: { label: 'is present / not empty', requiresValue: false, types: ['string', 'number', 'enum', 'boolean'] },
+};
+
+export const AUTOMATION_CONDITION_LOGICS = ['all', 'any'] as const;
+export type AutomationConditionLogic = (typeof AUTOMATION_CONDITION_LOGICS)[number];
+
+export interface AutomationTriggerFieldSpec {
+  field: string;
+  label: string;
+  type: 'string' | 'number' | 'enum' | 'boolean';
+  description?: string;
+  options?: Array<{ value: string; label: string }>;
+  example?: string;
+}
+
+const PRIORITY_OPTIONS = [
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+  { value: 'urgent', label: 'Urgent' },
+];
+
+const CURRENCY_OPTIONS = [
+  { value: 'NGN', label: 'NGN (₦)' },
+  { value: 'USD', label: 'USD ($)' },
+  { value: 'GBP', label: 'GBP (£)' },
+  { value: 'EUR', label: 'EUR (€)' },
+  { value: 'KES', label: 'KES' },
+  { value: 'GHS', label: 'GHS' },
+  { value: 'ZAR', label: 'ZAR' },
+  { value: 'CAD', label: 'CAD' },
+];
+
+const TICKET_STATUS_OPTIONS = [
+  { value: 'open', label: 'Open' },
+  { value: 'in_progress', label: 'In Progress' },
+  { value: 'answered', label: 'Answered' },
+  { value: 'on_hold', label: 'On Hold' },
+  { value: 'closed', label: 'Closed' },
+];
+
+const TICKET_SOURCE_OPTIONS = [
+  { value: 'portal', label: 'Client Portal' },
+  { value: 'email', label: 'Inbound Email' },
+  { value: 'staff', label: 'Staff Created' },
+  { value: 'api', label: 'API' },
+];
+
+export const AUTOMATION_TRIGGER_FIELDS: Record<AutomationTrigger, AutomationTriggerFieldSpec[]> = {
+  'lead.created': [
+    { field: 'name', label: 'Lead Name', type: 'string', example: 'Adaeze Okafor' },
+    { field: 'company', label: 'Company', type: 'string', example: 'Lagos Design Collective' },
+    { field: 'email', label: 'Email Address', type: 'string', example: 'adaeze@lagosdesign.ng' },
+    { field: 'source', label: 'Lead Source', type: 'string', description: 'e.g. website, referral, web_to_lead', example: 'website' },
+    { field: 'stage', label: 'Pipeline Stage', type: 'string', example: 'New' },
+    { field: 'valueMinor', label: 'Estimated Value (minor units)', type: 'number', description: 'Amount in kobo/cents (100000 = 1,000.00)', example: '25000000' },
+    { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'NGN' },
+  ],
+  'lead.stage_changed': [
+    { field: 'stage', label: 'New Stage', type: 'string', example: 'Proposal Sent' },
+    { field: 'previousStage', label: 'Previous Stage', type: 'string', example: 'Qualified' },
+    { field: 'company', label: 'Company', type: 'string', example: 'Lagos Design Collective' },
+    { field: 'valueMinor', label: 'Deal Value (minor units)', type: 'number', example: '25000000' },
+    { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'NGN' },
+  ],
+  'lead.converted': [
+    { field: 'company', label: 'Company', type: 'string', example: 'Lagos Design Collective' },
+    { field: 'customerName', label: 'Customer Name', type: 'string', example: 'Lagos Design Collective' },
+    { field: 'valueMinor', label: 'Won Value (minor units)', type: 'number', example: '25000000' },
+    { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'NGN' },
+  ],
+  'customer.created': [
+    { field: 'companyName', label: 'Company / Customer Name', type: 'string', example: 'Lagos Design Collective' },
+    { field: 'type', label: 'Customer Type', type: 'enum', options: [{ value: 'company', label: 'Company' }, { value: 'individual', label: 'Individual' }], example: 'company' },
+    { field: 'status', label: 'Customer Status', type: 'enum', options: [{ value: 'active', label: 'Active' }, { value: 'lead', label: 'Lead' }, { value: 'inactive', label: 'Inactive' }], example: 'active' },
+    { field: 'currency', label: 'Default Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'NGN' },
+    { field: 'email', label: 'Customer Email', type: 'string', example: 'finance@lagosdesign.ng' },
+  ],
+  'invoice.created': [
+    { field: 'invoiceNumber', label: 'Invoice Number', type: 'string', example: 'INV-2026-000142' },
+    { field: 'customerName', label: 'Customer Name', type: 'string', example: 'Lagos Design Collective' },
+    { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'NGN' },
+    { field: 'totalMinor', label: 'Total Amount (minor units)', type: 'number', description: 'In kobo/cents (e.g. 100000 = 1,000.00)', example: '85000000' },
+    { field: 'balanceDueMinor', label: 'Balance Due (minor units)', type: 'number', example: '85000000' },
+    { field: 'status', label: 'Invoice Status', type: 'enum', options: [{ value: 'draft', label: 'Draft' }, { value: 'sent', label: 'Sent' }, { value: 'overdue', label: 'Overdue' }, { value: 'paid', label: 'Paid' }], example: 'draft' },
+  ],
+  'invoice.sent': [
+    { field: 'invoiceNumber', label: 'Invoice Number', type: 'string', example: 'INV-2026-000142' },
+    { field: 'customerName', label: 'Customer Name', type: 'string', example: 'Lagos Design Collective' },
+    { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'NGN' },
+    { field: 'totalMinor', label: 'Total Amount (minor units)', type: 'number', example: '85000000' },
+    { field: 'balanceDueMinor', label: 'Balance Due (minor units)', type: 'number', example: '85000000' },
+  ],
+  'invoice.overdue': [
+    { field: 'invoiceNumber', label: 'Invoice Number', type: 'string', example: 'INV-2026-000142' },
+    { field: 'customerName', label: 'Customer Name', type: 'string', example: 'Lagos Design Collective' },
+    { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'NGN' },
+    { field: 'balanceDueMinor', label: 'Overdue Balance (minor units)', type: 'number', example: '85000000' },
+    { field: 'daysOverdue', label: 'Days Overdue', type: 'number', example: '7' },
+    { field: 'reminderCount', label: 'Reminders Sent Count', type: 'number', example: '1' },
+  ],
+  'invoice.paid': [
+    { field: 'invoiceNumber', label: 'Invoice Number', type: 'string', example: 'INV-2026-000142' },
+    { field: 'customerName', label: 'Customer Name', type: 'string', example: 'Lagos Design Collective' },
+    { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'NGN' },
+    { field: 'totalMinor', label: 'Total Paid (minor units)', type: 'number', example: '85000000' },
+    { field: 'paymentMethod', label: 'Payment Method', type: 'string', example: 'paystack' },
+  ],
+  'estimate.accepted': [
+    { field: 'estimateNumber', label: 'Estimate Number', type: 'string', example: 'EST-2026-000018' },
+    { field: 'customerName', label: 'Customer Name', type: 'string', example: 'Lagos Design Collective' },
+    { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'NGN' },
+    { field: 'totalMinor', label: 'Accepted Total (minor units)', type: 'number', example: '45000000' },
+  ],
+  'proposal.accepted': [
+    { field: 'proposalNumber', label: 'Proposal Number', type: 'string', example: 'PRP-2026-000012' },
+    { field: 'title', label: 'Proposal Title', type: 'string', example: 'Brand Identity & Web Platform' },
+    { field: 'customerName', label: 'Customer Name', type: 'string', example: 'Lagos Design Collective' },
+    { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'NGN' },
+    { field: 'totalMinor', label: 'Total Value (minor units)', type: 'number', example: '120000000' },
+  ],
+  'contract.signed': [
+    { field: 'contractNumber', label: 'Contract Number', type: 'string', example: 'CTR-2026-000009' },
+    { field: 'title', label: 'Contract Title', type: 'string', example: 'Annual Retainer MSA' },
+    { field: 'customerName', label: 'Customer Name', type: 'string', example: 'Lagos Design Collective' },
+    { field: 'valueMinor', label: 'Contract Value (minor units)', type: 'number', example: '240000000' },
+    { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'NGN' },
+  ],
+  'project.created': [
+    { field: 'name', label: 'Project Name', type: 'string', example: 'Website Redesign 2026' },
+    { field: 'key', label: 'Project Key', type: 'string', example: 'WEB' },
+    { field: 'customerName', label: 'Customer Name', type: 'string', example: 'Lagos Design Collective' },
+    { field: 'status', label: 'Status', type: 'enum', options: [{ value: 'active', label: 'Active' }, { value: 'on_hold', label: 'On Hold' }, { value: 'completed', label: 'Completed' }], example: 'active' },
+  ],
+  'task.status_changed': [
+    { field: 'title', label: 'Task Title', type: 'string', example: 'Finalize homepage mockups' },
+    { field: 'status', label: 'New Status', type: 'enum', options: [{ value: 'todo', label: 'To Do' }, { value: 'in_progress', label: 'In Progress' }, { value: 'in_review', label: 'In Review' }, { value: 'done', label: 'Done' }], example: 'in_review' },
+    { field: 'priority', label: 'Priority', type: 'enum', options: PRIORITY_OPTIONS, example: 'high' },
+    { field: 'projectName', label: 'Project Name', type: 'string', example: 'Website Redesign' },
+  ],
+  'task.completed': [
+    { field: 'title', label: 'Task Title', type: 'string', example: 'Finalize homepage mockups' },
+    { field: 'priority', label: 'Priority', type: 'enum', options: PRIORITY_OPTIONS, example: 'high' },
+    { field: 'projectName', label: 'Project Name', type: 'string', example: 'Website Redesign' },
+  ],
+  'ticket.created': [
+    { field: 'priority', label: 'Priority', type: 'enum', options: PRIORITY_OPTIONS, example: 'urgent' },
+    { field: 'department', label: 'Department Name', type: 'string', example: 'Technical Support' },
+    { field: 'source', label: 'Ticket Source', type: 'enum', options: TICKET_SOURCE_OPTIONS, example: 'email' },
+    { field: 'status', label: 'Status', type: 'enum', options: TICKET_STATUS_OPTIONS, example: 'open' },
+    { field: 'subject', label: 'Subject Line', type: 'string', example: 'Production server outage' },
+    { field: 'customerName', label: 'Customer Name', type: 'string', example: 'Lagos Design Collective' },
+    { field: 'slaTierName', label: 'SLA Tier Name', type: 'string', example: 'Enterprise 24x7' },
+  ],
+  'ticket.replied': [
+    { field: 'priority', label: 'Priority', type: 'enum', options: PRIORITY_OPTIONS, example: 'high' },
+    { field: 'department', label: 'Department Name', type: 'string', example: 'General Support' },
+    { field: 'authorType', label: 'Reply Author', type: 'enum', options: [{ value: 'client', label: 'Client' }, { value: 'staff', label: 'Staff Agent' }], example: 'client' },
+    { field: 'isInternal', label: 'Internal Note?', type: 'boolean', options: [{ value: 'true', label: 'Yes (Internal)' }, { value: 'false', label: 'No (Public)' }], example: 'false' },
+    { field: 'status', label: 'Ticket Status', type: 'enum', options: TICKET_STATUS_OPTIONS, example: 'open' },
+    { field: 'customerName', label: 'Customer Name', type: 'string', example: 'Lagos Design Collective' },
+  ],
+  'ticket.sla_breached': [
+    { field: 'priority', label: 'Priority', type: 'enum', options: PRIORITY_OPTIONS, example: 'urgent' },
+    { field: 'department', label: 'Department Name', type: 'string', example: 'Technical Support' },
+    { field: 'slaTierName', label: 'SLA Tier Name', type: 'string', example: 'Enterprise 24x7' },
+    { field: 'customerName', label: 'Customer Name', type: 'string', example: 'Lagos Design Collective' },
+    { field: 'subject', label: 'Subject Line', type: 'string', example: 'Production server outage' },
+  ],
+  'expense.submitted': [
+    { field: 'title', label: 'Expense Title', type: 'string', example: 'Cloud Infrastructure Hosting' },
+    { field: 'vendor', label: 'Vendor Name', type: 'string', example: 'Amazon Web Services' },
+    { field: 'amountMinor', label: 'Amount (minor units)', type: 'number', description: 'In kobo/cents (e.g. 100000 = 1,000.00)', example: '150000' },
+    { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'USD' },
+    { field: 'billable', label: 'Billable to Client?', type: 'boolean', options: [{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }], example: 'true' },
+    { field: 'categoryName', label: 'Category', type: 'string', example: 'Software & Hosting' },
+  ],
+  'expense.approved': [
+    { field: 'title', label: 'Expense Title', type: 'string', example: 'Cloud Infrastructure Hosting' },
+    { field: 'vendor', label: 'Vendor Name', type: 'string', example: 'Amazon Web Services' },
+    { field: 'amountMinor', label: 'Amount (minor units)', type: 'number', example: '150000' },
+    { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'USD' },
+    { field: 'billable', label: 'Billable to Client?', type: 'boolean', options: [{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }], example: 'true' },
+  ],
+};
+
+export function getSamplePayloadForTrigger(trigger: AutomationTrigger): Record<string, unknown> {
+  const fields = AUTOMATION_TRIGGER_FIELDS[trigger] ?? [];
+  const sample: Record<string, unknown> = { trigger };
+  for (const spec of fields) {
+    if (spec.example === undefined) continue;
+    if (spec.type === 'number') sample[spec.field] = Number(spec.example);
+    else if (spec.type === 'boolean') sample[spec.field] = spec.example === 'true';
+    else sample[spec.field] = spec.example;
+  }
+  return sample;
+}
 
 export const AUTOMATION_ACTION_TYPES = [
   'notify_staff',
@@ -62,7 +292,7 @@ export type AutomationActionType = (typeof AUTOMATION_ACTION_TYPES)[number];
 export const automationConditionSchema = z.object({
   field: z.string().trim().min(1).max(80),
   operator: z.enum(AUTOMATION_CONDITION_OPERATORS).default('equals'),
-  value: z.string().max(300),
+  value: z.string().max(300).default(''),
 });
 export type AutomationCondition = z.infer<typeof automationConditionSchema>;
 
@@ -76,6 +306,7 @@ export const createAutomationRuleSchema = z.object({
   name: z.string().trim().min(2, 'Rule name is required').max(140),
   description: z.string().max(500).optional().default(''),
   trigger: z.enum(AUTOMATION_TRIGGERS),
+  conditionLogic: z.enum(AUTOMATION_CONDITION_LOGICS).optional().default('all'),
   conditions: z.array(automationConditionSchema).optional().default([]),
   actions: z.array(automationActionSchema).min(1, 'At least one action is required'),
   isActive: z.boolean().optional().default(true),
@@ -88,6 +319,7 @@ export interface AutomationRuleDto {
   name: string;
   description: string;
   trigger: AutomationTrigger;
+  conditionLogic: AutomationConditionLogic;
   conditions: AutomationCondition[];
   actions: AutomationAction[];
   isActive: boolean;
@@ -239,45 +471,102 @@ function readPath(obj: Record<string, unknown>, path: string): unknown {
   return path.split('.').reduce<unknown>((cur, seg) => (cur && typeof cur === 'object' ? (cur as Record<string, unknown>)[seg] : undefined), obj);
 }
 
-export function evaluateAutomationConditions(conditions: AutomationCondition[], payload: Record<string, unknown>): boolean {
-  for (const cond of conditions) {
-    const raw = readPath(payload, cond.field);
-    const actualStr = raw === undefined || raw === null ? '' : String(raw).toLowerCase();
-    const expectedStr = cond.value.toLowerCase();
-    const actualNum = Number(raw);
-    const expectedNum = Number(cond.value);
+export interface ConditionEvaluationDetail {
+  field: string;
+  operator: AutomationConditionOperator;
+  expected: string;
+  actual: unknown;
+  passed: boolean;
+}
 
-    switch (cond.operator) {
-      case 'equals':
-        if (actualStr !== expectedStr) return false;
-        break;
-      case 'not_equals':
-        if (actualStr === expectedStr) return false;
-        break;
-      case 'contains':
-        if (!actualStr.includes(expectedStr)) return false;
-        break;
-      case 'gt':
-        if (!Number.isFinite(actualNum) || !Number.isFinite(expectedNum) || !(actualNum > expectedNum)) return false;
-        break;
-      case 'gte':
-        if (!Number.isFinite(actualNum) || !Number.isFinite(expectedNum) || !(actualNum >= expectedNum)) return false;
-        break;
-      case 'lt':
-        if (!Number.isFinite(actualNum) || !Number.isFinite(expectedNum) || !(actualNum < expectedNum)) return false;
-        break;
-      case 'lte':
-        if (!Number.isFinite(actualNum) || !Number.isFinite(expectedNum) || !(actualNum <= expectedNum)) return false;
-        break;
-      case 'in': {
-        const list = expectedStr
-          .split(',')
-          .map(s => s.trim())
-          .filter(Boolean);
-        if (!list.includes(actualStr)) return false;
-        break;
-      }
+function evaluateSingleCondition(cond: AutomationCondition, payload: Record<string, unknown>): ConditionEvaluationDetail {
+  const raw = readPath(payload, cond.field);
+  const isMissing = raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '');
+  const actualStr = raw === undefined || raw === null ? '' : String(raw).trim().toLowerCase();
+  const expectedStr = (cond.value ?? '').trim().toLowerCase();
+  const actualNum = isMissing ? Number.NaN : Number(raw);
+  const expectedNum = cond.value.trim() === '' ? Number.NaN : Number(cond.value);
+
+  let passed = false;
+  switch (cond.operator) {
+    case 'equals':
+      passed = actualStr === expectedStr;
+      break;
+    case 'not_equals':
+      passed = actualStr !== expectedStr;
+      break;
+    case 'contains':
+      passed = actualStr.includes(expectedStr);
+      break;
+    case 'not_contains':
+      passed = !actualStr.includes(expectedStr);
+      break;
+    case 'starts_with':
+      passed = actualStr.startsWith(expectedStr);
+      break;
+    case 'ends_with':
+      passed = actualStr.endsWith(expectedStr);
+      break;
+    case 'gt':
+      passed = Number.isFinite(actualNum) && Number.isFinite(expectedNum) && actualNum > expectedNum;
+      break;
+    case 'gte':
+      passed = Number.isFinite(actualNum) && Number.isFinite(expectedNum) && actualNum >= expectedNum;
+      break;
+    case 'lt':
+      passed = Number.isFinite(actualNum) && Number.isFinite(expectedNum) && actualNum < expectedNum;
+      break;
+    case 'lte':
+      passed = Number.isFinite(actualNum) && Number.isFinite(expectedNum) && actualNum <= expectedNum;
+      break;
+    case 'in': {
+      const list = expectedStr
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
+      passed = list.includes(actualStr);
+      break;
     }
+    case 'not_in': {
+      const list = expectedStr
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
+      passed = !list.includes(actualStr);
+      break;
+    }
+    case 'is_empty':
+      passed = isMissing;
+      break;
+    case 'is_not_empty':
+      passed = !isMissing;
+      break;
   }
-  return true;
+
+  return {
+    field: cond.field,
+    operator: cond.operator,
+    expected: cond.value,
+    actual: raw ?? null,
+    passed,
+  };
+}
+
+export function evaluateAutomationConditionsDetailed(
+  conditions: AutomationCondition[],
+  payload: Record<string, unknown>,
+  logic: AutomationConditionLogic = 'all',
+): { matched: boolean; results: ConditionEvaluationDetail[] } {
+  if (!conditions.length) return { matched: true, results: [] };
+  const results = conditions.map(cond => evaluateSingleCondition(cond, payload));
+  const matched = logic === 'any' ? results.some(r => r.passed) : results.every(r => r.passed);
+  return { matched, results };
+}
+
+export function evaluateAutomationConditions(
+  conditions: AutomationCondition[],
+  payload: Record<string, unknown>,
+  logic: AutomationConditionLogic = 'all',
+): boolean {
+  return evaluateAutomationConditionsDetailed(conditions, payload, logic).matched;
 }

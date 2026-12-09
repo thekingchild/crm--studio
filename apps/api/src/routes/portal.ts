@@ -6,6 +6,7 @@ import {
   createPortalTicketReplySchema,
   createPortalTicketSchema,
   createProjectDiscussionSchema,
+  impersonatePortalSchema,
   normalizeProjectPortalVisibility,
   portalLoginSchema,
   portalMagicLinkRequestSchema,
@@ -20,6 +21,7 @@ import { createRequireAuth, extractSessionToken, requirePermission, type AuthCon
 import { extractTrustedClientIp } from '../middleware/security.js';
 import type { AuthService } from '../services/auth-service.js';
 import { EngagementError, type EngagementStore } from '../services/engagement-store.js';
+import type { PlatformStore } from '../services/platform-store.js';
 import type { PmStore } from '../services/pm-store.js';
 import { PORTAL_SESSION_COOKIE_NAME, type PortalService } from '../services/portal-service.js';
 import { SecurityAccessError, type SecurityAccessService } from '../services/security-access-service.js';
@@ -57,13 +59,13 @@ function createRequirePortalAuth(portalService: PortalService) {
   });
 }
 
-function setPortalCookie(c: Context, token: string, env: Env) {
+function setPortalCookie(c: Context, token: string, env: Env, maxAgeSeconds = 60 * 60 * 24 * 14) {
   setCookie(c, PORTAL_SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'Lax',
     secure: env.NODE_ENV === 'production',
     path: '/',
-    maxAge: 60 * 60 * 24 * 14,
+    maxAge: maxAgeSeconds,
   });
 }
 
@@ -74,6 +76,7 @@ export function createStaffPortalManagementRoutes(
   engagementStore: EngagementStore,
   pmStore: PmStore,
   env: Env,
+  platformStore?: PlatformStore,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
@@ -95,6 +98,90 @@ export function createStaffPortalManagementRoutes(
     try {
       const result = await portalService.generateMagicLinkForContact(auth.workspace.id, c.req.param('id'), env.APP_URL);
       return c.json(result, 201);
+    } catch (err) {
+      return handlePortalError(c, err);
+    }
+  });
+
+  // Privileged Admin Customer Portal Impersonation (audited, short-lived, preserves staff session)
+  router.post('/contacts/:id/portal/impersonate', requirePermission('customers:impersonate'), async c => {
+    if (c.get('actorType') !== 'user') {
+      return c.json({ error: 'Impersonation is only allowed for interactive administrator sessions.', code: 'FORBIDDEN_ACTOR' }, 403);
+    }
+    const parsed = impersonatePortalSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid impersonation request' }, 400);
+    const auth = c.get('auth');
+    try {
+      const ipAddress = getClientIp(c);
+      const { token, session, ttlSeconds } = await portalService.startImpersonation(
+        auth.workspace.id,
+        c.req.param('id'),
+        { id: auth.user.id, name: auth.user.name, email: auth.user.email },
+        { reason: parsed.data.reason, ipAddress, userAgent: c.req.header('user-agent') },
+      );
+      setPortalCookie(c, token, env, ttlSeconds);
+      await platformStore?.recordAuditLog({
+        workspaceId: auth.workspace.id,
+        actorType: 'user',
+        actorId: auth.user.id,
+        verb: 'portal.impersonation_started',
+        entityType: 'contact',
+        entityId: session.contact.id,
+        metadataJson: {
+          staffName: auth.user.name,
+          staffEmail: auth.user.email,
+          customerId: session.customer.id,
+          customerName: session.customer.companyName,
+          contactName: session.contact.fullName,
+          contactEmail: session.contact.email,
+          reason: parsed.data.reason || '',
+          ipAddress: ipAddress ?? null,
+          expiresAt: session.impersonation?.expiresAt ?? null,
+        },
+      });
+      return c.json({ session, portalUrl: '/portal' }, 201);
+    } catch (err) {
+      return handlePortalError(c, err);
+    }
+  });
+
+  router.post('/customers/:id/portal/impersonate', requirePermission('customers:impersonate'), async c => {
+    if (c.get('actorType') !== 'user') {
+      return c.json({ error: 'Impersonation is only allowed for interactive administrator sessions.', code: 'FORBIDDEN_ACTOR' }, 403);
+    }
+    const parsed = impersonatePortalSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid impersonation request' }, 400);
+    const auth = c.get('auth');
+    try {
+      const ipAddress = getClientIp(c);
+      const { token, session, ttlSeconds } = await portalService.startCustomerImpersonation(
+        auth.workspace.id,
+        c.req.param('id'),
+        { id: auth.user.id, name: auth.user.name, email: auth.user.email },
+        { contactId: parsed.data.contactId, reason: parsed.data.reason, ipAddress, userAgent: c.req.header('user-agent') },
+      );
+      setPortalCookie(c, token, env, ttlSeconds);
+      await platformStore?.recordAuditLog({
+        workspaceId: auth.workspace.id,
+        actorType: 'user',
+        actorId: auth.user.id,
+        verb: 'portal.impersonation_started',
+        entityType: 'customer',
+        entityId: session.customer.id,
+        metadataJson: {
+          staffName: auth.user.name,
+          staffEmail: auth.user.email,
+          customerId: session.customer.id,
+          customerName: session.customer.companyName,
+          contactId: session.contact.id,
+          contactName: session.contact.fullName,
+          contactEmail: session.contact.email,
+          reason: parsed.data.reason || '',
+          ipAddress: ipAddress ?? null,
+          expiresAt: session.impersonation?.expiresAt ?? null,
+        },
+      });
+      return c.json({ session, portalUrl: '/portal' }, 201);
     } catch (err) {
       return handlePortalError(c, err);
     }
@@ -138,7 +225,12 @@ export function createStaffPortalManagementRoutes(
 }
 
 /** Client Portal authentication & authenticated portal views (/api/v1/portal/*). */
-export function createPortalRoutes(portalService: PortalService, env: Env, securityService?: SecurityAccessService) {
+export function createPortalRoutes(
+  portalService: PortalService,
+  env: Env,
+  securityService?: SecurityAccessService,
+  platformStore?: PlatformStore,
+) {
   const router = new Hono();
 
   // ---- Portal Auth (unauthenticated) ----
@@ -195,12 +287,33 @@ export function createPortalRoutes(portalService: PortalService, env: Env, secur
     }
   });
 
-  router.post('/auth/logout', async c => {
+  const endPortalSession = async (c: Context) => {
     const token = extractSessionToken(getCookie(c, PORTAL_SESSION_COOKIE_NAME), c.req.header('authorization'));
-    if (token) await portalService.logout(token);
+    const ended = token ? await portalService.logout(token) : null;
     deleteCookie(c, PORTAL_SESSION_COOKIE_NAME, { path: '/' });
-    return c.json({ ok: true });
-  });
+    if (ended?.impersonatedByUserId) {
+      await platformStore?.recordAuditLog({
+        workspaceId: ended.workspaceId,
+        actorType: 'user',
+        actorId: ended.impersonatedByUserId,
+        verb: 'portal.impersonation_ended',
+        entityType: 'customer',
+        entityId: ended.customerId,
+        metadataJson: {
+          contactId: ended.contactId,
+          staffEmail: ended.impersonatedByEmail ?? null,
+        },
+      });
+    }
+    return c.json({
+      ok: true,
+      wasImpersonating: Boolean(ended?.impersonatedByUserId),
+      returnUrl: ended?.impersonatedByUserId ? `/customers/${ended.customerId}` : '/portal',
+    });
+  };
+
+  router.post('/auth/logout', endPortalSession);
+  router.post('/impersonation/exit', endPortalSession);
 
   // ---- Authenticated Portal Routes ----
   const authed = new Hono<{ Variables: PortalContextVariables }>();
@@ -323,6 +436,15 @@ export function createPortalRoutes(portalService: PortalService, env: Env, secur
     }
   });
 
+  authed.get('/departments', async c => {
+    try {
+      const departments = await portalService.listPublicDepartments(c.get('portal'));
+      return c.json({ departments });
+    } catch (err) {
+      return handlePortalError(c, err);
+    }
+  });
+
   authed.get('/tickets', async c => {
     try {
       const tickets = await portalService.listTickets(c.get('portal'));
@@ -347,7 +469,7 @@ export function createPortalRoutes(portalService: PortalService, env: Env, secur
     const parsed = createPortalTicketReplySchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid reply' }, 400);
     try {
-      const reply = await portalService.replyTicket(c.get('portal'), c.req.param('id'), parsed.data.body);
+      const reply = await portalService.replyTicket(c.get('portal'), c.req.param('id'), parsed.data.body, parsed.data.bodyHtml);
       return c.json({ reply }, 201);
     } catch (err) {
       return handlePortalError(c, err);

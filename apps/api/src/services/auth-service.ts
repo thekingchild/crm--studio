@@ -21,6 +21,7 @@ import {
   verifyPassword,
   verifyTotpCodeWithStep,
 } from '../lib/crypto.js';
+import { sanitizeHtml } from '../lib/sanitize.js';
 import type { AuthStore } from './auth-store.js';
 
 export interface ActiveSessionSummary {
@@ -425,6 +426,8 @@ export class AuthService {
         weekStartsOn?: UserPreferencesDto['weekStartsOn'];
         bio?: string;
         phone?: string;
+        helpdeskSignatureHtml?: string;
+        helpdeskSignatureAutoInsert?: boolean;
         notifications?: Partial<UserPreferencesDto['notifications']>;
         dashboardWidgets?: Partial<UserPreferencesDto['dashboardWidgets']>;
       };
@@ -434,10 +437,17 @@ export class AuthService {
     if (!user) throw new AuthError(404, 'USER_NOT_FOUND', 'User not found.');
 
     const currentPrefs = normalizeUserPreferences(user.prefsJson);
+    const sanitizedSig =
+      patch.prefs?.helpdeskSignatureHtml !== undefined
+        ? patch.prefs.helpdeskSignatureHtml.trim()
+          ? sanitizeHtml(patch.prefs.helpdeskSignatureHtml)
+          : ''
+        : undefined;
     const nextPrefs: UserPreferencesDto = patch.prefs
       ? normalizeUserPreferences({
           ...currentPrefs,
           ...patch.prefs,
+          ...(sanitizedSig !== undefined ? { helpdeskSignatureHtml: sanitizedSig } : {}),
           notifications: {
             ...currentPrefs.notifications,
             ...(patch.prefs.notifications ?? {}),

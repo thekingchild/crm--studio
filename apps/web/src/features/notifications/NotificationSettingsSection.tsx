@@ -3,12 +3,16 @@ import { Check, CheckCheck, Copy, Eye, FileText, Mail, MessageCircle, Monitor, P
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   EMAIL_PROVIDERS,
+  NOTIFICATION_EVENT_TYPES,
   NOTIFICATION_MERGE_VARIABLES,
   type EmailProviderConfigDto,
   type EmailProviderType,
   type NotificationChannel,
   type NotificationDeliveryLogDto,
+  type NotificationEventType,
+  type NotificationPolicyDto,
   type NotificationTemplateDto,
+  type NotificationUsageStatsDto,
   type WhatsappConfigDto,
 } from '@crm-studio/shared';
 import { useToast } from '../../components/ui.js';
@@ -26,8 +30,30 @@ function statusBadgeClass(status: NotificationDeliveryLogDto['status']): string 
   if (status === 'read' || status === 'delivered') return 'green';
   if (status === 'sent') return 'blue';
   if (status === 'failed') return 'red';
+  if (status === 'throttled' || status === 'skipped') return 'amber';
   return 'amber';
 }
+
+const EVENT_LABELS: Record<NotificationEventType, string> = {
+  'invoice.sent': 'Invoice Issued',
+  'invoice.upcoming': 'Invoice Due Soon Reminder',
+  'invoice.overdue': 'Invoice Overdue Reminder',
+  'estimate.sent': 'Estimate Sent',
+  'proposal.sent': 'Proposal Sent',
+  'credit_note.sent': 'Credit Note Issued',
+  'contract.sent': 'Contract for E-Signature',
+  'payment.receipt': 'Payment Receipt',
+  'ticket.created': 'Ticket Created',
+  'ticket.replied': 'Ticket Reply',
+  'ticket.sla_warning': 'Ticket SLA Warning',
+  'ticket.sla_breached': 'Ticket SLA Breached',
+  'portal.magic_link': 'Portal Magic Link',
+  'auth.password_reset': 'Password Reset',
+  'auth.staff_invite': 'Staff Invite',
+  'contract.renewal_alert': 'Contract Renewal Alert',
+  'expense.approved': 'Expense Approved',
+  custom: 'Custom / Automation',
+};
 
 export function NotificationSettingsSection() {
   const { can } = useAuth();
@@ -35,7 +61,54 @@ export function NotificationSettingsSection() {
   const { toast } = useToast();
   const qc = useQueryClient();
 
-  const [tab, setTab] = useState<'email' | 'whatsapp' | 'templates' | 'logs'>('email');
+  const [tab, setTab] = useState<'email' | 'whatsapp' | 'limits' | 'templates' | 'logs'>('email');
+
+  const usageQuery = useQuery({
+    queryKey: ['notifications', 'usage'],
+    queryFn: () => apiFetch<{ usage: NotificationUsageStatsDto }>('/api/v1/notifications/usage'),
+    enabled: canManage,
+  });
+
+  const [policyForm, setPolicyForm] = useState<NotificationPolicyDto | null>(null);
+  const [upcomingDaysStr, setUpcomingDaysStr] = useState('3');
+  const [overdueDaysStr, setOverdueDaysStr] = useState('1, 7, 14, 30');
+
+  useEffect(() => {
+    const p = usageQuery.data?.usage?.policy;
+    if (!p) return;
+    setPolicyForm(p);
+    setUpcomingDaysStr(p.upcomingInvoiceDaysBefore.join(', '));
+    setOverdueDaysStr(p.overdueReminderDaysAfter.join(', '));
+  }, [usageQuery.data?.usage?.policy]);
+
+  const savePolicyMut = useMutation({
+    mutationFn: async () => {
+      if (!policyForm) return;
+      const parseDayList = (s: string, min: number, max: number) =>
+        Array.from(
+          new Set(
+            s
+              .split(',')
+              .map(x => Number(x.trim()))
+              .filter(n => Number.isFinite(n) && n >= min && n <= max)
+              .map(n => Math.round(n)),
+          ),
+        ).sort((a, b) => a - b);
+      return apiFetch<{ policy: NotificationPolicyDto }>('/api/v1/notifications/policy', {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...policyForm,
+          upcomingInvoiceDaysBefore: parseDayList(upcomingDaysStr, 1, 60),
+          overdueReminderDaysAfter: parseDayList(overdueDaysStr, 1, 365),
+        }),
+      });
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['notifications', 'usage'] });
+      toast('Notification limits & WhatsApp cost controls saved');
+    },
+    onError: (err: Error) => toast(err.message),
+  });
 
   const emailQuery = useQuery({
     queryKey: ['notifications', 'email-config'],
@@ -323,6 +396,11 @@ export function NotificationSettingsSection() {
         <button type="button" className={`tab ${tab === 'whatsapp' ? 'on' : ''}`} onClick={() => setTab('whatsapp')}>
           <MessageCircle size={14} /> Meta WhatsApp API
         </button>
+        {canManage && (
+          <button type="button" className={`tab ${tab === 'limits' ? 'on' : ''}`} onClick={() => setTab('limits')}>
+            <ShieldCheck size={14} /> Limits &amp; Anti-Spam
+          </button>
+        )}
         <button type="button" className={`tab ${tab === 'templates' ? 'on' : ''}`} onClick={() => setTab('templates')}>
           <FileText size={14} /> Templates &amp; Preview ({templates.length})
         </button>
@@ -910,6 +988,376 @@ export function NotificationSettingsSection() {
         </div>
       )}
 
+      {tab === 'limits' && policyForm && (
+        <div className="col" style={{ gap: 14 }}>
+          {/* Live Usage & Cost Protection Meters */}
+          {usageQuery.data?.usage && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10 }}>
+              <div className="panel" style={{ padding: 14 }}>
+                <div className="faint" style={{ fontSize: 11.5 }}>Email Sent (Last Hour)</div>
+                <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+                  {usageQuery.data.usage.emailSentLastHour} <span className="faint" style={{ fontSize: 12 }}>/ {policyForm.emailMaxPerWorkspacePerHour}</span>
+                </div>
+                <div className="faint" style={{ fontSize: 11 }}>{usageQuery.data.usage.emailSentToday} sent today</div>
+              </div>
+              <div className="panel" style={{ padding: 14 }}>
+                <div className="faint" style={{ fontSize: 11.5 }}>WhatsApp API (Today)</div>
+                <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+                  {usageQuery.data.usage.whatsappSentToday} <span className="faint" style={{ fontSize: 12 }}>/ {policyForm.whatsappMaxPerWorkspacePerDay}</span>
+                </div>
+                <div className="faint" style={{ fontSize: 11 }}>Daily workspace safety cap</div>
+              </div>
+              <div className="panel" style={{ padding: 14 }}>
+                <div className="faint" style={{ fontSize: 11.5 }}>WhatsApp API (This Month)</div>
+                <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: usageQuery.data.usage.whatsappSentThisMonth >= policyForm.whatsappMaxPerWorkspacePerMonth * 0.85 ? 'var(--amber)' : 'var(--text)' }}>
+                  {usageQuery.data.usage.whatsappSentThisMonth} <span className="faint" style={{ fontSize: 12 }}>/ {policyForm.whatsappMaxPerWorkspacePerMonth}</span>
+                </div>
+                <div className="faint" style={{ fontSize: 11 }}>Monthly API budget cap</div>
+              </div>
+              <div className="panel" style={{ padding: 14 }}>
+                <div className="faint" style={{ fontSize: 11.5 }}>Blocked / Throttled</div>
+                <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>
+                  {usageQuery.data.usage.throttledThisMonth}
+                </div>
+                <div className="faint" style={{ fontSize: 11 }}>{usageQuery.data.usage.throttledLast24h} prevented in last 24h</div>
+              </div>
+            </div>
+          )}
+
+          {/* Billing & Transaction Reminder Regulation */}
+          <div className="panel" style={{ padding: 16 }}>
+            <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 4 }}>Billing &amp; Transaction Reminder Cadence</div>
+            <p className="faint" style={{ fontSize: 12, marginTop: 0, marginBottom: 12 }}>
+              Control exactly how often invoices and contract renewals trigger automated reminders so customers never receive spam or duplicate follow-ups.
+            </p>
+            <div className="grid2" style={{ gap: 12 }}>
+              <div className="field">
+                <label className="label">Max Automated Reminders per Invoice (hard cap)</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={20}
+                  value={policyForm.maxRemindersPerInvoice}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, maxRemindersPerInvoice: Number(e.target.value) } : p))}
+                />
+              </div>
+              <div className="field">
+                <label className="label">Minimum Days Between Reminders (same invoice)</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  max={90}
+                  value={policyForm.minDaysBetweenInvoiceReminders}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, minDaysBetweenInvoiceReminders: Number(e.target.value) } : p))}
+                />
+              </div>
+              <div className="field">
+                <label className="label">Overdue Reminder Schedule (days after due date, comma-separated)</label>
+                <input className="input" value={overdueDaysStr} onChange={e => setOverdueDaysStr(e.target.value)} placeholder="1, 7, 14, 30" />
+              </div>
+              <div className="field">
+                <label className="label">Upcoming Due Reminder Schedule (days before due date)</label>
+                <input className="input" value={upcomingDaysStr} onChange={e => setUpcomingDaysStr(e.target.value)} placeholder="3, 7" />
+              </div>
+              <div className="field">
+                <label className="label">Manual Document Re-Send Cooldown (minutes)</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={1440}
+                  value={policyForm.documentSendCooldownMinutes}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, documentSendCooldownMinutes: Number(e.target.value) } : p))}
+                />
+              </div>
+              <div className="field">
+                <label className="label">Max Contract Renewal Reminders</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={10}
+                  value={policyForm.maxContractRenewalReminders}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, maxContractRenewalReminders: Number(e.target.value) } : p))}
+                />
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', marginTop: 12 }}>
+              <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={policyForm.overdueInvoiceRemindersEnabled}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, overdueInvoiceRemindersEnabled: e.target.checked } : p))}
+                />
+                Enable Automated Overdue Reminders
+              </label>
+              <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={policyForm.upcomingInvoiceRemindersEnabled}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, upcomingInvoiceRemindersEnabled: e.target.checked } : p))}
+                />
+                Enable Upcoming Pre-Due Reminders
+              </label>
+              <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={policyForm.respectContactOptIn}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, respectContactOptIn: e.target.checked } : p))}
+                />
+                Strictly Respect Contact Email / WhatsApp Opt-In Preferences
+              </label>
+            </div>
+
+            <div style={{ marginTop: 12 }}>
+              <div className="label" style={{ marginBottom: 6 }}>Channels Permitted for Automated Billing Reminders</div>
+              <div className="row" style={{ gap: 14 }}>
+                {(['email', 'whatsapp'] as NotificationChannel[]).map(ch => {
+                  const active = policyForm.invoiceReminderChannels.includes(ch);
+                  return (
+                    <label key={ch} className="row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={active}
+                        onChange={e =>
+                          setPolicyForm(p => {
+                            if (!p) return p;
+                            const next = e.target.checked
+                              ? Array.from(new Set([...p.invoiceReminderChannels, ch]))
+                              : p.invoiceReminderChannels.filter(x => x !== ch);
+                            return { ...p, invoiceReminderChannels: next };
+                          })
+                        }
+                      />
+                      {ch === 'email' ? 'Email (Low cost)' : 'WhatsApp Cloud API (Per-conversation Meta fee)'}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* WhatsApp API Cost & Spam Protection */}
+          <div className="panel" style={{ padding: 16 }}>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>WhatsApp API Cost Caps &amp; Anti-Spam Limits</div>
+                <div className="faint" style={{ fontSize: 12 }}>
+                  Protect your Meta WhatsApp Business quality rating from spam reports and enforce strict monthly API spend caps.
+                </div>
+              </div>
+              <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={policyForm.whatsappEnabled}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, whatsappEnabled: e.target.checked } : p))}
+                />
+                Allow WhatsApp Sends
+              </label>
+            </div>
+
+            <div className="grid3" style={{ gap: 10 }}>
+              <div className="field">
+                <label className="label">Max per Recipient / Day</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={policyForm.whatsappMaxPerRecipientPerDay}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, whatsappMaxPerRecipientPerDay: Number(e.target.value) } : p))}
+                />
+              </div>
+              <div className="field">
+                <label className="label">Max per Recipient / Week</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={200}
+                  value={policyForm.whatsappMaxPerRecipientPerWeek}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, whatsappMaxPerRecipientPerWeek: Number(e.target.value) } : p))}
+                />
+              </div>
+              <div className="field">
+                <label className="label">Cooldown Same Event (min)</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={43200}
+                  value={policyForm.whatsappCooldownMinutesSameEvent}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, whatsappCooldownMinutesSameEvent: Number(e.target.value) } : p))}
+                />
+              </div>
+              <div className="field">
+                <label className="label">Workspace Daily Cap</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={50000}
+                  value={policyForm.whatsappMaxPerWorkspacePerDay}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, whatsappMaxPerWorkspacePerDay: Number(e.target.value) } : p))}
+                />
+              </div>
+              <div className="field">
+                <label className="label">Workspace Monthly Cap (API Budget)</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={1000000}
+                  value={policyForm.whatsappMaxPerWorkspacePerMonth}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, whatsappMaxPerWorkspacePerMonth: Number(e.target.value) } : p))}
+                />
+              </div>
+            </div>
+
+            <div style={{ marginTop: 12 }}>
+              <div className="label" style={{ marginBottom: 6 }}>Events Permitted on WhatsApp (uncheck low-priority events to cut API costs)</div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 6 }}>
+                {NOTIFICATION_EVENT_TYPES.filter(e => !e.startsWith('auth.') && e !== 'portal.magic_link').map(ev => {
+                  const checked = policyForm.whatsappAllowedEventTypes.includes(ev);
+                  return (
+                    <label
+                      key={ev}
+                      className="row"
+                      style={{
+                        gap: 6,
+                        fontSize: 12,
+                        padding: '5px 8px',
+                        borderRadius: 6,
+                        background: checked ? 'rgba(22, 163, 74, 0.08)' : 'var(--surface-2)',
+                        border: '1px solid var(--border)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={e =>
+                          setPolicyForm(p => {
+                            if (!p) return p;
+                            const next = e.target.checked
+                              ? Array.from(new Set([...p.whatsappAllowedEventTypes, ev]))
+                              : p.whatsappAllowedEventTypes.filter(x => x !== ev);
+                            return { ...p, whatsappAllowedEventTypes: next };
+                          })
+                        }
+                      />
+                      <span>{EVENT_LABELS[ev]}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Email Rate Limits & Quiet Hours */}
+          <div className="panel" style={{ padding: 16 }}>
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+              <div style={{ fontWeight: 600, fontSize: 14 }}>Email Anti-Spam Caps &amp; Automated Reminder Quiet Hours</div>
+              <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={policyForm.emailEnabled}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, emailEnabled: e.target.checked } : p))}
+                />
+                Allow Email Sends
+              </label>
+            </div>
+            <div className="grid3" style={{ gap: 10 }}>
+              <div className="field">
+                <label className="label">Email Max per Recipient / Day</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={policyForm.emailMaxPerRecipientPerDay}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, emailMaxPerRecipientPerDay: Number(e.target.value) } : p))}
+                />
+              </div>
+              <div className="field">
+                <label className="label">Email Workspace Cap / Hour</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  max={10000}
+                  value={policyForm.emailMaxPerWorkspacePerHour}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, emailMaxPerWorkspacePerHour: Number(e.target.value) } : p))}
+                />
+              </div>
+              <div className="field">
+                <label className="label">Same-Event Cooldown (min)</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={10080}
+                  value={policyForm.emailCooldownMinutesSameEvent}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, emailCooldownMinutesSameEvent: Number(e.target.value) } : p))}
+                />
+              </div>
+            </div>
+
+            <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+              <label className="row" style={{ gap: 6, fontSize: 12.5, fontWeight: 600, marginBottom: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={policyForm.quietHoursEnabled}
+                  onChange={e => setPolicyForm(p => (p ? { ...p, quietHoursEnabled: e.target.checked } : p))}
+                />
+                Enable Quiet Hours for Automated Reminders (transactional receipts &amp; password resets always deliver)
+              </label>
+              {policyForm.quietHoursEnabled && (
+                <div className="grid3" style={{ gap: 10 }}>
+                  <div className="field">
+                    <label className="label">Quiet Start (HH:mm)</label>
+                    <input
+                      className="input"
+                      type="time"
+                      value={policyForm.quietHoursStart}
+                      onChange={e => setPolicyForm(p => (p ? { ...p, quietHoursStart: e.target.value } : p))}
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="label">Quiet End (HH:mm)</label>
+                    <input
+                      className="input"
+                      type="time"
+                      value={policyForm.quietHoursEnd}
+                      onChange={e => setPolicyForm(p => (p ? { ...p, quietHoursEnd: e.target.value } : p))}
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="label">Timezone</label>
+                    <input
+                      className="input"
+                      value={policyForm.quietHoursTimezone}
+                      onChange={e => setPolicyForm(p => (p ? { ...p, quietHoursTimezone: e.target.value } : p))}
+                      placeholder="Africa/Lagos or UTC"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="row" style={{ marginTop: 14 }}>
+              <span className="sp" />
+              <button type="button" className="btn btn-primary btn-sm" disabled={savePolicyMut.isPending} onClick={() => savePolicyMut.mutate()}>
+                <Check size={14} /> {savePolicyMut.isPending ? 'Saving…' : 'Save Notification Limits'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {tab === 'logs' && (
         <div className="col" style={{ gap: 10 }}>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -925,6 +1373,8 @@ export function NotificationSettingsSection() {
               <option value="delivered">Delivered</option>
               <option value="read">Read</option>
               <option value="failed">Failed</option>
+              <option value="throttled">Throttled (Rate/Budget Cap)</option>
+              <option value="skipped">Skipped (Policy/Opt-Out)</option>
             </select>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => void logsQuery.refetch()}>
               <RefreshCw size={13} /> Refresh

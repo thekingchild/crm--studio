@@ -12,11 +12,15 @@ import {
 import {
   AUTOMATION_PRESETS,
   evaluateAutomationConditions,
+  evaluateAutomationConditionsDetailed,
+  getSamplePayloadForTrigger,
   type AutomationAction,
   type AutomationCondition,
+  type AutomationConditionLogic,
   type AutomationRuleDto,
   type AutomationRunDto,
   type AutomationTrigger,
+  type ConditionEvaluationDetail,
   type PortalTicketPriority,
   type PortalTicketStatus,
   type WebhookEventType,
@@ -30,6 +34,7 @@ export interface CreateAutomationRuleInput {
   name: string;
   description?: string;
   trigger: AutomationTrigger;
+  conditionLogic?: AutomationConditionLogic;
   conditions?: AutomationCondition[];
   actions: AutomationAction[];
   isActive?: boolean;
@@ -64,6 +69,7 @@ function mapRuleRow(r: AutomationRuleRecord): AutomationRuleDto {
     name: r.name,
     description: r.description,
     trigger: r.trigger as AutomationTrigger,
+    conditionLogic: (r.conditionLogic === 'any' ? 'any' : 'all') as AutomationConditionLogic,
     conditions: (r.conditionsJson ?? []) as AutomationCondition[],
     actions: (r.actionsJson ?? []) as AutomationAction[],
     isActive: r.isActive,
@@ -112,6 +118,7 @@ export class MemoryAutomationStore implements AutomationStore {
       name: data.name,
       description: data.description ?? '',
       trigger: data.trigger,
+      conditionLogic: data.conditionLogic ?? 'all',
       conditions: [...(data.conditions ?? [])],
       actions: [...data.actions],
       isActive: data.isActive ?? true,
@@ -133,6 +140,7 @@ export class MemoryAutomationStore implements AutomationStore {
     if (patch.name !== undefined) item.name = patch.name;
     if (patch.description !== undefined) item.description = patch.description;
     if (patch.trigger !== undefined) item.trigger = patch.trigger;
+    if (patch.conditionLogic !== undefined) item.conditionLogic = patch.conditionLogic;
     if (patch.conditions !== undefined) item.conditions = [...patch.conditions];
     if (patch.actions !== undefined) item.actions = [...patch.actions];
     if (patch.isActive !== undefined) item.isActive = patch.isActive;
@@ -224,6 +232,7 @@ export class DrizzleAutomationStore implements AutomationStore {
         name: data.name,
         description: data.description ?? '',
         trigger: data.trigger,
+        conditionLogic: data.conditionLogic ?? 'all',
         conditionsJson: data.conditions ?? [],
         actionsJson: data.actions,
         isActive: data.isActive ?? true,
@@ -237,6 +246,7 @@ export class DrizzleAutomationStore implements AutomationStore {
     if (patch.name !== undefined) setObj.name = patch.name;
     if (patch.description !== undefined) setObj.description = patch.description;
     if (patch.trigger !== undefined) setObj.trigger = patch.trigger;
+    if (patch.conditionLogic !== undefined) setObj.conditionLogic = patch.conditionLogic;
     if (patch.conditions !== undefined) setObj.conditionsJson = patch.conditions;
     if (patch.actions !== undefined) setObj.actionsJson = patch.actions;
     if (patch.isActive !== undefined) setObj.isActive = patch.isActive;
@@ -385,7 +395,12 @@ export class AutomationService {
     return results;
   }
 
-  async testRule(workspaceId: string, ruleId: string, samplePayload: Record<string, unknown> = {}): Promise<AutomationRunDto | null> {
+  async testRule(
+    workspaceId: string,
+    ruleId: string,
+    samplePayload: Record<string, unknown> = {},
+    opts?: { evaluateConditions?: boolean },
+  ): Promise<{ run: AutomationRunDto; conditionEvaluation: { matched: boolean; results: ConditionEvaluationDetail[] } } | null> {
     const rule = await this.store.getRule(workspaceId, ruleId);
     if (!rule) return null;
     const payload = normalizePayloadTokens({
@@ -402,9 +417,12 @@ export class AutomationService {
       vendor: 'Cloud Provider',
       name: 'Ada Lovelace',
       company: 'Analytical Engines Ltd',
+      ...getSamplePayloadForTrigger(rule.trigger),
       ...samplePayload,
     });
-    return this.executeRule(workspaceId, rule, payload, true);
+    const conditionEvaluation = evaluateAutomationConditionsDetailed(rule.conditions, payload, rule.conditionLogic);
+    const run = await this.executeRule(workspaceId, rule, payload, !opts?.evaluateConditions);
+    return { run, conditionEvaluation };
   }
 
   private async executeRule(
@@ -418,7 +436,7 @@ export class AutomationService {
       if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') summary[k] = v;
     }
 
-    if (!forceRun && !evaluateAutomationConditions(rule.conditions, payload)) {
+    if (!forceRun && !evaluateAutomationConditions(rule.conditions, payload, rule.conditionLogic)) {
       return this.store.recordRun(workspaceId, {
         ruleId: rule.id,
         ruleName: rule.name,
@@ -493,7 +511,7 @@ export class AutomationService {
         const subject = interpolateTemplate(String(cfg.subject || `Notification: ${rule.name}`), payload);
         const body = interpolateTemplate(String(cfg.body || `Automated update for ${rule.trigger}.`), payload);
         await this.deps.notificationService.sendTransactionalEmail(workspaceId, {
-          eventType: 'ticket.created',
+          eventType: 'custom',
           to,
           subject,
           html: `<p style="margin:0 0 12px;">${body.replace(/\n/g, '<br />')}</p>`,

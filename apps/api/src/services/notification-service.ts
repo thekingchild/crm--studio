@@ -10,7 +10,9 @@ import {
   type NotificationDeliveryLogDto,
   type NotificationDeliveryStatus,
   type NotificationEventType,
+  type NotificationPolicyDto,
   type NotificationTemplateDto,
+  type NotificationUsageStatsDto,
   type WhatsappConfigDto,
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
@@ -62,6 +64,39 @@ export interface DispatchEventInput {
   attachPdf?: boolean;
   attachment?: EmailAttachment | null;
   pdfLinkUrl?: string | null;
+  fromNameOverride?: string;
+  replyToOverride?: string;
+  inReplyTo?: string;
+  htmlVariableOverrides?: Record<string, string>;
+  bypassThrottle?: boolean;
+}
+
+const CRITICAL_BYPASS_EVENTS = new Set<NotificationEventType>(['auth.password_reset', 'auth.staff_invite', 'portal.magic_link']);
+const AUTOMATED_REMINDER_EVENTS = new Set<NotificationEventType>(['invoice.upcoming', 'invoice.overdue', 'contract.renewal_alert']);
+const DOCUMENT_SEND_EVENTS = new Set<NotificationEventType>(['invoice.sent', 'estimate.sent', 'proposal.sent', 'credit_note.sent', 'contract.sent']);
+const COUNTED_SEND_STATUSES: NotificationDeliveryStatus[] = ['queued', 'sent', 'delivered', 'read'];
+
+function isWithinQuietHours(policy: NotificationPolicyDto, now = new Date()): boolean {
+  if (!policy.quietHoursEnabled) return false;
+  try {
+    const fmt = new Intl.DateTimeFormat('en-GB', {
+      timeZone: policy.quietHoursTimezone || 'UTC',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    const parts = fmt.format(now).split(':');
+    const currentMin = parseInt(parts[0] ?? '0', 10) * 60 + parseInt(parts[1] ?? '0', 10);
+    const [sh, sm] = policy.quietHoursStart.split(':').map(Number);
+    const [eh, em] = policy.quietHoursEnd.split(':').map(Number);
+    const startMin = (sh ?? 21) * 60 + (sm ?? 0);
+    const endMin = (eh ?? 8) * 60 + (em ?? 0);
+    if (startMin === endMin) return false;
+    if (startMin < endMin) return currentMin >= startMin && currentMin < endMin;
+    return currentMin >= startMin || currentMin < endMin;
+  } catch {
+    return false;
+  }
 }
 
 export class NotificationService {
@@ -480,6 +515,197 @@ export class NotificationService {
     return this.store.listDeliveryLogs(workspaceId, filter);
   }
 
+  async getNotificationPolicy(workspaceId: string): Promise<NotificationPolicyDto> {
+    return this.store.getNotificationPolicy(workspaceId);
+  }
+
+  async saveNotificationPolicy(workspaceId: string, patch: Partial<NotificationPolicyDto>): Promise<NotificationPolicyDto> {
+    return this.store.saveNotificationPolicy(workspaceId, patch);
+  }
+
+  async getUsageStats(workspaceId: string): Promise<NotificationUsageStatsDto> {
+    const now = new Date();
+    const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
+    const startOfDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const last24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const [policy, emailSentLastHour, emailSentToday, whatsappSentToday, whatsappSentThisMonth, throttledLast24h, throttledThisMonth] =
+      await Promise.all([
+        this.store.getNotificationPolicy(workspaceId),
+        this.store.countDeliveryLogs(workspaceId, { channel: 'email', statuses: COUNTED_SEND_STATUSES, since: oneHourAgo }),
+        this.store.countDeliveryLogs(workspaceId, { channel: 'email', statuses: COUNTED_SEND_STATUSES, since: startOfDay }),
+        this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses: COUNTED_SEND_STATUSES, since: startOfDay }),
+        this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses: COUNTED_SEND_STATUSES, since: startOfMonth }),
+        this.store.countDeliveryLogs(workspaceId, { statuses: ['throttled', 'skipped'], since: last24h }),
+        this.store.countDeliveryLogs(workspaceId, { statuses: ['throttled', 'skipped'], since: startOfMonth }),
+      ]);
+    return {
+      emailSentLastHour,
+      emailSentToday,
+      whatsappSentToday,
+      whatsappSentThisMonth,
+      throttledLast24h,
+      throttledThisMonth,
+      policy,
+    };
+  }
+
+  private async evaluatePolicyGuard(
+    workspaceId: string,
+    channel: NotificationChannel,
+    recipient: string,
+    input: DispatchEventInput,
+    policy: NotificationPolicyDto,
+  ): Promise<{ blocked: false } | { blocked: true; status: 'throttled' | 'skipped'; reason: string }> {
+    if (input.bypassThrottle || CRITICAL_BYPASS_EVENTS.has(input.eventType)) {
+      return { blocked: false };
+    }
+
+    if (channel === 'email' && !policy.emailEnabled) {
+      return { blocked: true, status: 'skipped', reason: 'Email channel is paused by workspace Notification Limits policy.' };
+    }
+    if (channel === 'whatsapp' && !policy.whatsappEnabled) {
+      return { blocked: true, status: 'skipped', reason: 'WhatsApp channel is paused by workspace Notification Limits policy.' };
+    }
+    if (AUTOMATED_REMINDER_EVENTS.has(input.eventType) && isWithinQuietHours(policy)) {
+      return {
+        blocked: true,
+        status: 'skipped',
+        reason: `Skipped automated reminder during configured Quiet Hours (${policy.quietHoursStart}–${policy.quietHoursEnd} ${policy.quietHoursTimezone}).`,
+      };
+    }
+
+    const now = new Date();
+    const startOfDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+
+    if (channel === 'whatsapp') {
+      if (!policy.whatsappAllowedEventTypes.includes(input.eventType)) {
+        return {
+          blocked: true,
+          status: 'skipped',
+          reason: `Event "${input.eventType}" is restricted from WhatsApp to control WhatsApp API costs.`,
+        };
+      }
+      if (policy.whatsappMaxPerWorkspacePerMonth === 0 || policy.whatsappMaxPerWorkspacePerDay === 0 || policy.whatsappMaxPerRecipientPerDay === 0) {
+        return { blocked: true, status: 'throttled', reason: 'WhatsApp quota is set to 0 in Notification Limits policy.' };
+      }
+      const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+      const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+      const [wsMonth, wsDay, recDay, recWeek] = await Promise.all([
+        this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses: COUNTED_SEND_STATUSES, since: startOfMonth }),
+        this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses: COUNTED_SEND_STATUSES, since: startOfDay }),
+        this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', recipient, statuses: COUNTED_SEND_STATUSES, since: startOfDay }),
+        this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', recipient, statuses: COUNTED_SEND_STATUSES, since: sevenDaysAgo }),
+      ]);
+      if (wsMonth >= policy.whatsappMaxPerWorkspacePerMonth) {
+        return {
+          blocked: true,
+          status: 'throttled',
+          reason: `Workspace monthly WhatsApp API cap reached (${wsMonth}/${policy.whatsappMaxPerWorkspacePerMonth}).`,
+        };
+      }
+      if (wsDay >= policy.whatsappMaxPerWorkspacePerDay) {
+        return {
+          blocked: true,
+          status: 'throttled',
+          reason: `Workspace daily WhatsApp cap reached (${wsDay}/${policy.whatsappMaxPerWorkspacePerDay}).`,
+        };
+      }
+      if (recDay >= policy.whatsappMaxPerRecipientPerDay) {
+        return {
+          blocked: true,
+          status: 'throttled',
+          reason: `Recipient daily WhatsApp limit reached (${recDay}/${policy.whatsappMaxPerRecipientPerDay}) to prevent spam.`,
+        };
+      }
+      if (recWeek >= policy.whatsappMaxPerRecipientPerWeek) {
+        return {
+          blocked: true,
+          status: 'throttled',
+          reason: `Recipient weekly WhatsApp limit reached (${recWeek}/${policy.whatsappMaxPerRecipientPerWeek}) to prevent spam.`,
+        };
+      }
+      if (policy.whatsappCooldownMinutesSameEvent > 0) {
+        const cooldownSince = new Date(now.getTime() - policy.whatsappCooldownMinutesSameEvent * 60_000);
+        const recentSame = await this.store.countDeliveryLogs(workspaceId, {
+          channel: 'whatsapp',
+          recipient,
+          eventType: input.eventType,
+          ...(input.documentId ? { documentId: input.documentId } : {}),
+          statuses: COUNTED_SEND_STATUSES,
+          since: cooldownSince,
+        });
+        if (recentSame > 0) {
+          return {
+            blocked: true,
+            status: 'throttled',
+            reason: `WhatsApp cooldown active (${policy.whatsappCooldownMinutesSameEvent} min between identical "${input.eventType}" sends).`,
+          };
+        }
+      }
+    }
+
+    if (channel === 'email') {
+      const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
+      const [wsHour, recDay] = await Promise.all([
+        this.store.countDeliveryLogs(workspaceId, { channel: 'email', statuses: COUNTED_SEND_STATUSES, since: oneHourAgo }),
+        this.store.countDeliveryLogs(workspaceId, { channel: 'email', recipient, statuses: COUNTED_SEND_STATUSES, since: startOfDay }),
+      ]);
+      if (wsHour >= policy.emailMaxPerWorkspacePerHour) {
+        return {
+          blocked: true,
+          status: 'throttled',
+          reason: `Workspace hourly email limit reached (${wsHour}/${policy.emailMaxPerWorkspacePerHour}).`,
+        };
+      }
+      if (recDay >= policy.emailMaxPerRecipientPerDay) {
+        return {
+          blocked: true,
+          status: 'throttled',
+          reason: `Recipient daily email limit reached (${recDay}/${policy.emailMaxPerRecipientPerDay}) to prevent spam.`,
+        };
+      }
+      if (policy.emailCooldownMinutesSameEvent > 0 && input.documentId) {
+        const cooldownSince = new Date(now.getTime() - policy.emailCooldownMinutesSameEvent * 60_000);
+        const recentSame = await this.store.countDeliveryLogs(workspaceId, {
+          channel: 'email',
+          recipient,
+          eventType: input.eventType,
+          documentId: input.documentId,
+          statuses: COUNTED_SEND_STATUSES,
+          since: cooldownSince,
+        });
+        if (recentSame > 0) {
+          return {
+            blocked: true,
+            status: 'throttled',
+            reason: `Email cooldown active (${policy.emailCooldownMinutesSameEvent} min between duplicate "${input.eventType}" sends).`,
+          };
+        }
+      }
+    }
+
+    if (DOCUMENT_SEND_EVENTS.has(input.eventType) && input.documentId && policy.documentSendCooldownMinutes > 0) {
+      const docSince = new Date(now.getTime() - policy.documentSendCooldownMinutes * 60_000);
+      const recentDoc = await this.store.countDeliveryLogs(workspaceId, {
+        channel,
+        recipient,
+        documentId: input.documentId,
+        statuses: COUNTED_SEND_STATUSES,
+        since: docSince,
+      });
+      if (recentDoc > 0) {
+        return {
+          blocked: true,
+          status: 'throttled',
+          reason: `Document resend cooldown (${policy.documentSendCooldownMinutes} min) prevented duplicate ${channel} delivery.`,
+        };
+      }
+    }
+
+    return { blocked: false };
+  }
+
   private async getDecryptedEmailConfig(workspaceId: string): Promise<DecryptedEmailConfig | null> {
     const row = await this.store.getEmailConfig(workspaceId);
     if (!row) return null;
@@ -519,6 +745,7 @@ export class NotificationService {
 
   async dispatch(input: DispatchEventInput): Promise<NotificationDeliveryLogDto[]> {
     const results: NotificationDeliveryLogDto[] = [];
+    const policy = await this.store.getNotificationPolicy(input.workspaceId);
 
     for (const channel of input.channels) {
       const template = await this.store.getTemplate(input.workspaceId, input.eventType, channel);
@@ -531,10 +758,39 @@ export class NotificationService {
         const emailCfg = await this.getDecryptedEmailConfig(input.workspaceId);
         const providerName = emailCfg?.provider ?? 'smtp';
         const subject = renderNotificationTemplate(template?.subject || `Update from ${this.env.APP_NAME}`, input.variables);
-        const rawHtml = sanitizeHtml(renderNotificationTemplate(template?.bodyHtml || '<p>{{document_title}}</p>', input.variables));
+        const htmlVars = input.htmlVariableOverrides ? { ...input.variables, ...input.htmlVariableOverrides } : input.variables;
+        const rawHtml = sanitizeHtml(renderNotificationTemplate(template?.bodyHtml || '<p>{{document_title}}</p>', htmlVars));
         const innerHtml = input.customMessage ? `<p>${escapeHtmlText(input.customMessage)}</p>${rawHtml}` : rawHtml;
         const rawText = renderNotificationTemplate(template?.bodyText || subject, input.variables);
         const text = input.customMessage ? `${input.customMessage}\n\n${rawText}` : rawText;
+
+        const guard = await this.evaluatePolicyGuard(input.workspaceId, 'email', to, input, policy);
+        if (guard.blocked) {
+          const blockedLog = await this.store.createDeliveryLog({
+            workspaceId: input.workspaceId,
+            customerId: input.customerId ?? null,
+            contactId: input.contactId ?? null,
+            channel: 'email',
+            provider: providerName,
+            eventType: input.eventType,
+            documentType: input.documentType ?? null,
+            documentId: input.documentId ?? null,
+            recipient: to,
+            subject,
+            bodyPreview: text.slice(0, 260),
+            status: guard.status,
+            publicUrl: input.publicUrl ?? null,
+            payloadJson: {},
+            metadataJson: { eventType: input.eventType, blockedByPolicy: true, reason: guard.reason },
+          });
+          const updated = await this.store.updateDeliveryLog(input.workspaceId, blockedLog.dto.id, {
+            status: guard.status,
+            errorMessage: guard.reason,
+          });
+          results.push(updated?.dto ?? blockedLog.dto);
+          continue;
+        }
+
         const html = await this.wrapBrandedEmail(input.workspaceId, {
           eventType: input.eventType,
           subject,
@@ -564,6 +820,9 @@ export class NotificationService {
             subject,
             html,
             text,
+            fromNameOverride: input.fromNameOverride ?? null,
+            replyToOverride: input.replyToOverride ?? null,
+            inReplyTo: input.inReplyTo ?? null,
             attachmentFilename: attachment?.filename ?? null,
             attachmentBase64: attachment ? Buffer.from(attachment.content).toString('base64') : null,
             attachmentContentType: attachment?.contentType ?? null,
@@ -594,6 +853,34 @@ export class NotificationService {
         const waCfg = await this.getDecryptedWhatsappConfig(input.workspaceId);
         const text = renderNotificationTemplate(template?.bodyText || 'Document {{document_number}} is ready: {{public_url}}', input.variables);
         const finalText = input.customMessage ? `${input.customMessage}\n${text}` : text;
+
+        const guard = await this.evaluatePolicyGuard(input.workspaceId, 'whatsapp', toPhone, input, policy);
+        if (guard.blocked) {
+          const blockedLog = await this.store.createDeliveryLog({
+            workspaceId: input.workspaceId,
+            customerId: input.customerId ?? null,
+            contactId: input.contactId ?? null,
+            channel: 'whatsapp',
+            provider: 'meta_whatsapp',
+            eventType: input.eventType,
+            documentType: input.documentType ?? null,
+            documentId: input.documentId ?? null,
+            recipient: toPhone,
+            subject: template?.whatsappTemplateName || input.eventType,
+            bodyPreview: finalText.slice(0, 260),
+            status: guard.status,
+            publicUrl: input.publicUrl ?? null,
+            payloadJson: {},
+            metadataJson: { eventType: input.eventType, blockedByPolicy: true, reason: guard.reason },
+          });
+          const updated = await this.store.updateDeliveryLog(input.workspaceId, blockedLog.dto.id, {
+            status: guard.status,
+            errorMessage: guard.reason,
+          });
+          results.push(updated?.dto ?? blockedLog.dto);
+          continue;
+        }
+
         const shouldAttach = (input.attachPdf ?? template?.attachPdf ?? false) && Boolean(waCfg?.sendPdfDocuments ?? true);
         const attachment = shouldAttach ? input.attachment : null;
 
@@ -680,6 +967,9 @@ export class NotificationService {
         subject: string;
         html: string;
         text: string;
+        fromNameOverride?: string | null;
+        replyToOverride?: string | null;
+        inReplyTo?: string | null;
         attachmentFilename?: string | null;
         attachmentBase64?: string | null;
         attachmentContentType?: string | null;
@@ -696,9 +986,11 @@ export class NotificationService {
           : [];
 
       const res = await transport.send(cfg, {
-        fromName: cfg.fromName,
+        fromName: payload.fromNameOverride || cfg.fromName,
         fromEmail: cfg.fromEmail,
-        replyTo: cfg.replyTo || undefined,
+        replyTo: payload.replyToOverride || cfg.replyTo || undefined,
+        inReplyTo: payload.inReplyTo || undefined,
+        references: payload.inReplyTo || undefined,
         to: payload.to,
         subject: payload.subject,
         html: payload.html,
@@ -821,6 +1113,7 @@ export class NotificationService {
       publicUrl: vars.public_url,
       variables: vars,
       attachPdf: false,
+      bypassThrottle: true,
     });
     if (!logs[0]) throw new NotificationError(400, 'DISPATCH_SKIPPED', 'Notification template is disabled or recipient is invalid');
     return logs[0];
@@ -1330,6 +1623,10 @@ export class NotificationService {
       customerId: string;
       contactId?: string | null;
       replyBody?: string;
+      replyBodyHtml?: string;
+      fromNameOverride?: string;
+      replyToOverride?: string;
+      inReplyTo?: string;
       slaTier?: string;
     },
   ): Promise<NotificationDeliveryLogDto[]> {
@@ -1348,6 +1645,10 @@ export class NotificationService {
       documentId: info.ticketId,
       publicUrl,
       attachPdf: false,
+      fromNameOverride: info.fromNameOverride,
+      replyToOverride: info.replyToOverride,
+      inReplyTo: info.inReplyTo,
+      htmlVariableOverrides: info.replyBodyHtml ? { reply_body: info.replyBodyHtml } : undefined,
       variables: {
         workspace_name: workspaceName,
         customer_name: recipient.customerName,

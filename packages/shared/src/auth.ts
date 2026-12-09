@@ -332,6 +332,8 @@ export interface UserPreferencesDto {
   weekStartsOn: 'monday' | 'sunday';
   bio: string;
   phone: string;
+  helpdeskSignatureHtml: string;
+  helpdeskSignatureAutoInsert: boolean;
   notifications: UserNotificationPrefsDto;
   dashboardWidgets: UserDashboardWidgetsPrefsDto;
 }
@@ -346,6 +348,8 @@ export const DEFAULT_USER_PREFERENCES: UserPreferencesDto = {
   weekStartsOn: 'monday',
   bio: '',
   phone: '',
+  helpdeskSignatureHtml: '',
+  helpdeskSignatureAutoInsert: true,
   notifications: {
     emailMentions: true,
     emailTaskAssigned: true,
@@ -383,6 +387,11 @@ export function normalizeUserPreferences(raw?: Record<string, unknown> | null): 
     weekStartsOn: src.weekStartsOn === 'sunday' ? 'sunday' : 'monday',
     bio: typeof src.bio === 'string' ? src.bio.slice(0, 400) : '',
     phone: typeof src.phone === 'string' ? src.phone.slice(0, 40) : '',
+    helpdeskSignatureHtml: typeof src.helpdeskSignatureHtml === 'string' ? src.helpdeskSignatureHtml.slice(0, 8000) : '',
+    helpdeskSignatureAutoInsert:
+      typeof src.helpdeskSignatureAutoInsert === 'boolean'
+        ? src.helpdeskSignatureAutoInsert
+        : DEFAULT_USER_PREFERENCES.helpdeskSignatureAutoInsert,
     notifications: {
       emailMentions: typeof notifSrc.emailMentions === 'boolean' ? notifSrc.emailMentions : DEFAULT_USER_PREFERENCES.notifications.emailMentions,
       emailTaskAssigned:
@@ -413,6 +422,8 @@ export const userPreferencesPatchSchema = z.object({
   weekStartsOn: z.enum(['monday', 'sunday']).optional(),
   bio: z.string().trim().max(400).optional(),
   phone: z.string().trim().max(40).optional(),
+  helpdeskSignatureHtml: z.string().max(8000).optional(),
+  helpdeskSignatureAutoInsert: z.boolean().optional(),
   notifications: z
     .object({
       emailMentions: z.boolean().optional(),

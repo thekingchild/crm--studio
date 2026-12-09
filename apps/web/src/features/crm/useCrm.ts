@@ -36,7 +36,15 @@ export interface PipelineResponse {
   forms: WebToLeadFormDto[];
 }
 
-export function useCustomers(opts?: { search?: string; status?: string; sortBy?: string; sortDir?: 'asc' | 'desc'; page?: number; pageSize?: number }) {
+export function useCustomers(opts?: {
+  search?: string;
+  status?: string;
+  sortBy?: string;
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+  enabled?: boolean;
+}) {
   const qs = new URLSearchParams();
   if (opts?.search) qs.set('search', opts.search);
   if (opts?.status) qs.set('status', opts.status);
@@ -49,8 +57,9 @@ export function useCustomers(opts?: { search?: string; status?: string; sortBy?:
     customers: CustomerDto[];
     meta?: { total: number; page: number; pageSize: number; totalPages: number; hasMore: boolean };
   }>({
-    queryKey: ['crm-customers', opts ?? {}],
+    queryKey: ['crm-customers', { search: opts?.search, status: opts?.status, sortBy: opts?.sortBy, sortDir: opts?.sortDir, page: opts?.page, pageSize: opts?.pageSize }],
     queryFn: () => apiFetch(`/api/v1/customers${query ? `?${query}` : ''}`),
+    enabled: opts?.enabled ?? true,
   });
 }
 

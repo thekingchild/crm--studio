@@ -217,6 +217,10 @@ export const portalSessions = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     ipAddress: text('ip_address'),
     userAgent: text('user_agent'),
+    impersonatedByUserId: uuid('impersonated_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    impersonatedByName: text('impersonated_by_name'),
+    impersonatedByEmail: text('impersonated_by_email'),
+    impersonationReason: text('impersonation_reason'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   table => [index('portal_sessions_workspace_idx').on(table.workspaceId), index('portal_sessions_contact_idx').on(table.contactId)],
@@ -283,6 +287,9 @@ export const portalTickets = pgTable(
     status: text('status').default('open').notNull(), // open | in_progress | answered | on_hold | closed
     source: text('source').default('portal').notNull(), // portal | email | staff | api
     emailMessageId: text('email_message_id'),
+    emailReferences: text('email_references'),
+    emailFrom: text('email_from'),
+    emailTo: text('email_to'),
     tagsJson: jsonb('tags_json').$type<string[]>().default([]).notNull(),
     slaPolicyId: uuid('sla_policy_id'),
     slaContractId: uuid('sla_contract_id'),
@@ -297,6 +304,7 @@ export const portalTickets = pgTable(
     slaBreached: boolean('sla_breached').default(false).notNull(),
     customFieldsJson: jsonb('custom_fields_json').$type<Record<string, unknown>>().default({}).notNull(),
     description: text('description').notNull(),
+    descriptionHtml: text('description_html'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -323,6 +331,8 @@ export const portalTicketReplies = pgTable(
     authorContactId: uuid('author_contact_id').references(() => contacts.id, { onDelete: 'set null' }),
     authorName: text('author_name').notNull(),
     body: text('body').notNull(),
+    bodyHtml: text('body_html'),
+    emailMessageId: text('email_message_id'),
     isInternal: boolean('is_internal').default(false).notNull(),
     source: text('source').default('portal').notNull(), // portal | staff | email
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),

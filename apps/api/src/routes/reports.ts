@@ -73,6 +73,19 @@ export function createReportRoutes(authService: AuthService, reportService: Repo
     });
   });
 
+  router.get('/reports/:type/export.html', requirePermission('reports:read'), async c => {
+    const rawType = c.req.param('type').replace(/-/g, '_');
+    if (!isReportType(rawType)) return c.json({ error: 'Unknown report type' }, 400);
+    const { workspace } = c.get('auth');
+    const { input } = await reportService.buildReportPdfInput(workspace.id, rawType, {
+      from: c.req.query('from'),
+      to: c.req.query('to'),
+      asOfDate: c.req.query('asOfDate'),
+    });
+    c.header('Cache-Control', 'no-store');
+    return c.html(pdfService.renderReportHtml(input));
+  });
+
   router.get('/reports/:type/export.pdf', requirePermission('reports:read'), async c => {
     const rawType = c.req.param('type').replace(/-/g, '_');
     if (!isReportType(rawType)) return c.json({ error: 'Unknown report type' }, 400);
@@ -82,16 +95,27 @@ export function createReportRoutes(authService: AuthService, reportService: Repo
       to: c.req.query('to'),
       asOfDate: c.req.query('asOfDate'),
     });
-    const { bytes, filename } = await pdfService.renderReportPdf(input, filenameBase);
-    const body = new Uint8Array(bytes.byteLength);
-    body.set(bytes);
-    return new Response(body, {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': `attachment; filename="${filename}"`,
-      },
-    });
+    try {
+      const { bytes, filename } = await pdfService.renderReportPdf(input, filenameBase);
+      const body = new Uint8Array(bytes.byteLength);
+      body.set(bytes);
+      const disp = c.req.query('disposition') === 'inline' ? 'inline' : 'attachment';
+      return new Response(body, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `${disp}; filename="${filename}"`,
+        },
+      });
+    } catch (err) {
+      return c.json(
+        {
+          error: err instanceof Error ? err.message : 'PDF rendering engine unavailable',
+          code: 'PDF_ENGINE_UNAVAILABLE',
+        },
+        503,
+      );
+    }
   });
 
   return router;

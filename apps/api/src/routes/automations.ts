@@ -1,8 +1,12 @@
 import { Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import {
-  AUTOMATION_TRIGGERS,
+  AUTOMATION_CONDITION_LOGICS,
+  AUTOMATION_CONDITION_OPERATOR_META,
+  AUTOMATION_CONDITION_OPERATORS,
+  AUTOMATION_TRIGGER_FIELDS,
   AUTOMATION_TRIGGER_META,
+  AUTOMATION_TRIGGERS,
   createAutomationRuleSchema,
   normalizeWorkspaceCustomCode,
   updateAutomationRuleSchema,
@@ -25,6 +29,21 @@ export function createAutomationRoutes(authService: AuthService, automationServi
       presets: automationService.listPresets(),
       triggers: AUTOMATION_TRIGGERS,
       triggerMeta: AUTOMATION_TRIGGER_META,
+      triggerFields: AUTOMATION_TRIGGER_FIELDS,
+      operators: AUTOMATION_CONDITION_OPERATORS,
+      operatorMeta: AUTOMATION_CONDITION_OPERATOR_META,
+      conditionLogics: AUTOMATION_CONDITION_LOGICS,
+    });
+  });
+
+  router.get('/automations/schema', async c => {
+    return c.json({
+      triggers: AUTOMATION_TRIGGERS,
+      triggerMeta: AUTOMATION_TRIGGER_META,
+      triggerFields: AUTOMATION_TRIGGER_FIELDS,
+      operators: AUTOMATION_CONDITION_OPERATORS,
+      operatorMeta: AUTOMATION_CONDITION_OPERATOR_META,
+      conditionLogics: AUTOMATION_CONDITION_LOGICS,
     });
   });
 
@@ -61,11 +80,16 @@ export function createAutomationRoutes(authService: AuthService, automationServi
   });
 
   router.post('/automations/:id/test', requirePermission('workspace:manage'), async c => {
-    const body = (await c.req.json().catch(() => ({}))) as { samplePayload?: Record<string, unknown> };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      samplePayload?: Record<string, unknown>;
+      evaluateConditions?: boolean;
+    };
     const { workspace } = c.get('auth');
-    const run = await automationService.testRule(workspace.id, c.req.param('id'), body.samplePayload ?? {});
-    if (!run) return c.json({ error: 'Automation rule not found' }, 404);
-    return c.json({ run });
+    const tested = await automationService.testRule(workspace.id, c.req.param('id'), body.samplePayload ?? {}, {
+      evaluateConditions: Boolean(body.evaluateConditions),
+    });
+    if (!tested) return c.json({ error: 'Automation rule not found' }, 404);
+    return c.json({ run: tested.run, conditionEvaluation: tested.conditionEvaluation });
   });
 
   router.get('/automations/runs', requirePermission('workspace:manage'), async c => {

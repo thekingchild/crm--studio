@@ -14,6 +14,8 @@ import {
   type TaskStatus,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
+import { CustomerSelect } from '../../components/CustomerSelect.js';
+import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useCustomers } from '../crm/useCrm.js';
@@ -106,14 +108,14 @@ function NewProjectModal({ data, onClose }: { data: WorkspaceBootstrapPayload; o
           <div className="grid2" style={{ gap: 10 }}>
             <div className="field">
               <label className="label">Customer (optional)</label>
-              <select className="input" value={customerId} onChange={e => setCustomerId(e.target.value)}>
-                <option value="">Internal project</option>
-                {(customersQuery.data?.customers ?? []).map(c => (
-                  <option key={c.id} value={c.id}>
-                    {c.companyName}
-                  </option>
-                ))}
-              </select>
+              <CustomerSelect
+                customers={customersQuery.data?.customers ?? []}
+                value={customerId}
+                onChange={setCustomerId}
+                placeholder="Internal project"
+                allowClear
+                clearLabel="Internal project"
+              />
             </div>
             <div className="field">
               <label className="label">Target due date</label>
@@ -224,24 +226,35 @@ function NewTaskModal({ data, defaultProjectId, onClose }: { data: WorkspaceBoot
           <div className="grid2" style={{ gap: 10 }}>
             <div className="field">
               <label className="label">Project</label>
-              <select className="input" value={projectId} onChange={e => setProjectId(e.target.value)} required>
-                {activeProjects.map(p => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.key})
-                  </option>
-                ))}
-              </select>
+              <SearchableSelect
+                value={projectId}
+                onChange={setProjectId}
+                placeholder="Search project…"
+                searchPlaceholder="Search by project name or key…"
+                options={activeProjects.map(p => ({
+                  value: p.id,
+                  label: p.name,
+                  badge: p.key,
+                  keywords: `${p.key} ${p.description ?? ''}`,
+                }))}
+              />
             </div>
             <div className="field">
               <label className="label">Assignee</label>
-              <select className="input" value={assigneeId} onChange={e => setAssigneeId(e.target.value)}>
-                <option value="">Unassigned</option>
-                {data.members.map(m => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
+              <SearchableSelect
+                value={assigneeId}
+                onChange={setAssigneeId}
+                placeholder="Unassigned"
+                searchPlaceholder="Search team member…"
+                allowClear
+                clearLabel="Unassigned"
+                options={data.members.map(m => ({
+                  value: m.id,
+                  label: m.name,
+                  subtitle: m.email,
+                  keywords: `${m.email ?? ''} ${m.role ?? ''}`,
+                }))}
+              />
             </div>
             <div className="field">
               <label className="label">Status</label>

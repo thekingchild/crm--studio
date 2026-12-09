@@ -1,19 +1,23 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, History, Play, Plus, Sparkles, Trash2, X, Zap } from 'lucide-react';
+import { Check, CheckCircle2, Edit3, History, Play, Plus, Sparkles, Trash2, X, XCircle, Zap } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import {
   AUTOMATION_ACTION_TYPES,
+  AUTOMATION_CONDITION_OPERATOR_META,
   AUTOMATION_CONDITION_OPERATORS,
   AUTOMATION_PRESETS,
-  AUTOMATION_TRIGGERS,
+  AUTOMATION_TRIGGER_FIELDS,
   AUTOMATION_TRIGGER_META,
+  AUTOMATION_TRIGGERS,
   type AutomationAction,
   type AutomationActionType,
   type AutomationCondition,
+  type AutomationConditionLogic,
   type AutomationConditionOperator,
   type AutomationRuleDto,
   type AutomationRunDto,
   type AutomationTrigger,
+  type ConditionEvaluationDetail,
 } from '@crm-studio/shared';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
@@ -28,6 +32,8 @@ const ACTION_LABELS: Record<AutomationActionType, string> = {
   trigger_webhook: 'Trigger Outgoing Webhook',
 };
 
+const CUSTOM_FIELD_SENTINEL = '__custom__';
+
 export function AutomationsSettingsSection() {
   const { can } = useAuth();
   const canManage = can('workspace:manage');
@@ -36,11 +42,18 @@ export function AutomationsSettingsSection() {
 
   const [tab, setTab] = useState<'rules' | 'presets' | 'runs'>('rules');
   const [showBuilder, setShowBuilder] = useState(false);
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+  const [lastTestEval, setLastTestEval] = useState<{
+    ruleName: string;
+    matched: boolean;
+    results: ConditionEvaluationDetail[];
+  } | null>(null);
 
   // Builder state
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [trigger, setTrigger] = useState<AutomationTrigger>('ticket.created');
+  const [conditionLogic, setConditionLogic] = useState<AutomationConditionLogic>('all');
   const [conditions, setConditions] = useState<AutomationCondition[]>([]);
   const [actions, setActions] = useState<AutomationAction[]>([
     {
@@ -61,16 +74,59 @@ export function AutomationsSettingsSection() {
     enabled: canManage,
   });
 
-  const createMut = useMutation({
+  const resetBuilder = () => {
+    setEditingRuleId(null);
+    setName('');
+    setDescription('');
+    setTrigger('ticket.created');
+    setConditionLogic('all');
+    setConditions([]);
+    setActions([
+      {
+        type: 'notify_staff',
+        config: { roleKeys: ['owner', 'admin'], title: 'Automation Alert', body: 'Event {{trigger}} fired for {{customerName}}' },
+      },
+    ]);
+  };
+
+  const openEditRule = (rule: AutomationRuleDto) => {
+    setEditingRuleId(rule.id);
+    setName(rule.name);
+    setDescription(rule.description);
+    setTrigger(rule.trigger);
+    setConditionLogic(rule.conditionLogic ?? 'all');
+    setConditions(rule.conditions.map(c => ({ ...c })));
+    setActions(rule.actions.map(a => ({ type: a.type, config: { ...(a.config ?? {}) } })));
+    setTab('rules');
+    setShowBuilder(true);
+  };
+
+  const saveMut = useMutation({
+    mutationFn: (payload: Record<string, unknown>) => {
+      if (editingRuleId) {
+        return apiFetch<{ rule: AutomationRuleDto }>(`/api/v1/automations/${editingRuleId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+      }
+      return apiFetch<{ rule: AutomationRuleDto }>('/api/v1/automations', { method: 'POST', body: JSON.stringify(payload) });
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['automations'] });
+      toast(editingRuleId ? 'Automation rule updated' : 'Automation rule created');
+      setShowBuilder(false);
+      resetBuilder();
+      setTab('rules');
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+
+  const presetMut = useMutation({
     mutationFn: (payload: Record<string, unknown>) =>
       apiFetch<{ rule: AutomationRuleDto }>('/api/v1/automations', { method: 'POST', body: JSON.stringify(payload) }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['automations'] });
-      toast('Automation rule created');
-      setShowBuilder(false);
-      setName('');
-      setDescription('');
-      setConditions([]);
+      toast('Preset automation activated');
       setTab('rules');
     },
     onError: (err: Error) => toast(err.message),
@@ -96,31 +152,40 @@ export function AutomationsSettingsSection() {
   });
 
   const testMut = useMutation({
-    mutationFn: (id: string) => apiFetch<{ run: AutomationRunDto }>(`/api/v1/automations/${id}/test`, { method: 'POST', body: JSON.stringify({}) }),
+    mutationFn: ({ id, evaluateConditions }: { id: string; evaluateConditions: boolean }) =>
+      apiFetch<{ run: AutomationRunDto; conditionEvaluation?: { matched: boolean; results: ConditionEvaluationDetail[] } }>(
+        `/api/v1/automations/${id}/test`,
+        { method: 'POST', body: JSON.stringify({ evaluateConditions }) },
+      ),
     onSuccess: res => {
       void qc.invalidateQueries({ queryKey: ['automations'] });
+      if (res.conditionEvaluation && res.conditionEvaluation.results.length > 0) {
+        setLastTestEval({ ruleName: res.run.ruleName, ...res.conditionEvaluation });
+      }
       toast(`Test run ${res.run.status} (${res.run.actionsExecuted} action${res.run.actionsExecuted === 1 ? '' : 's'} executed)`);
     },
     onError: (err: Error) => toast(err.message),
   });
 
-  function handleCreate(e: FormEvent) {
+  function handleSave(e: FormEvent) {
     e.preventDefault();
-    createMut.mutate({
+    saveMut.mutate({
       name: name.trim(),
       description: description.trim(),
       trigger,
+      conditionLogic,
       conditions: conditions.filter(c => c.field.trim()),
       actions,
-      isActive: true,
+      ...(editingRuleId ? {} : { isActive: true }),
     });
   }
 
   function installPreset(preset: (typeof AUTOMATION_PRESETS)[number]) {
-    createMut.mutate({
+    presetMut.mutate({
       name: preset.name,
       description: preset.description,
       trigger: preset.trigger,
+      conditionLogic: 'all',
       conditions: preset.conditions,
       actions: preset.actions,
       isActive: true,
@@ -129,6 +194,34 @@ export function AutomationsSettingsSection() {
 
   function updateActionConfig(idx: number, key: string, val: unknown) {
     setActions(prev => prev.map((a, i) => (i === idx ? { ...a, config: { ...a.config, [key]: val } } : a)));
+  }
+
+  const triggerFields = AUTOMATION_TRIGGER_FIELDS[trigger] ?? [];
+
+  function addDefaultCondition() {
+    const first = triggerFields[0];
+    if (first) {
+      setConditions(p => [
+        ...p,
+        {
+          field: first.field,
+          operator: first.type === 'number' ? 'gte' : 'equals',
+          value: first.options?.[0]?.value ?? first.example ?? '',
+        },
+      ]);
+    } else {
+      setConditions(p => [...p, { field: 'priority', operator: 'equals', value: 'urgent' }]);
+    }
+  }
+
+  function describeCondition(t: AutomationTrigger, c: AutomationCondition): string {
+    const spec = (AUTOMATION_TRIGGER_FIELDS[t] ?? []).find(f => f.field === c.field);
+    const fieldLabel = spec?.label ?? c.field;
+    const opMeta = AUTOMATION_CONDITION_OPERATOR_META[c.operator];
+    const opLabel = opMeta?.label ?? c.operator;
+    if (opMeta && !opMeta.requiresValue) return `${fieldLabel} ${opLabel}`;
+    const optLabel = spec?.options?.find(o => o.value === c.value)?.label;
+    return `${fieldLabel} ${opLabel} "${optLabel ?? c.value}"`;
   }
 
   const rules = rulesQuery.data?.rules ?? [];
@@ -140,8 +233,7 @@ export function AutomationsSettingsSection() {
         <div className="col grow">
           <h1>Workflow Automations</h1>
           <p className="lead" style={{ marginBottom: 4 }}>
-            Automate notifications, onboarding tasks, SLA escalations, expense reviews, and webhooks across CRM, Billing, Projects, Expenses, and
-            Helpdesk.
+            Build no-code trigger → guided condition → action workflows across CRM, Billing, Projects, Expenses, and Helpdesk.
           </p>
         </div>
         {canManage && (
@@ -149,6 +241,7 @@ export function AutomationsSettingsSection() {
             type="button"
             className="btn btn-primary btn-sm"
             onClick={() => {
+              resetBuilder();
               setTab('rules');
               setShowBuilder(true);
             }}
@@ -170,12 +263,44 @@ export function AutomationsSettingsSection() {
         </button>
       </div>
 
+      {lastTestEval && (
+        <div className="panel" style={{ padding: 12, background: 'var(--surface-2)' }}>
+          <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+            <strong style={{ fontSize: 13 }}>
+              Condition Evaluation Preview — {lastTestEval.ruleName}{' '}
+              <span className={`badge ${lastTestEval.matched ? 'green' : 'amber'}`}>{lastTestEval.matched ? 'Matched' : 'Did not match'}</span>
+            </strong>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setLastTestEval(null)}>
+              <X size={13} />
+            </button>
+          </div>
+          <div className="col" style={{ gap: 4 }}>
+            {lastTestEval.results.map((r, i) => (
+              <div key={i} className="row" style={{ gap: 6, fontSize: 12 }}>
+                {r.passed ? <CheckCircle2 size={13} style={{ color: 'var(--green)' }} /> : <XCircle size={13} style={{ color: 'var(--red)' }} />}
+                <code>{r.field}</code>
+                <span>{AUTOMATION_CONDITION_OPERATOR_META[r.operator]?.label ?? r.operator}</span>
+                {r.expected && <strong>&quot;{r.expected}&quot;</strong>}
+                <span className="faint">(sample value: {r.actual === null ? 'empty' : String(r.actual)})</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {showBuilder && tab === 'rules' && (
-        <form onSubmit={handleCreate} className="panel" style={{ padding: 16 }}>
+        <form onSubmit={handleSave} className="panel" style={{ padding: 16 }}>
           <div className="row" style={{ marginBottom: 12 }}>
-            <strong>Create Workflow Automation</strong>
+            <strong>{editingRuleId ? 'Edit Workflow Automation' : 'Create Workflow Automation'}</strong>
             <span className="sp" />
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowBuilder(false)}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                setShowBuilder(false);
+                resetBuilder();
+              }}
+            >
               <X size={14} /> Cancel
             </button>
           </div>
@@ -192,8 +317,15 @@ export function AutomationsSettingsSection() {
               />
             </div>
             <div className="field">
-              <label className="label">Trigger Event *</label>
-              <select className="input" value={trigger} onChange={e => setTrigger(e.target.value as AutomationTrigger)}>
+              <label className="label">When This Event Happens (Trigger) *</label>
+              <select
+                className="input"
+                value={trigger}
+                onChange={e => {
+                  const nextTrigger = e.target.value as AutomationTrigger;
+                  setTrigger(nextTrigger);
+                }}
+              >
                 {AUTOMATION_TRIGGERS.map(t => (
                   <option key={t} value={t}>
                     [{AUTOMATION_TRIGGER_META[t].category}] {AUTOMATION_TRIGGER_META[t].label}
@@ -213,62 +345,210 @@ export function AutomationsSettingsSection() {
             />
           </div>
 
-          {/* Conditions */}
-          <div className="col" style={{ gap: 8, marginTop: 12 }}>
-            <div className="row">
-              <label className="label" style={{ marginBottom: 0 }}>
-                Conditions (optional — all must match)
-              </label>
-              <span className="sp" />
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setConditions(p => [...p, { field: 'priority', operator: 'equals', value: 'urgent' }])}
-              >
+          {/* Guided Visual Condition Builder */}
+          <div
+            className="col"
+            style={{
+              gap: 10,
+              marginTop: 14,
+              padding: 14,
+              borderRadius: 10,
+              background: 'var(--surface-2)',
+              border: '1px solid var(--border)',
+            }}
+          >
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <div className="col grow">
+                <strong style={{ fontSize: 13 }}>Condition Builder (Optional)</strong>
+                <span className="faint" style={{ fontSize: 11.5 }}>
+                  Pick from known fields for <strong>{AUTOMATION_TRIGGER_META[trigger].label}</strong> — no need to guess system field names.
+                </span>
+              </div>
+              {conditions.length > 1 && (
+                <select
+                  className="input"
+                  style={{ width: 210 }}
+                  value={conditionLogic}
+                  onChange={e => setConditionLogic(e.target.value as AutomationConditionLogic)}
+                >
+                  <option value="all">Match ALL conditions (AND)</option>
+                  <option value="any">Match ANY condition (OR)</option>
+                </select>
+              )}
+              <button type="button" className="btn btn-secondary btn-sm" onClick={addDefaultCondition}>
                 <Plus size={12} /> Add Condition
               </button>
             </div>
-            {conditions.map((cond, idx) => (
-              <div key={idx} className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                <input
-                  className="input"
-                  style={{ width: 170 }}
-                  placeholder="Field (e.g. priority)"
-                  value={cond.field}
-                  onChange={e => setConditions(p => p.map((c, i) => (i === idx ? { ...c, field: e.target.value } : c)))}
-                />
-                <select
-                  className="input"
-                  style={{ width: 140 }}
-                  value={cond.operator}
-                  onChange={e =>
-                    setConditions(p => p.map((c, i) => (i === idx ? { ...c, operator: e.target.value as AutomationConditionOperator } : c)))
-                  }
-                >
-                  {AUTOMATION_CONDITION_OPERATORS.map(op => (
-                    <option key={op} value={op}>
-                      {op}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  className="input grow"
-                  placeholder="Value (e.g. urgent or 100000)"
-                  value={cond.value}
-                  onChange={e => setConditions(p => p.map((c, i) => (i === idx ? { ...c, value: e.target.value } : c)))}
-                />
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConditions(p => p.filter((_, i) => i !== idx))}>
-                  <Trash2 size={13} />
-                </button>
+
+            {conditions.length === 0 ? (
+              <div className="faint" style={{ fontSize: 12, padding: '6px 0' }}>
+                No conditions added — this automation will run every time <strong>{AUTOMATION_TRIGGER_META[trigger].label}</strong> fires. Click
+                &quot;Add Condition&quot; to filter by amount, priority, status, currency, customer, etc.
               </div>
+            ) : (
+              conditions.map((cond, idx) => {
+                const matchedSpec = triggerFields.find(f => f.field === cond.field);
+                const isCustomField = !matchedSpec && cond.field !== '';
+                const allowedOps = matchedSpec
+                  ? AUTOMATION_CONDITION_OPERATORS.filter(op => AUTOMATION_CONDITION_OPERATOR_META[op].types.includes(matchedSpec.type))
+                  : [...AUTOMATION_CONDITION_OPERATORS];
+                const opMeta = AUTOMATION_CONDITION_OPERATOR_META[cond.operator];
+                const needsValue = opMeta?.requiresValue !== false;
+                const showEnumSelect =
+                  needsValue &&
+                  matchedSpec?.options &&
+                  matchedSpec.options.length > 0 &&
+                  (cond.operator === 'equals' || cond.operator === 'not_equals');
+
+                return (
+                  <div
+                    key={idx}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                      padding: 10,
+                      borderRadius: 8,
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <span
+                        className="badge"
+                        style={{ minWidth: 42, textAlign: 'center', fontSize: 11 }}
+                      >
+                        {idx === 0 ? 'IF' : conditionLogic === 'any' ? 'OR' : 'AND'}
+                      </span>
+
+                      <select
+                        className="input"
+                        style={{ minWidth: 200, flex: '1 1 200px' }}
+                        value={isCustomField ? CUSTOM_FIELD_SENTINEL : cond.field}
+                        onChange={e => {
+                          const val = e.target.value;
+                          if (val === CUSTOM_FIELD_SENTINEL) {
+                            setConditions(p => p.map((c, i) => (i === idx ? { ...c, field: 'customField' } : c)));
+                            return;
+                          }
+                          const nextSpec = triggerFields.find(f => f.field === val);
+                          const nextOp: AutomationConditionOperator =
+                            nextSpec?.type === 'number' ? 'gte' : 'equals';
+                          const nextVal = nextSpec?.options?.[0]?.value ?? '';
+                          setConditions(p =>
+                            p.map((c, i) => (i === idx ? { field: val, operator: nextOp, value: nextVal } : c)),
+                          );
+                        }}
+                      >
+                        {triggerFields.map(f => (
+                          <option key={f.field} value={f.field}>
+                            {f.label} ({f.field})
+                          </option>
+                        ))}
+                        <option value={CUSTOM_FIELD_SENTINEL}>Custom field path…</option>
+                      </select>
+
+                      {isCustomField && (
+                        <input
+                          className="input"
+                          style={{ width: 150 }}
+                          placeholder="e.g. custom.region"
+                          value={cond.field}
+                          onChange={e => setConditions(p => p.map((c, i) => (i === idx ? { ...c, field: e.target.value } : c)))}
+                        />
+                      )}
+
+                      <select
+                        className="input"
+                        style={{ minWidth: 165 }}
+                        value={cond.operator}
+                        onChange={e => {
+                          const op = e.target.value as AutomationConditionOperator;
+                          setConditions(p =>
+                            p.map((c, i) =>
+                              i === idx
+                                ? { ...c, operator: op, value: AUTOMATION_CONDITION_OPERATOR_META[op].requiresValue ? c.value : '' }
+                                : c,
+                            ),
+                          );
+                        }}
+                      >
+                        {allowedOps.map(op => (
+                          <option key={op} value={op}>
+                            {AUTOMATION_CONDITION_OPERATOR_META[op].label}
+                          </option>
+                        ))}
+                      </select>
+
+                      {needsValue &&
+                        (showEnumSelect ? (
+                          <select
+                            className="input grow"
+                            style={{ minWidth: 160 }}
+                            value={cond.value}
+                            onChange={e => setConditions(p => p.map((c, i) => (i === idx ? { ...c, value: e.target.value } : c)))}
+                          >
+                            <option value="">Select value…</option>
+                            {matchedSpec!.options!.map(o => (
+                              <option key={o.value} value={o.value}>
+                                {o.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            className="input grow"
+                            style={{ minWidth: 160 }}
+                            type={matchedSpec?.type === 'number' && !['in', 'not_in'].includes(cond.operator) ? 'number' : 'text'}
+                            placeholder={
+                              opMeta?.valueHint || (matchedSpec?.example ? `e.g. ${matchedSpec.example}` : 'Enter comparison value')
+                            }
+                            value={cond.value}
+                            onChange={e => setConditions(p => p.map((c, i) => (i === idx ? { ...c, value: e.target.value } : c)))}
+                          />
+                        ))}
+
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConditions(p => p.filter((_, i) => i !== idx))}>
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                    {matchedSpec?.description && (
+                      <div className="faint" style={{ fontSize: 11, paddingLeft: 50 }}>
+                        {matchedSpec.description}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+
+            {/* Plain-English Rule Summary */}
+            <div style={{ fontSize: 12, color: 'var(--text-2)', paddingTop: 4 }}>
+              <strong>Summary:</strong> When <strong>{AUTOMATION_TRIGGER_META[trigger].label}</strong> occurs
+              {conditions.length > 0 ? (
+                <>
+                  , if <strong>{conditionLogic === 'any' ? 'ANY' : 'ALL'}</strong> of ({conditions.map(c => describeCondition(trigger, c)).join(conditionLogic === 'any' ? ' OR ' : ' AND ')})
+                </>
+              ) : (
+                ' (always)'
+              )}
+              , run <strong>{actions.length}</strong> action{actions.length === 1 ? '' : 's'}.
+            </div>
+          </div>
+
+          {/* Available merge tokens hint */}
+          <div className="faint" style={{ fontSize: 11.5, marginTop: 10 }}>
+            Available tokens for this trigger:{' '}
+            {triggerFields.map(f => (
+              <code key={f.field} style={{ marginRight: 6 }}>{`{{${f.field}}}`}</code>
             ))}
           </div>
 
           {/* Actions */}
-          <div className="col" style={{ gap: 10, marginTop: 14 }}>
+          <div className="col" style={{ gap: 10, marginTop: 12 }}>
             <div className="row">
               <label className="label" style={{ marginBottom: 0 }}>
-                Actions ({actions.length}) — supports {'{{ticketNumber}}'}, {'{{customerName}}'}, {'{{subject}}'}, {'{{amountFormatted}}'}
+                Actions ({actions.length})
               </label>
               <span className="sp" />
               <button
@@ -424,8 +704,8 @@ export function AutomationsSettingsSection() {
 
           <div className="row" style={{ marginTop: 14 }}>
             <span className="sp" />
-            <button type="submit" className="btn btn-primary btn-sm" disabled={createMut.isPending}>
-              <Check size={14} /> Save Automation Rule
+            <button type="submit" className="btn btn-primary btn-sm" disabled={saveMut.isPending}>
+              <Check size={14} /> {editingRuleId ? 'Update Automation Rule' : 'Save Automation Rule'}
             </button>
           </div>
         </form>
@@ -448,12 +728,15 @@ export function AutomationsSettingsSection() {
                       <strong>{r.name}</strong>
                       <span className="badge blue">{AUTOMATION_TRIGGER_META[r.trigger]?.label ?? r.trigger}</span>
                       <span className={`badge ${r.isActive ? 'green' : ''}`}>{r.isActive ? 'Active' : 'Paused'}</span>
+                      {r.conditions.length > 1 && (
+                        <span className="badge">{r.conditionLogic === 'any' ? 'Match ANY' : 'Match ALL'}</span>
+                      )}
                     </div>
                     {r.description && <span className="muted" style={{ fontSize: 12.5 }}>{r.description}</span>}
                     <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
                       {r.conditions.map((c, i) => (
                         <span key={i} className="badge">
-                          IF {c.field} {c.operator} &quot;{c.value}&quot;
+                          IF {describeCondition(r.trigger, c)}
                         </span>
                       ))}
                       {r.actions.map((a, i) => (
@@ -468,15 +751,18 @@ export function AutomationsSettingsSection() {
                     </div>
                   </div>
                   {canManage && (
-                    <div className="row" style={{ gap: 6 }}>
+                    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditRule(r)}>
+                        <Edit3 size={12} /> Edit
+                      </button>
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
                         disabled={testMut.isPending}
-                        onClick={() => testMut.mutate(r.id)}
-                        title="Run a sample test immediately"
+                        onClick={() => testMut.mutate({ id: r.id, evaluateConditions: r.conditions.length > 0 })}
+                        title="Test this rule against sample payload and evaluate its conditions"
                       >
-                        <Play size={12} /> Test Run
+                        <Play size={12} /> Test
                       </button>
                       <button
                         type="button"
@@ -521,7 +807,7 @@ export function AutomationsSettingsSection() {
               <div className="row" style={{ marginTop: 'auto', paddingTop: 6 }}>
                 <span className="sp" />
                 {canManage && (
-                  <button type="button" className="btn btn-primary btn-sm" disabled={createMut.isPending} onClick={() => installPreset(p)}>
+                  <button type="button" className="btn btn-primary btn-sm" disabled={presetMut.isPending} onClick={() => installPreset(p)}>
                     <Plus size={13} /> Activate Preset
                   </button>
                 )}
@@ -554,7 +840,7 @@ export function AutomationsSettingsSection() {
                     <td><strong>{run.ruleName}</strong></td>
                     <td><code>{run.trigger}</code></td>
                     <td>
-                      <span className={`badge ${run.status === 'succeeded' ? 'green' : run.status === 'failed' ? 'red' : ''}`}>
+                      <span className={`badge ${run.status === 'succeeded' ? 'green' : run.status === 'failed' ? 'red' : 'amber'}`}>
                         {run.status}
                       </span>
                     </td>

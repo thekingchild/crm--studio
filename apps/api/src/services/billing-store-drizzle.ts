@@ -33,6 +33,7 @@ import {
 } from '@crm-studio/db';
 import {
   DOCUMENT_TYPES,
+  normalizeNotificationPolicy,
   formatDocumentNumber,
   getResetPeriodKey,
   shouldResetCounter,
@@ -1503,6 +1504,18 @@ export class DrizzleBillingStore implements BillingStore {
     const flagged: InvoiceDto[] = [];
     const createdReminders: BillingReminderDto[] = [];
 
+    const policyCache = new Map<string, ReturnType<typeof normalizeNotificationPolicy>>();
+    const getPolicy = async (wsId: string) => {
+      let pol = policyCache.get(wsId);
+      if (!pol) {
+        const [ws] = await this.db.select({ settingsJson: workspaces.settingsJson }).from(workspaces).where(eq(workspaces.id, wsId)).limit(1);
+        const raw = (ws?.settingsJson as Record<string, unknown> | undefined)?.notificationPolicy as Record<string, unknown> | undefined;
+        pol = normalizeNotificationPolicy(raw ?? null);
+        policyCache.set(wsId, pol);
+      }
+      return pol;
+    };
+
     for (const row of rows) {
       if (row.balanceDueMinor <= 0) continue;
       const daysOverdue = Math.max(1, daysBetweenIso(row.dueDate, today));
@@ -1513,6 +1526,14 @@ export class DrizzleBillingStore implements BillingStore {
           .where(eq(invoices.id, row.id));
         const dto = await this.getInvoice(row.workspaceId, row.id);
         if (dto) flagged.push(dto);
+      }
+
+      const policy = await getPolicy(row.workspaceId);
+      if (!policy.overdueInvoiceRemindersEnabled) continue;
+      if (policy.maxRemindersPerInvoice > 0 && row.reminderCount >= policy.maxRemindersPerInvoice) continue;
+      if (row.lastReminderSentAt) {
+        const daysSinceLast = Math.floor((Date.parse(`${today}T00:00:00Z`) - row.lastReminderSentAt.getTime()) / 86_400_000);
+        if (daysSinceLast < policy.minDaysBetweenInvoiceReminders) continue;
       }
 
       const [rem] = await this.db

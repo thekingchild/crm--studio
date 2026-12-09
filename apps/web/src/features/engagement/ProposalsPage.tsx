@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileText,
   Image as ImageIcon,
   LayoutTemplate,
@@ -35,6 +36,8 @@ import {
   type ProposalTemplateDto,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
+import { CustomerSelect } from '../../components/CustomerSelect.js';
+import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { RichTextEditor } from '../../components/RichTextEditor.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { useAuth } from '../auth/AuthContext.js';
@@ -198,6 +201,9 @@ export function ProposalsPage({
   // Save-as-template modal state
   const [saveTplName, setSaveTplName] = useState('');
   const [showSaveTpl, setShowSaveTpl] = useState(false);
+
+  // PDF/HTML preview modal state
+  const [previewProposal, setPreviewProposal] = useState<ProposalDto | null>(null);
 
   const customers = customersQuery.data?.customers ?? [];
   const templates = templatesQuery.data?.templates ?? [];
@@ -413,14 +419,12 @@ export function ProposalsPage({
             </div>
             <div className="field">
               <label className="label">Customer</label>
-              <select className="input" value={customerId} onChange={e => setCustomerId(e.target.value)}>
-                <option value="">Select customer…</option>
-                {customers.map(c => (
-                  <option key={c.id} value={c.id}>
-                    {c.companyName}
-                  </option>
-                ))}
-              </select>
+              <CustomerSelect
+                customers={customers}
+                value={customerId}
+                onChange={setCustomerId}
+                placeholder="Search & select customer…"
+              />
             </div>
             <div className="field">
               <label className="label">Currency</label>
@@ -1065,6 +1069,9 @@ export function ProposalsPage({
                           <button type="button" className="ibtn ibtn-xs" title="Copy public link" onClick={() => copyPublicUrl(p.publicToken)}>
                             <Copy size={13} />
                           </button>
+                          <button type="button" className="ibtn ibtn-xs" title="Preview PDF" onClick={() => setPreviewProposal(p)}>
+                            <Eye size={13} />
+                          </button>
                           <a className="ibtn ibtn-xs" href={`/p/proposal/${p.publicToken}`} target="_blank" rel="noreferrer" title="Open public proposal">
                             <ExternalLink size={13} />
                           </a>
@@ -1204,6 +1211,16 @@ export function ProposalsPage({
           </form>
         </div>
       )}
+
+      <DocumentPreviewModal
+        open={!!previewProposal}
+        title={previewProposal ? `Proposal ${previewProposal.proposalNumber}` : 'Proposal Preview'}
+        subtitle={previewProposal ? `${previewProposal.title} · ${previewProposal.customerName}` : undefined}
+        htmlUrl={previewProposal ? `/api/v1/proposals/${previewProposal.id}/pdf?format=html` : undefined}
+        pdfUrl={previewProposal ? `/api/v1/proposals/${previewProposal.id}/pdf` : undefined}
+        pdfFilename={previewProposal ? `${previewProposal.proposalNumber}.pdf` : 'proposal.pdf'}
+        onClose={() => setPreviewProposal(null)}
+      />
     </div>
   );
 }

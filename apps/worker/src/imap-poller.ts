@@ -18,9 +18,11 @@ export interface ImapMessage {
   uid: string;
   fromEmail: string;
   fromName: string;
+  toEmail?: string;
   subject: string;
   messageId: string | null;
   inReplyTo: string | null;
+  references?: string[];
   bodyText: string;
   bodyHtml: string;
 }
@@ -29,6 +31,7 @@ export interface ImapClient {
   connect(): Promise<void>;
   listUnseen(): Promise<ImapMessage[]>;
   markSeen(uid: string): Promise<void>;
+  deleteMessage?(uid: string): Promise<void>;
   logout(): Promise<void>;
 }
 
@@ -38,6 +41,7 @@ export interface ImapConnectionConfig {
   secure: boolean;
   user: string;
   password: string;
+  folder?: string;
 }
 
 export type ImapClientFactory = (cfg: ImapConnectionConfig) => ImapClient;
@@ -68,14 +72,41 @@ function stripHtml(html: string): string {
   return html
     .replace(/<style[\s\S]*?<\/style>/gi, '')
     .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
+/**
+ * Sanitizes inbound HTML email bodies in the worker before persisting to DB
+ * (defense-in-depth alongside API sanitize-html & frontend DOMPurify SafeHtml).
+ */
+export function sanitizeInboundEmailHtml(rawHtml: string): string {
+  if (!rawHtml || !rawHtml.trim()) return '';
+  let html = rawHtml;
+  // Extract <body> inner content if full HTML document was sent
+  const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  if (bodyMatch?.[1]) html = bodyMatch[1];
+  // Remove dangerous tags & their contents
+  html = html
+    .replace(/<(script|style|iframe|object|embed|applet|form|input|button|textarea|select|meta|link|base|noscript)[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|style|iframe|object|embed|applet|form|input|button|textarea|select|meta|link|base)\b[^>]*\/?>/gi, '')
+    // Strip inline event handlers (onclick=, onload=, etc.)
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    // Neutralize javascript:/vbscript:/data:text/html URLs in href/src
+    .replace(/(href|src)\s*=\s*(["'])\s*(?:javascript|vbscript|data:text\/html)[^"']*\2/gi, '$1="#"')
+    .trim();
+  return html.slice(0, 60_000);
+}
+
 export function extractTicketNumber(subject: string): string | null {
-  const m = subject.match(/\[#?(TKT-\d+)\]/i) ?? subject.match(/\b(TKT-\d{3,})\b/i);
-  return m ? m[1]!.toUpperCase() : null;
+  const bracketed = subject.match(/\[#?([A-Z]{2,12}-[A-Z0-9-]{2,28})\]/i);
+  if (bracketed?.[1]) return bracketed[1].toUpperCase();
+  const legacy = subject.match(/\b(TKT-[A-Z0-9-]{3,})\b/i);
+  return legacy ? legacy[1]!.toUpperCase() : null;
 }
 
 /**
@@ -87,18 +118,29 @@ export async function parseRawEmailMessage(raw: string | Buffer): Promise<Omit<I
   const firstFrom = parsed.from?.value?.[0];
   const fromEmail = (firstFrom?.address || 'unknown@sender.local').trim().toLowerCase();
   const fromName = (firstFrom?.name || fromEmail.split('@')[0] || 'Customer').trim();
+  const toVal = Array.isArray(parsed.to) ? parsed.to[0]?.value?.[0] : parsed.to?.value?.[0];
+  const toEmail = (toVal?.address || '').trim().toLowerCase();
   const subject = (parsed.subject || '(No Subject)').trim();
   const messageId = parsed.messageId ? parsed.messageId.trim() : null;
   const inReplyTo = parsed.inReplyTo ? parsed.inReplyTo.trim() : null;
-  const bodyHtml = typeof parsed.html === 'string' ? parsed.html : '';
-  const bodyText = (parsed.text || stripHtml(bodyHtml)).trim();
+  const refsRaw = parsed.references;
+  const references = Array.isArray(refsRaw)
+    ? refsRaw.map(r => r.trim()).filter(Boolean)
+    : typeof refsRaw === 'string'
+      ? refsRaw.split(/\s+/).map(r => r.trim()).filter(Boolean)
+      : [];
+  const rawHtml = typeof parsed.html === 'string' ? parsed.html : '';
+  const bodyHtml = rawHtml ? sanitizeInboundEmailHtml(rawHtml) : '';
+  const bodyText = (parsed.text || stripHtml(rawHtml)).trim();
 
   return {
     fromEmail,
     fromName,
+    toEmail,
     subject,
     messageId,
     inReplyTo,
+    references,
     bodyText,
     bodyHtml,
   };
@@ -129,7 +171,7 @@ export class ImapFlowClient implements ImapClient {
       socketTimeout: 30_000,
     });
     await this.client.connect();
-    this.lock = await this.client.getMailboxLock('INBOX');
+    this.lock = await this.client.getMailboxLock(this.cfg.folder || 'INBOX');
   }
 
   async listUnseen(): Promise<ImapMessage[]> {
@@ -153,6 +195,11 @@ export class ImapFlowClient implements ImapClient {
   async markSeen(uid: string): Promise<void> {
     if (!this.client) throw new Error('IMAP client is not connected');
     await this.client.messageFlagsAdd(uid, ['\\Seen'], { uid: true });
+  }
+
+  async deleteMessage(uid: string): Promise<void> {
+    if (!this.client) throw new Error('IMAP client is not connected');
+    await this.client.messageDelete(uid, { uid: true });
   }
 
   async logout(): Promise<void> {
@@ -188,6 +235,57 @@ export async function processImapPipingJob(
   clientFactory: ImapClientFactory = cfg => new ImapFlowClient(cfg),
 ): Promise<ImapPollResult> {
   const configs = await db.select().from(emailPipingConfigs).where(eq(emailPipingConfigs.enabled, true));
+  const deptImapRows = await db
+    .select()
+    .from(ticketDepartments)
+    .where(and(eq(ticketDepartments.isActive, true), eq(ticketDepartments.imapEnabled, true)));
+
+  type ImapTarget = {
+    sourceLabel: string;
+    workspaceId: string;
+    departmentId: string | null;
+    host: string;
+    port: number;
+    secure: boolean;
+    user: string;
+    passwordEnc: string | null;
+    folder: string;
+    deleteAfterImport: boolean;
+    deptRecordId?: string;
+  };
+
+  const targets: ImapTarget[] = [
+    ...configs
+      .filter(c => c.imapHost && c.imapUser)
+      .map(c => ({
+        sourceLabel: `Workspace ${c.workspaceId}`,
+        workspaceId: c.workspaceId,
+        departmentId: c.defaultDepartmentId ?? null,
+        host: c.imapHost,
+        port: c.imapPort || 993,
+        secure: c.imapSecure,
+        user: c.imapUser,
+        passwordEnc: c.imapPasswordEnc,
+        folder: 'INBOX',
+        deleteAfterImport: false,
+      })),
+    ...deptImapRows
+      .filter(d => d.imapEnabled && d.imapHost && d.imapUser)
+      .map(d => ({
+        sourceLabel: `Department ${d.name} (${d.id})`,
+        workspaceId: d.workspaceId,
+        departmentId: d.id,
+        host: d.imapHost,
+        port: d.imapPort || 993,
+        secure: d.imapSecure,
+        user: d.imapUser,
+        passwordEnc: d.imapPasswordEnc,
+        folder: d.imapFolder || 'INBOX',
+        deleteAfterImport: Boolean(d.imapDeleteAfterImport),
+        deptRecordId: d.id,
+      })),
+  ];
+
   let workspacesChecked = 0;
   let messagesProcessed = 0;
   let ticketsCreated = 0;
@@ -195,46 +293,58 @@ export async function processImapPipingJob(
   let unmatchedSkipped = 0;
   const errors: string[] = [];
 
-  for (const cfg of configs) {
-    if (!cfg.imapHost || !cfg.imapUser) continue;
+  for (const target of targets) {
     workspacesChecked += 1;
 
-    const password = decryptSecret(cfg.imapPasswordEnc, encryptionKey);
+    const password = decryptSecret(target.passwordEnc, encryptionKey);
     const client = clientFactory({
-      host: cfg.imapHost,
-      port: cfg.imapPort || 993,
-      secure: cfg.imapSecure,
-      user: cfg.imapUser,
+      host: target.host,
+      port: target.port,
+      secure: target.secure,
+      user: target.user,
       password,
+      folder: target.folder,
     });
 
     try {
       await client.connect();
       const unseen = await client.listUnseen();
+      if (target.deptRecordId) {
+        await db
+          .update(ticketDepartments)
+          .set({ lastPolledAt: new Date(), lastPollError: null })
+          .where(eq(ticketDepartments.id, target.deptRecordId));
+      }
       if (unseen.length === 0) {
         await client.logout();
         continue;
       }
 
       const [existingTickets, wsContacts, wsCustomers, wsDepts] = await Promise.all([
-        db.select().from(portalTickets).where(eq(portalTickets.workspaceId, cfg.workspaceId)).orderBy(desc(portalTickets.createdAt)),
-        db.select().from(contacts).where(eq(contacts.workspaceId, cfg.workspaceId)),
-        db.select().from(customers).where(eq(customers.workspaceId, cfg.workspaceId)),
-        db.select().from(ticketDepartments).where(eq(ticketDepartments.workspaceId, cfg.workspaceId)),
+        db.select().from(portalTickets).where(eq(portalTickets.workspaceId, target.workspaceId)).orderBy(desc(portalTickets.createdAt)),
+        db.select().from(contacts).where(eq(contacts.workspaceId, target.workspaceId)),
+        db.select().from(customers).where(eq(customers.workspaceId, target.workspaceId)),
+        db.select().from(ticketDepartments).where(eq(ticketDepartments.workspaceId, target.workspaceId)),
       ]);
 
-      const defaultDept = wsDepts.find(d => d.id === cfg.defaultDepartmentId) ?? wsDepts[0] ?? null;
+      const fallbackDept =
+        wsDepts.find(d => d.id === target.departmentId) ?? wsDepts.find(d => d.isDefault && d.isActive) ?? wsDepts[0] ?? null;
       let maxSeq = existingTickets.reduce((max, t) => {
         const m = t.ticketNumber.match(/(\d+)$/);
         return Math.max(max, m ? parseInt(m[1]!, 10) : 0);
       }, 0);
 
       for (const msg of unseen) {
-        const body = (msg.bodyText || stripHtml(msg.bodyHtml) || '(Empty email body)').slice(0, 8000);
+        const sanitizedHtml = msg.bodyHtml ? sanitizeInboundEmailHtml(msg.bodyHtml) : null;
+        const body = (msg.bodyText || (sanitizedHtml ? stripHtml(sanitizedHtml) : '') || '(Empty email body)').slice(0, 30_000);
         const subjectTkt = extractTicketNumber(msg.subject);
         let matched = subjectTkt ? existingTickets.find(t => t.ticketNumber.toUpperCase() === subjectTkt) : undefined;
         if (!matched && msg.inReplyTo) {
           matched = existingTickets.find(t => t.emailMessageId && t.emailMessageId === msg.inReplyTo);
+        }
+        if (!matched && msg.references && msg.references.length > 0) {
+          const refSet = new Set(msg.references);
+          matched = existingTickets.find(t => t.emailMessageId && refSet.has(t.emailMessageId));
         }
 
         const matchedContact = wsContacts.find(c => c.email.toLowerCase() === msg.fromEmail.toLowerCase());
@@ -246,12 +356,14 @@ export async function processImapPipingJob(
 
         if (matched) {
           await db.insert(portalTicketReplies).values({
-            workspaceId: cfg.workspaceId,
+            workspaceId: target.workspaceId,
             ticketId: matched.id,
             authorType: 'client',
             authorContactId: matchedContact?.id ?? matched.contactId ?? null,
             authorName: msg.fromName || msg.fromEmail,
             body,
+            bodyHtml: sanitizedHtml,
+            emailMessageId: msg.messageId,
             isInternal: false,
             source: 'email',
           });
@@ -261,26 +373,47 @@ export async function processImapPipingJob(
               status: matched.status === 'answered' || matched.status === 'closed' ? 'open' : matched.status,
               updatedAt: new Date(),
             })
-            .where(and(eq(portalTickets.workspaceId, cfg.workspaceId), eq(portalTickets.id, matched.id)));
+            .where(and(eq(portalTickets.workspaceId, target.workspaceId), eq(portalTickets.id, matched.id)));
           repliesAdded += 1;
         } else if (matchedCustomer) {
+          const routedDept =
+            (target.deptRecordId ? wsDepts.find(d => d.id === target.deptRecordId) : undefined) ??
+            (msg.toEmail
+              ? wsDepts.find(
+                  d =>
+                    d.isActive &&
+                    ((d.email && d.email.trim().toLowerCase() === msg.toEmail) ||
+                      (d.replyToEmail && d.replyToEmail.trim().toLowerCase() === msg.toEmail)),
+                )
+              : undefined) ??
+            fallbackDept;
           maxSeq += 1;
           const ticketNumber = `TKT-${String(maxSeq).padStart(5, '0')}`;
+          const nowMs = Date.now();
+          const frMins = routedDept?.slaFirstResponseMinutes ?? 240;
+          const resMins = routedDept?.slaResolutionMinutes ?? 2880;
           const [created] = await db
             .insert(portalTickets)
             .values({
-              workspaceId: cfg.workspaceId,
+              workspaceId: target.workspaceId,
               customerId: matchedCustomer.id,
               contactId: matchedContact?.id ?? null,
-              departmentId: defaultDept?.id ?? null,
+              departmentId: routedDept?.id ?? null,
+              assignedToId: routedDept?.autoAssignMode === 'specific' ? (routedDept.defaultAssigneeId ?? null) : null,
               ticketNumber,
               subject: msg.subject.slice(0, 200),
-              department: defaultDept?.name ?? 'General Support',
-              priority: 'medium',
+              department: routedDept?.name ?? 'General Support',
+              priority: (routedDept?.defaultPriority || 'medium') as 'low' | 'medium' | 'high' | 'urgent',
               status: 'open',
               source: 'email',
               emailMessageId: msg.messageId,
+              emailReferences: msg.references?.length ? msg.references.join(' ') : null,
+              emailFrom: msg.fromEmail,
+              emailTo: msg.toEmail || null,
+              slaFirstResponseDueAt: new Date(nowMs + frMins * 60_000),
+              slaResolutionDueAt: new Date(nowMs + resMins * 60_000),
               description: body,
+              descriptionHtml: sanitizedHtml,
             })
             .returning();
           if (created) existingTickets.unshift(created);
@@ -290,13 +423,23 @@ export async function processImapPipingJob(
         }
 
         await client.markSeen(msg.uid);
+        if (target.deleteAfterImport && client.deleteMessage) {
+          await client.deleteMessage(msg.uid).catch(() => undefined);
+        }
         messagesProcessed += 1;
       }
 
       await client.logout();
     } catch (err) {
-      const errMsg = `Workspace ${cfg.workspaceId} IMAP poll failed: ${err instanceof Error ? err.message : String(err)}`;
+      const errMsg = `${target.sourceLabel} IMAP poll failed: ${err instanceof Error ? err.message : String(err)}`;
       errors.push(errMsg);
+      if (target.deptRecordId) {
+        await db
+          .update(ticketDepartments)
+          .set({ lastPolledAt: new Date(), lastPollError: errMsg.slice(0, 400) })
+          .where(eq(ticketDepartments.id, target.deptRecordId))
+          .catch(() => undefined);
+      }
       await client.logout().catch(() => undefined);
     }
   }

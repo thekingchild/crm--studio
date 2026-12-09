@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { BarChart3, Clock, Download, FileDown, FolderKanban, Percent, Receipt, TrendingUp, Wallet } from 'lucide-react';
+import { BarChart3, Clock, Download, Eye, FileDown, FolderKanban, Percent, Receipt, TrendingUp, Wallet } from 'lucide-react';
 import { useState } from 'react';
 import {
   formatMoney,
@@ -11,6 +11,7 @@ import {
   type TaxSummaryReportDto,
   type TimesheetUtilizationReportDto,
 } from '@crm-studio/shared';
+import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { apiFetch } from '../../lib/api.js';
 
 type ReportTab = 'revenue-mrr' | 'ar-aging' | 'tax-summary' | 'income-expenses' | 'project-profitability' | 'timesheet-utilization' | 'sales-pipeline';
@@ -39,6 +40,7 @@ export function ReportsPage() {
   const [from, setFrom] = useState(yearStart);
   const [to, setTo] = useState(today);
   const [asOfDate, setAsOfDate] = useState(today);
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   const qs = tab === 'ar-aging' ? `asOfDate=${encodeURIComponent(asOfDate)}` : `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
 
@@ -79,6 +81,7 @@ export function ReportsPage() {
   });
 
   const csvHref = `/api/v1/reports/${tab}/export.csv?${qs}`;
+  const htmlHref = `/api/v1/reports/${tab}/export.html?${qs}`;
   const pdfHref = `/api/v1/reports/${tab}/export.pdf?${qs}`;
 
   return (
@@ -104,6 +107,9 @@ export function ReportsPage() {
           <a href={csvHref} className="btn btn-secondary btn-sm" download>
             <Download size={13} /> Export CSV
           </a>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPreviewOpen(true)}>
+            <Eye size={13} /> Preview PDF
+          </button>
           <a href={pdfHref} target="_blank" rel="noreferrer" className="btn btn-primary btn-sm">
             <FileDown size={13} /> Export PDF
           </a>
@@ -599,6 +605,16 @@ export function ReportsPage() {
           })()}
         </div>
       )}
+
+      <DocumentPreviewModal
+        open={previewOpen}
+        title={`Report Preview — ${tab.replaceAll('-', ' ').toUpperCase()}`}
+        subtitle={tab === 'ar-aging' ? `As of ${asOfDate}` : `${from} to ${to}`}
+        htmlUrl={htmlHref}
+        pdfUrl={pdfHref}
+        pdfFilename={`report-${tab}.pdf`}
+        onClose={() => setPreviewOpen(false)}
+      />
     </div>
   );
 }

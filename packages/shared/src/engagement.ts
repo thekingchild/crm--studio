@@ -622,15 +622,40 @@ export type PortalTicketPriority = (typeof PORTAL_TICKET_PRIORITIES)[number];
 
 export const createPortalTicketSchema = z.object({
   subject: z.string().trim().min(2, 'Subject is required').max(200),
+  departmentId: z.string().uuid().nullable().optional(),
   department: z.string().trim().max(80).optional().default('General Support'),
   priority: z.enum(PORTAL_TICKET_PRIORITIES).optional().default('medium'),
   projectId: z.string().uuid().nullable().optional(),
-  description: z.string().trim().min(2, 'Please describe your request').max(8000),
+  description: z.string().trim().min(2, 'Please describe your request').max(15_000),
+  descriptionHtml: z.string().max(60_000).optional(),
 });
 
 export const createPortalTicketReplySchema = z.object({
-  body: z.string().trim().min(1, 'Reply message is required').max(6000),
+  body: z.string().trim().min(1, 'Reply message is required').max(15_000),
+  bodyHtml: z.string().max(60_000).optional(),
 });
+
+export interface PortalPublicDepartmentDto {
+  id: string;
+  name: string;
+  description: string;
+  color: string;
+  isDefault: boolean;
+}
+
+export const impersonatePortalSchema = z.object({
+  contactId: z.string().uuid().optional(),
+  reason: z.string().trim().max(300).optional().default(''),
+});
+
+export interface PortalImpersonationInfo {
+  staffUserId: string;
+  staffName: string;
+  staffEmail: string;
+  reason: string;
+  startedAt: string;
+  expiresAt: string;
+}
 
 export interface ClientPortalPreferencesDto {
   theme: UserThemeMode;
@@ -785,6 +810,7 @@ export interface PortalSessionPayload {
     logoUrl?: string | null;
     defaultCurrency: string;
   };
+  impersonation?: PortalImpersonationInfo | null;
 }
 
 export interface ProjectDiscussionDto {
@@ -820,6 +846,7 @@ export interface PortalTicketReplyDto {
   authorType: 'staff' | 'client';
   authorName: string;
   body: string;
+  bodyHtml?: string | null;
   createdAt: string;
 }
 
@@ -829,11 +856,13 @@ export interface PortalTicketDto {
   customerId: string;
   contactId: string | null;
   projectId: string | null;
+  departmentId?: string | null;
   subject: string;
   department: string;
   priority: PortalTicketPriority;
   status: PortalTicketStatus;
   description: string;
+  descriptionHtml?: string | null;
   replies: PortalTicketReplyDto[];
   createdAt: string;
   updatedAt: string;

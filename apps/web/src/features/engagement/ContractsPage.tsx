@@ -5,6 +5,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileSignature,
   LayoutTemplate,
   PenTool,
@@ -26,6 +27,8 @@ import {
   type ContractTemplateDto,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
+import { CustomerSelect } from '../../components/CustomerSelect.js';
+import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { RichTextEditor } from '../../components/RichTextEditor.js';
 import { SignaturePad } from '../../components/SignaturePad.js';
 import { EmptyState, useToast } from '../../components/ui.js';
@@ -95,6 +98,9 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
   const [tplName, setTplName] = useState('');
   const [tplType, setTplType] = useState('Master Services Agreement');
   const [tplBody, setTplBody] = useState('<h2>1. Scope</h2><p>Agreement between {{workspace.name}} and {{customer.company_name}}.</p>');
+
+  // PDF/HTML preview modal state
+  const [previewContract, setPreviewContract] = useState<ContractDto | null>(null);
 
   const customers = customersQuery.data?.customers ?? [];
   const templates = templatesQuery.data?.templates ?? [];
@@ -245,14 +251,12 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
             </div>
             <div className="field">
               <label className="label">Customer</label>
-              <select className="input" value={customerId} onChange={e => setCustomerId(e.target.value)}>
-                <option value="">Select customer…</option>
-                {customers.map(c => (
-                  <option key={c.id} value={c.id}>
-                    {c.companyName}
-                  </option>
-                ))}
-              </select>
+              <CustomerSelect
+                customers={customers}
+                value={customerId}
+                onChange={setCustomerId}
+                placeholder="Search & select customer…"
+              />
             </div>
             <div className="field">
               <label className="label">Contract Type</label>
@@ -462,6 +466,9 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
                           <button type="button" className="ibtn ibtn-xs" title="Copy public signing link" onClick={() => copySigningLink(c.publicToken)}>
                             <Copy size={13} />
                           </button>
+                          <button type="button" className="ibtn ibtn-xs" title="Preview PDF" onClick={() => setPreviewContract(c)}>
+                            <Eye size={13} />
+                          </button>
                           <a className="ibtn ibtn-xs" href={`/p/contract/${c.publicToken}`} target="_blank" rel="noreferrer" title="Open signing page">
                             <ExternalLink size={13} />
                           </a>
@@ -595,6 +602,16 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
           </form>
         </div>
       )}
+
+      <DocumentPreviewModal
+        open={!!previewContract}
+        title={previewContract ? `Contract ${previewContract.contractNumber}` : 'Contract Preview'}
+        subtitle={previewContract ? `${previewContract.title} · ${previewContract.customerName}` : undefined}
+        htmlUrl={previewContract ? `/api/v1/contracts/${previewContract.id}/pdf?format=html` : undefined}
+        pdfUrl={previewContract ? `/api/v1/contracts/${previewContract.id}/pdf` : undefined}
+        pdfFilename={previewContract ? `${previewContract.contractNumber}.pdf` : 'contract.pdf'}
+        onClose={() => setPreviewContract(null)}
+      />
     </div>
   );
 }

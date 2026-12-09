@@ -12,11 +12,12 @@ export type EmailProviderType = (typeof EMAIL_PROVIDERS)[number];
 export const NOTIFICATION_CHANNELS = ['email', 'whatsapp'] as const;
 export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number];
 
-export const NOTIFICATION_STATUSES = ['queued', 'sent', 'delivered', 'read', 'failed'] as const;
+export const NOTIFICATION_STATUSES = ['queued', 'sent', 'delivered', 'read', 'failed', 'throttled', 'skipped'] as const;
 export type NotificationDeliveryStatus = (typeof NOTIFICATION_STATUSES)[number];
 
 export const NOTIFICATION_EVENT_TYPES = [
   'invoice.sent',
+  'invoice.upcoming',
   'invoice.overdue',
   'estimate.sent',
   'proposal.sent',
@@ -35,6 +36,179 @@ export const NOTIFICATION_EVENT_TYPES = [
   'custom',
 ] as const;
 export type NotificationEventType = (typeof NOTIFICATION_EVENT_TYPES)[number];
+
+// ============================================================================
+// Anti-Spam, Reminder Cadence & WhatsApp API Cost Regulation Policy
+// ============================================================================
+
+export interface NotificationPolicyDto {
+  emailEnabled: boolean;
+  whatsappEnabled: boolean;
+  respectContactOptIn: boolean;
+  // Email anti-spam limits
+  emailMaxPerRecipientPerDay: number;
+  emailMaxPerWorkspacePerHour: number;
+  emailCooldownMinutesSameEvent: number;
+  // WhatsApp anti-spam & API cost limits
+  whatsappMaxPerRecipientPerDay: number;
+  whatsappMaxPerRecipientPerWeek: number;
+  whatsappMaxPerWorkspacePerDay: number;
+  whatsappMaxPerWorkspacePerMonth: number;
+  whatsappCooldownMinutesSameEvent: number;
+  whatsappAllowedEventTypes: NotificationEventType[];
+  // Billing & transaction reminder cadence
+  upcomingInvoiceRemindersEnabled: boolean;
+  upcomingInvoiceDaysBefore: number[];
+  overdueInvoiceRemindersEnabled: boolean;
+  overdueReminderDaysAfter: number[];
+  maxRemindersPerInvoice: number;
+  minDaysBetweenInvoiceReminders: number;
+  invoiceReminderChannels: NotificationChannel[];
+  maxContractRenewalReminders: number;
+  documentSendCooldownMinutes: number;
+  // Quiet hours for automated reminders (transactional auth/receipts bypass)
+  quietHoursEnabled: boolean;
+  quietHoursStart: string; // HH:mm
+  quietHoursEnd: string; // HH:mm
+  quietHoursTimezone: string;
+  updatedAt?: string;
+}
+
+export const DEFAULT_WHATSAPP_ALLOWED_EVENTS: NotificationEventType[] = [
+  'invoice.sent',
+  'invoice.overdue',
+  'payment.receipt',
+];
+
+export const DEFAULT_NOTIFICATION_POLICY: NotificationPolicyDto = {
+  emailEnabled: true,
+  whatsappEnabled: true,
+  respectContactOptIn: true,
+  emailMaxPerRecipientPerDay: 10,
+  emailMaxPerWorkspacePerHour: 200,
+  emailCooldownMinutesSameEvent: 30,
+  whatsappMaxPerRecipientPerDay: 2,
+  whatsappMaxPerRecipientPerWeek: 6,
+  whatsappMaxPerWorkspacePerDay: 100,
+  whatsappMaxPerWorkspacePerMonth: 1000,
+  whatsappCooldownMinutesSameEvent: 180,
+  whatsappAllowedEventTypes: [...DEFAULT_WHATSAPP_ALLOWED_EVENTS],
+  upcomingInvoiceRemindersEnabled: true,
+  upcomingInvoiceDaysBefore: [3],
+  overdueInvoiceRemindersEnabled: true,
+  overdueReminderDaysAfter: [1, 7, 14, 30],
+  maxRemindersPerInvoice: 4,
+  minDaysBetweenInvoiceReminders: 3,
+  invoiceReminderChannels: ['email', 'whatsapp'],
+  maxContractRenewalReminders: 2,
+  documentSendCooldownMinutes: 15,
+  quietHoursEnabled: false,
+  quietHoursStart: '21:00',
+  quietHoursEnd: '08:00',
+  quietHoursTimezone: 'UTC',
+};
+
+export const notificationPolicySchema = z.object({
+  emailEnabled: z.boolean().optional(),
+  whatsappEnabled: z.boolean().optional(),
+  respectContactOptIn: z.boolean().optional(),
+  emailMaxPerRecipientPerDay: z.coerce.number().int().min(1).max(200).optional(),
+  emailMaxPerWorkspacePerHour: z.coerce.number().int().min(1).max(10_000).optional(),
+  emailCooldownMinutesSameEvent: z.coerce.number().int().min(0).max(10_080).optional(),
+  whatsappMaxPerRecipientPerDay: z.coerce.number().int().min(0).max(50).optional(),
+  whatsappMaxPerRecipientPerWeek: z.coerce.number().int().min(0).max(200).optional(),
+  whatsappMaxPerWorkspacePerDay: z.coerce.number().int().min(0).max(50_000).optional(),
+  whatsappMaxPerWorkspacePerMonth: z.coerce.number().int().min(0).max(1_000_000).optional(),
+  whatsappCooldownMinutesSameEvent: z.coerce.number().int().min(0).max(43_200).optional(),
+  whatsappAllowedEventTypes: z.array(z.enum(NOTIFICATION_EVENT_TYPES)).optional(),
+  upcomingInvoiceRemindersEnabled: z.boolean().optional(),
+  upcomingInvoiceDaysBefore: z.array(z.coerce.number().int().min(1).max(60)).max(10).optional(),
+  overdueInvoiceRemindersEnabled: z.boolean().optional(),
+  overdueReminderDaysAfter: z.array(z.coerce.number().int().min(1).max(365)).max(12).optional(),
+  maxRemindersPerInvoice: z.coerce.number().int().min(0).max(20).optional(),
+  minDaysBetweenInvoiceReminders: z.coerce.number().int().min(1).max(90).optional(),
+  invoiceReminderChannels: z.array(z.enum(NOTIFICATION_CHANNELS)).max(2).optional(),
+  maxContractRenewalReminders: z.coerce.number().int().min(0).max(10).optional(),
+  documentSendCooldownMinutes: z.coerce.number().int().min(0).max(1440).optional(),
+  quietHoursEnabled: z.boolean().optional(),
+  quietHoursStart: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+  quietHoursEnd: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+  quietHoursTimezone: z.string().trim().min(2).max(64).optional(),
+});
+
+export function normalizeNotificationPolicy(raw?: Record<string, unknown> | null): NotificationPolicyDto {
+  const s = raw && typeof raw === 'object' ? raw : {};
+  const clamp = (v: unknown, min: number, max: number, fb: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fb;
+  };
+  const normDays = (v: unknown, min: number, max: number, fb: number[]) => {
+    if (!Array.isArray(v)) return fb;
+    const nums = Array.from(new Set(v.map(Number).filter(n => Number.isFinite(n) && n >= min && n <= max).map(n => Math.round(n)))).sort(
+      (a, b) => a - b,
+    );
+    return nums;
+  };
+  const waEvents = Array.isArray(s.whatsappAllowedEventTypes)
+    ? s.whatsappAllowedEventTypes.filter((e): e is NotificationEventType => NOTIFICATION_EVENT_TYPES.includes(e as NotificationEventType))
+    : DEFAULT_NOTIFICATION_POLICY.whatsappAllowedEventTypes;
+  const invChannels = Array.isArray(s.invoiceReminderChannels)
+    ? s.invoiceReminderChannels.filter((c): c is NotificationChannel => NOTIFICATION_CHANNELS.includes(c as NotificationChannel))
+    : DEFAULT_NOTIFICATION_POLICY.invoiceReminderChannels;
+
+  return {
+    emailEnabled: typeof s.emailEnabled === 'boolean' ? s.emailEnabled : DEFAULT_NOTIFICATION_POLICY.emailEnabled,
+    whatsappEnabled: typeof s.whatsappEnabled === 'boolean' ? s.whatsappEnabled : DEFAULT_NOTIFICATION_POLICY.whatsappEnabled,
+    respectContactOptIn: typeof s.respectContactOptIn === 'boolean' ? s.respectContactOptIn : DEFAULT_NOTIFICATION_POLICY.respectContactOptIn,
+    emailMaxPerRecipientPerDay: clamp(s.emailMaxPerRecipientPerDay, 1, 200, DEFAULT_NOTIFICATION_POLICY.emailMaxPerRecipientPerDay),
+    emailMaxPerWorkspacePerHour: clamp(s.emailMaxPerWorkspacePerHour, 1, 10_000, DEFAULT_NOTIFICATION_POLICY.emailMaxPerWorkspacePerHour),
+    emailCooldownMinutesSameEvent: clamp(s.emailCooldownMinutesSameEvent, 0, 10_080, DEFAULT_NOTIFICATION_POLICY.emailCooldownMinutesSameEvent),
+    whatsappMaxPerRecipientPerDay: clamp(s.whatsappMaxPerRecipientPerDay, 0, 50, DEFAULT_NOTIFICATION_POLICY.whatsappMaxPerRecipientPerDay),
+    whatsappMaxPerRecipientPerWeek: clamp(s.whatsappMaxPerRecipientPerWeek, 0, 200, DEFAULT_NOTIFICATION_POLICY.whatsappMaxPerRecipientPerWeek),
+    whatsappMaxPerWorkspacePerDay: clamp(s.whatsappMaxPerWorkspacePerDay, 0, 50_000, DEFAULT_NOTIFICATION_POLICY.whatsappMaxPerWorkspacePerDay),
+    whatsappMaxPerWorkspacePerMonth: clamp(s.whatsappMaxPerWorkspacePerMonth, 0, 1_000_000, DEFAULT_NOTIFICATION_POLICY.whatsappMaxPerWorkspacePerMonth),
+    whatsappCooldownMinutesSameEvent: clamp(
+      s.whatsappCooldownMinutesSameEvent,
+      0,
+      43_200,
+      DEFAULT_NOTIFICATION_POLICY.whatsappCooldownMinutesSameEvent,
+    ),
+    whatsappAllowedEventTypes: waEvents,
+    upcomingInvoiceRemindersEnabled:
+      typeof s.upcomingInvoiceRemindersEnabled === 'boolean'
+        ? s.upcomingInvoiceRemindersEnabled
+        : DEFAULT_NOTIFICATION_POLICY.upcomingInvoiceRemindersEnabled,
+    upcomingInvoiceDaysBefore: normDays(s.upcomingInvoiceDaysBefore, 1, 60, DEFAULT_NOTIFICATION_POLICY.upcomingInvoiceDaysBefore),
+    overdueInvoiceRemindersEnabled:
+      typeof s.overdueInvoiceRemindersEnabled === 'boolean'
+        ? s.overdueInvoiceRemindersEnabled
+        : DEFAULT_NOTIFICATION_POLICY.overdueInvoiceRemindersEnabled,
+    overdueReminderDaysAfter: normDays(s.overdueReminderDaysAfter, 1, 365, DEFAULT_NOTIFICATION_POLICY.overdueReminderDaysAfter),
+    maxRemindersPerInvoice: clamp(s.maxRemindersPerInvoice, 0, 20, DEFAULT_NOTIFICATION_POLICY.maxRemindersPerInvoice),
+    minDaysBetweenInvoiceReminders: clamp(s.minDaysBetweenInvoiceReminders, 1, 90, DEFAULT_NOTIFICATION_POLICY.minDaysBetweenInvoiceReminders),
+    invoiceReminderChannels: invChannels,
+    maxContractRenewalReminders: clamp(s.maxContractRenewalReminders, 0, 10, DEFAULT_NOTIFICATION_POLICY.maxContractRenewalReminders),
+    documentSendCooldownMinutes: clamp(s.documentSendCooldownMinutes, 0, 1440, DEFAULT_NOTIFICATION_POLICY.documentSendCooldownMinutes),
+    quietHoursEnabled: typeof s.quietHoursEnabled === 'boolean' ? s.quietHoursEnabled : DEFAULT_NOTIFICATION_POLICY.quietHoursEnabled,
+    quietHoursStart: typeof s.quietHoursStart === 'string' && /^\d{2}:\d{2}$/.test(s.quietHoursStart) ? s.quietHoursStart : DEFAULT_NOTIFICATION_POLICY.quietHoursStart,
+    quietHoursEnd: typeof s.quietHoursEnd === 'string' && /^\d{2}:\d{2}$/.test(s.quietHoursEnd) ? s.quietHoursEnd : DEFAULT_NOTIFICATION_POLICY.quietHoursEnd,
+    quietHoursTimezone:
+      typeof s.quietHoursTimezone === 'string' && s.quietHoursTimezone.trim().length >= 2
+        ? s.quietHoursTimezone.trim().slice(0, 64)
+        : DEFAULT_NOTIFICATION_POLICY.quietHoursTimezone,
+    updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : undefined,
+  };
+}
+
+export interface NotificationUsageStatsDto {
+  emailSentLastHour: number;
+  emailSentToday: number;
+  whatsappSentToday: number;
+  whatsappSentThisMonth: number;
+  throttledLast24h: number;
+  throttledThisMonth: number;
+  policy: NotificationPolicyDto;
+}
 
 export const upsertEmailProviderConfigSchema = z.object({
   provider: z.enum(EMAIL_PROVIDERS),
@@ -274,6 +448,32 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     attachPdf: true,
   },
   {
+    eventType: 'invoice.upcoming',
+    channel: 'email',
+    name: 'Invoice Due Soon Reminder (Email)',
+    subject: 'Friendly Reminder: Invoice {{document_number}} is due on {{due_date}}',
+    bodyHtml:
+      '<p style="margin:0 0 12px;">Hello <strong>{{contact_name}}</strong>,</p><p style="margin:0 0 16px;">This is a friendly reminder that invoice <strong>{{document_number}}</strong> with an open balance of <strong>{{balance_due_formatted}}</strong> is due on <strong>{{due_date}}</strong>.</p><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">View &amp; Pay Invoice</a></p>',
+    bodyText: 'Friendly reminder: Invoice {{document_number}} ({{balance_due_formatted}}) is due on {{due_date}}. View & pay: {{public_url}}',
+    whatsappTemplateName: '',
+    whatsappLanguage: 'en_US',
+    whatsappCtaLabel: 'View & Pay Invoice',
+    attachPdf: true,
+  },
+  {
+    eventType: 'invoice.upcoming',
+    channel: 'whatsapp',
+    name: 'Invoice Due Soon Reminder (WhatsApp)',
+    subject: '',
+    bodyHtml: '',
+    bodyText:
+      'Hi {{contact_name}}, friendly reminder that invoice {{document_number}} ({{balance_due_formatted}}) is due on {{due_date}}. Pay online: {{public_url}}',
+    whatsappTemplateName: 'crm_invoice_upcoming',
+    whatsappLanguage: 'en_US',
+    whatsappCtaLabel: 'View & Pay Invoice',
+    attachPdf: false,
+  },
+  {
     eventType: 'invoice.overdue',
     channel: 'email',
     name: 'Invoice Overdue Reminder (Email)',
@@ -285,6 +485,32 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     whatsappLanguage: 'en_US',
     whatsappCtaLabel: 'Pay Overdue Invoice',
     attachPdf: true,
+  },
+  {
+    eventType: 'invoice.upcoming',
+    channel: 'email',
+    name: 'Invoice Due Soon Reminder (Email)',
+    subject: 'Friendly Reminder: Invoice {{document_number}} is due on {{due_date}}',
+    bodyHtml:
+      '<p style="margin:0 0 12px;">Hello <strong>{{contact_name}}</strong>,</p><p style="margin:0 0 16px;">This is a friendly reminder that invoice <strong>{{document_number}}</strong> with an open balance of <strong>{{balance_due_formatted}}</strong> is due on <strong>{{due_date}}</strong>.</p><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">View &amp; Pay Invoice</a></p>',
+    bodyText: 'Friendly reminder: Invoice {{document_number}} ({{balance_due_formatted}}) is due on {{due_date}}. View & pay: {{public_url}}',
+    whatsappTemplateName: '',
+    whatsappLanguage: 'en_US',
+    whatsappCtaLabel: 'View & Pay Invoice',
+    attachPdf: true,
+  },
+  {
+    eventType: 'invoice.upcoming',
+    channel: 'whatsapp',
+    name: 'Invoice Due Soon Reminder (WhatsApp)',
+    subject: '',
+    bodyHtml: '',
+    bodyText:
+      'Hi {{contact_name}}, friendly reminder that invoice {{document_number}} ({{balance_due_formatted}}) is due on {{due_date}}. Pay online: {{public_url}}',
+    whatsappTemplateName: 'crm_invoice_upcoming',
+    whatsappLanguage: 'en_US',
+    whatsappCtaLabel: 'View & Pay Invoice',
+    attachPdf: false,
   },
   {
     eventType: 'invoice.overdue',
@@ -504,14 +730,34 @@ export type KbVisibility = (typeof KB_VISIBILITIES)[number];
 export const KB_ARTICLE_STATUSES = ['draft', 'published'] as const;
 export type KbArticleStatus = (typeof KB_ARTICLE_STATUSES)[number];
 
+export const DEPARTMENT_AUTO_ASSIGN_MODES = ['none', 'specific', 'round_robin', 'least_busy'] as const;
+export type DepartmentAutoAssignMode = (typeof DEPARTMENT_AUTO_ASSIGN_MODES)[number];
+
 export const createTicketDepartmentSchema = z.object({
   name: z.string().trim().min(1, 'Department name is required').max(120),
   email: z.string().trim().email('Valid email required').or(z.literal('')).optional().default(''),
+  fromName: z.string().trim().max(120).optional().default(''),
+  replyToEmail: z.string().trim().email('Valid reply-to email required').or(z.literal('')).optional().default(''),
   description: z.string().max(400).optional().default(''),
+  color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional().default('#4b5bd6'),
+  defaultPriority: z.enum(['low', 'medium', 'high', 'urgent']).optional().default('medium'),
+  autoAssignMode: z.enum(DEPARTMENT_AUTO_ASSIGN_MODES).optional().default('none'),
+  defaultAssigneeId: z.string().uuid().nullable().optional(),
+  slaPolicyId: z.string().uuid().nullable().optional(),
   slaFirstResponseMinutes: z.coerce.number().int().min(5).max(43_200).optional().default(240), // 4 hours
   slaResolutionMinutes: z.coerce.number().int().min(15).max(129_600).optional().default(2880), // 48 hours
   isDefault: z.boolean().optional().default(false),
   isActive: z.boolean().optional().default(true),
+  isPublic: z.boolean().optional().default(true),
+  autoReplyEnabled: z.boolean().optional().default(true),
+  imapEnabled: z.boolean().optional().default(false),
+  imapHost: z.string().trim().max(200).optional().default(''),
+  imapPort: z.coerce.number().int().min(1).max(65535).optional().default(993),
+  imapSecure: z.boolean().optional().default(true),
+  imapUser: z.string().trim().max(200).optional().default(''),
+  imapPassword: z.string().max(500).optional(),
+  imapFolder: z.string().trim().max(120).optional().default('INBOX'),
+  imapDeleteAfterImport: z.boolean().optional().default(false),
 });
 export const updateTicketDepartmentSchema = partialSchema(createTicketDepartmentSchema);
 
@@ -519,12 +765,33 @@ export interface TicketDepartmentDto {
   id: string;
   name: string;
   email: string;
+  fromName: string;
+  replyToEmail: string;
   description: string;
+  color: string;
+  defaultPriority: PortalTicketPriority;
+  autoAssignMode: DepartmentAutoAssignMode;
+  defaultAssigneeId: string | null;
+  slaPolicyId: string | null;
   slaFirstResponseMinutes: number;
   slaResolutionMinutes: number;
   isDefault: boolean;
   isActive: boolean;
+  isPublic: boolean;
+  autoReplyEnabled: boolean;
+  imapEnabled: boolean;
+  imapHost: string;
+  imapPort: number;
+  imapSecure: boolean;
+  imapUser: string;
+  hasImapPassword: boolean;
+  imapFolder: string;
+  imapDeleteAfterImport: boolean;
+  lastPolledAt: string | null;
+  lastPollError: string | null;
+  ticketCount?: number;
   createdAt: string;
+  updatedAt: string;
 }
 
 export const createCannedReplySchema = z.object({
@@ -582,7 +849,8 @@ export const createStaffTicketSchema = z.object({
   assignedToId: z.string().uuid().nullable().optional(),
   priority: z.enum(['low', 'medium', 'high', 'urgent']).optional().default('medium'),
   subject: z.string().trim().min(2, 'Subject is required').max(200),
-  description: z.string().trim().min(2, 'Description is required').max(10_000),
+  description: z.string().trim().min(1, 'Description is required').max(30_000),
+  descriptionHtml: z.string().max(60_000).optional(),
   tags: z.array(z.string().trim().max(40)).optional().default([]),
   customFields: z.record(z.string(), z.unknown()).optional().default({}),
 });
@@ -600,8 +868,10 @@ export const updateStaffTicketSchema = z.object({
 });
 
 export const createStaffTicketReplySchema = z.object({
-  body: z.string().trim().min(1, 'Reply body is required').max(8000),
+  body: z.string().trim().min(1, 'Reply body is required').max(30_000),
+  bodyHtml: z.string().max(60_000).optional(),
   isInternal: z.boolean().optional().default(false),
+  includeSignature: z.boolean().optional().default(false),
   nextStatus: z.enum(['open', 'in_progress', 'answered', 'on_hold', 'closed']).optional(),
 });
 
@@ -622,6 +892,7 @@ export const emailPipeInboundSchema = z.object({
   bodyHtml: z.string().max(60_000).optional().default(''),
   messageId: z.string().max(300).optional(),
   inReplyTo: z.string().max(300).optional(),
+  references: z.string().max(2000).optional(),
 });
 
 export interface HelpdeskTicketReplyDto {
@@ -630,6 +901,8 @@ export interface HelpdeskTicketReplyDto {
   authorType: 'staff' | 'client';
   authorName: string;
   body: string;
+  bodyHtml?: string | null;
+  emailMessageId?: string | null;
   isInternal: boolean;
   source: TicketSource;
   createdAt: string;
@@ -661,6 +934,10 @@ export interface HelpdeskTicketDto {
   status: PortalTicketStatus;
   subject: string;
   description: string;
+  descriptionHtml?: string | null;
+  emailMessageId?: string | null;
+  emailFrom?: string | null;
+  emailTo?: string | null;
   tags: string[];
   slaPolicyId?: string | null;
   slaContractId?: string | null;

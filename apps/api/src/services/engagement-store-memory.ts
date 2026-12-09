@@ -1232,6 +1232,10 @@ export class MemoryEngagementStore implements EngagementStore {
     expiresAt: Date;
     ipAddress?: string;
     userAgent?: string;
+    impersonatedByUserId?: string | null;
+    impersonatedByName?: string | null;
+    impersonatedByEmail?: string | null;
+    impersonationReason?: string | null;
   }): Promise<StoredPortalSession> {
     const s: StoredPortalSession = {
       id: randomUUID(),
@@ -1240,6 +1244,11 @@ export class MemoryEngagementStore implements EngagementStore {
       customerId: input.customerId,
       tokenHash: input.tokenHash,
       expiresAt: input.expiresAt.toISOString(),
+      impersonatedByUserId: input.impersonatedByUserId ?? null,
+      impersonatedByName: input.impersonatedByName ?? null,
+      impersonatedByEmail: input.impersonatedByEmail ?? null,
+      impersonationReason: input.impersonationReason ?? null,
+      createdAt: new Date().toISOString(),
     };
     this.portalSessionsList.push(s);
     return s;
