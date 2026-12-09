@@ -1,4 +1,4 @@
-import { CheckCircle2, CreditCard, Download, ExternalLink, Eye, Landmark, MessageSquare, Printer, Upload, X, XCircle } from 'lucide-react';
+import { CheckCircle2, CreditCard, Download, ExternalLink, Eye, Landmark, MessageSquare, Printer, Upload, XCircle } from 'lucide-react';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   computeDocumentTotals,

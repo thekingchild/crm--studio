@@ -503,31 +503,54 @@ export function createBillingRoutes(
     return { html, paperSize, templateKey };
   };
 
-  router.get('/billing/templates/:templateKey/preview', async c => {
+  const previewTemplateOverridesSchema = z.object({
+    paperSize: z.enum(['A4', 'Letter']).optional(),
+    brandColor: z
+      .string()
+      .trim()
+      .regex(/^#[0-9a-fA-F]{3,8}$/, 'Brand color must be a hex color')
+      .optional(),
+    logoUrl: z
+      .string()
+      .trim()
+      .max(500_000)
+      .refine(
+        val =>
+          val === '' ||
+          val.startsWith('/api/v1/public/branding/') ||
+          /^https:\/\//i.test(val) ||
+          /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(val),
+        'Logo URL must be a workspace asset, HTTPS URL, or PNG/JPEG/WebP data URI',
+      )
+      .nullable()
+      .optional(),
+    companyAddress: z.string().max(1000).optional(),
+    taxId: z.string().max(120).optional(),
+    bankDetails: z.string().max(2000).optional(),
+    footerText: z.string().max(1000).optional(),
+    defaultInvoiceTerms: z.string().max(4000).optional(),
+  });
+
+  router.get('/billing/templates/:templateKey/preview', requirePermission('invoices:read'), async c => {
     const { workspace } = c.get('auth');
     const { html } = await buildSamplePreviewHtml(workspace, c.req.param('templateKey'));
     c.header('Cache-Control', 'no-store');
     return c.html(html);
   });
 
-  router.post('/billing/templates/:templateKey/preview', async c => {
+  router.post('/billing/templates/:templateKey/preview', requirePermission('invoices:read'), async c => {
     const { workspace } = c.get('auth');
-    const body = (await c.req.json().catch(() => ({}))) as Partial<{
-      paperSize: 'A4' | 'Letter';
-      brandColor: string;
-      logoUrl: string | null;
-      companyAddress: string;
-      taxId: string;
-      bankDetails: string;
-      footerText: string;
-      defaultInvoiceTerms: string;
-    }>;
-    const { html } = await buildSamplePreviewHtml(workspace, c.req.param('templateKey'), body);
+    const raw = await c.req.json().catch(() => ({}));
+    const parsed = previewTemplateOverridesSchema.safeParse(raw ?? {});
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid preview overrides' }, 400);
+    }
+    const { html } = await buildSamplePreviewHtml(workspace, c.req.param('templateKey'), parsed.data);
     c.header('Cache-Control', 'no-store');
     return c.html(html);
   });
 
-  router.get('/billing/templates/:templateKey/preview.pdf', async c => {
+  router.get('/billing/templates/:templateKey/preview.pdf', requirePermission('invoices:read'), async c => {
     const { workspace } = c.get('auth');
     const { html, paperSize, templateKey } = await buildSamplePreviewHtml(workspace, c.req.param('templateKey'));
     try {

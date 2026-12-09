@@ -27,7 +27,6 @@ import {
   migrationJobs,
   notificationDeliveryLogs,
   recurringInvoices,
-  sql,
   taxRates,
   webhookDeliveries,
   webhookEndpoints,

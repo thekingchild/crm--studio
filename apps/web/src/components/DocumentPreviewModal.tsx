@@ -202,6 +202,7 @@ export function DocumentPreviewModal({
               ref={iframeRef}
               title={title}
               srcDoc={html}
+              sandbox="allow-same-origin allow-modals"
               style={{ width: '100%', height: '100%', border: 'none', background: '#ffffff' }}
             />
           )}

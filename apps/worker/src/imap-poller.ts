@@ -92,12 +92,18 @@ export function sanitizeInboundEmailHtml(rawHtml: string): string {
   if (bodyMatch?.[1]) html = bodyMatch[1];
   // Remove dangerous tags & their contents
   html = html
-    .replace(/<(script|style|iframe|object|embed|applet|form|input|button|textarea|select|meta|link|base|noscript)[^>]*>[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(script|style|iframe|object|embed|applet|form|input|button|textarea|select|meta|link|base)\b[^>]*\/?>/gi, '')
-    // Strip inline event handlers (onclick=, onload=, etc.)
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    // Neutralize javascript:/vbscript:/data:text/html URLs in href/src
-    .replace(/(href|src)\s*=\s*(["'])\s*(?:javascript|vbscript|data:text\/html)[^"']*\2/gi, '$1="#"')
+    .replace(
+      /<(script|style|iframe|object|embed|applet|form|input|button|textarea|select|meta|link|base|noscript|svg|math|template)[^>]*>[\s\S]*?<\/\1>/gi,
+      '',
+    )
+    .replace(
+      /<(script|style|iframe|object|embed|applet|form|input|button|textarea|select|meta|link|base|svg|math|template)\b[^>]*\/?>/gi,
+      '',
+    )
+    // Strip inline event handlers (onclick=, onload=, etc.) and srcdoc=
+    .replace(/\s(?:on[a-z]+|srcdoc)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    // Neutralize javascript:/vbscript:/data:text/html URLs in href/src (quoted or unquoted)
+    .replace(/(href|src)\s*=\s*(["']?)\s*(?:javascript|vbscript|data:text\/html)[^"'\s>]*\2/gi, '$1="#"')
     .trim();
   return html.slice(0, 60_000);
 }

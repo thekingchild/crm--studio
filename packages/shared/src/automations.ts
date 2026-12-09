@@ -467,8 +467,16 @@ export const AUTOMATION_PRESETS: Array<{
   },
 ];
 
+const BLOCKED_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function readPath(obj: Record<string, unknown>, path: string): unknown {
-  return path.split('.').reduce<unknown>((cur, seg) => (cur && typeof cur === 'object' ? (cur as Record<string, unknown>)[seg] : undefined), obj);
+  return path.split('.').reduce<unknown>((cur, seg) => {
+    if (!seg || BLOCKED_PATH_SEGMENTS.has(seg)) return undefined;
+    if (cur && typeof cur === 'object' && Object.prototype.hasOwnProperty.call(cur, seg)) {
+      return (cur as Record<string, unknown>)[seg];
+    }
+    return undefined;
+  }, obj);
 }
 
 export interface ConditionEvaluationDetail {

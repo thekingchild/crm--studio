@@ -161,12 +161,31 @@ export function createHelpdeskRoutes(
     };
     const saved = await helpdeskStore.getDepartmentImapCredentials(workspace.id, c.req.param('id'));
     if (!saved) return c.json({ error: 'Department not found' }, 404);
+    const targetHost = override.imapHost?.trim() || saved.host;
+    const targetPort = override.imapPort ?? saved.port;
+    const targetUser = override.imapUser?.trim() || saved.user;
+    // Prevent credential exfiltration: never send stored password if host/port/user was overridden
+    const targetChanged =
+      targetHost.toLowerCase() !== saved.host.trim().toLowerCase() ||
+      Number(targetPort) !== Number(saved.port) ||
+      targetUser.toLowerCase() !== saved.user.trim().toLowerCase();
+    const password = override.imapPassword || (targetChanged ? '' : saved.password);
+    if (targetChanged && !override.imapPassword) {
+      return c.json(
+        {
+          ok: false,
+          message: 'Please enter the IMAP password when testing a different host, port, or username.',
+          latencyMs: 0,
+        },
+        400,
+      );
+    }
     const result = await testImapConnection({
-      host: override.imapHost?.trim() || saved.host,
-      port: override.imapPort ?? saved.port,
+      host: targetHost,
+      port: targetPort,
       secure: override.imapSecure ?? saved.secure,
-      user: override.imapUser?.trim() || saved.user,
-      password: override.imapPassword || saved.password,
+      user: targetUser,
+      password,
       folder: override.imapFolder?.trim() || saved.folder,
     });
     return c.json(result, result.ok ? 200 : 400);
@@ -317,12 +336,33 @@ export function createHelpdeskRoutes(
       imapFolder?: string;
     };
     const saved = await helpdeskStore.getEmailPipingImapCredentials(workspace.id);
+    const savedHost = saved?.host || '';
+    const savedPort = saved?.port ?? 993;
+    const savedUser = saved?.user || '';
+    const targetHost = override.imapHost?.trim() || savedHost;
+    const targetPort = override.imapPort ?? savedPort;
+    const targetUser = override.imapUser?.trim() || savedUser;
+    const targetChanged =
+      !saved ||
+      targetHost.toLowerCase() !== savedHost.trim().toLowerCase() ||
+      Number(targetPort) !== Number(savedPort) ||
+      targetUser.toLowerCase() !== savedUser.trim().toLowerCase();
+    if (targetChanged && !override.imapPassword) {
+      return c.json(
+        {
+          ok: false,
+          message: 'Please enter the IMAP password when testing a different host, port, or username.',
+          latencyMs: 0,
+        },
+        400,
+      );
+    }
     const result = await testImapConnection({
-      host: override.imapHost?.trim() || saved?.host || '',
-      port: override.imapPort ?? saved?.port ?? 993,
+      host: targetHost,
+      port: targetPort,
       secure: override.imapSecure ?? saved?.secure ?? true,
-      user: override.imapUser?.trim() || saved?.user || '',
-      password: override.imapPassword || saved?.password || '',
+      user: targetUser,
+      password: override.imapPassword || (targetChanged ? '' : saved?.password || ''),
       folder: override.imapFolder?.trim() || saved?.folder || 'INBOX',
     });
     return c.json(result, result.ok ? 200 : 400);

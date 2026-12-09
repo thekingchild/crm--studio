@@ -1,4 +1,4 @@
-import { Check, Coins, Eye, FileText, Hash, Palette, Plus, Trash2, Upload, X } from 'lucide-react';
+import { Check, Coins, Eye, FileText, Hash, Palette, Plus, Trash2, Upload } from 'lucide-react';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   CURRENCY_META,

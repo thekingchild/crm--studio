@@ -52,9 +52,14 @@ export interface EmailTransportAdapter {
 
 const EMAIL_HTTP_TIMEOUT_MS = 15_000;
 
+function stripCrlf(value: string): string {
+  return value.replace(/[\r\n\0]+/g, ' ').trim();
+}
+
 function formatFromAddress(req: EmailSendRequest): string {
-  const safeName = req.fromName.replace(/[\r\n"]/g, '').trim();
-  return safeName ? `"${safeName}" <${req.fromEmail}>` : req.fromEmail;
+  const safeName = stripCrlf(req.fromName).replace(/"/g, '').trim();
+  const safeEmail = stripCrlf(req.fromEmail);
+  return safeName ? `"${safeName}" <${safeEmail}>` : safeEmail;
 }
 
 /**
@@ -69,17 +74,17 @@ export async function buildMimeMessage(req: EmailSendRequest): Promise<{ message
   });
   const info = await transporter.sendMail({
     from: formatFromAddress(req),
-    to: req.to,
-    ...(req.replyTo ? { replyTo: req.replyTo } : {}),
-    ...(req.inReplyTo ? { inReplyTo: req.inReplyTo } : {}),
-    ...(req.references ? { references: req.references } : {}),
-    subject: req.subject,
+    to: stripCrlf(req.to),
+    ...(req.replyTo ? { replyTo: stripCrlf(req.replyTo) } : {}),
+    ...(req.inReplyTo ? { inReplyTo: stripCrlf(req.inReplyTo) } : {}),
+    ...(req.references ? { references: stripCrlf(req.references) } : {}),
+    subject: stripCrlf(req.subject),
     text: req.text || '',
     html: req.html || req.text || '',
     attachments: (req.attachments ?? []).map(a => ({
-      filename: a.filename,
+      filename: stripCrlf(a.filename),
       content: Buffer.from(a.content),
-      contentType: a.contentType,
+      contentType: stripCrlf(a.contentType),
     })),
   });
   const raw = Buffer.isBuffer(info.message) ? info.message : Buffer.from(String(info.message), 'utf8');
@@ -113,15 +118,17 @@ export class SmtpEmailTransport implements EmailTransportAdapter {
 
     const info = await transporter.sendMail({
       from: formatFromAddress(req),
-      to: req.to,
-      ...(req.replyTo ? { replyTo: req.replyTo } : {}),
-      subject: req.subject,
+      to: stripCrlf(req.to),
+      ...(req.replyTo ? { replyTo: stripCrlf(req.replyTo) } : {}),
+      ...(req.inReplyTo ? { inReplyTo: stripCrlf(req.inReplyTo) } : {}),
+      ...(req.references ? { references: stripCrlf(req.references) } : {}),
+      subject: stripCrlf(req.subject),
       text: req.text || '',
       html: req.html || req.text || '',
       attachments: (req.attachments ?? []).map(a => ({
-        filename: a.filename,
+        filename: stripCrlf(a.filename),
         content: Buffer.from(a.content),
-        contentType: a.contentType,
+        contentType: stripCrlf(a.contentType),
       })),
     });
 

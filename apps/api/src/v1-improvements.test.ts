@@ -436,9 +436,94 @@ describe('CRM Studio v1.1 Improvements Suite', () => {
     const exportRes = await app.request('/api/v1/logs/export?category=activity_logs', { headers: { cookie } });
     expect(exportRes.status).toBe(200);
     expect(exportRes.headers.get('content-type')).toContain('gzip');
+    expect(exportRes.headers.get('x-content-type-options')).toBe('nosniff');
     const gzBuf = Buffer.from(await exportRes.arrayBuffer());
     const parsed = JSON.parse(gunzipSync(gzBuf).toString('utf8')) as { category: string; rows: unknown[] };
     expect(parsed.category).toBe('activity_logs');
     expect(Array.isArray(parsed.rows)).toBe(true);
+  });
+
+  it('security hardening: blocks IMAP SSRF & credential exfiltration, validates preview CSS/logo overrides, and blocks prototype path traversal', async () => {
+    const { app, headers } = await bootstrapWorkspace();
+
+    // Create a department with saved IMAP credentials
+    const deptRes = await app.request('/api/v1/tickets/departments', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: 'SecOps Queue',
+        email: 'secops@gr8r.test',
+        imapEnabled: true,
+        imapHost: 'imap.gr8r.test',
+        imapPort: 993,
+        imapSecure: true,
+        imapUser: 'secops@gr8r.test',
+        imapPassword: 'real-secret-password',
+      }),
+    });
+    expect(deptRes.status).toBe(201);
+    const { department } = (await deptRes.json()) as { department: { id: string } };
+
+    // 1. Credential exfiltration attempt: override host without supplying password
+    const exfilRes = await app.request(`/api/v1/tickets/departments/${department.id}/test-imap`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ imapHost: 'attacker.example.com' }),
+    });
+    expect(exfilRes.status).toBe(400);
+    const exfilJson = (await exfilRes.json()) as { ok: boolean; message: string };
+    expect(exfilJson.ok).toBe(false);
+    expect(exfilJson.message).toContain('enter the IMAP password');
+
+    // 2. SSRF attempt against internal services & cloud metadata
+    for (const blockedHost of ['127.0.0.1', '169.254.169.254', 'postgres', 'localhost']) {
+      const ssrfRes = await app.request(`/api/v1/tickets/departments/${department.id}/test-imap`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ imapHost: blockedHost, imapPassword: 'probe-password' }),
+      });
+      expect(ssrfRes.status).toBe(400);
+      const ssrfJson = (await ssrfRes.json()) as { ok: boolean; message: string };
+      expect(ssrfJson.ok).toBe(false);
+      expect(ssrfJson.message).toContain('SSRF_BLOCKED');
+    }
+
+    // 3. CSS injection & SSRF logoUrl validation on live template preview
+    const cssInjRes = await app.request('/api/v1/billing/templates/classic/preview', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ brandColor: '#000; } body { background: red; }' }),
+    });
+    expect(cssInjRes.status).toBe(400);
+
+    const badLogoRes = await app.request('/api/v1/billing/templates/classic/preview', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ logoUrl: 'http://169.254.169.254/latest/meta-data/' }),
+    });
+    expect(badLogoRes.status).toBe(400);
+
+    // 4. Prototype traversal in automation condition evaluation is blocked
+    const protoRuleRes = await app.request('/api/v1/automations', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: 'Proto Guard Test',
+        trigger: 'ticket.created',
+        conditionLogic: 'all',
+        conditions: [{ field: 'constructor.name', operator: 'equals', value: 'Object' }],
+        actions: [{ type: 'create_task', config: { title: 'Nope' } }],
+      }),
+    });
+    expect(protoRuleRes.status).toBe(201);
+    const { rule } = (await protoRuleRes.json()) as { rule: { id: string } };
+    const protoTestRes = await app.request(`/api/v1/automations/${rule.id}/test`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ samplePayload: { subject: 'Hello' }, evaluateConditions: true }),
+    });
+    expect(protoTestRes.status).toBe(200);
+    const protoTest = (await protoTestRes.json()) as { conditionEvaluation: { matched: boolean } };
+    expect(protoTest.conditionEvaluation.matched).toBe(false);
   });
 });

@@ -52,6 +52,14 @@ export interface ActivityLogQuery {
   entityType?: string;
   from?: string;
   to?: string;
+  includeSecurityAudit?: boolean;
+}
+
+const SENSITIVE_AUDIT_VERB_PREFIXES = ['portal.impersonation_', 'api_key.', 'auth.', 'logs.', 'backup.', 'role.', 'member.'];
+
+function isSensitiveAuditVerb(verb: string): boolean {
+  const lower = verb.toLowerCase();
+  return SENSITIVE_AUDIT_VERB_PREFIXES.some(prefix => lower.startsWith(prefix));
 }
 
 export interface LogRetentionService {
@@ -232,6 +240,7 @@ export class MemoryLogRetentionService implements LogRetentionService {
     const all = (await this.platformStore?.listAuditLogs(workspaceId, { limit: 1000 })) ?? [];
     const q = query.search?.trim().toLowerCase();
     const filtered = all.filter(row => {
+      if (query.includeSecurityAudit === false && isSensitiveAuditVerb(row.verb)) return false;
       if (query.actorType && row.actorType !== query.actorType) return false;
       if (query.entityType && row.entityType !== query.entityType) return false;
       if (query.from && row.createdAt < query.from) return false;
@@ -820,10 +829,21 @@ export class DrizzleLogRetentionService implements LogRetentionService {
     query: ActivityLogQuery,
   ): Promise<{ items: ActivityLogListItem[]; total: number; page: number; pageSize: number; totalPages: number }> {
     const conds = [eq(activityLogs.workspaceId, workspaceId)];
+    if (query.includeSecurityAudit === false) {
+      conds.push(
+        sql`NOT (lower(${activityLogs.verb}) LIKE 'portal.impersonation_%' OR lower(${activityLogs.verb}) LIKE 'api_key.%' OR lower(${activityLogs.verb}) LIKE 'auth.%' OR lower(${activityLogs.verb}) LIKE 'logs.%' OR lower(${activityLogs.verb}) LIKE 'backup.%' OR lower(${activityLogs.verb}) LIKE 'role.%' OR lower(${activityLogs.verb}) LIKE 'member.%')`,
+      );
+    }
     if (query.actorType) conds.push(eq(activityLogs.actorType, query.actorType));
     if (query.entityType) conds.push(eq(activityLogs.entityType, query.entityType));
-    if (query.from) conds.push(sql`${activityLogs.createdAt} >= ${new Date(query.from)}`);
-    if (query.to) conds.push(sql`${activityLogs.createdAt} <= ${new Date(`${query.to}T23:59:59.999Z`)}`);
+    if (query.from) {
+      const fromDate = new Date(query.from);
+      if (Number.isFinite(fromDate.getTime())) conds.push(sql`${activityLogs.createdAt} >= ${fromDate}`);
+    }
+    if (query.to) {
+      const toDate = new Date(`${query.to}T23:59:59.999Z`);
+      if (Number.isFinite(toDate.getTime())) conds.push(sql`${activityLogs.createdAt} <= ${toDate}`);
+    }
     if (query.search?.trim()) {
       const like = `%${query.search.trim().toLowerCase()}%`;
       conds.push(

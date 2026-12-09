@@ -21,7 +21,9 @@ export function createLogManagementRoutes(
 
   // Paginated, searchable, filterable Activity & Audit Logs for staff
   router.get('/logs/activity', async c => {
-    const { workspace } = c.get('auth');
+    const { workspace, user } = c.get('auth');
+    const canViewSecurityAudit =
+      user.role.permissions.includes('workspace:manage') || user.role.permissions.includes('api_keys:manage');
     const page = Math.max(1, Number(c.req.query('page') || 1) || 1);
     const pageSize = Math.min(200, Math.max(10, Number(c.req.query('pageSize') || 50) || 50));
     const result = await logService.listActivityLogs(workspace.id, {
@@ -32,6 +34,7 @@ export function createLogManagementRoutes(
       entityType: c.req.query('entityType') || undefined,
       from: c.req.query('from') || undefined,
       to: c.req.query('to') || undefined,
+      includeSecurityAudit: canViewSecurityAudit,
     });
     return c.json(result);
   });
@@ -99,6 +102,7 @@ export function createLogManagementRoutes(
       headers: {
         'content-type': 'application/gzip',
         'content-disposition': `attachment; filename="${filename}"`,
+        'x-content-type-options': 'nosniff',
         'x-log-row-count': String(rowCount),
       },
     });

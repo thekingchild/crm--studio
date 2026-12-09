@@ -119,10 +119,13 @@ export function createRateLimitMiddleware(authService: AuthService, opts: RateLi
 const IDEMPOTENCY_EXCLUDED_PREFIXES = [
   '/api/v1/auth/',
   '/api/v1/portal/auth/',
+  '/api/v1/portal/impersonation/',
   '/api/v1/api-keys',
   '/api/v1/members/invite',
   '/api/v1/webhooks/endpoints',
 ];
+
+const IDEMPOTENCY_EXCLUDED_SUBSTRINGS = ['/portal/impersonate', '/portal/magic-link'];
 
 /**
  * Idempotency-Key middleware for mutating /api/v1/* endpoints (POST/PUT/PATCH).
@@ -143,7 +146,10 @@ export function createIdempotencyMiddleware(platformStore: PlatformStore, authSe
     }
 
     const reqPath = c.req.path;
-    if (IDEMPOTENCY_EXCLUDED_PREFIXES.some(prefix => reqPath === prefix || reqPath.startsWith(prefix))) {
+    if (
+      IDEMPOTENCY_EXCLUDED_PREFIXES.some(prefix => reqPath === prefix || reqPath.startsWith(prefix)) ||
+      IDEMPOTENCY_EXCLUDED_SUBSTRINGS.some(sub => reqPath.includes(sub))
+    ) {
       await next();
       return;
     }
