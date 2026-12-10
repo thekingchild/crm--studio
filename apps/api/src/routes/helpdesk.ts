@@ -34,6 +34,7 @@ import { createRequireAuth, requirePermission, type AuthContextVariables } from 
 import type { AuthService } from '../services/auth-service.js';
 import { HelpdeskError, type HelpdeskStore } from '../services/helpdesk-store.js';
 import type { NotificationService } from '../services/notification-service.js';
+import type { HelpdeskQueueDispatcher } from '../services/queue-producers.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handleHelpdeskError(c: Context, err: unknown) {
@@ -114,6 +115,7 @@ export function createHelpdeskRoutes(
   notificationService?: NotificationService,
   webhookDispatcher?: WebhookDispatcher,
   onAutomationEvent?: (workspaceId: string, trigger: string, payload: Record<string, unknown>) => Promise<void> | void,
+  helpdeskQueueDispatcher?: HelpdeskQueueDispatcher,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
@@ -189,6 +191,33 @@ export function createHelpdeskRoutes(
       folder: override.imapFolder?.trim() || saved.folder,
     });
     return c.json(result, result.ok ? 200 : 400);
+  });
+
+  // Trigger immediate IMAP inbox sync via worker for a single department or all workspace IMAP mailboxes
+  router.post('/tickets/departments/:id/poll-imap', requirePermission('tickets:write'), async c => {
+    const { workspace } = c.get('auth');
+    const saved = await helpdeskStore.getDepartmentImapCredentials(workspace.id, c.req.param('id'));
+    if (!saved) return c.json({ error: 'Department not found' }, 404);
+    if (!saved.host || !saved.user) {
+      return c.json({ error: 'Configure and save IMAP host and username on this department first.' }, 400);
+    }
+    if (!helpdeskQueueDispatcher) {
+      return c.json({ error: 'Background worker queue is not enabled in this environment.' }, 503);
+    }
+    const result = await helpdeskQueueDispatcher.triggerImapPoll({
+      workspaceId: workspace.id,
+      departmentId: c.req.param('id'),
+    });
+    return c.json(result, result.errors && result.errors.length > 0 ? 400 : 200);
+  });
+
+  router.post('/tickets/imap/poll', requirePermission('tickets:write'), async c => {
+    const { workspace } = c.get('auth');
+    if (!helpdeskQueueDispatcher) {
+      return c.json({ error: 'Background worker queue is not enabled in this environment.' }, 503);
+    }
+    const result = await helpdeskQueueDispatcher.triggerImapPoll({ workspaceId: workspace.id });
+    return c.json(result, result.errors && result.errors.length > 0 ? 400 : 200);
   });
 
   // ---- SLA Policies (Tiers) ----

@@ -338,6 +338,26 @@ describe('CRM Studio Background Worker Execution', () => {
         bodyText: 'Could you provision VPN access for our engineer?',
         bodyHtml: '',
       },
+      {
+        uid: '103',
+        fromEmail: 'brandnew.prospect@gmail.com',
+        fromName: 'New Prospect',
+        subject: 'Question about enterprise pricing',
+        messageId: '<new-103@gmail.com>',
+        inReplyTo: null,
+        bodyText: 'Hi, we would like a quote for 50 seats.',
+        bodyHtml: '<p>Hi, we would like a <strong>quote</strong> for 50 seats.</p>',
+      },
+      {
+        uid: '104',
+        fromEmail: 'mailer-daemon@mail.example.com',
+        fromName: 'Mail Delivery Subsystem',
+        subject: 'Undelivered Mail Returned to Sender',
+        messageId: '<bounce-104@mail.example.com>',
+        inReplyTo: null,
+        bodyText: 'Bounce notification',
+        bodyHtml: '',
+      },
     ];
 
     const fakeClient: ImapClient = {
@@ -353,13 +373,17 @@ describe('CRM Studio Background Worker Execution', () => {
 
     const result = await processImapPipingJob(db, 'test-key', () => fakeClient);
     expect(result.workspacesChecked).toBe(1);
-    expect(result.messagesProcessed).toBe(2);
+    expect(result.messagesProcessed).toBe(4);
     expect(result.repliesAdded).toBe(1);
-    expect(result.ticketsCreated).toBe(1);
+    expect(result.ticketsCreated).toBe(2);
+    expect(result.unmatchedSkipped).toBe(1);
     expect(result.errors).toEqual([]);
-    expect(seenUids).toEqual(['101', '102']);
+    expect(seenUids).toEqual(['101', '102', '103', '104']);
     expect((inserted.get(portalTicketReplies) ?? []).length).toBe(1);
     expect(((inserted.get(portalTickets) ?? [])[0] as { ticketNumber: string }).ticketNumber).toBe('TKT-00002');
+    expect(((inserted.get(portalTickets) ?? [])[1] as { ticketNumber: string; emailFrom: string }).emailFrom).toBe(
+      'brandnew.prospect@gmail.com',
+    );
   });
 
   it('delivers SMTP via nodemailer sender, blocks webhook SSRF & retries non-2xx, and refuses no-op Perfex migration jobs', async () => {

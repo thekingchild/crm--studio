@@ -385,6 +385,19 @@ export function HelpdeskPage({
     onError: (err: Error) => toast(err.message),
   });
 
+  const syncImapMut = useMutation({
+    mutationFn: () =>
+      apiFetch<{ message?: string; ticketsCreated?: number; repliesAdded?: number }>('/api/v1/tickets/imap/poll', {
+        method: 'POST',
+      }),
+    onSuccess: res => {
+      void qc.invalidateQueries({ queryKey: queryKeys.helpdesk.tickets });
+      void qc.invalidateQueries({ queryKey: ['helpdesk', 'departments'] });
+      toast(res.message || 'IMAP inbox synced');
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+
   const createKbCatMut = useMutation({
     mutationFn: (body: Record<string, unknown>) => apiFetch('/api/v1/kb/categories', { method: 'POST', body: JSON.stringify(body) }),
     onSuccess: () => {
@@ -458,6 +471,17 @@ export function HelpdeskPage({
           <p>Support tickets with SLA timers, internal notes, canned replies, email piping, task linking, and self-service KB.</p>
         </div>
         <div className="row" style={{ gap: 8 }}>
+          {can('tickets:write') && (departments.some(d => d.imapEnabled && d.imapHost) || (pipeCfg?.enabled && pipeCfg?.imapHost)) && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={syncImapMut.isPending}
+              onClick={() => syncImapMut.mutate()}
+              title="Poll configured IMAP inboxes immediately for unread (Unseen) emails"
+            >
+              <RefreshCw size={13} /> {syncImapMut.isPending ? 'Syncing IMAP…' : 'Sync IMAP Now'}
+            </button>
+          )}
           {can('tickets:write') && (
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowSigModal(true)}>
               <PenTool size={13} /> My Signature
@@ -1031,6 +1055,21 @@ export function HelpdeskPage({
               <input type="checkbox" checked={pipeForm.enabled} onChange={e => setPipeForm(p => ({ ...p, enabled: e.target.checked }))} />
               Enabled
             </label>
+          </div>
+          <div
+            style={{
+              padding: '10px 12px',
+              borderRadius: 8,
+              background: 'var(--surface-2)',
+              border: '1px solid var(--border)',
+              fontSize: 12,
+              color: 'var(--text-2)',
+              lineHeight: 1.5,
+            }}
+          >
+            <strong>Standard IMAP (Zoho, Gmail, Microsoft 365, cPanel):</strong> You do <strong>not</strong> need webhook Email Piping. Configure IMAP
+            directly on each queue under the <strong>Departments</strong> tab — the worker polls every 5 minutes (or on-demand via <strong>Sync Now</strong>)
+            and imports all <strong>Unread (Unseen)</strong> emails into tickets, automatically creating a customer record for new senders.
           </div>
           {pipeCfg?.webhookUrl && (
             <div className="field">

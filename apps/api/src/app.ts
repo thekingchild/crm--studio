@@ -63,7 +63,7 @@ import {
 import { DrizzlePlatformStore, MemoryPlatformStore, type PlatformStore } from './services/platform-store.js';
 import { DrizzlePmStore, MemoryPmStore, type PmStore } from './services/pm-store.js';
 import { PortalService } from './services/portal-service.js';
-import { createBullMqDispatchers } from './services/queue-producers.js';
+import { createBullMqDispatchers, type HelpdeskQueueDispatcher } from './services/queue-producers.js';
 import { RealtimeEventBus } from './services/realtime-bus.js';
 import { ReportService } from './services/report-service.js';
 import {
@@ -94,6 +94,7 @@ export interface AppDependencies {
   emailTransports?: EmailTransportRegistry;
   whatsappProvider?: WhatsAppProviderAdapter;
   helpdeskStore?: HelpdeskStore;
+  helpdeskQueueDispatcher?: HelpdeskQueueDispatcher;
   automationStore?: AutomationStore;
   automationService?: AutomationService;
   reportService?: ReportService;
@@ -164,6 +165,7 @@ export function createRuntimeDeps(env: Env): AppDependencies {
     notificationQueueDispatcher: queues.notificationQueueDispatcher,
     webhookQueueDispatcher: queues.webhookQueueDispatcher,
     migrationQueueDispatcher: queues.migrationQueueDispatcher,
+    helpdeskQueueDispatcher: queues.helpdeskQueueDispatcher,
     close: async () => {
       await realtimeBus.close();
       await queues.close();
@@ -519,7 +521,10 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1', createPaymentRoutes(authService, paymentService, pdfService, deps.env, notificationService, webhookDispatcher));
   app.route('/api/v1', createEngagementRoutes(authService, engagementStore, pdfService, deps.env, notificationService, webhookDispatcher));
   app.route('/api/v1', createNotificationRoutes(authService, notificationService));
-  app.route('/api/v1', createHelpdeskRoutes(authService, helpdeskStore, notificationService, webhookDispatcher, onAutomationEvent));
+  app.route(
+    '/api/v1',
+    createHelpdeskRoutes(authService, helpdeskStore, notificationService, webhookDispatcher, onAutomationEvent, deps.helpdeskQueueDispatcher),
+  );
   app.route('/api/v1', createAutomationRoutes(authService, automationService));
   app.route('/api/v1', createCustomCodeRoutes(authService, authStore, deps.env));
   app.route('/api/v1', createReportRoutes(authService, reportService, pdfService));

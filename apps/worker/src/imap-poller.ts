@@ -11,6 +11,7 @@ import {
   portalTicketReplies,
   portalTickets,
   ticketDepartments,
+  workspaces,
   type DbClient,
 } from '@crm-studio/db';
 
@@ -23,6 +24,7 @@ export interface ImapMessage {
   messageId: string | null;
   inReplyTo: string | null;
   references?: string[];
+  autoSubmitted?: string | null;
   bodyText: string;
   bodyHtml: string;
 }
@@ -138,6 +140,8 @@ export async function parseRawEmailMessage(raw: string | Buffer): Promise<Omit<I
   const rawHtml = typeof parsed.html === 'string' ? parsed.html : '';
   const bodyHtml = rawHtml ? sanitizeInboundEmailHtml(rawHtml) : '';
   const bodyText = (parsed.text || stripHtml(rawHtml)).trim();
+  const autoSubRaw = parsed.headers?.get('auto-submitted');
+  const autoSubmitted = typeof autoSubRaw === 'string' ? autoSubRaw.trim().toLowerCase() : null;
 
   return {
     fromEmail,
@@ -147,6 +151,7 @@ export async function parseRawEmailMessage(raw: string | Buffer): Promise<Omit<I
     messageId,
     inReplyTo,
     references,
+    autoSubmitted,
     bodyText,
     bodyHtml,
   };
@@ -231,16 +236,37 @@ export interface ImapPollResult {
   errors: string[];
 }
 
+export interface ImapPollFilter {
+  workspaceId?: string;
+  departmentId?: string;
+}
+
+function isAutomatedOrSelfEmail(fromEmail: string, autoSubmitted: string | null | undefined, ownAddresses: Set<string>): boolean {
+  const lower = fromEmail.trim().toLowerCase();
+  if (!lower || !lower.includes('@')) return true;
+  if (ownAddresses.has(lower)) return true;
+  if (lower.startsWith('mailer-daemon@') || lower.startsWith('postmaster@')) return true;
+  if (autoSubmitted && (autoSubmitted.startsWith('auto-replied') || autoSubmitted.startsWith('auto-generated'))) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * Polls all enabled IMAP email-piping configurations across workspaces and converts
- * unseen emails into helpdesk tickets or replies on existing ticket threads.
+ * Polls all enabled IMAP email-piping and per-department IMAP configurations across workspaces
+ * and converts unseen emails into helpdesk tickets or replies on existing ticket threads.
+ * Unknown external senders automatically receive an individual Customer record so no support
+ * inquiries are silently dropped.
  */
 export async function processImapPipingJob(
   db: DbClient,
   encryptionKey: string,
   clientFactory: ImapClientFactory = cfg => new ImapFlowClient(cfg),
+  filter?: ImapPollFilter,
 ): Promise<ImapPollResult> {
-  const configs = await db.select().from(emailPipingConfigs).where(eq(emailPipingConfigs.enabled, true));
+  const configs = filter?.departmentId
+    ? []
+    : await db.select().from(emailPipingConfigs).where(eq(emailPipingConfigs.enabled, true));
   const deptImapRows = await db
     .select()
     .from(ticketDepartments)
@@ -260,23 +286,16 @@ export async function processImapPipingJob(
     deptRecordId?: string;
   };
 
-  const targets: ImapTarget[] = [
-    ...configs
-      .filter(c => c.imapHost && c.imapUser)
-      .map(c => ({
-        sourceLabel: `Workspace ${c.workspaceId}`,
-        workspaceId: c.workspaceId,
-        departmentId: c.defaultDepartmentId ?? null,
-        host: c.imapHost,
-        port: c.imapPort || 993,
-        secure: c.imapSecure,
-        user: c.imapUser,
-        passwordEnc: c.imapPasswordEnc,
-        folder: 'INBOX',
-        deleteAfterImport: false,
-      })),
+  const rawTargets: ImapTarget[] = [
     ...deptImapRows
-      .filter(d => d.imapEnabled && d.imapHost && d.imapUser)
+      .filter(
+        d =>
+          d.imapEnabled &&
+          d.imapHost &&
+          d.imapUser &&
+          (!filter?.workspaceId || d.workspaceId === filter.workspaceId) &&
+          (!filter?.departmentId || d.id === filter.departmentId),
+      )
       .map(d => ({
         sourceLabel: `Department ${d.name} (${d.id})`,
         workspaceId: d.workspaceId,
@@ -290,7 +309,31 @@ export async function processImapPipingJob(
         deleteAfterImport: Boolean(d.imapDeleteAfterImport),
         deptRecordId: d.id,
       })),
+    ...configs
+      .filter(c => c.imapHost && c.imapUser && (!filter?.workspaceId || c.workspaceId === filter.workspaceId))
+      .map(c => ({
+        sourceLabel: `Workspace ${c.workspaceId}`,
+        workspaceId: c.workspaceId,
+        departmentId: c.defaultDepartmentId ?? null,
+        host: c.imapHost,
+        port: c.imapPort || 993,
+        secure: c.imapSecure,
+        user: c.imapUser,
+        passwordEnc: c.imapPasswordEnc,
+        folder: 'INBOX',
+        deleteAfterImport: false,
+      })),
   ];
+
+  // Deduplicate identical (workspaceId, host, user, folder) mailboxes — prefer per-department target
+  const seenMailboxKeys = new Set<string>();
+  const targets: ImapTarget[] = [];
+  for (const t of rawTargets) {
+    const key = `${t.workspaceId}:${t.host.trim().toLowerCase()}:${t.user.trim().toLowerCase()}:${t.folder.trim().toLowerCase()}`;
+    if (seenMailboxKeys.has(key)) continue;
+    seenMailboxKeys.add(key);
+    targets.push(t);
+  }
 
   let workspacesChecked = 0;
   let messagesProcessed = 0;
@@ -326,12 +369,33 @@ export async function processImapPipingJob(
         continue;
       }
 
-      const [existingTickets, wsContacts, wsCustomers, wsDepts] = await Promise.all([
+      const [existingTickets, existingReplies, wsContacts, wsCustomers, wsDepts, wsRows] = await Promise.all([
         db.select().from(portalTickets).where(eq(portalTickets.workspaceId, target.workspaceId)).orderBy(desc(portalTickets.createdAt)),
+        db
+          .select({ id: portalTicketReplies.id, ticketId: portalTicketReplies.ticketId, emailMessageId: portalTicketReplies.emailMessageId })
+          .from(portalTicketReplies)
+          .where(eq(portalTicketReplies.workspaceId, target.workspaceId)),
         db.select().from(contacts).where(eq(contacts.workspaceId, target.workspaceId)),
         db.select().from(customers).where(eq(customers.workspaceId, target.workspaceId)),
         db.select().from(ticketDepartments).where(eq(ticketDepartments.workspaceId, target.workspaceId)),
+        db.select().from(workspaces).where(eq(workspaces.id, target.workspaceId)),
       ]);
+
+      const wsCurrency = wsRows[0]?.defaultCurrency || 'NGN';
+      const importedMessageIds = new Set<string>();
+      for (const t of existingTickets) {
+        if (t.emailMessageId) importedMessageIds.add(t.emailMessageId);
+      }
+      for (const r of existingReplies) {
+        if (r.emailMessageId) importedMessageIds.add(r.emailMessageId);
+      }
+
+      const ownAddresses = new Set<string>([target.user.trim().toLowerCase()]);
+      for (const d of wsDepts) {
+        if (d.email) ownAddresses.add(d.email.trim().toLowerCase());
+        if (d.replyToEmail) ownAddresses.add(d.replyToEmail.trim().toLowerCase());
+        if (d.imapUser) ownAddresses.add(d.imapUser.trim().toLowerCase());
+      }
 
       const fallbackDept =
         wsDepts.find(d => d.id === target.departmentId) ?? wsDepts.find(d => d.isDefault && d.isActive) ?? wsDepts[0] ?? null;
@@ -341,24 +405,67 @@ export async function processImapPipingJob(
       }, 0);
 
       for (const msg of unseen) {
+        // Deduplicate already-imported emails by Message-ID
+        if (msg.messageId && importedMessageIds.has(msg.messageId)) {
+          await client.markSeen(msg.uid);
+          continue;
+        }
+
+        // Prevent self-loops and bounce/auto-responder storms
+        if (isAutomatedOrSelfEmail(msg.fromEmail, msg.autoSubmitted, ownAddresses)) {
+          unmatchedSkipped += 1;
+          await client.markSeen(msg.uid);
+          messagesProcessed += 1;
+          continue;
+        }
+
         const sanitizedHtml = msg.bodyHtml ? sanitizeInboundEmailHtml(msg.bodyHtml) : null;
         const body = (msg.bodyText || (sanitizedHtml ? stripHtml(sanitizedHtml) : '') || '(Empty email body)').slice(0, 30_000);
         const subjectTkt = extractTicketNumber(msg.subject);
         let matched = subjectTkt ? existingTickets.find(t => t.ticketNumber.toUpperCase() === subjectTkt) : undefined;
         if (!matched && msg.inReplyTo) {
           matched = existingTickets.find(t => t.emailMessageId && t.emailMessageId === msg.inReplyTo);
+          if (!matched) {
+            const replyHit = existingReplies.find(r => r.emailMessageId && r.emailMessageId === msg.inReplyTo);
+            if (replyHit) matched = existingTickets.find(t => t.id === replyHit.ticketId);
+          }
         }
         if (!matched && msg.references && msg.references.length > 0) {
           const refSet = new Set(msg.references);
           matched = existingTickets.find(t => t.emailMessageId && refSet.has(t.emailMessageId));
+          if (!matched) {
+            const replyHit = existingReplies.find(r => r.emailMessageId && refSet.has(r.emailMessageId));
+            if (replyHit) matched = existingTickets.find(t => t.id === replyHit.ticketId);
+          }
         }
 
-        const matchedContact = wsContacts.find(c => c.email.toLowerCase() === msg.fromEmail.toLowerCase());
-        // Never fall back to an arbitrary customer (wsCustomers[0]) for unrecognized senders
-        const matchedCustomer =
+        const lowerFrom = msg.fromEmail.trim().toLowerCase();
+        const matchedContact = wsContacts.find(c => (c.email || '').trim().toLowerCase() === lowerFrom);
+        let matchedCustomer =
           (matchedContact ? wsCustomers.find(c => c.id === matchedContact.customerId) : undefined) ??
-          wsCustomers.find(c => c.email.toLowerCase() === msg.fromEmail.toLowerCase()) ??
+          wsCustomers.find(c => (c.email || '').trim().toLowerCase() === lowerFrom) ??
           null;
+
+        // Auto-create an individual customer record for new external senders (consistent with webhook email piping)
+        if (!matched && !matchedCustomer) {
+          const derivedName = (msg.fromName || lowerFrom.split('@')[0] || 'Email Support Customer').trim().slice(0, 140);
+          const [autoCustomer] = await db
+            .insert(customers)
+            .values({
+              workspaceId: target.workspaceId,
+              type: 'individual',
+              companyName: derivedName,
+              email: lowerFrom,
+              currency: wsCurrency,
+              status: 'active',
+              notes: 'Auto-created from inbound support email (IMAP).',
+            })
+            .returning();
+          if (autoCustomer) {
+            matchedCustomer = autoCustomer;
+            wsCustomers.push(autoCustomer);
+          }
+        }
 
         if (matched) {
           await db.insert(portalTicketReplies).values({
@@ -373,6 +480,7 @@ export async function processImapPipingJob(
             isInternal: false,
             source: 'email',
           });
+          if (msg.messageId) importedMessageIds.add(msg.messageId);
           await db
             .update(portalTickets)
             .set({
@@ -422,7 +530,10 @@ export async function processImapPipingJob(
               descriptionHtml: sanitizedHtml,
             })
             .returning();
-          if (created) existingTickets.unshift(created);
+          if (created) {
+            existingTickets.unshift(created);
+            if (msg.messageId) importedMessageIds.add(msg.messageId);
+          }
           ticketsCreated += 1;
         } else {
           unmatchedSkipped += 1;

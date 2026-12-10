@@ -1420,7 +1420,13 @@ export function startWorkers() {
     }
 
     if (queueName === QUEUE_NAMES.HELPDESK && job.name === 'helpdesk:poll-imap') {
-      const res = await processImapPipingJob(db, encryptionKey);
+      const data = (job.data ?? {}) as { workspaceId?: string; departmentId?: string };
+      const res = await processImapPipingJob(
+        db,
+        encryptionKey,
+        undefined,
+        data.workspaceId || data.departmentId ? { workspaceId: data.workspaceId, departmentId: data.departmentId } : undefined,
+      );
       return { processedAt: new Date().toISOString(), ...res };
     }
 

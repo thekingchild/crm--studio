@@ -244,6 +244,30 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
     onError: err => setImapTestStatus({ ok: false, message: err instanceof Error ? err.message : 'IMAP test failed' }),
   });
 
+  const [syncingDeptId, setSyncingDeptId] = useState<string | null>(null);
+  const pollDeptImapMut = useMutation({
+    mutationFn: async (deptId: string) => {
+      setSyncingDeptId(deptId);
+      const res = await fetch(`/api/v1/tickets/departments/${deptId}/poll-imap`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const data = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      if (!res.ok) throw new Error(data.message || data.error || 'IMAP sync failed');
+      return data;
+    },
+    onSuccess: data => {
+      qc.invalidateQueries({ queryKey: ['helpdesk', 'departments'] });
+      qc.invalidateQueries({ queryKey: ['helpdesk', 'tickets'] });
+      showNotice(data.message || 'IMAP inbox synced.');
+    },
+    onError: err => {
+      qc.invalidateQueries({ queryKey: ['helpdesk', 'departments'] });
+      showNotice(err instanceof Error ? err.message : 'IMAP sync failed');
+    },
+    onSettled: () => setSyncingDeptId(null),
+  });
+
   const memberName = (id: string | null) => members.find(m => m.id === id)?.name ?? 'Unassigned';
   const policyName = (id: string | null) => slaPolicies.find(p => p.id === id)?.name ?? null;
 
@@ -373,7 +397,7 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
                   </div>
                 </div>
                 <div>
-                  <div style={{ color: 'var(--text-3)', marginBottom: 2 }}>IMAP Inbox Piping</div>
+                  <div style={{ color: 'var(--text-3)', marginBottom: 2 }}>IMAP Inbox Fetching</div>
                   <div style={{ fontWeight: 500, display: 'flex', alignItems: 'center', gap: 4 }}>
                     <Inbox size={11} />
                     {dept.imapEnabled && dept.imapHost ? (
@@ -384,6 +408,11 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
                       <span style={{ color: 'var(--text-3)' }}>Disabled</span>
                     )}
                   </div>
+                  {dept.imapEnabled && dept.lastPolledAt && !dept.lastPollError && (
+                    <div style={{ fontSize: 10.5, color: 'var(--text-3)', marginTop: 2 }}>
+                      Last checked: {new Date(dept.lastPolledAt).toLocaleTimeString()}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -399,6 +428,17 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
                     <button type="button" className="btn btn-sm" onClick={() => openEdit(dept)}>
                       <Edit3 size={12} /> Configure
                     </button>
+                    {dept.imapEnabled && dept.imapHost && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        disabled={syncingDeptId === dept.id}
+                        onClick={() => pollDeptImapMut.mutate(dept.id)}
+                        title="Immediately fetch unread (Unseen) emails from this department's IMAP inbox"
+                      >
+                        <RefreshCw size={12} /> {syncingDeptId === dept.id ? 'Syncing…' : 'Sync Now'}
+                      </button>
+                    )}
                     {!dept.isDefault && dept.isActive && (
                       <button
                         type="button"
