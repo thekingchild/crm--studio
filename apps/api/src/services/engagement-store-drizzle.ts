@@ -1942,7 +1942,15 @@ export class DrizzleEngagementStore implements EngagementStore {
     priority: PortalTicketPriority;
     description: string;
   }): Promise<PortalTicketDto> {
-    const ticketNumber = `TCK-${Date.now().toString().slice(-6)}`;
+    const cust = await this.crmStore.getCustomerById(input.workspaceId, input.customerId).catch(() => null);
+    const rawCode = cust?.code?.trim() || cust?.companyName || '';
+    const clientCode = rawCode
+      ? rawCode
+          .replace(/[^A-Za-z0-9]/g, '')
+          .toUpperCase()
+          .slice(0, 4)
+      : undefined;
+    const ticketNumber = await this.billingStore.allocateDocumentNumber(input.workspaceId, 'ticket', { clientCode });
     const [t] = await this.db
       .insert(portalTickets)
       .values({

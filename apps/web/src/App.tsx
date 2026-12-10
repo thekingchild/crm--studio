@@ -23,6 +23,7 @@ import {
   List,
   ListChecks,
   LogOut,
+  Megaphone,
   Menu,
   Moon,
   PanelLeft,
@@ -41,14 +42,7 @@ import {
   X,
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import {
-  APP_NAME,
-  normalizeUserPreferences,
-  PROJECT_STATUS_META,
-  type UserAccentKey,
-  type UserDensity,
-  type UserThemeMode,
-} from '@crm-studio/shared';
+import { APP_NAME, normalizeUserPreferences, PROJECT_STATUS_META, type UserAccentKey, type UserDensity, type UserThemeMode } from '@crm-studio/shared';
 import { Avatar, DynamicIcon, projectColorHex, ToastProvider } from './components/ui.js';
 import { AuthProvider, useAuth } from './features/auth/AuthContext.js';
 import { AuthScreens } from './features/auth/AuthScreens.js';
@@ -81,6 +75,7 @@ const PublicDocumentPage = lazy(() => import('./features/billing/PublicDocumentP
 const CustomersPage = lazy(() => import('./features/crm/CustomersPage.js').then(m => ({ default: m.CustomersPage })));
 const Customer360Page = lazy(() => import('./features/crm/CustomersPage.js').then(m => ({ default: m.Customer360Page })));
 const LeadsPage = lazy(() => import('./features/crm/LeadsPage.js').then(m => ({ default: m.LeadsPage })));
+const CampaignsPage = lazy(() => import('./features/campaigns/CampaignsPage.js').then(m => ({ default: m.CampaignsPage })));
 const ExpensesPage = lazy(() => import('./features/crm/ExpensesPage.js').then(m => ({ default: m.ExpensesPage })));
 const ContractsPage = lazy(() => import('./features/engagement/ContractsPage.js').then(m => ({ default: m.ContractsPage })));
 const ProposalsPage = lazy(() => import('./features/engagement/ProposalsPage.js').then(m => ({ default: m.ProposalsPage })));
@@ -123,6 +118,7 @@ const ROUTE_TITLES: Record<string, string> = {
   customers: 'Customers',
   customer: 'Customer 360°',
   leads: 'Leads Pipeline',
+  campaigns: 'Email Campaigns',
   proposals: 'Proposals',
   estimates: 'Estimates',
   contracts: 'Contracts',
@@ -269,7 +265,7 @@ function WorkspaceShell({
             {myOpenCount > 0 && <span className="ct">{myOpenCount}</span>}
           </button>
 
-          {(can('customers:read') || can('leads:read') || can('invoices:read') || can('payments:read')) && (
+          {(can('customers:read') || can('leads:read') || can('campaigns:read') || can('invoices:read') || can('payments:read')) && (
             <div className="sgroup">
               <div className="sgroup-h">CRM & Sales</div>
               {can('customers:read') && (
@@ -282,6 +278,12 @@ function WorkspaceShell({
                 <button type="button" className={`sitem ${nav.route === 'leads' ? 'on' : ''}`} onClick={() => go('leads')}>
                   <TrendingUp size={16} />
                   <span className="trunc">Leads Pipeline</span>
+                </button>
+              )}
+              {can('campaigns:read') && (
+                <button type="button" className={`sitem ${nav.route === 'campaigns' ? 'on' : ''}`} onClick={() => go('campaigns')}>
+                  <Megaphone size={16} />
+                  <span className="trunc">Email Campaigns</span>
                 </button>
               )}
               {can('proposals:read') && (
@@ -663,6 +665,7 @@ function WorkspaceShell({
                   onOpenProject={id => go('project', { id, tab: 'board' })}
                 />
               )}
+              {nav.route === 'campaigns' && <CampaignsPage initialTab={nav.params.tab} />}
               {nav.route === 'expenses' && <ExpensesPage data={data} />}
               {nav.route === 'proposals' && <ProposalsPage data={data} onNavigate={go} />}
               {nav.route === 'contracts' && <ContractsPage data={data} />}
@@ -766,15 +769,12 @@ function AppRouter() {
     setSidebarDensity(p.sidebarDensity);
   }, [session?.user.id]);
 
-  const applyAppearance = useCallback(
-    (patch: { theme?: UserThemeMode; accent?: UserAccentKey; density?: UserDensity; sidebarDensity?: UserDensity }) => {
-      if (patch.theme) setTheme(patch.theme);
-      if (patch.accent) setAccent(patch.accent);
-      if (patch.density) setDensity(patch.density);
-      if (patch.sidebarDensity) setSidebarDensity(patch.sidebarDensity);
-    },
-    [],
-  );
+  const applyAppearance = useCallback((patch: { theme?: UserThemeMode; accent?: UserAccentKey; density?: UserDensity; sidebarDensity?: UserDensity }) => {
+    if (patch.theme) setTheme(patch.theme);
+    if (patch.accent) setAccent(patch.accent);
+    if (patch.density) setDensity(patch.density);
+    if (patch.sidebarDensity) setSidebarDensity(patch.sidebarDensity);
+  }, []);
 
   useEffect(() => {
     if (theme === 'system') {
@@ -818,11 +818,7 @@ function AppRouter() {
   if (publicRoute?.kind === 'portal') {
     return (
       <Suspense fallback={<PageLoader />}>
-        <PortalApp
-          theme={effectiveTheme}
-          onToggleTheme={() => setTheme(effectiveTheme === 'light' ? 'dark' : 'light')}
-          onApplyAppearance={applyAppearance}
-        />
+        <PortalApp theme={effectiveTheme} onToggleTheme={() => setTheme(effectiveTheme === 'light' ? 'dark' : 'light')} onApplyAppearance={applyAppearance} />
       </Suspense>
     );
   }

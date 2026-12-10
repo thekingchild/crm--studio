@@ -1,5 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, CheckCheck, Copy, Eye, FileText, Mail, MessageCircle, Monitor, Paperclip, RefreshCw, RotateCcw, Send, ShieldCheck, Smartphone, XCircle } from 'lucide-react';
+import {
+  Check,
+  CheckCheck,
+  Copy,
+  Eye,
+  FileText,
+  Mail,
+  MessageCircle,
+  Monitor,
+  Paperclip,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  ShieldCheck,
+  Smartphone,
+  XCircle,
+} from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   EMAIL_PROVIDERS,
@@ -411,6 +427,16 @@ export function NotificationSettingsSection() {
 
       {tab === 'email' && (
         <div className="col" style={{ gap: 14 }}>
+          <div className="panel row" style={{ padding: '10px 14px', background: 'var(--surface-2)', gap: 10, flexWrap: 'wrap' }}>
+            <span className="faint" style={{ fontSize: 12.5 }}>
+              Transactional invoices, receipts, and helpdesk alerts use the provider below. Dedicated marketing &amp; newsletter sender profiles live under{' '}
+              <strong>Email Campaigns → Sending Setup</strong>.
+            </span>
+            <span className="sp" />
+            <a href="/campaigns?tab=senders" className="link" style={{ fontSize: 12.5 }}>
+              Open Campaign Sending Setup →
+            </a>
+          </div>
           <form onSubmit={handleSaveEmail} className="panel" style={{ padding: 16 }}>
             <div className="row" style={{ gap: 10, marginBottom: 14 }}>
               <Mail size={16} />
@@ -994,32 +1020,62 @@ export function NotificationSettingsSection() {
           {usageQuery.data?.usage && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10 }}>
               <div className="panel" style={{ padding: 14 }}>
-                <div className="faint" style={{ fontSize: 11.5 }}>Email Sent (Last Hour)</div>
+                <div className="faint" style={{ fontSize: 11.5 }}>
+                  Email Sent (Last Hour)
+                </div>
                 <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
-                  {usageQuery.data.usage.emailSentLastHour} <span className="faint" style={{ fontSize: 12 }}>/ {policyForm.emailMaxPerWorkspacePerHour}</span>
+                  {usageQuery.data.usage.emailSentLastHour}{' '}
+                  <span className="faint" style={{ fontSize: 12 }}>
+                    / {policyForm.emailMaxPerWorkspacePerHour}
+                  </span>
                 </div>
-                <div className="faint" style={{ fontSize: 11 }}>{usageQuery.data.usage.emailSentToday} sent today</div>
+                <div className="faint" style={{ fontSize: 11 }}>
+                  {usageQuery.data.usage.emailSentToday} sent today
+                </div>
               </div>
               <div className="panel" style={{ padding: 14 }}>
-                <div className="faint" style={{ fontSize: 11.5 }}>WhatsApp API (Today)</div>
+                <div className="faint" style={{ fontSize: 11.5 }}>
+                  WhatsApp API (Today)
+                </div>
                 <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
-                  {usageQuery.data.usage.whatsappSentToday} <span className="faint" style={{ fontSize: 12 }}>/ {policyForm.whatsappMaxPerWorkspacePerDay}</span>
+                  {usageQuery.data.usage.whatsappSentToday}{' '}
+                  <span className="faint" style={{ fontSize: 12 }}>
+                    / {policyForm.whatsappMaxPerWorkspacePerDay}
+                  </span>
                 </div>
-                <div className="faint" style={{ fontSize: 11 }}>Daily workspace safety cap</div>
+                <div className="faint" style={{ fontSize: 11 }}>
+                  Daily workspace safety cap
+                </div>
               </div>
               <div className="panel" style={{ padding: 14 }}>
-                <div className="faint" style={{ fontSize: 11.5 }}>WhatsApp API (This Month)</div>
-                <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: usageQuery.data.usage.whatsappSentThisMonth >= policyForm.whatsappMaxPerWorkspacePerMonth * 0.85 ? 'var(--amber)' : 'var(--text)' }}>
-                  {usageQuery.data.usage.whatsappSentThisMonth} <span className="faint" style={{ fontSize: 12 }}>/ {policyForm.whatsappMaxPerWorkspacePerMonth}</span>
+                <div className="faint" style={{ fontSize: 11.5 }}>
+                  WhatsApp API (This Month)
                 </div>
-                <div className="faint" style={{ fontSize: 11 }}>Monthly API budget cap</div>
+                <div
+                  style={{
+                    fontSize: 20,
+                    fontWeight: 700,
+                    marginTop: 4,
+                    color: usageQuery.data.usage.whatsappSentThisMonth >= policyForm.whatsappMaxPerWorkspacePerMonth * 0.85 ? 'var(--amber)' : 'var(--text)',
+                  }}
+                >
+                  {usageQuery.data.usage.whatsappSentThisMonth}{' '}
+                  <span className="faint" style={{ fontSize: 12 }}>
+                    / {policyForm.whatsappMaxPerWorkspacePerMonth}
+                  </span>
+                </div>
+                <div className="faint" style={{ fontSize: 11 }}>
+                  Monthly API budget cap
+                </div>
               </div>
               <div className="panel" style={{ padding: 14 }}>
-                <div className="faint" style={{ fontSize: 11.5 }}>Blocked / Throttled</div>
-                <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>
-                  {usageQuery.data.usage.throttledThisMonth}
+                <div className="faint" style={{ fontSize: 11.5 }}>
+                  Blocked / Throttled
                 </div>
-                <div className="faint" style={{ fontSize: 11 }}>{usageQuery.data.usage.throttledLast24h} prevented in last 24h</div>
+                <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>{usageQuery.data.usage.throttledThisMonth}</div>
+                <div className="faint" style={{ fontSize: 11 }}>
+                  {usageQuery.data.usage.throttledLast24h} prevented in last 24h
+                </div>
               </div>
             </div>
           )}
@@ -1113,7 +1169,9 @@ export function NotificationSettingsSection() {
             </div>
 
             <div style={{ marginTop: 12 }}>
-              <div className="label" style={{ marginBottom: 6 }}>Channels Permitted for Automated Billing Reminders</div>
+              <div className="label" style={{ marginBottom: 6 }}>
+                Channels Permitted for Automated Billing Reminders
+              </div>
               <div className="row" style={{ gap: 14 }}>
                 {(['email', 'whatsapp'] as NotificationChannel[]).map(ch => {
                   const active = policyForm.invoiceReminderChannels.includes(ch);
@@ -1218,7 +1276,9 @@ export function NotificationSettingsSection() {
             </div>
 
             <div style={{ marginTop: 12 }}>
-              <div className="label" style={{ marginBottom: 6 }}>Events Permitted on WhatsApp (uncheck low-priority events to cut API costs)</div>
+              <div className="label" style={{ marginBottom: 6 }}>
+                Events Permitted on WhatsApp (uncheck low-priority events to cut API costs)
+              </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 6 }}>
                 {NOTIFICATION_EVENT_TYPES.filter(e => !e.startsWith('auth.') && e !== 'portal.magic_link').map(ev => {
                   const checked = policyForm.whatsappAllowedEventTypes.includes(ev);

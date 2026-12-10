@@ -280,19 +280,7 @@ export function HelpdeskPage({
   });
 
   const replyMut = useMutation({
-    mutationFn: ({
-      id,
-      body,
-      bodyHtml,
-      isInternal,
-      includeSig,
-    }: {
-      id: string;
-      body: string;
-      bodyHtml: string;
-      isInternal: boolean;
-      includeSig: boolean;
-    }) =>
+    mutationFn: ({ id, body, bodyHtml, isInternal, includeSig }: { id: string; body: string; bodyHtml: string; isInternal: boolean; includeSig: boolean }) =>
       apiFetch(`/api/v1/tickets/${id}/replies`, {
         method: 'POST',
         body: JSON.stringify({ body, bodyHtml, isInternal, includeSignature: includeSig }),
@@ -525,7 +513,7 @@ export function HelpdeskPage({
             <input
               className="input grow"
               style={{ maxWidth: 280 }}
-              placeholder="Search ticket # or subject…"
+              placeholder="Search ticket #, subject, client, or email…"
               value={search}
               onChange={e => setSearch(e.target.value)}
             />
@@ -720,7 +708,11 @@ export function HelpdeskPage({
                     <div className="faint" style={{ fontSize: 11.5, marginBottom: 6 }}>
                       {activeTicket.contactName || activeTicket.customerName}
                       {activeTicket.emailFrom ? ` <${activeTicket.emailFrom}>` : ''} · Opened {new Date(activeTicket.createdAt).toLocaleString()}
-                      {activeTicket.source === 'email' && <span className="badge blue" style={{ marginLeft: 6 }}>Email HTML</span>}
+                      {activeTicket.source === 'email' && (
+                        <span className="badge blue" style={{ marginLeft: 6 }}>
+                          Email HTML
+                        </span>
+                      )}
                     </div>
                     {activeTicket.descriptionHtml ? (
                       <SafeHtml html={activeTicket.descriptionHtml} className="ticket-html" style={{ fontSize: 13.5, lineHeight: 1.55 }} />
@@ -807,21 +799,11 @@ export function HelpdeskPage({
                         </label>
                         {!isInternalNote && (
                           <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
-                            <input
-                              type="checkbox"
-                              checked={includeSignature}
-                              disabled={!agentSigHtml}
-                              onChange={e => setIncludeSignature(e.target.checked)}
-                            />
+                            <input type="checkbox" checked={includeSignature} disabled={!agentSigHtml} onChange={e => setIncludeSignature(e.target.checked)} />
                             <PenTool size={12} /> Include signature
                           </label>
                         )}
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          style={{ fontSize: 11.5 }}
-                          onClick={() => setShowSigModal(true)}
-                        >
+                        <button type="button" className="btn btn-ghost btn-sm" style={{ fontSize: 11.5 }} onClick={() => setShowSigModal(true)}>
                           {agentSigHtml ? 'Edit signature' : 'Set up signature'}
                         </button>
                       </div>
@@ -1067,9 +1049,9 @@ export function HelpdeskPage({
               lineHeight: 1.5,
             }}
           >
-            <strong>Standard IMAP (Zoho, Gmail, Microsoft 365, cPanel):</strong> You do <strong>not</strong> need webhook Email Piping. Configure IMAP
-            directly on each queue under the <strong>Departments</strong> tab — the worker polls every 5 minutes (or on-demand via <strong>Sync Now</strong>)
-            and imports all <strong>Unread (Unseen)</strong> emails into tickets, automatically creating a customer record for new senders.
+            <strong>Standard IMAP (Zoho, Gmail, Microsoft 365, cPanel):</strong> You do <strong>not</strong> need webhook Email Piping. Configure IMAP directly
+            on each queue under the <strong>Departments</strong> tab — the worker polls every 5 minutes (or on-demand via <strong>Sync Now</strong>) and imports
+            all <strong>Unread (Unseen)</strong> emails into tickets, automatically creating a customer record for new senders.
           </div>
           {pipeCfg?.webhookUrl && (
             <div className="field">
@@ -1141,33 +1123,25 @@ export function HelpdeskPage({
             </div>
             <div className="field">
               <label className="label">Fallback Department for Unmatched Addresses</label>
-              <select
-                className="input"
-                value={pipeForm.defaultDepartmentId}
-                onChange={e => setPipeForm(p => ({ ...p, defaultDepartmentId: e.target.value }))}
-              >
+              <select className="input" value={pipeForm.defaultDepartmentId} onChange={e => setPipeForm(p => ({ ...p, defaultDepartmentId: e.target.value }))}>
                 <option value="">Workspace default department</option>
-                {departments.filter(d => d.isActive).map(d => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
+                {departments
+                  .filter(d => d.isActive)
+                  .map(d => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
               </select>
             </div>
             <div className="field" style={{ justifyContent: 'flex-end' }}>
               <label className="row" style={{ gap: 6, fontSize: 12.5, paddingTop: 18, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={pipeForm.imapSecure}
-                  onChange={e => setPipeForm(p => ({ ...p, imapSecure: e.target.checked }))}
-                />
+                <input type="checkbox" checked={pipeForm.imapSecure} onChange={e => setPipeForm(p => ({ ...p, imapSecure: e.target.checked }))} />
                 Use SSL/TLS (port 993)
               </label>
             </div>
           </div>
-          {pipeImapStatus && (
-            <div style={{ fontSize: 12.5, color: pipeImapStatus.ok ? 'var(--green)' : 'var(--red)' }}>{pipeImapStatus.message}</div>
-          )}
+          {pipeImapStatus && <div style={{ fontSize: 12.5, color: pipeImapStatus.ok ? 'var(--green)' : 'var(--red)' }}>{pipeImapStatus.message}</div>}
           {can('workspace:manage') && (
             <div className="row" style={{ gap: 8 }}>
               <button
@@ -1252,11 +1226,13 @@ export function HelpdeskPage({
                   <label className="label">Department</label>
                   <select className="input" value={ntDeptId} onChange={e => setNtDeptId(e.target.value)}>
                     <option value="">Default department</option>
-                    {departments.filter(d => d.isActive).map(d => (
-                      <option key={d.id} value={d.id}>
-                        {d.name}
-                      </option>
-                    ))}
+                    {departments
+                      .filter(d => d.isActive)
+                      .map(d => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
+                        </option>
+                      ))}
                   </select>
                 </div>
                 <div className="field">

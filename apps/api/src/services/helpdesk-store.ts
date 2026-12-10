@@ -109,7 +109,25 @@ export interface CreateDepartmentInput {
 
 export type UpdateDepartmentInput = Partial<CreateDepartmentInput>;
 
-const DEFAULT_DEPARTMENTS: Array<Required<Pick<CreateDepartmentInput, 'name' | 'email' | 'description' | 'color' | 'defaultPriority' | 'autoAssignMode' | 'slaFirstResponseMinutes' | 'slaResolutionMinutes' | 'isDefault' | 'isActive' | 'isPublic' | 'autoReplyEnabled'>>> = [
+const DEFAULT_DEPARTMENTS: Array<
+  Required<
+    Pick<
+      CreateDepartmentInput,
+      | 'name'
+      | 'email'
+      | 'description'
+      | 'color'
+      | 'defaultPriority'
+      | 'autoAssignMode'
+      | 'slaFirstResponseMinutes'
+      | 'slaResolutionMinutes'
+      | 'isDefault'
+      | 'isActive'
+      | 'isPublic'
+      | 'autoReplyEnabled'
+    >
+  >
+> = [
   {
     name: 'General Support',
     email: '',
@@ -270,12 +288,7 @@ export interface HelpdeskStore {
   createSlaContract(workspaceId: string, data: CreateSlaContractInput): Promise<SlaContractDto>;
   updateSlaContract(workspaceId: string, id: string, patch: UpdateSlaContractInput): Promise<SlaContractDto | null>;
   deleteSlaContract(workspaceId: string, id: string): Promise<boolean>;
-  previewSlaEntitlement(
-    workspaceId: string,
-    customerId: string,
-    contactId?: string | null,
-    priority?: PortalTicketPriority,
-  ): Promise<SlaEntitlementPreview>;
+  previewSlaEntitlement(workspaceId: string, customerId: string, contactId?: string | null, priority?: PortalTicketPriority): Promise<SlaEntitlementPreview>;
 
   // Canned Replies
   listCannedReplies(workspaceId: string, departmentId?: string): Promise<CannedReplyDto[]>;
@@ -399,7 +412,7 @@ function stripHtmlToText(html: string): string {
 }
 
 function extractTicketNumberFromSubject(subject: string): string | null {
-  const bracketed = subject.match(/\[#?([A-Z]{2,12}-[A-Z0-9-]{2,28})\]/i);
+  const bracketed = subject.match(/\[#?([A-Z0-9]{2,12}-[A-Z0-9-]{2,32})\]/i);
   if (bracketed?.[1]) return bracketed[1].toUpperCase();
   const legacy = subject.match(/#?(TKT-[A-Z0-9-]+)/i);
   return legacy?.[1]?.toUpperCase() ?? null;
@@ -416,16 +429,17 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
   protected async allocateTicketNumber(workspaceId: string, customerId: string, fallbackSeq: () => string): Promise<string> {
     if (this.billingStore) {
       try {
-        const cust = await this.crmStore.getCustomer360(workspaceId, customerId).catch(() => null);
-        const clientCode = cust?.customer.companyName
-          ? cust.customer.companyName
+        const cust = await this.crmStore.getCustomerById(workspaceId, customerId).catch(() => null);
+        const rawCode = cust?.code?.trim() || cust?.companyName || '';
+        const clientCode = rawCode
+          ? rawCode
               .replace(/[^A-Za-z0-9]/g, '')
               .toUpperCase()
               .slice(0, 4)
           : undefined;
         return await this.billingStore.allocateDocumentNumber(workspaceId, 'ticket', { clientCode });
-      } catch {
-        // Fallback to sequential numbering if billingStore allocation is unavailable
+      } catch (err) {
+        console.warn('[helpdesk-store] Falling back to sequential ticket number after allocation error:', err);
       }
     }
     return fallbackSeq();
@@ -677,10 +691,7 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
     const matchedDept =
       (toLower
         ? depts.find(
-            d =>
-              d.isActive &&
-              ((d.email && d.email.trim().toLowerCase() === toLower) ||
-                (d.replyToEmail && d.replyToEmail.trim().toLowerCase() === toLower)),
+            d => d.isActive && ((d.email && d.email.trim().toLowerCase() === toLower) || (d.replyToEmail && d.replyToEmail.trim().toLowerCase() === toLower)),
           )
         : undefined) ??
       depts.find(d => d.isDefault && d.isActive) ??
@@ -864,6 +875,23 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
     search?: string;
   }): Promise<{ workspaceId: string | null; categories: KbCategoryDto[]; articles: KbArticleDto[] }>;
   abstract getPublicKbArticle(slug: string): Promise<{ workspaceId: string; article: KbArticleDto } | null>;
+
+  protected async filterTicketsBySearch(workspaceId: string, hydrated: HelpdeskTicketDto[], search?: string): Promise<HelpdeskTicketDto[]> {
+    const q = search?.trim().toLowerCase();
+    if (!q) return hydrated;
+    const emailMatchedCustomerIds = new Set((await this.crmStore.findCustomersByEmail(workspaceId, q).catch(() => [])).map(c => c.id));
+    return hydrated.filter(
+      t =>
+        emailMatchedCustomerIds.has(t.customerId) ||
+        t.subject.toLowerCase().includes(q) ||
+        t.ticketNumber.toLowerCase().includes(q) ||
+        t.description.toLowerCase().includes(q) ||
+        t.customerName.toLowerCase().includes(q) ||
+        (t.contactName ?? '').toLowerCase().includes(q) ||
+        (t.contactEmail ?? '').toLowerCase().includes(q) ||
+        (t.emailFrom ?? '').toLowerCase().includes(q),
+    );
+  }
 }
 
 interface MemoryTicketRecord {
@@ -1378,7 +1406,6 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
       excludeInternalReplies?: boolean;
     },
   ): Promise<HelpdeskTicketDto[]> {
-    const q = filter?.search?.trim().toLowerCase();
     const matched = this.tickets
       .filter(t => t.workspaceId === workspaceId)
       .filter(t => (!filter?.customerId ? true : t.customerId === filter.customerId))
@@ -1386,10 +1413,10 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
       .filter(t => (!filter?.priority ? true : t.priority === filter.priority))
       .filter(t => (!filter?.departmentId ? true : t.departmentId === filter.departmentId))
       .filter(t => (!filter?.assignedToId ? true : t.assignedToId === filter.assignedToId))
-      .filter(t => (!q ? true : t.subject.toLowerCase().includes(q) || t.ticketNumber.toLowerCase().includes(q) || t.description.toLowerCase().includes(q)))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
-    return Promise.all(matched.map(t => this.hydrateTicket(t, Boolean(filter?.excludeInternalReplies))));
+    const hydrated = await Promise.all(matched.map(t => this.hydrateTicket(t, Boolean(filter?.excludeInternalReplies))));
+    return this.filterTicketsBySearch(workspaceId, hydrated, filter?.search);
   }
 
   async getTicket(workspaceId: string, ticketId: string, opts?: { excludeInternalReplies?: boolean }): Promise<HelpdeskTicketDto | null> {
@@ -1411,11 +1438,7 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
     const nowIso = now.toISOString();
     const priority = input.priority ?? dept?.defaultPriority ?? 'medium';
     const entitlement = await this.previewSlaEntitlement(input.workspaceId, input.customerId, input.contactId ?? null, priority);
-    const ticketNumber = await this.allocateTicketNumber(
-      input.workspaceId,
-      input.customerId,
-      () => `TKT-${String(this.ticketSeq++).padStart(5, '0')}`,
-    );
+    const ticketNumber = await this.allocateTicketNumber(input.workspaceId, input.customerId, () => `TKT-${String(this.ticketSeq++).padStart(5, '0')}`);
 
     let assignedToId = input.assignedToId ?? null;
     if (!assignedToId && dept && dept.autoAssignMode !== 'none') {
@@ -2471,13 +2494,9 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       .from(portalTickets)
       .where(and(...conds))
       .orderBy(desc(portalTickets.updatedAt));
-    const q = filter?.search?.trim().toLowerCase();
-    const filtered = q
-      ? rows.filter(r => r.subject.toLowerCase().includes(q) || r.ticketNumber.toLowerCase().includes(q) || r.description.toLowerCase().includes(q))
-      : rows;
-    if (filtered.length === 0) return [];
-    const customerIds = [...new Set(filtered.map(r => r.customerId))];
-    const contactIds = [...new Set(filtered.map(r => r.contactId).filter((id): id is string => Boolean(id)))];
+    if (rows.length === 0) return [];
+    const customerIds = [...new Set(rows.map(r => r.customerId))];
+    const contactIds = [...new Set(rows.map(r => r.contactId).filter((id): id is string => Boolean(id)))];
     const [replyRows, custRows, contactRows] = await Promise.all([
       this.db
         .select()
@@ -2485,7 +2504,7 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
         .where(
           inArray(
             portalTicketReplies.ticketId,
-            filtered.map(r => r.id),
+            rows.map(r => r.id),
           ),
         )
         .orderBy(asc(portalTicketReplies.createdAt)),
@@ -2510,8 +2529,8 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     }
     const custMap = new Map(custRows.map(c => [c.id, c]));
     const contactMap = new Map(contactRows.map(c => [c.id, c]));
-    return Promise.all(
-      filtered.map(r => {
+    const hydrated = await Promise.all(
+      rows.map(r => {
         const cust = custMap.get(r.customerId);
         const ct = r.contactId ? contactMap.get(r.contactId) : undefined;
         return this.hydrateTicketRow(r, replyMap.get(r.id) ?? [], Boolean(filter?.excludeInternalReplies), {
@@ -2522,6 +2541,7 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
         });
       }),
     );
+    return this.filterTicketsBySearch(workspaceId, hydrated, filter?.search);
   }
 
   async getTicket(workspaceId: string, ticketId: string, opts?: { excludeInternalReplies?: boolean }): Promise<HelpdeskTicketDto | null> {
@@ -2554,11 +2574,7 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       .select({ id: portalTickets.id, assignedToId: portalTickets.assignedToId, status: portalTickets.status })
       .from(portalTickets)
       .where(eq(portalTickets.workspaceId, input.workspaceId));
-    const ticketNumber = await this.allocateTicketNumber(
-      input.workspaceId,
-      input.customerId,
-      () => `TKT-${String(countRows.length + 1).padStart(5, '0')}`,
-    );
+    const ticketNumber = await this.allocateTicketNumber(input.workspaceId, input.customerId, () => `TKT-${String(countRows.length + 1).padStart(5, '0')}`);
 
     let assignedToId = input.assignedToId ?? null;
     if (!assignedToId && dept && dept.autoAssignMode !== 'none') {

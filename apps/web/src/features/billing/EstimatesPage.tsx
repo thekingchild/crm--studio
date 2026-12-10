@@ -165,7 +165,14 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
     const acceptanceRate = decided.length > 0 ? Math.round((acceptedOrInvoiced.length / decided.length) * 100) : 0;
     const expiringSoon = open.filter(e => e.expiryDate >= today && e.expiryDate <= in7d);
     const invoicedCount = summaryList.filter(e => e.status === 'invoiced').length;
-    return { openCount: open.length, openValueMinor, acceptanceRate, acceptedCount: acceptedOrInvoiced.length, expiringSoonCount: expiringSoon.length, invoicedCount };
+    return {
+      openCount: open.length,
+      openValueMinor,
+      acceptanceRate,
+      acceptedCount: acceptedOrInvoiced.length,
+      expiringSoonCount: expiringSoon.length,
+      invoicedCount,
+    };
   }, [summaryList]);
 
   function openNewModal() {
@@ -348,17 +355,27 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
       {/* KPI Summary Strip */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10, marginBottom: 14 }}>
         <div className="panel" style={{ padding: '12px 14px' }}>
-          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Open Quote Pipeline</div>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            Open Quote Pipeline
+          </div>
           <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(kpiStats.openValueMinor, data.workspace.defaultCurrency)}</div>
-          <div className="muted" style={{ fontSize: 11.5 }}>{kpiStats.openCount} open estimate(s)</div>
+          <div className="muted" style={{ fontSize: 11.5 }}>
+            {kpiStats.openCount} open estimate(s)
+          </div>
         </div>
         <div className="panel" style={{ padding: '12px 14px' }}>
-          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Acceptance Rate</div>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            Acceptance Rate
+          </div>
           <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>{kpiStats.acceptanceRate}%</div>
-          <div className="muted" style={{ fontSize: 11.5 }}>{kpiStats.acceptedCount} accepted / invoiced</div>
+          <div className="muted" style={{ fontSize: 11.5 }}>
+            {kpiStats.acceptedCount} accepted / invoiced
+          </div>
         </div>
         <div className="panel" style={{ padding: '12px 14px' }}>
-          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Expiring Within 7 Days</div>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            Expiring Within 7 Days
+          </div>
           <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: kpiStats.expiringSoonCount > 0 ? 'var(--amber, #d97706)' : 'var(--text-1)' }}>
             {kpiStats.expiringSoonCount}
           </div>
@@ -367,9 +384,13 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
           </div>
         </div>
         <div className="panel" style={{ padding: '12px 14px' }}>
-          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Converted to Invoices</div>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            Converted to Invoices
+          </div>
           <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{kpiStats.invoicedCount}</div>
-          <div className="muted" style={{ fontSize: 11.5 }}>Closed won quotes</div>
+          <div className="muted" style={{ fontSize: 11.5 }}>
+            Closed won quotes
+          </div>
         </div>
       </div>
 
@@ -394,7 +415,7 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
           <input
             className="input"
             style={{ width: 200, height: 32, fontSize: 12.5 }}
-            placeholder="Search estimate # or client…"
+            placeholder="Search estimate #, client, or email…"
             value={searchText}
             onChange={e => {
               setSearchText(e.target.value);
@@ -538,9 +559,7 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                         type="checkbox"
                         aria-label={`Select ${est.estimateNumber}`}
                         checked={selectedEstIds.includes(est.id)}
-                        onChange={e =>
-                          setSelectedEstIds(prev => (e.target.checked ? [...prev, est.id] : prev.filter(id => id !== est.id)))
-                        }
+                        onChange={e => setSelectedEstIds(prev => (e.target.checked ? [...prev, est.id] : prev.filter(id => id !== est.id)))}
                       />
                     </td>
                     <td style={{ textAlign: 'left' }}>
@@ -629,11 +648,7 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                 <a href={`/p/estimate/${detailQuery.data.estimate.publicToken}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
                   <ExternalLink size={13} /> Public Page
                 </a>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => setPreviewEst(detailQuery.data!.estimate)}
-                >
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPreviewEst(detailQuery.data!.estimate)}>
                   <Printer size={13} /> Preview &amp; PDF
                 </button>
                 <a
@@ -710,7 +725,11 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                   it.itemType === 'section' ? (
                     <div key={it.id} style={{ padding: '8px 12px', background: 'var(--surface-2)', borderLeft: '3px solid var(--accent)' }}>
                       <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>{it.name}</div>
-                      {it.description && <div className="faint" style={{ fontSize: 12 }}>{it.description}</div>}
+                      {it.description && (
+                        <div className="faint" style={{ fontSize: 12 }}>
+                          {it.description}
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div key={it.id} className="mini" style={{ padding: '8px 12px', opacity: it.isSelected ? 1 : 0.5 }}>
@@ -763,11 +782,7 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
             <div className="modal-h">
               <h2>{editingEstimate ? `Edit Estimate ${editingEstimate.estimateNumber}` : 'New Estimate'}</h2>
               <div className="row" style={{ gap: 8 }}>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${showLivePreview ? 'btn-primary' : 'btn-secondary'}`}
-                  onClick={() => setShowLivePreview(v => !v)}
-                >
+                <button type="button" className={`btn btn-sm ${showLivePreview ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setShowLivePreview(v => !v)}>
                   <Layers size={13} /> {showLivePreview ? 'Hide Live Preview' : 'Show Live Preview'}
                 </button>
                 <button
@@ -797,12 +812,7 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                 <div className="grid2" style={{ gap: 10 }}>
                   <div className="field">
                     <label className="label">Customer *</label>
-                    <CustomerSelect
-                      customers={customers}
-                      value={customerId}
-                      onChange={setCustomerId}
-                      disabled={Boolean(editingEstimate)}
-                    />
+                    <CustomerSelect customers={customers} value={customerId} onChange={setCustomerId} disabled={Boolean(editingEstimate)} />
                   </div>
                   <div className="field">
                     <label className="label">Project (optional)</label>
@@ -885,9 +895,7 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                       />
                     )}
                     <span className="sp" />
-                    {previewDepositMinor > 0 && (
-                      <span className="badge green">Deposit on Accept: {formatMoney(previewDepositMinor, currency)}</span>
-                    )}
+                    {previewDepositMinor > 0 && <span className="badge green">Deposit on Accept: {formatMoney(previewDepositMinor, currency)}</span>}
                   </div>
                 </div>
 
@@ -986,7 +994,10 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
             </div>
             <div className="modal-b col" style={{ gap: 12 }}>
               <div className="col" style={{ gap: 8, fontSize: 13 }}>
-                <label className="panel row" style={{ padding: 10, gap: 10, cursor: 'pointer', background: convertMode === 'full' ? 'var(--surface-2)' : undefined }}>
+                <label
+                  className="panel row"
+                  style={{ padding: 10, gap: 10, cursor: 'pointer', background: convertMode === 'full' ? 'var(--surface-2)' : undefined }}
+                >
                   <input type="radio" name="convMode" checked={convertMode === 'full'} onChange={() => setConvertMode('full')} />
                   <div>
                     <strong>Full Invoice</strong>
@@ -998,7 +1009,10 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                 </label>
                 {(convertModalEst.depositMinor ?? 0) > 0 && convertModalEst.depositMinor < convertModalEst.totalMinor && (
                   <>
-                    <label className="panel row" style={{ padding: 10, gap: 10, cursor: 'pointer', background: convertMode === 'deposit' ? 'var(--surface-2)' : undefined }}>
+                    <label
+                      className="panel row"
+                      style={{ padding: 10, gap: 10, cursor: 'pointer', background: convertMode === 'deposit' ? 'var(--surface-2)' : undefined }}
+                    >
                       <input type="radio" name="convMode" checked={convertMode === 'deposit'} onChange={() => setConvertMode('deposit')} />
                       <div>
                         <strong>Deposit Invoice Only ({formatMoney(convertModalEst.depositMinor, convertModalEst.currency)})</strong>
@@ -1007,7 +1021,10 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                         </div>
                       </div>
                     </label>
-                    <label className="panel row" style={{ padding: 10, gap: 10, cursor: 'pointer', background: convertMode === 'split' ? 'var(--surface-2)' : undefined }}>
+                    <label
+                      className="panel row"
+                      style={{ padding: 10, gap: 10, cursor: 'pointer', background: convertMode === 'split' ? 'var(--surface-2)' : undefined }}
+                    >
                       <input type="radio" name="convMode" checked={convertMode === 'split'} onChange={() => setConvertMode('split')} />
                       <div>
                         <strong>Split into 2 Invoices (Deposit + Final Balance)</strong>

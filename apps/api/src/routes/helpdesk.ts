@@ -27,11 +27,13 @@ import {
   type PortalTicketPriority,
   type PortalTicketStatus,
 } from '@crm-studio/shared';
+import { buildCustomerEmailMap, customerMatchesEmail, customerSearchTokens } from '../lib/customer-search.js';
 import { sha256Hex } from '../lib/crypto.js';
 import { testImapConnection } from '../lib/imap-test.js';
 import { sanitizeHtml } from '../lib/sanitize.js';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
+import type { CrmStore } from '../services/crm-store.js';
 import { HelpdeskError, type HelpdeskStore } from '../services/helpdesk-store.js';
 import type { NotificationService } from '../services/notification-service.js';
 import type { HelpdeskQueueDispatcher } from '../services/queue-producers.js';
@@ -118,6 +120,7 @@ export function createHelpdeskRoutes(
   webhookDispatcher?: WebhookDispatcher,
   onAutomationEvent?: (workspaceId: string, trigger: string, payload: Record<string, unknown>) => Promise<void> | void,
   helpdeskQueueDispatcher?: HelpdeskQueueDispatcher,
+  crmStore?: CrmStore,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
@@ -404,16 +407,39 @@ export function createHelpdeskRoutes(
   // ---- Support Tickets ----
   router.get('/tickets', requirePermission('tickets:read'), async c => {
     const { workspace } = c.get('auth');
-    const all = await helpdeskStore.listTickets(workspace.id, {
-      customerId: c.req.query('customerId') || undefined,
-      status: c.req.query('status') || undefined,
-      priority: c.req.query('priority') || undefined,
-      departmentId: c.req.query('departmentId') || undefined,
-      assignedToId: c.req.query('assignedToId') || undefined,
-      search: c.req.query('q') || c.req.query('search') || undefined,
-    });
+    const q = (c.req.query('q') || c.req.query('search') || '').trim();
+    const emailFilter = (c.req.query('email') || '').trim().toLowerCase();
+    const needEmailMap = Boolean(q || emailFilter);
+    const [allTickets, custEmailMap] = await Promise.all([
+      helpdeskStore.listTickets(workspace.id, {
+        customerId: c.req.query('customerId') || undefined,
+        status: c.req.query('status') || undefined,
+        priority: c.req.query('priority') || undefined,
+        departmentId: c.req.query('departmentId') || undefined,
+        assignedToId: c.req.query('assignedToId') || undefined,
+      }),
+      needEmailMap ? buildCustomerEmailMap(crmStore, workspace.id) : Promise.resolve(new Map()),
+    ]);
+    const all = emailFilter
+      ? allTickets.filter(
+          t =>
+            customerMatchesEmail(custEmailMap.get(t.customerId), emailFilter) ||
+            (t.contactEmail ?? '').toLowerCase().includes(emailFilter) ||
+            (t.emailFrom ?? '').toLowerCase().includes(emailFilter),
+        )
+      : allTickets;
     const { items, meta } = applyListQuery(all, parseListQuery(c), {
-      searchFields: t => [t.ticketNumber, t.subject, t.customerName, t.department, t.status, t.priority],
+      searchFields: t => [
+        t.ticketNumber,
+        t.subject,
+        t.customerName,
+        t.contactEmail,
+        t.emailFrom,
+        t.department,
+        t.status,
+        t.priority,
+        ...customerSearchTokens(custEmailMap, t.customerId),
+      ],
       sortAccessors: {
         createdAt: t => t.createdAt,
         updatedAt: t => t.updatedAt,
@@ -511,8 +537,7 @@ export function createHelpdeskRoutes(
           .trim()
       : '';
 
-    const escapeHtml = (s: string) =>
-      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\n/g, '<br/>');
+    const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\n/g, '<br/>');
 
     const baseHtml = parsed.data.bodyHtml?.trim() ? sanitizeHtml(parsed.data.bodyHtml) : `<p>${escapeHtml(parsed.data.body)}</p>`;
     const finalBodyHtml = sigHtml

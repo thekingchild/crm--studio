@@ -5,6 +5,7 @@ import {
   getSampleNotificationVariables,
   renderBrandedEmailHtml,
   renderNotificationTemplate,
+  resolveEmailLogoUrl,
   type CustomerStatementDto,
   type EmailProviderConfigDto,
   type EmailProviderType,
@@ -314,11 +315,7 @@ export class NotificationService {
     });
   }
 
-  async resetTemplate(
-    workspaceId: string,
-    eventType: NotificationEventType,
-    channel: NotificationChannel,
-  ): Promise<NotificationTemplateDto | null> {
+  async resetTemplate(workspaceId: string, eventType: NotificationEventType, channel: NotificationChannel): Promise<NotificationTemplateDto | null> {
     const seed = DEFAULT_NOTIFICATION_TEMPLATES.find(t => t.eventType === eventType && t.channel === channel);
     if (!seed) return null;
     return this.store.upsertTemplate(workspaceId, {
@@ -348,7 +345,7 @@ export class NotificationService {
     return {
       workspaceName: boot?.workspace.name || this.env.APP_NAME,
       brandColor: branding?.brandColor || boot?.workspace.brandColor || '#4b5bd6',
-      logoUrl: branding?.logoUrl || null,
+      logoUrl: resolveEmailLogoUrl(branding?.logoUrl, this.env.APP_URL),
       companyAddress: branding?.companyAddress || '',
     };
   }
@@ -406,6 +403,8 @@ export class NotificationService {
       badgeText: badge.badgeText,
       badgeTone: badge.badgeTone,
       headline: opts.subject,
+      showHeadline: false,
+      layoutStyle: 'simple',
       bodyHtml: trimmed,
       footerNote: `Sent automatically by ${branding.workspaceName}.`,
     });
@@ -534,16 +533,15 @@ export class NotificationService {
     const startOfDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
     const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     const last24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-    const [policy, emailSentLastHour, emailSentToday, whatsappSentToday, whatsappSentThisMonth, throttledLast24h, throttledThisMonth] =
-      await Promise.all([
-        this.store.getNotificationPolicy(workspaceId),
-        this.store.countDeliveryLogs(workspaceId, { channel: 'email', statuses: COUNTED_SEND_STATUSES, since: oneHourAgo }),
-        this.store.countDeliveryLogs(workspaceId, { channel: 'email', statuses: COUNTED_SEND_STATUSES, since: startOfDay }),
-        this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses: COUNTED_SEND_STATUSES, since: startOfDay }),
-        this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses: COUNTED_SEND_STATUSES, since: startOfMonth }),
-        this.store.countDeliveryLogs(workspaceId, { statuses: ['throttled', 'skipped'], since: last24h }),
-        this.store.countDeliveryLogs(workspaceId, { statuses: ['throttled', 'skipped'], since: startOfMonth }),
-      ]);
+    const [policy, emailSentLastHour, emailSentToday, whatsappSentToday, whatsappSentThisMonth, throttledLast24h, throttledThisMonth] = await Promise.all([
+      this.store.getNotificationPolicy(workspaceId),
+      this.store.countDeliveryLogs(workspaceId, { channel: 'email', statuses: COUNTED_SEND_STATUSES, since: oneHourAgo }),
+      this.store.countDeliveryLogs(workspaceId, { channel: 'email', statuses: COUNTED_SEND_STATUSES, since: startOfDay }),
+      this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses: COUNTED_SEND_STATUSES, since: startOfDay }),
+      this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses: COUNTED_SEND_STATUSES, since: startOfMonth }),
+      this.store.countDeliveryLogs(workspaceId, { statuses: ['throttled', 'skipped'], since: last24h }),
+      this.store.countDeliveryLogs(workspaceId, { statuses: ['throttled', 'skipped'], since: startOfMonth }),
+    ]);
     return {
       emailSentLastHour,
       emailSentToday,
@@ -1168,11 +1166,8 @@ export class NotificationService {
       }
     }
 
-    const matchingConfigs =
-      payloadPhoneNumberIds.size > 0 ? allConfigs.filter(c => payloadPhoneNumberIds.has(c.phoneNumberId)) : allConfigs;
-    const secretsToCheck = (matchingConfigs.length > 0 ? matchingConfigs : allConfigs)
-      .map(c => this.decryptSafe(c.appSecretEnc))
-      .filter(Boolean);
+    const matchingConfigs = payloadPhoneNumberIds.size > 0 ? allConfigs.filter(c => payloadPhoneNumberIds.has(c.phoneNumberId)) : allConfigs;
+    const secretsToCheck = (matchingConfigs.length > 0 ? matchingConfigs : allConfigs).map(c => this.decryptSafe(c.appSecretEnc)).filter(Boolean);
 
     if (secretsToCheck.length > 0) {
       const valid = secretsToCheck.some(sec => this.whatsappProvider.verifyWebhookSignature(rawBody, signatureHeader, sec));
@@ -1718,9 +1713,7 @@ export class NotificationService {
       publicUrl,
       attachment,
       attachPdf: opts?.attachPdf,
-      subjectOverride:
-        opts?.subject?.trim() ||
-        `Statement of Account (${statement.fromDate} – ${statement.toDate}) — ${workspaceName}`,
+      subjectOverride: opts?.subject?.trim() || `Statement of Account (${statement.fromDate} – ${statement.toDate}) — ${workspaceName}`,
       customMessage: opts?.customMessage?.trim() || defaultMsg,
       bypassThrottle: true,
       variables: {

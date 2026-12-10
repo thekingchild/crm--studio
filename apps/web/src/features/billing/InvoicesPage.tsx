@@ -267,11 +267,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
     const dType = prefill?.discountType ?? 'none';
     setDiscountType(dType);
     setDiscountInput(
-      dType === 'percent'
-        ? String((prefill?.discountValue ?? 0) / 100)
-        : dType === 'fixed'
-          ? String(fromMinorUnits(prefill?.discountValue ?? 0, cur))
-          : '0',
+      dType === 'percent' ? String((prefill?.discountValue ?? 0) / 100) : dType === 'fixed' ? String(fromMinorUnits(prefill?.discountValue ?? 0, cur)) : '0',
     );
     setDiscountTiming(prefill?.discountTiming ?? 'before_tax');
     setAdjustmentMajor(prefill?.adjustmentMinor ? String(fromMinorUnits(prefill.adjustmentMinor, cur)) : '0');
@@ -680,11 +676,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
         <div className="acts">
           {tab === 'invoices' && (
             <>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setStatementCustomerId(customerFilter || customers[0]?.id || '')}
-              >
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setStatementCustomerId(customerFilter || customers[0]?.id || '')}>
                 <FileCheck2 size={13} /> Statement
               </button>
               {can('payments:write') && (
@@ -736,59 +728,89 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
       {tab === 'recurring' ? (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginBottom: 16 }}>
           <div className="panel" style={{ padding: 14 }}>
-            <div className="faint" style={{ fontSize: 12 }}>Active Schedules</div>
+            <div className="faint" style={{ fontSize: 12 }}>
+              Active Schedules
+            </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{activeSchedules.length}</div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
-            <div className="faint" style={{ fontSize: 12 }}>Est. Monthly Recurring (MRR)</div>
+            <div className="faint" style={{ fontSize: 12 }}>
+              Est. Monthly Recurring (MRR)
+            </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>{formatMoney(estMrrMinor, data.workspace.defaultCurrency)}</div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
-            <div className="faint" style={{ fontSize: 12 }}>Due Within 7 Days</div>
+            <div className="faint" style={{ fontSize: 12 }}>
+              Due Within 7 Days
+            </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{dueNext7dCount}</div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
-            <div className="faint" style={{ fontSize: 12 }}>Paused / Completed</div>
+            <div className="faint" style={{ fontSize: 12 }}>
+              Paused / Completed
+            </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{schedules.length - activeSchedules.length}</div>
           </div>
         </div>
       ) : tab === 'credits' ? (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginBottom: 16 }}>
           <div className="panel" style={{ padding: 14 }}>
-            <div className="faint" style={{ fontSize: 12 }}>Total Credits Issued</div>
+            <div className="faint" style={{ fontSize: 12 }}>
+              Total Credits Issued
+            </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(issuedCreditMinor, data.workspace.defaultCurrency)}</div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
-            <div className="faint" style={{ fontSize: 12 }}>Available Customer Credit</div>
-            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--accent)' }}>{formatMoney(openCreditMinor, data.workspace.defaultCurrency)}</div>
+            <div className="faint" style={{ fontSize: 12 }}>
+              Available Customer Credit
+            </div>
+            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--accent)' }}>
+              {formatMoney(openCreditMinor, data.workspace.defaultCurrency)}
+            </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
-            <div className="faint" style={{ fontSize: 12 }}>Applied to Invoices</div>
-            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>{formatMoney(appliedCreditMinor, data.workspace.defaultCurrency)}</div>
+            <div className="faint" style={{ fontSize: 12 }}>
+              Applied to Invoices
+            </div>
+            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>
+              {formatMoney(appliedCreditMinor, data.workspace.defaultCurrency)}
+            </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
-            <div className="faint" style={{ fontSize: 12 }}>Cash Refunded</div>
+            <div className="faint" style={{ fontSize: 12 }}>
+              Cash Refunded
+            </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(refundedCreditMinor, data.workspace.defaultCurrency)}</div>
           </div>
         </div>
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginBottom: 16 }}>
           <div className="panel" style={{ padding: 14 }}>
-            <div className="faint" style={{ fontSize: 12 }}>Outstanding AR</div>
+            <div className="faint" style={{ fontSize: 12 }}>
+              Outstanding AR
+            </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(totalOutstanding, data.workspace.defaultCurrency)}</div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
-            <div className="faint" style={{ fontSize: 12 }}>Overdue ({overdueCount})</div>
+            <div className="faint" style={{ fontSize: 12 }}>
+              Overdue ({overdueCount})
+            </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: overdueCount > 0 ? 'var(--red)' : 'inherit' }}>
               {formatMoney(overdueMinor, data.workspace.defaultCurrency)}
             </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
-            <div className="faint" style={{ fontSize: 12 }}>Collected (Paid)</div>
-            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>{formatMoney(totalCollectedMinor, data.workspace.defaultCurrency)}</div>
+            <div className="faint" style={{ fontSize: 12 }}>
+              Collected (Paid)
+            </div>
+            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>
+              {formatMoney(totalCollectedMinor, data.workspace.defaultCurrency)}
+            </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
-            <div className="faint" style={{ fontSize: 12 }}>Drafts ({draftInvoices.length})</div>
+            <div className="faint" style={{ fontSize: 12 }}>
+              Drafts ({draftInvoices.length})
+            </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(draftMinor, data.workspace.defaultCurrency)}</div>
           </div>
         </div>
@@ -835,7 +857,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
               <input
                 className="input"
                 style={{ width: 190, height: 32, fontSize: 12.5 }}
-                placeholder="Search invoice # or client…"
+                placeholder="Search invoice #, client, or email…"
                 value={searchText}
                 onChange={e => {
                   setSearchText(e.target.value);
@@ -1025,9 +1047,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                             type="checkbox"
                             aria-label={`Select ${inv.invoiceNumber}`}
                             checked={selectedInvIds.includes(inv.id)}
-                            onChange={e =>
-                              setSelectedInvIds(prev => (e.target.checked ? [...prev, inv.id] : prev.filter(id => id !== inv.id)))
-                            }
+                            onChange={e => setSelectedInvIds(prev => (e.target.checked ? [...prev, inv.id] : prev.filter(id => id !== inv.id)))}
                           />
                         </td>
                         <td style={{ textAlign: 'left' }}>
@@ -1277,7 +1297,17 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                         <td style={{ textAlign: 'right' }} className="muted">
                           <div>{formatMoney(cn.creditsAppliedMinor + cn.refundedMinor, cn.currency)}</div>
                           {cn.totalMinor > 0 && (
-                            <div style={{ width: 84, height: 4, borderRadius: 2, background: 'var(--surface-2)', marginLeft: 'auto', marginTop: 3, overflow: 'hidden' }}>
+                            <div
+                              style={{
+                                width: 84,
+                                height: 4,
+                                borderRadius: 2,
+                                background: 'var(--surface-2)',
+                                marginLeft: 'auto',
+                                marginTop: 3,
+                                overflow: 'hidden',
+                              }}
+                            >
                               <div
                                 style={{
                                   width: `${Math.min(100, Math.round(((cn.creditsAppliedMinor + cn.refundedMinor) / cn.totalMinor) * 100))}%`,
@@ -1619,9 +1649,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                           updatedAt: inv.updatedAt,
                         };
                         setAllocInvoiceId(inv.id);
-                        setAllocAmountMajor(
-                          String(fromMinorUnits(Math.min(firstSummary.remainingMinor, inv.balanceDueMinor), firstSummary.currency)),
-                        );
+                        setAllocAmountMajor(String(fromMinorUnits(Math.min(firstSummary.remainingMinor, inv.balanceDueMinor), firstSummary.currency)));
                         setApplyModalCredit(cnTarget);
                       }}
                     >
@@ -1660,7 +1688,11 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                   it.itemType === 'section' ? (
                     <div key={it.id} style={{ padding: '8px 12px', background: 'var(--surface-2)', borderLeft: '3px solid var(--accent)' }}>
                       <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>{it.name}</div>
-                      {it.description && <div className="faint" style={{ fontSize: 12 }}>{it.description}</div>}
+                      {it.description && (
+                        <div className="faint" style={{ fontSize: 12 }}>
+                          {it.description}
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div key={it.id} className="mini" style={{ padding: '8px 12px' }}>
@@ -1786,11 +1818,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
             <div className="modal-h">
               <h2>{editingInvoice ? `Edit Invoice ${editingInvoice.invoiceNumber}` : 'New Invoice'}</h2>
               <div className="row" style={{ gap: 8 }}>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${showLivePreview ? 'btn-primary' : 'btn-secondary'}`}
-                  onClick={() => setShowLivePreview(v => !v)}
-                >
+                <button type="button" className={`btn btn-sm ${showLivePreview ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setShowLivePreview(v => !v)}>
                   <Layers size={13} /> {showLivePreview ? 'Hide Live Preview' : 'Show Live Preview'}
                 </button>
                 <button
@@ -1820,12 +1848,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                 <div className="grid2" style={{ gap: 10 }}>
                   <div className="field">
                     <label className="label">Customer *</label>
-                    <CustomerSelect
-                      customers={customers}
-                      value={customerId}
-                      onChange={val => setCustomerId(val)}
-                      disabled={Boolean(editingInvoice)}
-                    />
+                    <CustomerSelect customers={customers} value={customerId} onChange={val => setCustomerId(val)} disabled={Boolean(editingInvoice)} />
                   </div>
                   <div className="field">
                     <label className="label">Project (optional — import unbilled time/expenses)</label>
@@ -1896,8 +1919,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                         type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={() => {
-                          const allSelected =
-                            selectedTimeIds.length === unbilledTime.length && selectedExpenseIds.length === unbilledExpenses.length;
+                          const allSelected = selectedTimeIds.length === unbilledTime.length && selectedExpenseIds.length === unbilledExpenses.length;
                           if (allSelected) {
                             setSelectedTimeIds([]);
                             setSelectedExpenseIds([]);
@@ -1907,9 +1929,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                           }
                         }}
                       >
-                        {selectedTimeIds.length === unbilledTime.length && selectedExpenseIds.length === unbilledExpenses.length
-                          ? 'Clear All'
-                          : 'Select All'}
+                        {selectedTimeIds.length === unbilledTime.length && selectedExpenseIds.length === unbilledExpenses.length ? 'Clear All' : 'Select All'}
                       </button>
                     </div>
                     <div className="col" style={{ gap: 5, maxHeight: 150, overflowY: 'auto' }}>
@@ -2050,11 +2070,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
             </div>
             <div className="modal-b col" style={{ gap: 12, maxHeight: '78vh', overflowY: 'auto' }}>
               <div style={{ maxWidth: 340 }}>
-                <CustomerSelect
-                  customers={customers}
-                  value={statementCustomerId}
-                  onChange={setStatementCustomerId}
-                />
+                <CustomerSelect customers={customers} value={statementCustomerId} onChange={setStatementCustomerId} />
               </div>
               {statementCustomerId && (
                 <CustomerStatementPanel
@@ -2105,7 +2121,13 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
               <div className="grid2" style={{ gap: 10 }}>
                 <div className="field">
                   <label className="label">Schedule Title *</label>
-                  <input className="input" value={recTitle} onChange={e => setRecTitle(e.target.value)} placeholder="Monthly Retainer — {{month_name}} {{year}}" required />
+                  <input
+                    className="input"
+                    value={recTitle}
+                    onChange={e => setRecTitle(e.target.value)}
+                    placeholder="Monthly Retainer — {{month_name}} {{year}}"
+                    required
+                  />
                 </div>
                 <div className="field">
                   <label className="label">Customer *</label>
@@ -2292,18 +2314,24 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
             </div>
             <div className="modal-b col" style={{ gap: 12, maxHeight: '70vh', overflowY: 'auto' }}>
               {recurringHistoryQuery.isLoading ? (
-                <div className="muted" style={{ padding: 20, textAlign: 'center' }}>Loading generated invoices…</div>
+                <div className="muted" style={{ padding: 20, textAlign: 'center' }}>
+                  Loading generated invoices…
+                </div>
               ) : recurringHistoryQuery.data ? (
                 <>
                   <div className="grid2" style={{ gap: 10 }}>
                     <div className="panel" style={{ padding: 12, background: 'var(--surface-2)' }}>
-                      <div className="faint" style={{ fontSize: 11 }}>Lifetime Billed ({recurringHistoryQuery.data.invoices.length} invoices)</div>
+                      <div className="faint" style={{ fontSize: 11 }}>
+                        Lifetime Billed ({recurringHistoryQuery.data.invoices.length} invoices)
+                      </div>
                       <div style={{ fontSize: 18, fontWeight: 700, marginTop: 2 }}>
                         {formatMoney(recurringHistoryQuery.data.totalBilledMinor, recurringHistoryQuery.data.schedule.currency)}
                       </div>
                     </div>
                     <div className="panel" style={{ padding: 12, background: 'var(--surface-2)' }}>
-                      <div className="faint" style={{ fontSize: 11 }}>Total Collected</div>
+                      <div className="faint" style={{ fontSize: 11 }}>
+                        Total Collected
+                      </div>
                       <div style={{ fontSize: 18, fontWeight: 700, marginTop: 2, color: 'var(--green)' }}>
                         {formatMoney(recurringHistoryQuery.data.totalCollectedMinor, recurringHistoryQuery.data.schedule.currency)}
                       </div>
@@ -2585,15 +2613,9 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
           onClose={() => setSendTarget(null)}
           onSend={(options: SendDocumentOptionsDto) => {
             if (sendTarget.docType === 'invoice') {
-              mut.sendInvoice.mutate(
-                { id: sendTarget.docId, options },
-                { onSuccess: () => setSendTarget(null) },
-              );
+              mut.sendInvoice.mutate({ id: sendTarget.docId, options }, { onSuccess: () => setSendTarget(null) });
             } else {
-              mut.sendCreditNote.mutate(
-                { id: sendTarget.docId, options },
-                { onSuccess: () => setSendTarget(null) },
-              );
+              mut.sendCreditNote.mutate({ id: sendTarget.docId, options }, { onSuccess: () => setSendTarget(null) });
             }
           }}
         />

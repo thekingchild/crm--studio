@@ -3,9 +3,39 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] — 2026-12-10
+
+### Added
+
+- **Simple Tally-Inspired Outgoing Email Layout**:
+  - Updated `renderBrandedEmailHtml` in `packages/shared/src/email-layout.ts` with a crisp white canvas, top left-aligned workspace logo (via `resolveEmailLogoUrl`), clean system sans-serif typography, hairline summary tables, and minimal CTAs (`layoutStyle: 'simple' | 'branded' | 'plain'`, defaulting to `'simple'`).
+  - Simplified `DEFAULT_NOTIFICATION_TEMPLATES` in `packages/shared/src/operations.ts` (and removed duplicate `invoice.upcoming` seed entries); unified worker alert emails (`apps/worker/src/index.ts`) on `renderBrandedEmailHtml`.
+- **Site-Wide Customer & Contact Email Searchability**:
+  - Aggregated `contactEmails` and `contactNames` onto `CustomerDto` (`packages/shared/src/crm.ts`, `DrizzleCrmStore`, `MemoryCrmStore`) with shared matching helpers (`apps/api/src/lib/customer-search.ts`).
+  - Searching by a company or individual customer's primary email OR any associated contact's email now works across Customers, Invoices, Estimates, Credit Notes, Proposals, Contracts, Payments, Helpdesk Tickets, Global Search (`GET /api/v1/search`), and MCP tools (`search_customers`, `get_customer_360`, `list_invoices`, `list_tickets`).
+- **Professional Email Campaigns & Dedicated Sending Email Setup**:
+  - Dedicated campaign sender profiles (`campaign_sender_profiles`, **Campaigns → Sender Setup**, and **Notifications** quick link) supporting Workspace Default or isolated SMTP / Resend / Postmark / Amazon SES credentials with daily/hourly caps, batch size, throttle delay, and test delivery.
+  - Visual Campaign Builder (`CampaignBuilderModal.tsx`) with TipTap composer, merge tokens (`{{first_name}}`, `{{company}}`, `{{unsubscribe_url}}`, etc.), starter Tally-inspired templates (`campaign_templates`), audience segmentation & preview (`customer_statuses`, `contact_opt_in_only`, `lead_statuses`, `tags`, `manual_emails`), live sandboxed preview, immediate send, cron scheduling (`* * * * *` `campaigns:dispatch-scheduled` worker job), pause/resume/cancel, and duplicate actions.
+  - Per-campaign engagement analytics (`CampaignAnalyticsModal.tsx`), 1x1 open tracking pixel, HMAC-signed click tracking redirects, RFC 8058 One-Click unsubscribe & suppression list (`campaign_unsubscribes`), granular RBAC (`campaigns:read|write|send|delete`), MCP tools (`list_campaigns`, `get_campaign_stats`, `create_campaign_draft`), and encrypted backup/restore coverage (`packages/db/drizzle/0012_high_ultimates.sql`).
+- **Dashboard Widget Date Range Filters**:
+  - Expanded global range selector (`7d`, `30d`, `90d`, `mtd`, `ytd`, `12m`, `all`, `custom` with interactive `<DatePicker />` From/To bounds) and added independent per-widget range overrides (`GET /api/v1/dashboard/staff?section=...&range=...&from=...&to=...`) across Finance, Pipeline, Tasks, Helpdesk (`createdInRange`), and a new Email Campaigns overview KPI card.
+
+### Fixed
+
+- **Saved Helpdesk Ticket Numbering Persistence & Application**:
+  - Wired `document_numbering_configs` (`documentType = 'ticket'`) consistently across Staff ticket creation, Client Portal ticket creation (`engagement-store-drizzle.ts`, `engagement-store-memory.ts`), and background IMAP email polling (`allocateWorkerTicketNumber` in `apps/worker/src/imap-poller.ts`).
+  - Extended `allocateDocumentNumber` collision checking in `billing-store-drizzle.ts` to cover `proposal`, `contract`, `payment_receipt`, and `ticket`.
+  - Added `suffix`, `randomLength`, live preview, and immediate React Query cache invalidation/sync in `HelpdeskSlaPanel.tsx` and `BillingSettingsSection.tsx`.
+
+### Security
+
+- **Campaign SSRF, Credential Isolation & Tracking Integrity**: Enforced DNS-resolving `assertSafeHost` on dedicated SMTP sender hosts, prevented stored credential replay when host/user/provider/key overrides are supplied during sender test requests, added CRLF header sanitization across all transports, enforced `http:`/`https:`-only protocol checks on HMAC-verified click tracking redirects and `safeHttpUrl()` checks in `renderBrandedEmailHtml`, locked sandboxed preview iframes (`sandbox=""`), added CSP + `escapeHtmlText` on public unsubscribe pages, and enforced HMAC-SHA256 worker-to-API authentication on `/internal/campaigns/dispatch-scheduled`.
+- **Verification**: `pnpm audit --prod` reports 0 vulnerabilities; added `apps/api/src/v14-features.test.ts` and custom ticket numbering IMAP coverage in `apps/worker/src/worker.test.ts`.
+
 ## [1.3.0] — 2026-12-10
 
 ### Added
+
 - **Pro Billing Phase 1 — Modern Billing UX & Global Date Picker Card**:
   - Replaced all native browser date inputs across Staff & Portal pages with an interactive `<DatePicker />` calendar popover (quick presets, month/year switcher, clear/today actions, keyboard support).
   - Live Quick-Stats KPI ribbons, inline payment progress bars, quick-filter chips, 1-click **Pull Unbilled Time & Expenses** (`GET /api/v1/billing/unbilled`), **Recurring Invoice Generation History** (`GET /api/v1/billing/recurring/:id/invoices`), enhanced Send modals (CC/BCC, custom email body, PDF attachment toggle), and upgraded Credit Note invoice allocation & cash refund workflows.
@@ -19,9 +49,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   - **Database Migration**: Added `packages/db/drizzle/0011_petite_daredevil.sql` for line-item `item_type` and estimate deposit columns.
 
 ### Fixed
+
 - **Helpdesk IMAP Sync Reliability (`cb4ef79`)**: Automatically create individual customer records for unknown external IMAP senders, added `Message-ID` deduplication and auto-responder/self-loop guards in `apps/worker/src/imap-poller.ts`, and added instant **Sync IMAP Now** endpoints (`POST /api/v1/tickets/departments/:id/poll-imap`, `POST /api/v1/tickets/imap/poll`).
 
 ### Security
+
 - **Worker IMAP SSRF Guard**: Added DNS-resolving `assertSafeImapHost()` in `ImapFlowClient.connect()` blocking loopback, RFC 1918 private ranges, link-local/metadata IPs, ULA IPv6, and single-label internal service hostnames, plus UUID validation on `POST /api/v1/tickets/departments/:id/poll-imap`.
 - **CSV Formula Injection Prevention (CWE-1236)**: Added `csvCell()` / `buildCsv()` in `apps/web/src/lib/csv.ts` neutralizing leading `=`, `+`, `-`, `@`, tab, and carriage-return triggers across bulk Invoice and Estimate CSV exports.
 - **PDF/HTML CSS Color Injection Defense-in-Depth**: Enforced `safeCssHexColor()` across all `brandColor` / `coverAccent` interpolations in `statement-template.ts`, `templates.ts`, `report-templates.ts`, `engagement-templates.ts`, and `studio-minimal.ts`; replaced inline `onclick` in `statement-template.ts` with CSP-safe `print-toolbar.js`.
@@ -31,6 +63,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [1.2.0] — 2026-12-09
 
 ### Added
+
 - **Professional Helpdesk Departments & Per-Department IMAP Routing**: Full CRUD panel (`Settings → Helpdesk Departments` and Helpdesk), email identity (`fromName`, `replyToEmail`, color swatch), default priority, SLA policy targets, auto-assignment modes (`none`, `specific`, `round_robin`, `least_busy`), Client Portal visibility (`isPublic`), safe default reassignment on delete, encrypted per-department IMAP credentials (`backup-service.ts`), and zero-dependency live IMAP connection testing (`POST /api/v1/tickets/departments/:id/test-imap`).
 - **Notification Limits, Anti-Spam & WhatsApp Cost Regulation**: Workspace notification policy (`GET/PUT /api/v1/notifications/policy`) and live usage meters (`GET /api/v1/notifications/usage`) regulating per-recipient and workspace Email & WhatsApp daily/hourly/monthly caps, per-event cooldowns, WhatsApp event allowlists, invoice reminder channels, reminder spacing/max counts, quiet hours, contact opt-in enforcement, and `throttled`/`skipped` delivery logs.
 - **Privileged Admin Customer Portal Impersonation**: Granular `customers:impersonate` RBAC permission, audited 60-minute impersonation sessions (`POST /api/v1/customers/:id/portal/impersonate`, `POST /api/v1/contacts/:id/portal/impersonate`, `POST /api/v1/portal/impersonation/exit`) that preserve the admin's staff session, block API key/MCP actors and portal password changes during impersonation, and render a sticky amber exit banner in the Client Portal.
@@ -41,9 +74,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Log Growth & Retention Management**: Composite DB indexes (`0010_medical_doctor_octopus.sql`), dual-store retention policies (`GET /api/v1/logs/overview`, `PUT /api/v1/logs/policy`), hard row caps, notification payload compaction, expired session/token sweeps, dry-run/manual pruning, `.json.gz` archive exports, paginated/searchable activity logs (`GET /api/v1/logs/activity`), daily worker cron (`15 3 * * *`), and **Settings → Logs & Retention** UI.
 
 ### Fixed
+
 - **PDF & Print Previews Across the Application**: Moved Nginx `X-Frame-Options: DENY` / `frame-ancestors 'none'` out of the `server {}` block so `/api/` framing headers are not overridden; introduced `<DocumentPreviewModal />` with live unsaved template preview (`POST /api/v1/billing/templates/:key/preview`), report HTML preview (`GET /api/v1/reports/:type/export.html`), and graceful `503 PDF_ENGINE_UNAVAILABLE` handling across Billing, Proposals, Contracts, Certificates, Payments, Receipts, and Reports.
 
 ### Security
+
 - **IMAP SSRF & Credential Exfiltration Prevention**: Enforced DNS-resolving `assertSafeHost()` and 64 KB buffer limits in `testImapConnection()`; blocked sending stored IMAP passwords whenever `imapHost`, `imapPort`, or `imapUser` is overridden during connection testing.
 - **Preview & Input Validation**: Added strict Zod validation (hex `brandColor`, safe `logoUrl` allowlist) and `invoices:read` RBAC on live PDF template previews, plus `sandbox="allow-same-origin allow-modals"` (scripts disabled) on `<DocumentPreviewModal />` iframes.
 - **Audit Log RBAC, Impersonation Idempotency & Defense-in-Depth**: Filtered sensitive security/impersonation audit verbs on `GET /api/v1/logs/activity` unless caller has `workspace:manage` or `api_keys:manage`, excluded `/portal/impersonate`, `/portal/impersonation/`, and `/portal/magic-link` from idempotency caching, blocked `__proto__`/`constructor`/`prototype` traversal in automation condition path resolution, stripped CRLF characters from SMTP/MIME headers, and hardened the worker inbound HTML sanitizer against `<svg>`, `<math>`, `<template>`, and `srcdoc`.
@@ -52,6 +87,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [1.1.1] — 2026-12-09
 
 ### Security
+
 - **RBAC Privilege Escalation Fixes**: Blocked promoting members directly to `owner` in `PATCH /api/v1/members/:id/role`, prevented non-owners from modifying their own role, and enforced strict permission-subset checks (`requested ⊆ caller`) across `inviteMember`, `updateMemberRole`, `createRole`, `updateRolePermissions`, and `POST /api/v1/api-keys`.
 - **Upload & Inline Rendering Hardening**: Added MIME/extension allowlists, `file-type` magic-byte verification, and active HTML/SVG/XML markup rejection to public offline payment proof uploads (`POST /api/v1/public/invoice/:token/pay/offline`) and branding logo uploads (`POST /api/v1/billing/branding/logo`); switched `GET /api/v1/payments/:id/proof` to `Content-Disposition: attachment` with `nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`; capped public invoice proof uploads to 5 per invoice.
 - **Actor-Scoped Idempotency Cache**: Scoped `Idempotency-Key` records by authenticated actor identity & role/scope (including Client Portal sessions) and excluded auth and secret-minting endpoints from response caching.
@@ -66,9 +102,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [1.1.0] — 2026-12-09
 
 ### Fixed
+
 - **Public Invoice & Standalone Document Scrolling & Mobile Layout**: Unlocked vertical scrolling on standalone public routes (`/p/invoice/*`, `/p/estimate/*`, `/p/proposal/*`, `/p/contract/*`, `/p/receipt/*`, `/kb/*`) via `:root[data-public-page='true']` override and multi-page `@media print` rules; added mobile-responsive card layout for invoice line items (`<= 640px`) and stacked two-column headers (`<= 720px`).
 
 ### Added
+
 - **Professional Expense Management (`apps/web/src/features/crm/ExpensesPage.tsx`, `/api/v1/expenses/*`)**:
   - Vendor/merchant tracking, tax-inclusive & tax-exclusive reclaimable tax engine, receipt file upload/download (`POST/GET /api/v1/expenses/:id/receipt`), approval workflow (`draft → submitted → approved/rejected → reimbursed`), reimbursable staff tracking, recurring expense schedules, billable markup %, 1-click **Convert to Draft Invoice**, custom fields, CSV export, and 5 live KPI cards.
 - **Enterprise ITIL Helpdesk — Configurable Ticket Numbering & Customer/Contact SLA Contracts**:
@@ -94,6 +132,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 First production release of **CRM Studio** — a complete single-deployment, self-hosted CRM, Project Management, Invoicing, Payments, Client Portal, Helpdesk, and AI/MCP platform.
 
 ### Added
+
 - **User & Client Profile Pages with Persistent Preferences & Settings**:
   - Staff Profile (`/profile`): Identity & bio, avatar accent palette, timezone, role & granular permission inspector, persistent theme/accent/table-density/sidebar-density/landing-page/date-format settings, dashboard widget preferences, granular notification preferences, password change (with strength meter & other-device sign-out), RFC 6238 TOTP 2FA, and active session management (`GET/PATCH /api/v1/auth/profile`, `POST /api/v1/auth/change-password`).
   - Client Portal Profile (`/portal` → Profile & Settings): Personal contact details, primary-contact company & billing address management, portal module permissions overview, persistent display theme/accent/density/timezone/date-format & email/WhatsApp alert preferences, and self-service portal password setup/change (`GET/PATCH /api/v1/portal/profile`, `POST /api/v1/portal/profile/password`).

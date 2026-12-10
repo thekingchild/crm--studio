@@ -7,7 +7,9 @@ export interface CustomerSelectProps {
   value: string;
   onChange: (customerId: string) => void;
   /** Optionally pass preloaded customers; otherwise uses the shared useCustomers() React Query cache. */
-  customers?: Array<Pick<CustomerDto, 'id' | 'companyName'> & Partial<Pick<CustomerDto, 'code' | 'email' | 'phone' | 'status' | 'currency'>>>;
+  customers?: Array<
+    Pick<CustomerDto, 'id' | 'companyName'> & Partial<Pick<CustomerDto, 'code' | 'email' | 'phone' | 'status' | 'currency' | 'contactEmails' | 'contactNames'>>
+  >;
   placeholder?: string;
   allowClear?: boolean;
   clearLabel?: string;
@@ -33,9 +35,9 @@ export function CustomerSelect({
       list.map(c => ({
         value: c.id,
         label: c.companyName,
-        subtitle: [c.code, c.email || c.phone].filter(Boolean).join(' · ') || undefined,
+        subtitle: [c.code, c.email || c.contactEmails?.[0] || c.phone].filter(Boolean).join(' · ') || undefined,
         badge: c.currency || (c.status && c.status !== 'active' ? c.status : undefined),
-        keywords: `${c.code ?? ''} ${c.email ?? ''} ${c.phone ?? ''} ${c.status ?? ''} ${c.currency ?? ''}`,
+        keywords: `${c.code ?? ''} ${c.email ?? ''} ${(c.contactEmails ?? []).join(' ')} ${(c.contactNames ?? []).join(' ')} ${c.phone ?? ''} ${c.status ?? ''} ${c.currency ?? ''}`,
       })),
     [list],
   );
@@ -46,7 +48,7 @@ export function CustomerSelect({
       value={value}
       onChange={onChange}
       placeholder={placeholder}
-      searchPlaceholder="Search customer by name, code, email, phone…"
+      searchPlaceholder="Search customer by name, code, email, or contact email…"
       emptyText="No matching customers"
       allowClear={allowClear}
       clearLabel={clearLabel}

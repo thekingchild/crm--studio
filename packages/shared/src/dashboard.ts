@@ -1,4 +1,5 @@
-export type DashboardRangeKey = '30d' | '90d' | 'ytd' | '12m';
+export type DashboardRangeKey = '7d' | '30d' | '90d' | 'mtd' | 'ytd' | '12m' | 'all' | 'custom';
+export type DashboardSectionKey = 'finance' | 'crm' | 'engagement' | 'projects' | 'helpdesk' | 'campaigns';
 
 export interface StaffDashboardActionItem {
   id: string;
@@ -162,6 +163,7 @@ export interface StaffDashboardHelpdeskSection {
   urgentTickets: number;
   unassignedTickets: number;
   slaBreachedCount: number;
+  createdInRange: number;
   resolvedInRange: number;
   ticketStatusBreakdown: Array<{
     status: string;
@@ -180,9 +182,26 @@ export interface StaffDashboardHelpdeskSection {
   }>;
 }
 
+export interface StaffDashboardCampaignsSection {
+  campaignsSentInRange: number;
+  emailsSentInRange: number;
+  avgOpenRatePct: number;
+  avgClickRatePct: number;
+  recentCampaigns: Array<{
+    id: string;
+    name: string;
+    status: string;
+    sentCount: number;
+    openRatePct: number;
+    clickRatePct: number;
+    updatedAt: string;
+  }>;
+}
+
 export interface StaffDashboardSummaryDto {
   range: {
     key: DashboardRangeKey;
+    label: string;
     from: string;
     to: string;
   };
@@ -194,6 +213,7 @@ export interface StaffDashboardSummaryDto {
     engagement: boolean;
     projects: boolean;
     helpdesk: boolean;
+    campaigns: boolean;
   };
   actionCenter: StaffDashboardActionItem[];
   finance?: StaffDashboardFinanceSection;
@@ -201,4 +221,5 @@ export interface StaffDashboardSummaryDto {
   engagement?: StaffDashboardEngagementSection;
   projects?: StaffDashboardProjectsSection;
   helpdesk?: StaffDashboardHelpdeskSection;
+  campaigns?: StaffDashboardCampaignsSection;
 }

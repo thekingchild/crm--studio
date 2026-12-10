@@ -6,6 +6,7 @@ import {
   DEFAULT_SLA_TARGETS,
   NUMBERING_MODES,
   NUMBERING_RESET_CYCLES,
+  formatDocumentNumber,
   type ContactDto,
   type CustomerDto,
   type DocumentNumberingConfigDto,
@@ -61,9 +62,11 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
   // Ticket numbering form
   const [numForm, setNumForm] = useState({
     prefix: 'TKT-',
+    suffix: '',
     mode: 'date_serial' as NumberingMode,
-    customPattern: '{PREFIX}{YYYY}{MM}-{SEQ}',
+    customPattern: '{PREFIX}{YYYY}-{SEQ:4}{SUFFIX}',
     padding: 4,
+    randomLength: 6,
     resetCycle: 'yearly' as NumberingResetCycle,
     nextSequence: 1,
   });
@@ -72,13 +75,27 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
     if (!ticketNumbering) return;
     setNumForm({
       prefix: ticketNumbering.prefix,
+      suffix: ticketNumbering.suffix,
       mode: ticketNumbering.mode,
       customPattern: ticketNumbering.customPattern,
       padding: ticketNumbering.padding,
+      randomLength: ticketNumbering.randomLength,
       resetCycle: ticketNumbering.resetCycle,
       nextSequence: ticketNumbering.nextSequence,
     });
-  }, [ticketNumbering?.updatedAt]);
+  }, [ticketNumbering?.id, ticketNumbering?.updatedAt]);
+
+  const liveTicketPreview = formatDocumentNumber(
+    {
+      mode: numForm.mode,
+      prefix: numForm.prefix,
+      suffix: numForm.suffix,
+      padding: numForm.padding,
+      randomLength: numForm.randomLength,
+      customPattern: numForm.customPattern,
+    },
+    { sequenceNumber: numForm.nextSequence, clientCode: 'ACME' },
+  );
 
   const saveNumberingMut = useMutation({
     mutationFn: () =>
@@ -87,6 +104,14 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
         body: JSON.stringify(numForm),
       }),
     onSuccess: res => {
+      qc.setQueryData<{ configs: DocumentNumberingConfigDto[]; branding?: unknown }>(['billing', 'numbering'], prev => {
+        if (!prev) return prev;
+        const exists = prev.configs.some(c => c.documentType === 'ticket');
+        return {
+          ...prev,
+          configs: exists ? prev.configs.map(c => (c.documentType === 'ticket' ? res.config : c)) : [...prev.configs, res.config],
+        };
+      });
       void qc.invalidateQueries({ queryKey: ['billing', 'numbering'] });
       toast(`Ticket numbering updated — next preview: ${res.config.preview}`);
     },
@@ -237,21 +262,30 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
               <code>{'{MM}'}</code>, <code>{'{CLIENT_CODE}'}</code>, and <code>{'{SEQ:4}'}</code>.
             </span>
           </div>
-          {ticketNumbering && (
-            <span className="badge blue" style={{ fontSize: 12.5 }}>
-              Next Preview: <code>{ticketNumbering.preview}</code>
-            </span>
-          )}
+          <span className="badge blue" style={{ fontSize: 12.5 }}>
+            Next Preview: <code>{liveTicketPreview}</code>
+          </span>
         </div>
+
+        {!canManage && (
+          <div className="faint" style={{ fontSize: 12, marginBottom: 10 }}>
+            Workspace management permission (<code>workspace:manage</code>) is required to edit ticket numbering.
+          </div>
+        )}
 
         <div className="grid3" style={{ gap: 10 }}>
           <div className="field">
             <label className="label">Prefix</label>
+            <input className="input" disabled={!canManage} value={numForm.prefix} onChange={e => setNumForm(p => ({ ...p, prefix: e.target.value }))} />
+          </div>
+          <div className="field">
+            <label className="label">Suffix (optional)</label>
             <input
               className="input"
               disabled={!canManage}
-              value={numForm.prefix}
-              onChange={e => setNumForm(p => ({ ...p, prefix: e.target.value }))}
+              placeholder="e.g. -SUP"
+              value={numForm.suffix}
+              onChange={e => setNumForm(p => ({ ...p, suffix: e.target.value }))}
             />
           </div>
           <div className="field">
@@ -264,11 +298,22 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
             >
               {NUMBERING_MODES.map(fmt => (
                 <option key={fmt} value={fmt}>
-                  {fmt}
+                  {fmt === 'serial'
+                    ? 'Serial / Sequential'
+                    : fmt === 'date_serial'
+                      ? 'Date + Serial Hybrid'
+                      : fmt === 'random_alnum'
+                        ? 'Random Alphanumeric'
+                        : fmt === 'random_numeric'
+                          ? 'Random Numeric'
+                          : 'Custom Token Pattern'}
                 </option>
               ))}
             </select>
           </div>
+        </div>
+
+        <div className="grid3" style={{ gap: 10, marginTop: 10 }}>
           <div className="field">
             <label className="label">Reset Cycle</label>
             <select
@@ -279,24 +324,21 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
             >
               {NUMBERING_RESET_CYCLES.map(rc => (
                 <option key={rc} value={rc}>
-                  {rc}
+                  {rc === 'never' ? 'Never reset' : rc === 'yearly' ? 'Reset yearly (Jan 1)' : 'Reset monthly (1st of month)'}
                 </option>
               ))}
             </select>
           </div>
-        </div>
-
-        <div className="grid3" style={{ gap: 10, marginTop: 10 }}>
           <div className="field">
             <label className="label">Sequence Padding</label>
             <input
               type="number"
-              min={2}
-              max={10}
+              min={1}
+              max={12}
               className="input"
               disabled={!canManage}
               value={numForm.padding}
-              onChange={e => setNumForm(p => ({ ...p, padding: Number(e.target.value) || 4 }))}
+              onChange={e => setNumForm(p => ({ ...p, padding: Math.max(1, Math.min(12, Number(e.target.value) || 4)) }))}
             />
           </div>
           <div className="field">
@@ -307,11 +349,25 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
               className="input"
               disabled={!canManage}
               value={numForm.nextSequence}
-              onChange={e => setNumForm(p => ({ ...p, nextSequence: Number(e.target.value) || 1 }))}
+              onChange={e => setNumForm(p => ({ ...p, nextSequence: Math.max(1, Number(e.target.value) || 1) }))}
             />
           </div>
-          {numForm.mode === 'custom' && (
+          {(numForm.mode === 'random_alnum' || numForm.mode === 'random_numeric' || numForm.mode === 'custom') && (
             <div className="field">
+              <label className="label">Random Code Length</label>
+              <input
+                type="number"
+                min={4}
+                max={16}
+                className="input"
+                disabled={!canManage}
+                value={numForm.randomLength}
+                onChange={e => setNumForm(p => ({ ...p, randomLength: Math.max(4, Math.min(16, Number(e.target.value) || 6)) }))}
+              />
+            </div>
+          )}
+          {numForm.mode === 'custom' && (
+            <div className="field" style={{ gridColumn: 'span 2' }}>
               <label className="label">Custom Pattern</label>
               <input
                 className="input"
@@ -397,10 +453,16 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
               <input className="input" value={polDesc} onChange={e => setPolDesc(e.target.value)} placeholder="Who this SLA tier applies to…" />
             </div>
             <div style={{ marginTop: 10 }}>
-              <div className="label" style={{ marginBottom: 6 }}>Targets by Priority (minutes)</div>
+              <div className="label" style={{ marginBottom: 6 }}>
+                Targets by Priority (minutes)
+              </div>
               <div className="grid2" style={{ gap: 8 }}>
                 {(['urgent', 'high', 'medium', 'low'] as const).map(pri => (
-                  <div key={pri} className="row" style={{ gap: 6, background: 'var(--surface)', padding: 8, borderRadius: 8, border: '1px solid var(--border)' }}>
+                  <div
+                    key={pri}
+                    className="row"
+                    style={{ gap: 6, background: 'var(--surface)', padding: 8, borderRadius: 8, border: '1px solid var(--border)' }}
+                  >
                     <span className={`badge ${pri === 'urgent' ? 'red' : pri === 'high' ? 'amber' : ''}`} style={{ width: 64, justifyContent: 'center' }}>
                       {pri}
                     </span>
@@ -417,7 +479,9 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
                         }))
                       }
                     />
-                    <span className="faint" style={{ fontSize: 11 }}>FR / Res</span>
+                    <span className="faint" style={{ fontSize: 11 }}>
+                      FR / Res
+                    </span>
                     <input
                       type="number"
                       min={15}
@@ -457,12 +521,7 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
                 {pol.isDefault && <span className="badge blue">Default</span>}
                 <span className="sp" />
                 {canWrite && !pol.isDefault && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    style={{ color: 'var(--red)' }}
-                    onClick={() => deletePolicyMut.mutate(pol.id)}
-                  >
+                  <button type="button" className="btn btn-ghost btn-sm" style={{ color: 'var(--red)' }} onClick={() => deletePolicyMut.mutate(pol.id)}>
                     <Trash2 size={12} />
                   </button>
                 )}
@@ -495,8 +554,8 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
           <div className="col grow">
             <strong>Customer &amp; Contact SLA Contracts ({contracts.length})</strong>
             <span className="faint" style={{ fontSize: 12 }}>
-              Bind specific SLA tiers to customers (or named VIP contacts) for an explicit contract period. Tickets automatically inherit the
-              highest-precedence active contract.
+              Bind specific SLA tiers to customers (or named VIP contacts) for an explicit contract period. Tickets automatically inherit the highest-precedence
+              active contract.
             </span>
           </div>
           {canWrite && (
@@ -548,13 +607,7 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
               </div>
               <div className="field">
                 <label className="label">SLA Contract Title *</label>
-                <input
-                  className="input"
-                  required
-                  placeholder="e.g. FY2026 Enterprise Support SLA"
-                  value={conName}
-                  onChange={e => setConName(e.target.value)}
-                />
+                <input className="input" required placeholder="e.g. FY2026 Enterprise Support SLA" value={conName} onChange={e => setConName(e.target.value)} />
               </div>
             </div>
 
@@ -608,9 +661,7 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
                           key={ct.id}
                           type="button"
                           className={`btn btn-sm ${active ? 'btn-primary' : 'btn-secondary'}`}
-                          onClick={() =>
-                            setConContactIds(prev => (active ? prev.filter(id => id !== ct.id) : [...prev, ct.id]))
-                          }
+                          onClick={() => setConContactIds(prev => (active ? prev.filter(id => id !== ct.id) : [...prev, ct.id]))}
                         >
                           {ct.firstName} {ct.lastName} ({ct.email})
                         </button>
@@ -662,7 +713,9 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
                     <td>
                       <div className="col" style={{ gap: 2 }}>
                         <strong>{c.name}</strong>
-                        <span className="faint" style={{ fontSize: 12 }}>{c.customerName}</span>
+                        <span className="faint" style={{ fontSize: 12 }}>
+                          {c.customerName}
+                        </span>
                       </div>
                     </td>
                     <td>
@@ -670,7 +723,9 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
                     </td>
                     <td>
                       {c.contactIds.length > 0 ? (
-                        <span className="badge">{c.contactIds.length} VIP Contact{c.contactIds.length === 1 ? '' : 's'}</span>
+                        <span className="badge">
+                          {c.contactIds.length} VIP Contact{c.contactIds.length === 1 ? '' : 's'}
+                        </span>
                       ) : (
                         <span className="faint">All Customer Contacts</span>
                       )}
@@ -693,12 +748,7 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
                           >
                             {c.status === 'suspended' ? 'Resume' : 'Suspend'}
                           </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            style={{ color: 'var(--red)' }}
-                            onClick={() => deleteContractMut.mutate(c.id)}
-                          >
+                          <button type="button" className="btn btn-ghost btn-sm" style={{ color: 'var(--red)' }} onClick={() => deleteContractMut.mutate(c.id)}>
                             <Trash2 size={12} />
                           </button>
                         </div>

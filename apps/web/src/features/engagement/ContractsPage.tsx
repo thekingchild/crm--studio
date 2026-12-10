@@ -104,15 +104,20 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
   const [previewContract, setPreviewContract] = useState<ContractDto | null>(null);
 
   const customers = customersQuery.data?.customers ?? [];
+  const custEmailMap = new Map(
+    customers.map(c => [c.id, [c.email, ...(c.contactEmails ?? []), ...(c.contactNames ?? [])].filter(Boolean).join(' ').toLowerCase()]),
+  );
   const templates = templatesQuery.data?.templates ?? [];
   const renewalAlerts = contractsQuery.data?.renewalAlerts ?? [];
+  const searchLower = search.trim().toLowerCase();
   const contracts = (contractsQuery.data?.contracts ?? []).filter(
     c =>
       (!statusFilter || c.status === statusFilter) &&
-      (!search ||
-        c.title.toLowerCase().includes(search.toLowerCase()) ||
-        c.contractNumber.toLowerCase().includes(search.toLowerCase()) ||
-        c.customerName.toLowerCase().includes(search.toLowerCase())),
+      (!searchLower ||
+        c.title.toLowerCase().includes(searchLower) ||
+        c.contractNumber.toLowerCase().includes(searchLower) ||
+        c.customerName.toLowerCase().includes(searchLower) ||
+        (custEmailMap.get(c.customerId) ?? '').includes(searchLower)),
   );
 
   function openNewContract(fromTpl?: ContractTemplateDto) {
@@ -252,12 +257,7 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
             </div>
             <div className="field">
               <label className="label">Customer</label>
-              <CustomerSelect
-                customers={customers}
-                value={customerId}
-                onChange={setCustomerId}
-                placeholder="Search & select customer…"
-              />
+              <CustomerSelect customers={customers} value={customerId} onChange={setCustomerId} placeholder="Search & select customer…" />
             </div>
             <div className="field">
               <label className="label">Contract Type</label>

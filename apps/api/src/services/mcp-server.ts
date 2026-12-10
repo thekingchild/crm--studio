@@ -2,12 +2,22 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { APP_NAME, CUSTOM_FIELD_ENTITIES, EXPENSE_STATUSES, hasPermission, type CustomFieldEntity, type ExpenseStatus, type Permission } from '@crm-studio/shared';
+import {
+  APP_NAME,
+  CUSTOM_FIELD_ENTITIES,
+  EXPENSE_STATUSES,
+  hasPermission,
+  type CustomFieldEntity,
+  type ExpenseStatus,
+  type Permission,
+} from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
+import { buildCustomerEmailMap, customerMatchesEmail, resolveMatchingCustomerIdsByEmail } from '../lib/customer-search.js';
 import { extractSessionToken } from '../middleware/auth.js';
 import type { AuthService } from './auth-service.js';
 import type { AutomationService } from './automation-service.js';
 import type { BillingStore } from './billing-store.js';
+import type { CampaignService } from './campaign-service.js';
 import type { CrmStore } from './crm-store.js';
 import type { EngagementStore } from './engagement-store.js';
 import type { HelpdeskStore } from './helpdesk-store.js';
@@ -30,6 +40,7 @@ export interface McpRouteDeps {
   reportService: ReportService;
   helpdeskStore?: HelpdeskStore;
   automationService?: AutomationService;
+  campaignService?: CampaignService;
 }
 
 interface McpActorContext {
@@ -86,9 +97,10 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
   server.registerTool(
     'search_customers',
     {
-      description: 'Search and list CRM Studio customers by company name, email, or status.',
+      description: 'Search and list CRM Studio customers (companies & individuals) by name, code, customer email, or any contact email.',
       inputSchema: {
-        query: z.string().optional().describe('Optional search substring matching company name, email, or VAT'),
+        query: z.string().optional().describe('Optional search substring matching company name, code, email, contact email, phone, or VAT'),
+        email: z.string().optional().describe('Optional customer or contact email address filter'),
         status: z.enum(['active', 'inactive', 'archived']).optional(),
         limit: z.number().int().min(1).max(100).optional(),
       },
@@ -98,10 +110,20 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       if (denied) return errorText(denied);
       const list = await deps.crmStore.listCustomers(actor.workspaceId);
       const q = (args.query ?? '').trim().toLowerCase();
+      const emailQ = (args.email ?? '').trim().toLowerCase();
       const filtered = list
-        .filter(c => (!args.status || c.status === args.status) && (!q || `${c.companyName} ${c.email} ${c.taxId}`.toLowerCase().includes(q)))
+        .filter(c => {
+          if (args.status && c.status !== args.status) return false;
+          if (emailQ && !customerMatchesEmail(c, emailQ)) return false;
+          if (!q) return true;
+          const hay = [c.companyName, c.code, c.email, c.phone, c.taxId, ...(c.contactEmails ?? []), ...(c.contactNames ?? [])]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          return hay.includes(q);
+        })
         .slice(0, args.limit ?? 25);
-      await audit('mcp:search_customers', 'customer', null, { query: args.query ?? '', count: filtered.length });
+      await audit('mcp:search_customers', 'customer', null, { query: args.query ?? '', email: args.email ?? '', count: filtered.length });
       return jsonText({ total: filtered.length, customers: filtered });
     },
   );
@@ -110,18 +132,45 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
   server.registerTool(
     'get_customer_360',
     {
-      description: 'Retrieve full Customer 360° profile including contacts, projects, and vault metadata.',
+      description: 'Retrieve full Customer 360° profile (contacts, projects, vault, recent invoices) by customerId OR customer/contact email.',
       inputSchema: {
-        customerId: z.string().uuid(),
+        customerId: z.string().uuid().optional(),
+        email: z.string().optional().describe('Customer or contact email address'),
       },
     },
     async args => {
       const denied = checkScope('customers:read');
       if (denied) return errorText(denied);
-      const detail = await deps.crmStore.getCustomer360(actor.workspaceId, args.customerId);
-      if (!detail) return errorText(`Customer ${args.customerId} not found.`);
-      await audit('mcp:get_customer_360', 'customer', args.customerId);
-      return jsonText(detail);
+      let resolvedId = args.customerId;
+      let matchedByEmail: string | undefined;
+      if (!resolvedId && args.email?.trim()) {
+        const matches = await deps.crmStore.findCustomersByEmail(actor.workspaceId, args.email);
+        if (matches.length === 0) return errorText(`No customer found matching email "${args.email}".`);
+        resolvedId = matches[0]!.id;
+        matchedByEmail = args.email.trim().toLowerCase();
+      }
+      if (!resolvedId) return errorText('Either customerId or email is required.');
+      const detail = await deps.crmStore.getCustomer360(actor.workspaceId, resolvedId);
+      if (!detail) return errorText(`Customer ${resolvedId} not found.`);
+      const recentInvoices = hasPermission(actor.scopes, 'invoices:read')
+        ? (await deps.billingStore.listInvoices(actor.workspaceId, { customerId: resolvedId })).slice(0, 20).map(inv => ({
+            id: inv.id,
+            invoiceNumber: inv.invoiceNumber,
+            status: inv.status,
+            currency: inv.currency,
+            totalMinor: inv.totalMinor,
+            balanceDueMinor: inv.balanceDueMinor,
+            issueDate: inv.issueDate,
+            dueDate: inv.dueDate,
+            publicUrl: `${baseUrl}/p/invoice/${inv.publicToken}`,
+          }))
+        : undefined;
+      await audit('mcp:get_customer_360', 'customer', resolvedId, matchedByEmail ? { matchedByEmail } : undefined);
+      return jsonText({
+        ...detail,
+        ...(matchedByEmail ? { matchedByEmail } : {}),
+        ...(recentInvoices ? { recentInvoices } : {}),
+      });
     },
   );
 
@@ -152,9 +201,11 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
   server.registerTool(
     'list_invoices',
     {
-      description: 'List invoices with optional filtering by status, customerId, or overdueOnly.',
+      description: 'List invoices with optional filtering by status, customerId, customer/contact email, search query, or overdueOnly.',
       inputSchema: {
         customerId: z.string().uuid().optional(),
+        email: z.string().optional().describe('Filter invoices by customer email or any associated contact email'),
+        search: z.string().optional().describe('Optional substring matching invoice number, customer name, or customer/contact email'),
         status: z.enum(['draft', 'sent', 'viewed', 'partially_paid', 'paid', 'overdue', 'void']).optional(),
         overdueOnly: z.boolean().optional(),
       },
@@ -162,30 +213,55 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
     async args => {
       const denied = checkScope('invoices:read');
       if (denied) return errorText(denied);
-      const all = await deps.billingStore.listInvoices(actor.workspaceId, {
-        customerId: args.customerId,
-        status: args.status,
-      });
+      const [all, custEmailMap] = await Promise.all([
+        deps.billingStore.listInvoices(actor.workspaceId, {
+          customerId: args.customerId,
+          status: args.status,
+        }),
+        buildCustomerEmailMap(deps.crmStore, actor.workspaceId),
+      ]);
       const today = new Date().toISOString().slice(0, 10);
-      const filtered = args.overdueOnly
-        ? all.filter(i => i.status === 'overdue' || (['sent', 'viewed', 'partially_paid'].includes(i.status) && i.dueDate < today && i.balanceDueMinor > 0))
-        : all;
-      await audit('mcp:list_invoices', 'invoice', null, { overdueOnly: Boolean(args.overdueOnly), count: filtered.length });
+      const emailQ = (args.email ?? '').trim().toLowerCase();
+      const searchQ = (args.search ?? '').trim().toLowerCase();
+      const filtered = all.filter(i => {
+        if (
+          args.overdueOnly &&
+          !(i.status === 'overdue' || (['sent', 'viewed', 'partially_paid'].includes(i.status) && i.dueDate < today && i.balanceDueMinor > 0))
+        ) {
+          return false;
+        }
+        const custInfo = custEmailMap.get(i.customerId);
+        if (emailQ && !customerMatchesEmail(custInfo, emailQ)) return false;
+        if (searchQ) {
+          const hay = [i.invoiceNumber, i.customerName, custInfo?.email, ...(custInfo?.contactEmails ?? []), ...(custInfo?.contactNames ?? [])]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(searchQ)) return false;
+        }
+        return true;
+      });
+      await audit('mcp:list_invoices', 'invoice', null, { overdueOnly: Boolean(args.overdueOnly), email: args.email ?? '', count: filtered.length });
       return jsonText({
         count: filtered.length,
-        invoices: filtered.map(inv => ({
-          id: inv.id,
-          invoiceNumber: inv.invoiceNumber,
-          customerId: inv.customerId,
-          customerName: inv.customerName,
-          status: inv.status,
-          currency: inv.currency,
-          totalMinor: inv.totalMinor,
-          balanceDueMinor: inv.balanceDueMinor,
-          issueDate: inv.issueDate,
-          dueDate: inv.dueDate,
-          publicUrl: `${baseUrl}/p/invoice/${inv.publicToken}`,
-        })),
+        invoices: filtered.map(inv => {
+          const custInfo = custEmailMap.get(inv.customerId);
+          return {
+            id: inv.id,
+            invoiceNumber: inv.invoiceNumber,
+            customerId: inv.customerId,
+            customerName: inv.customerName,
+            customerEmail: custInfo?.email ?? '',
+            contactEmails: custInfo?.contactEmails ?? [],
+            status: inv.status,
+            currency: inv.currency,
+            totalMinor: inv.totalMinor,
+            balanceDueMinor: inv.balanceDueMinor,
+            issueDate: inv.issueDate,
+            dueDate: inv.dueDate,
+            publicUrl: `${baseUrl}/p/invoice/${inv.publicToken}`,
+          };
+        }),
       });
     },
   );
@@ -899,9 +975,10 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
     server.registerTool(
       'list_tickets',
       {
-        description: 'List support helpdesk tickets with SLA tier, contract coverage, and countdown status.',
+        description: 'List support helpdesk tickets with SLA tier, contract coverage, and optional customer/contact email filtering.',
         inputSchema: {
           customerId: z.string().uuid().optional(),
+          email: z.string().optional().describe('Filter tickets by customer or contact email address'),
           status: z.enum(['open', 'in_progress', 'answered', 'on_hold', 'closed']).optional(),
           priority: z.enum(['low', 'medium', 'high', 'urgent']).optional(),
           search: z.string().optional(),
@@ -910,7 +987,24 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       async args => {
         const denied = checkScope('tickets:read');
         if (denied) return errorText(denied);
-        const tickets = await hd.listTickets(actor.workspaceId, args);
+        const [all, emailCustIds] = await Promise.all([
+          hd.listTickets(actor.workspaceId, {
+            customerId: args.customerId,
+            status: args.status,
+            priority: args.priority,
+            search: args.search,
+          }),
+          args.email?.trim() ? resolveMatchingCustomerIdsByEmail(deps.crmStore, actor.workspaceId, args.email) : Promise.resolve(null),
+        ]);
+        const emailQ = args.email?.trim().toLowerCase();
+        const tickets = emailQ
+          ? all.filter(
+              t =>
+                Boolean(emailCustIds?.has(t.customerId)) ||
+                (t.contactEmail ?? '').toLowerCase().includes(emailQ) ||
+                (t.emailFrom ?? '').toLowerCase().includes(emailQ),
+            )
+          : all;
         await audit('mcp:list_tickets', 'ticket', null, { count: tickets.length });
         return jsonText({ count: tickets.length, tickets });
       },
@@ -1017,6 +1111,86 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
         const rules = await auto.listRules(actor.workspaceId);
         await audit('mcp:list_automations', 'automation_rule', null, { count: rules.length });
         return jsonText({ count: rules.length, rules });
+      },
+    );
+  }
+
+  if (deps.campaignService) {
+    const cmp = deps.campaignService;
+    server.registerTool(
+      'list_campaigns',
+      {
+        description: 'List CRM Studio email campaigns with delivery, open, click, and unsubscribe metrics.',
+        inputSchema: {
+          status: z.enum(['draft', 'scheduled', 'sending', 'paused', 'sent', 'cancelled', 'failed']).optional(),
+        },
+      },
+      async args => {
+        const denied = checkScope('campaigns:read');
+        if (denied) return errorText(denied);
+        const campaigns = await cmp.listCampaigns(actor.workspaceId, { status: args.status });
+        await audit('mcp:list_campaigns', 'campaign', null, { count: campaigns.length });
+        return jsonText({ count: campaigns.length, campaigns });
+      },
+    );
+
+    server.registerTool(
+      'get_campaign_stats',
+      {
+        description: 'Fetch detailed analytics, top clicked links, and recipient delivery statuses for an email campaign.',
+        inputSchema: {
+          campaignId: z.string().uuid(),
+        },
+      },
+      async args => {
+        const denied = checkScope('campaigns:read');
+        if (denied) return errorText(denied);
+        const detail = await cmp.getCampaignDetail(actor.workspaceId, args.campaignId);
+        if (!detail) return errorText(`Campaign ${args.campaignId} not found.`);
+        await audit('mcp:get_campaign_stats', 'campaign', args.campaignId);
+        return jsonText(detail);
+      },
+    );
+
+    server.registerTool(
+      'create_campaign_draft',
+      {
+        description: 'Create a new draft email campaign ready for review or sending.',
+        inputSchema: {
+          name: z.string().min(1),
+          subject: z.string().min(1),
+          previewText: z.string().optional(),
+          bodyHtml: z.string().min(1),
+          layoutStyle: z.enum(['simple', 'branded', 'plain']).optional(),
+        },
+      },
+      async args => {
+        const denied = checkScope('campaigns:write');
+        if (denied) return errorText(denied);
+        const campaign = await cmp.createCampaign(actor.workspaceId, actor.actorId, {
+          name: args.name,
+          subject: args.subject,
+          previewText: args.previewText ?? '',
+          bodyHtml: args.bodyHtml,
+          bodyText: '',
+          layoutStyle: args.layoutStyle ?? 'simple',
+          audience: {
+            source: 'customers',
+            customerTypes: [],
+            customerStatuses: ['active'],
+            customerGroupIds: [],
+            includeCustomerEmail: true,
+            includeContacts: true,
+            onlyEmailOptIn: true,
+            leadStageIds: [],
+            leadStatuses: ['open'],
+            manualEmails: [],
+          },
+          trackOpens: true,
+          trackClicks: true,
+        });
+        await audit('mcp:create_campaign_draft', 'campaign', campaign.id, { name: campaign.name });
+        return jsonText({ campaign });
       },
     );
   }

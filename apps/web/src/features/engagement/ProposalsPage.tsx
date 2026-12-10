@@ -207,16 +207,21 @@ export function ProposalsPage({
   const [previewProposal, setPreviewProposal] = useState<ProposalDto | null>(null);
 
   const customers = customersQuery.data?.customers ?? [];
+  const custEmailMap = new Map(
+    customers.map(c => [c.id, [c.email, ...(c.contactEmails ?? []), ...(c.contactNames ?? [])].filter(Boolean).join(' ').toLowerCase()]),
+  );
   const templates = templatesQuery.data?.templates ?? [];
   const taxRates = taxRatesQuery.data?.taxes ?? [];
   const catalogItems = catalogQuery.data?.items ?? [];
+  const searchLower = search.trim().toLowerCase();
   const proposals = (proposalsQuery.data?.proposals ?? []).filter(
     p =>
       (!statusFilter || p.status === statusFilter) &&
-      (!search ||
-        p.title.toLowerCase().includes(search.toLowerCase()) ||
-        p.proposalNumber.toLowerCase().includes(search.toLowerCase()) ||
-        p.customerName.toLowerCase().includes(search.toLowerCase())),
+      (!searchLower ||
+        p.title.toLowerCase().includes(searchLower) ||
+        p.proposalNumber.toLowerCase().includes(searchLower) ||
+        p.customerName.toLowerCase().includes(searchLower) ||
+        (custEmailMap.get(p.customerId) ?? '').includes(searchLower)),
   );
 
   function openNewProposal(fromTemplate?: ProposalTemplateDto) {
@@ -420,12 +425,7 @@ export function ProposalsPage({
             </div>
             <div className="field">
               <label className="label">Customer</label>
-              <CustomerSelect
-                customers={customers}
-                value={customerId}
-                onChange={setCustomerId}
-                placeholder="Search & select customer…"
-              />
+              <CustomerSelect customers={customers} value={customerId} onChange={setCustomerId} placeholder="Search & select customer…" />
             </div>
             <div className="field">
               <label className="label">Currency</label>

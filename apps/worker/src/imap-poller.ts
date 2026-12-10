@@ -8,6 +8,7 @@ import {
   contacts,
   customers,
   desc,
+  documentNumberingConfigs,
   emailPipingConfigs,
   eq,
   portalTicketReplies,
@@ -16,6 +17,7 @@ import {
   workspaces,
   type DbClient,
 } from '@crm-studio/db';
+import { formatDocumentNumber, getResetPeriodKey, shouldResetCounter, type NumberingMode, type NumberingResetCycle } from '@crm-studio/shared';
 
 export interface ImapMessage {
   uid: string;
@@ -96,14 +98,8 @@ export function sanitizeInboundEmailHtml(rawHtml: string): string {
   if (bodyMatch?.[1]) html = bodyMatch[1];
   // Remove dangerous tags & their contents
   html = html
-    .replace(
-      /<(script|style|iframe|object|embed|applet|form|input|button|textarea|select|meta|link|base|noscript|svg|math|template)[^>]*>[\s\S]*?<\/\1>/gi,
-      '',
-    )
-    .replace(
-      /<(script|style|iframe|object|embed|applet|form|input|button|textarea|select|meta|link|base|svg|math|template)\b[^>]*\/?>/gi,
-      '',
-    )
+    .replace(/<(script|style|iframe|object|embed|applet|form|input|button|textarea|select|meta|link|base|noscript|svg|math|template)[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|style|iframe|object|embed|applet|form|input|button|textarea|select|meta|link|base|svg|math|template)\b[^>]*\/?>/gi, '')
     // Strip inline event handlers (onclick=, onload=, etc.) and srcdoc=
     .replace(/\s(?:on[a-z]+|srcdoc)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     // Neutralize javascript:/vbscript:/data:text/html URLs in href/src (quoted or unquoted)
@@ -113,10 +109,72 @@ export function sanitizeInboundEmailHtml(rawHtml: string): string {
 }
 
 export function extractTicketNumber(subject: string): string | null {
-  const bracketed = subject.match(/\[#?([A-Z]{2,12}-[A-Z0-9-]{2,28})\]/i);
+  const bracketed = subject.match(/\[#?([A-Z0-9]{2,12}-[A-Z0-9-]{2,32})\]/i);
   if (bracketed?.[1]) return bracketed[1].toUpperCase();
   const legacy = subject.match(/\b(TKT-[A-Z0-9-]{3,})\b/i);
   return legacy ? legacy[1]!.toUpperCase() : null;
+}
+
+async function allocateWorkerTicketNumber(
+  db: DbClient,
+  workspaceId: string,
+  clientCode: string | undefined,
+  existingTickets: Array<{ ticketNumber: string }>,
+  fallback: () => string,
+): Promise<string> {
+  const cfgRows = await db
+    .select()
+    .from(documentNumberingConfigs)
+    .where(and(eq(documentNumberingConfigs.workspaceId, workspaceId), eq(documentNumberingConfigs.documentType, 'ticket')))
+    .limit(1);
+  const cfg = cfgRows[0];
+  if (!cfg) {
+    return fallback();
+  }
+
+  const now = new Date();
+  const resetCycle = (cfg.resetCycle || 'yearly') as NumberingResetCycle;
+  const mode = (cfg.mode || 'date_serial') as NumberingMode;
+  const period = getResetPeriodKey(resetCycle, now);
+  let seq = cfg.nextSequence;
+  let lastPeriod = cfg.lastResetPeriod;
+
+  if (shouldResetCounter(resetCycle, lastPeriod, now)) {
+    seq = 1;
+    lastPeriod = period;
+  } else if (period && !lastPeriod) {
+    lastPeriod = period;
+  }
+
+  const existingSet = new Set(existingTickets.map(t => t.ticketNumber.toUpperCase()));
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const candidate = formatDocumentNumber(
+      {
+        mode,
+        prefix: cfg.prefix,
+        suffix: cfg.suffix,
+        padding: cfg.padding,
+        randomLength: cfg.randomLength,
+        customPattern: cfg.customPattern,
+      },
+      { sequenceNumber: seq, date: now, clientCode },
+    );
+
+    if (!existingSet.has(candidate.toUpperCase())) {
+      const nextSeq = mode === 'random_alnum' || mode === 'random_numeric' ? seq : seq + 1;
+      await db
+        .update(documentNumberingConfigs)
+        .set({ nextSequence: nextSeq, lastResetPeriod: lastPeriod, updatedAt: new Date() })
+        .where(eq(documentNumberingConfigs.id, cfg.id));
+      return candidate;
+    }
+
+    if (mode !== 'random_alnum' && mode !== 'random_numeric') {
+      seq += 1;
+    }
+  }
+
+  return fallback();
 }
 
 /**
@@ -137,7 +195,10 @@ export async function parseRawEmailMessage(raw: string | Buffer): Promise<Omit<I
   const references = Array.isArray(refsRaw)
     ? refsRaw.map(r => r.trim()).filter(Boolean)
     : typeof refsRaw === 'string'
-      ? refsRaw.split(/\s+/).map(r => r.trim()).filter(Boolean)
+      ? refsRaw
+          .split(/\s+/)
+          .map(r => r.trim())
+          .filter(Boolean)
       : [];
   const rawHtml = typeof parsed.html === 'string' ? parsed.html : '';
   const bodyHtml = rawHtml ? sanitizeInboundEmailHtml(rawHtml) : '';
@@ -174,7 +235,12 @@ const BLOCKED_IMAP_HOSTS = new Set([
 ]);
 
 function isPrivateOrReservedIp(rawIp: string): boolean {
-  const cleaned = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0] ?? '';
+  const cleaned =
+    rawIp
+      .trim()
+      .toLowerCase()
+      .replace(/^\[|\]$/g, '')
+      .split('%')[0] ?? '';
   const mappedV4 = cleaned.startsWith('::ffff:') ? cleaned.slice(7) : null;
   if (mappedV4 && isIP(mappedV4) === 4) {
     return isPrivateOrReservedIp(mappedV4);
@@ -211,17 +277,15 @@ export async function assertSafeImapHost(rawHost: string): Promise<void> {
   if (!rawHost || /[\r\n\t\0\s]/.test(rawHost.trim())) {
     throw new Error('SSRF_BLOCKED: Invalid IMAP host.');
   }
-  const host = rawHost.trim().toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
+  const host = rawHost
+    .trim()
+    .toLowerCase()
+    .replace(/\.$/, '')
+    .replace(/^\[|\]$/g, '');
   if (!host) {
     throw new Error('SSRF_BLOCKED: IMAP host must not be empty.');
   }
-  if (
-    BLOCKED_IMAP_HOSTS.has(host) ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host.endsWith('.home.arpa')
-  ) {
+  if (BLOCKED_IMAP_HOSTS.has(host) || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.home.arpa')) {
     throw new Error(`SSRF_BLOCKED: IMAP host "${host}" is not permitted.`);
   }
   if (isIP(host) !== 0) {
@@ -352,9 +416,7 @@ export async function processImapPipingJob(
   clientFactory: ImapClientFactory = cfg => new ImapFlowClient(cfg),
   filter?: ImapPollFilter,
 ): Promise<ImapPollResult> {
-  const configs = filter?.departmentId
-    ? []
-    : await db.select().from(emailPipingConfigs).where(eq(emailPipingConfigs.enabled, true));
+  const configs = filter?.departmentId ? [] : await db.select().from(emailPipingConfigs).where(eq(emailPipingConfigs.enabled, true));
   const deptImapRows = await db
     .select()
     .from(ticketDepartments)
@@ -447,10 +509,7 @@ export async function processImapPipingJob(
       await client.connect();
       const unseen = await client.listUnseen();
       if (target.deptRecordId) {
-        await db
-          .update(ticketDepartments)
-          .set({ lastPolledAt: new Date(), lastPollError: null })
-          .where(eq(ticketDepartments.id, target.deptRecordId));
+        await db.update(ticketDepartments).set({ lastPolledAt: new Date(), lastPollError: null }).where(eq(ticketDepartments.id, target.deptRecordId));
       }
       if (unseen.length === 0) {
         await client.logout();
@@ -485,8 +544,7 @@ export async function processImapPipingJob(
         if (d.imapUser) ownAddresses.add(d.imapUser.trim().toLowerCase());
       }
 
-      const fallbackDept =
-        wsDepts.find(d => d.id === target.departmentId) ?? wsDepts.find(d => d.isDefault && d.isActive) ?? wsDepts[0] ?? null;
+      const fallbackDept = wsDepts.find(d => d.id === target.departmentId) ?? wsDepts.find(d => d.isDefault && d.isActive) ?? wsDepts[0] ?? null;
       let maxSeq = existingTickets.reduce((max, t) => {
         const m = t.ticketNumber.match(/(\d+)$/);
         return Math.max(max, m ? parseInt(m[1]!, 10) : 0);
@@ -584,13 +642,21 @@ export async function processImapPipingJob(
               ? wsDepts.find(
                   d =>
                     d.isActive &&
-                    ((d.email && d.email.trim().toLowerCase() === msg.toEmail) ||
-                      (d.replyToEmail && d.replyToEmail.trim().toLowerCase() === msg.toEmail)),
+                    ((d.email && d.email.trim().toLowerCase() === msg.toEmail) || (d.replyToEmail && d.replyToEmail.trim().toLowerCase() === msg.toEmail)),
                 )
               : undefined) ??
             fallbackDept;
-          maxSeq += 1;
-          const ticketNumber = `TKT-${String(maxSeq).padStart(5, '0')}`;
+          const rawClientCode = matchedCustomer.code?.trim() || matchedCustomer.companyName || '';
+          const clientCode = rawClientCode
+            ? rawClientCode
+                .replace(/[^A-Za-z0-9]/g, '')
+                .toUpperCase()
+                .slice(0, 4)
+            : undefined;
+          const ticketNumber = await allocateWorkerTicketNumber(db, target.workspaceId, clientCode, existingTickets, () => {
+            maxSeq += 1;
+            return `TKT-${String(maxSeq).padStart(5, '0')}`;
+          });
           const nowMs = Date.now();
           const frMins = routedDept?.slaFirstResponseMinutes ?? 240;
           const resMins = routedDept?.slaResolutionMinutes ?? 2880;

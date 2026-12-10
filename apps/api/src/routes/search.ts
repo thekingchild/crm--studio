@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
-import { formatMoney, hasPermission } from '@crm-studio/shared';
+import { formatMoney, hasAnyPermission, hasPermission } from '@crm-studio/shared';
+import { customerSearchTokens, type CustomerEmailInfo } from '../lib/customer-search.js';
 import { createRequireAuth, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { BillingStore } from '../services/billing-store.js';
@@ -48,30 +49,63 @@ export function createSearchRoutes(deps: {
 
     const canReadProjects = hasPermission(perms, 'projects:read');
     const canReadTasks = hasPermission(perms, 'tasks:read');
-    const [boot, customers, pipeline, invoices, estimates, proposals, contracts, tickets] = await Promise.all([
+    const canReadCustomers = hasPermission(perms, 'customers:read');
+    const canResolveCustomerEmails =
+      canReadCustomers || hasAnyPermission(perms, ['invoices:read', 'estimates:read', 'proposals:read', 'contracts:read', 'tickets:read', 'projects:read']);
+
+    const [boot, allCustomers, pipeline, invoices, estimates, proposals, contracts, tickets] = await Promise.all([
       canReadProjects || canReadTasks ? deps.pmStore.getBootstrap(workspace.id, user.id).catch(() => null) : Promise.resolve(null),
-      hasPermission(perms, 'customers:read') ? deps.crmStore.listCustomers(workspace.id).catch(() => []) : Promise.resolve([]),
+      canResolveCustomerEmails ? deps.crmStore.listCustomers(workspace.id).catch(() => []) : Promise.resolve([]),
       hasPermission(perms, 'leads:read') ? deps.crmStore.getPipelineBootstrap(workspace.id).catch(() => null) : Promise.resolve(null),
       hasPermission(perms, 'invoices:read') ? deps.billingStore.listInvoices(workspace.id).catch(() => []) : Promise.resolve([]),
       hasPermission(perms, 'estimates:read') ? deps.billingStore.listEstimates(workspace.id).catch(() => []) : Promise.resolve([]),
       hasPermission(perms, 'proposals:read') ? deps.engagementStore.listProposals(workspace.id).catch(() => []) : Promise.resolve([]),
       hasPermission(perms, 'contracts:read') ? deps.engagementStore.listContracts(workspace.id).catch(() => []) : Promise.resolve([]),
-      hasPermission(perms, 'tickets:read') ? deps.helpdeskStore.listTickets(workspace.id, q ? { search: q } : undefined).catch(() => []) : Promise.resolve([]),
+      hasPermission(perms, 'tickets:read') ? deps.helpdeskStore.listTickets(workspace.id).catch(() => []) : Promise.resolve([]),
     ]);
 
+    const customerEmailMap = new Map<string, CustomerEmailInfo>();
+    for (const cust of allCustomers) {
+      customerEmailMap.set(cust.id, {
+        email: cust.email || '',
+        contactEmails: cust.contactEmails ?? [],
+        contactNames: cust.contactNames ?? [],
+      });
+    }
+
+    const qLower = q.toLowerCase();
     const groups: Record<string, GlobalSearchResultItem[]> = {
-      customers: customers
-        .filter(cust => matchesQuery(q, cust.companyName, cust.code, cust.email, cust.phone, cust.website, cust.taxId))
+      customers: (canReadCustomers ? allCustomers : [])
+        .filter(cust =>
+          matchesQuery(
+            q,
+            cust.companyName,
+            cust.code,
+            cust.email,
+            ...(cust.contactEmails ?? []),
+            ...(cust.contactNames ?? []),
+            cust.phone,
+            cust.website,
+            cust.taxId,
+          ),
+        )
         .slice(0, limit)
-        .map(cust => ({
-          id: cust.id,
-          entityType: 'customer',
-          title: cust.companyName,
-          subtitle: [cust.email, cust.phone, cust.website].filter(Boolean).join(' · ') || 'Customer',
-          badge: cust.code,
-          route: 'customer',
-          params: { id: cust.id },
-        })),
+        .map(cust => {
+          const matchedContactEmail = qLower
+            ? (cust.contactEmails ?? []).find(e => e.toLowerCase().includes(qLower) && e.toLowerCase() !== (cust.email || '').toLowerCase())
+            : undefined;
+          return {
+            id: cust.id,
+            entityType: 'customer',
+            title: cust.companyName,
+            subtitle:
+              [cust.email, matchedContactEmail ? `Contact: ${matchedContactEmail}` : undefined, cust.phone, cust.website].filter(Boolean).join(' · ') ||
+              'Customer',
+            badge: cust.code,
+            route: 'customer',
+            params: { id: cust.id },
+          };
+        }),
       leads: (pipeline?.leads ?? [])
         .filter(lead => matchesQuery(q, lead.name, lead.company, lead.email, lead.phone, lead.status))
         .slice(0, limit)
@@ -85,7 +119,7 @@ export function createSearchRoutes(deps: {
           params: { id: lead.id },
         })),
       invoices: invoices
-        .filter(inv => matchesQuery(q, inv.invoiceNumber, inv.customerName, inv.status, inv.notes))
+        .filter(inv => matchesQuery(q, inv.invoiceNumber, inv.customerName, inv.status, inv.notes, ...customerSearchTokens(customerEmailMap, inv.customerId)))
         .slice(0, limit)
         .map(inv => ({
           id: inv.id,
@@ -97,7 +131,7 @@ export function createSearchRoutes(deps: {
           params: { id: inv.id },
         })),
       estimates: estimates
-        .filter(est => matchesQuery(q, est.estimateNumber, est.customerName, est.status))
+        .filter(est => matchesQuery(q, est.estimateNumber, est.customerName, est.status, ...customerSearchTokens(customerEmailMap, est.customerId)))
         .slice(0, limit)
         .map(est => ({
           id: est.id,
@@ -109,7 +143,7 @@ export function createSearchRoutes(deps: {
           params: { id: est.id },
         })),
       proposals: proposals
-        .filter(p => matchesQuery(q, p.proposalNumber, p.title, p.customerName, p.status))
+        .filter(p => matchesQuery(q, p.proposalNumber, p.title, p.customerName, p.status, ...customerSearchTokens(customerEmailMap, p.customerId)))
         .slice(0, limit)
         .map(p => ({
           id: p.id,
@@ -121,7 +155,17 @@ export function createSearchRoutes(deps: {
           params: { id: p.id },
         })),
       contracts: contracts
-        .filter(ctr => matchesQuery(q, ctr.contractNumber, ctr.title, ctr.customerName, ctr.contractType, ctr.status))
+        .filter(ctr =>
+          matchesQuery(
+            q,
+            ctr.contractNumber,
+            ctr.title,
+            ctr.customerName,
+            ctr.contractType,
+            ctr.status,
+            ...customerSearchTokens(customerEmailMap, ctr.customerId),
+          ),
+        )
         .slice(0, limit)
         .map(ctr => ({
           id: ctr.id,
@@ -133,7 +177,19 @@ export function createSearchRoutes(deps: {
           params: { id: ctr.id },
         })),
       tickets: tickets
-        .filter(t => matchesQuery(q, t.ticketNumber, t.subject, t.customerName, t.department, t.status))
+        .filter(t =>
+          matchesQuery(
+            q,
+            t.ticketNumber,
+            t.subject,
+            t.customerName,
+            t.contactEmail,
+            t.emailFrom,
+            t.department,
+            t.status,
+            ...customerSearchTokens(customerEmailMap, t.customerId),
+          ),
+        )
         .slice(0, limit)
         .map(t => ({
           id: t.id,
@@ -145,7 +201,7 @@ export function createSearchRoutes(deps: {
           params: { id: t.id },
         })),
       projects: (canReadProjects ? (boot?.projects ?? []) : [])
-        .filter(p => !p.isArchived && matchesQuery(q, p.name, p.key, p.description))
+        .filter(p => !p.isArchived && matchesQuery(q, p.name, p.key, p.description, ...customerSearchTokens(customerEmailMap, p.customerId)))
         .slice(0, limit)
         .map(p => ({
           id: p.id,

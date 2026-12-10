@@ -1,5 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
+import { buildCustomerEmailMap, customerMatchesEmail, customerSearchTokens } from '../lib/customer-search.js';
 import { applyListQuery, parseListQuery } from '../lib/pagination.js';
 import {
   PAYMENT_PROVIDERS,
@@ -19,6 +20,7 @@ import {
 import type { Env } from '../config/env.js';
 import { createRequireAuth, requireAnyPermission, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
+import type { CrmStore } from '../services/crm-store.js';
 import { BillingError } from '../services/billing-store.js';
 import type { NotificationService } from '../services/notification-service.js';
 import { PaymentError, PaymentGatewayError, type PaymentService } from '../services/payment-service.js';
@@ -182,6 +184,7 @@ export function createPaymentRoutes(
   env: Env,
   notificationService?: NotificationService,
   webhookDispatcher?: WebhookDispatcher,
+  crmStore?: CrmStore,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
@@ -254,14 +257,30 @@ export function createPaymentRoutes(
 
   router.get('/payments', requirePermission('payments:read'), async c => {
     const { workspace } = c.get('auth');
-    const all = await paymentService.listPayments(workspace.id, {
-      invoiceId: c.req.query('invoiceId') || undefined,
-      customerId: c.req.query('customerId') || undefined,
-      status: c.req.query('status') || undefined,
-      provider: c.req.query('provider') || undefined,
-    });
+    const q = (c.req.query('q') || c.req.query('search') || '').trim();
+    const emailFilter = (c.req.query('email') || '').trim().toLowerCase();
+    const needEmailMap = Boolean(q || emailFilter);
+    const [allPayments, custEmailMap] = await Promise.all([
+      paymentService.listPayments(workspace.id, {
+        invoiceId: c.req.query('invoiceId') || undefined,
+        customerId: c.req.query('customerId') || undefined,
+        status: c.req.query('status') || undefined,
+        provider: c.req.query('provider') || undefined,
+      }),
+      needEmailMap ? buildCustomerEmailMap(crmStore, workspace.id) : Promise.resolve(new Map()),
+    ]);
+    const all = emailFilter ? allPayments.filter(p => customerMatchesEmail(custEmailMap.get(p.customerId), emailFilter)) : allPayments;
     const { items, meta } = applyListQuery(all, parseListQuery(c), {
-      searchFields: p => [p.receiptNumber, p.reference, p.providerTransactionId, p.customerName, p.invoiceNumber, p.provider, p.status],
+      searchFields: p => [
+        p.receiptNumber,
+        p.reference,
+        p.providerTransactionId,
+        p.customerName,
+        p.invoiceNumber,
+        p.provider,
+        p.status,
+        ...customerSearchTokens(custEmailMap, p.customerId),
+      ],
       sortAccessors: {
         paymentDate: p => p.paymentDate,
         createdAt: p => p.createdAt,

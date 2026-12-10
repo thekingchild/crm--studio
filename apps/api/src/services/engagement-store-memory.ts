@@ -1342,12 +1342,22 @@ export class MemoryEngagementStore implements EngagementStore {
     priority: PortalTicketPriority;
     description: string;
   }): Promise<PortalTicketDto> {
-    this.ticketSeq += 1;
+    const cust = await this.crmStore.getCustomerById(input.workspaceId, input.customerId).catch(() => null);
+    const rawCode = cust?.code?.trim() || cust?.companyName || '';
+    const clientCode = rawCode
+      ? rawCode
+          .replace(/[^A-Za-z0-9]/g, '')
+          .toUpperCase()
+          .slice(0, 4)
+      : undefined;
+    const ticketNumber = await this.billingStore
+      .allocateDocumentNumber(input.workspaceId, 'ticket', { clientCode })
+      .catch(() => `TKT-${String(++this.ticketSeq).padStart(5, '0')}`);
     const now = new Date().toISOString();
     const row = {
       id: randomUUID(),
       workspaceId: input.workspaceId,
-      ticketNumber: `TCK-${this.ticketSeq}`,
+      ticketNumber,
       customerId: input.customerId,
       contactId: input.contactId ?? null,
       projectId: input.projectId ?? null,

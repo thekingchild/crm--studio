@@ -152,7 +152,18 @@ export const reviewClientRegistrationSchema = z.object({
 export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, Permission[]> = {
   owner: [...PERMISSIONS],
   admin: PERMISSIONS.filter(p => p !== 'workspace:manage'),
-  member: ['projects:read', 'projects:write', 'tasks:read', 'tasks:write', 'customers:read', 'leads:read', 'leads:write', 'tickets:read', 'tickets:write'],
+  member: [
+    'projects:read',
+    'projects:write',
+    'tasks:read',
+    'tasks:write',
+    'customers:read',
+    'leads:read',
+    'leads:write',
+    'tickets:read',
+    'tickets:write',
+    'campaigns:read',
+  ],
   guest: ['projects:read', 'tasks:read'],
 };
 
@@ -377,9 +388,7 @@ export function normalizeUserPreferences(raw?: Record<string, unknown> | null): 
     theme: USER_THEME_MODES.includes(src.theme as UserThemeMode) ? (src.theme as UserThemeMode) : DEFAULT_USER_PREFERENCES.theme,
     accent: USER_ACCENT_KEYS.includes(src.accent as UserAccentKey) ? (src.accent as UserAccentKey) : DEFAULT_USER_PREFERENCES.accent,
     density: USER_DENSITIES.includes(src.density as UserDensity) ? (src.density as UserDensity) : DEFAULT_USER_PREFERENCES.density,
-    sidebarDensity: USER_DENSITIES.includes(src.sidebarDensity as UserDensity)
-      ? (src.sidebarDensity as UserDensity)
-      : DEFAULT_USER_PREFERENCES.sidebarDensity,
+    sidebarDensity: USER_DENSITIES.includes(src.sidebarDensity as UserDensity) ? (src.sidebarDensity as UserDensity) : DEFAULT_USER_PREFERENCES.sidebarDensity,
     defaultLanding: USER_LANDING_ROUTES.includes(src.defaultLanding as UserLandingRoute)
       ? (src.defaultLanding as UserLandingRoute)
       : DEFAULT_USER_PREFERENCES.defaultLanding,
@@ -389,9 +398,7 @@ export function normalizeUserPreferences(raw?: Record<string, unknown> | null): 
     phone: typeof src.phone === 'string' ? src.phone.slice(0, 40) : '',
     helpdeskSignatureHtml: typeof src.helpdeskSignatureHtml === 'string' ? src.helpdeskSignatureHtml.slice(0, 8000) : '',
     helpdeskSignatureAutoInsert:
-      typeof src.helpdeskSignatureAutoInsert === 'boolean'
-        ? src.helpdeskSignatureAutoInsert
-        : DEFAULT_USER_PREFERENCES.helpdeskSignatureAutoInsert,
+      typeof src.helpdeskSignatureAutoInsert === 'boolean' ? src.helpdeskSignatureAutoInsert : DEFAULT_USER_PREFERENCES.helpdeskSignatureAutoInsert,
     notifications: {
       emailMentions: typeof notifSrc.emailMentions === 'boolean' ? notifSrc.emailMentions : DEFAULT_USER_PREFERENCES.notifications.emailMentions,
       emailTaskAssigned:

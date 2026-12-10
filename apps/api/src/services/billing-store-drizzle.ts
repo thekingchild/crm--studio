@@ -5,6 +5,7 @@ import {
   asc,
   billingReminders,
   catalogItems,
+  contracts,
   creditAllocations,
   creditNotes,
   creditRefunds,
@@ -22,6 +23,9 @@ import {
   lt,
   lte,
   notifications,
+  payments,
+  portalTickets,
+  proposals,
   recurringInvoices,
   sql,
   taxRates,
@@ -420,6 +424,38 @@ export class DrizzleBillingStore implements BillingStore {
             .select({ id: creditNotes.id })
             .from(creditNotes)
             .where(and(eq(creditNotes.workspaceId, workspaceId), eq(creditNotes.creditNoteNumber, candidate)))
+            .limit(1);
+          return hit.length > 0;
+        }
+        if (documentType === 'proposal') {
+          const hit = await tx
+            .select({ id: proposals.id })
+            .from(proposals)
+            .where(and(eq(proposals.workspaceId, workspaceId), eq(proposals.proposalNumber, candidate)))
+            .limit(1);
+          return hit.length > 0;
+        }
+        if (documentType === 'contract') {
+          const hit = await tx
+            .select({ id: contracts.id })
+            .from(contracts)
+            .where(and(eq(contracts.workspaceId, workspaceId), eq(contracts.contractNumber, candidate)))
+            .limit(1);
+          return hit.length > 0;
+        }
+        if (documentType === 'payment_receipt') {
+          const hit = await tx
+            .select({ id: payments.id })
+            .from(payments)
+            .where(and(eq(payments.workspaceId, workspaceId), eq(payments.receiptNumber, candidate)))
+            .limit(1);
+          return hit.length > 0;
+        }
+        if (documentType === 'ticket') {
+          const hit = await tx
+            .select({ id: portalTickets.id })
+            .from(portalTickets)
+            .where(and(eq(portalTickets.workspaceId, workspaceId), eq(portalTickets.ticketNumber, candidate)))
             .limit(1);
           return hit.length > 0;
         }
@@ -2141,7 +2177,9 @@ export class DrizzleBillingStore implements BillingStore {
       .returning();
 
     return {
-      estimate: updatedEst ? this.mapEstimateRow(updatedEst, est.items, est.customerName) : { ...est, status: 'invoiced', convertedInvoiceId: primaryInvoice.id },
+      estimate: updatedEst
+        ? this.mapEstimateRow(updatedEst, est.items, est.customerName)
+        : { ...est, status: 'invoiced', convertedInvoiceId: primaryInvoice.id },
       invoice: primaryInvoice,
       secondaryInvoice,
       projectId,
@@ -2320,12 +2358,7 @@ export class DrizzleBillingStore implements BillingStore {
     return hydrated[0]!;
   }
 
-  async updateCreditNote(
-    workspaceId: string,
-    creditNoteId: string,
-    _actorId: string | null,
-    input: UpdateCreditNoteInput,
-  ): Promise<CreditNoteDto | null> {
+  async updateCreditNote(workspaceId: string, creditNoteId: string, _actorId: string | null, input: UpdateCreditNoteInput): Promise<CreditNoteDto | null> {
     const existing = await this.getCreditNote(workspaceId, creditNoteId);
     if (!existing) return null;
     if (existing.creditsAppliedMinor > 0 || existing.refundedMinor > 0 || existing.status === 'void' || existing.status === 'closed') {
@@ -2333,7 +2366,8 @@ export class DrizzleBillingStore implements BillingStore {
     }
 
     const currency = (input.currency || existing.currency).toUpperCase();
-    const exchangeRateMicros = input.exchangeRateMicros ?? (currency === existing.currency ? existing.exchangeRateMicros : await this.getExchangeRate(workspaceId, currency));
+    const exchangeRateMicros =
+      input.exchangeRateMicros ?? (currency === existing.currency ? existing.exchangeRateMicros : await this.getExchangeRate(workspaceId, currency));
     const taxes = await this.listTaxRates(workspaceId);
     const rawItems: DocumentLineItemInput[] =
       input.items ??

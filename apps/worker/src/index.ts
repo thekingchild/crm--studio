@@ -42,6 +42,8 @@ import {
   formatMoney,
   getResetPeriodKey,
   normalizeNotificationPolicy,
+  renderBrandedEmailHtml,
+  resolveEmailLogoUrl,
   shouldResetCounter,
   type DocumentLineItemInput,
   type NotificationEventType,
@@ -102,6 +104,47 @@ function addDays(dateIso: string, days: number): string {
   const d = new Date(`${dateIso.slice(0, 10)}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
+}
+
+function escapeWorkerHtml(val: string): string {
+  return val.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+async function wrapWorkerEmail(
+  db: DbClient,
+  workspaceId: string,
+  appUrl: string,
+  opts: { subject: string; bodyHtml: string; preheader?: string },
+): Promise<string> {
+  try {
+    const [ws] = await db.select().from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1);
+    const billingBranding = ((ws?.settingsJson as Record<string, unknown> | undefined)?.billingBranding ?? {}) as {
+      brandColor?: string;
+      logoUrl?: string | null;
+      companyAddress?: string;
+    };
+    const workspaceName = ws?.name || 'CRM Studio';
+    return renderBrandedEmailHtml({
+      workspaceName,
+      brandColor: billingBranding.brandColor || ws?.brandColor || '#4b5bd6',
+      logoUrl: resolveEmailLogoUrl(billingBranding.logoUrl ?? ws?.logoUrl ?? null, appUrl),
+      companyAddress: billingBranding.companyAddress || '',
+      preheader: opts.preheader || opts.subject,
+      headline: opts.subject,
+      showHeadline: false,
+      layoutStyle: 'simple',
+      bodyHtml: opts.bodyHtml,
+      footerNote: `Sent automatically by ${workspaceName}.`,
+    });
+  } catch {
+    return renderBrandedEmailHtml({
+      workspaceName: 'CRM Studio',
+      headline: opts.subject,
+      showHeadline: false,
+      layoutStyle: 'simple',
+      bodyHtml: opts.bodyHtml,
+    });
+  }
 }
 
 async function loadWorkspaceNotificationPolicy(db: DbClient, workspaceId: string): Promise<NotificationPolicyDto> {
@@ -214,7 +257,13 @@ async function checkWorkerChannelPolicy(
   const recentLogs = await db
     .select()
     .from(notificationDeliveryLogs)
-    .where(and(eq(notificationDeliveryLogs.workspaceId, workspaceId), eq(notificationDeliveryLogs.channel, channel), gte(notificationDeliveryLogs.createdAt, startOfMonth)));
+    .where(
+      and(
+        eq(notificationDeliveryLogs.workspaceId, workspaceId),
+        eq(notificationDeliveryLogs.channel, channel),
+        gte(notificationDeliveryLogs.createdAt, startOfMonth),
+      ),
+    );
   const counted = recentLogs.filter(
     l =>
       l.workspaceId === workspaceId &&
@@ -231,10 +280,18 @@ async function checkWorkerChannelPolicy(
       return { allowed: false, status: 'throttled', reason: `Monthly WhatsApp API cap reached (${counted.length}/${policy.whatsappMaxPerWorkspacePerMonth}).` };
     }
     if (countedToday.length >= policy.whatsappMaxPerWorkspacePerDay) {
-      return { allowed: false, status: 'throttled', reason: `Daily WhatsApp workspace cap reached (${countedToday.length}/${policy.whatsappMaxPerWorkspacePerDay}).` };
+      return {
+        allowed: false,
+        status: 'throttled',
+        reason: `Daily WhatsApp workspace cap reached (${countedToday.length}/${policy.whatsappMaxPerWorkspacePerDay}).`,
+      };
     }
     if (recipToday.length >= policy.whatsappMaxPerRecipientPerDay) {
-      return { allowed: false, status: 'throttled', reason: `Recipient daily WhatsApp cap reached (${recipToday.length}/${policy.whatsappMaxPerRecipientPerDay}).` };
+      return {
+        allowed: false,
+        status: 'throttled',
+        reason: `Recipient daily WhatsApp cap reached (${recipToday.length}/${policy.whatsappMaxPerRecipientPerDay}).`,
+      };
     }
   } else {
     if (recipToday.length >= policy.emailMaxPerRecipientPerDay) {
@@ -377,8 +434,7 @@ export async function processOverdueInvoicesJob(
       overdueFlagged += 1;
     } else if (canSendReminder) {
       // Only send follow-up overdue reminder on configured schedule days (or if schedule empty, when min spacing passed)
-      const matchesSchedule =
-        policy.overdueReminderDaysAfter.length === 0 || policy.overdueReminderDaysAfter.includes(daysOverdue);
+      const matchesSchedule = policy.overdueReminderDaysAfter.length === 0 || policy.overdueReminderDaysAfter.includes(daysOverdue);
       if (!matchesSchedule) continue;
       await db
         .update(invoices)
@@ -411,6 +467,8 @@ export async function processOverdueInvoicesJob(
     const text = `Hi ${recipient.contactName}, Invoice ${row.invoiceNumber} (${amountFmt} balance due) is ${daysOverdue} day(s) overdue. View & pay online: ${publicUrl}`;
 
     if (recipient.email && policy.invoiceReminderChannels.includes('email') && (!policy.respectContactOptIn || recipient.emailOptIn)) {
+      const subject = `Payment Reminder: Invoice ${row.invoiceNumber} (${amountFmt}) is overdue`;
+      const bodyHtml = `<p style="margin:0 0 16px;">Hi ${escapeWorkerHtml(recipient.contactName)},</p><p style="margin:0 0 16px;">Invoice <strong>${escapeWorkerHtml(row.invoiceNumber)}</strong> with balance due <strong>${escapeWorkerHtml(amountFmt)}</strong> is now ${daysOverdue} day(s) past due (due ${escapeWorkerHtml(row.dueDate)}).</p><p style="margin:22px 0 6px;"><a href="${escapeWorkerHtml(publicUrl)}" style="display:inline-block;padding:10px 20px;background:#b23c30;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">View &amp; pay invoice</a></p>`;
       const ok = await enqueueNotificationLog(db, queues, {
         workspaceId: row.workspaceId,
         customerId: row.customerId,
@@ -420,8 +478,8 @@ export async function processOverdueInvoicesJob(
         documentType: 'invoice',
         documentId: row.id,
         recipient: recipient.email,
-        subject: `Payment Reminder: Invoice ${row.invoiceNumber} (${amountFmt}) is overdue`,
-        html: `<p>Hi ${recipient.contactName},</p><p>Invoice <strong>${row.invoiceNumber}</strong> with balance due <strong>${amountFmt}</strong> is now ${daysOverdue} day(s) past due (due ${row.dueDate}).</p><p><a href="${publicUrl}" style="display:inline-block;padding:10px 18px;background:#4b5bd6;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">View & Pay Invoice</a></p>`,
+        subject,
+        html: await wrapWorkerEmail(db, row.workspaceId, appUrl, { subject, bodyHtml, preheader: text.slice(0, 140) }),
         text,
         publicUrl,
         policy,
@@ -616,6 +674,8 @@ export async function processRecurringScanJob(
       const amountFmt = formatMoney(createdInvoice.totalMinor, createdInvoice.currency);
       const text = `Hi ${recipient.contactName}, your recurring invoice ${createdInvoice.invoiceNumber} (${amountFmt}) is ready. Due ${dueDate}. View & pay: ${publicUrl}`;
       if (recipient.email) {
+        const subject = `Invoice ${createdInvoice.invoiceNumber} (${amountFmt}) — ${rec.title}`;
+        const bodyHtml = `<p style="margin:0 0 16px;">Hi ${escapeWorkerHtml(recipient.contactName)},</p><p style="margin:0 0 16px;">Your recurring invoice <strong>${escapeWorkerHtml(createdInvoice.invoiceNumber)}</strong> for <strong>${escapeWorkerHtml(amountFmt)}</strong> has been generated (due ${escapeWorkerHtml(dueDate)}).</p><p style="margin:22px 0 6px;"><a href="${escapeWorkerHtml(publicUrl)}" style="display:inline-block;padding:10px 20px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">View &amp; pay invoice</a></p>`;
         const ok = await enqueueNotificationLog(db, queues, {
           workspaceId: rec.workspaceId,
           customerId: rec.customerId,
@@ -625,8 +685,8 @@ export async function processRecurringScanJob(
           documentType: 'invoice',
           documentId: createdInvoice.id,
           recipient: recipient.email,
-          subject: `Invoice ${createdInvoice.invoiceNumber} (${amountFmt}) — ${rec.title}`,
-          html: `<p>Hi ${recipient.contactName},</p><p>Your recurring invoice <strong>${createdInvoice.invoiceNumber}</strong> for <strong>${amountFmt}</strong> has been generated (due ${dueDate}).</p><p><a href="${publicUrl}" style="display:inline-block;padding:10px 18px;background:#4b5bd6;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">View & Pay Invoice</a></p>`,
+          subject,
+          html: await wrapWorkerEmail(db, rec.workspaceId, appUrl, { subject, bodyHtml, preheader: text.slice(0, 140) }),
           text,
           publicUrl,
         });
@@ -700,6 +760,9 @@ export async function processContractRenewalsJob(
         const recipient = await resolveCustomerRecipient(db, row.workspaceId, row.customerId);
         const publicUrl = `${appUrl.replace(/\/+$/, '')}/p/contract/${row.publicToken}`;
         if (recipient.email) {
+          const subject = `Renewal Notice: Contract ${row.contractNumber} expires in ${daysRemaining} day(s)`;
+          const bodyHtml = `<p style="margin:0 0 16px;">Hi ${escapeWorkerHtml(recipient.contactName)},</p><p style="margin:0 0 16px;">Contract <strong>${escapeWorkerHtml(row.contractNumber)}</strong> (&ldquo;${escapeWorkerHtml(row.title)}&rdquo;) is scheduled to expire on <strong>${escapeWorkerHtml(row.endDate)}</strong> (${daysRemaining} day(s) remaining).</p><p style="margin:22px 0 6px;"><a href="${escapeWorkerHtml(publicUrl)}" style="display:inline-block;padding:10px 20px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">Review contract</a></p>`;
+          const text = `Contract ${row.contractNumber} ("${row.title}") expires in ${daysRemaining} day(s) on ${row.endDate}. Review: ${publicUrl}`;
           const ok = await enqueueNotificationLog(db, queues, {
             workspaceId: row.workspaceId,
             customerId: row.customerId,
@@ -709,9 +772,9 @@ export async function processContractRenewalsJob(
             documentType: 'contract',
             documentId: row.id,
             recipient: recipient.email,
-            subject: `Renewal Notice: Contract ${row.contractNumber} expires in ${daysRemaining} day(s)`,
-            html: `<p>Hi ${recipient.contactName},</p><p>Contract <strong>${row.contractNumber}</strong> ("${row.title}") is scheduled to expire on <strong>${row.endDate}</strong> (${daysRemaining} day(s) remaining).</p><p><a href="${publicUrl}" style="display:inline-block;padding:10px 18px;background:#4b5bd6;color:#fff;text-decoration:none;border-radius:6px;font-weight:600">Review Contract</a></p>`,
-            text: `Contract ${row.contractNumber} ("${row.title}") expires in ${daysRemaining} day(s) on ${row.endDate}. Review: ${publicUrl}`,
+            subject,
+            html: await wrapWorkerEmail(db, row.workspaceId, appUrl, { subject, bodyHtml, preheader: text.slice(0, 140) }),
+            text,
             publicUrl,
           });
           if (ok) notificationsQueued += 1;
@@ -804,13 +867,7 @@ async function assertSafeWorkerWebhookUrl(rawUrl: string, resolveDns: boolean): 
     throw new Error('SSRF_BLOCKED: Webhook URL must not include credentials.');
   }
   const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
-  if (
-    !host ||
-    WORKER_BLOCKED_HOSTS.has(host) ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal')
-  ) {
+  if (!host || WORKER_BLOCKED_HOSTS.has(host) || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
     throw new Error(`SSRF_BLOCKED: Host "${host}" is not permitted.`);
   }
   const unbracketed = host.replace(/^\[|\]$/g, '');
@@ -1360,15 +1417,9 @@ function parseWorkerRedisConnection(redisUrl: string): ConnectionOptions {
 
 function assertWorkerProductionSecrets(encryptionKey: string): void {
   if (process.env.NODE_ENV !== 'production') return;
-  const insecure =
-    !encryptionKey ||
-    encryptionKey.length < 32 ||
-    encryptionKey.includes('change-in-production') ||
-    encryptionKey.startsWith('changeme_');
+  const insecure = !encryptionKey || encryptionKey.length < 32 || encryptionKey.includes('change-in-production') || encryptionKey.startsWith('changeme_');
   if (insecure) {
-    throw new Error(
-      'CRITICAL: ENCRYPTION_KEY must be set to a strong >=32-character secret in production (matching the API service).',
-    );
+    throw new Error('CRITICAL: ENCRYPTION_KEY must be set to a strong >=32-character secret in production (matching the API service).');
   }
 }
 
@@ -1407,6 +1458,7 @@ export function startWorkers() {
   void billingQueue.upsertJobScheduler('daily-overdue-reminders', { pattern: '0 8 * * *' }, { name: 'billing:check-overdue', data: {} });
   void billingQueue.upsertJobScheduler('hourly-backup-scheduler', { pattern: '5 * * * *' }, { name: 'backups:run-scheduled', data: {} });
   void billingQueue.upsertJobScheduler('daily-log-retention', { pattern: '15 3 * * *' }, { name: 'logs:run-retention', data: {} });
+  void billingQueue.upsertJobScheduler('dispatch-scheduled-campaigns', { pattern: '* * * * *' }, { name: 'campaigns:dispatch-scheduled', data: {} });
   void helpdeskQueue.upsertJobScheduler('poll-imap-inboxes', { pattern: '*/5 * * * *' }, { name: 'helpdesk:poll-imap', data: {} });
 
   async function handleJob(queueName: string, job: Job): Promise<unknown> {
@@ -1450,6 +1502,19 @@ export function startWorkers() {
       });
       const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) throw new Error(String(payload.error || `Log retention trigger HTTP ${res.status}`));
+      return { processedAt: new Date().toISOString(), ...payload };
+    }
+
+    if (queueName === QUEUE_NAMES.BILLING && job.name === 'campaigns:dispatch-scheduled') {
+      const ts = String(Date.now());
+      const sig = createHmac('sha256', encryptionKey).update(`campaigns-dispatch-cron:${ts}`).digest('hex');
+      const res = await fetch(`${internalApiUrl.replace(/\/+$/, '')}/api/v1/auth/internal/campaigns/dispatch-scheduled`, {
+        method: 'POST',
+        headers: { 'x-crm-worker-ts': ts, 'x-crm-worker-sig': sig },
+        signal: AbortSignal.timeout(120_000),
+      });
+      const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) throw new Error(String(payload.error || `Scheduled campaign dispatch HTTP ${res.status}`));
       return { processedAt: new Date().toISOString(), ...payload };
     }
 

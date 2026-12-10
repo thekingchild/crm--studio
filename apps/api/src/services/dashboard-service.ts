@@ -7,8 +7,10 @@ import {
   TASK_STATUS_META,
   type AuthSessionPayload,
   type DashboardRangeKey,
+  type DashboardSectionKey,
   type Permission,
   type StaffDashboardActionItem,
+  type StaffDashboardCampaignsSection,
   type StaffDashboardCrmSection,
   type StaffDashboardEngagementSection,
   type StaffDashboardFinanceSection,
@@ -17,6 +19,7 @@ import {
   type StaffDashboardSummaryDto,
 } from '@crm-studio/shared';
 import type { BillingStore } from './billing-store.js';
+import type { CampaignStore } from './campaign-store.js';
 import type { CrmStore } from './crm-store.js';
 import type { EngagementStore } from './engagement-store.js';
 import type { HelpdeskStore } from './helpdesk-store.js';
@@ -25,29 +28,106 @@ import type { PmStore } from './pm-store.js';
 import type { SecurityAccessService } from './security-access-service.js';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const VALID_SECTIONS = new Set<DashboardSectionKey>(['finance', 'crm', 'engagement', 'projects', 'helpdesk', 'campaigns']);
 
-function resolveRange(key: DashboardRangeKey): { key: DashboardRangeKey; from: string; to: string; months: number } {
-  const now = new Date();
-  const to = now.toISOString().slice(0, 10);
-  if (key === '30d') {
-    const start = new Date(now.getTime() - 29 * 86400 * 1000);
-    return { key, from: start.toISOString().slice(0, 10), to, months: 6 };
+export class DashboardError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
   }
-  if (key === '90d') {
-    const start = new Date(now.getTime() - 89 * 86400 * 1000);
-    return { key, from: start.toISOString().slice(0, 10), to, months: 6 };
-  }
-  if (key === 'ytd') {
-    return { key, from: `${to.slice(0, 4)}-01-01`, to, months: Math.max(6, now.getUTCMonth() + 1) };
-  }
-  const start = new Date(Date.UTC(now.getUTCFullYear() - 1, now.getUTCMonth() + 1, 1));
-  return { key: '12m', from: start.toISOString().slice(0, 10), to, months: 12 };
 }
 
-function inRange(dateIso: string | null | undefined, from: string, to: string): boolean {
+interface ResolvedDashboardRange {
+  key: DashboardRangeKey;
+  label: string;
+  from: string;
+  to: string;
+  isAllTime: boolean;
+  months: number;
+}
+
+function isValidCalendarDate(iso: string): boolean {
+  if (!ISO_DATE_RE.test(iso)) return false;
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d!));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m! - 1 && dt.getUTCDate() === d;
+}
+
+function diffDaysUtc(fromIso: string, toIso: string): number {
+  const a = Date.parse(`${fromIso}T00:00:00Z`);
+  const b = Date.parse(`${toIso}T00:00:00Z`);
+  return Math.max(0, Math.round((b - a) / 86_400_000));
+}
+
+function resolveRange(opts?: string | { range?: string; from?: string; to?: string }): ResolvedDashboardRange {
+  const rawRange = typeof opts === 'string' ? opts : opts?.range;
+  const rawFrom = typeof opts === 'object' ? opts?.from?.trim() : undefined;
+  const rawTo = typeof opts === 'object' ? opts?.to?.trim() : undefined;
+
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+
+  if (rawRange === 'custom' || (rawFrom && rawTo && !rawRange)) {
+    if (!rawFrom || !rawTo || !isValidCalendarDate(rawFrom) || !isValidCalendarDate(rawTo)) {
+      throw new DashboardError(400, 'INVALID_DATE_RANGE', 'Custom date range requires valid YYYY-MM-DD from and to dates.');
+    }
+    if (rawFrom > rawTo) {
+      throw new DashboardError(400, 'INVALID_DATE_RANGE', 'Start date (from) must be on or before end date (to).');
+    }
+    const spanDays = diffDaysUtc(rawFrom, rawTo) + 1;
+    const months = Math.min(24, Math.max(1, Math.ceil(spanDays / 30)));
+    return {
+      key: 'custom',
+      label: `${rawFrom} → ${rawTo}`,
+      from: rawFrom,
+      to: rawTo,
+      isAllTime: false,
+      months,
+    };
+  }
+
+  if (rawRange === '7d') {
+    const start = new Date(now.getTime() - 6 * 86_400_000);
+    return { key: '7d', label: 'Last 7 days', from: start.toISOString().slice(0, 10), to: today, isAllTime: false, months: 1 };
+  }
+  if (rawRange === '30d') {
+    const start = new Date(now.getTime() - 29 * 86_400_000);
+    return { key: '30d', label: 'Last 30 days', from: start.toISOString().slice(0, 10), to: today, isAllTime: false, months: 6 };
+  }
+  if (rawRange === 'mtd') {
+    return { key: 'mtd', label: 'Month to date', from: `${today.slice(0, 7)}-01`, to: today, isAllTime: false, months: 6 };
+  }
+  if (rawRange === 'ytd') {
+    return {
+      key: 'ytd',
+      label: 'Year to date',
+      from: `${today.slice(0, 4)}-01-01`,
+      to: today,
+      isAllTime: false,
+      months: Math.max(6, now.getUTCMonth() + 1),
+    };
+  }
+  if (rawRange === '12m') {
+    const start = new Date(Date.UTC(now.getUTCFullYear() - 1, now.getUTCMonth() + 1, 1));
+    return { key: '12m', label: 'Last 12 months', from: start.toISOString().slice(0, 10), to: today, isAllTime: false, months: 12 };
+  }
+  if (rawRange === 'all') {
+    return { key: 'all', label: 'All time', from: '1970-01-01', to: today, isAllTime: true, months: 12 };
+  }
+
+  const start = new Date(now.getTime() - 89 * 86_400_000);
+  return { key: '90d', label: 'Last 90 days', from: start.toISOString().slice(0, 10), to: today, isAllTime: false, months: 6 };
+}
+
+function inRange(dateIso: string | null | undefined, range: { from: string; to: string; isAllTime?: boolean }): boolean {
+  if (range.isAllTime) return true;
   if (!dateIso) return false;
   const day = dateIso.slice(0, 10);
-  return day >= from && day <= to;
+  return day >= range.from && day <= range.to;
 }
 
 function normalizeToMrrMinor(cycleMinor: number, frequency: string, intervalCount: number): number {
@@ -68,12 +148,17 @@ export class DashboardService {
     private readonly engagementStore: EngagementStore,
     private readonly helpdeskStore: HelpdeskStore,
     private readonly securityService?: SecurityAccessService,
+    private readonly campaignStore?: CampaignStore,
   ) {}
 
-  async getStaffDashboard(auth: AuthSessionPayload, rawRange?: string): Promise<StaffDashboardSummaryDto> {
-    const rangeKey: DashboardRangeKey =
-      rawRange === '30d' || rawRange === '90d' || rawRange === 'ytd' || rawRange === '12m' ? rawRange : '90d';
-    const range = resolveRange(rangeKey);
+  async getStaffDashboard(
+    auth: AuthSessionPayload,
+    rawInput?: string | { range?: string; from?: string; to?: string; section?: string },
+  ): Promise<StaffDashboardSummaryDto> {
+    const range = resolveRange(rawInput);
+    const rawSection = typeof rawInput === 'object' ? rawInput?.section?.trim() : undefined;
+    const onlySection = rawSection && VALID_SECTIONS.has(rawSection as DashboardSectionKey) ? (rawSection as DashboardSectionKey) : null;
+
     const wsId = auth.workspace.id;
     const perms = auth.user.role.permissions;
     const isOwner = auth.user.role.key === 'owner';
@@ -85,11 +170,19 @@ export class DashboardService {
     const showEngagement = canAny(['proposals:read', 'estimates:read', 'contracts:read']);
     const showProjects = canAny(['projects:read', 'tasks:read']);
     const showHelpdesk = can('tickets:read');
+    const showCampaigns = Boolean(this.campaignStore) && can('campaigns:read');
+
+    const wantFinance = showFinance && (!onlySection || onlySection === 'finance');
+    const wantCrm = showCrm && (!onlySection || onlySection === 'crm');
+    const wantEngagement = showEngagement && (!onlySection || onlySection === 'engagement');
+    const wantProjects = showProjects && (!onlySection || onlySection === 'projects');
+    const wantHelpdesk = showHelpdesk && (!onlySection || onlySection === 'helpdesk');
+    const wantCampaigns = showCampaigns && (!onlySection || onlySection === 'campaigns');
 
     const [currencies, boot, customers] = await Promise.all([
       this.billingStore.listCurrencies(wsId).catch(() => []),
       this.pmStore.getBootstrap(wsId, auth.user.id),
-      showFinance || showCrm || showEngagement || showHelpdesk ? this.crmStore.listCustomers(wsId) : Promise.resolve([]),
+      wantFinance || wantCrm || wantEngagement || wantHelpdesk ? this.crmStore.listCustomers(wsId) : Promise.resolve([]),
     ]);
 
     const currency = (boot.workspace.defaultCurrency || auth.workspace.defaultCurrency || 'NGN').toUpperCase();
@@ -111,19 +204,20 @@ export class DashboardService {
     const actionCenter: StaffDashboardActionItem[] = [];
 
     // Fetch permitted module slices in parallel
-    const [finance, crm, engagement, projects, helpdesk] = await Promise.all([
-      showFinance ? this.buildFinanceSection(wsId, range, currency, toBaseMinor, custMap, todayStr, can, actionCenter) : Promise.resolve(undefined),
-      showCrm ? this.buildCrmSection(wsId, range, toBaseMinor, customers, can, actionCenter) : Promise.resolve(undefined),
-      showEngagement ? this.buildEngagementSection(wsId, range, currency, toBaseMinor, custMap, todayStr, can, actionCenter) : Promise.resolve(undefined),
-      showProjects ? this.buildProjectsSection(wsId, auth.user.id, range, boot, todayStr, actionCenter) : Promise.resolve(undefined),
-      showHelpdesk ? this.buildHelpdeskSection(wsId, range, custMap, actionCenter) : Promise.resolve(undefined),
+    const [finance, crm, engagement, projects, helpdesk, campaigns] = await Promise.all([
+      wantFinance ? this.buildFinanceSection(wsId, range, currency, toBaseMinor, custMap, todayStr, can, actionCenter) : Promise.resolve(undefined),
+      wantCrm ? this.buildCrmSection(wsId, range, toBaseMinor, customers, can, actionCenter) : Promise.resolve(undefined),
+      wantEngagement ? this.buildEngagementSection(wsId, range, currency, toBaseMinor, custMap, todayStr, can, actionCenter) : Promise.resolve(undefined),
+      wantProjects ? this.buildProjectsSection(wsId, auth.user.id, range, boot, todayStr, actionCenter) : Promise.resolve(undefined),
+      wantHelpdesk ? this.buildHelpdeskSection(wsId, range, custMap, actionCenter) : Promise.resolve(undefined),
+      wantCampaigns ? this.buildCampaignsSection(wsId, range) : Promise.resolve(undefined),
     ]);
 
     const severityRank = { danger: 0, warning: 1, info: 2, success: 3 };
     actionCenter.sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
 
     return {
-      range: { key: range.key, from: range.from, to: range.to },
+      range: { key: range.key, label: range.label, from: range.from, to: range.to },
       currency,
       generatedAt: new Date().toISOString(),
       modules: {
@@ -132,6 +226,7 @@ export class DashboardService {
         engagement: showEngagement,
         projects: showProjects,
         helpdesk: showHelpdesk,
+        campaigns: showCampaigns,
       },
       actionCenter: actionCenter.slice(0, 6),
       ...(finance ? { finance } : {}),
@@ -139,12 +234,63 @@ export class DashboardService {
       ...(engagement ? { engagement } : {}),
       ...(projects ? { projects } : {}),
       ...(helpdesk ? { helpdesk } : {}),
+      ...(campaigns ? { campaigns } : {}),
     };
+  }
+
+  private buildCashflowBuckets(range: ResolvedDashboardRange): Array<{
+    key: string;
+    label: string;
+    match: (dayIso: string) => boolean;
+  }> {
+    const spanDays = range.isAllTime ? 365 : diffDaysUtc(range.from, range.to) + 1;
+    // Daily buckets for 7d or custom <= 14 days
+    if (range.key === '7d' || (range.key === 'custom' && spanDays <= 14)) {
+      const [y, m, d] = range.from.split('-').map(Number);
+      const out: Array<{ key: string; label: string; match: (dayIso: string) => boolean }> = [];
+      for (let i = 0; i < spanDays; i++) {
+        const dt = new Date(Date.UTC(y!, m! - 1, d! + i));
+        const iso = dt.toISOString().slice(0, 10);
+        const lbl = `${MONTH_NAMES[dt.getUTCMonth()]} ${dt.getUTCDate()}`;
+        out.push({ key: iso, label: lbl, match: dayIso => dayIso.slice(0, 10) === iso });
+      }
+      return out;
+    }
+
+    // Weekly buckets for custom 15..45 days
+    if (range.key === 'custom' && spanDays <= 45) {
+      const [y, m, d] = range.from.split('-').map(Number);
+      const out: Array<{ key: string; label: string; match: (dayIso: string) => boolean }> = [];
+      for (let i = 0; i < spanDays; i += 7) {
+        const startDt = new Date(Date.UTC(y!, m! - 1, d! + i));
+        const endDt = new Date(Date.UTC(y!, m! - 1, Math.min(d! + spanDays - 1, d! + i + 6)));
+        const startIso = startDt.toISOString().slice(0, 10);
+        const endIso = endDt.toISOString().slice(0, 10);
+        const lbl = `${MONTH_NAMES[startDt.getUTCMonth()]} ${startDt.getUTCDate()}`;
+        out.push({ key: startIso, label: lbl, match: dayIso => dayIso.slice(0, 10) >= startIso && dayIso.slice(0, 10) <= endIso });
+      }
+      return out;
+    }
+
+    // Monthly buckets anchored to `range.to` (preserving 6-month trend for 30d/90d/mtd and N months for ytd/12m/custom/all)
+    const [toY, toM] = range.to.split('-').map(Number);
+    const out: Array<{ key: string; label: string; match: (dayIso: string) => boolean }> = [];
+    for (let offset = range.months - 1; offset >= 0; offset -= 1) {
+      const dt = new Date(Date.UTC(toY!, toM! - 1 - offset, 1));
+      const ym = dt.toISOString().slice(0, 7);
+      const mm = dt.getUTCMonth();
+      out.push({
+        key: ym,
+        label: MONTH_NAMES[mm] ?? ym,
+        match: dayIso => dayIso.slice(0, 7) === ym,
+      });
+    }
+    return out;
   }
 
   private async buildFinanceSection(
     wsId: string,
-    range: { from: string; to: string; months: number },
+    range: ResolvedDashboardRange,
     currency: string,
     toBaseMinor: (minor: number, src?: string | null) => number,
     custMap: Map<string, string>,
@@ -164,15 +310,12 @@ export class DashboardService {
       canInv ? this.billingStore.listTaxRates(wsId) : Promise.resolve([]),
     ]);
 
-    const now = new Date();
-    const monthKeys: string[] = [];
-    for (let offset = range.months - 1; offset >= 0; offset -= 1) {
-      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - offset, 1));
-      monthKeys.push(d.toISOString().slice(0, 7));
-    }
-    const monthBuckets = new Map<string, { invoicedMinor: number; collectedMinor: number; expensesMinor: number }>(
-      monthKeys.map(k => [k, { invoicedMinor: 0, collectedMinor: 0, expensesMinor: 0 }]),
-    );
+    const buckets = this.buildCashflowBuckets(range).map(b => ({
+      ...b,
+      invoicedMinor: 0,
+      collectedMinor: 0,
+      expensesMinor: 0,
+    }));
 
     let invoicedMinor = 0;
     let outstandingArMinor = 0;
@@ -187,11 +330,11 @@ export class DashboardService {
       const balBase = toBaseMinor(inv.balanceDueMinor, inv.currency);
 
       if (inv.status !== 'draft') {
-        if (inRange(inv.issueDate, range.from, range.to)) {
+        if (inRange(inv.issueDate, range)) {
           invoicedMinor += totalBase;
         }
-        const m = monthBuckets.get(inv.issueDate.slice(0, 7));
-        if (m) m.invoicedMinor += totalBase;
+        const b = buckets.find(bk => bk.match(inv.issueDate));
+        if (b) b.invoicedMinor += totalBase;
       }
 
       if (inv.status !== 'draft' && inv.balanceDueMinor > 0) {
@@ -202,39 +345,35 @@ export class DashboardService {
         }
       }
 
-      const statusKey =
-        inv.status === 'draft'
-          ? 'draft'
-          : inv.balanceDueMinor > 0 && inv.dueDate < todayStr
-            ? 'overdue'
-            : inv.status === 'viewed'
-              ? 'sent'
-              : inv.status;
-      const sb = invStatusBuckets.get(statusKey) ?? { count: 0, amountMinor: 0 };
-      sb.count += 1;
-      sb.amountMinor += totalBase;
-      invStatusBuckets.set(statusKey, sb);
+      if (inRange(inv.issueDate, range)) {
+        const statusKey =
+          inv.status === 'draft' ? 'draft' : inv.balanceDueMinor > 0 && inv.dueDate < todayStr ? 'overdue' : inv.status === 'viewed' ? 'sent' : inv.status;
+        const sb = invStatusBuckets.get(statusKey) ?? { count: 0, amountMinor: 0 };
+        sb.count += 1;
+        sb.amountMinor += totalBase;
+        invStatusBuckets.set(statusKey, sb);
+      }
     }
 
     let netCollectedMinor = 0;
     for (const p of payments) {
       if (!['succeeded', 'refunded', 'partially_refunded'].includes(p.status)) continue;
       const net = Math.max(0, toBaseMinor(p.amountMinor - p.refundedMinor, p.currency));
-      if (inRange(p.paymentDate, range.from, range.to)) {
+      if (inRange(p.paymentDate, range)) {
         netCollectedMinor += net;
       }
-      const m = monthBuckets.get(p.paymentDate.slice(0, 7));
-      if (m) m.collectedMinor += net;
+      const b = buckets.find(bk => bk.match(p.paymentDate));
+      if (b) b.collectedMinor += net;
     }
 
     let expensesMinor = 0;
     for (const exp of expenses) {
       const amt = toBaseMinor(exp.amountMinor, exp.currency);
-      if (inRange(exp.expenseDate, range.from, range.to)) {
+      if (inRange(exp.expenseDate, range)) {
         expensesMinor += amt;
       }
-      const m = monthBuckets.get(exp.expenseDate.slice(0, 7));
-      if (m) m.expensesMinor += amt;
+      const b = buckets.find(bk => bk.match(exp.expenseDate));
+      if (b) b.expensesMinor += amt;
     }
 
     const taxLookup = new Map(taxRates.map(t => [t.id, t]));
@@ -289,7 +428,8 @@ export class DashboardService {
         isOverdue: i.dueDate < todayStr,
       }));
 
-    const recentPayments = [...payments]
+    const recentPayments = payments
+      .filter(p => inRange(p.paymentDate, range))
       .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate))
       .slice(0, 5)
       .map(p => ({
@@ -338,17 +478,13 @@ export class DashboardService {
       expensesMinor,
       netProfitMinor: netCollectedMinor - expensesMinor,
       collectionRatePct,
-      monthlyCashflow: monthKeys.map(ym => {
-        const [, mm] = ym.split('-');
-        const b = monthBuckets.get(ym)!;
-        return {
-          month: ym,
-          label: MONTH_NAMES[Math.max(0, Number(mm) - 1)] ?? ym,
-          invoicedMinor: b.invoicedMinor,
-          collectedMinor: b.collectedMinor,
-          expensesMinor: b.expensesMinor,
-        };
-      }),
+      monthlyCashflow: buckets.map(b => ({
+        month: b.key,
+        label: b.label,
+        invoicedMinor: b.invoicedMinor,
+        collectedMinor: b.collectedMinor,
+        expensesMinor: b.expensesMinor,
+      })),
       invoiceStatusBreakdown: Array.from(invStatusBuckets.entries()).map(([status, b]) => ({
         status,
         label: statusMeta[status]?.label ?? status,
@@ -363,7 +499,7 @@ export class DashboardService {
 
   private async buildCrmSection(
     wsId: string,
-    range: { from: string; to: string },
+    range: ResolvedDashboardRange,
     toBaseMinor: (minor: number, src?: string | null) => number,
     customers: Awaited<ReturnType<CrmStore['listCustomers']>>,
     can: (p: Permission) => boolean,
@@ -377,12 +513,13 @@ export class DashboardService {
     ]);
 
     const stages = pipeline?.stages ?? [];
-    const leads = pipeline?.leads ?? [];
+    const allLeads = pipeline?.leads ?? [];
+    const leadsInRange = allLeads.filter(l => inRange(l.createdAt, range));
     const stageMap = new Map(stages.map(s => [s.id, s]));
 
-    const openLeads = leads.filter(l => l.status === 'open');
-    const wonLeadsInRange = leads.filter(l => l.status === 'won' && inRange(l.createdAt, range.from, range.to));
-    const closedInRange = leads.filter(l => (l.status === 'won' || l.status === 'lost') && inRange(l.createdAt, range.from, range.to));
+    const openLeads = leadsInRange.filter(l => l.status === 'open');
+    const wonLeadsInRange = leadsInRange.filter(l => l.status === 'won');
+    const closedInRange = leadsInRange.filter(l => l.status === 'won' || l.status === 'lost');
     const winRatePct = closedInRange.length > 0 ? Math.round((wonLeadsInRange.length / closedInRange.length) * 100) : 0;
 
     let pipelineValueMinor = 0;
@@ -392,7 +529,7 @@ export class DashboardService {
       .filter(s => !s.isLost)
       .sort((a, b) => a.sortOrder - b.sortOrder)
       .map(s => {
-        const stageLeads = leads.filter(l => l.stageId === s.id && l.status !== 'lost');
+        const stageLeads = leadsInRange.filter(l => l.stageId === s.id && l.status !== 'lost');
         const valueMinor = stageLeads.reduce((sum, l) => sum + toBaseMinor(l.valueMinor, l.currency), 0);
         const weightedMinor = Math.round((valueMinor * s.probability) / 100);
         if (!s.isWon) {
@@ -442,7 +579,7 @@ export class DashboardService {
     return {
       totalCustomers: customers.length,
       activeCustomers: customers.filter(c => c.status === 'active').length,
-      newCustomersInRange: customers.filter(c => inRange(c.createdAt, range.from, range.to)).length,
+      newCustomersInRange: customers.filter(c => inRange(c.joinedDate || c.createdAt, range)).length,
       openLeadsCount: openLeads.length,
       wonLeadsInRange: wonLeadsInRange.length,
       pipelineValueMinor,
@@ -456,7 +593,7 @@ export class DashboardService {
 
   private async buildEngagementSection(
     wsId: string,
-    range: { from: string; to: string },
+    range: ResolvedDashboardRange,
     currency: string,
     toBaseMinor: (minor: number, src?: string | null) => number,
     custMap: Map<string, string>,
@@ -470,17 +607,17 @@ export class DashboardService {
       can('contracts:read') ? this.engagementStore.listContracts(wsId) : Promise.resolve([]),
     ]);
 
-    const openProposalsList = proposals.filter(p => ['sent', 'viewed'].includes(p.status));
-    const acceptedProposalsInRange = proposals.filter(p => p.status === 'accepted' && inRange(p.acceptedAt, range.from, range.to)).length;
+    const openProposalsList = proposals.filter(p => ['sent', 'viewed'].includes(p.status) && inRange(p.issueDate, range));
+    const acceptedProposalsInRange = proposals.filter(p => p.status === 'accepted' && inRange(p.acceptedAt, range)).length;
     const proposalValueMinor = openProposalsList.reduce((sum, p) => sum + toBaseMinor(p.totalMinor, p.currency), 0);
-    const openEstimates = estimates.filter(e => ['sent', 'viewed'].includes(e.status)).length;
+    const openEstimates = estimates.filter(e => ['sent', 'viewed'].includes(e.status) && inRange(e.issueDate, range)).length;
     const activeContracts = contracts.filter(c => ['signed', 'active', 'expiring_soon'].includes(c.status)).length;
 
-    const in30Days = new Date(Date.now() + 30 * 86400 * 1000).toISOString().slice(0, 10);
+    const in30Days = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
     const expiringContractsCount = contracts.filter(
       c => c.status === 'expiring_soon' || (['signed', 'active'].includes(c.status) && c.endDate && c.endDate >= todayStr && c.endDate <= in30Days),
     ).length;
-    const pendingSignatures = contracts.filter(c => ['sent', 'viewed'].includes(c.status)).length;
+    const pendingSignatures = contracts.filter(c => ['sent', 'viewed'].includes(c.status) && inRange(c.startDate || c.createdAt, range)).length;
 
     if (expiringContractsCount > 0 && can('contracts:read')) {
       actionCenter.push({
@@ -506,7 +643,7 @@ export class DashboardService {
         dueOrExpiryDate: p.expiryDate,
       })),
       ...contracts
-        .filter(c => ['sent', 'viewed', 'expiring_soon'].includes(c.status))
+        .filter(c => ['sent', 'viewed', 'expiring_soon'].includes(c.status) && inRange(c.startDate || c.createdAt, range))
         .slice(0, 3)
         .map(c => ({
           id: c.id,
@@ -520,7 +657,7 @@ export class DashboardService {
           dueOrExpiryDate: c.endDate,
         })),
       ...estimates
-        .filter(e => ['sent', 'viewed'].includes(e.status))
+        .filter(e => ['sent', 'viewed'].includes(e.status) && inRange(e.issueDate, range))
         .slice(0, 2)
         .map(e => ({
           id: e.id,
@@ -550,30 +687,29 @@ export class DashboardService {
   private async buildProjectsSection(
     wsId: string,
     userId: string,
-    range: { from: string; to: string },
+    range: ResolvedDashboardRange,
     boot: Awaited<ReturnType<PmStore['getBootstrap']>>,
     todayStr: string,
     actionCenter: StaffDashboardActionItem[],
   ): Promise<StaffDashboardProjectsSection> {
     const activeProjects = boot.projects.filter(p => !p.isArchived);
     const activeTasks = boot.tasks.filter(t => !t.isArchived);
+    const tasksInRange = activeTasks.filter(t => inRange(t.updatedAt || t.createdAt, range));
     const projectMap = new Map(activeProjects.map(p => [p.id, p]));
 
     const timeEntries = await this.crmStore.listTimeEntries(wsId).catch(() => []);
-    const billableMinutes = timeEntries
-      .filter(te => te.isBillable && inRange(te.startedAt, range.from, range.to))
-      .reduce((sum, te) => sum + te.durationMinutes, 0);
+    const billableMinutes = timeEntries.filter(te => te.isBillable && inRange(te.startedAt, range)).reduce((sum, te) => sum + te.durationMinutes, 0);
 
     const openTasks = activeTasks.filter(t => t.status !== 'done');
     const myOpenTasks = openTasks.filter(t => t.assigneeId === userId);
     const overdueTasks = openTasks.filter(t => t.dueDate && t.dueDate.slice(0, 10) < todayStr);
     const myOverdueTasks = myOpenTasks.filter(t => t.dueDate && t.dueDate.slice(0, 10) < todayStr);
-    const completedInRange = activeTasks.filter(t => t.status === 'done' && inRange(t.updatedAt, range.from, range.to)).length;
-    const totalDone = activeTasks.filter(t => t.status === 'done').length;
+    const completedInRange = activeTasks.filter(t => t.status === 'done' && inRange(t.updatedAt, range)).length;
+    const totalDoneInRange = tasksInRange.filter(t => t.status === 'done').length;
 
     const statusCounts = new Map<string, number>();
     const priorityCounts = new Map<string, number>();
-    for (const t of activeTasks) {
+    for (const t of tasksInRange) {
       statusCounts.set(t.status, (statusCounts.get(t.status) ?? 0) + 1);
       if (t.status !== 'done') {
         priorityCounts.set(t.priority, (priorityCounts.get(t.priority) ?? 0) + 1);
@@ -647,7 +783,7 @@ export class DashboardService {
       myOpenTasks: myOpenTasks.length,
       overdueTasks: overdueTasks.length,
       completedInRange,
-      completionRatePct: activeTasks.length > 0 ? Math.round((totalDone / activeTasks.length) * 100) : 0,
+      completionRatePct: tasksInRange.length > 0 ? Math.round((totalDoneInRange / tasksInRange.length) * 100) : 0,
       billableHoursInRange: Math.round((billableMinutes / 60) * 10) / 10,
       taskStatusBreakdown: (['backlog', 'todo', 'progress', 'review', 'done'] as const).map(st => ({
         status: st,
@@ -668,7 +804,7 @@ export class DashboardService {
 
   private async buildHelpdeskSection(
     wsId: string,
-    range: { from: string; to: string },
+    range: ResolvedDashboardRange,
     custMap: Map<string, string>,
     actionCenter: StaffDashboardActionItem[],
   ): Promise<StaffDashboardHelpdeskSection> {
@@ -678,7 +814,10 @@ export class DashboardService {
     const unassigned = open.filter(t => !t.assignedToId);
     const nowIso = new Date().toISOString();
     const slaBreached = open.filter(t => t.slaBreached || (t.slaResolutionDueAt && t.slaResolutionDueAt < nowIso)).length;
-    const resolvedInRange = tickets.filter(t => t.status === 'closed' && inRange(t.updatedAt, range.from, range.to)).length;
+
+    const ticketsInRange = tickets.filter(t => inRange(t.createdAt, range) || inRange(t.updatedAt, range));
+    const createdInRange = tickets.filter(t => inRange(t.createdAt, range)).length;
+    const resolvedInRange = tickets.filter(t => t.status === 'closed' && inRange(t.updatedAt, range)).length;
 
     const statusMeta: Record<string, { label: string; color: string }> = {
       open: { label: 'Open', color: 'var(--red)' },
@@ -689,24 +828,31 @@ export class DashboardService {
     };
 
     const counts = new Map<string, number>();
-    for (const t of tickets) counts.set(t.status, (counts.get(t.status) ?? 0) + 1);
+    for (const t of ticketsInRange) counts.set(t.status, (counts.get(t.status) ?? 0) + 1);
 
     if (urgent.length > 0 || slaBreached > 0) {
       actionCenter.push({
         id: 'helpdesk-urgent',
         severity: 'danger',
         category: 'helpdesk',
-        title: slaBreached > 0 ? `${slaBreached} ticket SLA breach${slaBreached === 1 ? '' : 'es'}` : `${urgent.length} urgent support ticket${urgent.length === 1 ? '' : 's'}`,
+        title:
+          slaBreached > 0
+            ? `${slaBreached} ticket SLA breach${slaBreached === 1 ? '' : 'es'}`
+            : `${urgent.length} urgent support ticket${urgent.length === 1 ? '' : 's'}`,
         subtitle: open[0]?.subject ?? 'Review helpdesk queue',
         route: 'helpdesk',
       });
     }
+
+    const recentSource = open.filter(t => inRange(t.updatedAt, range));
+    const recentList = (recentSource.length > 0 ? recentSource : open).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5);
 
     return {
       openTickets: open.length,
       urgentTickets: urgent.length,
       unassignedTickets: unassigned.length,
       slaBreachedCount: slaBreached,
+      createdInRange,
       resolvedInRange,
       ticketStatusBreakdown: Object.entries(statusMeta).map(([status, meta]) => ({
         status,
@@ -714,18 +860,42 @@ export class DashboardService {
         count: counts.get(status) ?? 0,
         color: meta.color,
       })),
-      recentTickets: open
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-        .slice(0, 5)
-        .map(t => ({
-          id: t.id,
-          ticketNumber: t.ticketNumber,
-          subject: t.subject,
-          customerName: custMap.get(t.customerId) ?? 'Client',
-          priority: t.priority,
-          status: t.status,
-          updatedAt: t.updatedAt,
-        })),
+      recentTickets: recentList.map(t => ({
+        id: t.id,
+        ticketNumber: t.ticketNumber,
+        subject: t.subject,
+        customerName: custMap.get(t.customerId) ?? 'Client',
+        priority: t.priority,
+        status: t.status,
+        updatedAt: t.updatedAt,
+      })),
+    };
+  }
+
+  private async buildCampaignsSection(wsId: string, range: ResolvedDashboardRange): Promise<StaffDashboardCampaignsSection> {
+    if (!this.campaignStore) {
+      return { campaignsSentInRange: 0, emailsSentInRange: 0, avgOpenRatePct: 0, avgClickRatePct: 0, recentCampaigns: [] };
+    }
+    const all = await this.campaignStore.listCampaigns(wsId).catch(() => []);
+    const inWin = all.filter(c => inRange(c.completedAt || c.startedAt || c.updatedAt, range));
+    const sent = inWin.filter(c => c.sentCount > 0 || c.status === 'sent');
+    const emailsSentInRange = sent.reduce((sum, c) => sum + c.sentCount, 0);
+    const uniqueOpens = sent.reduce((sum, c) => sum + c.uniqueOpenCount, 0);
+    const uniqueClicks = sent.reduce((sum, c) => sum + c.uniqueClickCount, 0);
+    return {
+      campaignsSentInRange: sent.length,
+      emailsSentInRange,
+      avgOpenRatePct: emailsSentInRange > 0 ? Math.round((uniqueOpens / emailsSentInRange) * 1000) / 10 : 0,
+      avgClickRatePct: emailsSentInRange > 0 ? Math.round((uniqueClicks / emailsSentInRange) * 1000) / 10 : 0,
+      recentCampaigns: inWin.slice(0, 5).map(c => ({
+        id: c.id,
+        name: c.name,
+        status: c.status,
+        sentCount: c.sentCount,
+        openRatePct: c.sentCount > 0 ? Math.round((c.uniqueOpenCount / c.sentCount) * 100) : 0,
+        clickRatePct: c.sentCount > 0 ? Math.round((c.uniqueClickCount / c.sentCount) * 100) : 0,
+        updatedAt: c.updatedAt,
+      })),
     };
   }
 }

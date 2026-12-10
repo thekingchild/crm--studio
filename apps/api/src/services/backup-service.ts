@@ -7,6 +7,10 @@ import {
   automationRuns,
   backupRuns,
   billingReminders,
+  campaignRecipients,
+  campaignSenderProfiles,
+  campaignTemplates,
+  campaignUnsubscribes,
   cannedReplies,
   catalogItems,
   clientRegistrations,
@@ -27,6 +31,7 @@ import {
   documentNumberingConfigs,
   emailPipingConfigs,
   emailProviderConfigs,
+  emailCampaigns,
   eq,
   estimates,
   expenseCategories,
@@ -156,6 +161,7 @@ const ENCRYPTED_COLUMNS: Record<string, string[]> = {
   email_piping_configs: ['webhookSecretEnc', 'imapPasswordEnc'],
   ticket_departments: ['imapPasswordEnc'],
   webhook_endpoints: ['secretEnc'],
+  campaign_sender_profiles: ['smtpPassEnc', 'apiKeyEnc', 'sesSecretAccessKeyEnc'],
 };
 
 interface TableDescriptor {
@@ -240,9 +246,17 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'automation_runs', table: automationRuns, scope: 'workspace_id' },
   { name: 'migration_jobs', table: migrationJobs, scope: 'workspace_id' },
   { name: 'migration_id_maps', table: migrationIdMaps, scope: 'workspace_id' },
+  { name: 'campaign_sender_profiles', table: campaignSenderProfiles, scope: 'workspace_id' },
+  { name: 'campaign_templates', table: campaignTemplates, scope: 'workspace_id' },
+  { name: 'email_campaigns', table: emailCampaigns, scope: 'workspace_id' },
+  { name: 'campaign_recipients', table: campaignRecipients, scope: 'workspace_id' },
+  { name: 'campaign_unsubscribes', table: campaignUnsubscribes, scope: 'workspace_id' },
 ];
 
-export function computeNextBackupRunAt(settings: Pick<StoredBackupSettings, 'enabled' | 'frequency' | 'hourUtc' | 'dayOfWeek' | 'dayOfMonth'>, from = new Date()): string | null {
+export function computeNextBackupRunAt(
+  settings: Pick<StoredBackupSettings, 'enabled' | 'frequency' | 'hourUtc' | 'dayOfWeek' | 'dayOfMonth'>,
+  from = new Date(),
+): string | null {
   if (!settings.enabled) return null;
   const next = new Date(from.getTime());
   next.setUTCMinutes(0, 0, 0);
@@ -522,9 +536,7 @@ export class BackupService {
         completedAt: r.completedAt ? r.completedAt.toISOString() : null,
       }));
     }
-    return this.memoryRuns
-      .filter(r => r.workspaceId === workspaceId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return this.memoryRuns.filter(r => r.workspaceId === workspaceId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   async getRunArchive(workspaceId: string, runId: string): Promise<{ run: BackupRunDto; bytes: Uint8Array } | null> {
@@ -580,11 +592,7 @@ export class BackupService {
     const safeSlug = ws.slug.replace(/[^a-z0-9_-]/gi, '-').slice(0, 40) || 'workspace';
     const fileName = `crm-studio-${safeSlug}-${stamp}.crmbackup.json.gz`;
     const storageKey = `backups/${workspaceId}/${fileName}`;
-    const secretsMode: BackupArchiveManifest['secretsMode'] = !includeSecrets
-      ? 'excluded'
-      : passphrase
-        ? 'passphrase_aes256gcm'
-        : 'raw_encrypted';
+    const secretsMode: BackupArchiveManifest['secretsMode'] = !includeSecrets ? 'excluded' : passphrase ? 'passphrase_aes256gcm' : 'raw_encrypted';
 
     try {
       const tablesData: Record<string, Array<Record<string, unknown>>> = {};
@@ -941,7 +949,7 @@ export class BackupService {
     }
 
     return {
-      valid: checksumMatched && (passphraseValid !== false),
+      valid: checksumMatched && passphraseValid !== false,
       manifest: archive.manifest,
       checksumMatched,
       requiresPassphrase,
@@ -968,10 +976,7 @@ export class BackupService {
     return null;
   }
 
-  async restoreArchive(
-    rawBytes: Uint8Array,
-    opts: { migrationPassphrase?: string; targetWorkspaceId?: string | null } = {},
-  ): Promise<BackupRestoreResultDto> {
+  async restoreArchive(rawBytes: Uint8Array, opts: { migrationPassphrase?: string; targetWorkspaceId?: string | null } = {}): Promise<BackupRestoreResultDto> {
     const validation = this.validateArchive(rawBytes, opts.migrationPassphrase);
     if (!validation.checksumMatched) {
       throw new Error('Cannot restore backup: archive checksum mismatch.');
@@ -1145,7 +1150,9 @@ export class BackupService {
 
   /** Called by the background scheduler (worker) to trigger due scheduled backups and enforce retention. */
   async runDueScheduledBackups(now = new Date()): Promise<{ checked: number; triggered: number; failed: number }> {
-    const wsList = this.db ? await this.db.select().from(workspaces) : [await this.authStore.getFirstWorkspace()].filter((w): w is NonNullable<typeof w> => Boolean(w));
+    const wsList = this.db
+      ? await this.db.select().from(workspaces)
+      : [await this.authStore.getFirstWorkspace()].filter((w): w is NonNullable<typeof w> => Boolean(w));
     let triggered = 0;
     let failed = 0;
 

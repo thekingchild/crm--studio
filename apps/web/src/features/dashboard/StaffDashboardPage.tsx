@@ -12,6 +12,7 @@ import {
   FileText,
   FolderKanban,
   LifeBuoy,
+  Megaphone,
   Plus,
   Receipt,
   SlidersHorizontal,
@@ -24,23 +25,15 @@ import {
   normalizeUserPreferences,
   type AuthSessionPayload,
   type DashboardRangeKey,
+  type DashboardSectionKey,
   type StaffDashboardSummaryDto,
   type TaskStatus,
   type UserDashboardWidgetsPrefsDto,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
 import { InteractiveDonutChart, InteractiveGroupedBarChart, InteractivePipelineFunnel } from '../../components/Charts.js';
-import {
-  Avatar,
-  DueBadge,
-  formatRelativeTime,
-  PriorityIcon,
-  ProgressBar,
-  ProjectIcon,
-  ProjectStatusBadge,
-  StatusIcon,
-  useToast,
-} from '../../components/ui.js';
+import { DatePicker } from '../../components/DatePicker.js';
+import { Avatar, DueBadge, formatRelativeTime, PriorityIcon, ProgressBar, ProjectIcon, ProjectStatusBadge, StatusIcon, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
 import type { ActiveModal } from '../pm/Modals.js';
@@ -69,15 +62,7 @@ function DashboardKpi({
   onClick?: () => void;
 }) {
   const valueColor =
-    tone === 'green'
-      ? 'var(--green)'
-      : tone === 'amber'
-        ? 'var(--amber)'
-        : tone === 'red'
-          ? 'var(--red)'
-          : tone === 'accent'
-            ? 'var(--accent)'
-            : 'var(--text)';
+    tone === 'green' ? 'var(--green)' : tone === 'amber' ? 'var(--amber)' : tone === 'red' ? 'var(--red)' : tone === 'accent' ? 'var(--accent)' : 'var(--text)';
   return (
     <button
       type="button"
@@ -107,6 +92,54 @@ function DashboardKpi({
   );
 }
 
+const WIDGET_RANGE_OPTIONS: Array<{ value: 'global' | DashboardRangeKey; label: string }> = [
+  { value: 'global', label: 'Global' },
+  { value: '7d', label: '7D' },
+  { value: '30d', label: '30D' },
+  { value: '90d', label: '90D' },
+  { value: 'mtd', label: 'MTD' },
+  { value: 'ytd', label: 'YTD' },
+  { value: '12m', label: '12M' },
+  { value: 'all', label: 'All' },
+];
+
+function WidgetRangeSelect({
+  value,
+  onChange,
+  ariaLabel,
+}: {
+  value: 'global' | DashboardRangeKey;
+  onChange: (next: 'global' | DashboardRangeKey) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <select
+      className="input"
+      aria-label={ariaLabel}
+      value={value}
+      onChange={e => onChange(e.target.value as 'global' | DashboardRangeKey)}
+      style={{ width: 'auto', height: 26, fontSize: 11.5, padding: '0 8px' }}
+    >
+      {WIDGET_RANGE_OPTIONS.map(opt => (
+        <option key={opt.value} value={opt.value}>
+          {opt.value === 'global' ? 'Global range' : opt.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function useWidgetSectionOverride(section: DashboardSectionKey, globalRange: DashboardRangeKey, userId?: string) {
+  const [override, setOverride] = useState<'global' | DashboardRangeKey>('global');
+  const query = useQuery({
+    queryKey: ['dashboard', 'widget', section, override, userId],
+    queryFn: () => apiFetch<{ summary: StaffDashboardSummaryDto }>(`/api/v1/dashboard/summary?section=${section}&range=${override}`),
+    enabled: Boolean(userId) && override !== 'global' && override !== globalRange,
+    staleTime: 20_000,
+  });
+  return { override, setOverride, summary: query.data?.summary };
+}
+
 export function StaffDashboardPage({
   data,
   onNavigate,
@@ -123,21 +156,40 @@ export function StaffDashboardPage({
   const mut = usePmMutations();
 
   const [range, setRange] = useState<DashboardRangeKey>('90d');
+  const [customFrom, setCustomFrom] = useState(() => new Date(Date.now() - 29 * 86_400_000).toISOString().slice(0, 10));
+  const [customTo, setCustomTo] = useState(() => new Date().toISOString().slice(0, 10));
   const [taskTab, setTaskTab] = useState<'mine' | 'overdue' | 'all'>('mine');
   const [taskChartMode, setTaskChartMode] = useState<'status' | 'priority'>('status');
   const [showCustomize, setShowCustomize] = useState(false);
 
+  const financeWidget = useWidgetSectionOverride('finance', range, session?.user.id);
+  const crmWidget = useWidgetSectionOverride('crm', range, session?.user.id);
+  const projectsWidget = useWidgetSectionOverride('projects', range, session?.user.id);
+  const helpdeskWidget = useWidgetSectionOverride('helpdesk', range, session?.user.id);
+
   const userPrefs = normalizeUserPreferences(session?.user.prefs as unknown as Record<string, unknown>);
   const [widgets, setWidgets] = useState<UserDashboardWidgetsPrefsDto>(userPrefs.dashboardWidgets);
 
+  const validCustom = range !== 'custom' || (Boolean(customFrom) && Boolean(customTo) && customFrom <= customTo);
   const dashQuery = useQuery({
-    queryKey: ['dashboard', 'summary', range, session?.user.id],
-    queryFn: () => apiFetch<{ summary: StaffDashboardSummaryDto }>(`/api/v1/dashboard/summary?range=${range}`),
-    enabled: Boolean(session),
+    queryKey: ['dashboard', 'summary', range, range === 'custom' ? customFrom : '', range === 'custom' ? customTo : '', session?.user.id],
+    queryFn: () => {
+      const qs = new URLSearchParams({ range });
+      if (range === 'custom') {
+        qs.set('from', customFrom);
+        qs.set('to', customTo);
+      }
+      return apiFetch<{ summary: StaffDashboardSummaryDto }>(`/api/v1/dashboard/summary?${qs.toString()}`);
+    },
+    enabled: Boolean(session) && validCustom,
     staleTime: 20_000,
   });
 
   const summary = dashQuery.data?.summary;
+  const activeFinance = financeWidget.override !== 'global' ? (financeWidget.summary?.finance ?? summary?.finance) : summary?.finance;
+  const activeCrm = crmWidget.override !== 'global' ? (crmWidget.summary?.crm ?? summary?.crm) : summary?.crm;
+  const activeProjectsSection = projectsWidget.override !== 'global' ? (projectsWidget.summary?.projects ?? summary?.projects) : summary?.projects;
+  const activeHelpdesk = helpdeskWidget.override !== 'global' ? (helpdeskWidget.summary?.helpdesk ?? summary?.helpdesk) : summary?.helpdesk;
   const currency = summary?.currency || data.workspace.defaultCurrency || 'NGN';
   const memberMap = new Map(data.members.map(m => [m.id, m]));
   const activeProjects = data.projects.filter(p => !p.isArchived);
@@ -189,10 +241,14 @@ export function StaffDashboardPage({
           <div className="seg" role="group" aria-label="Dashboard date range">
             {(
               [
+                ['7d', '7D'],
                 ['30d', '30D'],
                 ['90d', '90D'],
+                ['mtd', 'MTD'],
                 ['ytd', 'YTD'],
                 ['12m', '12M'],
+                ['all', 'All'],
+                ['custom', 'Custom'],
               ] as const
             ).map(([k, lbl]) => (
               <button key={k} type="button" className={range === k ? 'on' : ''} onClick={() => setRange(k)}>
@@ -201,12 +257,27 @@ export function StaffDashboardPage({
             ))}
           </div>
 
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => setShowCustomize(v => !v)}
-            title="Customize dashboard widgets"
-          >
+          {range === 'custom' && (
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <div style={{ width: 145 }}>
+                <DatePicker aria-label="Dashboard start date" value={customFrom} onChange={setCustomFrom} max={customTo} presets="range" />
+              </div>
+              <span className="faint" style={{ fontSize: 12 }}>
+                →
+              </span>
+              <div style={{ width: 145 }}>
+                <DatePicker aria-label="Dashboard end date" value={customTo} onChange={setCustomTo} min={customFrom} presets="range" />
+              </div>
+            </div>
+          )}
+
+          {summary?.range && (
+            <span className="badge" title={`Showing metrics for ${summary.range.label}`}>
+              {summary.range.key === 'all' ? 'All time' : `${summary.range.from} – ${summary.range.to}`}
+            </span>
+          )}
+
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowCustomize(v => !v)} title="Customize dashboard widgets">
             <SlidersHorizontal size={13} /> Customize
           </button>
 
@@ -284,14 +355,8 @@ export function StaffDashboardPage({
       {summary && summary.actionCenter.length > 0 && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 10, marginBottom: 18 }}>
           {summary.actionCenter.map(item => {
-            const borderCol =
-              item.severity === 'danger' ? 'var(--red)' : item.severity === 'warning' ? 'var(--amber)' : 'var(--accent)';
-            const bgCol =
-              item.severity === 'danger'
-                ? 'var(--red-soft)'
-                : item.severity === 'warning'
-                  ? 'var(--amber-soft)'
-                  : 'var(--accent-soft)';
+            const borderCol = item.severity === 'danger' ? 'var(--red)' : item.severity === 'warning' ? 'var(--amber)' : 'var(--accent)';
+            const bgCol = item.severity === 'danger' ? 'var(--red-soft)' : item.severity === 'warning' ? 'var(--amber-soft)' : 'var(--accent-soft)';
             return (
               <button
                 key={item.id}
@@ -426,30 +491,42 @@ export function StaffDashboardPage({
             sub={
               summary.helpdesk.slaBreachedCount > 0
                 ? `${summary.helpdesk.slaBreachedCount} SLA breached · ${summary.helpdesk.unassignedTickets} unassigned`
-                : `${summary.helpdesk.resolvedInRange} resolved · ${summary.helpdesk.unassignedTickets} unassigned`
+                : `${summary.helpdesk.createdInRange} new · ${summary.helpdesk.resolvedInRange} resolved`
             }
             tone={summary.helpdesk.slaBreachedCount > 0 ? 'red' : 'default'}
             icon={<LifeBuoy size={14} />}
             onClick={() => onNavigate('helpdesk')}
           />
         )}
+
+        {summary?.campaigns && (
+          <DashboardKpi
+            label="Email Campaigns"
+            value={summary.campaigns.emailsSentInRange.toLocaleString()}
+            sub={`${summary.campaigns.campaignsSentInRange} sent · ${summary.campaigns.avgOpenRatePct}% open · ${summary.campaigns.avgClickRatePct}% click`}
+            tone="accent"
+            icon={<Megaphone size={14} />}
+            onClick={() => onNavigate('campaigns')}
+          />
+        )}
       </div>
 
       {/* Interactive Analytics Charts Row 1: Cashflow + Invoice Status */}
-      {summary?.finance && widgets.showRevenue && (
+      {activeFinance && widgets.showRevenue && (
         <div className="grid2" style={{ marginBottom: 16, gridTemplateColumns: 'minmax(0, 1.55fr) minmax(0, 1fr)' }}>
           <section className="panel" style={{ padding: 16 }}>
-            <div className="row" style={{ marginBottom: 12 }}>
+            <div className="row" style={{ marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
               <div>
                 <h2 style={{ margin: 0, fontSize: 14.5 }}>Revenue, Collections &amp; Expenses</h2>
                 <div className="muted" style={{ fontSize: 12 }}>
                   Net profit in period:{' '}
-                  <strong style={{ color: summary.finance.netProfitMinor >= 0 ? 'var(--green)' : 'var(--red)' }}>
-                    {formatMoney(summary.finance.netProfitMinor, currency)}
+                  <strong style={{ color: activeFinance.netProfitMinor >= 0 ? 'var(--green)' : 'var(--red)' }}>
+                    {formatMoney(activeFinance.netProfitMinor, currency)}
                   </strong>
                 </div>
               </div>
               <span className="sp" />
+              <WidgetRangeSelect ariaLabel="Revenue widget date range" value={financeWidget.override} onChange={financeWidget.setOverride} />
               {can('reports:read') && (
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => onNavigate('reports')}>
                   <BarChart3 size={13} /> Full Reports
@@ -457,38 +534,38 @@ export function StaffDashboardPage({
               )}
             </div>
             <InteractiveGroupedBarChart
-              labels={summary.finance.monthlyCashflow.map(m => m.label)}
+              labels={activeFinance.monthlyCashflow.map(m => m.label)}
               series={[
                 {
                   key: 'invoiced',
                   label: 'Invoiced',
                   color: 'var(--accent)',
-                  values: summary.finance.monthlyCashflow.map(m => m.invoicedMinor),
+                  values: activeFinance.monthlyCashflow.map(m => m.invoicedMinor),
                 },
                 {
                   key: 'collected',
                   label: 'Collected',
                   color: 'var(--green)',
-                  values: summary.finance.monthlyCashflow.map(m => m.collectedMinor),
+                  values: activeFinance.monthlyCashflow.map(m => m.collectedMinor),
                 },
                 {
                   key: 'expenses',
                   label: 'Expenses',
                   color: 'var(--amber)',
-                  values: summary.finance.monthlyCashflow.map(m => m.expensesMinor),
+                  values: activeFinance.monthlyCashflow.map(m => m.expensesMinor),
                 },
               ]}
               formatValue={v => formatMoney(v, currency)}
-              emptyText="No billing or payment transactions recorded in these months yet."
+              emptyText="No billing or payment transactions recorded in this window."
             />
           </section>
 
           <section className="panel" style={{ padding: 16 }}>
-            <div className="row" style={{ marginBottom: 12 }}>
+            <div className="row" style={{ marginBottom: 12, gap: 8 }}>
               <div>
                 <h2 style={{ margin: 0, fontSize: 14.5 }}>Invoice Status Breakdown</h2>
                 <div className="muted" style={{ fontSize: 12 }}>
-                  Click a segment to inspect invoices
+                  {financeWidget.override !== 'global' ? `Window: ${financeWidget.override.toUpperCase()} · ` : ''}Click a segment to inspect
                 </div>
               </div>
               <span className="sp" />
@@ -497,7 +574,7 @@ export function StaffDashboardPage({
               </button>
             </div>
             <InteractiveDonutChart
-              slices={summary.finance.invoiceStatusBreakdown.map(b => ({
+              slices={activeFinance.invoiceStatusBreakdown.map(b => ({
                 key: b.status,
                 label: b.label,
                 value: b.count,
@@ -506,47 +583,49 @@ export function StaffDashboardPage({
               }))}
               centerLabel="Invoices"
               onSelectSlice={() => onNavigate('invoices')}
-              emptyText="Issue your first invoice to see status analytics."
+              emptyText="No invoices issued in this date range."
             />
           </section>
         </div>
       )}
 
       {/* Interactive Analytics Charts Row 2: Sales Pipeline Funnel + Task Distribution */}
-      {((summary?.crm && can('leads:read') && widgets.showPipeline) || (summary?.projects && widgets.showTasks)) && (
+      {((activeCrm && can('leads:read') && widgets.showPipeline) || (activeProjectsSection && widgets.showTasks)) && (
         <div className="grid2" style={{ marginBottom: 16 }}>
-          {summary?.crm && can('leads:read') && widgets.showPipeline && (
+          {activeCrm && can('leads:read') && widgets.showPipeline && (
             <section className="panel" style={{ padding: 16 }}>
-              <div className="row" style={{ marginBottom: 12 }}>
+              <div className="row" style={{ marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
                 <div>
                   <h2 style={{ margin: 0, fontSize: 14.5 }}>Sales Pipeline Funnel</h2>
                   <div className="muted" style={{ fontSize: 12 }}>
-                    Weighted forecast: <strong>{formatMoney(summary.crm.weightedPipelineMinor, currency)}</strong>
+                    Weighted forecast: <strong>{formatMoney(activeCrm.weightedPipelineMinor, currency)}</strong>
                   </div>
                 </div>
                 <span className="sp" />
+                <WidgetRangeSelect ariaLabel="Pipeline widget date range" value={crmWidget.override} onChange={crmWidget.setOverride} />
                 <button type="button" className="link" style={{ fontSize: 12 }} onClick={() => onNavigate('leads')}>
                   Open pipeline
                 </button>
               </div>
               <InteractivePipelineFunnel
-                stages={summary.crm.pipelineStages}
+                stages={activeCrm.pipelineStages}
                 formatAmount={m => formatMoney(m, currency)}
                 onSelectStage={() => onNavigate('leads')}
               />
             </section>
           )}
 
-          {summary?.projects && widgets.showTasks && (
+          {activeProjectsSection && widgets.showTasks && (
             <section className="panel" style={{ padding: 16 }}>
-              <div className="row" style={{ marginBottom: 12 }}>
+              <div className="row" style={{ marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
                 <div>
                   <h2 style={{ margin: 0, fontSize: 14.5 }}>Task Distribution</h2>
                   <div className="muted" style={{ fontSize: 12 }}>
-                    {summary.projects.completedInRange} completed in selected window
+                    {activeProjectsSection.completedInRange} completed in selected window
                   </div>
                 </div>
                 <span className="sp" />
+                <WidgetRangeSelect ariaLabel="Task widget date range" value={projectsWidget.override} onChange={projectsWidget.setOverride} />
                 <div className="seg">
                   <button type="button" className={taskChartMode === 'status' ? 'on' : ''} onClick={() => setTaskChartMode('status')}>
                     Status
@@ -557,7 +636,7 @@ export function StaffDashboardPage({
                 </div>
               </div>
               <InteractiveDonutChart
-                slices={(taskChartMode === 'status' ? summary.projects.taskStatusBreakdown : summary.projects.taskPriorityBreakdown).map(s => ({
+                slices={(taskChartMode === 'status' ? activeProjectsSection.taskStatusBreakdown : activeProjectsSection.taskPriorityBreakdown).map(s => ({
                   key: 'status' in s ? s.status : s.priority,
                   label: s.label,
                   value: s.count,
@@ -565,7 +644,7 @@ export function StaffDashboardPage({
                 }))}
                 centerLabel={taskChartMode === 'status' ? 'Tasks' : 'Open'}
                 onSelectSlice={() => onNavigate('tasks')}
-                emptyText="Create tasks in any project to track velocity."
+                emptyText="No tasks updated in this date range."
               />
             </section>
           )}
@@ -598,9 +677,7 @@ export function StaffDashboardPage({
                 </div>
               </div>
               {filteredTasks.length === 0 ? (
-                <div className="panel-b muted">
-                  {taskTab === 'overdue' ? 'No overdue tasks — great work!' : 'You are all caught up.'}
-                </div>
+                <div className="panel-b muted">{taskTab === 'overdue' ? 'No overdue tasks — great work!' : 'You are all caught up.'}</div>
               ) : (
                 filteredTasks.map(t => (
                   <div key={t.id} className="mini" onClick={() => onOpenTask(t.id)} role="button" tabIndex={0}>
@@ -688,9 +765,7 @@ export function StaffDashboardPage({
                   </span>
                   <span className="sp" />
                   {doc.amountMinor !== null && (
-                    <span style={{ fontSize: 12, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
-                      {formatMoney(doc.amountMinor, doc.currency)}
-                    </span>
+                    <span style={{ fontSize: 12, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{formatMoney(doc.amountMinor, doc.currency)}</span>
                   )}
                   <span className="badge">{doc.status.replace('_', ' ')}</span>
                 </div>
@@ -713,13 +788,7 @@ export function StaffDashboardPage({
                 <div className="panel-b muted">No open or overdue invoices.</div>
               ) : (
                 summary.finance.upcomingDueInvoices.map(inv => (
-                  <div
-                    key={inv.id}
-                    className="mini"
-                    onClick={() => onNavigate('invoices', { id: inv.id })}
-                    role="button"
-                    tabIndex={0}
-                  >
+                  <div key={inv.id} className="mini" onClick={() => onNavigate('invoices', { id: inv.id })} role="button" tabIndex={0}>
                     <Receipt size={14} style={{ color: inv.isOverdue ? 'var(--red)' : 'var(--text-3)' }} />
                     <span className="k">{inv.invoiceNumber}</span>
                     <span className="tt trunc">{inv.customerName}</span>
@@ -728,9 +797,7 @@ export function StaffDashboardPage({
                       {inv.isOverdue ? 'Overdue ' : 'Due '}
                       {inv.dueDate}
                     </span>
-                    <strong style={{ fontSize: 12.5, fontVariantNumeric: 'tabular-nums' }}>
-                      {formatMoney(inv.balanceDueMinor, inv.currency)}
-                    </strong>
+                    <strong style={{ fontSize: 12.5, fontVariantNumeric: 'tabular-nums' }}>{formatMoney(inv.balanceDueMinor, inv.currency)}</strong>
                   </div>
                 ))
               )}
@@ -738,18 +805,26 @@ export function StaffDashboardPage({
           )}
 
           {/* Helpdesk Queue */}
-          {summary?.helpdesk && widgets.showHelpdesk && (
+          {activeHelpdesk && widgets.showHelpdesk && (
             <section className="panel">
-              <div className="panel-h">
-                <h2>Support Queue</h2>
-                <button type="button" className="link" style={{ fontSize: 12 }} onClick={() => onNavigate('helpdesk')}>
-                  Open Helpdesk
-                </button>
+              <div className="panel-h" style={{ flexWrap: 'wrap', gap: 8 }}>
+                <div>
+                  <h2>Support Queue</h2>
+                  <span className="faint" style={{ fontSize: 11.5 }}>
+                    {activeHelpdesk.createdInRange} created · {activeHelpdesk.resolvedInRange} resolved in window
+                  </span>
+                </div>
+                <div className="row" style={{ gap: 8 }}>
+                  <WidgetRangeSelect ariaLabel="Support widget date range" value={helpdeskWidget.override} onChange={helpdeskWidget.setOverride} />
+                  <button type="button" className="link" style={{ fontSize: 12 }} onClick={() => onNavigate('helpdesk')}>
+                    Open Helpdesk
+                  </button>
+                </div>
               </div>
-              {summary.helpdesk.recentTickets.length === 0 ? (
+              {activeHelpdesk.recentTickets.length === 0 ? (
                 <div className="panel-b muted">No open support tickets.</div>
               ) : (
-                summary.helpdesk.recentTickets.map(t => (
+                activeHelpdesk.recentTickets.map(t => (
                   <div key={t.id} className="mini" onClick={() => onNavigate('helpdesk')} role="button" tabIndex={0}>
                     <LifeBuoy size={14} style={{ color: t.priority === 'urgent' ? 'var(--red)' : 'var(--text-3)' }} />
                     <span className="k">{t.ticketNumber}</span>
@@ -783,8 +858,7 @@ export function StaffDashboardPage({
                       <div key={a.id} className="row" style={{ gap: 10, fontSize: 13 }}>
                         <Avatar member={actor} sizeClass="xs" />
                         <span className="grow">
-                          <strong>{actor?.name ?? 'System'}</strong> {a.verb}{' '}
-                          {typeof a.metadataJson.key === 'string' && <code>{a.metadataJson.key}</code>}{' '}
+                          <strong>{actor?.name ?? 'System'}</strong> {a.verb} {typeof a.metadataJson.key === 'string' && <code>{a.metadataJson.key}</code>}{' '}
                           {typeof a.metadataJson.name === 'string' && a.metadataJson.name}
                         </span>
                         <span className="faint" style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>

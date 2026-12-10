@@ -83,7 +83,7 @@ export function BillingSettingsSection() {
     setCustomPattern(activeConfig.customPattern);
     setResetCycle(activeConfig.resetCycle);
     setNextSequence(activeConfig.nextSequence);
-  }, [activeConfig?.id, selectedDocType]);
+  }, [activeConfig?.id, activeConfig?.updatedAt, selectedDocType]);
 
   useEffect(() => {
     if (numberingQuery.data?.branding && !branding) {
@@ -413,11 +413,7 @@ export function BillingSettingsSection() {
                       />
                       <span className="sp" />
                       {canManage && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => setBranding({ ...branding, logoUrl: null })}
-                        >
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setBranding({ ...branding, logoUrl: null })}>
                           Remove
                         </button>
                       )}

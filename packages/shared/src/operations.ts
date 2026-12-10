@@ -74,11 +74,7 @@ export interface NotificationPolicyDto {
   updatedAt?: string;
 }
 
-export const DEFAULT_WHATSAPP_ALLOWED_EVENTS: NotificationEventType[] = [
-  'invoice.sent',
-  'invoice.overdue',
-  'payment.receipt',
-];
+export const DEFAULT_WHATSAPP_ALLOWED_EVENTS: NotificationEventType[] = ['invoice.sent', 'invoice.overdue', 'payment.receipt'];
 
 export const DEFAULT_NOTIFICATION_POLICY: NotificationPolicyDto = {
   emailEnabled: true,
@@ -131,8 +127,14 @@ export const notificationPolicySchema = z.object({
   maxContractRenewalReminders: z.coerce.number().int().min(0).max(10).optional(),
   documentSendCooldownMinutes: z.coerce.number().int().min(0).max(1440).optional(),
   quietHoursEnabled: z.boolean().optional(),
-  quietHoursStart: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-  quietHoursEnd: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+  quietHoursStart: z
+    .string()
+    .regex(/^\d{2}:\d{2}$/)
+    .optional(),
+  quietHoursEnd: z
+    .string()
+    .regex(/^\d{2}:\d{2}$/)
+    .optional(),
   quietHoursTimezone: z.string().trim().min(2).max(64).optional(),
 });
 
@@ -144,9 +146,14 @@ export function normalizeNotificationPolicy(raw?: Record<string, unknown> | null
   };
   const normDays = (v: unknown, min: number, max: number, fb: number[]) => {
     if (!Array.isArray(v)) return fb;
-    const nums = Array.from(new Set(v.map(Number).filter(n => Number.isFinite(n) && n >= min && n <= max).map(n => Math.round(n)))).sort(
-      (a, b) => a - b,
-    );
+    const nums = Array.from(
+      new Set(
+        v
+          .map(Number)
+          .filter(n => Number.isFinite(n) && n >= min && n <= max)
+          .map(n => Math.round(n)),
+      ),
+    ).sort((a, b) => a - b);
     return nums;
   };
   const waEvents = Array.isArray(s.whatsappAllowedEventTypes)
@@ -167,22 +174,13 @@ export function normalizeNotificationPolicy(raw?: Record<string, unknown> | null
     whatsappMaxPerRecipientPerWeek: clamp(s.whatsappMaxPerRecipientPerWeek, 0, 200, DEFAULT_NOTIFICATION_POLICY.whatsappMaxPerRecipientPerWeek),
     whatsappMaxPerWorkspacePerDay: clamp(s.whatsappMaxPerWorkspacePerDay, 0, 50_000, DEFAULT_NOTIFICATION_POLICY.whatsappMaxPerWorkspacePerDay),
     whatsappMaxPerWorkspacePerMonth: clamp(s.whatsappMaxPerWorkspacePerMonth, 0, 1_000_000, DEFAULT_NOTIFICATION_POLICY.whatsappMaxPerWorkspacePerMonth),
-    whatsappCooldownMinutesSameEvent: clamp(
-      s.whatsappCooldownMinutesSameEvent,
-      0,
-      43_200,
-      DEFAULT_NOTIFICATION_POLICY.whatsappCooldownMinutesSameEvent,
-    ),
+    whatsappCooldownMinutesSameEvent: clamp(s.whatsappCooldownMinutesSameEvent, 0, 43_200, DEFAULT_NOTIFICATION_POLICY.whatsappCooldownMinutesSameEvent),
     whatsappAllowedEventTypes: waEvents,
     upcomingInvoiceRemindersEnabled:
-      typeof s.upcomingInvoiceRemindersEnabled === 'boolean'
-        ? s.upcomingInvoiceRemindersEnabled
-        : DEFAULT_NOTIFICATION_POLICY.upcomingInvoiceRemindersEnabled,
+      typeof s.upcomingInvoiceRemindersEnabled === 'boolean' ? s.upcomingInvoiceRemindersEnabled : DEFAULT_NOTIFICATION_POLICY.upcomingInvoiceRemindersEnabled,
     upcomingInvoiceDaysBefore: normDays(s.upcomingInvoiceDaysBefore, 1, 60, DEFAULT_NOTIFICATION_POLICY.upcomingInvoiceDaysBefore),
     overdueInvoiceRemindersEnabled:
-      typeof s.overdueInvoiceRemindersEnabled === 'boolean'
-        ? s.overdueInvoiceRemindersEnabled
-        : DEFAULT_NOTIFICATION_POLICY.overdueInvoiceRemindersEnabled,
+      typeof s.overdueInvoiceRemindersEnabled === 'boolean' ? s.overdueInvoiceRemindersEnabled : DEFAULT_NOTIFICATION_POLICY.overdueInvoiceRemindersEnabled,
     overdueReminderDaysAfter: normDays(s.overdueReminderDaysAfter, 1, 365, DEFAULT_NOTIFICATION_POLICY.overdueReminderDaysAfter),
     maxRemindersPerInvoice: clamp(s.maxRemindersPerInvoice, 0, 20, DEFAULT_NOTIFICATION_POLICY.maxRemindersPerInvoice),
     minDaysBetweenInvoiceReminders: clamp(s.minDaysBetweenInvoiceReminders, 1, 90, DEFAULT_NOTIFICATION_POLICY.minDaysBetweenInvoiceReminders),
@@ -190,7 +188,8 @@ export function normalizeNotificationPolicy(raw?: Record<string, unknown> | null
     maxContractRenewalReminders: clamp(s.maxContractRenewalReminders, 0, 10, DEFAULT_NOTIFICATION_POLICY.maxContractRenewalReminders),
     documentSendCooldownMinutes: clamp(s.documentSendCooldownMinutes, 0, 1440, DEFAULT_NOTIFICATION_POLICY.documentSendCooldownMinutes),
     quietHoursEnabled: typeof s.quietHoursEnabled === 'boolean' ? s.quietHoursEnabled : DEFAULT_NOTIFICATION_POLICY.quietHoursEnabled,
-    quietHoursStart: typeof s.quietHoursStart === 'string' && /^\d{2}:\d{2}$/.test(s.quietHoursStart) ? s.quietHoursStart : DEFAULT_NOTIFICATION_POLICY.quietHoursStart,
+    quietHoursStart:
+      typeof s.quietHoursStart === 'string' && /^\d{2}:\d{2}$/.test(s.quietHoursStart) ? s.quietHoursStart : DEFAULT_NOTIFICATION_POLICY.quietHoursStart,
     quietHoursEnd: typeof s.quietHoursEnd === 'string' && /^\d{2}:\d{2}$/.test(s.quietHoursEnd) ? s.quietHoursEnd : DEFAULT_NOTIFICATION_POLICY.quietHoursEnd,
     quietHoursTimezone:
       typeof s.quietHoursTimezone === 'string' && s.quietHoursTimezone.trim().length >= 2
@@ -427,8 +426,8 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     name: 'Invoice Issued (Email)',
     subject: 'Invoice {{document_number}} from {{workspace_name}} — {{amount_formatted}}',
     bodyHtml:
-      '<p style="margin:0 0 12px;">Hello <strong>{{contact_name}}</strong>,</p><p style="margin:0 0 16px;">Your invoice <strong>{{document_number}}</strong> from {{workspace_name}} is ready. Review line items, download the PDF, or settle the balance online using the secure link below.</p><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;background:#f7f6f3;border:1px solid #e9e7e2;border-radius:10px;"><tr><td style="padding:10px 14px;font-size:13px;color:#6b6760;">Invoice Number</td><td align="right" style="padding:10px 14px;font-size:13px;font-weight:700;color:#1d1c1a;">{{document_number}}</td></tr><tr><td style="padding:10px 14px;font-size:13px;color:#6b6760;border-top:1px solid #eceae4;">Amount Due</td><td align="right" style="padding:10px 14px;font-size:15px;font-weight:700;color:#1d1c1a;border-top:1px solid #eceae4;">{{amount_formatted}}</td></tr><tr><td style="padding:10px 14px;font-size:13px;color:#6b6760;border-top:1px solid #eceae4;">Due Date</td><td align="right" style="padding:10px 14px;font-size:13px;font-weight:600;color:#1d1c1a;border-top:1px solid #eceae4;">{{due_date}}</td></tr></table><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">View &amp; Pay Invoice</a></p>',
-    bodyText: 'Hello {{contact_name}}, Invoice {{document_number}} for {{amount_formatted}} (due {{due_date}}) is ready: {{public_url}}',
+      '<p style="margin:0 0 16px;">Hi {{contact_name}},</p><p style="margin:0 0 16px;">Your invoice <strong>{{document_number}}</strong> from {{workspace_name}} is ready. You can review the line items, download the PDF, or settle the balance online using the link below.</p><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:20px 0;border-top:1px solid #eceef2;border-bottom:1px solid #eceef2;"><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;">Invoice</td><td align="right" style="padding:10px 0;font-size:13.5px;font-weight:600;color:#111827;">{{document_number}}</td></tr><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;border-top:1px solid #f3f4f6;">Amount due</td><td align="right" style="padding:10px 0;font-size:14.5px;font-weight:700;color:#111827;border-top:1px solid #f3f4f6;">{{amount_formatted}}</td></tr><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;border-top:1px solid #f3f4f6;">Due date</td><td align="right" style="padding:10px 0;font-size:13.5px;font-weight:500;color:#111827;border-top:1px solid #f3f4f6;">{{due_date}}</td></tr></table><p style="margin:22px 0 6px;"><a href="{{public_url}}" style="display:inline-block;padding:10px 20px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">View &amp; pay invoice</a></p>',
+    bodyText: 'Hi {{contact_name}}, Invoice {{document_number}} for {{amount_formatted}} (due {{due_date}}) is ready: {{public_url}}',
     whatsappTemplateName: '',
     whatsappLanguage: 'en_US',
     whatsappCtaLabel: 'View & Pay Invoice',
@@ -453,7 +452,7 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     name: 'Invoice Due Soon Reminder (Email)',
     subject: 'Friendly Reminder: Invoice {{document_number}} is due on {{due_date}}',
     bodyHtml:
-      '<p style="margin:0 0 12px;">Hello <strong>{{contact_name}}</strong>,</p><p style="margin:0 0 16px;">This is a friendly reminder that invoice <strong>{{document_number}}</strong> with an open balance of <strong>{{balance_due_formatted}}</strong> is due on <strong>{{due_date}}</strong>.</p><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">View &amp; Pay Invoice</a></p>',
+      '<p style="margin:0 0 16px;">Hi {{contact_name}},</p><p style="margin:0 0 16px;">This is a quick reminder that invoice <strong>{{document_number}}</strong> with an open balance of <strong>{{balance_due_formatted}}</strong> is due on <strong>{{due_date}}</strong>.</p><p style="margin:22px 0 6px;"><a href="{{public_url}}" style="display:inline-block;padding:10px 20px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">View &amp; pay invoice</a></p>',
     bodyText: 'Friendly reminder: Invoice {{document_number}} ({{balance_due_formatted}}) is due on {{due_date}}. View & pay: {{public_url}}',
     whatsappTemplateName: '',
     whatsappLanguage: 'en_US',
@@ -479,38 +478,12 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     name: 'Invoice Overdue Reminder (Email)',
     subject: 'Reminder: Invoice {{document_number}} is {{days_overdue}} day(s) overdue',
     bodyHtml:
-      '<p style="margin:0 0 12px;">Hello <strong>{{contact_name}}</strong>,</p><p style="margin:0 0 16px;">This is a polite reminder that invoice <strong>{{document_number}}</strong> has an open balance of <strong>{{balance_due_formatted}}</strong> and is now <strong>{{days_overdue}} day(s)</strong> past due.</p><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;background:#fdecea;border:1px solid #f5c6c0;border-radius:10px;"><tr><td style="padding:10px 14px;font-size:13px;color:#7a271f;">Invoice</td><td align="right" style="padding:10px 14px;font-size:13px;font-weight:700;color:#7a271f;">{{document_number}}</td></tr><tr><td style="padding:10px 14px;font-size:13px;color:#7a271f;border-top:1px solid #f5d3ce;">Outstanding Balance</td><td align="right" style="padding:10px 14px;font-size:15px;font-weight:700;color:#b23c30;border-top:1px solid #f5d3ce;">{{balance_due_formatted}}</td></tr><tr><td style="padding:10px 14px;font-size:13px;color:#7a271f;border-top:1px solid #f5d3ce;">Original Due Date</td><td align="right" style="padding:10px 14px;font-size:13px;font-weight:600;color:#7a271f;border-top:1px solid #f5d3ce;">{{due_date}} ({{days_overdue}}d overdue)</td></tr></table><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#b23c30;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">Pay Balance Online</a></p>',
+      '<p style="margin:0 0 16px;">Hi {{contact_name}},</p><p style="margin:0 0 16px;">This is a polite reminder that invoice <strong>{{document_number}}</strong> has an open balance of <strong>{{balance_due_formatted}}</strong> and is now <strong>{{days_overdue}} day(s)</strong> past due.</p><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:20px 0;border-top:1px solid #eceef2;border-bottom:1px solid #eceef2;"><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;">Invoice</td><td align="right" style="padding:10px 0;font-size:13.5px;font-weight:600;color:#111827;">{{document_number}}</td></tr><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;border-top:1px solid #f3f4f6;">Outstanding balance</td><td align="right" style="padding:10px 0;font-size:14.5px;font-weight:700;color:#b23c30;border-top:1px solid #f3f4f6;">{{balance_due_formatted}}</td></tr><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;border-top:1px solid #f3f4f6;">Original due date</td><td align="right" style="padding:10px 0;font-size:13.5px;font-weight:500;color:#111827;border-top:1px solid #f3f4f6;">{{due_date}} ({{days_overdue}}d overdue)</td></tr></table><p style="margin:22px 0 6px;"><a href="{{public_url}}" style="display:inline-block;padding:10px 20px;background:#b23c30;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">Pay balance online</a></p>',
     bodyText: 'Reminder: Invoice {{document_number}} ({{balance_due_formatted}}) is {{days_overdue}} day(s) overdue. Pay here: {{public_url}}',
     whatsappTemplateName: '',
     whatsappLanguage: 'en_US',
     whatsappCtaLabel: 'Pay Overdue Invoice',
     attachPdf: true,
-  },
-  {
-    eventType: 'invoice.upcoming',
-    channel: 'email',
-    name: 'Invoice Due Soon Reminder (Email)',
-    subject: 'Friendly Reminder: Invoice {{document_number}} is due on {{due_date}}',
-    bodyHtml:
-      '<p style="margin:0 0 12px;">Hello <strong>{{contact_name}}</strong>,</p><p style="margin:0 0 16px;">This is a friendly reminder that invoice <strong>{{document_number}}</strong> with an open balance of <strong>{{balance_due_formatted}}</strong> is due on <strong>{{due_date}}</strong>.</p><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">View &amp; Pay Invoice</a></p>',
-    bodyText: 'Friendly reminder: Invoice {{document_number}} ({{balance_due_formatted}}) is due on {{due_date}}. View & pay: {{public_url}}',
-    whatsappTemplateName: '',
-    whatsappLanguage: 'en_US',
-    whatsappCtaLabel: 'View & Pay Invoice',
-    attachPdf: true,
-  },
-  {
-    eventType: 'invoice.upcoming',
-    channel: 'whatsapp',
-    name: 'Invoice Due Soon Reminder (WhatsApp)',
-    subject: '',
-    bodyHtml: '',
-    bodyText:
-      'Hi {{contact_name}}, friendly reminder that invoice {{document_number}} ({{balance_due_formatted}}) is due on {{due_date}}. Pay online: {{public_url}}',
-    whatsappTemplateName: 'crm_invoice_upcoming',
-    whatsappLanguage: 'en_US',
-    whatsappCtaLabel: 'View & Pay Invoice',
-    attachPdf: false,
   },
   {
     eventType: 'invoice.overdue',
@@ -531,7 +504,7 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     name: 'Estimate Sent (Email)',
     subject: 'Estimate {{document_number}} from {{workspace_name}}',
     bodyHtml:
-      '<p style="margin:0 0 12px;">Hello <strong>{{contact_name}}</strong>,</p><p style="margin:0 0 16px;">We have prepared estimate <strong>{{document_number}}</strong> for your review. You can toggle optional add-ons and approve digitally online.</p><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;background:#f7f6f3;border:1px solid #e9e7e2;border-radius:10px;"><tr><td style="padding:10px 14px;font-size:13px;color:#6b6760;">Estimate #</td><td align="right" style="padding:10px 14px;font-size:13px;font-weight:700;color:#1d1c1a;">{{document_number}}</td></tr><tr><td style="padding:10px 14px;font-size:13px;color:#6b6760;border-top:1px solid #eceae4;">Estimated Total</td><td align="right" style="padding:10px 14px;font-size:15px;font-weight:700;color:#1d1c1a;border-top:1px solid #eceae4;">{{amount_formatted}}</td></tr><tr><td style="padding:10px 14px;font-size:13px;color:#6b6760;border-top:1px solid #eceae4;">Valid Until</td><td align="right" style="padding:10px 14px;font-size:13px;font-weight:600;color:#1d1c1a;border-top:1px solid #eceae4;">{{due_date}}</td></tr></table><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">Review &amp; Accept Estimate</a></p>',
+      '<p style="margin:0 0 16px;">Hi {{contact_name}},</p><p style="margin:0 0 16px;">We have prepared estimate <strong>{{document_number}}</strong> for your review. You can toggle optional items and approve online.</p><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:20px 0;border-top:1px solid #eceef2;border-bottom:1px solid #eceef2;"><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;">Estimate</td><td align="right" style="padding:10px 0;font-size:13.5px;font-weight:600;color:#111827;">{{document_number}}</td></tr><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;border-top:1px solid #f3f4f6;">Estimated total</td><td align="right" style="padding:10px 0;font-size:14.5px;font-weight:700;color:#111827;border-top:1px solid #f3f4f6;">{{amount_formatted}}</td></tr><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;border-top:1px solid #f3f4f6;">Valid until</td><td align="right" style="padding:10px 0;font-size:13.5px;font-weight:500;color:#111827;border-top:1px solid #f3f4f6;">{{due_date}}</td></tr></table><p style="margin:22px 0 6px;"><a href="{{public_url}}" style="display:inline-block;padding:10px 20px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">Review &amp; accept estimate</a></p>',
     bodyText: 'Hello {{contact_name}}, review estimate {{document_number}} ({{amount_formatted}}): {{public_url}}',
     whatsappTemplateName: '',
     whatsappLanguage: 'en_US',
@@ -556,7 +529,7 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     name: 'Proposal Sent (Email)',
     subject: 'Proposal {{document_number}}: {{document_title}}',
     bodyHtml:
-      '<p style="margin:0 0 12px;">Hello <strong>{{contact_name}}</strong>,</p><p style="margin:0 0 16px;">Your interactive proposal <strong>{{document_title}}</strong> is ready. Explore deliverables, interactive pricing, and e-sign directly online.</p><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;background:#f7f6f3;border:1px solid #e9e7e2;border-radius:10px;"><tr><td style="padding:10px 14px;font-size:13px;color:#6b6760;">Proposal</td><td align="right" style="padding:10px 14px;font-size:13px;font-weight:700;color:#1d1c1a;">{{document_number}}</td></tr><tr><td style="padding:10px 14px;font-size:13px;color:#6b6760;border-top:1px solid #eceae4;">Proposed Investment</td><td align="right" style="padding:10px 14px;font-size:15px;font-weight:700;color:#1d1c1a;border-top:1px solid #eceae4;">{{amount_formatted}}</td></tr><tr><td style="padding:10px 14px;font-size:13px;color:#6b6760;border-top:1px solid #eceae4;">Expires On</td><td align="right" style="padding:10px 14px;font-size:13px;font-weight:600;color:#1d1c1a;border-top:1px solid #eceae4;">{{due_date}}</td></tr></table><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">Open Interactive Proposal</a></p>',
+      '<p style="margin:0 0 16px;">Hi {{contact_name}},</p><p style="margin:0 0 16px;">Your proposal <strong>{{document_title}}</strong> is ready. You can review deliverables, pricing, and sign directly online.</p><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:20px 0;border-top:1px solid #eceef2;border-bottom:1px solid #eceef2;"><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;">Proposal</td><td align="right" style="padding:10px 0;font-size:13.5px;font-weight:600;color:#111827;">{{document_number}}</td></tr><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;border-top:1px solid #f3f4f6;">Proposed investment</td><td align="right" style="padding:10px 0;font-size:14.5px;font-weight:700;color:#111827;border-top:1px solid #f3f4f6;">{{amount_formatted}}</td></tr><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;border-top:1px solid #f3f4f6;">Expires on</td><td align="right" style="padding:10px 0;font-size:13.5px;font-weight:500;color:#111827;border-top:1px solid #f3f4f6;">{{due_date}}</td></tr></table><p style="margin:22px 0 6px;"><a href="{{public_url}}" style="display:inline-block;padding:10px 20px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">Open proposal</a></p>',
     bodyText: 'Hello {{contact_name}}, open proposal {{document_number}} ({{document_title}}): {{public_url}}',
     whatsappTemplateName: '',
     whatsappLanguage: 'en_US',
@@ -581,7 +554,7 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     name: 'Credit Note Issued (Email)',
     subject: 'Credit Note {{document_number}} from {{workspace_name}}',
     bodyHtml:
-      '<p style="margin:0 0 12px;">Hello <strong>{{contact_name}}</strong>,</p><p style="margin:0 0 16px;">Credit note <strong>{{document_number}}</strong> for <strong>{{amount_formatted}}</strong> has been credited to your account with {{workspace_name}}.</p><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">View Credit Note</a></p>',
+      '<p style="margin:0 0 16px;">Hi {{contact_name}},</p><p style="margin:0 0 16px;">Credit note <strong>{{document_number}}</strong> for <strong>{{amount_formatted}}</strong> has been credited to your account with {{workspace_name}}.</p><p style="margin:22px 0 6px;"><a href="{{public_url}}" style="display:inline-block;padding:10px 20px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">View credit note</a></p>',
     bodyText: 'Credit note {{document_number}} ({{amount_formatted}}) issued by {{workspace_name}}: {{public_url}}',
     whatsappTemplateName: '',
     whatsappLanguage: 'en_US',
@@ -606,7 +579,7 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     name: 'Contract Ready for E-Signature (Email)',
     subject: 'Action Required: Sign contract {{document_number}} — {{document_title}}',
     bodyHtml:
-      '<p style="margin:0 0 12px;">Hello <strong>{{contact_name}}</strong>,</p><p style="margin:0 0 16px;">Agreement <strong>{{document_title}}</strong> ({{document_number}}) is ready for your legal review and electronic signature.</p><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;background:#f7f6f3;border:1px solid #e9e7e2;border-radius:10px;"><tr><td style="padding:10px 14px;font-size:13px;color:#6b6760;">Contract #</td><td align="right" style="padding:10px 14px;font-size:13px;font-weight:700;color:#1d1c1a;">{{document_number}}</td></tr><tr><td style="padding:10px 14px;font-size:13px;color:#6b6760;border-top:1px solid #eceae4;">Title</td><td align="right" style="padding:10px 14px;font-size:13px;font-weight:600;color:#1d1c1a;border-top:1px solid #eceae4;">{{document_title}}</td></tr></table><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">Review &amp; Sign Contract</a></p>',
+      '<p style="margin:0 0 16px;">Hi {{contact_name}},</p><p style="margin:0 0 16px;">Agreement <strong>{{document_title}}</strong> ({{document_number}}) is ready for your review and electronic signature.</p><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:20px 0;border-top:1px solid #eceef2;border-bottom:1px solid #eceef2;"><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;">Contract</td><td align="right" style="padding:10px 0;font-size:13.5px;font-weight:600;color:#111827;">{{document_number}}</td></tr><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;border-top:1px solid #f3f4f6;">Title</td><td align="right" style="padding:10px 0;font-size:13.5px;font-weight:500;color:#111827;border-top:1px solid #f3f4f6;">{{document_title}}</td></tr></table><p style="margin:22px 0 6px;"><a href="{{public_url}}" style="display:inline-block;padding:10px 20px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">Review &amp; sign contract</a></p>',
     bodyText: 'Contract {{document_number}} ("{{document_title}}") is ready for signature: {{public_url}}',
     whatsappTemplateName: '',
     whatsappLanguage: 'en_US',
@@ -631,7 +604,7 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     name: 'Payment Receipt (Email)',
     subject: 'Payment Receipt {{receipt_number}} — {{amount_formatted}} received',
     bodyHtml:
-      '<p style="margin:0 0 12px;">Hello <strong>{{contact_name}}</strong>,</p><p style="margin:0 0 16px;">Thank you for your payment! Your transaction has been verified and applied to invoice <strong>{{document_number}}</strong>.</p><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;background:#e8f5ee;border:1px solid #c3e6d2;border-radius:10px;"><tr><td style="padding:10px 14px;font-size:13px;color:#1e6b43;">Receipt Number</td><td align="right" style="padding:10px 14px;font-size:13px;font-weight:700;color:#1e6b43;">{{receipt_number}}</td></tr><tr><td style="padding:10px 14px;font-size:13px;color:#1e6b43;border-top:1px solid #d1ecdd;">Amount Paid</td><td align="right" style="padding:10px 14px;font-size:15px;font-weight:700;color:#1e6b43;border-top:1px solid #d1ecdd;">{{amount_formatted}}</td></tr><tr><td style="padding:10px 14px;font-size:13px;color:#1e6b43;border-top:1px solid #d1ecdd;">Remaining Balance</td><td align="right" style="padding:10px 14px;font-size:13px;font-weight:600;color:#1e6b43;border-top:1px solid #d1ecdd;">{{balance_due_formatted}}</td></tr></table><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#25754b;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">View Invoice &amp; Receipt</a></p>',
+      '<p style="margin:0 0 16px;">Hi {{contact_name}},</p><p style="margin:0 0 16px;">Thank you for your payment. Your transaction has been verified and applied to invoice <strong>{{document_number}}</strong>.</p><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:20px 0;border-top:1px solid #eceef2;border-bottom:1px solid #eceef2;"><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;">Receipt</td><td align="right" style="padding:10px 0;font-size:13.5px;font-weight:600;color:#111827;">{{receipt_number}}</td></tr><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;border-top:1px solid #f3f4f6;">Amount paid</td><td align="right" style="padding:10px 0;font-size:14.5px;font-weight:700;color:#1e6b43;border-top:1px solid #f3f4f6;">{{amount_formatted}}</td></tr><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;border-top:1px solid #f3f4f6;">Remaining balance</td><td align="right" style="padding:10px 0;font-size:13.5px;font-weight:500;color:#111827;border-top:1px solid #f3f4f6;">{{balance_due_formatted}}</td></tr></table><p style="margin:22px 0 6px;"><a href="{{public_url}}" style="display:inline-block;padding:10px 20px;background:#25754b;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">View invoice &amp; receipt</a></p>',
     bodyText: 'Payment receipt {{receipt_number}}: {{amount_formatted}} received for invoice {{document_number}}. View: {{public_url}}',
     whatsappTemplateName: '',
     whatsappLanguage: 'en_US',
@@ -656,7 +629,7 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     name: 'Support Ticket Received (Email)',
     subject: '[#{{ticket_number}}] {{ticket_subject}} — Support ticket received',
     bodyHtml:
-      '<p style="margin:0 0 12px;">Hello <strong>{{contact_name}}</strong>,</p><p style="margin:0 0 16px;">We have logged your support request and assigned it to our specialist queue. You can reply directly to this email or follow live updates in the Client Portal.</p><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0;background:#f7f6f3;border:1px solid #e9e7e2;border-radius:10px;"><tr><td style="padding:10px 14px;font-size:13px;color:#6b6760;">Ticket Number</td><td align="right" style="padding:10px 14px;font-size:13px;font-weight:700;color:#1d1c1a;">#{{ticket_number}}</td></tr><tr><td style="padding:10px 14px;font-size:13px;color:#6b6760;border-top:1px solid #eceae4;">Subject</td><td align="right" style="padding:10px 14px;font-size:13px;font-weight:600;color:#1d1c1a;border-top:1px solid #eceae4;">{{ticket_subject}}</td></tr><tr><td style="padding:10px 14px;font-size:13px;color:#6b6760;border-top:1px solid #eceae4;">SLA Tier</td><td align="right" style="padding:10px 14px;font-size:13px;font-weight:600;color:#1d1c1a;border-top:1px solid #eceae4;">{{sla_tier}}</td></tr></table><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">Track Ticket in Portal</a></p>',
+      '<p style="margin:0 0 16px;">Hi {{contact_name}},</p><p style="margin:0 0 16px;">We have logged your support request and assigned it to our team. You can reply directly to this email or follow live updates in the Client Portal.</p><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:20px 0;border-top:1px solid #eceef2;border-bottom:1px solid #eceef2;"><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;">Ticket</td><td align="right" style="padding:10px 0;font-size:13.5px;font-weight:600;color:#111827;">#{{ticket_number}}</td></tr><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;border-top:1px solid #f3f4f6;">Subject</td><td align="right" style="padding:10px 0;font-size:13.5px;font-weight:500;color:#111827;border-top:1px solid #f3f4f6;">{{ticket_subject}}</td></tr><tr><td style="padding:10px 0;font-size:13.5px;color:#6b7280;border-top:1px solid #f3f4f6;">SLA tier</td><td align="right" style="padding:10px 0;font-size:13.5px;font-weight:500;color:#111827;border-top:1px solid #f3f4f6;">{{sla_tier}}</td></tr></table><p style="margin:22px 0 6px;"><a href="{{public_url}}" style="display:inline-block;padding:10px 20px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">Track ticket in portal</a></p>',
     bodyText: 'Ticket #{{ticket_number}} ("{{ticket_subject}}") received under SLA {{sla_tier}}. Reply to this email to add updates.',
     whatsappTemplateName: '',
     whatsappLanguage: 'en_US',
@@ -669,7 +642,7 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     name: 'Support Ticket Reply (Email)',
     subject: 'Re: [#{{ticket_number}}] {{ticket_subject}}',
     bodyHtml:
-      '<p style="margin:0 0 12px;">Hello <strong>{{contact_name}}</strong>,</p><p style="margin:0 0 14px;">There is a new response on support ticket <strong>#{{ticket_number}}</strong> (<em>{{ticket_subject}}</em>):</p><div style="margin:16px 0;padding:14px 16px;background:#f7f6f3;border-left:4px solid #4b5bd6;border-radius:0 8px 8px 0;color:#2c2a27;font-size:14px;line-height:1.6;">{{reply_body}}</div><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">Reply in Client Portal</a></p>',
+      '<p style="margin:0 0 16px;">Hi {{contact_name}},</p><p style="margin:0 0 14px;">There is a new response on support ticket <strong>#{{ticket_number}}</strong> (<em>{{ticket_subject}}</em>):</p><div style="margin:16px 0;padding:12px 16px;border-left:2px solid #d4d4d8;color:#1f2328;font-size:14.5px;line-height:1.65;">{{reply_body}}</div><p style="margin:22px 0 6px;"><a href="{{public_url}}" style="display:inline-block;padding:10px 20px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">Reply in client portal</a></p>',
     bodyText: 'Update on ticket #{{ticket_number}}: {{reply_body}} — {{public_url}}',
     whatsappTemplateName: '',
     whatsappLanguage: 'en_US',
@@ -682,7 +655,7 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     name: 'Ticket SLA Breach Alert (Email)',
     subject: '[SLA ALERT] Ticket #{{ticket_number}} breached SLA ({{sla_tier}})',
     bodyHtml:
-      '<p style="margin:0 0 12px;">Hello Team,</p><p style="margin:0 0 16px;">Support ticket <strong>#{{ticket_number}}</strong> (<em>{{ticket_subject}}</em>) for <strong>{{customer_name}}</strong> has breached its <strong>{{sla_tier}}</strong> SLA deadline ({{sla_due_at}}). Immediate escalation is required.</p><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#b23c30;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">Open Ticket Immediately</a></p>',
+      '<p style="margin:0 0 16px;">Hi Team,</p><p style="margin:0 0 16px;">Support ticket <strong>#{{ticket_number}}</strong> (<em>{{ticket_subject}}</em>) for <strong>{{customer_name}}</strong> has breached its <strong>{{sla_tier}}</strong> SLA deadline ({{sla_due_at}}). Immediate attention is required.</p><p style="margin:22px 0 6px;"><a href="{{public_url}}" style="display:inline-block;padding:10px 20px;background:#b23c30;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">Open ticket</a></p>',
     bodyText: 'SLA ALERT: Ticket #{{ticket_number}} ({{ticket_subject}}) breached {{sla_tier}} SLA ({{sla_due_at}}): {{public_url}}',
     whatsappTemplateName: '',
     whatsappLanguage: 'en_US',
@@ -695,7 +668,7 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     name: 'Client Portal Magic Sign-In Link (Email)',
     subject: 'Your sign-in link for {{workspace_name}} Client Portal',
     bodyHtml:
-      '<p style="margin:0 0 12px;">Hello <strong>{{contact_name}}</strong>,</p><p style="margin:0 0 16px;">Use the secure one-time sign-in button below to access your <strong>{{workspace_name}}</strong> Client Portal. This link expires in 30 minutes.</p><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">Sign in to Client Portal</a></p><p style="margin:12px 0 0;font-size:12px;color:#8c8880;">If you did not request this link, you can safely ignore this email.</p>',
+      '<p style="margin:0 0 16px;">Hi {{contact_name}},</p><p style="margin:0 0 16px;">Use the one-time sign-in button below to access your <strong>{{workspace_name}}</strong> Client Portal. This link expires in 30 minutes.</p><p style="margin:22px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:10px 20px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">Sign in to client portal</a></p><p style="margin:12px 0 0;font-size:12.5px;color:#71717a;">If you did not request this link, you can safely ignore this email.</p>',
     bodyText: 'Sign in to {{workspace_name}} Client Portal: {{public_url}}',
     whatsappTemplateName: '',
     whatsappLanguage: 'en_US',
@@ -708,7 +681,7 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     name: 'Expense Approved Notification (Email)',
     subject: 'Expense Approved: {{document_title}} ({{amount_formatted}})',
     bodyHtml:
-      '<p style="margin:0 0 12px;">Hello <strong>{{contact_name}}</strong>,</p><p style="margin:0 0 16px;">Your expense submission <strong>{{document_title}}</strong> for <strong>{{amount_formatted}}</strong> has been approved.</p><p style="margin:20px 0 8px;"><a href="{{public_url}}" style="display:inline-block;padding:12px 24px;background:#25754b;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">View Expense Record</a></p>',
+      '<p style="margin:0 0 16px;">Hi {{contact_name}},</p><p style="margin:0 0 16px;">Your expense submission <strong>{{document_title}}</strong> for <strong>{{amount_formatted}}</strong> has been approved.</p><p style="margin:22px 0 6px;"><a href="{{public_url}}" style="display:inline-block;padding:10px 20px;background:#25754b;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">View expense record</a></p>',
     bodyText: 'Your expense "{{document_title}}" ({{amount_formatted}}) has been approved: {{public_url}}',
     whatsappTemplateName: '',
     whatsappLanguage: 'en_US',
@@ -739,7 +712,12 @@ export const createTicketDepartmentSchema = z.object({
   fromName: z.string().trim().max(120).optional().default(''),
   replyToEmail: z.string().trim().email('Valid reply-to email required').or(z.literal('')).optional().default(''),
   description: z.string().max(400).optional().default(''),
-  color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional().default('#4b5bd6'),
+  color: z
+    .string()
+    .trim()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .optional()
+    .default('#4b5bd6'),
   defaultPriority: z.enum(['low', 'medium', 'high', 'urgent']).optional().default('medium'),
   autoAssignMode: z.enum(DEPARTMENT_AUTO_ASSIGN_MODES).optional().default('none'),
   defaultAssigneeId: z.string().uuid().nullable().optional(),

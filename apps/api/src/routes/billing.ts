@@ -44,6 +44,8 @@ import type { Env } from '../config/env.js';
 import { createRequireAuth, requireAnyPermission, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import { BillingError, type BillingStore } from '../services/billing-store.js';
+import { buildCustomerEmailMap, customerMatchesEmail, customerSearchTokens } from '../lib/customer-search.js';
+import type { CrmStore } from '../services/crm-store.js';
 import type { NotificationService } from '../services/notification-service.js';
 import type { PaymentService } from '../services/payment-service.js';
 import type { PdfService } from '../services/pdf-service.js';
@@ -303,6 +305,7 @@ export function createBillingRoutes(
   webhookDispatcher?: WebhookDispatcher,
   storageService?: StorageService,
   statementService?: StatementService,
+  crmStore?: CrmStore,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
@@ -526,11 +529,7 @@ export function createBillingRoutes(
       .trim()
       .max(500_000)
       .refine(
-        val =>
-          val === '' ||
-          val.startsWith('/api/v1/public/branding/') ||
-          /^https:\/\//i.test(val) ||
-          /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(val),
+        val => val === '' || val.startsWith('/api/v1/public/branding/') || /^https:\/\//i.test(val) || /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(val),
         'Logo URL must be a workspace asset, HTTPS URL, or PNG/JPEG/WebP data URI',
       )
       .nullable()
@@ -686,13 +685,20 @@ export function createBillingRoutes(
 
   router.get('/invoices', requirePermission('invoices:read'), async c => {
     const { workspace } = c.get('auth');
-    const all = await billingStore.listInvoices(workspace.id, {
-      customerId: c.req.query('customerId') || undefined,
-      projectId: c.req.query('projectId') || undefined,
-      status: c.req.query('status') || undefined,
-    });
+    const q = (c.req.query('q') || c.req.query('search') || '').trim();
+    const emailFilter = (c.req.query('email') || '').trim().toLowerCase();
+    const needEmailMap = Boolean(q || emailFilter);
+    const [allInvoices, custEmailMap] = await Promise.all([
+      billingStore.listInvoices(workspace.id, {
+        customerId: c.req.query('customerId') || undefined,
+        projectId: c.req.query('projectId') || undefined,
+        status: c.req.query('status') || undefined,
+      }),
+      needEmailMap ? buildCustomerEmailMap(crmStore, workspace.id) : Promise.resolve(new Map()),
+    ]);
+    const all = emailFilter ? allInvoices.filter(i => customerMatchesEmail(custEmailMap.get(i.customerId), emailFilter)) : allInvoices;
     const { items, meta } = applyListQuery(all, parseListQuery(c), {
-      searchFields: i => [i.invoiceNumber, i.customerName, i.status, i.currency, i.notes],
+      searchFields: i => [i.invoiceNumber, i.customerName, i.status, i.currency, i.notes, ...customerSearchTokens(custEmailMap, i.customerId)],
       sortAccessors: {
         issueDate: i => i.issueDate,
         dueDate: i => i.dueDate,
@@ -717,12 +723,7 @@ export function createBillingRoutes(
       billingStore.listCreditNotes(workspace.id, { customerId: invoice.customerId }),
     ]);
     const availableCreditNotes = custCreditNotes
-      .filter(
-        cn =>
-          cn.currency === invoice.currency &&
-          cn.remainingMinor > 0 &&
-          (cn.status === 'open' || cn.status === 'partially_applied'),
-      )
+      .filter(cn => cn.currency === invoice.currency && cn.remainingMinor > 0 && (cn.status === 'open' || cn.status === 'partially_applied'))
       .map(cn => ({
         id: cn.id,
         creditNoteNumber: cn.creditNoteNumber,
@@ -995,12 +996,19 @@ export function createBillingRoutes(
 
   router.get('/estimates', requirePermission('estimates:read'), async c => {
     const { workspace } = c.get('auth');
-    const all = await billingStore.listEstimates(workspace.id, {
-      customerId: c.req.query('customerId') || undefined,
-      status: c.req.query('status') || undefined,
-    });
+    const q = (c.req.query('q') || c.req.query('search') || '').trim();
+    const emailFilter = (c.req.query('email') || '').trim().toLowerCase();
+    const needEmailMap = Boolean(q || emailFilter);
+    const [allEstimates, custEmailMap] = await Promise.all([
+      billingStore.listEstimates(workspace.id, {
+        customerId: c.req.query('customerId') || undefined,
+        status: c.req.query('status') || undefined,
+      }),
+      needEmailMap ? buildCustomerEmailMap(crmStore, workspace.id) : Promise.resolve(new Map()),
+    ]);
+    const all = emailFilter ? allEstimates.filter(e => customerMatchesEmail(custEmailMap.get(e.customerId), emailFilter)) : allEstimates;
     const { items, meta } = applyListQuery(all, parseListQuery(c), {
-      searchFields: e => [e.estimateNumber, e.customerName, e.status, e.notes],
+      searchFields: e => [e.estimateNumber, e.customerName, e.status, e.notes, ...customerSearchTokens(custEmailMap, e.customerId)],
       sortAccessors: {
         issueDate: e => e.issueDate,
         expiryDate: e => e.expiryDate,
@@ -1178,12 +1186,19 @@ export function createBillingRoutes(
 
   router.get('/credit-notes', requirePermission('credit_notes:read'), async c => {
     const { workspace } = c.get('auth');
-    const all = await billingStore.listCreditNotes(workspace.id, {
-      customerId: c.req.query('customerId') || undefined,
-      status: c.req.query('status') || undefined,
-    });
+    const q = (c.req.query('q') || c.req.query('search') || '').trim();
+    const emailFilter = (c.req.query('email') || '').trim().toLowerCase();
+    const needEmailMap = Boolean(q || emailFilter);
+    const [allCn, custEmailMap] = await Promise.all([
+      billingStore.listCreditNotes(workspace.id, {
+        customerId: c.req.query('customerId') || undefined,
+        status: c.req.query('status') || undefined,
+      }),
+      needEmailMap ? buildCustomerEmailMap(crmStore, workspace.id) : Promise.resolve(new Map()),
+    ]);
+    const all = emailFilter ? allCn.filter(cn => customerMatchesEmail(custEmailMap.get(cn.customerId), emailFilter)) : allCn;
     const { items, meta } = applyListQuery(all, parseListQuery(c), {
-      searchFields: cn => [cn.creditNoteNumber, cn.customerName, cn.status, cn.notes],
+      searchFields: cn => [cn.creditNoteNumber, cn.customerName, cn.status, cn.notes, ...customerSearchTokens(custEmailMap, cn.customerId)],
       sortAccessors: {
         issueDate: cn => cn.issueDate,
         totalMinor: cn => cn.totalMinor,

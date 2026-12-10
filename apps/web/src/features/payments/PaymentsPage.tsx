@@ -151,15 +151,7 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
   );
 }
 
-export function LumpSumPaymentModal({
-  invoices,
-  defaultCustomerId,
-  onClose,
-}: {
-  invoices: InvoiceDto[];
-  defaultCustomerId?: string;
-  onClose: () => void;
-}) {
+export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { invoices: InvoiceDto[]; defaultCustomerId?: string; onClose: () => void }) {
   const customersQuery = useCustomers();
   const customers = customersQuery.data?.customers ?? [];
   const payable = invoices.filter(i => i.status !== 'void' && i.balanceDueMinor > 0);
@@ -174,9 +166,7 @@ export function LumpSumPaymentModal({
   const selectedCustObj = customers.find(c => c.id === customerId);
   const [currency, setCurrency] = useState(() => currenciesForCustomer[0] || selectedCustObj?.currency || 'NGN');
 
-  const activeCurrency = currenciesForCustomer.includes(currency)
-    ? currency
-    : currenciesForCustomer[0] || selectedCustObj?.currency || 'NGN';
+  const activeCurrency = currenciesForCustomer.includes(currency) ? currency : currenciesForCustomer[0] || selectedCustObj?.currency || 'NGN';
   const openInvoices = customerOpenAll.filter(i => i.currency === activeCurrency);
 
   const offlineQuery = useOfflinePaymentMethods(activeCurrency);
@@ -284,9 +274,19 @@ export function LumpSumPaymentModal({
                   required
                 />
                 {currenciesForCustomer.length > 1 && (
-                  <select className="input" style={{ width: 84 }} value={activeCurrency} onChange={e => { setCurrency(e.target.value); setAllocMajors({}); }}>
+                  <select
+                    className="input"
+                    style={{ width: 84 }}
+                    value={activeCurrency}
+                    onChange={e => {
+                      setCurrency(e.target.value);
+                      setAllocMajors({});
+                    }}
+                  >
                     {currenciesForCustomer.map(c => (
-                      <option key={c} value={c}>{c}</option>
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
                     ))}
                   </select>
                 )}
@@ -312,7 +312,9 @@ export function LumpSumPaymentModal({
                 <select className="input" value={offlineMethodId} onChange={e => setOfflineMethodId(e.target.value)}>
                   <option value="">Unspecified account</option>
                   {(offlineQuery.data?.methods ?? []).map(m => (
-                    <option key={m.id} value={m.id}>{m.name} ({m.currency})</option>
+                    <option key={m.id} value={m.id}>
+                      {m.name} ({m.currency})
+                    </option>
                   ))}
                 </select>
               </div>
@@ -341,8 +343,7 @@ export function LumpSumPaymentModal({
                 {openInvoices.map(inv => (
                   <div key={inv.id} className="row" style={{ gap: 8, fontSize: 12.5, alignItems: 'center' }}>
                     <div className="grow" style={{ minWidth: 0 }}>
-                      <strong style={{ fontFamily: 'var(--font-mono)' }}>{inv.invoiceNumber}</strong>{' '}
-                      <span className="muted">Due {inv.dueDate}</span> · Balance{' '}
+                      <strong style={{ fontFamily: 'var(--font-mono)' }}>{inv.invoiceNumber}</strong> <span className="muted">Due {inv.dueDate}</span> · Balance{' '}
                       <strong>{formatMoney(inv.balanceDueMinor, inv.currency)}</strong>
                     </div>
                     <input
@@ -365,9 +366,15 @@ export function LumpSumPaymentModal({
           {/* Live Allocation Breakdown */}
           <div className="panel" style={{ padding: '10px 12px', fontSize: 12.5 }}>
             <div className="row" style={{ gap: 16, flexWrap: 'wrap' }}>
-              <span>Received: <strong>{formatMoney(totalMinor, activeCurrency)}</strong></span>
-              <span>Allocated: <strong style={{ color: overAllocated ? 'var(--red)' : 'var(--green)' }}>{formatMoney(totalAllocatedMinor, activeCurrency)}</strong></span>
-              <span>Excess / Overpayment: <strong>{formatMoney(excessMinor, activeCurrency)}</strong></span>
+              <span>
+                Received: <strong>{formatMoney(totalMinor, activeCurrency)}</strong>
+              </span>
+              <span>
+                Allocated: <strong style={{ color: overAllocated ? 'var(--red)' : 'var(--green)' }}>{formatMoney(totalAllocatedMinor, activeCurrency)}</strong>
+              </span>
+              <span>
+                Excess / Overpayment: <strong>{formatMoney(excessMinor, activeCurrency)}</strong>
+              </span>
             </div>
             {overAllocated && (
               <div style={{ color: 'var(--red)', fontSize: 12, marginTop: 4 }}>
@@ -375,11 +382,7 @@ export function LumpSumPaymentModal({
               </div>
             )}
             <label className="row" style={{ gap: 6, marginTop: 8, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={createCreditForOverpayment}
-                onChange={e => setCreateCreditForOverpayment(e.target.checked)}
-              />
+              <input type="checkbox" checked={createCreditForOverpayment} onChange={e => setCreateCreditForOverpayment(e.target.checked)} />
               <span>Auto-create open Credit Note for unallocated excess ({formatMoney(excessMinor, activeCurrency)})</span>
             </label>
           </div>
@@ -788,7 +791,7 @@ export function PaymentsPage({ data }: { data: WorkspaceBootstrapPayload }) {
         <input
           className="input"
           style={{ width: 190, height: 30, fontSize: 12.5 }}
-          placeholder="Search receipt, ref, client…"
+          placeholder="Search receipt, ref, client, or email…"
           value={searchText}
           onChange={e => {
             setSearchText(e.target.value);

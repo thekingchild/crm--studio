@@ -73,6 +73,7 @@ export interface CrmStore {
   createCustomerGroup(workspaceId: string, input: { name: string; color: string; description: string }): Promise<CustomerGroupDto>;
 
   listCustomers(workspaceId: string): Promise<CustomerDto[]>;
+  findCustomersByEmail(workspaceId: string, emailQuery: string): Promise<CustomerDto[]>;
   getCustomer360(workspaceId: string, customerId: string): Promise<Customer360Payload | null>;
   createCustomer(workspaceId: string, actorId: string, input: Partial<CustomerDto> & { companyName: string }): Promise<CustomerDto>;
   updateCustomer(workspaceId: string, customerId: string, patch: Partial<CustomerDto>): Promise<CustomerDto | null>;
@@ -274,22 +275,9 @@ export interface CrmStore {
       customFields: Record<string, unknown>;
     }>,
   ): Promise<ExpenseDto | null>;
-  updateExpenseStatus(
-    workspaceId: string,
-    expenseId: string,
-    actorId: string,
-    status: ExpenseStatus,
-    rejectionReason?: string,
-  ): Promise<ExpenseDto | null>;
-  attachExpenseReceipt(
-    workspaceId: string,
-    expenseId: string,
-    receipt: { fileName: string; storageKey: string; mimeType: string },
-  ): Promise<ExpenseDto | null>;
-  getExpenseReceiptMeta(
-    workspaceId: string,
-    expenseId: string,
-  ): Promise<{ fileName: string; storageKey: string; mimeType: string } | null>;
+  updateExpenseStatus(workspaceId: string, expenseId: string, actorId: string, status: ExpenseStatus, rejectionReason?: string): Promise<ExpenseDto | null>;
+  attachExpenseReceipt(workspaceId: string, expenseId: string, receipt: { fileName: string; storageKey: string; mimeType: string }): Promise<ExpenseDto | null>;
+  getExpenseReceiptMeta(workspaceId: string, expenseId: string): Promise<{ fileName: string; storageKey: string; mimeType: string } | null>;
   deleteExpense(workspaceId: string, expenseId: string): Promise<boolean>;
 
   getProjectFinancials(workspaceId: string, projectId: string): Promise<ProjectFinancialSummaryDto | null>;
@@ -419,24 +407,77 @@ export class DrizzleCrmStore implements CrmStore {
   async listCustomers(workspaceId: string): Promise<CustomerDto[]> {
     const [custRows, contactRows, projRows] = await Promise.all([
       this.db.select().from(customers).where(eq(customers.workspaceId, workspaceId)).orderBy(desc(customers.createdAt)),
-      this.db.select({ customerId: contacts.customerId }).from(contacts).where(eq(contacts.workspaceId, workspaceId)),
+      this.db
+        .select({
+          customerId: contacts.customerId,
+          email: contacts.email,
+          firstName: contacts.firstName,
+          lastName: contacts.lastName,
+        })
+        .from(contacts)
+        .where(eq(contacts.workspaceId, workspaceId)),
       this.db.select({ customerId: projects.customerId }).from(projects).where(eq(projects.workspaceId, workspaceId)),
     ]);
 
     const cCounts = new Map<string, number>();
-    for (const c of contactRows) cCounts.set(c.customerId, (cCounts.get(c.customerId) ?? 0) + 1);
+    const cEmails = new Map<string, Set<string>>();
+    const cNames = new Map<string, Set<string>>();
+    for (const c of contactRows) {
+      cCounts.set(c.customerId, (cCounts.get(c.customerId) ?? 0) + 1);
+      const em = (c.email || '').trim().toLowerCase();
+      if (em) {
+        let set = cEmails.get(c.customerId);
+        if (!set) {
+          set = new Set();
+          cEmails.set(c.customerId, set);
+        }
+        set.add(em);
+      }
+      const fullName = `${c.firstName || ''} ${c.lastName || ''}`.trim();
+      if (fullName) {
+        let set = cNames.get(c.customerId);
+        if (!set) {
+          set = new Set();
+          cNames.set(c.customerId, set);
+        }
+        set.add(fullName);
+      }
+    }
     const pCounts = new Map<string, number>();
     for (const p of projRows) if (p.customerId) pCounts.set(p.customerId, (pCounts.get(p.customerId) ?? 0) + 1);
 
-    return custRows.map(c => this.mapCustomerRow(c, cCounts.get(c.id) ?? 0, pCounts.get(c.id) ?? 0));
+    return custRows.map(c =>
+      this.mapCustomerRow(c, cCounts.get(c.id) ?? 0, pCounts.get(c.id) ?? 0, Array.from(cEmails.get(c.id) ?? []), Array.from(cNames.get(c.id) ?? [])),
+    );
   }
 
-  private mapCustomerRow(c: typeof customers.$inferSelect, contactCount: number, projectCount: number): CustomerDto {
+  async findCustomersByEmail(workspaceId: string, emailQuery: string): Promise<CustomerDto[]> {
+    const needle = emailQuery.trim().toLowerCase();
+    if (!needle) return [];
+    const all = await this.listCustomers(workspaceId);
+    const exact: CustomerDto[] = [];
+    const partial: CustomerDto[] = [];
+    for (const c of all) {
+      const custEmail = (c.email || '').trim().toLowerCase();
+      const ctEmails = (c.contactEmails ?? []).map(e => e.trim().toLowerCase());
+      if (custEmail === needle || ctEmails.includes(needle)) {
+        exact.push(c);
+      } else if (custEmail.includes(needle) || ctEmails.some(e => e.includes(needle))) {
+        partial.push(c);
+      }
+    }
+    return [...exact, ...partial];
+  }
+
+  private mapCustomerRow(
+    c: typeof customers.$inferSelect,
+    contactCount: number,
+    projectCount: number,
+    contactEmails: string[] = [],
+    contactNames: string[] = [],
+  ): CustomerDto {
     const rawCf = (c.customFieldsJson ?? {}) as Record<string, unknown>;
-    const legacyJoined =
-      typeof rawCf.__joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawCf.__joinedDate)
-        ? rawCf.__joinedDate
-        : null;
+    const legacyJoined = typeof rawCf.__joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawCf.__joinedDate) ? rawCf.__joinedDate : null;
     const joinedDate = c.joinedDate ?? legacyJoined ?? c.createdAt.toISOString().slice(0, 10);
     const cf: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(rawCf)) {
@@ -462,6 +503,8 @@ export class DrizzleCrmStore implements CrmStore {
       customFields: cf,
       contactCount,
       projectCount,
+      contactEmails,
+      contactNames,
       createdAt: c.createdAt.toISOString(),
     };
   }
@@ -551,8 +594,7 @@ export class DrizzleCrmStore implements CrmStore {
   }
 
   async createCustomer(workspaceId: string, actorId: string, input: Partial<CustomerDto> & { companyName: string }): Promise<CustomerDto> {
-    const joinedDateVal =
-      typeof input.joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.joinedDate) ? input.joinedDate : null;
+    const joinedDateVal = typeof input.joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.joinedDate) ? input.joinedDate : null;
     const cleanCf: Record<string, unknown> = { ...(input.customFields ?? {}) };
     delete cleanCf.__joinedDate;
 
@@ -612,10 +654,7 @@ export class DrizzleCrmStore implements CrmStore {
     const joinedDatePatch =
       patch.joinedDate !== undefined
         ? {
-            joinedDate:
-              typeof patch.joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(patch.joinedDate)
-                ? patch.joinedDate
-                : null,
+            joinedDate: typeof patch.joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(patch.joinedDate) ? patch.joinedDate : null,
           }
         : {};
 
@@ -1832,13 +1871,7 @@ export class DrizzleCrmStore implements CrmStore {
     return updated ? this.mapExpenseRow(updated) : null;
   }
 
-  async updateExpenseStatus(
-    workspaceId: string,
-    expenseId: string,
-    actorId: string,
-    status: ExpenseStatus,
-    rejectionReason = '',
-  ): Promise<ExpenseDto | null> {
+  async updateExpenseStatus(workspaceId: string, expenseId: string, actorId: string, status: ExpenseStatus, rejectionReason = ''): Promise<ExpenseDto | null> {
     const [updated] = await this.db
       .update(expenses)
       .set({
@@ -1870,10 +1903,7 @@ export class DrizzleCrmStore implements CrmStore {
     return updated ? this.mapExpenseRow(updated) : null;
   }
 
-  async getExpenseReceiptMeta(
-    workspaceId: string,
-    expenseId: string,
-  ): Promise<{ fileName: string; storageKey: string; mimeType: string } | null> {
+  async getExpenseReceiptMeta(workspaceId: string, expenseId: string): Promise<{ fileName: string; storageKey: string; mimeType: string } | null> {
     const [e] = await this.db
       .select({ fileName: expenses.receiptFileName, storageKey: expenses.receiptStorageKey, mimeType: expenses.receiptMimeType })
       .from(expenses)
@@ -1911,13 +1941,21 @@ export class DrizzleCrmStore implements CrmStore {
   }
 
   async getCustomerById(workspaceId: string, customerId: string): Promise<CustomerDto | null> {
-    const [c] = await this.db
-      .select()
-      .from(customers)
-      .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
-      .limit(1);
+    const [[c], contactRows] = await Promise.all([
+      this.db
+        .select()
+        .from(customers)
+        .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
+        .limit(1),
+      this.db
+        .select({ email: contacts.email, firstName: contacts.firstName, lastName: contacts.lastName })
+        .from(contacts)
+        .where(and(eq(contacts.customerId, customerId), eq(contacts.workspaceId, workspaceId))),
+    ]);
     if (!c) return null;
-    return this.mapCustomerRow(c, 0, 0);
+    const contactEmails = Array.from(new Set(contactRows.map(ct => (ct.email || '').trim().toLowerCase()).filter(Boolean)));
+    const contactNames = Array.from(new Set(contactRows.map(ct => `${ct.firstName || ''} ${ct.lastName || ''}`.trim()).filter(Boolean)));
+    return this.mapCustomerRow(c, contactRows.length, 0, contactEmails, contactNames);
   }
 
   async markTimeEntriesBilled(workspaceId: string, entryIds: string[], invoiceId: string): Promise<TimeEntryDto[]> {
@@ -1991,11 +2029,36 @@ export class MemoryCrmStore implements CrmStore {
     const boot = await this.pmStore.getBootstrap(workspaceId, '');
     return this.custs
       .filter(c => c.workspaceId === workspaceId)
-      .map(({ workspaceId: _w, ...c }) => ({
-        ...c,
-        contactCount: this.contactsList.filter(ct => ct.customerId === c.id).length,
-        projectCount: boot.projects.filter(p => p.customerId === c.id).length,
-      }));
+      .map(({ workspaceId: _w, ...c }) => {
+        const cts = this.contactsList.filter(ct => ct.workspaceId === workspaceId && ct.customerId === c.id);
+        const contactEmails = Array.from(new Set(cts.map(ct => (ct.email || '').trim().toLowerCase()).filter(Boolean)));
+        const contactNames = Array.from(new Set(cts.map(ct => `${ct.firstName || ''} ${ct.lastName || ''}`.trim()).filter(Boolean)));
+        return {
+          ...c,
+          contactCount: cts.length,
+          projectCount: boot.projects.filter(p => p.customerId === c.id).length,
+          contactEmails,
+          contactNames,
+        };
+      });
+  }
+
+  async findCustomersByEmail(workspaceId: string, emailQuery: string): Promise<CustomerDto[]> {
+    const needle = emailQuery.trim().toLowerCase();
+    if (!needle) return [];
+    const all = await this.listCustomers(workspaceId);
+    const exact: CustomerDto[] = [];
+    const partial: CustomerDto[] = [];
+    for (const c of all) {
+      const custEmail = (c.email || '').trim().toLowerCase();
+      const ctEmails = (c.contactEmails ?? []).map(e => e.trim().toLowerCase());
+      if (custEmail === needle || ctEmails.includes(needle)) {
+        exact.push(c);
+      } else if (custEmail.includes(needle) || ctEmails.some(e => e.includes(needle))) {
+        partial.push(c);
+      }
+    }
+    return [...exact, ...partial];
   }
 
   async getCustomer360(workspaceId: string, customerId: string): Promise<Customer360Payload | null> {
@@ -2702,13 +2765,7 @@ export class MemoryCrmStore implements CrmStore {
     return this.stripMemExpense(e);
   }
 
-  async updateExpenseStatus(
-    workspaceId: string,
-    expenseId: string,
-    actorId: string,
-    status: ExpenseStatus,
-    rejectionReason = '',
-  ) {
+  async updateExpenseStatus(workspaceId: string, expenseId: string, actorId: string, status: ExpenseStatus, rejectionReason = '') {
     const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
     if (!e) return null;
     e.status = status;
@@ -2722,11 +2779,7 @@ export class MemoryCrmStore implements CrmStore {
     return this.stripMemExpense(e);
   }
 
-  async attachExpenseReceipt(
-    workspaceId: string,
-    expenseId: string,
-    receipt: { fileName: string; storageKey: string; mimeType: string },
-  ) {
+  async attachExpenseReceipt(workspaceId: string, expenseId: string, receipt: { fileName: string; storageKey: string; mimeType: string }) {
     const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
     if (!e) return null;
     e.receiptFileName = receipt.fileName;
@@ -2764,7 +2817,10 @@ export class MemoryCrmStore implements CrmStore {
     const found = this.custs.find(c => c.id === customerId && c.workspaceId === workspaceId);
     if (!found) return null;
     const { workspaceId: _w, ...dto } = found;
-    return dto;
+    const cts = this.contactsList.filter(ct => ct.workspaceId === workspaceId && ct.customerId === customerId);
+    const contactEmails = Array.from(new Set(cts.map(ct => (ct.email || '').trim().toLowerCase()).filter(Boolean)));
+    const contactNames = Array.from(new Set(cts.map(ct => `${ct.firstName || ''} ${ct.lastName || ''}`.trim()).filter(Boolean)));
+    return { ...dto, contactCount: cts.length, contactEmails, contactNames };
   }
 
   async markTimeEntriesBilled(workspaceId: string, entryIds: string[], invoiceId: string): Promise<TimeEntryDto[]> {

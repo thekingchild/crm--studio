@@ -14,6 +14,7 @@ import { createAuthRoutes } from './routes/auth.js';
 import { createAutomationRoutes, createCustomCodeRoutes, createPublicCustomCodeRoutes } from './routes/automations.js';
 import { createBackupRoutes, createFreshInstallRestoreRoutes } from './routes/backups.js';
 import { createBillingRoutes, createPublicBillingRoutes } from './routes/billing.js';
+import { createCampaignRoutes, createInternalCampaignRoutes, createPublicCampaignRoutes } from './routes/campaigns.js';
 import { createCrmRoutes, createPublicCrmRoutes } from './routes/crm.js';
 import { createDashboardRoutes } from './routes/dashboard.js';
 import { createDataTransferRoutes } from './routes/data-transfer.js';
@@ -38,6 +39,8 @@ import { DrizzleAuthStore, MemoryAuthStore, type AuthStore } from './services/au
 import { AutomationService, DrizzleAutomationStore, MemoryAutomationStore, type AutomationStore } from './services/automation-service.js';
 import { BackupService } from './services/backup-service.js';
 import { DrizzleBillingStore, MemoryBillingStore, type BillingStore } from './services/billing-store.js';
+import { CampaignService } from './services/campaign-service.js';
+import { DrizzleCampaignStore, MemoryCampaignStore, type CampaignStore } from './services/campaign-store.js';
 import { DrizzleCrmStore, MemoryCrmStore, type CrmStore } from './services/crm-store.js';
 import { DashboardService } from './services/dashboard-service.js';
 import { EmailTransportRegistry } from './services/email-providers.js';
@@ -67,11 +70,7 @@ import { StatementService } from './services/statement-service.js';
 import { createBullMqDispatchers, type HelpdeskQueueDispatcher } from './services/queue-producers.js';
 import { RealtimeEventBus } from './services/realtime-bus.js';
 import { ReportService } from './services/report-service.js';
-import {
-  SecurityAccessService,
-  type GoogleCodeExchangerFn,
-  type GoogleIdTokenVerifierFn,
-} from './services/security-access-service.js';
+import { SecurityAccessService, type GoogleCodeExchangerFn, type GoogleIdTokenVerifierFn } from './services/security-access-service.js';
 import { createStorageService, type StorageService } from './services/storage-service.js';
 import { WebhookDispatcher, type WebhookQueueDispatcher } from './services/webhook-dispatcher.js';
 import { MetaWhatsAppProvider, type WhatsAppProviderAdapter } from './services/whatsapp-provider.js';
@@ -84,6 +83,8 @@ export interface AppDependencies {
   pmStore?: PmStore;
   crmStore?: CrmStore;
   billingStore?: BillingStore;
+  campaignStore?: CampaignStore;
+  campaignService?: CampaignService;
   paymentRepo?: PaymentRepository;
   paymentGateways?: PaymentGatewayRegistry;
   paymentService?: PaymentService;
@@ -350,6 +351,7 @@ export function createApp(deps: AppDependencies) {
     deps.crmStore ?? (deps.db ? new DrizzleCrmStore(deps.db, pmStore, deps.env.ENCRYPTION_KEY) : new MemoryCrmStore(pmStore, deps.env.ENCRYPTION_KEY));
 
   const billingStore = deps.billingStore ?? (deps.db ? new DrizzleBillingStore(deps.db, crmStore, pmStore) : new MemoryBillingStore(crmStore, pmStore));
+  const campaignStore = deps.campaignStore ?? (deps.db ? new DrizzleCampaignStore(deps.db) : new MemoryCampaignStore());
   const fileStore = deps.fileStore ?? (deps.db ? new DrizzleFileStore(deps.db) : new MemoryFileStore());
   const pdfService = deps.pdfService ?? new PdfService(deps.env, deps.pdfRenderer, storageService);
   const paymentRepo = deps.paymentRepo ?? (deps.db ? new DrizzlePaymentRepository(deps.db) : new MemoryPaymentRepository());
@@ -360,6 +362,14 @@ export function createApp(deps: AppDependencies) {
     (deps.db ? new DrizzleEngagementStore(deps.db, billingStore, crmStore, pmStore) : new MemoryEngagementStore(billingStore, crmStore, pmStore));
   const notificationStore = deps.notificationStore ?? (deps.db ? new DrizzleNotificationStore(deps.db) : new MemoryNotificationStore());
   const emailTransports = deps.emailTransports ?? new EmailTransportRegistry();
+  const campaignService =
+    deps.campaignService ??
+    new CampaignService(campaignStore, deps.env, emailTransports, {
+      crmStore,
+      pmStore,
+      billingStore,
+      notificationStore,
+    });
   const whatsappProvider = deps.whatsappProvider ?? new MetaWhatsAppProvider();
   const notificationService =
     deps.notificationService ??
@@ -396,11 +406,8 @@ export function createApp(deps: AppDependencies) {
   const realtimeBus = deps.realtimeBus ?? new RealtimeEventBus();
   const portalService =
     deps.portalService ?? new PortalService(engagementStore, crmStore, pmStore, billingStore, paymentService, helpdeskStore, notificationService);
-  const backupService =
-    deps.backupService ?? new BackupService(deps.db, authStore, authService, storageService, deps.env.ENCRYPTION_KEY, webhookDispatcher);
-  const logRetentionService: LogRetentionService = deps.db
-    ? new DrizzleLogRetentionService(deps.db)
-    : new MemoryLogRetentionService(platformStore);
+  const backupService = deps.backupService ?? new BackupService(deps.db, authStore, authService, storageService, deps.env.ENCRYPTION_KEY, webhookDispatcher);
+  const logRetentionService: LogRetentionService = deps.db ? new DrizzleLogRetentionService(deps.db) : new MemoryLogRetentionService(platformStore);
   const securityService =
     deps.securityService ??
     new SecurityAccessService(
@@ -417,7 +424,7 @@ export function createApp(deps: AppDependencies) {
     );
   const dashboardService =
     deps.dashboardService ??
-    new DashboardService(billingStore, paymentService, crmStore, pmStore, engagementStore, helpdeskStore, securityService);
+    new DashboardService(billingStore, paymentService, crmStore, pmStore, engagementStore, helpdeskStore, securityService, campaignStore);
   const statementService = new StatementService(billingStore, paymentService, crmStore, pmStore);
   const migrationRepo = deps.migrationRepo ?? (deps.db ? new DrizzleMigrationRepository(deps.db) : new MemoryMigrationRepository());
   const migrationService =
@@ -486,6 +493,7 @@ export function createApp(deps: AppDependencies) {
       reportService,
       helpdeskStore,
       automationService,
+      campaignService,
     }),
   );
 
@@ -508,10 +516,12 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/public', createPublicBillingRoutes(billingStore, pdfService, deps.env, paymentService, webhookDispatcher, storageService));
   app.route('/api/v1/public', createPublicPaymentRoutes(paymentService, pdfService, deps.env, webhookDispatcher));
   app.route('/api/v1/public', createPublicFileRoutes(billingStore, fileStore, storageService, deps.env));
+  app.route('/api/v1/public', createPublicCampaignRoutes(campaignService));
   app.route('/api/v1/portal', createPortalRoutes(portalService, deps.env, securityService, platformStore, statementService, pdfService));
   app.route('/api/v1/auth', createPublicAuthAccessRoutes(securityService, deps.env));
   app.route('/api/v1/auth', createFreshInstallRestoreRoutes(authService, backupService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalLogRetentionRoutes(logRetentionService, deps.env.ENCRYPTION_KEY));
+  app.route('/api/v1/auth', createInternalCampaignRoutes(campaignService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createAuthRoutes(authService, deps.env, notificationService, securityService));
   app.route('/api/v1', createBackupRoutes(authService, backupService));
   app.route('/api/v1', createLogManagementRoutes(authService, logRetentionService, platformStore));
@@ -519,13 +529,28 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1', createMemberRoutes(authService, notificationService, deps.env));
   app.route('/api/v1', createPmRoutes(authService, pmStore, webhookDispatcher));
   app.route('/api/v1', createCrmRoutes(authService, crmStore, webhookDispatcher, storageService, billingStore, onAutomationEvent));
-  app.route('/api/v1', createBillingRoutes(authService, billingStore, pdfService, deps.env, paymentService, notificationService, webhookDispatcher, storageService, statementService));
-  app.route('/api/v1', createPaymentRoutes(authService, paymentService, pdfService, deps.env, notificationService, webhookDispatcher));
-  app.route('/api/v1', createEngagementRoutes(authService, engagementStore, pdfService, deps.env, notificationService, webhookDispatcher));
-  app.route('/api/v1', createNotificationRoutes(authService, notificationService));
   app.route(
     '/api/v1',
-    createHelpdeskRoutes(authService, helpdeskStore, notificationService, webhookDispatcher, onAutomationEvent, deps.helpdeskQueueDispatcher),
+    createBillingRoutes(
+      authService,
+      billingStore,
+      pdfService,
+      deps.env,
+      paymentService,
+      notificationService,
+      webhookDispatcher,
+      storageService,
+      statementService,
+      crmStore,
+    ),
+  );
+  app.route('/api/v1', createPaymentRoutes(authService, paymentService, pdfService, deps.env, notificationService, webhookDispatcher, crmStore));
+  app.route('/api/v1', createEngagementRoutes(authService, engagementStore, pdfService, deps.env, notificationService, webhookDispatcher, crmStore));
+  app.route('/api/v1', createNotificationRoutes(authService, notificationService));
+  app.route('/api/v1', createCampaignRoutes(authService, campaignService));
+  app.route(
+    '/api/v1',
+    createHelpdeskRoutes(authService, helpdeskStore, notificationService, webhookDispatcher, onAutomationEvent, deps.helpdeskQueueDispatcher, crmStore),
   );
   app.route('/api/v1', createAutomationRoutes(authService, automationService));
   app.route('/api/v1', createCustomCodeRoutes(authService, authStore, deps.env));

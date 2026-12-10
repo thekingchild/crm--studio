@@ -381,9 +381,7 @@ describe('CRM Studio Background Worker Execution', () => {
     expect(seenUids).toEqual(['101', '102', '103', '104']);
     expect((inserted.get(portalTicketReplies) ?? []).length).toBe(1);
     expect(((inserted.get(portalTickets) ?? [])[0] as { ticketNumber: string }).ticketNumber).toBe('TKT-00002');
-    expect(((inserted.get(portalTickets) ?? [])[1] as { ticketNumber: string; emailFrom: string }).emailFrom).toBe(
-      'brandnew.prospect@gmail.com',
-    );
+    expect(((inserted.get(portalTickets) ?? [])[1] as { ticketNumber: string; emailFrom: string }).emailFrom).toBe('brandnew.prospect@gmail.com');
   });
 
   it('delivers SMTP via nodemailer sender, blocks webhook SSRF & retries non-2xx, and refuses no-op Perfex migration jobs', async () => {
@@ -417,16 +415,10 @@ describe('CRM Studio Background Worker Execution', () => {
         },
       ],
     });
-    const smtpRes = await processEmailNotificationJob(
-      emailDb,
-      { workspaceId: 'ws-1', logId: 'log-smtp-1' },
-      'test-key',
-      fetch,
-      async opts => {
-        smtpCalls.push({ host: opts.host, to: opts.to, subject: opts.subject });
-        return { messageId: '<smtp-real-123@example.com>' };
-      },
-    );
+    const smtpRes = await processEmailNotificationJob(emailDb, { workspaceId: 'ws-1', logId: 'log-smtp-1' }, 'test-key', fetch, async opts => {
+      smtpCalls.push({ host: opts.host, to: opts.to, subject: opts.subject });
+      return { messageId: '<smtp-real-123@example.com>' };
+    });
     expect(smtpRes.status).toBe('sent');
     expect(smtpRes.providerMessageId).toBe('<smtp-real-123@example.com>');
     expect(smtpCalls).toEqual([{ host: 'smtp.example.com', to: 'client@acme.test', subject: 'Invoice Ready' }]);
@@ -465,9 +457,9 @@ describe('CRM Studio Background Worker Execution', () => {
     const { db: migDb, updated: migUpdated } = createMockDb({
       migrationJobs: [{ id: 'mig-1', workspaceId: 'ws-1', status: 'running' }],
     });
-    await expect(
-      processPerfexMigrationJob(migDb, { workspaceId: 'ws-1', jobId: 'mig-1', sourceType: 'sql_dump' }, 'http://api:4000'),
-    ).rejects.toThrow(/missing API credentials/i);
+    await expect(processPerfexMigrationJob(migDb, { workspaceId: 'ws-1', jobId: 'mig-1', sourceType: 'sql_dump' }, 'http://api:4000')).rejects.toThrow(
+      /missing API credentials/i,
+    );
     expect(migUpdated.get(migrationJobs)?.[0]).toMatchObject({ status: 'failed' });
 
     // 4. mailparser decodes RFC 2047 UTF-8 headers & quoted-printable UTF-8 cleanly
@@ -489,5 +481,69 @@ describe('CRM Studio Background Worker Execution', () => {
       await expect(assertSafeImapHost(unsafeHost)).rejects.toThrow(/SSRF_BLOCKED/);
     }
     await expect(assertSafeImapHost('93.184.216.34')).resolves.toBeUndefined();
+  });
+
+  it('allocates custom saved ticket numbering formats during IMAP email polling', async () => {
+    expect(extractTicketNumber('Re: [#SUP-ZENI-0042] Custom ticket reply')).toBe('SUP-ZENI-0042');
+    const { db, inserted, updated } = createMockDb({
+      emailPipingConfigs: [
+        {
+          id: 'pipe-2',
+          workspaceId: 'ws-2',
+          enabled: true,
+          imapEnabled: true,
+          imapHost: 'imap.zenith.test',
+          imapPort: 993,
+          imapSecure: true,
+          imapUser: 'help@zenith.test',
+          imapPasswordEnc: null,
+          defaultDepartmentId: 'dept-2',
+        },
+      ],
+      documentNumberingConfigs: [
+        {
+          id: 'num-tkt-2',
+          workspaceId: 'ws-2',
+          documentType: 'ticket',
+          mode: 'custom',
+          prefix: 'SUP-',
+          suffix: '-VIP',
+          padding: 4,
+          randomLength: 6,
+          customPattern: '{PREFIX}{CLIENT_CODE}-{SEQ:4}{SUFFIX}',
+          resetCycle: 'never',
+          nextSequence: 42,
+          lastResetPeriod: null,
+        },
+      ],
+      customers: [{ id: 'cust-z', workspaceId: 'ws-2', companyName: 'Zenith Labs', code: 'ZENI', email: 'ops@zenith.test' }],
+      contacts: [{ id: 'ct-z', workspaceId: 'ws-2', customerId: 'cust-z', email: 'ada@zenith.test' }],
+      ticketDepartments: [{ id: 'dept-2', workspaceId: 'ws-2', name: 'Support' }],
+    });
+
+    const fakeClient: ImapClient = {
+      async connect() {},
+      async listUnseen() {
+        return [
+          {
+            uid: '201',
+            fromEmail: 'ada@zenith.test',
+            fromName: 'Ada Ops',
+            subject: 'New support request',
+            messageId: '<msg-201@zenith.test>',
+            inReplyTo: null,
+            bodyText: 'Need help',
+            bodyHtml: '',
+          },
+        ];
+      },
+      async markSeen() {},
+      async logout() {},
+    };
+
+    const res = await processImapPipingJob(db, 'test-key', () => fakeClient);
+    expect(res.ticketsCreated).toBe(1);
+    expect(((inserted.get(portalTickets) ?? [])[0] as { ticketNumber: string }).ticketNumber).toBe('SUP-ZENI-0042-VIP');
+    expect((updated.get(documentNumberingConfigs) ?? [])[0]).toMatchObject({ nextSequence: 43 });
   });
 });

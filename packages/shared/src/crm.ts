@@ -48,11 +48,7 @@ export const EXPENSE_RECURRING_FREQUENCIES = ['weekly', 'monthly', 'quarterly', 
 export type ExpenseRecurringFrequency = (typeof EXPENSE_RECURRING_FREQUENCIES)[number];
 
 /** Computes net, tax, and gross minor units for an expense given a tax rate in basis points (e.g. 750 = 7.5%). */
-export function computeExpenseTax(
-  amountMinor: number,
-  taxRateBps = 0,
-  taxInclusive = false,
-): { netMinor: number; taxAmountMinor: number; totalMinor: number } {
+export function computeExpenseTax(amountMinor: number, taxRateBps = 0, taxInclusive = false): { netMinor: number; taxAmountMinor: number; totalMinor: number } {
   const amt = Math.max(0, Math.round(amountMinor));
   const bps = Math.max(0, Math.round(taxRateBps));
   if (bps === 0) return { netMinor: amt, taxAmountMinor: 0, totalMinor: amt };
@@ -343,6 +339,8 @@ export interface CustomerDto {
   customFields: Record<string, unknown>;
   contactCount: number;
   projectCount: number;
+  contactEmails?: string[];
+  contactNames?: string[];
   createdAt: string;
 }
 

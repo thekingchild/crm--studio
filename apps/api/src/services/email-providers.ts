@@ -17,6 +17,7 @@ export interface EmailSendRequest {
   bcc?: string[];
   inReplyTo?: string;
   references?: string;
+  headers?: Record<string, string>;
   to: string;
   subject: string;
   html: string;
@@ -63,6 +64,17 @@ function cleanEmailList(list?: string[]): string[] {
   return list.map(stripCrlf).filter(Boolean);
 }
 
+function cleanEmailHeaders(headers?: Record<string, string>): Record<string, string> | undefined {
+  if (!headers) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    const cleanKey = stripCrlf(k);
+    const cleanVal = stripCrlf(v);
+    if (cleanKey && cleanVal) out[cleanKey] = cleanVal;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function formatFromAddress(req: EmailSendRequest): string {
   const safeName = stripCrlf(req.fromName).replace(/"/g, '').trim();
   const safeEmail = stripCrlf(req.fromEmail);
@@ -76,6 +88,7 @@ function formatFromAddress(req: EmailSendRequest): string {
 export async function buildMimeMessage(req: EmailSendRequest): Promise<{ messageId: string; raw: Buffer }> {
   const cc = cleanEmailList(req.cc);
   const bcc = cleanEmailList(req.bcc);
+  const headers = cleanEmailHeaders(req.headers);
   const transporter = nodemailer.createTransport({
     streamTransport: true,
     buffer: true,
@@ -89,6 +102,7 @@ export async function buildMimeMessage(req: EmailSendRequest): Promise<{ message
     ...(req.replyTo ? { replyTo: stripCrlf(req.replyTo) } : {}),
     ...(req.inReplyTo ? { inReplyTo: stripCrlf(req.inReplyTo) } : {}),
     ...(req.references ? { references: stripCrlf(req.references) } : {}),
+    ...(headers ? { headers } : {}),
     subject: stripCrlf(req.subject),
     text: req.text || '',
     html: req.html || req.text || '',
@@ -129,6 +143,7 @@ export class SmtpEmailTransport implements EmailTransportAdapter {
 
     const cc = cleanEmailList(req.cc);
     const bcc = cleanEmailList(req.bcc);
+    const headers = cleanEmailHeaders(req.headers);
     const info = await transporter.sendMail({
       from: formatFromAddress(req),
       to: stripCrlf(req.to),
@@ -137,6 +152,7 @@ export class SmtpEmailTransport implements EmailTransportAdapter {
       ...(req.replyTo ? { replyTo: stripCrlf(req.replyTo) } : {}),
       ...(req.inReplyTo ? { inReplyTo: stripCrlf(req.inReplyTo) } : {}),
       ...(req.references ? { references: stripCrlf(req.references) } : {}),
+      ...(headers ? { headers } : {}),
       subject: stripCrlf(req.subject),
       text: req.text || '',
       html: req.html || req.text || '',
@@ -169,6 +185,7 @@ export class ResendEmailTransport implements EmailTransportAdapter {
 
     const cc = cleanEmailList(req.cc);
     const bcc = cleanEmailList(req.bcc);
+    const headers = cleanEmailHeaders(req.headers);
 
     if (this.fetchImpl) {
       const res = await this.fetchImpl('https://api.resend.com/emails', {
@@ -183,6 +200,7 @@ export class ResendEmailTransport implements EmailTransportAdapter {
           ...(cc.length ? { cc } : {}),
           ...(bcc.length ? { bcc } : {}),
           ...(req.replyTo ? { reply_to: stripCrlf(req.replyTo) } : {}),
+          ...(headers ? { headers } : {}),
           subject: stripCrlf(req.subject),
           html: req.html,
           text: req.text,
@@ -213,6 +231,7 @@ export class ResendEmailTransport implements EmailTransportAdapter {
       ...(cc.length ? { cc } : {}),
       ...(bcc.length ? { bcc } : {}),
       ...(req.replyTo ? { replyTo: stripCrlf(req.replyTo) } : {}),
+      ...(headers ? { headers } : {}),
       subject: stripCrlf(req.subject),
       html: req.html,
       text: req.text,
@@ -246,6 +265,7 @@ export class PostmarkEmailTransport implements EmailTransportAdapter {
 
     const cc = cleanEmailList(req.cc);
     const bcc = cleanEmailList(req.bcc);
+    const headers = cleanEmailHeaders(req.headers);
     const res = await this.fetchImpl('https://api.postmarkapp.com/email', {
       method: 'POST',
       headers: {
@@ -259,6 +279,7 @@ export class PostmarkEmailTransport implements EmailTransportAdapter {
         ...(cc.length ? { Cc: cc.join(', ') } : {}),
         ...(bcc.length ? { Bcc: bcc.join(', ') } : {}),
         ...(req.replyTo ? { ReplyTo: stripCrlf(req.replyTo) } : {}),
+        ...(headers ? { Headers: Object.entries(headers).map(([Name, Value]) => ({ Name, Value })) } : {}),
         Subject: stripCrlf(req.subject),
         HtmlBody: req.html,
         TextBody: req.text,

@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { buildCustomerEmailMap, customerMatchesEmail, customerSearchTokens } from '../lib/customer-search.js';
 import { applyListQuery, parseListQuery } from '../lib/pagination.js';
 import {
   acceptProposalSchema,
@@ -19,6 +20,7 @@ import {
 import type { Env } from '../config/env.js';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
+import type { CrmStore } from '../services/crm-store.js';
 import { EngagementError, type EngagementStore } from '../services/engagement-store.js';
 import type { NotificationService } from '../services/notification-service.js';
 import type { PdfService } from '../services/pdf-service.js';
@@ -43,6 +45,7 @@ export function createEngagementRoutes(
   env: Env,
   notificationService?: NotificationService,
   webhookDispatcher?: WebhookDispatcher,
+  crmStore?: CrmStore,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
@@ -85,12 +88,19 @@ export function createEngagementRoutes(
   // ---- 5.1 Proposals ----
   router.get('/proposals', requirePermission('proposals:read'), async c => {
     const auth = c.get('auth');
-    const all = await store.listProposals(auth.workspace.id, {
-      customerId: c.req.query('customerId') || undefined,
-      status: c.req.query('status') || undefined,
-    });
+    const q = (c.req.query('q') || c.req.query('search') || '').trim();
+    const emailFilter = (c.req.query('email') || '').trim().toLowerCase();
+    const needEmailMap = Boolean(q || emailFilter);
+    const [allProposals, custEmailMap] = await Promise.all([
+      store.listProposals(auth.workspace.id, {
+        customerId: c.req.query('customerId') || undefined,
+        status: c.req.query('status') || undefined,
+      }),
+      needEmailMap ? buildCustomerEmailMap(crmStore, auth.workspace.id) : Promise.resolve(new Map()),
+    ]);
+    const all = emailFilter ? allProposals.filter(p => customerMatchesEmail(custEmailMap.get(p.customerId), emailFilter)) : allProposals;
     const { items, meta } = applyListQuery(all, parseListQuery(c), {
-      searchFields: p => [p.proposalNumber, p.title, p.customerName, p.status],
+      searchFields: p => [p.proposalNumber, p.title, p.customerName, p.status, ...customerSearchTokens(custEmailMap, p.customerId)],
       sortAccessors: {
         issueDate: p => p.issueDate,
         totalMinor: p => p.totalMinor,
@@ -243,15 +253,27 @@ export function createEngagementRoutes(
   // ---- 5.2 Contracts ----
   router.get('/contracts', requirePermission('contracts:read'), async c => {
     const auth = c.get('auth');
-    const [all, renewalAlerts] = await Promise.all([
+    const q = (c.req.query('q') || c.req.query('search') || '').trim();
+    const emailFilter = (c.req.query('email') || '').trim().toLowerCase();
+    const needEmailMap = Boolean(q || emailFilter);
+    const [allContracts, renewalAlerts, custEmailMap] = await Promise.all([
       store.listContracts(auth.workspace.id, {
         customerId: c.req.query('customerId') || undefined,
         status: c.req.query('status') || undefined,
       }),
       store.listContractRenewalAlerts(auth.workspace.id),
+      needEmailMap ? buildCustomerEmailMap(crmStore, auth.workspace.id) : Promise.resolve(new Map()),
     ]);
+    const all = emailFilter ? allContracts.filter(ctr => customerMatchesEmail(custEmailMap.get(ctr.customerId), emailFilter)) : allContracts;
     const { items, meta } = applyListQuery(all, parseListQuery(c), {
-      searchFields: ctr => [ctr.contractNumber, ctr.title, ctr.customerName, ctr.contractType, ctr.status],
+      searchFields: ctr => [
+        ctr.contractNumber,
+        ctr.title,
+        ctr.customerName,
+        ctr.contractType,
+        ctr.status,
+        ...customerSearchTokens(custEmailMap, ctr.customerId),
+      ],
       sortAccessors: {
         startDate: ctr => ctr.startDate,
         endDate: ctr => ctr.endDate,

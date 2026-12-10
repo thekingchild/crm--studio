@@ -1,6 +1,7 @@
 export * from './auth.js';
 export * from './automations.js';
 export * from './billing.js';
+export * from './campaigns.js';
 export * from './zod-helpers.js';
 export * from './constants.js';
 export * from './crm.js';

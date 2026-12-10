@@ -544,7 +544,7 @@ export function CommandPalette({
           <input
             className="input grow"
             style={{ border: 'none', background: 'transparent', padding: 0 }}
-            placeholder="Search customers, invoices (INV-…), leads, tickets, projects, tasks…"
+            placeholder="Search customers, contact emails, invoices (INV-…), leads, tickets, projects…"
             value={q}
             onChange={e => setQ(e.target.value)}
             autoFocus

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
+import { customerMatchesEmail } from '../lib/customer-search.js';
 import { applyListQuery, parseListQuery } from '../lib/pagination.js';
 import {
   convertLeadSchema,
@@ -116,9 +117,24 @@ export function createCrmRoutes(
   router.get('/customers', requirePermission('customers:read'), async c => {
     const { workspace } = c.get('auth');
     const statusFilter = c.req.query('status');
-    const all = (await crmStore.listCustomers(workspace.id)).filter(r => !statusFilter || r.status === statusFilter);
+    const emailFilter = (c.req.query('email') ?? '').trim().toLowerCase();
+    const all = (await crmStore.listCustomers(workspace.id))
+      .filter(r => !statusFilter || r.status === statusFilter)
+      .filter(r => (!emailFilter ? true : customerMatchesEmail(r, emailFilter)));
     const { items, meta } = applyListQuery(all, parseListQuery(c), {
-      searchFields: r => [r.companyName, r.code, r.email, r.phone, r.whatsappPhone, r.website, r.taxId, r.status, r.notes],
+      searchFields: r => [
+        r.companyName,
+        r.code,
+        r.email,
+        ...(r.contactEmails ?? []),
+        ...(r.contactNames ?? []),
+        r.phone,
+        r.whatsappPhone,
+        r.website,
+        r.taxId,
+        r.status,
+        r.notes,
+      ],
       sortAccessors: {
         companyName: r => r.companyName,
         status: r => r.status,

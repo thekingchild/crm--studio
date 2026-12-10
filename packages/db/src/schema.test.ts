@@ -79,6 +79,11 @@ describe('CRM Studio Drizzle core schema', () => {
       schema.webhookDeliveries,
       schema.migrationJobs,
       schema.migrationIdMaps,
+      schema.campaignSenderProfiles,
+      schema.campaignTemplates,
+      schema.emailCampaigns,
+      schema.campaignRecipients,
+      schema.campaignUnsubscribes,
     ];
 
     const names = tables.map(t => getTableConfig(t).name);
@@ -157,6 +162,11 @@ describe('CRM Studio Drizzle core schema', () => {
       'webhook_deliveries',
       'migration_jobs',
       'migration_id_maps',
+      'campaign_sender_profiles',
+      'campaign_templates',
+      'email_campaigns',
+      'campaign_recipients',
+      'campaign_unsubscribes',
     ]);
   });
 
@@ -230,6 +240,11 @@ describe('CRM Studio Drizzle core schema', () => {
       schema.webhookDeliveries,
       schema.migrationJobs,
       schema.migrationIdMaps,
+      schema.campaignSenderProfiles,
+      schema.campaignTemplates,
+      schema.emailCampaigns,
+      schema.campaignRecipients,
+      schema.campaignUnsubscribes,
     ];
 
     for (const table of scopedTables) {

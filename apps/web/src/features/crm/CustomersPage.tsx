@@ -316,8 +316,8 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
         <div className="acts">
           <input
             className="input"
-            style={{ width: 220 }}
-            placeholder="Search customers…"
+            style={{ width: 260 }}
+            placeholder="Search name, code, email, or contact email…"
             value={q}
             onChange={e => {
               setQ(e.target.value);
@@ -422,7 +422,13 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
                   </td>
                   <td style={{ textAlign: 'left' }}>
                     <div className="col" style={{ fontSize: 12.5 }}>
-                      <span>{c.email || '—'}</span>
+                      <span>{c.email || c.contactEmails?.[0] || '—'}</span>
+                      {c.contactEmails && c.contactEmails.length > 0 && (
+                        <span className="faint" style={{ fontSize: 11.5 }}>
+                          {c.contactEmails.slice(0, 2).join(', ')}
+                          {c.contactEmails.length > 2 ? ` +${c.contactEmails.length - 2}` : ''}
+                        </span>
+                      )}
                       {c.whatsappPhone && <span className="faint">{c.whatsappPhone}</span>}
                     </div>
                   </td>
@@ -563,9 +569,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
   async function launchImpersonation(contactIdOverride?: string, reasonText = '') {
     setImpBusy(true);
     try {
-      const endpoint = contactIdOverride
-        ? `/api/v1/contacts/${contactIdOverride}/portal/impersonate`
-        : `/api/v1/customers/${customerId}/portal/impersonate`;
+      const endpoint = contactIdOverride ? `/api/v1/contacts/${contactIdOverride}/portal/impersonate` : `/api/v1/customers/${customerId}/portal/impersonate`;
       const res = await apiFetch<{ portalUrl: string }>(endpoint, {
         method: 'POST',
         body: JSON.stringify({
@@ -1631,8 +1635,8 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                   color: 'var(--text)',
                 }}
               >
-                You are about to open the Client Portal as <strong>{customer.companyName}</strong>. Your staff administrator session stays intact,
-                the impersonation session expires automatically after 60 minutes, and this action is recorded in the Audit Trail.
+                You are about to open the Client Portal as <strong>{customer.companyName}</strong>. Your staff administrator session stays intact, the
+                impersonation session expires automatically after 60 minutes, and this action is recorded in the Audit Trail.
               </div>
               <div className="field">
                 <label className="label">Portal Contact</label>
