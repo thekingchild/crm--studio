@@ -46,6 +46,7 @@ import {
   type PaymentDto,
   type PortalPermissionsMap,
 } from '@crm-studio/shared';
+import { DatePicker } from '../../components/DatePicker.js';
 import { PaginationBar } from '../../components/PaginationBar.js';
 import { InternationalPhoneInput } from '../../components/PhoneInput.js';
 import { EmptyState, useToast } from '../../components/ui.js';
@@ -161,7 +162,7 @@ function CustomerFormModal({
             </div>
             <div className="field">
               <label className="label">Joining Date</label>
-              <input type="date" className="input" value={joinedDate} onChange={e => setJoinedDate(e.target.value)} required />
+              <DatePicker value={joinedDate} onChange={setJoinedDate} required />
             </div>
           </div>
 

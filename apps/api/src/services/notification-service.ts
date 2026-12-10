@@ -55,11 +55,14 @@ export interface DispatchEventInput {
   customerId?: string | null;
   contactId?: string | null;
   recipientEmail?: string;
+  ccEmails?: string[];
+  bccEmails?: string[];
   recipientPhone?: string;
   documentType?: 'invoice' | 'estimate' | 'proposal' | 'credit_note' | 'contract' | 'payment_receipt' | 'ticket' | null;
   documentId?: string | null;
   publicUrl?: string | null;
   variables: Record<string, string | number | null | undefined>;
+  subjectOverride?: string;
   customMessage?: string;
   attachPdf?: boolean;
   attachment?: EmailAttachment | null;
@@ -757,7 +760,9 @@ export class NotificationService {
 
         const emailCfg = await this.getDecryptedEmailConfig(input.workspaceId);
         const providerName = emailCfg?.provider ?? 'smtp';
-        const subject = renderNotificationTemplate(template?.subject || `Update from ${this.env.APP_NAME}`, input.variables);
+        const subject = input.subjectOverride?.trim()
+          ? input.subjectOverride.trim()
+          : renderNotificationTemplate(template?.subject || `Update from ${this.env.APP_NAME}`, input.variables);
         const htmlVars = input.htmlVariableOverrides ? { ...input.variables, ...input.htmlVariableOverrides } : input.variables;
         const rawHtml = sanitizeHtml(renderNotificationTemplate(template?.bodyHtml || '<p>{{document_title}}</p>', htmlVars));
         const innerHtml = input.customMessage ? `<p>${escapeHtmlText(input.customMessage)}</p>${rawHtml}` : rawHtml;
@@ -817,6 +822,8 @@ export class NotificationService {
           publicUrl: input.publicUrl ?? null,
           payloadJson: {
             to,
+            cc: input.ccEmails?.filter(Boolean) ?? [],
+            bcc: input.bccEmails?.filter(Boolean) ?? [],
             subject,
             html,
             text,
@@ -964,6 +971,8 @@ export class NotificationService {
       const transport = this.emailTransports.get(cfg.provider);
       const payload = rec.payload as {
         to: string;
+        cc?: string[];
+        bcc?: string[];
         subject: string;
         html: string;
         text: string;
@@ -989,6 +998,8 @@ export class NotificationService {
         fromName: payload.fromNameOverride || cfg.fromName,
         fromEmail: cfg.fromEmail,
         replyTo: payload.replyToOverride || cfg.replyTo || undefined,
+        cc: payload.cc,
+        bcc: payload.bcc,
         inReplyTo: payload.inReplyTo || undefined,
         references: payload.inReplyTo || undefined,
         to: payload.to,
@@ -1240,7 +1251,10 @@ export class NotificationService {
       daysOverdue?: number;
       channels?: NotificationChannel[];
       recipientEmail?: string;
+      ccEmails?: string[];
+      bccEmails?: string[];
       recipientPhone?: string;
+      subject?: string;
       customMessage?: string;
       attachPdf?: boolean;
     },
@@ -1281,6 +1295,8 @@ export class NotificationService {
       customerId: invoice.customerId,
       contactId: recipient.contactId,
       recipientEmail: recipient.email,
+      ccEmails: opts?.ccEmails,
+      bccEmails: opts?.bccEmails,
       recipientPhone: recipient.whatsappPhone,
       documentType: 'invoice',
       documentId: invoice.id,
@@ -1288,6 +1304,7 @@ export class NotificationService {
       pdfLinkUrl,
       attachment,
       attachPdf: opts?.attachPdf,
+      subjectOverride: opts?.subject,
       customMessage: opts?.customMessage,
       variables: {
         workspace_name: workspaceName,
@@ -1307,7 +1324,16 @@ export class NotificationService {
   async notifyEstimate(
     workspaceId: string,
     estimateId: string,
-    opts?: { channels?: NotificationChannel[]; recipientEmail?: string; recipientPhone?: string; customMessage?: string; attachPdf?: boolean },
+    opts?: {
+      channels?: NotificationChannel[];
+      recipientEmail?: string;
+      ccEmails?: string[];
+      bccEmails?: string[];
+      recipientPhone?: string;
+      subject?: string;
+      customMessage?: string;
+      attachPdf?: boolean;
+    },
   ): Promise<NotificationDeliveryLogDto[]> {
     if (!this.deps.billingStore) return [];
     const estimate = await this.deps.billingStore.getEstimate(workspaceId, estimateId);
@@ -1344,6 +1370,8 @@ export class NotificationService {
       customerId: estimate.customerId,
       contactId: recipient.contactId,
       recipientEmail: recipient.email,
+      ccEmails: opts?.ccEmails,
+      bccEmails: opts?.bccEmails,
       recipientPhone: recipient.whatsappPhone,
       documentType: 'estimate',
       documentId: estimate.id,
@@ -1351,6 +1379,7 @@ export class NotificationService {
       pdfLinkUrl,
       attachment,
       attachPdf: opts?.attachPdf,
+      subjectOverride: opts?.subject,
       customMessage: opts?.customMessage,
       variables: {
         workspace_name: workspaceName,
@@ -1368,7 +1397,16 @@ export class NotificationService {
   async notifyCreditNote(
     workspaceId: string,
     creditNoteId: string,
-    opts?: { channels?: NotificationChannel[]; recipientEmail?: string; recipientPhone?: string; customMessage?: string; attachPdf?: boolean },
+    opts?: {
+      channels?: NotificationChannel[];
+      recipientEmail?: string;
+      ccEmails?: string[];
+      bccEmails?: string[];
+      recipientPhone?: string;
+      subject?: string;
+      customMessage?: string;
+      attachPdf?: boolean;
+    },
   ): Promise<NotificationDeliveryLogDto[]> {
     if (!this.deps.billingStore) return [];
     const cn = await this.deps.billingStore.getCreditNote(workspaceId, creditNoteId);
@@ -1405,6 +1443,8 @@ export class NotificationService {
       customerId: cn.customerId,
       contactId: recipient.contactId,
       recipientEmail: recipient.email,
+      ccEmails: opts?.ccEmails,
+      bccEmails: opts?.bccEmails,
       recipientPhone: recipient.whatsappPhone,
       documentType: 'credit_note',
       documentId: cn.id,
@@ -1412,6 +1452,7 @@ export class NotificationService {
       pdfLinkUrl,
       attachment,
       attachPdf: opts?.attachPdf,
+      subjectOverride: opts?.subject,
       customMessage: opts?.customMessage,
       variables: {
         workspace_name: workspaceName,

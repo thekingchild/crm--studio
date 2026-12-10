@@ -16,6 +16,7 @@ import {
   type SlaPolicyDto,
 } from '@crm-studio/shared';
 import { CustomerSelect } from '../../components/CustomerSelect.js';
+import { DatePicker } from '../../components/DatePicker.js';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
@@ -560,11 +561,11 @@ export function HelpdeskSlaPanel({ customers }: { customers: CustomerDto[] }) {
             <div className="grid3" style={{ gap: 10, marginTop: 10 }}>
               <div className="field">
                 <label className="label">Contract Start Date *</label>
-                <input type="date" className="input" required value={conStartsAt} onChange={e => setConStartsAt(e.target.value)} />
+                <DatePicker required value={conStartsAt} onChange={setConStartsAt} />
               </div>
               <div className="field">
                 <label className="label">Contract End Date *</label>
-                <input type="date" className="input" required value={conEndsAt} onChange={e => setConEndsAt(e.target.value)} />
+                <DatePicker required value={conEndsAt} onChange={setConEndsAt} presets="due" />
               </div>
               <div className="field">
                 <label className="label">Monthly Tickets / Support Hours</label>

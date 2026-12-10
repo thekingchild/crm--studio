@@ -12,7 +12,9 @@ import type {
   InvoiceDto,
   PaymentDto,
   RecurringInvoiceDto,
+  SendDocumentOptionsDto,
   TaxRateDto,
+  UnbilledItemsPayload,
   WorkspaceCurrencyDto,
 } from '@crm-studio/shared';
 import { useToast } from '../../components/ui.js';
@@ -83,6 +85,8 @@ export function useInvoiceDetail(invoiceId: string | null) {
     comments: DocumentCommentDto[];
     reminders: BillingReminderDto[];
     payments: PaymentDto[];
+    customerAvailableCreditMinor?: number;
+    availableCreditNotes?: Array<{ id: string; creditNoteNumber: string; remainingMinor: number; currency: string }>;
   }>({
     queryKey: ['billing', 'invoice', invoiceId],
     queryFn: () => apiFetch(`/api/v1/invoices/${invoiceId}`),
@@ -94,6 +98,30 @@ export function useRecurringInvoices() {
   return useQuery<{ schedules: RecurringInvoiceDto[] }>({
     queryKey: ['billing', 'recurring'],
     queryFn: () => apiFetch('/api/v1/billing/recurring'),
+  });
+}
+
+export function useRecurringHistory(scheduleId: string | null) {
+  return useQuery<{
+    schedule: RecurringInvoiceDto;
+    invoices: InvoiceDto[];
+    totalBilledMinor: number;
+    totalCollectedMinor: number;
+  }>({
+    queryKey: ['billing', 'recurring', scheduleId, 'invoices'],
+    queryFn: () => apiFetch(`/api/v1/billing/recurring/${scheduleId}/invoices`),
+    enabled: Boolean(scheduleId),
+  });
+}
+
+export function useUnbilledItems(customerId: string | null, projectId?: string | null) {
+  const qs = new URLSearchParams();
+  if (customerId) qs.set('customerId', customerId);
+  if (projectId) qs.set('projectId', projectId);
+  return useQuery<UnbilledItemsPayload>({
+    queryKey: ['billing', 'unbilled', customerId, projectId ?? ''],
+    queryFn: () => apiFetch(`/api/v1/billing/unbilled?${qs.toString()}`),
+    enabled: Boolean(customerId),
   });
 }
 
@@ -255,10 +283,17 @@ export function useBillingMutations() {
       onError,
     }),
     sendInvoice: useMutation({
-      mutationFn: (id: string) => apiFetch<{ invoice: InvoiceDto }>(`/api/v1/invoices/${id}/send`, { method: 'POST' }),
+      mutationFn: (arg: string | { id: string; options?: SendDocumentOptionsDto }) => {
+        const id = typeof arg === 'string' ? arg : arg.id;
+        const options = typeof arg === 'string' ? undefined : arg.options;
+        return apiFetch<{ invoice: InvoiceDto }>(`/api/v1/invoices/${id}/send`, {
+          method: 'POST',
+          ...(options ? { body: JSON.stringify(options) } : {}),
+        });
+      },
       onSuccess: res => {
         invalidateAll();
-        toast(`Invoice ${res.invoice.invoiceNumber} marked as sent`);
+        toast(`Invoice ${res.invoice.invoiceNumber} sent`);
       },
       onError,
     }),
@@ -337,10 +372,17 @@ export function useBillingMutations() {
       onError,
     }),
     sendEstimate: useMutation({
-      mutationFn: (id: string) => apiFetch<{ estimate: EstimateDto }>(`/api/v1/estimates/${id}/send`, { method: 'POST' }),
+      mutationFn: (arg: string | { id: string; options?: SendDocumentOptionsDto }) => {
+        const id = typeof arg === 'string' ? arg : arg.id;
+        const options = typeof arg === 'string' ? undefined : arg.options;
+        return apiFetch<{ estimate: EstimateDto }>(`/api/v1/estimates/${id}/send`, {
+          method: 'POST',
+          ...(options ? { body: JSON.stringify(options) } : {}),
+        });
+      },
       onSuccess: res => {
         invalidateAll();
-        toast(`Estimate ${res.estimate.estimateNumber} marked as sent`);
+        toast(`Estimate ${res.estimate.estimateNumber} sent`);
       },
       onError,
     }),
@@ -362,6 +404,30 @@ export function useBillingMutations() {
       onSuccess: res => {
         invalidateAll();
         toast(`Credit Note ${res.creditNote.creditNoteNumber} issued`);
+      },
+      onError,
+    }),
+    updateCreditNote: useMutation({
+      mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
+        apiFetch<{ creditNote: CreditNoteDto }>(`/api/v1/credit-notes/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Credit Note ${res.creditNote.creditNoteNumber} updated`);
+      },
+      onError,
+    }),
+    sendCreditNote: useMutation({
+      mutationFn: (arg: string | { id: string; options?: SendDocumentOptionsDto }) => {
+        const id = typeof arg === 'string' ? arg : arg.id;
+        const options = typeof arg === 'string' ? undefined : arg.options;
+        return apiFetch<{ creditNote: CreditNoteDto }>(`/api/v1/credit-notes/${id}/send`, {
+          method: 'POST',
+          ...(options ? { body: JSON.stringify(options) } : {}),
+        });
+      },
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Credit Note ${res.creditNote.creditNoteNumber} sent`);
       },
       onError,
     }),

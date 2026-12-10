@@ -14,6 +14,7 @@ import {
   type PublicEstimatePayload,
   type PublicInvoicePayload,
 } from '@crm-studio/shared';
+import { DatePicker } from '../../components/DatePicker.js';
 import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { apiFetch } from '../../lib/api.js';
 import { toSameOriginApiUrl, workspaceMonogram } from '../../lib/publicUrl.js';
@@ -994,7 +995,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                         </div>
                         <div className="field" style={{ margin: 0 }}>
                           <label className="label">Payment Date</label>
-                          <input type="date" className="input" value={offDate} onChange={e => setOffDate(e.target.value)} required />
+                          <DatePicker value={offDate} onChange={setOffDate} required />
                         </div>
                         <div className="field" style={{ margin: 0 }}>
                           <label className="label">Upload Proof / Receipt (Image or PDF, max 5 MB)</label>

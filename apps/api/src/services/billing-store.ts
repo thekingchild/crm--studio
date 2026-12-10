@@ -24,6 +24,7 @@ import type {
   RecurringStatus,
   TaxRateDto,
   TaxType,
+  UnbilledItemsPayload,
   WorkspaceCurrencyDto,
 } from '@crm-studio/shared';
 import type { PdfDocumentRenderInput } from '@crm-studio/pdf-templates';
@@ -125,6 +126,22 @@ export interface CreateCreditNoteInput {
   status?: 'draft' | 'open';
   documentNumberOverride?: string;
   legacyPerfexId?: number | null;
+}
+
+export interface UpdateCreditNoteInput {
+  issueDate?: string;
+  currency?: string;
+  exchangeRateMicros?: number;
+  discountType?: 'none' | 'percent' | 'fixed';
+  discountValue?: number;
+  discountTiming?: 'before_tax' | 'after_tax';
+  adjustmentMinor?: number;
+  reason?: string;
+  notes?: string;
+  terms?: string;
+  templateKey?: PdfTemplateKey;
+  items?: DocumentLineItemInput[];
+  status?: 'draft' | 'open';
 }
 
 export interface CreateRecurringInvoiceInput {
@@ -250,9 +267,14 @@ export interface BillingStore {
     patch: Partial<CreateRecurringInvoiceInput> & { status?: RecurringStatus },
   ): Promise<RecurringInvoiceDto | null>;
   deleteRecurringInvoice(workspaceId: string, scheduleId: string): Promise<boolean>;
+  listInvoicesByRecurringSchedule(
+    workspaceId: string,
+    scheduleId: string,
+  ): Promise<{ schedule: RecurringInvoiceDto; invoices: InvoiceDto[]; totalBilledMinor: number; totalCollectedMinor: number } | null>;
   runDueRecurringInvoices(workspaceId?: string, asOfDate?: string): Promise<{ generated: InvoiceDto[] }>;
   checkOverdueInvoices(workspaceId?: string, asOfDate?: string): Promise<{ flagged: InvoiceDto[]; reminders: BillingReminderDto[] }>;
   listReminders(workspaceId: string, invoiceId?: string): Promise<BillingReminderDto[]>;
+  listUnbilledItemsForCustomer(workspaceId: string, customerId: string, projectId?: string): Promise<UnbilledItemsPayload>;
 
   // 3.4 Estimates
   listEstimates(workspaceId: string, filters?: { customerId?: string; status?: string }): Promise<EstimateDto[]>;
@@ -271,6 +293,12 @@ export interface BillingStore {
   listCreditNotes(workspaceId: string, filters?: { customerId?: string; status?: string }): Promise<CreditNoteDto[]>;
   getCreditNote(workspaceId: string, creditNoteId: string): Promise<CreditNoteDto | null>;
   createCreditNote(workspaceId: string, actorId: string | null, input: CreateCreditNoteInput): Promise<CreditNoteDto>;
+  updateCreditNote(
+    workspaceId: string,
+    creditNoteId: string,
+    actorId: string | null,
+    input: UpdateCreditNoteInput,
+  ): Promise<CreditNoteDto | null>;
   voidCreditNote(workspaceId: string, creditNoteId: string, actorId: string | null): Promise<CreditNoteDto | null>;
   applyCreditNoteToInvoice(
     workspaceId: string,

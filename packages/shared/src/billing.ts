@@ -4,6 +4,53 @@ import { DOCUMENT_TYPES, NUMBERING_MODES, NUMBERING_RESET_CYCLES, type DocumentT
 import type { TaxBreakdownEntry } from './money.js';
 import { INVOICE_PAYMENT_METHOD_KEYS, type InvoicePaymentMethodKey, type PublicInvoicePaymentOptionsDto, type PublicPaymentSummaryDto } from './payments.js';
 
+export const SEND_DOCUMENT_CHANNELS = ['email', 'whatsapp'] as const;
+
+export const sendDocumentOptionsSchema = z.object({
+  recipientEmail: z.string().trim().email('Valid recipient email required').or(z.literal('')).optional(),
+  ccEmails: z.array(z.string().trim().email('Invalid CC email address')).max(10).optional().default([]),
+  bccEmails: z.array(z.string().trim().email('Invalid BCC email address')).max(10).optional().default([]),
+  subject: z.string().trim().max(200).optional(),
+  customMessage: z.string().max(4000).optional(),
+  attachPdf: z.boolean().optional().default(true),
+  channels: z.array(z.enum(SEND_DOCUMENT_CHANNELS)).min(1).max(2).optional(),
+  recipientPhone: z.string().trim().max(40).optional(),
+});
+
+export type SendDocumentOptionsDto = z.infer<typeof sendDocumentOptionsSchema>;
+
+export interface UnbilledTimeEntryDto {
+  id: string;
+  projectId: string;
+  projectName: string;
+  taskId: string | null;
+  description: string;
+  startedAt: string;
+  durationMinutes: number;
+  hours: number;
+  hourlyRateMinor: number;
+  amountMinor: number;
+  currency: string;
+}
+
+export interface UnbilledExpenseDto {
+  id: string;
+  projectId: string | null;
+  projectName: string | null;
+  title: string;
+  notes: string;
+  expenseDate: string;
+  amountMinor: number;
+  billableAmountMinor: number;
+  markupPct: number;
+  currency: string;
+}
+
+export interface UnbilledItemsPayload {
+  timeEntries: UnbilledTimeEntryDto[];
+  expenses: UnbilledExpenseDto[];
+}
+
 export const PDF_TEMPLATES = ['studio_minimal', 'executive_classic', 'bold_brand', 'compact'] as const;
 export type PdfTemplateKey = (typeof PDF_TEMPLATES)[number];
 
@@ -487,6 +534,10 @@ export const createCreditNoteSchema = z.object({
   status: z.enum(['draft', 'open']).optional().default('open'),
 });
 
+export const updateCreditNoteSchema = partialSchema(
+  createCreditNoteSchema.omit({ customerId: true, sourceInvoiceId: true }),
+);
+
 export const applyCreditNoteSchema = z.object({
   invoiceId: z.string().uuid(),
   amountMinor: z.number().int().positive('Allocation amount must be positive'),
@@ -643,3 +694,118 @@ export const DOCUMENT_TYPE_LABELS: Record<DocumentType, string> = {
 };
 
 export const VALID_DOCUMENT_TYPES = new Set<string>(DOCUMENT_TYPES);
+
+// --- 3.6 Recurring Billing Placeholders & Schedule Forecasting ---
+
+export const RECURRING_PLACEHOLDER_TOKENS: Array<{ token: string; label: string; example: string }> = [
+  { token: '{{month_name}}', label: 'Month name', example: 'December' },
+  { token: '{{month_short}}', label: 'Short month', example: 'Dec' },
+  { token: '{{month_num}}', label: 'Month #', example: '12' },
+  { token: '{{year}}', label: 'Year', example: '2026' },
+  { token: '{{quarter}}', label: 'Quarter', example: 'Q4 2026' },
+  { token: '{{run_date}}', label: 'Run date', example: '2026-12-10' },
+  { token: '{{billing_period}}', label: 'Billing period', example: 'December 2026' },
+];
+
+const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+const MONTH_SHORT_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function advanceRecurringRunDate(dateIso: string, frequency: RecurringFrequency, intervalCount = 1): string {
+  const clean = dateIso.slice(0, 10);
+  const parts = clean.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(n => !Number.isFinite(n))) return clean;
+  const [yr, mo, dy] = parts as [number, number, number];
+  const step = Math.max(1, Math.round(intervalCount));
+  if (frequency === 'weekly' || frequency === 'biweekly') {
+    const days = (frequency === 'biweekly' ? 14 : 7) * step;
+    const d = new Date(Date.UTC(yr, mo - 1, dy + days));
+    return d.toISOString().slice(0, 10);
+  }
+  const monthsToAdd = frequency === 'monthly' ? step : frequency === 'quarterly' ? 3 * step : 12 * step;
+  const targetZeroMonth = mo - 1 + monthsToAdd;
+  const targetYear = yr + Math.floor(targetZeroMonth / 12);
+  const targetMonthZero = ((targetZeroMonth % 12) + 12) % 12;
+  const maxDayInMonth = new Date(Date.UTC(targetYear, targetMonthZero + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(dy, maxDayInMonth);
+  return `${targetYear}-${String(targetMonthZero + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
+export function computeUpcomingRunDates(
+  nextRunDate: string,
+  frequency: RecurringFrequency,
+  intervalCount = 1,
+  opts?: { endDate?: string | null; maxOccurrences?: number | null; occurrencesGenerated?: number; count?: number },
+): string[] {
+  const clean = nextRunDate.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return [];
+  const limit = Math.min(24, Math.max(1, opts?.count ?? 6));
+  const generated = opts?.occurrencesGenerated ?? 0;
+  const maxOcc = opts?.maxOccurrences ?? null;
+  const endDate = opts?.endDate ? opts.endDate.slice(0, 10) : null;
+  const dates: string[] = [];
+  let current = clean;
+  for (let i = 0; i < limit; i++) {
+    if (maxOcc !== null && generated + i >= maxOcc) break;
+    if (endDate && current > endDate) break;
+    dates.push(current);
+    current = advanceRecurringRunDate(current, frequency, intervalCount);
+  }
+  return dates;
+}
+
+export function expandRecurringPlaceholders(
+  text: string,
+  runDateIso: string,
+  frequency: RecurringFrequency,
+  intervalCount = 1,
+): string {
+  if (!text || !text.includes('{{')) return text;
+  const clean = runDateIso.slice(0, 10);
+  const parts = clean.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(n => !Number.isFinite(n))) return text;
+  const [yr, mo, dy] = parts as [number, number, number];
+  const monthIdx = Math.min(11, Math.max(0, mo - 1));
+  const monthName = MONTH_NAMES[monthIdx]!;
+  const monthShort = MONTH_SHORT_NAMES[monthIdx]!;
+  const monthNum = String(mo).padStart(2, '0');
+  const yearStr = String(yr);
+  const qtrNum = Math.floor(monthIdx / 3) + 1;
+  const quarterStr = `Q${qtrNum} ${yearStr}`;
+
+  let billingPeriod = `${monthName} ${yearStr}`;
+  if (frequency === 'yearly' && intervalCount === 1) {
+    billingPeriod = yearStr;
+  } else if (frequency === 'quarterly' && intervalCount === 1) {
+    billingPeriod = quarterStr;
+  } else if (frequency === 'weekly' || frequency === 'biweekly' || intervalCount > 1) {
+    const nextRun = advanceRecurringRunDate(clean, frequency, intervalCount);
+    const [ny, nm, nd] = nextRun.split('-').map(Number) as [number, number, number];
+    const endD = new Date(Date.UTC(ny, nm - 1, nd - 1));
+    const endShort = `${MONTH_SHORT_NAMES[endD.getUTCMonth()]} ${endD.getUTCDate()}, ${endD.getUTCFullYear()}`;
+    const startShort = `${monthShort} ${dy}${endD.getUTCFullYear() !== yr ? `, ${yearStr}` : ''}`;
+    billingPeriod = `${startShort} – ${endShort}`;
+  }
+
+  return text
+    .replace(/\{\{\s*month_name\s*\}\}/gi, monthName)
+    .replace(/\{\{\s*month_short\s*\}\}/gi, monthShort)
+    .replace(/\{\{\s*month_num\s*\}\}/gi, monthNum)
+    .replace(/\{\{\s*year\s*\}\}/gi, yearStr)
+    .replace(/\{\{\s*quarter\s*\}\}/gi, quarterStr)
+    .replace(/\{\{\s*run_date\s*\}\}/gi, clean)
+    .replace(/\{\{\s*billing_period\s*\}\}/gi, billingPeriod);
+}

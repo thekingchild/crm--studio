@@ -33,6 +33,7 @@ import {
 } from '@crm-studio/db';
 import {
   DOCUMENT_TYPES,
+  expandRecurringPlaceholders,
   normalizeNotificationPolicy,
   formatDocumentNumber,
   getResetPeriodKey,
@@ -70,6 +71,7 @@ import {
   type RecurringStatus,
   type TaxRateDto,
   type TaxType,
+  type UnbilledItemsPayload,
   type WorkspaceCurrencyDto,
 } from '@crm-studio/shared';
 import { generateOpaqueToken } from '../lib/crypto.js';
@@ -96,6 +98,7 @@ import {
   type CreateInvoiceInput,
   type CreateRecurringInvoiceInput,
   type DocumentRenderEnvelope,
+  type UpdateCreditNoteInput,
   type UpdateInvoiceInput,
 } from './billing-store.js';
 
@@ -1384,6 +1387,8 @@ export class DrizzleBillingStore implements BillingStore {
     const [r] = await this.db
       .update(recurringInvoices)
       .set({
+        ...(patch.customerId !== undefined ? { customerId: patch.customerId } : {}),
+        ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
         ...(patch.title !== undefined ? { title: patch.title } : {}),
         ...(patch.frequency !== undefined ? { frequency: patch.frequency } : {}),
         ...(patch.intervalCount !== undefined ? { intervalCount: patch.intervalCount } : {}),
@@ -1392,6 +1397,14 @@ export class DrizzleBillingStore implements BillingStore {
         ...(patch.maxOccurrences !== undefined ? { maxOccurrences: patch.maxOccurrences } : {}),
         ...(patch.autoSend !== undefined ? { autoSend: patch.autoSend } : {}),
         ...(patch.dueDays !== undefined ? { dueDays: patch.dueDays } : {}),
+        ...(patch.currency !== undefined ? { currency: patch.currency.toUpperCase() } : {}),
+        ...(patch.templateKey !== undefined ? { templateKey: patch.templateKey } : {}),
+        ...(patch.discountType !== undefined ? { discountType: patch.discountType } : {}),
+        ...(patch.discountValue !== undefined ? { discountValue: patch.discountValue } : {}),
+        ...(patch.discountTiming !== undefined ? { discountTiming: patch.discountTiming } : {}),
+        ...(patch.adjustmentMinor !== undefined ? { adjustmentMinor: patch.adjustmentMinor } : {}),
+        ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+        ...(patch.terms !== undefined ? { terms: patch.terms } : {}),
         ...(patch.status !== undefined ? { status: patch.status } : {}),
         ...(patch.items !== undefined ? { itemsJson: patch.items } : {}),
         updatedAt: new Date(),
@@ -1438,6 +1451,68 @@ export class DrizzleBillingStore implements BillingStore {
     return del.length > 0;
   }
 
+  async listInvoicesByRecurringSchedule(
+    workspaceId: string,
+    scheduleId: string,
+  ): Promise<{ schedule: RecurringInvoiceDto; invoices: InvoiceDto[]; totalBilledMinor: number; totalCollectedMinor: number } | null> {
+    const schedules = await this.listRecurringInvoices(workspaceId);
+    const schedule = schedules.find(s => s.id === scheduleId);
+    if (!schedule) return null;
+    const allInvoices = await this.listInvoices(workspaceId);
+    const generated = allInvoices.filter(inv => inv.recurringScheduleId === scheduleId);
+    const totalBilledMinor = generated.filter(i => i.status !== 'void').reduce((s, i) => s + i.totalMinor, 0);
+    const totalCollectedMinor = generated.reduce((s, i) => s + i.amountPaidMinor + i.creditsAppliedMinor, 0);
+    return { schedule, invoices: generated, totalBilledMinor, totalCollectedMinor };
+  }
+
+  async listUnbilledItemsForCustomer(workspaceId: string, customerId: string, projectId?: string): Promise<UnbilledItemsPayload> {
+    const [boot, allEntries, custExpenses] = await Promise.all([
+      this.pmStore.getBootstrap(workspaceId, ''),
+      this.crmStore.listTimeEntries(workspaceId, projectId || undefined),
+      this.crmStore.listExpenses(workspaceId, { customerId, projectId: projectId || undefined }),
+    ]);
+    const customerProjects = boot.projects.filter(p => p.customerId === customerId && (!projectId || p.id === projectId));
+    const projectMap = new Map(customerProjects.map(p => [p.id, p]));
+
+    const unbilledTime = allEntries
+      .filter(te => te.isBillable && !te.billedInvoiceId && te.endedAt && projectMap.has(te.projectId))
+      .map(te => {
+        const proj = projectMap.get(te.projectId)!;
+        const rate = te.hourlyRateMinor ?? proj.hourlyRateMinor ?? 0;
+        const hours = Number((te.durationMinutes / 60).toFixed(2)) || 0.02;
+        return {
+          id: te.id,
+          projectId: te.projectId,
+          projectName: proj.name,
+          taskId: te.taskId,
+          description: te.description || 'Billable Time Entry',
+          startedAt: te.startedAt,
+          durationMinutes: te.durationMinutes,
+          hours,
+          hourlyRateMinor: rate,
+          amountMinor: Math.round(hours * rate),
+          currency: te.currency || boot.workspace.defaultCurrency,
+        };
+      });
+
+    const unbilledExp = custExpenses
+      .filter(exp => exp.isBillable && !exp.billedInvoiceId && exp.status !== 'rejected')
+      .map(exp => ({
+        id: exp.id,
+        projectId: exp.projectId,
+        projectName: exp.projectId ? (boot.projects.find(p => p.id === exp.projectId)?.name ?? null) : null,
+        title: exp.title,
+        notes: exp.notes,
+        expenseDate: exp.expenseDate,
+        amountMinor: exp.amountMinor,
+        billableAmountMinor: exp.amountMinor,
+        markupPct: Math.round((exp.markupBps ?? 0) / 100),
+        currency: exp.currency || boot.workspace.defaultCurrency,
+      }));
+
+    return { timeEntries: unbilledTime, expenses: unbilledExp };
+  }
+
   async runDueRecurringInvoices(workspaceId?: string, asOfDate?: string): Promise<{ generated: InvoiceDto[] }> {
     const today = asOfDate || todayIso();
     const conds = [eq(recurringInvoices.status, 'active'), lte(recurringInvoices.nextRunDate, today)];
@@ -1452,6 +1527,12 @@ export class DrizzleBillingStore implements BillingStore {
     for (const rec of dueRows) {
       const issueDate = rec.nextRunDate;
       const dueDate = addDaysIso(issueDate, rec.dueDays);
+      const freq = rec.frequency as RecurringFrequency;
+      const expandedItems = (rec.itemsJson ?? []).map(item => ({
+        ...item,
+        name: expandRecurringPlaceholders(item.name, issueDate, freq, rec.intervalCount),
+        description: expandRecurringPlaceholders(item.description ?? '', issueDate, freq, rec.intervalCount),
+      }));
       const inv = await this.createInvoice(rec.workspaceId, null, {
         customerId: rec.customerId,
         projectId: rec.projectId,
@@ -1462,10 +1543,10 @@ export class DrizzleBillingStore implements BillingStore {
         discountValue: rec.discountValue,
         discountTiming: rec.discountTiming as DiscountTiming,
         adjustmentMinor: rec.adjustmentMinor,
-        notes: rec.notes,
-        terms: rec.terms,
+        notes: expandRecurringPlaceholders(rec.notes || '', issueDate, freq, rec.intervalCount),
+        terms: expandRecurringPlaceholders(rec.terms || '', issueDate, freq, rec.intervalCount),
         templateKey: rec.templateKey as PdfTemplateKey,
-        items: rec.itemsJson,
+        items: expandedItems,
         status: rec.autoSend ? 'sent' : 'draft',
         recurringScheduleId: rec.id,
       });
@@ -2078,6 +2159,78 @@ export class DrizzleBillingStore implements BillingStore {
     await this.replaceLineItems(workspaceId, 'credit_note', row.id, lineDtos);
     const hydrated = await this.hydrateCreditNotes(workspaceId, [row]);
     return hydrated[0]!;
+  }
+
+  async updateCreditNote(
+    workspaceId: string,
+    creditNoteId: string,
+    _actorId: string | null,
+    input: UpdateCreditNoteInput,
+  ): Promise<CreditNoteDto | null> {
+    const existing = await this.getCreditNote(workspaceId, creditNoteId);
+    if (!existing) return null;
+    if (existing.creditsAppliedMinor > 0 || existing.refundedMinor > 0 || existing.status === 'void' || existing.status === 'closed') {
+      throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot edit a credit note that is void, closed, or already has allocations/refunds');
+    }
+
+    const currency = (input.currency || existing.currency).toUpperCase();
+    const exchangeRateMicros = input.exchangeRateMicros ?? (currency === existing.currency ? existing.exchangeRateMicros : await this.getExchangeRate(workspaceId, currency));
+    const taxes = await this.listTaxRates(workspaceId);
+    const rawItems: DocumentLineItemInput[] =
+      input.items ??
+      existing.items.map(it => ({
+        catalogItemId: it.catalogItemId,
+        name: it.name,
+        description: it.description,
+        quantity: it.quantity,
+        unit: it.unit,
+        unitPriceMinor: it.unitPriceMinor,
+        discountBps: it.discountBps,
+        taxRateIds: it.taxRateIds,
+        isOptional: it.isOptional,
+        isSelected: it.isSelected,
+      }));
+
+    const { lineDtos, totals } = resolveLineItemsAndTotals({
+      items: rawItems,
+      taxRates: taxes,
+      discountType: input.discountType ?? existing.discountType,
+      discountValue: input.discountValue ?? existing.discountValue,
+      discountTiming: input.discountTiming ?? existing.discountTiming,
+      adjustmentMinor: input.adjustmentMinor ?? existing.adjustmentMinor,
+      idGenerator: () => randomUUID(),
+    });
+
+    const nextStatus = input.status ?? existing.status;
+    await this.db
+      .update(creditNotes)
+      .set({
+        issueDate: input.issueDate ?? existing.issueDate,
+        currency,
+        exchangeRateMicros,
+        status: nextStatus === 'draft' || nextStatus === 'open' ? nextStatus : existing.status,
+        subtotalMinor: totals.subtotalMinor,
+        discountType: input.discountType ?? existing.discountType,
+        discountValue: input.discountValue ?? existing.discountValue,
+        discountTiming: input.discountTiming ?? existing.discountTiming,
+        discountMinor: totals.discountMinor,
+        taxTotalMinor: totals.taxTotalMinor,
+        adjustmentMinor: totals.adjustmentMinor,
+        totalMinor: totals.totalMinor,
+        remainingMinor: totals.totalMinor,
+        taxBreakdownJson: totals.taxBreakdown,
+        reason: input.reason ?? existing.reason,
+        notes: input.notes ?? existing.notes,
+        terms: input.terms ?? existing.terms,
+        templateKey: input.templateKey ?? existing.templateKey,
+        pdfVersion: existing.pdfVersion + 1,
+        pdfCacheKey: null,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(creditNotes.id, creditNoteId), eq(creditNotes.workspaceId, workspaceId)));
+
+    await this.replaceLineItems(workspaceId, 'credit_note', creditNoteId, lineDtos);
+    return this.getCreditNote(workspaceId, creditNoteId);
   }
 
   async voidCreditNote(workspaceId: string, creditNoteId: string, _actorId: string | null): Promise<CreditNoteDto | null> {

@@ -37,6 +37,7 @@ import {
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
 import { CustomerSelect } from '../../components/CustomerSelect.js';
+import { DatePicker } from '../../components/DatePicker.js';
 import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { RichTextEditor } from '../../components/RichTextEditor.js';
 import { EmptyState, useToast } from '../../components/ui.js';
@@ -438,11 +439,11 @@ export function ProposalsPage({
             </div>
             <div className="field">
               <label className="label">Issue date</label>
-              <input className="input" type="date" value={issueDate} onChange={e => setIssueDate(e.target.value)} />
+              <DatePicker value={issueDate} onChange={setIssueDate} />
             </div>
             <div className="field">
               <label className="label">Valid until</label>
-              <input className="input" type="date" value={expiryDate} onChange={e => setExpiryDate(e.target.value)} />
+              <DatePicker value={expiryDate} onChange={setExpiryDate} presets="due" />
             </div>
           </div>
         </div>

@@ -9,6 +9,7 @@ import {
   type PaymentMethod,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
+import { DatePicker } from '../../components/DatePicker.js';
 import { PaginationBar } from '../../components/PaginationBar.js';
 import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState } from '../../components/ui.js';
@@ -123,7 +124,7 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
             </div>
             <div className="field">
               <label className="label">Payment Date</label>
-              <input type="date" className="input" value={paymentDate} onChange={e => setPaymentDate(e.target.value)} required />
+              <DatePicker value={paymentDate} onChange={setPaymentDate} required />
             </div>
           </div>
           <div className="field">

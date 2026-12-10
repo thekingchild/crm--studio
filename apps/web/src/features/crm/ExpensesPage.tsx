@@ -32,6 +32,7 @@ import {
 } from '@crm-studio/shared';
 import { CustomFieldsDisplay, CustomFieldsInputs } from '../../components/CustomFields.js';
 import { CustomerSelect } from '../../components/CustomerSelect.js';
+import { DatePicker } from '../../components/DatePicker.js';
 import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
@@ -545,12 +546,10 @@ export function ExpensesPage({ data }: { data: WorkspaceBootstrapPayload }) {
             </div>
             <div className="field">
               <label className="label">Expense Date *</label>
-              <input
-                type="date"
-                className="input"
+              <DatePicker
                 required
                 value={form.expenseDate}
-                onChange={e => setForm(p => ({ ...p, expenseDate: e.target.value }))}
+                onChange={v => setForm(p => ({ ...p, expenseDate: v }))}
               />
             </div>
           </div>

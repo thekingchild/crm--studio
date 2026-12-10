@@ -10,6 +10,7 @@ import {
   type TaskStatus,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
+import { DatePicker } from '../../components/DatePicker.js';
 import { Avatar, formatRelativeTime, PriorityIcon, StatusIcon } from '../../components/ui.js';
 import { usePmMutations, useTaskComments } from './useWorkspace.js';
 
@@ -181,11 +182,10 @@ export function TaskDrawer({ task, data, onClose }: TaskDrawerProps) {
 
             <div className="field">
               <label className="label">Due date</label>
-              <input
-                type="date"
-                className="input"
+              <DatePicker
                 value={task.dueDate ?? ''}
-                onChange={e => mut.updateTask.mutate({ id: task.id, patch: { dueDate: e.target.value || null } })}
+                onChange={iso => mut.updateTask.mutate({ id: task.id, patch: { dueDate: iso || null } })}
+                presets="due"
               />
             </div>
           </div>

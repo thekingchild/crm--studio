@@ -23,7 +23,9 @@ import {
   formatDocumentNumber,
   previewNumberingSchema,
   refundCreditNoteSchema,
+  sendDocumentOptionsSchema,
   updateCatalogItemSchema,
+  updateCreditNoteSchema,
   updateEstimateSchema,
   updateInvoiceSchema,
   updateNumberingConfigSchema,
@@ -698,13 +700,28 @@ export function createBillingRoutes(
     const id = c.req.param('id');
     const invoice = await billingStore.getInvoice(workspace.id, id);
     if (!invoice) return c.json({ error: 'Invoice not found' }, 404);
-    const [allocations, comments, reminders, payments] = await Promise.all([
+    const [allocations, comments, reminders, payments, custCreditNotes] = await Promise.all([
       billingStore.listInvoiceAllocations(workspace.id, id),
       billingStore.listDocumentComments(workspace.id, 'invoice', id),
       billingStore.listReminders(workspace.id, id),
       paymentService ? paymentService.listPayments(workspace.id, { invoiceId: id }) : Promise.resolve([]),
+      billingStore.listCreditNotes(workspace.id, { customerId: invoice.customerId }),
     ]);
-    return c.json({ invoice, allocations, comments, reminders, payments });
+    const availableCreditNotes = custCreditNotes
+      .filter(
+        cn =>
+          cn.currency === invoice.currency &&
+          cn.remainingMinor > 0 &&
+          (cn.status === 'open' || cn.status === 'partially_applied'),
+      )
+      .map(cn => ({
+        id: cn.id,
+        creditNoteNumber: cn.creditNoteNumber,
+        remainingMinor: cn.remainingMinor,
+        currency: cn.currency,
+      }));
+    const customerAvailableCreditMinor = availableCreditNotes.reduce((sum, cn) => sum + cn.remainingMinor, 0);
+    return c.json({ invoice, allocations, comments, reminders, payments, customerAvailableCreditMinor, availableCreditNotes });
   });
 
   router.post('/invoices', requirePermission('invoices:write'), async c => {
@@ -763,9 +780,24 @@ export function createBillingRoutes(
   router.post('/invoices/:id/send', requirePermission('invoices:send'), async c => {
     try {
       const { user, workspace } = c.get('auth');
+      const rawBody = await c.req.json().catch(() => ({}));
+      const parsedOpts = sendDocumentOptionsSchema.safeParse(rawBody ?? {});
+      if (!parsedOpts.success) return c.json({ error: parsedOpts.error.issues[0]?.message ?? 'Invalid send options' }, 400);
+      const sendOpts = parsedOpts.data;
       const invoice = await billingStore.sendInvoice(workspace.id, c.req.param('id'), user.id);
       if (!invoice) return c.json({ error: 'Invoice not found' }, 404);
-      const deliveries = notificationService ? await notificationService.notifyInvoice(workspace.id, invoice.id) : [];
+      const deliveries = notificationService
+        ? await notificationService.notifyInvoice(workspace.id, invoice.id, {
+            channels: sendOpts.channels,
+            recipientEmail: sendOpts.recipientEmail || undefined,
+            ccEmails: sendOpts.ccEmails,
+            bccEmails: sendOpts.bccEmails,
+            recipientPhone: sendOpts.recipientPhone || undefined,
+            subject: sendOpts.subject || undefined,
+            customMessage: sendOpts.customMessage || undefined,
+            attachPdf: sendOpts.attachPdf,
+          })
+        : [];
       await webhookDispatcher?.emit(workspace.id, 'invoice.sent', {
         invoiceId: invoice.id,
         invoiceNumber: invoice.invoiceNumber,
@@ -844,6 +876,22 @@ export function createBillingRoutes(
     const ok = await billingStore.deleteRecurringInvoice(workspace.id, c.req.param('id'));
     if (!ok) return c.json({ error: 'Recurring schedule not found' }, 404);
     return c.json({ ok: true });
+  });
+
+  router.get('/billing/recurring/:id/invoices', requirePermission('invoices:read'), async c => {
+    const { workspace } = c.get('auth');
+    const history = await billingStore.listInvoicesByRecurringSchedule(workspace.id, c.req.param('id'));
+    if (!history) return c.json({ error: 'Recurring schedule not found' }, 404);
+    return c.json(history);
+  });
+
+  router.get('/billing/unbilled', requirePermission('invoices:read'), async c => {
+    const { workspace } = c.get('auth');
+    const customerId = c.req.query('customerId')?.trim();
+    if (!customerId) return c.json({ error: 'customerId query parameter is required' }, 400);
+    const projectId = c.req.query('projectId')?.trim() || undefined;
+    const unbilled = await billingStore.listUnbilledItemsForCustomer(workspace.id, customerId, projectId);
+    return c.json(unbilled);
   });
 
   router.post('/billing/recurring/run-due', requirePermission('invoices:write'), async c => {
@@ -954,9 +1002,24 @@ export function createBillingRoutes(
   router.post('/estimates/:id/send', requirePermission('estimates:write'), async c => {
     try {
       const { user, workspace } = c.get('auth');
+      const rawBody = await c.req.json().catch(() => ({}));
+      const parsedOpts = sendDocumentOptionsSchema.safeParse(rawBody ?? {});
+      if (!parsedOpts.success) return c.json({ error: parsedOpts.error.issues[0]?.message ?? 'Invalid send options' }, 400);
+      const sendOpts = parsedOpts.data;
       const estimate = await billingStore.sendEstimate(workspace.id, c.req.param('id'), user.id);
       if (!estimate) return c.json({ error: 'Estimate not found' }, 404);
-      const deliveries = notificationService ? await notificationService.notifyEstimate(workspace.id, estimate.id) : [];
+      const deliveries = notificationService
+        ? await notificationService.notifyEstimate(workspace.id, estimate.id, {
+            channels: sendOpts.channels,
+            recipientEmail: sendOpts.recipientEmail || undefined,
+            ccEmails: sendOpts.ccEmails,
+            bccEmails: sendOpts.bccEmails,
+            recipientPhone: sendOpts.recipientPhone || undefined,
+            subject: sendOpts.subject || undefined,
+            customMessage: sendOpts.customMessage || undefined,
+            attachPdf: sendOpts.attachPdf,
+          })
+        : [];
       await webhookDispatcher?.emit(workspace.id, 'estimate.sent', {
         estimateId: estimate.id,
         estimateNumber: estimate.estimateNumber,
@@ -1046,12 +1109,39 @@ export function createBillingRoutes(
     }
   });
 
+  router.patch('/credit-notes/:id', requirePermission('credit_notes:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = updateCreditNoteSchema.parse(await c.req.json());
+      const creditNote = await billingStore.updateCreditNote(workspace.id, c.req.param('id'), user.id, body);
+      if (!creditNote) return c.json({ error: 'Credit note not found' }, 404);
+      return c.json({ creditNote });
+    } catch (err) {
+      return handleBillingError(c, err);
+    }
+  });
+
   router.post('/credit-notes/:id/send', requirePermission('credit_notes:write'), async c => {
     try {
       const { workspace } = c.get('auth');
+      const rawBody = await c.req.json().catch(() => ({}));
+      const parsedOpts = sendDocumentOptionsSchema.safeParse(rawBody ?? {});
+      if (!parsedOpts.success) return c.json({ error: parsedOpts.error.issues[0]?.message ?? 'Invalid send options' }, 400);
+      const sendOpts = parsedOpts.data;
       const creditNote = await billingStore.getCreditNote(workspace.id, c.req.param('id'));
       if (!creditNote) return c.json({ error: 'Credit note not found' }, 404);
-      const deliveries = notificationService ? await notificationService.notifyCreditNote(workspace.id, creditNote.id) : [];
+      const deliveries = notificationService
+        ? await notificationService.notifyCreditNote(workspace.id, creditNote.id, {
+            channels: sendOpts.channels,
+            recipientEmail: sendOpts.recipientEmail || undefined,
+            ccEmails: sendOpts.ccEmails,
+            bccEmails: sendOpts.bccEmails,
+            recipientPhone: sendOpts.recipientPhone || undefined,
+            subject: sendOpts.subject || undefined,
+            customMessage: sendOpts.customMessage || undefined,
+            attachPdf: sendOpts.attachPdf,
+          })
+        : [];
       return c.json({ creditNote, deliveries });
     } catch (err) {
       return handleBillingError(c, err);

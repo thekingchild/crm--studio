@@ -37,6 +37,7 @@ import {
 import { getPaperDimensions, renderBillingDocumentHtml, renderHtmlToPdf, type PdfDocumentRenderInput } from '@crm-studio/pdf-templates';
 import {
   computeDocumentTotals,
+  expandRecurringPlaceholders,
   formatDocumentNumber,
   formatMoney,
   getResetPeriodKey,
@@ -475,7 +476,16 @@ export async function processRecurringScanJob(
     const wsTaxRates = await db.select().from(taxRates).where(eq(taxRates.workspaceId, rec.workspaceId));
     const taxMap = new Map(wsTaxRates.map(t => [t.id, t]));
 
-    const rawItems: DocumentLineItemInput[] = Array.isArray(rec.itemsJson) ? rec.itemsJson : [];
+    const freq = (rec.frequency as RecurringFrequency) || 'monthly';
+    const interval = rec.intervalCount ?? 1;
+    const rawItemsRaw: DocumentLineItemInput[] = Array.isArray(rec.itemsJson) ? rec.itemsJson : [];
+    const rawItems: DocumentLineItemInput[] = rawItemsRaw.map(item => ({
+      ...item,
+      name: expandRecurringPlaceholders(item.name, rec.nextRunDate, freq, interval),
+      description: expandRecurringPlaceholders(item.description ?? '', rec.nextRunDate, freq, interval),
+    }));
+    const expandedNotes = expandRecurringPlaceholders(rec.notes || '', rec.nextRunDate, freq, interval);
+    const expandedTerms = expandRecurringPlaceholders(rec.terms || '', rec.nextRunDate, freq, interval);
     const calcInputItems = rawItems.map(item => ({
       quantity: item.quantity,
       unitPriceMinor: item.unitPriceMinor,
@@ -532,8 +542,8 @@ export async function processRecurringScanJob(
         creditsAppliedMinor: 0,
         balanceDueMinor: totals.totalMinor,
         taxBreakdownJson: totals.taxBreakdown,
-        notes: rec.notes,
-        terms: rec.terms,
+        notes: expandedNotes,
+        terms: expandedTerms,
         templateKey: rec.templateKey,
         recurringScheduleId: rec.id,
         sentAt: rec.autoSend ? now : null,
@@ -851,6 +861,8 @@ export type WorkerSmtpSender = (opts: {
   pass: string;
   from: string;
   to: string;
+  cc?: string[];
+  bcc?: string[];
   subject: string;
   html: string;
   text: string;
@@ -870,6 +882,8 @@ const defaultSmtpSender: WorkerSmtpSender = async opts => {
   const info = await transporter.sendMail({
     from: opts.from,
     to: opts.to,
+    ...(opts.cc?.length ? { cc: opts.cc } : {}),
+    ...(opts.bcc?.length ? { bcc: opts.bcc } : {}),
     subject: opts.subject,
     html: opts.html,
     text: opts.text,
@@ -904,6 +918,8 @@ export async function processEmailNotificationJob(
 
   const payload = (log.payloadJson ?? {}) as {
     to?: string;
+    cc?: string[];
+    bcc?: string[];
     subject?: string;
     html?: string;
     text?: string;
@@ -915,15 +931,19 @@ export async function processEmailNotificationJob(
     attachmentContentType?: string | null;
   };
 
+  const cleanStrip = (v: string) => v.replace(/[\r\n\0]+/g, ' ').trim();
+
   try {
     let providerMessageId = '';
-    const recipient = payload.to || log.recipient;
-    const subject = payload.subject || log.subject;
+    const recipient = cleanStrip(payload.to || log.recipient);
+    const ccList = Array.isArray(payload.cc) ? payload.cc.map(cleanStrip).filter(Boolean) : [];
+    const bccList = Array.isArray(payload.bcc) ? payload.bcc.map(cleanStrip).filter(Boolean) : [];
+    const subject = cleanStrip(payload.subject || log.subject);
     const html = payload.html || log.bodyPreview;
     const text = payload.text || log.bodyPreview;
-    const effectiveFromName = payload.fromNameOverride || cfg.fromName;
-    const fromHeader = `${effectiveFromName} <${cfg.fromEmail}>`;
-    const replyToHeader = payload.replyToOverride || cfg.replyTo || undefined;
+    const effectiveFromName = cleanStrip(payload.fromNameOverride || cfg.fromName);
+    const fromHeader = `${effectiveFromName} <${cleanStrip(cfg.fromEmail)}>`;
+    const replyToHeader = payload.replyToOverride || cfg.replyTo ? cleanStrip(payload.replyToOverride || cfg.replyTo || '') : undefined;
 
     if (cfg.provider === 'resend') {
       const apiKey = decryptSecretWorker(cfg.apiKeyEnc, encryptionKey);
@@ -933,8 +953,10 @@ export async function processEmailNotificationJob(
         body: JSON.stringify({
           from: fromHeader,
           to: [recipient],
+          ...(ccList.length ? { cc: ccList } : {}),
+          ...(bccList.length ? { bcc: bccList } : {}),
           ...(replyToHeader ? { reply_to: replyToHeader } : {}),
-          ...(payload.inReplyTo ? { headers: { 'In-Reply-To': payload.inReplyTo, References: payload.inReplyTo } } : {}),
+          ...(payload.inReplyTo ? { headers: { 'In-Reply-To': cleanStrip(payload.inReplyTo), References: cleanStrip(payload.inReplyTo) } } : {}),
           subject,
           html,
           text,
@@ -956,6 +978,9 @@ export async function processEmailNotificationJob(
         body: JSON.stringify({
           From: fromHeader,
           To: recipient,
+          ...(ccList.length ? { Cc: ccList.join(', ') } : {}),
+          ...(bccList.length ? { Bcc: bccList.join(', ') } : {}),
+          ...(replyToHeader ? { ReplyTo: replyToHeader } : {}),
           Subject: subject,
           HtmlBody: html,
           TextBody: text,
@@ -980,6 +1005,8 @@ export async function processEmailNotificationJob(
         pass: smtpPass,
         from: fromHeader,
         to: recipient,
+        ...(ccList.length ? { cc: ccList } : {}),
+        ...(bccList.length ? { bcc: bccList } : {}),
         subject,
         html,
         text,
@@ -1011,6 +1038,9 @@ export async function processEmailNotificationJob(
       const compiled = await mimeTransporter.sendMail({
         from: fromHeader,
         to: recipient,
+        ...(ccList.length ? { cc: ccList } : {}),
+        ...(bccList.length ? { bcc: bccList } : {}),
+        ...(replyToHeader ? { replyTo: replyToHeader } : {}),
         subject,
         html,
         text,
@@ -1029,7 +1059,11 @@ export async function processEmailNotificationJob(
       const sesRes = await sesClient.send(
         new SendEmailCommand({
           FromEmailAddress: fromHeader,
-          Destination: { ToAddresses: [recipient] },
+          Destination: {
+            ToAddresses: [recipient],
+            ...(ccList.length ? { CcAddresses: ccList } : {}),
+            ...(bccList.length ? { BccAddresses: bccList } : {}),
+          },
           Content: { Raw: { Data: new Uint8Array(rawMime) } },
         }),
         { abortSignal: AbortSignal.timeout(15_000) },

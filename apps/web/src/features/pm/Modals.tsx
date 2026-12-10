@@ -15,6 +15,7 @@ import {
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
 import { CustomerSelect } from '../../components/CustomerSelect.js';
+import { DatePicker } from '../../components/DatePicker.js';
 import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
@@ -119,7 +120,7 @@ function NewProjectModal({ data, onClose }: { data: WorkspaceBootstrapPayload; o
             </div>
             <div className="field">
               <label className="label">Target due date</label>
-              <input type="date" className="input" value={dueDate} onChange={e => setDueDate(e.target.value)} />
+              <DatePicker value={dueDate} onChange={setDueDate} presets="due" />
             </div>
             <div className="field">
               <label className="label">Billing mode</label>
@@ -279,7 +280,7 @@ function NewTaskModal({ data, defaultProjectId, onClose }: { data: WorkspaceBoot
           </div>
           <div className="field">
             <label className="label">Due date</label>
-            <input type="date" className="input" value={dueDate} onChange={e => setDueDate(e.target.value)} />
+            <DatePicker value={dueDate} onChange={setDueDate} presets="due" />
           </div>
           <div className="field">
             <label className="label">Description</label>

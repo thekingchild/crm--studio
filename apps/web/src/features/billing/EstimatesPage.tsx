@@ -1,5 +1,5 @@
-import { ArrowRight, CheckCircle2, Copy, Download, ExternalLink, Eye, FileSpreadsheet, Pencil, Plus, Printer, Send, X } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { ArrowRight, CheckCircle2, Clock, Copy, Download, ExternalLink, Eye, FileSpreadsheet, Pencil, Plus, Printer, Send, X } from 'lucide-react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   CURRENCY_META,
   PDF_TEMPLATES,
@@ -13,12 +13,14 @@ import {
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
 import { CustomerSelect } from '../../components/CustomerSelect.js';
+import { DatePicker } from '../../components/DatePicker.js';
 import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { PaginationBar } from '../../components/PaginationBar.js';
 import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { useCustomers } from '../crm/useCrm.js';
 import { LineItemsEditor, createBlankLineItem, fromLineItemDtos, toLineItemInputs, type EditableLineItem } from './LineItemsEditor.js';
+import { SendDocumentModal } from './SendDocumentModal.js';
 import { useBillingMutations, useCatalogItems, useEstimateDetail, useEstimates, useTaxRates } from './useBilling.js';
 
 function statusBadgeClass(status: string): string {
@@ -31,23 +33,29 @@ function statusBadgeClass(status: string): string {
 export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstrapPayload; onOpenInvoices?: () => void }) {
   const { toast } = useToast();
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [customerFilter, setCustomerFilter] = useState<string>('');
+  const [fromDateFilter, setFromDateFilter] = useState<string>('');
+  const [toDateFilter, setToDateFilter] = useState<string>('');
   const [searchText, setSearchText] = useState('');
   const [sortOption, setSortOption] = useState('issueDate:desc');
   const [page, setPage] = useState(1);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [previewEst, setPreviewEst] = useState<EstimateDto | null>(null);
+  const [sendModalEst, setSendModalEst] = useState<EstimateDto | null>(null);
   const [editingEstimate, setEditingEstimate] = useState<EstimateDto | null>(null);
   const [showNew, setShowNew] = useState(false);
 
   const [sortBy, sortDir] = sortOption.split(':') as [string, 'asc' | 'desc'];
   const estimatesQuery = useEstimates({
     ...(statusFilter ? { status: statusFilter } : {}),
+    ...(customerFilter ? { customerId: customerFilter } : {}),
     ...(searchText.trim() ? { search: searchText.trim() } : {}),
     sortBy,
     sortDir,
     page,
     pageSize: 25,
   });
+  const allEstimatesSummaryQuery = useEstimates({ pageSize: 200 });
   const detailQuery = useEstimateDetail(selectedId);
   const customersQuery = useCustomers();
   const taxesQuery = useTaxRates();
@@ -74,10 +82,33 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
   const [discountTiming, setDiscountTiming] = useState<DiscountTiming>('before_tax');
   const [adjustmentMajor, setAdjustmentMajor] = useState('0');
 
-  const estimates = estimatesQuery.data?.estimates ?? [];
+  const rawEstimates = estimatesQuery.data?.estimates ?? [];
+  const estimates = useMemo(
+    () =>
+      rawEstimates.filter(e => {
+        if (fromDateFilter && e.issueDate < fromDateFilter) return false;
+        if (toDateFilter && e.issueDate > toDateFilter) return false;
+        return true;
+      }),
+    [rawEstimates, fromDateFilter, toDateFilter],
+  );
   const customers = customersQuery.data?.customers ?? [];
   const taxes = taxesQuery.data?.taxes ?? [];
   const catalog = catalogQuery.data?.items ?? [];
+
+  const summaryList = allEstimatesSummaryQuery.data?.estimates ?? rawEstimates;
+  const kpiStats = useMemo(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    const in7d = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+    const open = summaryList.filter(e => e.status === 'draft' || e.status === 'sent' || e.status === 'viewed');
+    const openValueMinor = open.reduce((s, e) => s + e.totalMinor, 0);
+    const acceptedOrInvoiced = summaryList.filter(e => e.status === 'accepted' || e.status === 'invoiced');
+    const decided = summaryList.filter(e => ['accepted', 'invoiced', 'declined', 'expired'].includes(e.status));
+    const acceptanceRate = decided.length > 0 ? Math.round((acceptedOrInvoiced.length / decided.length) * 100) : 0;
+    const expiringSoon = open.filter(e => e.expiryDate >= today && e.expiryDate <= in7d);
+    const invoicedCount = summaryList.filter(e => e.status === 'invoiced').length;
+    return { openCount: open.length, openValueMinor, acceptanceRate, acceptedCount: acceptedOrInvoiced.length, expiringSoonCount: expiringSoon.length, invoicedCount };
+  }, [summaryList]);
 
   function openNewModal() {
     const defTaxes = taxes.filter(t => t.isDefault).map(t => t.id);
@@ -196,18 +227,12 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
     toast('Public estimate link copied to clipboard');
   }
 
-  const totalValueMinor = estimates.reduce((acc, e) => acc + e.totalMinor, 0);
-  const acceptedCount = estimates.filter(e => e.status === 'accepted' || e.status === 'invoiced').length;
-
   return (
     <div className="page wide">
       <div className="ph">
         <div>
           <h1>Estimates</h1>
-          <p>
-            {estimates.length} estimates · {acceptedCount} accepted/invoiced · Total value:{' '}
-            <strong>{formatMoney(totalValueMinor, data.workspace.defaultCurrency)}</strong>
-          </p>
+          <p>Create branded quotes with optional add-ons, public acceptance e-signatures, and 1-click invoice conversion.</p>
         </div>
         <div className="acts">
           <button type="button" className="btn btn-primary" onClick={openNewModal}>
@@ -216,47 +241,107 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
         </div>
       </div>
 
-      <div className="row" style={{ gap: 6, marginBottom: 14, flexWrap: 'wrap', alignItems: 'center' }}>
-        {(['', 'draft', 'sent', 'viewed', 'accepted', 'invoiced', 'declined', 'expired'] as const).map(st => (
-          <button
-            key={st || 'all'}
-            type="button"
-            className={`btn btn-sm ${statusFilter === st ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => {
-              setStatusFilter(st);
+      {/* KPI Summary Strip */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10, marginBottom: 14 }}>
+        <div className="panel" style={{ padding: '12px 14px' }}>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Open Quote Pipeline</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(kpiStats.openValueMinor, data.workspace.defaultCurrency)}</div>
+          <div className="muted" style={{ fontSize: 11.5 }}>{kpiStats.openCount} open estimate(s)</div>
+        </div>
+        <div className="panel" style={{ padding: '12px 14px' }}>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Acceptance Rate</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>{kpiStats.acceptanceRate}%</div>
+          <div className="muted" style={{ fontSize: 11.5 }}>{kpiStats.acceptedCount} accepted / invoiced</div>
+        </div>
+        <div className="panel" style={{ padding: '12px 14px' }}>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Expiring Within 7 Days</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: kpiStats.expiringSoonCount > 0 ? 'var(--amber, #d97706)' : 'var(--text-1)' }}>
+            {kpiStats.expiringSoonCount}
+          </div>
+          <div className="muted" style={{ fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 4 }}>
+            <Clock size={11} /> Needs follow-up
+          </div>
+        </div>
+        <div className="panel" style={{ padding: '12px 14px' }}>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Converted to Invoices</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{kpiStats.invoicedCount}</div>
+          <div className="muted" style={{ fontSize: 11.5 }}>Closed won quotes</div>
+        </div>
+      </div>
+
+      {/* Filter & Sort Bar */}
+      <div className="panel" style={{ padding: 12, marginBottom: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          {(['', 'draft', 'sent', 'viewed', 'accepted', 'invoiced', 'declined', 'expired'] as const).map(st => (
+            <button
+              key={st || 'all'}
+              type="button"
+              className={`btn btn-sm ${statusFilter === st ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => {
+                setStatusFilter(st);
+                setPage(1);
+              }}
+            >
+              {st ? st.charAt(0).toUpperCase() + st.slice(1) : 'All'}
+            </button>
+          ))}
+        </div>
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <input
+            className="input"
+            style={{ width: 200, height: 32, fontSize: 12.5 }}
+            placeholder="Search estimate # or client…"
+            value={searchText}
+            onChange={e => {
+              setSearchText(e.target.value);
+              setPage(1);
+            }}
+          />
+          <div style={{ width: 220 }}>
+            <CustomerSelect
+              customers={customers}
+              value={customerFilter}
+              onChange={val => {
+                setCustomerFilter(val);
+                setPage(1);
+              }}
+              allowClear
+              clearLabel="All customers"
+              placeholder="Filter by customer…"
+            />
+          </div>
+          <DatePicker
+            value={fromDateFilter}
+            onChange={setFromDateFilter}
+            placeholder="Issued from…"
+            presets="range"
+            style={{ width: 150, height: 32, fontSize: 12.5 }}
+          />
+          <DatePicker
+            value={toDateFilter}
+            onChange={setToDateFilter}
+            placeholder="Issued to…"
+            presets="range"
+            style={{ width: 150, height: 32, fontSize: 12.5 }}
+          />
+          <span className="sp" />
+          <select
+            className="input"
+            aria-label="Sort estimates"
+            style={{ width: 'auto', height: 32, fontSize: 12.5 }}
+            value={sortOption}
+            onChange={e => {
+              setSortOption(e.target.value);
               setPage(1);
             }}
           >
-            {st ? st.charAt(0).toUpperCase() + st.slice(1) : 'All'}
-          </button>
-        ))}
-        <span className="sp" />
-        <input
-          className="input"
-          style={{ width: 190, height: 30, fontSize: 12.5 }}
-          placeholder="Search estimate # or client…"
-          value={searchText}
-          onChange={e => {
-            setSearchText(e.target.value);
-            setPage(1);
-          }}
-        />
-        <select
-          className="input"
-          aria-label="Sort estimates"
-          style={{ width: 'auto', height: 30, fontSize: 12.5 }}
-          value={sortOption}
-          onChange={e => {
-            setSortOption(e.target.value);
-            setPage(1);
-          }}
-        >
-          <option value="issueDate:desc">Issued: Newest</option>
-          <option value="issueDate:asc">Issued: Oldest</option>
-          <option value="expiryDate:asc">Valid Until: Soonest</option>
-          <option value="totalMinor:desc">Total: High → Low</option>
-          <option value="totalMinor:asc">Total: Low → High</option>
-        </select>
+            <option value="issueDate:desc">Issued: Newest</option>
+            <option value="issueDate:asc">Issued: Oldest</option>
+            <option value="expiryDate:asc">Valid Until: Soonest</option>
+            <option value="totalMinor:desc">Total: High → Low</option>
+            <option value="totalMinor:asc">Total: Low → High</option>
+          </select>
+        </div>
       </div>
 
       <div className="panel">
@@ -309,6 +394,11 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                         {est.status !== 'invoiced' && (
                           <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditModal(est)}>
                             <Pencil size={12} /> Edit
+                          </button>
+                        )}
+                        {est.status !== 'invoiced' && est.status !== 'declined' && (
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSendModalEst(est)}>
+                            <Send size={12} /> Send
                           </button>
                         )}
                         <button type="button" className="ibtn ibtn-xs" title="Copy public link" onClick={() => copyPublicUrl(est)}>
@@ -385,9 +475,9 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                     <Pencil size={13} /> Edit
                   </button>
                 )}
-                {detailQuery.data.estimate.status === 'draft' && (
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => mut.sendEstimate.mutate(detailQuery.data!.estimate.id)}>
-                    <Send size={13} /> Mark Sent
+                {detailQuery.data.estimate.status !== 'invoiced' && detailQuery.data.estimate.status !== 'declined' && (
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSendModalEst(detailQuery.data!.estimate)}>
+                    <Send size={13} /> Send Estimate
                   </button>
                 )}
                 {detailQuery.data.estimate.status !== 'invoiced' && (
@@ -525,11 +615,11 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                 </div>
                 <div className="field">
                   <label className="label">Issue Date</label>
-                  <input type="date" className="input" value={issueDate} onChange={e => setIssueDate(e.target.value)} required />
+                  <DatePicker value={issueDate} onChange={setIssueDate} required />
                 </div>
                 <div className="field">
                   <label className="label">Expiry Date</label>
-                  <input type="date" className="input" value={expiryDate} onChange={e => setExpiryDate(e.target.value)} required />
+                  <DatePicker value={expiryDate} onChange={setExpiryDate} presets="due" required />
                 </div>
                 <div className="field">
                   <label className="label">Currency</label>
@@ -612,6 +702,30 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
           pdfUrl={`/api/v1/billing/documents/estimate/${previewEst.id}/pdf`}
           pdfFilename={`${previewEst.estimateNumber}.pdf`}
           onClose={() => setPreviewEst(null)}
+        />
+      )}
+      {sendModalEst && (
+        <SendDocumentModal
+          open={Boolean(sendModalEst)}
+          docType="estimate"
+          docId={sendModalEst.id}
+          docNumber={sendModalEst.estimateNumber}
+          customerId={sendModalEst.customerId}
+          customerName={sendModalEst.customerName || 'Customer'}
+          amountFormatted={formatMoney(sendModalEst.totalMinor, sendModalEst.currency)}
+          dueOrExpiryDate={sendModalEst.expiryDate}
+          publicToken={sendModalEst.publicToken}
+          sending={mut.sendEstimate.isPending}
+          onPreviewPdf={() => setPreviewEst(sendModalEst)}
+          onClose={() => setSendModalEst(null)}
+          onSend={options => {
+            mut.sendEstimate.mutate(
+              { id: sendModalEst.id, options },
+              {
+                onSuccess: () => setSendModalEst(null),
+              },
+            );
+          }}
         />
       )}
     </div>

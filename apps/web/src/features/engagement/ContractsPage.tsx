@@ -28,6 +28,7 @@ import {
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
 import { CustomerSelect } from '../../components/CustomerSelect.js';
+import { DatePicker } from '../../components/DatePicker.js';
 import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { RichTextEditor } from '../../components/RichTextEditor.js';
 import { SignaturePad } from '../../components/SignaturePad.js';
@@ -273,11 +274,11 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 10 }}>
             <div className="field">
               <label className="label">Start Date</label>
-              <input className="input" type="date" value={startDate} onChange={e => setStartDate(e.target.value)} />
+              <DatePicker value={startDate} onChange={setStartDate} />
             </div>
             <div className="field">
               <label className="label">End Date</label>
-              <input className="input" type="date" value={endDate} onChange={e => setEndDate(e.target.value)} />
+              <DatePicker value={endDate} onChange={setEndDate} presets="due" />
             </div>
             <div className="field">
               <label className="label">Currency</label>

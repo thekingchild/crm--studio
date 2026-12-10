@@ -13,6 +13,8 @@ export interface EmailSendRequest {
   fromName: string;
   fromEmail: string;
   replyTo?: string;
+  cc?: string[];
+  bcc?: string[];
   inReplyTo?: string;
   references?: string;
   to: string;
@@ -56,6 +58,11 @@ function stripCrlf(value: string): string {
   return value.replace(/[\r\n\0]+/g, ' ').trim();
 }
 
+function cleanEmailList(list?: string[]): string[] {
+  if (!Array.isArray(list)) return [];
+  return list.map(stripCrlf).filter(Boolean);
+}
+
 function formatFromAddress(req: EmailSendRequest): string {
   const safeName = stripCrlf(req.fromName).replace(/"/g, '').trim();
   const safeEmail = stripCrlf(req.fromEmail);
@@ -67,6 +74,8 @@ function formatFromAddress(req: EmailSendRequest): string {
  * (handles RFC 2047 UTF-8 headers, multipart/alternative, and binary attachments).
  */
 export async function buildMimeMessage(req: EmailSendRequest): Promise<{ messageId: string; raw: Buffer }> {
+  const cc = cleanEmailList(req.cc);
+  const bcc = cleanEmailList(req.bcc);
   const transporter = nodemailer.createTransport({
     streamTransport: true,
     buffer: true,
@@ -75,6 +84,8 @@ export async function buildMimeMessage(req: EmailSendRequest): Promise<{ message
   const info = await transporter.sendMail({
     from: formatFromAddress(req),
     to: stripCrlf(req.to),
+    ...(cc.length ? { cc } : {}),
+    ...(bcc.length ? { bcc } : {}),
     ...(req.replyTo ? { replyTo: stripCrlf(req.replyTo) } : {}),
     ...(req.inReplyTo ? { inReplyTo: stripCrlf(req.inReplyTo) } : {}),
     ...(req.references ? { references: stripCrlf(req.references) } : {}),
@@ -116,9 +127,13 @@ export class SmtpEmailTransport implements EmailTransportAdapter {
       socketTimeout: 20_000,
     });
 
+    const cc = cleanEmailList(req.cc);
+    const bcc = cleanEmailList(req.bcc);
     const info = await transporter.sendMail({
       from: formatFromAddress(req),
       to: stripCrlf(req.to),
+      ...(cc.length ? { cc } : {}),
+      ...(bcc.length ? { bcc } : {}),
       ...(req.replyTo ? { replyTo: stripCrlf(req.replyTo) } : {}),
       ...(req.inReplyTo ? { inReplyTo: stripCrlf(req.inReplyTo) } : {}),
       ...(req.references ? { references: stripCrlf(req.references) } : {}),
@@ -152,6 +167,9 @@ export class ResendEmailTransport implements EmailTransportAdapter {
     if (!config.apiKey) throw new Error('Resend API key is not configured');
     if (!config.fromEmail) throw new Error('Sender email (fromEmail) is required');
 
+    const cc = cleanEmailList(req.cc);
+    const bcc = cleanEmailList(req.bcc);
+
     if (this.fetchImpl) {
       const res = await this.fetchImpl('https://api.resend.com/emails', {
         method: 'POST',
@@ -161,15 +179,17 @@ export class ResendEmailTransport implements EmailTransportAdapter {
         },
         body: JSON.stringify({
           from: formatFromAddress(req),
-          to: [req.to],
-          ...(req.replyTo ? { reply_to: req.replyTo } : {}),
-          subject: req.subject,
+          to: [stripCrlf(req.to)],
+          ...(cc.length ? { cc } : {}),
+          ...(bcc.length ? { bcc } : {}),
+          ...(req.replyTo ? { reply_to: stripCrlf(req.replyTo) } : {}),
+          subject: stripCrlf(req.subject),
           html: req.html,
           text: req.text,
           attachments: (req.attachments ?? []).map(a => ({
-            filename: a.filename,
+            filename: stripCrlf(a.filename),
             content: Buffer.from(a.content).toString('base64'),
-            content_type: a.contentType,
+            content_type: stripCrlf(a.contentType),
           })),
         }),
         signal: AbortSignal.timeout(EMAIL_HTTP_TIMEOUT_MS),
@@ -189,9 +209,11 @@ export class ResendEmailTransport implements EmailTransportAdapter {
     const resend = new Resend(config.apiKey);
     const { data, error } = await resend.emails.send({
       from: formatFromAddress(req),
-      to: [req.to],
-      ...(req.replyTo ? { replyTo: req.replyTo } : {}),
-      subject: req.subject,
+      to: [stripCrlf(req.to)],
+      ...(cc.length ? { cc } : {}),
+      ...(bcc.length ? { bcc } : {}),
+      ...(req.replyTo ? { replyTo: stripCrlf(req.replyTo) } : {}),
+      subject: stripCrlf(req.subject),
       html: req.html,
       text: req.text,
       attachments: (req.attachments ?? []).map(a => ({
@@ -222,6 +244,8 @@ export class PostmarkEmailTransport implements EmailTransportAdapter {
     if (!config.apiKey) throw new Error('Postmark Server Token is not configured');
     if (!config.fromEmail) throw new Error('Sender email (fromEmail) is required');
 
+    const cc = cleanEmailList(req.cc);
+    const bcc = cleanEmailList(req.bcc);
     const res = await this.fetchImpl('https://api.postmarkapp.com/email', {
       method: 'POST',
       headers: {
@@ -231,9 +255,11 @@ export class PostmarkEmailTransport implements EmailTransportAdapter {
       },
       body: JSON.stringify({
         From: formatFromAddress(req),
-        To: req.to,
-        ...(req.replyTo ? { ReplyTo: req.replyTo } : {}),
-        Subject: req.subject,
+        To: stripCrlf(req.to),
+        ...(cc.length ? { Cc: cc.join(', ') } : {}),
+        ...(bcc.length ? { Bcc: bcc.join(', ') } : {}),
+        ...(req.replyTo ? { ReplyTo: stripCrlf(req.replyTo) } : {}),
+        Subject: stripCrlf(req.subject),
         HtmlBody: req.html,
         TextBody: req.text,
         Attachments: (req.attachments ?? []).map(a => ({
@@ -283,11 +309,17 @@ export class SesEmailTransport implements EmailTransportAdapter {
         maxAttempts: 3,
       });
 
+    const cc = cleanEmailList(req.cc);
+    const bcc = cleanEmailList(req.bcc);
     const { raw } = await buildMimeMessage(req);
     const out = await client.send(
       new SendEmailCommand({
         FromEmailAddress: formatFromAddress(req),
-        Destination: { ToAddresses: [req.to] },
+        Destination: {
+          ToAddresses: [stripCrlf(req.to)],
+          ...(cc.length ? { CcAddresses: cc } : {}),
+          ...(bcc.length ? { BccAddresses: bcc } : {}),
+        },
         Content: {
           Raw: {
             Data: new Uint8Array(raw),

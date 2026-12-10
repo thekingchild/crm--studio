@@ -11,6 +11,7 @@ import {
   type TaxSummaryReportDto,
   type TimesheetUtilizationReportDto,
 } from '@crm-studio/shared';
+import { DatePicker } from '../../components/DatePicker.js';
 import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { apiFetch } from '../../lib/api.js';
 
@@ -95,13 +96,13 @@ export function ReportsPage() {
           {tab === 'ar-aging' ? (
             <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
               <span className="muted">As of</span>
-              <input type="date" className="input" style={{ width: 145 }} value={asOfDate} onChange={e => setAsOfDate(e.target.value)} />
+              <DatePicker style={{ width: 155 }} value={asOfDate} onChange={setAsOfDate} presets="range" required />
             </label>
           ) : (
             <>
-              <input type="date" className="input" style={{ width: 142 }} value={from} onChange={e => setFrom(e.target.value)} />
+              <DatePicker style={{ width: 152 }} value={from} onChange={setFrom} presets="range" required />
               <span className="muted">to</span>
-              <input type="date" className="input" style={{ width: 142 }} value={to} onChange={e => setTo(e.target.value)} />
+              <DatePicker style={{ width: 152 }} value={to} onChange={setTo} presets="range" required />
             </>
           )}
           <a href={csvHref} className="btn btn-secondary btn-sm" download>
