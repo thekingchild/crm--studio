@@ -6,6 +6,7 @@ import {
   PAYMENT_PROVIDERS,
   formatMoney,
   type InvoiceDto,
+  type LumpSumPaymentResultDto,
   type OfflineMethodType,
   type OfflinePaymentMethodDto,
   type OnlinePaymentInitResultDto,
@@ -16,6 +17,7 @@ import {
   type PaymentProvider,
   type PublicInvoicePaymentOptionsDto,
   type PublicPaymentSummaryDto,
+  type RecordLumpSumPaymentInput,
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
@@ -1177,6 +1179,134 @@ export class PaymentService {
       skipPdfRegeneration: input.skipPdfRegeneration,
     });
     return { payment: settled.payment, invoice: settled.invoice };
+  }
+
+  async recordLumpSumPayment(
+    workspaceId: string,
+    actorId: string,
+    input: RecordLumpSumPaymentInput,
+    appUrl: string,
+  ): Promise<LumpSumPaymentResultDto> {
+    const customer = await this.crmStore.getCustomerById(workspaceId, input.customerId);
+    if (!customer) throw new PaymentError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+
+    const currency = input.currency.toUpperCase();
+    const customerInvoices = await this.billingStore.listInvoices(workspaceId, { customerId: input.customerId });
+    const invoiceMap = new Map(customerInvoices.map(inv => [inv.id, inv]));
+
+    let targetAllocations: Array<{ invoiceId: string; amountMinor: number }> = [];
+    if (input.allocations && input.allocations.length > 0) {
+      const merged = new Map<string, number>();
+      for (const a of input.allocations) {
+        merged.set(a.invoiceId, (merged.get(a.invoiceId) ?? 0) + a.amountMinor);
+      }
+      targetAllocations = Array.from(merged.entries()).map(([invoiceId, amountMinor]) => ({ invoiceId, amountMinor }));
+    } else if (input.autoAllocateFifo) {
+      let remaining = input.totalAmountMinor;
+      const openSorted = customerInvoices
+        .filter(inv => inv.status !== 'void' && inv.balanceDueMinor > 0 && inv.currency.toUpperCase() === currency)
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.createdAt.localeCompare(b.createdAt));
+      for (const inv of openSorted) {
+        if (remaining <= 0) break;
+        const applyAmt = Math.min(remaining, inv.balanceDueMinor);
+        if (applyAmt > 0) {
+          targetAllocations.push({ invoiceId: inv.id, amountMinor: applyAmt });
+          remaining -= applyAmt;
+        }
+      }
+    }
+
+    for (const alloc of targetAllocations) {
+      const inv = invoiceMap.get(alloc.invoiceId);
+      if (!inv) throw new PaymentError(404, 'INVOICE_NOT_FOUND', `Invoice ${alloc.invoiceId} not found for this customer`);
+      if (inv.status === 'void') throw new PaymentError(400, 'INVOICE_VOID', `Cannot pay void invoice ${inv.invoiceNumber}`);
+      if (inv.currency.toUpperCase() !== currency) {
+        throw new PaymentError(400, 'CURRENCY_MISMATCH', `Invoice ${inv.invoiceNumber} is billed in ${inv.currency}, expected ${currency}`);
+      }
+      if (alloc.amountMinor <= 0 || alloc.amountMinor > inv.balanceDueMinor) {
+        throw new PaymentError(
+          400,
+          'INVALID_PAYMENT_AMOUNT',
+          `Allocation for ${inv.invoiceNumber} exceeds balance due (${formatMoney(inv.balanceDueMinor, currency)})`,
+        );
+      }
+    }
+
+    const totalAllocatedMinor = targetAllocations.reduce((s, a) => s + a.amountMinor, 0);
+    if (totalAllocatedMinor > input.totalAmountMinor) {
+      throw new PaymentError(400, 'ALLOCATION_EXCEEDS_TOTAL', 'Allocated invoice amounts exceed total payment received');
+    }
+    const excessMinor = input.totalAmountMinor - totalAllocatedMinor;
+    if (excessMinor > 0 && !input.createCreditForOverpayment) {
+      throw new PaymentError(
+        400,
+        'UNALLOCATED_EXCESS',
+        `Total amount exceeds allocated invoices by ${formatMoney(excessMinor, currency)}. Enable overpayment credit or allocate the remaining amount.`,
+      );
+    }
+
+    const batchId = `LUMP-${randomBytes(4).toString('hex').toUpperCase()}`;
+    const baseRef = input.reference?.trim() || batchId;
+    const settledPayments: PaymentDto[] = [];
+    const updatedInvoices: InvoiceDto[] = [];
+
+    for (let i = 0; i < targetAllocations.length; i++) {
+      const alloc = targetAllocations[i]!;
+      const refSuffix = targetAllocations.length > 1 ? `${baseRef}-${i + 1}` : baseRef;
+      const notePrefix = `[Batch ${batchId}]`;
+      const combinedNotes = input.notes?.trim() ? `${notePrefix} ${input.notes.trim()}` : notePrefix;
+      const res = await this.recordManualPayment(
+        workspaceId,
+        actorId,
+        {
+          invoiceId: alloc.invoiceId,
+          offlineMethodId: input.offlineMethodId ?? null,
+          method: input.method,
+          amountMinor: alloc.amountMinor,
+          paymentDate: input.paymentDate,
+          reference: refSuffix,
+          payerName: input.payerName || customer.companyName,
+          payerEmail: input.payerEmail || customer.email,
+          notes: combinedNotes,
+        },
+        appUrl,
+      );
+      settledPayments.push(res.payment);
+      updatedInvoices.push(res.invoice);
+    }
+
+    const overpaymentCreditNote =
+      excessMinor > 0
+        ? await this.billingStore.createCreditNote(workspaceId, actorId, {
+            customerId: input.customerId,
+            currency,
+            issueDate: input.paymentDate || todayIso(),
+            reason: `Overpayment credit from lump-sum payment ${baseRef}`,
+            notes: input.notes?.trim() ? `${input.notes.trim()} (Batch ${batchId})` : `Unallocated payment excess (${batchId})`,
+            status: 'open',
+            items: [
+              {
+                itemType: 'item',
+                name: `Account Overpayment Credit (${baseRef})`,
+                description: `Excess payment recorded on ${input.paymentDate || todayIso()}`,
+                quantity: 1,
+                unit: 'credit',
+                unitPriceMinor: excessMinor,
+                discountBps: 0,
+                taxRateIds: [],
+              },
+            ],
+          })
+        : null;
+
+    return {
+      batchId,
+      payments: settledPayments,
+      invoices: updatedInvoices,
+      overpaymentCreditNote,
+      totalAllocatedMinor,
+      excessMinor,
+    };
   }
 
   // --- Ledger Queries, Proof Download & Receipt Rendering ---

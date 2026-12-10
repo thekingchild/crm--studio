@@ -53,6 +53,7 @@ import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useCreditNotes, useEstimates, useInvoices } from '../billing/useBilling.js';
+import { CustomerStatementPanel } from '../billing/CustomerStatementPanel.js';
 import { useContracts, useEngagementMutations, useProposals } from '../engagement/useEngagement.js';
 import { PaymentDetailModal, paymentStatusBadge } from '../payments/PaymentsPage.js';
 import { usePaymentMutations, usePayments } from '../payments/usePayments.js';
@@ -1014,6 +1015,11 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
 
       {tab === 'sales' && (
         <div className="stack">
+          <section className="panel" style={{ padding: 14 }}>
+            <h2 style={{ margin: '0 0 10px', fontSize: 15 }}>Account Statement &amp; AR Aging</h2>
+            <CustomerStatementPanel mode="staff" customerId={customerId} customerName={customer.companyName} />
+          </section>
+
           <section className="panel">
             <div className="panel-h">
               <h2>Invoices ({invoicesQuery.data?.invoices.length ?? 0})</h2>

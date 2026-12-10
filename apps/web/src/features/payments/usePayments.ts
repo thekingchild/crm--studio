@@ -1,5 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { InvoiceDto, OfflinePaymentMethodDto, PaymentDto, PaymentGatewayConfigDto, PaymentProvider } from '@crm-studio/shared';
+import type {
+  InvoiceDto,
+  LumpSumPaymentResultDto,
+  OfflinePaymentMethodDto,
+  PaymentDto,
+  PaymentGatewayConfigDto,
+  PaymentProvider,
+  RecordLumpSumPaymentInput,
+} from '@crm-studio/shared';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { queryKeys } from '../../lib/queryKeys.js';
@@ -118,6 +126,19 @@ export function usePaymentMutations() {
       onSuccess: res => {
         invalidateAll();
         toast(`Payment recorded (${res.payment.receiptNumber ?? res.payment.reference})`);
+      },
+      onError,
+    }),
+    recordLumpSumPayment: useMutation({
+      mutationFn: (body: RecordLumpSumPaymentInput) =>
+        apiFetch<LumpSumPaymentResultDto>('/api/v1/payments/lump-sum', {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
+      onSuccess: res => {
+        invalidateAll();
+        const extra = res.overpaymentCreditNote ? ` + Credit Note ${res.overpaymentCreditNote.creditNoteNumber}` : '';
+        toast(`Settled ${res.payments.length} invoice(s)${extra}`);
       },
       onError,
     }),

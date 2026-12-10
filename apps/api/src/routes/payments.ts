@@ -6,6 +6,7 @@ import {
   approveOfflinePaymentSchema,
   createOfflinePaymentMethodSchema,
   initializeOnlinePaymentSchema,
+  recordLumpSumPaymentSchema,
   recordManualPaymentSchema,
   refundPaymentSchema,
   rejectOfflinePaymentSchema,
@@ -323,6 +324,61 @@ export function createPaymentRoutes(
             currency: res.invoice.currency,
           });
         }
+      }
+      return c.json(res, 201);
+    } catch (err) {
+      return handlePaymentError(c, err);
+    }
+  });
+
+  router.post('/payments/lump-sum', requirePermission('payments:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = recordLumpSumPaymentSchema.parse(await c.req.json());
+      const res = await paymentService.recordLumpSumPayment(workspace.id, user.id, body, env.APP_URL);
+      for (let i = 0; i < res.payments.length; i++) {
+        const pay = res.payments[i]!;
+        const inv = res.invoices[i];
+        if (notificationService && pay.status === 'succeeded') {
+          await notificationService.notifyPaymentReceipt(workspace.id, pay.id);
+        }
+        if (webhookDispatcher && pay.status === 'succeeded') {
+          await webhookDispatcher.emit(workspace.id, 'payment.succeeded', {
+            paymentId: pay.id,
+            receiptNumber: pay.receiptNumber,
+            invoiceId: pay.invoiceId,
+            invoiceNumber: inv?.invoiceNumber,
+            customerId: pay.customerId,
+            amountMinor: pay.amountMinor,
+            currency: pay.currency,
+            batchId: res.batchId,
+          });
+          if (inv?.status === 'paid') {
+            await webhookDispatcher.emit(workspace.id, 'invoice.paid', {
+              invoiceId: inv.id,
+              invoiceNumber: inv.invoiceNumber,
+              totalMinor: inv.totalMinor,
+              currency: inv.currency,
+            });
+          } else if (inv?.status === 'partially_paid') {
+            await webhookDispatcher.emit(workspace.id, 'invoice.partially_paid', {
+              invoiceId: inv.id,
+              invoiceNumber: inv.invoiceNumber,
+              amountPaidMinor: inv.amountPaidMinor,
+              balanceDueMinor: inv.balanceDueMinor,
+              currency: inv.currency,
+            });
+          }
+        }
+      }
+      if (webhookDispatcher && res.overpaymentCreditNote) {
+        await webhookDispatcher.emit(workspace.id, 'credit_note.created', {
+          creditNoteId: res.overpaymentCreditNote.id,
+          creditNoteNumber: res.overpaymentCreditNote.creditNoteNumber,
+          customerId: res.overpaymentCreditNote.customerId,
+          totalMinor: res.overpaymentCreditNote.totalMinor,
+          currency: res.overpaymentCreditNote.currency,
+        });
       }
       return c.json(res, 201);
     } catch (err) {

@@ -63,6 +63,7 @@ import {
 import { DrizzlePlatformStore, MemoryPlatformStore, type PlatformStore } from './services/platform-store.js';
 import { DrizzlePmStore, MemoryPmStore, type PmStore } from './services/pm-store.js';
 import { PortalService } from './services/portal-service.js';
+import { StatementService } from './services/statement-service.js';
 import { createBullMqDispatchers, type HelpdeskQueueDispatcher } from './services/queue-producers.js';
 import { RealtimeEventBus } from './services/realtime-bus.js';
 import { ReportService } from './services/report-service.js';
@@ -417,6 +418,7 @@ export function createApp(deps: AppDependencies) {
   const dashboardService =
     deps.dashboardService ??
     new DashboardService(billingStore, paymentService, crmStore, pmStore, engagementStore, helpdeskStore, securityService);
+  const statementService = new StatementService(billingStore, paymentService, crmStore, pmStore);
   const migrationRepo = deps.migrationRepo ?? (deps.db ? new DrizzleMigrationRepository(deps.db) : new MemoryMigrationRepository());
   const migrationService =
     deps.migrationService ??
@@ -506,7 +508,7 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/public', createPublicBillingRoutes(billingStore, pdfService, deps.env, paymentService, webhookDispatcher, storageService));
   app.route('/api/v1/public', createPublicPaymentRoutes(paymentService, pdfService, deps.env, webhookDispatcher));
   app.route('/api/v1/public', createPublicFileRoutes(billingStore, fileStore, storageService, deps.env));
-  app.route('/api/v1/portal', createPortalRoutes(portalService, deps.env, securityService, platformStore));
+  app.route('/api/v1/portal', createPortalRoutes(portalService, deps.env, securityService, platformStore, statementService, pdfService));
   app.route('/api/v1/auth', createPublicAuthAccessRoutes(securityService, deps.env));
   app.route('/api/v1/auth', createFreshInstallRestoreRoutes(authService, backupService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalLogRetentionRoutes(logRetentionService, deps.env.ENCRYPTION_KEY));
@@ -517,7 +519,7 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1', createMemberRoutes(authService, notificationService, deps.env));
   app.route('/api/v1', createPmRoutes(authService, pmStore, webhookDispatcher));
   app.route('/api/v1', createCrmRoutes(authService, crmStore, webhookDispatcher, storageService, billingStore, onAutomationEvent));
-  app.route('/api/v1', createBillingRoutes(authService, billingStore, pdfService, deps.env, paymentService, notificationService, webhookDispatcher, storageService));
+  app.route('/api/v1', createBillingRoutes(authService, billingStore, pdfService, deps.env, paymentService, notificationService, webhookDispatcher, storageService, statementService));
   app.route('/api/v1', createPaymentRoutes(authService, paymentService, pdfService, deps.env, notificationService, webhookDispatcher));
   app.route('/api/v1', createEngagementRoutes(authService, engagementStore, pdfService, deps.env, notificationService, webhookDispatcher));
   app.route('/api/v1', createNotificationRoutes(authService, notificationService));

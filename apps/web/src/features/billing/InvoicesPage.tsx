@@ -57,12 +57,15 @@ import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useCustomers } from '../crm/useCrm.js';
-import { ManualPaymentModal, PaymentDetailModal, paymentStatusBadge } from '../payments/PaymentsPage.js';
+import { ManualPaymentModal, LumpSumPaymentModal, PaymentDetailModal, paymentStatusBadge } from '../payments/PaymentsPage.js';
 import { usePaymentMutations } from '../payments/usePayments.js';
+import { BillingDocumentLivePreview } from './BillingDocumentLivePreview.js';
+import { CustomerStatementPanel } from './CustomerStatementPanel.js';
 import { LineItemsEditor, createBlankLineItem, fromLineItemDtos, toLineItemInputs, type EditableLineItem } from './LineItemsEditor.js';
 import { SendDocumentModal } from './SendDocumentModal.js';
 import {
   useBillingMutations,
+  useBillingNumbering,
   useCatalogItems,
   useCreditNotes,
   useInvoiceDetail,
@@ -119,12 +122,17 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
 
   // Modals
   const [showNewInvoice, setShowNewInvoice] = useState(false);
+  const [showLivePreview, setShowLivePreview] = useState(true);
+  const [selectedInvIds, setSelectedInvIds] = useState<string[]>([]);
+  const [showLumpSumModal, setShowLumpSumModal] = useState(false);
+  const [statementCustomerId, setStatementCustomerId] = useState<string | null>(null);
   const [showNewRecurring, setShowNewRecurring] = useState(false);
   const [showNewCredit, setShowNewCredit] = useState(false);
   const [applyModalCredit, setApplyModalCredit] = useState<CreditNoteDto | null>(null);
   const [refundModalCredit, setRefundModalCredit] = useState<CreditNoteDto | null>(null);
   const [manualPaymentInvoiceId, setManualPaymentInvoiceId] = useState<string | null>(null);
   const payMut = usePaymentMutations();
+  const numberingQuery = useBillingNumbering();
 
   const [invSortBy, invSortDir] = invSort.split(':') as [string, 'asc' | 'desc'];
   const [cnSortBy, cnSortDir] = cnSort.split(':') as [string, 'asc' | 'desc'];
@@ -307,6 +315,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
       sc.items.length > 0
         ? sc.items.map(it => ({
             key: Math.random().toString(36).slice(2, 9),
+            itemType: it.itemType ?? 'item',
             catalogItemId: it.catalogItemId ?? null,
             name: it.name,
             description: it.description ?? '',
@@ -670,6 +679,18 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
         <div className="acts">
           {tab === 'invoices' && (
             <>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setStatementCustomerId(customerFilter || customers[0]?.id || '')}
+              >
+                <FileCheck2 size={13} /> Statement
+              </button>
+              {can('payments:write') && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowLumpSumModal(true)}>
+                  <Layers size={13} /> Lump-Sum Payment
+                </button>
+              )}
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => mut.checkOverdue.mutate()}>
                 <AlertTriangle size={13} /> Check Overdue
               </button>
@@ -884,6 +905,88 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
             </div>
           </div>
 
+          {selectedInvIds.length > 0 && (
+            <div
+              className="panel"
+              style={{
+                padding: '10px 14px',
+                marginBottom: 12,
+                borderLeft: '3px solid var(--accent)',
+                display: 'flex',
+                gap: 8,
+                flexWrap: 'wrap',
+                alignItems: 'center',
+              }}
+            >
+              <strong style={{ fontSize: 13 }}>{selectedInvIds.length} selected</strong>
+              {can('invoices:send') && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={mut.bulkInvoiceAction.isPending}
+                    onClick={() => mut.bulkInvoiceAction.mutate({ ids: selectedInvIds, action: 'send' }, { onSuccess: () => setSelectedInvIds([]) })}
+                  >
+                    <Send size={12} /> Send Selected
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={mut.bulkInvoiceAction.isPending}
+                    onClick={() => mut.bulkInvoiceAction.mutate({ ids: selectedInvIds, action: 'remind' }, { onSuccess: () => setSelectedInvIds([]) })}
+                  >
+                    <AlertTriangle size={12} /> Send Reminder
+                  </button>
+                </>
+              )}
+              {can('invoices:write') && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={mut.bulkInvoiceAction.isPending}
+                  onClick={() => mut.bulkInvoiceAction.mutate({ ids: selectedInvIds, action: 'void' }, { onSuccess: () => setSelectedInvIds([]) })}
+                >
+                  <Ban size={12} /> Void Selected
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  const chosen = invoices.filter(i => selectedInvIds.includes(i.id));
+                  if (chosen.length === 0) return;
+                  const rows = [
+                    ['Invoice #', 'Customer', 'Status', 'Issue Date', 'Due Date', 'Currency', 'Total', 'Balance Due'],
+                    ...chosen.map(i => [
+                      i.invoiceNumber,
+                      i.customerName || '',
+                      i.status,
+                      i.issueDate,
+                      i.dueDate,
+                      i.currency,
+                      String(fromMinorUnits(i.totalMinor, i.currency)),
+                      String(fromMinorUnits(i.balanceDueMinor, i.currency)),
+                    ]),
+                  ];
+                  const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+                  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `invoices-${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+              >
+                <Download size={12} /> Export CSV
+              </button>
+              <span className="sp" />
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedInvIds([])}>
+                Clear Selection
+              </button>
+            </div>
+          )}
+
           <section className="panel">
             {invoices.length === 0 ? (
               <EmptyState
@@ -893,10 +996,18 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
               />
             ) : (
               <div style={{ overflowX: 'auto' }}>
-                <table className="perm-t" style={{ minWidth: 820 }}>
+                <table className="perm-t" style={{ minWidth: 860 }}>
                   <thead>
                     <tr>
-                      <th style={{ textAlign: 'left', paddingLeft: 14 }}>Invoice #</th>
+                      <th style={{ width: 34, paddingLeft: 12 }}>
+                        <input
+                          type="checkbox"
+                          aria-label="Select all invoices"
+                          checked={invoices.length > 0 && invoices.every(i => selectedInvIds.includes(i.id))}
+                          onChange={e => setSelectedInvIds(e.target.checked ? invoices.map(x => x.id) : [])}
+                        />
+                      </th>
+                      <th style={{ textAlign: 'left' }}>Invoice #</th>
                       <th style={{ textAlign: 'left' }}>Customer</th>
                       <th style={{ textAlign: 'left' }}>Status</th>
                       <th style={{ textAlign: 'left' }}>Due Date</th>
@@ -908,7 +1019,17 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                   <tbody>
                     {invoices.map(inv => (
                       <tr key={inv.id} style={{ cursor: 'pointer' }} onClick={() => setSelectedInvoiceId(inv.id)}>
-                        <td style={{ textAlign: 'left', paddingLeft: 14 }}>
+                        <td style={{ paddingLeft: 12 }} onClick={e => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${inv.invoiceNumber}`}
+                            checked={selectedInvIds.includes(inv.id)}
+                            onChange={e =>
+                              setSelectedInvIds(prev => (e.target.checked ? [...prev, inv.id] : prev.filter(id => id !== inv.id)))
+                            }
+                          />
+                        </td>
+                        <td style={{ textAlign: 'left' }}>
                           <strong style={{ fontFamily: 'var(--font-mono)' }}>{inv.invoiceNumber}</strong>
                         </td>
                         <td style={{ textAlign: 'left' }}>{inv.customerName || 'Customer'}</td>
@@ -1534,22 +1655,29 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
               )}
 
               <section className="panel">
-                {detailQuery.data.invoice.items.map(it => (
-                  <div key={it.id} className="mini" style={{ padding: '8px 12px' }}>
-                    <div className="col grow">
-                      <strong>{it.name}</strong>
-                      {it.description && (
-                        <span className="faint" style={{ fontSize: 12 }}>
-                          {it.description}
-                        </span>
-                      )}
+                {detailQuery.data.invoice.items.map(it =>
+                  it.itemType === 'section' ? (
+                    <div key={it.id} style={{ padding: '8px 12px', background: 'var(--surface-2)', borderLeft: '3px solid var(--accent)' }}>
+                      <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>{it.name}</div>
+                      {it.description && <div className="faint" style={{ fontSize: 12 }}>{it.description}</div>}
                     </div>
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      {it.quantity} {it.unit} × {formatMoney(it.unitPriceMinor, detailQuery.data!.invoice.currency)}
-                    </span>
-                    <strong>{formatMoney(it.lineSubtotalMinor, detailQuery.data!.invoice.currency)}</strong>
-                  </div>
-                ))}
+                  ) : (
+                    <div key={it.id} className="mini" style={{ padding: '8px 12px' }}>
+                      <div className="col grow">
+                        <strong>{it.name}</strong>
+                        {it.description && (
+                          <span className="faint" style={{ fontSize: 12 }}>
+                            {it.description}
+                          </span>
+                        )}
+                      </div>
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        {it.quantity} {it.unit} × {formatMoney(it.unitPriceMinor, detailQuery.data!.invoice.currency)}
+                      </span>
+                      <strong>{formatMoney(it.lineSubtotalMinor, detailQuery.data!.invoice.currency)}</strong>
+                    </div>
+                  ),
+                )}
                 <div className="col" style={{ padding: '10px 12px', gap: 4, borderTop: '1px solid var(--divider)', fontSize: 13 }}>
                   <div className="row">
                     <span className="muted">Total</span>
@@ -1643,7 +1771,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
         </div>
       )}
 
-      {/* New / Edit Invoice Modal */}
+      {/* New / Edit Invoice Modal (Split-Screen Live Preview) */}
       {showNewInvoice && (
         <div className="modal-wrap">
           <div
@@ -1653,186 +1781,234 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
               setEditingInvoice(null);
             }}
           />
-          <form onSubmit={submitInvoice} className="modal fx-modal" style={{ maxWidth: 840 }}>
+          <form onSubmit={submitInvoice} className="modal fx-modal" style={{ maxWidth: showLivePreview ? 1260 : 860, width: '96vw' }}>
             <div className="modal-h">
               <h2>{editingInvoice ? `Edit Invoice ${editingInvoice.invoiceNumber}` : 'New Invoice'}</h2>
-              <button
-                type="button"
-                className="ibtn ibtn-sm"
-                onClick={() => {
-                  setShowNewInvoice(false);
-                  setEditingInvoice(null);
-                }}
-              >
-                <X size={15} />
-              </button>
+              <div className="row" style={{ gap: 8 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${showLivePreview ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => setShowLivePreview(v => !v)}
+                >
+                  <Layers size={13} /> {showLivePreview ? 'Hide Live Preview' : 'Show Live Preview'}
+                </button>
+                <button
+                  type="button"
+                  className="ibtn ibtn-sm"
+                  onClick={() => {
+                    setShowNewInvoice(false);
+                    setEditingInvoice(null);
+                  }}
+                >
+                  <X size={15} />
+                </button>
+              </div>
             </div>
-            <div className="modal-b col" style={{ gap: 12, maxHeight: '72vh', overflowY: 'auto' }}>
-              <div className="grid2" style={{ gap: 10 }}>
-                <div className="field">
-                  <label className="label">Customer *</label>
-                  <CustomerSelect
-                    customers={customers}
-                    value={customerId}
-                    onChange={val => setCustomerId(val)}
-                    disabled={Boolean(editingInvoice)}
-                  />
+            <div
+              className="modal-b"
+              style={{
+                maxHeight: '75vh',
+                overflowY: 'auto',
+                display: 'grid',
+                gridTemplateColumns: showLivePreview ? 'minmax(0, 1.35fr) minmax(320px, 1fr)' : 'minmax(0, 1fr)',
+                gap: 16,
+                alignItems: 'start',
+              }}
+            >
+              <div className="col" style={{ gap: 12 }}>
+                <div className="grid2" style={{ gap: 10 }}>
+                  <div className="field">
+                    <label className="label">Customer *</label>
+                    <CustomerSelect
+                      customers={customers}
+                      value={customerId}
+                      onChange={val => setCustomerId(val)}
+                      disabled={Boolean(editingInvoice)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="label">Project (optional — import unbilled time/expenses)</label>
+                    <SearchableSelect
+                      options={data.projects
+                        .filter(p => !p.isArchived)
+                        .sort((a, b) => {
+                          const aMatch = customerId && a.customerId === customerId ? 0 : 1;
+                          const bMatch = customerId && b.customerId === customerId ? 0 : 1;
+                          return aMatch - bMatch || a.name.localeCompare(b.name);
+                        })
+                        .map(p => ({
+                          value: p.id,
+                          label: p.name,
+                          subtitle: p.key,
+                          badge: customerId && p.customerId === customerId ? 'Client project' : undefined,
+                        }))}
+                      value={projectId}
+                      onChange={setProjectId}
+                      allowClear
+                      clearLabel="None"
+                      placeholder="Search project…"
+                      defaultSort="default"
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="label">Issue Date</label>
+                    <DatePicker value={issueDate} onChange={setIssueDate} required />
+                  </div>
+                  <div className="field">
+                    <label className="label">Due Date</label>
+                    <DatePicker value={dueDate} onChange={setDueDate} presets="due" required />
+                  </div>
+                  <div className="field">
+                    <label className="label">Currency</label>
+                    <select className="input" value={currency} onChange={e => setCurrency(e.target.value)}>
+                      {Object.keys(CURRENCY_META).map(c => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label className="label">PDF Template</label>
+                    <select className="input" value={templateKey} onChange={e => setTemplateKey(e.target.value as PdfTemplateKey)}>
+                      {PDF_TEMPLATES.map(t => (
+                        <option key={t} value={t}>
+                          {t.replace('_', ' ')}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
+
+                {!editingInvoice && (unbilledTime.length > 0 || unbilledExpenses.length > 0) && (
+                  <div className="panel" style={{ padding: 12, background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                      <Clock size={14} style={{ color: 'var(--accent)' }} />
+                      <strong style={{ fontSize: 12.5 }}>
+                        Unbilled Time &amp; Expenses ({unbilledTime.length} time · {unbilledExpenses.length} expenses)
+                      </strong>
+                      <span className="sp" />
+                      {(selectedTimeIds.length > 0 || selectedExpenseIds.length > 0) && (
+                        <span className="badge green">+{formatMoney(unbilledSelectedTotalMinor, currency)} selected</span>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          const allSelected =
+                            selectedTimeIds.length === unbilledTime.length && selectedExpenseIds.length === unbilledExpenses.length;
+                          if (allSelected) {
+                            setSelectedTimeIds([]);
+                            setSelectedExpenseIds([]);
+                          } else {
+                            setSelectedTimeIds(unbilledTime.map(t => t.id));
+                            setSelectedExpenseIds(unbilledExpenses.map(ex => ex.id));
+                          }
+                        }}
+                      >
+                        {selectedTimeIds.length === unbilledTime.length && selectedExpenseIds.length === unbilledExpenses.length
+                          ? 'Clear All'
+                          : 'Select All'}
+                      </button>
+                    </div>
+                    <div className="col" style={{ gap: 5, maxHeight: 150, overflowY: 'auto' }}>
+                      {unbilledTime.map(te => (
+                        <label key={te.id} className="row" style={{ gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={selectedTimeIds.includes(te.id)}
+                            onChange={e => setSelectedTimeIds(prev => (e.target.checked ? [...prev, te.id] : prev.filter(id => id !== te.id)))}
+                          />
+                          <span className="grow">
+                            [Time] {te.description} · <span className="muted">{te.projectName}</span> ({te.hours}h)
+                          </span>
+                          <strong>{formatMoney(te.amountMinor, te.currency)}</strong>
+                        </label>
+                      ))}
+                      {unbilledExpenses.map(ex => (
+                        <label key={ex.id} className="row" style={{ gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={selectedExpenseIds.includes(ex.id)}
+                            onChange={e => setSelectedExpenseIds(prev => (e.target.checked ? [...prev, ex.id] : prev.filter(id => id !== ex.id)))}
+                          />
+                          <span className="grow">
+                            [Expense] {ex.title}
+                            {ex.projectName ? <span className="muted"> · {ex.projectName}</span> : null} ({ex.expenseDate})
+                          </span>
+                          <strong>{formatMoney(ex.billableAmountMinor, ex.currency)}</strong>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <LineItemsEditor
+                  items={items}
+                  onChange={setItems}
+                  currency={currency}
+                  taxes={taxes}
+                  catalog={catalog}
+                  discountType={discountType}
+                  onDiscountTypeChange={setDiscountType}
+                  discountInput={discountInput}
+                  onDiscountInputChange={setDiscountInput}
+                  discountTiming={discountTiming}
+                  onDiscountTimingChange={setDiscountTiming}
+                  adjustmentMajor={adjustmentMajor}
+                  onAdjustmentMajorChange={setAdjustmentMajor}
+                />
+
                 <div className="field">
-                  <label className="label">Project (optional — import unbilled time/expenses)</label>
-                  <SearchableSelect
-                    options={data.projects
-                      .filter(p => !p.isArchived)
-                      .sort((a, b) => {
-                        const aMatch = customerId && a.customerId === customerId ? 0 : 1;
-                        const bMatch = customerId && b.customerId === customerId ? 0 : 1;
-                        return aMatch - bMatch || a.name.localeCompare(b.name);
-                      })
-                      .map(p => ({
-                        value: p.id,
-                        label: p.name,
-                        subtitle: p.key,
-                        badge: customerId && p.customerId === customerId ? 'Client project' : undefined,
-                      }))}
-                    value={projectId}
-                    onChange={setProjectId}
-                    allowClear
-                    clearLabel="None"
-                    placeholder="Search project…"
-                    defaultSort="default"
-                  />
-                </div>
-                <div className="field">
-                  <label className="label">Issue Date</label>
-                  <DatePicker value={issueDate} onChange={setIssueDate} required />
-                </div>
-                <div className="field">
-                  <label className="label">Due Date</label>
-                  <DatePicker value={dueDate} onChange={setDueDate} presets="due" required />
-                </div>
-                <div className="field">
-                  <label className="label">Currency</label>
-                  <select className="input" value={currency} onChange={e => setCurrency(e.target.value)}>
-                    {Object.keys(CURRENCY_META).map(c => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
+                  <label className="label">Allowed Payment Methods</label>
+                  <div className="row" style={{ gap: 14, flexWrap: 'wrap', fontSize: 13 }}>
+                    {INVOICE_PAYMENT_METHOD_KEYS.map(methodKey => (
+                      <label key={methodKey} className="row" style={{ gap: 6, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={allowedPaymentMethods.includes(methodKey)}
+                          onChange={e =>
+                            setAllowedPaymentMethods(prev => (e.target.checked ? Array.from(new Set([...prev, methodKey])) : prev.filter(m => m !== methodKey)))
+                          }
+                        />
+                        <span>{methodKey === 'offline' ? 'Offline / Bank Transfer' : methodKey === 'paystack' ? 'Paystack' : 'Flutterwave'}</span>
+                      </label>
                     ))}
-                  </select>
+                  </div>
                 </div>
+
                 <div className="field">
-                  <label className="label">PDF Template</label>
-                  <select className="input" value={templateKey} onChange={e => setTemplateKey(e.target.value as PdfTemplateKey)}>
-                    {PDF_TEMPLATES.map(t => (
-                      <option key={t} value={t}>
-                        {t.replace('_', ' ')}
-                      </option>
-                    ))}
-                  </select>
+                  <label className="label">Notes</label>
+                  <textarea className="input" rows={2} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Payment instructions or message…" />
                 </div>
               </div>
 
-              {!editingInvoice && (unbilledTime.length > 0 || unbilledExpenses.length > 0) && (
-                <div className="panel" style={{ padding: 12, background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                    <Clock size={14} style={{ color: 'var(--accent)' }} />
-                    <strong style={{ fontSize: 12.5 }}>
-                      Unbilled Time &amp; Expenses ({unbilledTime.length} time · {unbilledExpenses.length} expenses)
-                    </strong>
-                    <span className="sp" />
-                    {(selectedTimeIds.length > 0 || selectedExpenseIds.length > 0) && (
-                      <span className="badge green">+{formatMoney(unbilledSelectedTotalMinor, currency)} selected</span>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        const allSelected =
-                          selectedTimeIds.length === unbilledTime.length && selectedExpenseIds.length === unbilledExpenses.length;
-                        if (allSelected) {
-                          setSelectedTimeIds([]);
-                          setSelectedExpenseIds([]);
-                        } else {
-                          setSelectedTimeIds(unbilledTime.map(t => t.id));
-                          setSelectedExpenseIds(unbilledExpenses.map(ex => ex.id));
-                        }
-                      }}
-                    >
-                      {selectedTimeIds.length === unbilledTime.length && selectedExpenseIds.length === unbilledExpenses.length
-                        ? 'Clear All'
-                        : 'Select All'}
-                    </button>
+              {showLivePreview && (
+                <div style={{ position: 'sticky', top: 0 }}>
+                  <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 6, fontWeight: 700 }}>
+                    Live Client Preview
                   </div>
-                  <div className="col" style={{ gap: 5, maxHeight: 150, overflowY: 'auto' }}>
-                    {unbilledTime.map(te => (
-                      <label key={te.id} className="row" style={{ gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={selectedTimeIds.includes(te.id)}
-                          onChange={e => setSelectedTimeIds(prev => (e.target.checked ? [...prev, te.id] : prev.filter(id => id !== te.id)))}
-                        />
-                        <span className="grow">
-                          [Time] {te.description} · <span className="muted">{te.projectName}</span> ({te.hours}h)
-                        </span>
-                        <strong>{formatMoney(te.amountMinor, te.currency)}</strong>
-                      </label>
-                    ))}
-                    {unbilledExpenses.map(ex => (
-                      <label key={ex.id} className="row" style={{ gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={selectedExpenseIds.includes(ex.id)}
-                          onChange={e => setSelectedExpenseIds(prev => (e.target.checked ? [...prev, ex.id] : prev.filter(id => id !== ex.id)))}
-                        />
-                        <span className="grow">
-                          [Expense] {ex.title}
-                          {ex.projectName ? <span className="muted"> · {ex.projectName}</span> : null} ({ex.expenseDate})
-                        </span>
-                        <strong>{formatMoney(ex.billableAmountMinor, ex.currency)}</strong>
-                      </label>
-                    ))}
-                  </div>
+                  <BillingDocumentLivePreview
+                    docKind="INVOICE"
+                    documentNumber={editingInvoice?.invoiceNumber}
+                    templateKey={templateKey}
+                    branding={numberingQuery.data?.branding ?? null}
+                    workspaceName={data.workspace.name}
+                    customer={customers.find(c => c.id === customerId) ?? null}
+                    issueDate={issueDate}
+                    secondaryDateLabel="Due Date"
+                    secondaryDateValue={dueDate}
+                    currency={currency}
+                    items={items}
+                    taxes={taxes}
+                    discountType={discountType}
+                    discountInput={discountInput}
+                    discountTiming={discountTiming}
+                    adjustmentMajor={adjustmentMajor}
+                    notes={notes}
+                  />
                 </div>
               )}
-
-              <LineItemsEditor
-                items={items}
-                onChange={setItems}
-                currency={currency}
-                taxes={taxes}
-                catalog={catalog}
-                discountType={discountType}
-                onDiscountTypeChange={setDiscountType}
-                discountInput={discountInput}
-                onDiscountInputChange={setDiscountInput}
-                discountTiming={discountTiming}
-                onDiscountTimingChange={setDiscountTiming}
-                adjustmentMajor={adjustmentMajor}
-                onAdjustmentMajorChange={setAdjustmentMajor}
-              />
-
-              <div className="field">
-                <label className="label">Allowed Payment Methods</label>
-                <div className="row" style={{ gap: 14, flexWrap: 'wrap', fontSize: 13 }}>
-                  {INVOICE_PAYMENT_METHOD_KEYS.map(methodKey => (
-                    <label key={methodKey} className="row" style={{ gap: 6, cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={allowedPaymentMethods.includes(methodKey)}
-                        onChange={e =>
-                          setAllowedPaymentMethods(prev => (e.target.checked ? Array.from(new Set([...prev, methodKey])) : prev.filter(m => m !== methodKey)))
-                        }
-                      />
-                      <span>{methodKey === 'offline' ? 'Offline / Bank Transfer' : methodKey === 'paystack' ? 'Paystack' : 'Flutterwave'}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-
-              <div className="field">
-                <label className="label">Notes</label>
-                <textarea className="input" rows={2} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Payment instructions or message…" />
-              </div>
             </div>
             <div className="modal-f">
               <button
@@ -1850,6 +2026,44 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {showLumpSumModal && (
+        <LumpSumPaymentModal
+          invoices={allInvoicesQuery.data?.invoices ?? invoices}
+          defaultCustomerId={customerFilter || undefined}
+          onClose={() => setShowLumpSumModal(false)}
+        />
+      )}
+
+      {statementCustomerId !== null && (
+        <div className="modal-wrap">
+          <div className="scrim" onClick={() => setStatementCustomerId(null)} />
+          <div className="modal fx-modal" style={{ maxWidth: 980, width: '95vw' }}>
+            <div className="modal-h">
+              <h2>Customer Account Statement</h2>
+              <button type="button" className="ibtn ibtn-sm" onClick={() => setStatementCustomerId(null)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="modal-b col" style={{ gap: 12, maxHeight: '78vh', overflowY: 'auto' }}>
+              <div style={{ maxWidth: 340 }}>
+                <CustomerSelect
+                  customers={customers}
+                  value={statementCustomerId}
+                  onChange={setStatementCustomerId}
+                />
+              </div>
+              {statementCustomerId && (
+                <CustomerStatementPanel
+                  mode="staff"
+                  customerId={statementCustomerId}
+                  customerName={customers.find(c => c.id === statementCustomerId)?.companyName}
+                />
+              )}
+            </div>
+          </div>
         </div>
       )}
 

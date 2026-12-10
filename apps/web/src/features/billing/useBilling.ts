@@ -2,9 +2,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   BillingBrandingDto,
   BillingReminderDto,
+  BulkActionResultDto,
+  BulkEstimateActionInput,
+  BulkInvoiceActionInput,
   CatalogItemDto,
   CreditAllocationDto,
   CreditNoteDto,
+  CustomerStatementDto,
   DocumentCommentDto,
   DocumentNumberingConfigDto,
   DocumentType,
@@ -121,6 +125,22 @@ export function useUnbilledItems(customerId: string | null, projectId?: string |
   return useQuery<UnbilledItemsPayload>({
     queryKey: ['billing', 'unbilled', customerId, projectId ?? ''],
     queryFn: () => apiFetch(`/api/v1/billing/unbilled?${qs.toString()}`),
+    enabled: Boolean(customerId),
+  });
+}
+
+export function useCustomerStatement(
+  customerId: string | null,
+  opts?: { fromDate?: string; toDate?: string; currency?: string },
+) {
+  const qs = new URLSearchParams();
+  if (opts?.fromDate) qs.set('from', opts.fromDate);
+  if (opts?.toDate) qs.set('to', opts.toDate);
+  if (opts?.currency) qs.set('currency', opts.currency);
+  const query = qs.toString();
+  return useQuery<{ statement: CustomerStatementDto }>({
+    queryKey: ['billing', 'statement', customerId, opts?.fromDate ?? '', opts?.toDate ?? '', opts?.currency ?? ''],
+    queryFn: () => apiFetch(`/api/v1/customers/${customerId}/statement${query ? `?${query}` : ''}`),
     enabled: Boolean(customerId),
   });
 }
@@ -313,6 +333,16 @@ export function useBillingMutations() {
       },
       onError,
     }),
+    bulkInvoiceAction: useMutation({
+      mutationFn: (body: BulkInvoiceActionInput) =>
+        apiFetch<BulkActionResultDto>('/api/v1/invoices/bulk', { method: 'POST', body: JSON.stringify(body) }),
+      onSuccess: res => {
+        invalidateAll();
+        const failMsg = res.failed.length > 0 ? ` (${res.failed.length} failed)` : '';
+        toast(`Bulk ${res.action}: ${res.succeededIds.length} succeeded${failMsg}`);
+      },
+      onError,
+    }),
     checkOverdue: useMutation({
       mutationFn: () => apiFetch<{ flagged: InvoiceDto[]; reminders: BillingReminderDto[] }>('/api/v1/billing/invoices/check-overdue', { method: 'POST' }),
       onSuccess: res => {
@@ -388,13 +418,56 @@ export function useBillingMutations() {
     }),
     convertEstimate: useMutation({
       mutationFn: ({ id, body }: { id: string; body?: Record<string, unknown> }) =>
-        apiFetch<{ estimate: EstimateDto; invoice: InvoiceDto; projectId: string | null }>(`/api/v1/estimates/${id}/convert`, {
-          method: 'POST',
-          body: JSON.stringify(body ?? {}),
-        }),
+        apiFetch<{ estimate: EstimateDto; invoice: InvoiceDto; secondaryInvoice?: InvoiceDto | null; projectId: string | null }>(
+          `/api/v1/estimates/${id}/convert`,
+          {
+            method: 'POST',
+            body: JSON.stringify(body ?? {}),
+          },
+        ),
       onSuccess: res => {
         invalidateAll();
-        toast(`Converted to Invoice ${res.invoice.invoiceNumber}`);
+        toast(
+          res.secondaryInvoice
+            ? `Split into Deposit ${res.invoice.invoiceNumber} & Balance ${res.secondaryInvoice.invoiceNumber}`
+            : `Converted to Invoice ${res.invoice.invoiceNumber}`,
+        );
+      },
+      onError,
+    }),
+    duplicateEstimate: useMutation({
+      mutationFn: (id: string) => apiFetch<{ estimate: EstimateDto }>(`/api/v1/estimates/${id}/duplicate`, { method: 'POST' }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(`Duplicated as ${res.estimate.estimateNumber}`);
+      },
+      onError,
+    }),
+    bulkEstimateAction: useMutation({
+      mutationFn: (body: BulkEstimateActionInput) =>
+        apiFetch<BulkActionResultDto>('/api/v1/estimates/bulk', { method: 'POST', body: JSON.stringify(body) }),
+      onSuccess: res => {
+        invalidateAll();
+        const failMsg = res.failed.length > 0 ? ` (${res.failed.length} failed)` : '';
+        toast(`Bulk ${res.action}: ${res.succeededIds.length} succeeded${failMsg}`);
+      },
+      onError,
+    }),
+    sendCustomerStatement: useMutation({
+      mutationFn: ({
+        customerId,
+        options,
+      }: {
+        customerId: string;
+        options?: SendDocumentOptionsDto & { fromDate?: string; toDate?: string; currency?: string };
+      }) =>
+        apiFetch<{ statement: CustomerStatementDto }>(`/api/v1/customers/${customerId}/statement/send`, {
+          method: 'POST',
+          body: JSON.stringify(options ?? {}),
+        }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Customer statement sent');
       },
       onError,
     }),

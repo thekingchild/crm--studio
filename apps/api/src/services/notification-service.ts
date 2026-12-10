@@ -1,9 +1,11 @@
+import type { PdfCustomerStatementRenderInput } from '@crm-studio/pdf-templates';
 import {
   DEFAULT_NOTIFICATION_TEMPLATES,
   formatMoney,
   getSampleNotificationVariables,
   renderBrandedEmailHtml,
   renderNotificationTemplate,
+  type CustomerStatementDto,
   type EmailProviderConfigDto,
   type EmailProviderType,
   type NotificationChannel,
@@ -58,7 +60,7 @@ export interface DispatchEventInput {
   ccEmails?: string[];
   bccEmails?: string[];
   recipientPhone?: string;
-  documentType?: 'invoice' | 'estimate' | 'proposal' | 'credit_note' | 'contract' | 'payment_receipt' | 'ticket' | null;
+  documentType?: 'invoice' | 'estimate' | 'proposal' | 'credit_note' | 'contract' | 'payment_receipt' | 'ticket' | 'statement' | null;
   documentId?: string | null;
   publicUrl?: string | null;
   variables: Record<string, string | number | null | undefined>;
@@ -1649,6 +1651,87 @@ export class NotificationService {
         receipt_number: payment.receiptNumber || payment.reference,
         amount_formatted: formatMoney(payment.amountMinor, payment.currency),
         balance_due_formatted: formatMoney(invoice.balanceDueMinor, invoice.currency),
+        public_url: publicUrl,
+      },
+    });
+  }
+
+  async notifyCustomerStatement(
+    workspaceId: string,
+    statement: CustomerStatementDto,
+    renderInput: PdfCustomerStatementRenderInput,
+    opts?: {
+      channels?: NotificationChannel[];
+      recipientEmail?: string;
+      ccEmails?: string[];
+      bccEmails?: string[];
+      recipientPhone?: string;
+      subject?: string;
+      customMessage?: string;
+      attachPdf?: boolean;
+    },
+  ): Promise<NotificationDeliveryLogDto[]> {
+    const channels = await this.resolveActiveChannels(workspaceId, opts?.channels ?? ['email']);
+    const emailOnly = channels.filter(c => c === 'email');
+    if (emailOnly.length === 0) return [];
+
+    const [recipient, workspaceName] = await Promise.all([
+      this.resolveCustomerRecipients(workspaceId, statement.customerId, opts?.recipientEmail, opts?.recipientPhone),
+      this.getWorkspaceName(workspaceId),
+    ]);
+
+    const baseUrl = this.env.APP_URL.replace(/\/$/, '');
+    const publicUrl = `${baseUrl}/portal`;
+
+    let attachment: EmailAttachment | null = null;
+    if (this.deps.pdfService && opts?.attachPdf !== false) {
+      try {
+        const pdf = await this.deps.pdfService.renderCustomerStatementPdf(
+          renderInput,
+          `Statement_${statement.customerName}_${statement.fromDate}_${statement.toDate}`,
+        );
+        attachment = { filename: pdf.filename, contentType: 'application/pdf', content: pdf.bytes };
+      } catch {
+        // Non-fatal if Gotenberg isn't reachable
+      }
+    }
+
+    const defaultMsg =
+      `Statement of Account (${statement.fromDate} to ${statement.toDate})\n` +
+      `Opening Balance: ${formatMoney(statement.openingBalanceMinor, statement.currency)}\n` +
+      `Invoiced: ${formatMoney(statement.invoicedMinor, statement.currency)}\n` +
+      `Payments Received: ${formatMoney(statement.paymentsMinor, statement.currency)}\n` +
+      `Closing Balance Due: ${formatMoney(statement.closingBalanceMinor, statement.currency)}`;
+
+    return this.dispatch({
+      workspaceId,
+      eventType: 'invoice.sent',
+      channels: emailOnly,
+      customerId: statement.customerId,
+      contactId: recipient.contactId,
+      recipientEmail: recipient.email,
+      ccEmails: opts?.ccEmails,
+      bccEmails: opts?.bccEmails,
+      recipientPhone: recipient.whatsappPhone,
+      documentType: 'statement',
+      documentId: statement.customerId,
+      publicUrl,
+      attachment,
+      attachPdf: opts?.attachPdf,
+      subjectOverride:
+        opts?.subject?.trim() ||
+        `Statement of Account (${statement.fromDate} – ${statement.toDate}) — ${workspaceName}`,
+      customMessage: opts?.customMessage?.trim() || defaultMsg,
+      bypassThrottle: true,
+      variables: {
+        workspace_name: workspaceName,
+        customer_name: recipient.customerName,
+        contact_name: recipient.contactName,
+        document_number: `STMT-${statement.fromDate}`,
+        document_title: `Statement of Account (${statement.fromDate} – ${statement.toDate})`,
+        amount_formatted: formatMoney(statement.invoicedMinor, statement.currency),
+        balance_due_formatted: formatMoney(statement.closingBalanceMinor, statement.currency),
+        due_date: statement.toDate,
         public_url: publicUrl,
       },
     });

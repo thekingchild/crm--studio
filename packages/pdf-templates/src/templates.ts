@@ -4,6 +4,7 @@ import { renderQrCodeSvg } from './qr.js';
 import { escapeHtml } from './studio-minimal.js';
 
 export interface PdfLineItem {
+  itemType?: 'item' | 'section';
   name: string;
   description?: string;
   quantity: number;
@@ -69,6 +70,7 @@ export interface PdfDocumentRenderInput {
   creditsAppliedMinor?: number;
   balanceDueMinor?: number;
   remainingMinor?: number;
+  depositMinor?: number;
   taxBreakdown: TaxBreakdownEntry[];
   paymentSchedule?: PaymentScheduleItemDto[];
   offlinePaymentAccounts?: PdfOfflinePaymentAccount[];
@@ -137,13 +139,23 @@ function renderLogoHtml(logoUrl: string | null | undefined, workspaceName: strin
 }
 
 function buildItemsRowsHtml(input: PdfDocumentRenderInput, compact: boolean): string {
+  let visibleIdx = 0;
   return input.items
-    .map((item, idx) => {
+    .map(item => {
+      if (item.itemType === 'section') {
+        return `<tr class="section-row">
+          <td colspan="5">
+            <div class="section-title">${escapeHtml(item.name)}</div>
+            ${item.description ? `<div class="section-desc">${escapeHtml(item.description)}</div>` : ''}
+          </td>
+        </tr>`;
+      }
+      visibleIdx += 1;
       const taxBadges = (item.taxes ?? []).map(t => `<span class="tax-pill">${escapeHtml(t.name)}</span>`).join(' ');
       const optLabel = item.isOptional ? `<span class="opt-pill">${item.isSelected === false ? 'Optional · Excluded' : 'Optional · Selected'}</span>` : '';
       const rowClass = item.isSelected === false ? ' class="row-excluded"' : '';
       return `<tr${rowClass}>
-        ${compact ? `<td class="num idx-col">${idx + 1}</td>` : ''}
+        ${compact ? `<td class="num idx-col">${visibleIdx}</td>` : ''}
         <td>
           <div class="item-name">${escapeHtml(item.name)} ${optLabel}</div>
           ${item.description ? `<div class="item-desc">${escapeHtml(item.description)}</div>` : ''}
@@ -193,6 +205,10 @@ function buildTotalsHtml(input: PdfDocumentRenderInput): string {
   } else if (input.documentKind === 'CREDIT NOTE') {
     rows.push(
       `<div class="tot-row due"><span>Remaining Credit</span><span class="num">${escapeHtml(formatMoney(input.remainingMinor ?? input.totalMinor, input.currency))}</span></div>`,
+    );
+  } else if (input.documentKind === 'ESTIMATE' && (input.depositMinor ?? 0) > 0) {
+    rows.push(
+      `<div class="tot-row due"><span>Deposit Required on Acceptance</span><span class="num">${escapeHtml(formatMoney(input.depositMinor ?? 0, input.currency))}</span></div>`,
     );
   }
 
@@ -348,6 +364,14 @@ function getTemplateCss(templateKey: PdfTemplateKey, accent: string, cssSize: st
       font-weight: 500;
     }
     .row-excluded { opacity: 0.45; text-decoration: line-through; }
+    table.items tr.section-row td {
+      background: #f1f5f9 !important;
+      padding: 8px 13px !important;
+      border-top: 1px solid #cbd5e1;
+      border-bottom: 1px solid #cbd5e1;
+    }
+    .section-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #1e293b; }
+    .section-desc { font-size: 11px; color: #64748b; margin-top: 2px; }
     .status-pill {
       display: inline-block;
       padding: 3px 10px;

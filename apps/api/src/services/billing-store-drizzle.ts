@@ -33,6 +33,7 @@ import {
 } from '@crm-studio/db';
 import {
   DOCUMENT_TYPES,
+  computeEstimateDepositMinor,
   expandRecurringPlaceholders,
   normalizeNotificationPolicy,
   formatDocumentNumber,
@@ -53,13 +54,16 @@ import {
   type DocumentLineItemInput,
   type DocumentNumberingConfigDto,
   type DocumentType,
+  type EstimateDepositType,
   type EstimateDto,
   type EstimateStatus,
   type InvoiceDto,
   type InvoiceStatus,
+  type LineItemType,
   type NumberingMode,
   type NumberingResetCycle,
   type OfflinePaymentMethodDto,
+  type PaymentScheduleItemDto,
   type PdfTemplateKey,
   type PublicCreditNotePayload,
   type PublicDocumentCustomerDto,
@@ -203,6 +207,7 @@ export class DrizzleBillingStore implements BillingStore {
       const list = map.get(r.documentId) ?? [];
       list.push({
         id: r.id,
+        itemType: (r.itemType as LineItemType) || 'item',
         catalogItemId: r.catalogItemId,
         sortOrder: r.sortOrder,
         name: r.name,
@@ -237,6 +242,7 @@ export class DrizzleBillingStore implements BillingStore {
         workspaceId,
         documentType: docType,
         documentId,
+        itemType: it.itemType ?? 'item',
         catalogItemId: it.catalogItemId,
         sortOrder: it.sortOrder,
         name: it.name,
@@ -1075,6 +1081,7 @@ export class DrizzleBillingStore implements BillingStore {
             workspaceId,
             documentType: 'invoice',
             documentId: inserted.id,
+            itemType: it.itemType ?? 'item',
             catalogItemId: it.catalogItemId,
             sortOrder: it.sortOrder,
             name: it.name,
@@ -1137,6 +1144,7 @@ export class DrizzleBillingStore implements BillingStore {
     const itemsInput: DocumentLineItemInput[] = patch.items
       ? patch.items
       : existing.items.map(it => ({
+          itemType: it.itemType,
           catalogItemId: it.catalogItemId,
           name: it.name,
           description: it.description,
@@ -1267,6 +1275,7 @@ export class DrizzleBillingStore implements BillingStore {
       internalNotes: src.internalNotes,
       templateKey: src.templateKey,
       items: src.items.map(it => ({
+        itemType: it.itemType,
         catalogItemId: it.catalogItemId,
         name: it.name,
         description: it.description,
@@ -1675,6 +1684,8 @@ export class DrizzleBillingStore implements BillingStore {
   // --- 3.4 Estimates ---
 
   private mapEstimateRow(r: typeof estimates.$inferSelect, items: DocumentLineItemDto[], customerName?: string): EstimateDto {
+    const depositType = (r.depositType as EstimateDepositType) || 'none';
+    const depositValue = Number(r.depositValue ?? 0);
     return {
       id: r.id,
       customerId: r.customerId,
@@ -1695,6 +1706,9 @@ export class DrizzleBillingStore implements BillingStore {
       taxTotalMinor: r.taxTotalMinor,
       adjustmentMinor: r.adjustmentMinor,
       totalMinor: r.totalMinor,
+      depositType,
+      depositValue,
+      depositMinor: computeEstimateDepositMinor(r.totalMinor, depositType, depositValue),
       taxBreakdown: r.taxBreakdownJson,
       notes: r.notes,
       terms: r.terms,
@@ -1800,6 +1814,8 @@ export class DrizzleBillingStore implements BillingStore {
         taxTotalMinor: totals.taxTotalMinor,
         adjustmentMinor: totals.adjustmentMinor,
         totalMinor: totals.totalMinor,
+        depositType: input.depositType ?? 'none',
+        depositValue: input.depositValue ?? 0,
         taxBreakdownJson: totals.taxBreakdown,
         notes: input.notes ?? '',
         terms: input.terms ?? branding.defaultEstimateTerms,
@@ -1827,6 +1843,7 @@ export class DrizzleBillingStore implements BillingStore {
     const itemsInput: DocumentLineItemInput[] = patch.items
       ? patch.items
       : existing.items.map(it => ({
+          itemType: it.itemType,
           catalogItemId: it.catalogItemId,
           name: it.name,
           description: it.description,
@@ -1864,6 +1881,8 @@ export class DrizzleBillingStore implements BillingStore {
         taxTotalMinor: totals.taxTotalMinor,
         adjustmentMinor: totals.adjustmentMinor,
         totalMinor: totals.totalMinor,
+        depositType: patch.depositType ?? existing.depositType,
+        depositValue: patch.depositValue ?? existing.depositValue,
         taxBreakdownJson: totals.taxBreakdown,
         notes: patch.notes ?? existing.notes,
         terms: patch.terms ?? existing.terms,
@@ -1901,21 +1920,81 @@ export class DrizzleBillingStore implements BillingStore {
     return this.mapEstimateRow(updated, existing.items, existing.customerName);
   }
 
+  async expireEstimate(workspaceId: string, estimateId: string): Promise<EstimateDto | null> {
+    const existing = await this.getEstimate(workspaceId, estimateId);
+    if (!existing) return null;
+    if (['accepted', 'invoiced', 'declined'].includes(existing.status)) {
+      throw new BillingError(400, 'ESTIMATE_FINALIZED', `Cannot mark an estimate as expired when it is ${existing.status}`);
+    }
+    const [updated] = await this.db
+      .update(estimates)
+      .set({ status: 'expired', pdfVersion: existing.pdfVersion + 1, pdfCacheKey: null, updatedAt: new Date() })
+      .where(and(eq(estimates.id, estimateId), eq(estimates.workspaceId, workspaceId)))
+      .returning();
+    return updated ? this.mapEstimateRow(updated, existing.items, existing.customerName) : null;
+  }
+
+  async duplicateEstimate(workspaceId: string, estimateId: string, actorId: string | null): Promise<EstimateDto | null> {
+    const src = await this.getEstimate(workspaceId, estimateId);
+    if (!src) return null;
+    return this.createEstimate(workspaceId, actorId, {
+      customerId: src.customerId,
+      projectId: src.projectId,
+      currency: src.currency,
+      discountType: src.discountType,
+      discountValue: src.discountValue,
+      discountTiming: src.discountTiming,
+      adjustmentMinor: src.adjustmentMinor,
+      depositType: src.depositType,
+      depositValue: src.depositValue,
+      notes: src.notes,
+      terms: src.terms,
+      internalNotes: src.internalNotes,
+      templateKey: src.templateKey,
+      autoConvertToInvoice: src.autoConvertToInvoice,
+      autoCreateProject: src.autoCreateProject,
+      items: src.items.map(it => ({
+        itemType: it.itemType,
+        catalogItemId: it.catalogItemId,
+        name: it.name,
+        description: it.description,
+        quantity: it.quantity,
+        unit: it.unit,
+        unitPriceMinor: it.unitPriceMinor,
+        discountBps: it.discountBps,
+        taxRateIds: it.taxRateIds,
+        isOptional: it.isOptional,
+        isSelected: it.isSelected,
+      })),
+      status: 'draft',
+    });
+  }
+
   async convertEstimateToInvoice(
     workspaceId: string,
     estimateId: string,
     actorId: string | null,
-    opts?: { createProject?: boolean; projectName?: string; projectKey?: string; dueDays?: number },
-  ): Promise<{ estimate: EstimateDto; invoice: InvoiceDto; projectId: string | null }> {
+    opts?: {
+      createProject?: boolean;
+      projectName?: string;
+      projectKey?: string;
+      dueDays?: number;
+      mode?: 'full' | 'deposit' | 'split';
+      depositType?: EstimateDepositType;
+      depositValue?: number;
+    },
+  ): Promise<{ estimate: EstimateDto; invoice: InvoiceDto; secondaryInvoice?: InvoiceDto | null; projectId: string | null }> {
     const est = await this.getEstimate(workspaceId, estimateId);
     if (!est) throw new BillingError(404, 'ESTIMATE_NOT_FOUND', 'Estimate not found');
     if (est.convertedInvoiceId) {
       const existingInv = await this.getInvoice(workspaceId, est.convertedInvoiceId);
-      if (existingInv) return { estimate: est, invoice: existingInv, projectId: est.convertedProjectId };
+      if (existingInv) return { estimate: est, invoice: existingInv, secondaryInvoice: null, projectId: est.convertedProjectId };
     }
 
-    const selectedItems = est.items.filter(it => it.isSelected !== false);
-    if (selectedItems.length === 0) throw new BillingError(400, 'NO_SELECTED_ITEMS', 'Estimate has no selected items');
+    const selectedItems = est.items.filter(it => it.itemType === 'section' || it.isSelected !== false);
+    if (!selectedItems.some(it => it.itemType !== 'section')) {
+      throw new BillingError(400, 'NO_SELECTED_ITEMS', 'Estimate has no selected items');
+    }
 
     let projectId = est.projectId;
     if (opts?.createProject && !projectId) {
@@ -1937,43 +2016,122 @@ export class DrizzleBillingStore implements BillingStore {
       projectId = proj.id;
     }
 
+    const mode = opts?.mode ?? 'full';
+    const effDepositType = opts?.depositType ?? est.depositType;
+    const effDepositValue = opts?.depositValue ?? est.depositValue;
+    const depositMinor = computeEstimateDepositMinor(est.totalMinor, effDepositType, effDepositValue);
     const issueDate = todayIso();
-    const invoice = await this.createInvoice(workspaceId, actorId, {
-      customerId: est.customerId,
-      projectId,
-      issueDate,
-      dueDate: addDaysIso(issueDate, opts?.dueDays ?? 14),
-      currency: est.currency,
-      exchangeRateMicros: est.exchangeRateMicros,
-      discountType: est.discountType,
-      discountValue: est.discountValue,
-      discountTiming: est.discountTiming,
-      adjustmentMinor: est.adjustmentMinor,
-      notes: est.notes,
-      terms: est.terms,
-      internalNotes: `Converted from Estimate ${est.estimateNumber}`,
-      templateKey: est.templateKey,
-      sourceEstimateId: est.id,
-      status: 'sent',
-      items: selectedItems.map(it => ({
-        catalogItemId: it.catalogItemId,
-        name: it.name,
-        description: it.description,
-        quantity: it.quantity,
-        unit: it.unit,
-        unitPriceMinor: it.unitPriceMinor,
-        discountBps: it.discountBps,
-        taxRateIds: it.taxRateIds,
-        isOptional: false,
-        isSelected: true,
-      })),
-    });
+    const dueDate = addDaysIso(issueDate, opts?.dueDays ?? 14);
+
+    let primaryInvoice: InvoiceDto;
+    let secondaryInvoice: InvoiceDto | null = null;
+
+    if ((mode === 'deposit' || mode === 'split') && depositMinor > 0 && depositMinor < est.totalMinor) {
+      primaryInvoice = await this.createInvoice(workspaceId, actorId, {
+        customerId: est.customerId,
+        projectId,
+        issueDate,
+        dueDate: issueDate,
+        currency: est.currency,
+        exchangeRateMicros: est.exchangeRateMicros,
+        notes: est.notes,
+        terms: est.terms,
+        internalNotes: `Deposit invoice converted from Estimate ${est.estimateNumber}`,
+        templateKey: est.templateKey,
+        sourceEstimateId: est.id,
+        status: 'sent',
+        items: [
+          {
+            itemType: 'item',
+            name: `Deposit for Estimate ${est.estimateNumber}`,
+            description: `Initial milestone deposit`,
+            quantity: 1,
+            unit: 'deposit',
+            unitPriceMinor: depositMinor,
+            discountBps: 0,
+            taxRateIds: [],
+          },
+        ],
+      });
+      if (mode === 'split') {
+        const balanceMinor = est.totalMinor - depositMinor;
+        secondaryInvoice = await this.createInvoice(workspaceId, actorId, {
+          customerId: est.customerId,
+          projectId,
+          issueDate,
+          dueDate,
+          currency: est.currency,
+          exchangeRateMicros: est.exchangeRateMicros,
+          notes: est.notes,
+          terms: est.terms,
+          internalNotes: `Final balance invoice converted from Estimate ${est.estimateNumber}`,
+          templateKey: est.templateKey,
+          sourceEstimateId: est.id,
+          status: 'sent',
+          items: [
+            {
+              itemType: 'item',
+              name: `Final Balance for Estimate ${est.estimateNumber}`,
+              description: `Remaining project balance after deposit`,
+              quantity: 1,
+              unit: 'milestone',
+              unitPriceMinor: balanceMinor,
+              discountBps: 0,
+              taxRateIds: [],
+            },
+          ],
+        });
+      }
+    } else {
+      const paymentSchedule: PaymentScheduleItemDto[] =
+        depositMinor > 0
+          ? [
+              { id: randomUUID(), label: 'Deposit Due on Acceptance', dueDate: issueDate, amountMinor: depositMinor, status: 'pending' },
+              ...(est.totalMinor - depositMinor > 0
+                ? [{ id: randomUUID(), label: 'Final Balance', dueDate, amountMinor: est.totalMinor - depositMinor, status: 'pending' as const }]
+                : []),
+            ]
+          : [];
+
+      primaryInvoice = await this.createInvoice(workspaceId, actorId, {
+        customerId: est.customerId,
+        projectId,
+        issueDate,
+        dueDate,
+        currency: est.currency,
+        exchangeRateMicros: est.exchangeRateMicros,
+        discountType: est.discountType,
+        discountValue: est.discountValue,
+        discountTiming: est.discountTiming,
+        adjustmentMinor: est.adjustmentMinor,
+        paymentSchedule,
+        notes: est.notes,
+        terms: est.terms,
+        internalNotes: `Converted from Estimate ${est.estimateNumber}`,
+        templateKey: est.templateKey,
+        sourceEstimateId: est.id,
+        status: 'sent',
+        items: selectedItems.map(it => ({
+          itemType: it.itemType,
+          catalogItemId: it.catalogItemId,
+          name: it.name,
+          description: it.description,
+          quantity: it.quantity,
+          unit: it.unit,
+          unitPriceMinor: it.unitPriceMinor,
+          discountBps: it.discountBps,
+          taxRateIds: it.taxRateIds,
+          isOptional: false,
+          isSelected: true,
+        })),
+      });
+    }
 
     const [updatedEst] = await this.db
       .update(estimates)
       .set({
         status: 'invoiced',
-        convertedInvoiceId: invoice.id,
+        convertedInvoiceId: primaryInvoice.id,
         convertedProjectId: projectId,
         pdfVersion: est.pdfVersion + 1,
         pdfCacheKey: null,
@@ -1983,8 +2141,9 @@ export class DrizzleBillingStore implements BillingStore {
       .returning();
 
     return {
-      estimate: updatedEst ? this.mapEstimateRow(updatedEst, est.items, est.customerName) : { ...est, status: 'invoiced', convertedInvoiceId: invoice.id },
-      invoice,
+      estimate: updatedEst ? this.mapEstimateRow(updatedEst, est.items, est.customerName) : { ...est, status: 'invoiced', convertedInvoiceId: primaryInvoice.id },
+      invoice: primaryInvoice,
+      secondaryInvoice,
       projectId,
     };
   }
@@ -2179,6 +2338,7 @@ export class DrizzleBillingStore implements BillingStore {
     const rawItems: DocumentLineItemInput[] =
       input.items ??
       existing.items.map(it => ({
+        itemType: it.itemType,
         catalogItemId: it.catalogItemId,
         name: it.name,
         description: it.description,
@@ -2575,6 +2735,7 @@ export class DrizzleBillingStore implements BillingStore {
       const selectedSet = new Set(input.selectedOptionalItemIds);
       const taxes = await this.listTaxRates(row.workspaceId);
       const updatedItemsInput: DocumentLineItemInput[] = est.items.map(it => ({
+        itemType: it.itemType,
         catalogItemId: it.catalogItemId,
         name: it.name,
         description: it.description,
@@ -2632,8 +2793,13 @@ export class DrizzleBillingStore implements BillingStore {
 
     let convertedInvoice: InvoiceDto | null = null;
     let convertedProjectId: string | null = null;
-    if (est.autoConvertToInvoice) {
-      const conv = await this.convertEstimateToInvoice(row.workspaceId, row.id, null, { createProject: est.autoCreateProject });
+    const effectiveTotal = typeof totalsPatch.totalMinor === 'number' ? totalsPatch.totalMinor : est.totalMinor;
+    const depositMinor = computeEstimateDepositMinor(effectiveTotal, est.depositType, est.depositValue);
+    if (est.autoConvertToInvoice || depositMinor > 0) {
+      const conv = await this.convertEstimateToInvoice(row.workspaceId, row.id, null, {
+        createProject: est.autoCreateProject,
+        mode: 'full',
+      });
       convertedInvoice = conv.invoice;
       convertedProjectId = conv.projectId;
     }
@@ -2818,6 +2984,7 @@ export class DrizzleBillingStore implements BillingStore {
           taxTotalMinor: est.taxTotalMinor,
           adjustmentMinor: est.adjustmentMinor,
           totalMinor: est.totalMinor,
+          depositMinor: est.depositMinor,
           taxBreakdown: est.taxBreakdown,
           notes: est.notes,
           terms: est.terms,

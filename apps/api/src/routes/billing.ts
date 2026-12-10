@@ -10,6 +10,8 @@ import {
   acceptEstimateSchema,
   applyCreditNoteSchema,
   billingBrandingSchema,
+  bulkEstimateActionSchema,
+  bulkInvoiceActionSchema,
   partialSchema,
   convertEstimateSchema,
   createCatalogItemSchema,
@@ -21,6 +23,7 @@ import {
   createTaxRateSchema,
   declineEstimateSchema,
   formatDocumentNumber,
+  hasPermission,
   previewNumberingSchema,
   refundCreditNoteSchema,
   sendDocumentOptionsSchema,
@@ -33,16 +36,18 @@ import {
   updateTaxRateSchema,
   upsertCurrencySchema,
   type BillingDocType,
+  type BulkActionResultDto,
   type DocumentType,
   type PdfTemplateKey,
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
-import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
+import { createRequireAuth, requireAnyPermission, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import { BillingError, type BillingStore } from '../services/billing-store.js';
 import type { NotificationService } from '../services/notification-service.js';
 import type { PaymentService } from '../services/payment-service.js';
 import type { PdfService } from '../services/pdf-service.js';
+import type { StatementService } from '../services/statement-service.js';
 import type { StorageService } from '../services/storage-service.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
@@ -294,6 +299,7 @@ export function createBillingRoutes(
   notificationService?: NotificationService,
   webhookDispatcher?: WebhookDispatcher,
   storageService?: StorageService,
+  statementService?: StatementService,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
@@ -777,6 +783,57 @@ export function createBillingRoutes(
     }
   });
 
+  router.post('/invoices/bulk', requireAnyPermission('invoices:send', 'invoices:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = bulkInvoiceActionSchema.parse(await c.req.json());
+      const reqPerm = body.action === 'void' ? 'invoices:write' : 'invoices:send';
+      if (user.role.key !== 'owner' && !hasPermission(user.role.permissions, reqPerm)) {
+        return c.json({ error: `Missing required permission: ${reqPerm}`, code: 'FORBIDDEN' }, 403);
+      }
+      const result: BulkActionResultDto = { action: body.action, succeededIds: [], failed: [] };
+      for (const id of body.ids) {
+        try {
+          if (body.action === 'send') {
+            const inv = await billingStore.sendInvoice(workspace.id, id, user.id);
+            if (!inv) {
+              result.failed.push({ id, error: 'Invoice not found' });
+              continue;
+            }
+            if (notificationService) await notificationService.notifyInvoice(workspace.id, inv.id);
+            result.succeededIds.push(id);
+          } else if (body.action === 'remind') {
+            const inv = await billingStore.getInvoice(workspace.id, id);
+            if (!inv) {
+              result.failed.push({ id, error: 'Invoice not found' });
+              continue;
+            }
+            if (inv.status === 'void' || inv.balanceDueMinor <= 0) {
+              result.failed.push({ id, error: `Cannot remind ${inv.invoiceNumber} (${inv.status})` });
+              continue;
+            }
+            if (notificationService) {
+              await notificationService.notifyInvoice(workspace.id, inv.id, { eventType: 'invoice.overdue' });
+            }
+            result.succeededIds.push(id);
+          } else {
+            const inv = await billingStore.voidInvoice(workspace.id, id, user.id);
+            if (!inv) {
+              result.failed.push({ id, error: 'Invoice not found' });
+              continue;
+            }
+            result.succeededIds.push(id);
+          }
+        } catch (err) {
+          result.failed.push({ id, error: err instanceof Error ? err.message : 'Action failed' });
+        }
+      }
+      return c.json(result);
+    } catch (err) {
+      return handleBillingError(c, err);
+    }
+  });
+
   router.post('/invoices/:id/send', requirePermission('invoices:send'), async c => {
     try {
       const { user, workspace } = c.get('auth');
@@ -1034,6 +1091,57 @@ export function createBillingRoutes(
     }
   });
 
+  router.post('/estimates/bulk', requirePermission('estimates:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = bulkEstimateActionSchema.parse(await c.req.json());
+      const result: BulkActionResultDto = { action: body.action, succeededIds: [], failed: [] };
+      for (const id of body.ids) {
+        try {
+          if (body.action === 'send') {
+            const est = await billingStore.sendEstimate(workspace.id, id, user.id);
+            if (!est) {
+              result.failed.push({ id, error: 'Estimate not found' });
+              continue;
+            }
+            if (notificationService) await notificationService.notifyEstimate(workspace.id, est.id);
+            result.succeededIds.push(id);
+          } else if (body.action === 'mark_expired') {
+            const est = await billingStore.expireEstimate(workspace.id, id);
+            if (!est) {
+              result.failed.push({ id, error: 'Estimate not found' });
+              continue;
+            }
+            result.succeededIds.push(id);
+          } else {
+            const dup = await billingStore.duplicateEstimate(workspace.id, id, user.id);
+            if (!dup) {
+              result.failed.push({ id, error: 'Estimate not found' });
+              continue;
+            }
+            result.succeededIds.push(dup.id);
+          }
+        } catch (err) {
+          result.failed.push({ id, error: err instanceof Error ? err.message : 'Action failed' });
+        }
+      }
+      return c.json(result);
+    } catch (err) {
+      return handleBillingError(c, err);
+    }
+  });
+
+  router.post('/estimates/:id/duplicate', requirePermission('estimates:write'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const estimate = await billingStore.duplicateEstimate(workspace.id, c.req.param('id'), user.id);
+      if (!estimate) return c.json({ error: 'Estimate not found' }, 404);
+      return c.json({ estimate }, 201);
+    } catch (err) {
+      return handleBillingError(c, err);
+    }
+  });
+
   router.post('/estimates/:id/convert', requirePermission('invoices:write'), async c => {
     try {
       const { user, workspace } = c.get('auth');
@@ -1237,6 +1345,94 @@ export function createBillingRoutes(
         503,
       );
     }
+  });
+
+  // --- Customer Statements ---
+
+  router.get('/customers/:id/statement', requirePermission('invoices:read'), async c => {
+    if (!statementService) return c.json({ error: 'Statement service unavailable' }, 503);
+    const { workspace } = c.get('auth');
+    const statement = await statementService.buildCustomerStatement(workspace.id, c.req.param('id'), {
+      fromDate: c.req.query('from') || undefined,
+      toDate: c.req.query('to') || undefined,
+      currency: c.req.query('currency') || undefined,
+    });
+    if (!statement) return c.json({ error: 'Customer not found' }, 404);
+    return c.json({ statement });
+  });
+
+  router.get('/customers/:id/statement/html', requirePermission('invoices:read'), async c => {
+    if (!statementService) return c.json({ error: 'Statement service unavailable' }, 503);
+    const { workspace } = c.get('auth');
+    const data = await statementService.getStatementRenderInput(workspace.id, c.req.param('id'), {
+      fromDate: c.req.query('from') || undefined,
+      toDate: c.req.query('to') || undefined,
+      currency: c.req.query('currency') || undefined,
+    });
+    if (!data) return c.json({ error: 'Customer not found' }, 404);
+    c.header('Cache-Control', 'no-store');
+    return c.html(pdfService.renderCustomerStatementHtml(data.renderInput));
+  });
+
+  router.get('/customers/:id/statement/pdf', requirePermission('invoices:read'), async c => {
+    if (!statementService) return c.json({ error: 'Statement service unavailable' }, 503);
+    const { workspace } = c.get('auth');
+    const data = await statementService.getStatementRenderInput(workspace.id, c.req.param('id'), {
+      fromDate: c.req.query('from') || undefined,
+      toDate: c.req.query('to') || undefined,
+      currency: c.req.query('currency') || undefined,
+    });
+    if (!data) return c.json({ error: 'Customer not found' }, 404);
+    try {
+      const { bytes, filename } = await pdfService.renderCustomerStatementPdf(
+        data.renderInput,
+        `Statement_${data.statement.customerName}_${data.statement.fromDate}_${data.statement.toDate}`,
+      );
+      const disp = c.req.query('disposition') === 'inline' ? 'inline' : 'attachment';
+      return new Response(Buffer.from(bytes), {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': `${disp}; filename="${filename}"`,
+        },
+      });
+    } catch (err) {
+      return c.json(
+        {
+          error: err instanceof Error ? err.message : 'PDF rendering engine unavailable',
+          code: 'PDF_ENGINE_UNAVAILABLE',
+        },
+        503,
+      );
+    }
+  });
+
+  router.post('/customers/:id/statement/send', requirePermission('invoices:send'), async c => {
+    if (!statementService) return c.json({ error: 'Statement service unavailable' }, 503);
+    const { workspace } = c.get('auth');
+    const rawBody = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const parsedOpts = sendDocumentOptionsSchema.safeParse(rawBody ?? {});
+    if (!parsedOpts.success) return c.json({ error: parsedOpts.error.issues[0]?.message ?? 'Invalid send options' }, 400);
+    const sendOpts = parsedOpts.data;
+    const data = await statementService.getStatementRenderInput(workspace.id, c.req.param('id'), {
+      fromDate: typeof rawBody.fromDate === 'string' ? rawBody.fromDate : undefined,
+      toDate: typeof rawBody.toDate === 'string' ? rawBody.toDate : undefined,
+      currency: typeof rawBody.currency === 'string' ? rawBody.currency : undefined,
+    });
+    if (!data) return c.json({ error: 'Customer not found' }, 404);
+    const deliveries = notificationService
+      ? await notificationService.notifyCustomerStatement(workspace.id, data.statement, data.renderInput, {
+          channels: sendOpts.channels,
+          recipientEmail: sendOpts.recipientEmail || undefined,
+          ccEmails: sendOpts.ccEmails,
+          bccEmails: sendOpts.bccEmails,
+          recipientPhone: sendOpts.recipientPhone || undefined,
+          subject: sendOpts.subject || undefined,
+          customMessage: sendOpts.customMessage || undefined,
+          attachPdf: sendOpts.attachPdf,
+        })
+      : [];
+    return c.json({ statement: data.statement, deliveries });
   });
 
   return router;

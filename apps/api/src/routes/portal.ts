@@ -22,9 +22,11 @@ import { extractTrustedClientIp } from '../middleware/security.js';
 import type { AuthService } from '../services/auth-service.js';
 import { EngagementError, type EngagementStore } from '../services/engagement-store.js';
 import type { PlatformStore } from '../services/platform-store.js';
+import type { PdfService } from '../services/pdf-service.js';
 import type { PmStore } from '../services/pm-store.js';
 import { PORTAL_SESSION_COOKIE_NAME, type PortalService } from '../services/portal-service.js';
 import { SecurityAccessError, type SecurityAccessService } from '../services/security-access-service.js';
+import type { StatementService } from '../services/statement-service.js';
 
 function handlePortalError(c: Context, err: unknown) {
   if (err instanceof EngagementError || err instanceof SecurityAccessError) {
@@ -230,6 +232,8 @@ export function createPortalRoutes(
   env: Env,
   securityService?: SecurityAccessService,
   platformStore?: PlatformStore,
+  statementService?: StatementService,
+  pdfService?: PdfService,
 ) {
   const router = new Hono();
 
@@ -473,6 +477,67 @@ export function createPortalRoutes(
       return c.json({ reply }, 201);
     } catch (err) {
       return handlePortalError(c, err);
+    }
+  });
+
+  authed.get('/statement', async c => {
+    const portal = c.get('portal');
+    if (!portal.contact.permissions.invoices) {
+      return c.json({ error: 'Missing portal permission: invoices', code: 'FORBIDDEN' }, 403);
+    }
+    if (!statementService) return c.json({ error: 'Statement service unavailable' }, 503);
+    const statement = await statementService.buildCustomerStatement(portal.workspace.id, portal.customer.id, {
+      fromDate: c.req.query('from') || undefined,
+      toDate: c.req.query('to') || undefined,
+      currency: c.req.query('currency') || undefined,
+    });
+    if (!statement) return c.json({ error: 'Customer not found' }, 404);
+    return c.json({ statement });
+  });
+
+  authed.get('/statement/html', async c => {
+    const portal = c.get('portal');
+    if (!portal.contact.permissions.invoices) {
+      return c.json({ error: 'Missing portal permission: invoices', code: 'FORBIDDEN' }, 403);
+    }
+    if (!statementService || !pdfService) return c.json({ error: 'Statement service unavailable' }, 503);
+    const data = await statementService.getStatementRenderInput(portal.workspace.id, portal.customer.id, {
+      fromDate: c.req.query('from') || undefined,
+      toDate: c.req.query('to') || undefined,
+      currency: c.req.query('currency') || undefined,
+    });
+    if (!data) return c.json({ error: 'Customer not found' }, 404);
+    c.header('Cache-Control', 'no-store');
+    return c.html(pdfService.renderCustomerStatementHtml(data.renderInput));
+  });
+
+  authed.get('/statement/pdf', async c => {
+    const portal = c.get('portal');
+    if (!portal.contact.permissions.invoices) {
+      return c.json({ error: 'Missing portal permission: invoices', code: 'FORBIDDEN' }, 403);
+    }
+    if (!statementService || !pdfService) return c.json({ error: 'Statement service unavailable' }, 503);
+    const data = await statementService.getStatementRenderInput(portal.workspace.id, portal.customer.id, {
+      fromDate: c.req.query('from') || undefined,
+      toDate: c.req.query('to') || undefined,
+      currency: c.req.query('currency') || undefined,
+    });
+    if (!data) return c.json({ error: 'Customer not found' }, 404);
+    try {
+      const { bytes, filename } = await pdfService.renderCustomerStatementPdf(
+        data.renderInput,
+        `Statement_${data.statement.fromDate}_${data.statement.toDate}`,
+      );
+      const disp = c.req.query('disposition') === 'inline' ? 'inline' : 'attachment';
+      return new Response(Buffer.from(bytes), {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': `${disp}; filename="${filename}"`,
+        },
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'PDF engine unavailable', code: 'PDF_ENGINE_UNAVAILABLE' }, 503);
     }
   });
 

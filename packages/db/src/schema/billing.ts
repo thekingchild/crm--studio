@@ -237,6 +237,8 @@ export const estimates = pgTable(
     taxTotalMinor: bigint('tax_total_minor', { mode: 'number' }).default(0).notNull(),
     adjustmentMinor: bigint('adjustment_minor', { mode: 'number' }).default(0).notNull(),
     totalMinor: bigint('total_minor', { mode: 'number' }).default(0).notNull(),
+    depositType: text('deposit_type').default('none').notNull(), // none | percent | fixed
+    depositValue: bigint('deposit_value', { mode: 'number' }).default(0).notNull(),
     taxBreakdownJson: jsonb('tax_breakdown_json').$type<TaxBreakdownEntry[]>().default([]).notNull(),
     notes: text('notes').default('').notNull(),
     terms: text('terms').default('').notNull(),
@@ -331,6 +333,7 @@ export const documentLineItems = pgTable(
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     documentType: text('document_type').notNull(), // invoice | estimate | credit_note
     documentId: uuid('document_id').notNull(),
+    itemType: text('item_type').default('item').notNull(), // item | section
     catalogItemId: uuid('catalog_item_id').references(() => catalogItems.id, { onDelete: 'set null' }),
     sortOrder: integer('sort_order').default(0).notNull(),
     name: text('name').notNull(),

@@ -2,6 +2,7 @@ import { CheckCircle2, CreditCard, Download, ExternalLink, Eye, Landmark, Messag
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   computeDocumentTotals,
+  computeEstimateDepositMinor,
   formatMoney,
   fromMinorUnits,
   toMinorUnits,
@@ -32,7 +33,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
   const [declineReason, setDeclineReason] = useState('');
   const [showDecline, setShowDecline] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
-  const [actionBanner, setActionBanner] = useState<{ kind: 'success' | 'error'; text: string; invoiceToken?: string } | null>(null);
+  const [actionBanner, setActionBanner] = useState<{ kind: 'success' | 'error'; text: string; invoiceToken?: string; depositMinor?: number } | null>(null);
 
   // Comment state
   const [cName, setCName] = useState('');
@@ -67,7 +68,13 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
         setSelectedOptionalIds(data.estimate.items.filter(i => i.isOptional && i.isSelected).map(i => i.id));
       }
       if (data.documentType === 'invoice') {
-        setPayAmountMajor(String(fromMinorUnits(data.invoice.balanceDueMinor, data.invoice.currency)));
+        const qp = new URLSearchParams(window.location.search).get('payAmount');
+        const requestedMinor = qp && /^\d+$/.test(qp) ? Number(qp) : 0;
+        const prefillMinor =
+          requestedMinor > 0 && requestedMinor <= data.invoice.balanceDueMinor
+            ? requestedMinor
+            : data.invoice.balanceDueMinor;
+        setPayAmountMajor(String(fromMinorUnits(prefillMinor, data.invoice.currency)));
         setPayerName(prev => prev || data.customer.companyName);
         setPayerEmail(prev => prev || data.customer.email);
         if (!offMethodId && data.paymentOptions.offlineMethods.length > 0) {
@@ -236,12 +243,19 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
           selectedOptionalItemIds: selectedOptionalIds,
         }),
       });
+      const depMinor =
+        payload?.documentType === 'estimate'
+          ? computeEstimateDepositMinor(liveTotals.totalMinor, payload.estimate.depositType, payload.estimate.depositValue)
+          : 0;
       setActionBanner({
         kind: 'success',
         text: res.convertedInvoice
-          ? `Estimate accepted and automatically converted to Invoice ${res.convertedInvoice.invoiceNumber}!`
+          ? depMinor > 0
+            ? `Estimate accepted! Invoice ${res.convertedInvoice.invoiceNumber} is ready — deposit due: ${formatMoney(depMinor, res.convertedInvoice.currency)}.`
+            : `Estimate accepted and automatically converted to Invoice ${res.convertedInvoice.invoiceNumber}!`
           : 'Estimate accepted! Thank you for signing.',
         invoiceToken: res.convertedInvoice?.publicToken,
+        depositMinor: depMinor > 0 ? depMinor : undefined,
       });
       await load(false);
     } catch (err) {
@@ -323,6 +337,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
     payload.documentType === 'estimate' && estimateCanAct
       ? computeDocumentTotals({
           items: payload.estimate.items.map(it => ({
+            itemType: it.itemType ?? 'item',
             quantity: it.quantity,
             unitPriceMinor: it.unitPriceMinor,
             discountBps: it.discountBps,
@@ -451,11 +466,15 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
               borderLeft: `3px solid ${actionBanner.kind === 'success' ? 'var(--green)' : 'var(--red)'}`,
             }}
           >
-            <div className="row" style={{ gap: 10 }}>
+            <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
               <strong>{actionBanner.text}</strong>
               {actionBanner.invoiceToken && (
-                <a href={`/p/invoice/${actionBanner.invoiceToken}`} className="btn btn-primary btn-sm" style={{ marginLeft: 'auto' }}>
-                  <ExternalLink size={13} /> View Invoice
+                <a
+                  href={`/p/invoice/${actionBanner.invoiceToken}${actionBanner.depositMinor ? `?payAmount=${actionBanner.depositMinor}` : ''}`}
+                  className="btn btn-primary btn-sm"
+                  style={{ marginLeft: 'auto' }}
+                >
+                  <ExternalLink size={13} /> {actionBanner.depositMinor ? 'Pay Deposit Now' : 'View Invoice'}
                 </a>
               )}
             </div>
@@ -626,6 +645,18 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                   </thead>
                   <tbody>
                     {doc.items.map(it => {
+                      if (it.itemType === 'section') {
+                        return (
+                          <tr key={it.id} style={{ background: 'var(--surface-2)' }}>
+                            <td colSpan={4} style={{ textAlign: 'left', padding: '10px 10px', borderTop: '1px solid var(--divider)', borderBottom: '1px solid var(--divider)' }}>
+                              <div style={{ fontWeight: 700, fontSize: 11.5, textTransform: 'uppercase', letterSpacing: '0.06em' }}>{it.name}</div>
+                              {it.description && (
+                                <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>{it.description}</div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      }
                       const isOpt = payload.documentType === 'estimate' && it.isOptional;
                       const checked = !isOpt || (estimateCanAct ? selectedOptionalIds.includes(it.id) : it.isSelected);
                       return (
@@ -666,6 +697,23 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                   Line Items ({doc.items.length})
                 </div>
                 {doc.items.map(it => {
+                  if (it.itemType === 'section') {
+                    return (
+                      <div
+                        key={it.id}
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: 8,
+                          background: 'var(--surface)',
+                          borderLeft: `3px solid ${workspace.brandColor || 'var(--accent)'}`,
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.05em' }}>{it.name}</div>
+                        {it.description && <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>{it.description}</div>}
+                      </div>
+                    );
+                  }
                   const isOpt = payload.documentType === 'estimate' && it.isOptional;
                   const checked = !isOpt || (estimateCanAct ? selectedOptionalIds.includes(it.id) : it.isSelected);
                   return (
@@ -862,6 +910,32 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                     <strong>{formatMoney((payload as PublicCreditNotePayload).creditNote.remainingMinor, doc.currency)}</strong>
                   </div>
                 )}
+                {payload.documentType === 'estimate' &&
+                  (() => {
+                    const depMinor = computeEstimateDepositMinor(
+                      liveTotals.totalMinor,
+                      payload.estimate.depositType,
+                      payload.estimate.depositValue,
+                    );
+                    if (depMinor <= 0) return null;
+                    return (
+                      <div
+                        className="row"
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: 6,
+                          background: 'var(--surface-2)',
+                          borderLeft: `3px solid ${workspace.brandColor || 'var(--accent)'}`,
+                          marginTop: 6,
+                          fontSize: 13.5,
+                        }}
+                      >
+                        <strong>Deposit Required on Acceptance</strong>
+                        <span className="sp" />
+                        <strong>{formatMoney(depMinor, doc.currency)}</strong>
+                      </div>
+                    );
+                  })()}
               </div>
             </div>
 

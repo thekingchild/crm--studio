@@ -71,6 +71,8 @@ export interface LineItemInput {
   discountBps?: number;
   /** When false (e.g. unselected optional estimate add-on), item is excluded from totals. */
   isSelected?: boolean;
+  /** 'section' renders a non-monetary visual section divider header without affecting totals. */
+  itemType?: 'item' | 'section';
 }
 
 export interface DocumentCalculationInput {
@@ -129,6 +131,12 @@ export function computeDocumentTotals(input: DocumentCalculationInput): Document
   };
 
   for (const item of input.items) {
+    if (item.itemType === 'section') {
+      lineTotalsMinor.push(0);
+      lineTaxTotalsMinor.push(0);
+      continue;
+    }
+
     const rawLine = Math.round(item.quantity * item.unitPriceMinor);
     const lineDisc = item.discountBps ? Math.round((rawLine * item.discountBps) / 10_000) : 0;
     const netLine = Math.max(0, rawLine - lineDisc);

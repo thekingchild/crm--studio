@@ -10,6 +10,7 @@ import type {
   DocumentLineItemInput,
   DocumentNumberingConfigDto,
   DocumentType,
+  EstimateDepositType,
   EstimateDto,
   InvoiceDto,
   InvoicePaymentMethodKey,
@@ -50,6 +51,8 @@ export interface CreateInvoiceInput {
   discountValue?: number;
   discountTiming?: 'before_tax' | 'after_tax';
   adjustmentMinor?: number;
+  depositType?: EstimateDepositType;
+  depositValue?: number;
   notes?: string;
   terms?: string;
   internalNotes?: string;
@@ -76,6 +79,8 @@ export interface UpdateInvoiceInput {
   discountValue?: number;
   discountTiming?: 'before_tax' | 'after_tax';
   adjustmentMinor?: number;
+  depositType?: EstimateDepositType;
+  depositValue?: number;
   notes?: string;
   terms?: string;
   internalNotes?: string;
@@ -96,6 +101,8 @@ export interface CreateEstimateInput {
   discountValue?: number;
   discountTiming?: 'before_tax' | 'after_tax';
   adjustmentMinor?: number;
+  depositType?: EstimateDepositType;
+  depositValue?: number;
   notes?: string;
   terms?: string;
   internalNotes?: string;
@@ -161,6 +168,8 @@ export interface CreateRecurringInvoiceInput {
   discountValue?: number;
   discountTiming?: 'before_tax' | 'after_tax';
   adjustmentMinor?: number;
+  depositType?: EstimateDepositType;
+  depositValue?: number;
   notes?: string;
   terms?: string;
   items: DocumentLineItemInput[];
@@ -282,12 +291,22 @@ export interface BillingStore {
   createEstimate(workspaceId: string, actorId: string | null, input: CreateEstimateInput): Promise<EstimateDto>;
   updateEstimate(workspaceId: string, estimateId: string, patch: Partial<CreateEstimateInput>): Promise<EstimateDto | null>;
   sendEstimate(workspaceId: string, estimateId: string, actorId: string | null): Promise<EstimateDto | null>;
+  expireEstimate(workspaceId: string, estimateId: string): Promise<EstimateDto | null>;
+  duplicateEstimate(workspaceId: string, estimateId: string, actorId: string | null): Promise<EstimateDto | null>;
   convertEstimateToInvoice(
     workspaceId: string,
     estimateId: string,
     actorId: string | null,
-    opts?: { createProject?: boolean; projectName?: string; projectKey?: string; dueDays?: number },
-  ): Promise<{ estimate: EstimateDto; invoice: InvoiceDto; projectId: string | null }>;
+    opts?: {
+      createProject?: boolean;
+      projectName?: string;
+      projectKey?: string;
+      dueDays?: number;
+      mode?: 'full' | 'deposit' | 'split';
+      depositType?: EstimateDepositType;
+      depositValue?: number;
+    },
+  ): Promise<{ estimate: EstimateDto; invoice: InvoiceDto; secondaryInvoice?: InvoiceDto | null; projectId: string | null }>;
 
   // 3.5 Credit Notes
   listCreditNotes(workspaceId: string, filters?: { customerId?: string; status?: string }): Promise<CreditNoteDto[]>;

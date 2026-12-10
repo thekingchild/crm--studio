@@ -151,19 +151,23 @@ export function resolveLineItemsAndTotals(params: {
 }) {
   const taxMap = new Map(params.taxRates.map(t => [t.id, t]));
   const prepared = params.items.map((item, idx) => {
-    const appliedTaxes: AppliedLineTaxDto[] = (item.taxRateIds ?? [])
-      .map(id => taxMap.get(id))
-      .filter((t): t is TaxRateDto => Boolean(t))
-      .map(t => ({
-        id: t.id,
-        name: t.name,
-        rateBps: t.rateBps,
-        isCompound: t.taxType === 'compound',
-        isWithholding: t.taxType === 'withholding',
-      }));
+    const isSection = item.itemType === 'section';
+    const appliedTaxes: AppliedLineTaxDto[] = isSection
+      ? []
+      : (item.taxRateIds ?? [])
+          .map(id => taxMap.get(id))
+          .filter((t): t is TaxRateDto => Boolean(t))
+          .map(t => ({
+            id: t.id,
+            name: t.name,
+            rateBps: t.rateBps,
+            isCompound: t.taxType === 'compound',
+            isWithholding: t.taxType === 'withholding',
+          }));
 
     return {
       input: item,
+      isSection,
       sortOrder: idx + 1,
       appliedTaxes,
     };
@@ -171,11 +175,12 @@ export function resolveLineItemsAndTotals(params: {
 
   const totals = computeDocumentTotals({
     items: prepared.map(p => ({
-      quantity: p.input.quantity,
-      unitPriceMinor: p.input.unitPriceMinor,
-      discountBps: p.input.discountBps ?? 0,
+      itemType: p.isSection ? 'section' : 'item',
+      quantity: p.isSection ? 1 : (p.input.quantity ?? 1),
+      unitPriceMinor: p.isSection ? 0 : (p.input.unitPriceMinor ?? 0),
+      discountBps: p.isSection ? 0 : (p.input.discountBps ?? 0),
       taxes: p.appliedTaxes,
-      isSelected: p.input.isSelected !== false,
+      isSelected: p.isSection ? false : p.input.isSelected !== false,
     })),
     discountType: params.discountType ?? 'none',
     discountValue: params.discountValue ?? 0,
@@ -184,27 +189,28 @@ export function resolveLineItemsAndTotals(params: {
   });
 
   const lineDtos: DocumentLineItemDto[] = prepared.map((p, idx) => {
-    const lineSub = totals.lineTotalsMinor[idx] ?? 0;
-    const lineTax = totals.lineTaxTotalsMinor[idx] ?? 0;
+    const lineSub = p.isSection ? 0 : (totals.lineTotalsMinor[idx] ?? 0);
+    const lineTax = p.isSection ? 0 : (totals.lineTaxTotalsMinor[idx] ?? 0);
     return {
       id: params.idGenerator(),
-      catalogItemId: p.input.catalogItemId ?? null,
+      itemType: p.isSection ? 'section' : 'item',
+      catalogItemId: p.isSection ? null : (p.input.catalogItemId ?? null),
       sortOrder: p.sortOrder,
       name: p.input.name,
       description: p.input.description ?? '',
-      quantity: p.input.quantity,
-      unit: p.input.unit ?? 'unit',
-      unitPriceMinor: p.input.unitPriceMinor,
-      discountBps: p.input.discountBps ?? 0,
-      taxRateIds: p.input.taxRateIds ?? [],
+      quantity: p.isSection ? 1 : (p.input.quantity ?? 1),
+      unit: p.isSection ? 'section' : (p.input.unit ?? 'unit'),
+      unitPriceMinor: p.isSection ? 0 : (p.input.unitPriceMinor ?? 0),
+      discountBps: p.isSection ? 0 : (p.input.discountBps ?? 0),
+      taxRateIds: p.isSection ? [] : (p.input.taxRateIds ?? []),
       taxes: p.appliedTaxes,
       lineSubtotalMinor: lineSub,
       lineTaxMinor: lineTax,
       lineTotalMinor: lineSub + lineTax,
-      isOptional: Boolean(p.input.isOptional),
-      isSelected: p.input.isSelected !== false,
-      sourceTimeEntryId: p.input.sourceTimeEntryId ?? null,
-      sourceExpenseId: p.input.sourceExpenseId ?? null,
+      isOptional: p.isSection ? false : Boolean(p.input.isOptional),
+      isSelected: p.isSection ? true : p.input.isSelected !== false,
+      sourceTimeEntryId: p.isSection ? null : (p.input.sourceTimeEntryId ?? null),
+      sourceExpenseId: p.isSection ? null : (p.input.sourceExpenseId ?? null),
     };
   });
 

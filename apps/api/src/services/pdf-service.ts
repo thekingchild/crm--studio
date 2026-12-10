@@ -3,11 +3,13 @@ import {
   renderBillingDocumentHtml,
   renderContractCertificateHtml,
   renderContractHtml,
+  renderCustomerStatementHtml,
   renderHtmlToPdf,
   renderPaymentReceiptHtml,
   renderProposalHtml,
   renderReportHtml,
   type PdfContractRenderInput,
+  type PdfCustomerStatementRenderInput,
   type PdfPaymentReceiptRenderInput,
   type PdfProposalRenderInput,
   type PdfReportRenderInput,
@@ -207,6 +209,25 @@ export class PdfService {
   async renderReportPdf(input: PdfReportRenderInput, filenameBase: string): Promise<{ bytes: Uint8Array; filename: string }> {
     const html = this.renderReportHtml(input);
     const dims = getPaperDimensions('A4');
+    const bytes = await this.renderer({ html, paperWidth: dims.paperWidth, paperHeight: dims.paperHeight });
+    const safeName = filenameBase.replace(/[^a-zA-Z0-9._-]/g, '_');
+    return { bytes, filename: `${safeName}.pdf` };
+  }
+
+  renderCustomerStatementHtml(input: PdfCustomerStatementRenderInput): string {
+    return renderCustomerStatementHtml(input);
+  }
+
+  async renderCustomerStatementPdf(
+    input: PdfCustomerStatementRenderInput,
+    filenameBase: string,
+  ): Promise<{ bytes: Uint8Array; filename: string }> {
+    const resolvedLogo = await this.resolveLogoForPdf(input.workspace.logoUrl);
+    const html = this.renderCustomerStatementHtml({
+      ...input,
+      workspace: { ...input.workspace, logoUrl: resolvedLogo },
+    });
+    const dims = getPaperDimensions(input.paperSize ?? 'A4');
     const bytes = await this.renderer({ html, paperWidth: dims.paperWidth, paperHeight: dims.paperHeight });
     const safeName = filenameBase.replace(/[^a-zA-Z0-9._-]/g, '_');
     return { bytes, filename: `${safeName}.pdf` };

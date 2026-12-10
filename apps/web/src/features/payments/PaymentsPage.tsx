@@ -1,4 +1,4 @@
-import { CheckCircle2, CreditCard, Download, ExternalLink, Eye, FileCheck2, Plus, Printer, RotateCcw, X, XCircle } from 'lucide-react';
+import { CheckCircle2, CreditCard, Download, ExternalLink, Eye, FileCheck2, Layers, Plus, Printer, RotateCcw, X, XCircle } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   formatMoney,
@@ -9,12 +9,14 @@ import {
   type PaymentMethod,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
+import { CustomerSelect } from '../../components/CustomerSelect.js';
 import { DatePicker } from '../../components/DatePicker.js';
 import { PaginationBar } from '../../components/PaginationBar.js';
 import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState } from '../../components/ui.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useInvoices } from '../billing/useBilling.js';
+import { useCustomers } from '../crm/useCrm.js';
 import { useOfflinePaymentMethods, usePaymentMutations, usePayments } from './usePayments.js';
 
 export function paymentStatusBadge(status: string): string {
@@ -142,6 +144,261 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
           </button>
           <button type="submit" className="btn btn-primary" disabled={mut.recordManualPayment.isPending || !invoiceId}>
             <CheckCircle2 size={14} /> Record & Issue Receipt
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+export function LumpSumPaymentModal({
+  invoices,
+  defaultCustomerId,
+  onClose,
+}: {
+  invoices: InvoiceDto[];
+  defaultCustomerId?: string;
+  onClose: () => void;
+}) {
+  const customersQuery = useCustomers();
+  const customers = customersQuery.data?.customers ?? [];
+  const payable = invoices.filter(i => i.status !== 'void' && i.balanceDueMinor > 0);
+  const initialCustomerId = defaultCustomerId || payable[0]?.customerId || customers[0]?.id || '';
+
+  const [customerId, setCustomerId] = useState(initialCustomerId);
+  const customerOpenAll = payable
+    .filter(i => i.customerId === customerId)
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.createdAt.localeCompare(b.createdAt));
+
+  const currenciesForCustomer = Array.from(new Set(customerOpenAll.map(i => i.currency)));
+  const selectedCustObj = customers.find(c => c.id === customerId);
+  const [currency, setCurrency] = useState(() => currenciesForCustomer[0] || selectedCustObj?.currency || 'NGN');
+
+  const activeCurrency = currenciesForCustomer.includes(currency)
+    ? currency
+    : currenciesForCustomer[0] || selectedCustObj?.currency || 'NGN';
+  const openInvoices = customerOpenAll.filter(i => i.currency === activeCurrency);
+
+  const offlineQuery = useOfflinePaymentMethods(activeCurrency);
+  const mut = usePaymentMutations();
+
+  const [method, setMethod] = useState<PaymentMethod>('bank_transfer');
+  const [offlineMethodId, setOfflineMethodId] = useState('');
+  const [totalAmountMajor, setTotalAmountMajor] = useState('');
+  const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [reference, setReference] = useState('');
+  const [notes, setNotes] = useState('');
+  const [createCreditForOverpayment, setCreateCreditForOverpayment] = useState(true);
+  const [allocMajors, setAllocMajors] = useState<Record<string, string>>({});
+
+  function handleCustomerChange(nextId: string) {
+    setCustomerId(nextId);
+    setAllocMajors({});
+    const nextOpen = payable.filter(i => i.customerId === nextId);
+    const nextCust = customers.find(c => c.id === nextId);
+    setCurrency(nextOpen[0]?.currency || nextCust?.currency || 'NGN');
+  }
+
+  function autoAllocateFifo() {
+    let remainingMinor = toMinorUnits(Number(totalAmountMajor) || 0, activeCurrency);
+    if (remainingMinor <= 0) {
+      remainingMinor = openInvoices.reduce((s, inv) => s + inv.balanceDueMinor, 0);
+      setTotalAmountMajor(String(fromMinorUnits(remainingMinor, activeCurrency)));
+    }
+    const nextMap: Record<string, string> = {};
+    for (const inv of openInvoices) {
+      if (remainingMinor <= 0) break;
+      const take = Math.min(remainingMinor, inv.balanceDueMinor);
+      if (take > 0) {
+        nextMap[inv.id] = String(fromMinorUnits(take, activeCurrency));
+        remainingMinor -= take;
+      }
+    }
+    setAllocMajors(nextMap);
+  }
+
+  const totalMinor = toMinorUnits(Math.max(0, Number(totalAmountMajor) || 0), activeCurrency);
+  const allocationsMinor = openInvoices
+    .map(inv => ({
+      invoiceId: inv.id,
+      amountMinor: Math.min(inv.balanceDueMinor, toMinorUnits(Math.max(0, Number(allocMajors[inv.id]) || 0), activeCurrency)),
+    }))
+    .filter(a => a.amountMinor > 0);
+  const totalAllocatedMinor = allocationsMinor.reduce((s, a) => s + a.amountMinor, 0);
+  const excessMinor = Math.max(0, totalMinor - totalAllocatedMinor);
+  const overAllocated = totalAllocatedMinor > totalMinor;
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!customerId || totalMinor <= 0 || overAllocated) return;
+    mut.recordLumpSumPayment.mutate(
+      {
+        customerId,
+        method,
+        offlineMethodId: offlineMethodId || null,
+        totalAmountMinor: totalMinor,
+        currency: activeCurrency,
+        paymentDate,
+        reference: reference.trim(),
+        payerName: selectedCustObj?.companyName || '',
+        payerEmail: selectedCustObj?.email || '',
+        notes: notes.trim(),
+        allocations: allocationsMinor,
+        autoAllocateFifo: allocationsMinor.length === 0,
+        createCreditForOverpayment,
+      },
+      { onSuccess: onClose },
+    );
+  }
+
+  return (
+    <div className="modal-wrap">
+      <div className="scrim" onClick={onClose} />
+      <form onSubmit={submit} className="modal fx-modal" style={{ maxWidth: 680 }}>
+        <div className="modal-h">
+          <div className="row" style={{ gap: 8 }}>
+            <Layers size={16} />
+            <h2>Record Lump-Sum Multi-Invoice Payment</h2>
+          </div>
+          <button type="button" className="ibtn ibtn-sm" onClick={onClose}>
+            <X size={15} />
+          </button>
+        </div>
+        <div className="modal-b col" style={{ gap: 12, maxHeight: '72vh', overflowY: 'auto' }}>
+          <div className="grid2" style={{ gap: 10 }}>
+            <div className="field">
+              <label className="label">Customer *</label>
+              <CustomerSelect customers={customers} value={customerId} onChange={handleCustomerChange} />
+            </div>
+            <div className="field">
+              <label className="label">Total Amount Received ({activeCurrency}) *</label>
+              <div className="row" style={{ gap: 6 }}>
+                <input
+                  type="number"
+                  step="any"
+                  min="0.01"
+                  className="input grow"
+                  placeholder="0.00"
+                  value={totalAmountMajor}
+                  onChange={e => setTotalAmountMajor(e.target.value)}
+                  required
+                />
+                {currenciesForCustomer.length > 1 && (
+                  <select className="input" style={{ width: 84 }} value={activeCurrency} onChange={e => { setCurrency(e.target.value); setAllocMajors({}); }}>
+                    {currenciesForCustomer.map(c => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+            <div className="field">
+              <label className="label">Payment Method</label>
+              <select className="input" value={method} onChange={e => setMethod(e.target.value as PaymentMethod)}>
+                <option value="bank_transfer">Bank Transfer</option>
+                <option value="cash">Cash</option>
+                <option value="cheque">Cheque</option>
+                <option value="mobile_money">Mobile Money</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+            <div className="field">
+              <label className="label">Payment Date</label>
+              <DatePicker value={paymentDate} onChange={setPaymentDate} required />
+            </div>
+            {(offlineQuery.data?.methods.length ?? 0) > 0 && (
+              <div className="field">
+                <label className="label">Receiving Bank / Account</label>
+                <select className="input" value={offlineMethodId} onChange={e => setOfflineMethodId(e.target.value)}>
+                  <option value="">Unspecified account</option>
+                  {(offlineQuery.data?.methods ?? []).map(m => (
+                    <option key={m.id} value={m.id}>{m.name} ({m.currency})</option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className="field">
+              <label className="label">Bank Reference / Receipt #</label>
+              <input className="input" placeholder="Auto-generated if blank" value={reference} onChange={e => setReference(e.target.value)} />
+            </div>
+          </div>
+
+          {/* Open Invoices Allocation Table */}
+          <div className="panel" style={{ padding: 12, background: 'var(--surface-2)' }}>
+            <div className="row" style={{ gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: 12.5 }}>Open Invoices ({openInvoices.length})</strong>
+              <span className="sp" />
+              <button type="button" className="btn btn-secondary btn-sm" onClick={autoAllocateFifo} disabled={openInvoices.length === 0}>
+                Auto-Allocate (Oldest First)
+              </button>
+            </div>
+            {openInvoices.length === 0 ? (
+              <div className="muted" style={{ fontSize: 12.5, padding: '8px 0' }}>
+                No open invoices in {activeCurrency} for this customer. Total payment can still be recorded as an Overpayment Credit Note.
+              </div>
+            ) : (
+              <div className="col" style={{ gap: 6, maxHeight: 190, overflowY: 'auto' }}>
+                {openInvoices.map(inv => (
+                  <div key={inv.id} className="row" style={{ gap: 8, fontSize: 12.5, alignItems: 'center' }}>
+                    <div className="grow" style={{ minWidth: 0 }}>
+                      <strong style={{ fontFamily: 'var(--font-mono)' }}>{inv.invoiceNumber}</strong>{' '}
+                      <span className="muted">Due {inv.dueDate}</span> · Balance{' '}
+                      <strong>{formatMoney(inv.balanceDueMinor, inv.currency)}</strong>
+                    </div>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      max={fromMinorUnits(inv.balanceDueMinor, inv.currency)}
+                      className="input"
+                      style={{ width: 130, height: 30, fontSize: 12.5 }}
+                      placeholder="0.00"
+                      value={allocMajors[inv.id] ?? ''}
+                      onChange={e => setAllocMajors(prev => ({ ...prev, [inv.id]: e.target.value }))}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Live Allocation Breakdown */}
+          <div className="panel" style={{ padding: '10px 12px', fontSize: 12.5 }}>
+            <div className="row" style={{ gap: 16, flexWrap: 'wrap' }}>
+              <span>Received: <strong>{formatMoney(totalMinor, activeCurrency)}</strong></span>
+              <span>Allocated: <strong style={{ color: overAllocated ? 'var(--red)' : 'var(--green)' }}>{formatMoney(totalAllocatedMinor, activeCurrency)}</strong></span>
+              <span>Excess / Overpayment: <strong>{formatMoney(excessMinor, activeCurrency)}</strong></span>
+            </div>
+            {overAllocated && (
+              <div style={{ color: 'var(--red)', fontSize: 12, marginTop: 4 }}>
+                Allocated amounts exceed total payment received. Reduce one or more allocations.
+              </div>
+            )}
+            <label className="row" style={{ gap: 6, marginTop: 8, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={createCreditForOverpayment}
+                onChange={e => setCreateCreditForOverpayment(e.target.checked)}
+              />
+              <span>Auto-create open Credit Note for unallocated excess ({formatMoney(excessMinor, activeCurrency)})</span>
+            </label>
+          </div>
+
+          <div className="field">
+            <label className="label">Notes (optional)</label>
+            <input className="input" placeholder="e.g. Q4 consolidated wire settlement" value={notes} onChange={e => setNotes(e.target.value)} />
+          </div>
+        </div>
+        <div className="modal-f">
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={mut.recordLumpSumPayment.isPending || !customerId || totalMinor <= 0 || overAllocated || (excessMinor > 0 && !createCreditForOverpayment)}
+          >
+            <CheckCircle2 size={14} /> Settle &amp; Issue Receipts
           </button>
         </div>
       </form>
@@ -400,6 +657,7 @@ export function PaymentsPage({ data }: { data: WorkspaceBootstrapPayload }) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [showManual, setShowManual] = useState(false);
+  const [showLumpSum, setShowLumpSum] = useState(false);
   const [viewTarget, setViewTarget] = useState<PaymentDto | null>(null);
   const [rejectTarget, setRejectTarget] = useState<PaymentDto | null>(null);
   const [rejectReason, setRejectReason] = useState('');
@@ -470,9 +728,14 @@ export function PaymentsPage({ data }: { data: WorkspaceBootstrapPayload }) {
         </div>
         <div className="acts">
           {canWrite && (
-            <button type="button" className="btn btn-primary" onClick={() => setShowManual(true)}>
-              <Plus size={14} /> Record Manual Payment
-            </button>
+            <>
+              <button type="button" className="btn btn-secondary" onClick={() => setShowLumpSum(true)}>
+                <Layers size={14} /> Lump-Sum Payment
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => setShowManual(true)}>
+                <Plus size={14} /> Record Manual Payment
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -708,6 +971,7 @@ export function PaymentsPage({ data }: { data: WorkspaceBootstrapPayload }) {
       </section>
 
       {showManual && <ManualPaymentModal invoices={invoices} onClose={() => setShowManual(false)} />}
+      {showLumpSum && <LumpSumPaymentModal invoices={invoices} onClose={() => setShowLumpSum(false)} />}
 
       {viewTarget && (
         <PaymentDetailModal

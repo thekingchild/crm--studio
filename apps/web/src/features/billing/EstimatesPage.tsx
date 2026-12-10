@@ -1,13 +1,16 @@
-import { ArrowRight, CheckCircle2, Clock, Copy, Download, ExternalLink, Eye, FileSpreadsheet, Pencil, Plus, Printer, Send, X } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Clock, Copy, Download, ExternalLink, Eye, FileSpreadsheet, Layers, Pencil, Plus, Printer, Send, X } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import {
   CURRENCY_META,
   PDF_TEMPLATES,
+  computeDocumentTotals,
+  computeEstimateDepositMinor,
   formatMoney,
   fromMinorUnits,
   toMinorUnits,
   type DiscountTiming,
   type DiscountType,
+  type EstimateDepositType,
   type EstimateDto,
   type PdfTemplateKey,
   type WorkspaceBootstrapPayload,
@@ -19,9 +22,10 @@ import { PaginationBar } from '../../components/PaginationBar.js';
 import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { useCustomers } from '../crm/useCrm.js';
+import { BillingDocumentLivePreview } from './BillingDocumentLivePreview.js';
 import { LineItemsEditor, createBlankLineItem, fromLineItemDtos, toLineItemInputs, type EditableLineItem } from './LineItemsEditor.js';
 import { SendDocumentModal } from './SendDocumentModal.js';
-import { useBillingMutations, useCatalogItems, useEstimateDetail, useEstimates, useTaxRates } from './useBilling.js';
+import { useBillingMutations, useBillingNumbering, useCatalogItems, useEstimateDetail, useEstimates, useTaxRates } from './useBilling.js';
 
 function statusBadgeClass(status: string): string {
   if (status === 'accepted' || status === 'invoiced') return 'green';
@@ -44,6 +48,11 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
   const [sendModalEst, setSendModalEst] = useState<EstimateDto | null>(null);
   const [editingEstimate, setEditingEstimate] = useState<EstimateDto | null>(null);
   const [showNew, setShowNew] = useState(false);
+  const [showLivePreview, setShowLivePreview] = useState(true);
+  const [selectedEstIds, setSelectedEstIds] = useState<string[]>([]);
+  const [convertModalEst, setConvertModalEst] = useState<EstimateDto | null>(null);
+  const [convertMode, setConvertMode] = useState<'full' | 'deposit' | 'split'>('full');
+  const [convertCreateProject, setConvertCreateProject] = useState(true);
 
   const [sortBy, sortDir] = sortOption.split(':') as [string, 'asc' | 'desc'];
   const estimatesQuery = useEstimates({
@@ -60,6 +69,7 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
   const customersQuery = useCustomers();
   const taxesQuery = useTaxRates();
   const catalogQuery = useCatalogItems();
+  const numberingQuery = useBillingNumbering();
   const mut = useBillingMutations();
 
   // New Estimate form state
@@ -81,6 +91,8 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
   const [discountInput, setDiscountInput] = useState('0');
   const [discountTiming, setDiscountTiming] = useState<DiscountTiming>('before_tax');
   const [adjustmentMajor, setAdjustmentMajor] = useState('0');
+  const [depositType, setDepositType] = useState<EstimateDepositType>('none');
+  const [depositInput, setDepositInput] = useState('0');
 
   const rawEstimates = estimatesQuery.data?.estimates ?? [];
   const estimates = useMemo(
@@ -95,6 +107,51 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
   const customers = customersQuery.data?.customers ?? [];
   const taxes = taxesQuery.data?.taxes ?? [];
   const catalog = catalogQuery.data?.items ?? [];
+  const branding = numberingQuery.data?.branding ?? null;
+
+  const editorTotals = useMemo(() => {
+    const taxMap = new Map(taxes.map(t => [t.id, t]));
+    const parsed = toLineItemInputs(items, currency);
+    const dv =
+      discountType === 'percent'
+        ? Math.round((Number(discountInput) || 0) * 100)
+        : discountType === 'fixed'
+          ? toMinorUnits(Number(discountInput) || 0, currency)
+          : 0;
+    return computeDocumentTotals({
+      items: parsed.map(it => ({
+        itemType: it.itemType ?? 'item',
+        quantity: it.quantity,
+        unitPriceMinor: it.unitPriceMinor,
+        discountBps: it.discountBps,
+        isSelected: it.isSelected,
+        taxes: (it.taxRateIds ?? [])
+          .map(id => taxMap.get(id))
+          .filter((t): t is (typeof taxes)[number] => Boolean(t))
+          .map(t => ({
+            id: t.id,
+            name: t.name,
+            rateBps: t.rateBps,
+            isCompound: t.taxType === 'compound',
+            isWithholding: t.taxType === 'withholding',
+          })),
+      })),
+      discountType,
+      discountValue: dv,
+      discountTiming,
+      adjustmentMinor: toMinorUnits(Number(adjustmentMajor) || 0, currency),
+    });
+  }, [items, taxes, currency, discountType, discountInput, discountTiming, adjustmentMajor]);
+
+  const previewDepositMinor = useMemo(() => {
+    const val =
+      depositType === 'percent'
+        ? Math.round((Number(depositInput) || 0) * 100)
+        : depositType === 'fixed'
+          ? toMinorUnits(Number(depositInput) || 0, currency)
+          : 0;
+    return computeEstimateDepositMinor(editorTotals.totalMinor, depositType, val);
+  }, [editorTotals.totalMinor, depositType, depositInput, currency]);
 
   const summaryList = allEstimatesSummaryQuery.data?.estimates ?? rawEstimates;
   const kpiStats = useMemo(() => {
@@ -120,6 +177,8 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
     setDiscountInput('0');
     setDiscountTiming('before_tax');
     setAdjustmentMajor('0');
+    setDepositType('none');
+    setDepositInput('0');
     setNotes('');
     setShowNew(true);
   }
@@ -145,6 +204,14 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
     );
     setDiscountTiming(est.discountTiming);
     setAdjustmentMajor(String(fromMinorUnits(est.adjustmentMinor, est.currency)));
+    setDepositType(est.depositType ?? 'none');
+    setDepositInput(
+      est.depositType === 'percent'
+        ? String((est.depositValue ?? 0) / 100)
+        : est.depositType === 'fixed'
+          ? String(fromMinorUnits(est.depositValue ?? 0, est.currency))
+          : '0',
+    );
     setNotes(est.notes ?? '');
     setSelectedId(null);
     setShowNew(true);
@@ -153,8 +220,8 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
   function submitEstimate(e: FormEvent) {
     e.preventDefault();
     const parsedItems = toLineItemInputs(items, currency);
-    if (!customerId || parsedItems.length === 0) {
-      toast('Select a customer and add at least one line item');
+    if (!customerId || !parsedItems.some(i => i.itemType !== 'section')) {
+      toast('Select a customer and add at least one priced line item');
       return;
     }
     const discountValue =
@@ -162,6 +229,12 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
         ? Math.round((Number(discountInput) || 0) * 100)
         : discountType === 'fixed'
           ? toMinorUnits(Number(discountInput) || 0, currency)
+          : 0;
+    const depositValue =
+      depositType === 'percent'
+        ? Math.min(10_000, Math.max(0, Math.round((Number(depositInput) || 0) * 100)))
+        : depositType === 'fixed'
+          ? toMinorUnits(Math.max(0, Number(depositInput) || 0), currency)
           : 0;
 
     if (editingEstimate) {
@@ -178,6 +251,8 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
             discountValue,
             discountTiming,
             adjustmentMinor: toMinorUnits(Number(adjustmentMajor) || 0, currency),
+            depositType,
+            depositValue,
             autoConvertToInvoice: autoConvert,
             autoCreateProject: autoProject,
             notes,
@@ -207,6 +282,8 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
         discountValue,
         discountTiming,
         adjustmentMinor: toMinorUnits(Number(adjustmentMajor) || 0, currency),
+        depositType,
+        depositValue,
         autoConvertToInvoice: autoConvert,
         autoCreateProject: autoProject,
         notes,
@@ -219,6 +296,32 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
         },
       },
     );
+  }
+
+  function exportSelectedCsv() {
+    const chosen = estimates.filter(e => selectedEstIds.includes(e.id));
+    if (chosen.length === 0) return;
+    const rows = [
+      ['Estimate #', 'Customer', 'Status', 'Issue Date', 'Expiry Date', 'Currency', 'Total', 'Deposit'],
+      ...chosen.map(e => [
+        e.estimateNumber,
+        e.customerName || '',
+        e.status,
+        e.issueDate,
+        e.expiryDate,
+        e.currency,
+        String(fromMinorUnits(e.totalMinor, e.currency)),
+        String(fromMinorUnits(e.depositMinor ?? 0, e.currency)),
+      ]),
+    ];
+    const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `estimates-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   function copyPublicUrl(est: EstimateDto) {
@@ -344,6 +447,55 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
         </div>
       </div>
 
+      {/* Bulk Action Bar */}
+      {selectedEstIds.length > 0 && (
+        <div
+          className="panel"
+          style={{
+            padding: '10px 14px',
+            marginBottom: 12,
+            borderLeft: '3px solid var(--accent)',
+            display: 'flex',
+            gap: 8,
+            flexWrap: 'wrap',
+            alignItems: 'center',
+          }}
+        >
+          <strong style={{ fontSize: 13 }}>{selectedEstIds.length} selected</strong>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={mut.bulkEstimateAction.isPending}
+            onClick={() => mut.bulkEstimateAction.mutate({ ids: selectedEstIds, action: 'send' }, { onSuccess: () => setSelectedEstIds([]) })}
+          >
+            <Send size={12} /> Send Selected
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={mut.bulkEstimateAction.isPending}
+            onClick={() => mut.bulkEstimateAction.mutate({ ids: selectedEstIds, action: 'duplicate' }, { onSuccess: () => setSelectedEstIds([]) })}
+          >
+            <Copy size={12} /> Duplicate Selected
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={mut.bulkEstimateAction.isPending}
+            onClick={() => mut.bulkEstimateAction.mutate({ ids: selectedEstIds, action: 'mark_expired' }, { onSuccess: () => setSelectedEstIds([]) })}
+          >
+            <Clock size={12} /> Mark Expired
+          </button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={exportSelectedCsv}>
+            <Download size={12} /> Export CSV
+          </button>
+          <span className="sp" />
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedEstIds([])}>
+            Clear Selection
+          </button>
+        </div>
+      )}
+
       <div className="panel">
         {estimates.length === 0 ? (
           <EmptyState
@@ -358,10 +510,18 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
           />
         ) : (
           <div style={{ overflowX: 'auto' }}>
-            <table className="perm-t" style={{ minWidth: 780 }}>
+            <table className="perm-t" style={{ minWidth: 840 }}>
               <thead>
                 <tr>
-                  <th style={{ textAlign: 'left', paddingLeft: 14 }}>Estimate #</th>
+                  <th style={{ width: 34, paddingLeft: 12 }}>
+                    <input
+                      type="checkbox"
+                      aria-label="Select all estimates"
+                      checked={estimates.length > 0 && estimates.every(e => selectedEstIds.includes(e.id))}
+                      onChange={e => setSelectedEstIds(e.target.checked ? estimates.map(x => x.id) : [])}
+                    />
+                  </th>
+                  <th style={{ textAlign: 'left' }}>Estimate #</th>
                   <th style={{ textAlign: 'left' }}>Customer</th>
                   <th style={{ textAlign: 'left' }}>Status</th>
                   <th style={{ textAlign: 'left' }}>Valid Until</th>
@@ -372,8 +532,23 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
               <tbody>
                 {estimates.map(est => (
                   <tr key={est.id} style={{ cursor: 'pointer' }} onClick={() => setSelectedId(est.id)}>
-                    <td style={{ textAlign: 'left', paddingLeft: 14 }}>
+                    <td style={{ paddingLeft: 12 }} onClick={e => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${est.estimateNumber}`}
+                        checked={selectedEstIds.includes(est.id)}
+                        onChange={e =>
+                          setSelectedEstIds(prev => (e.target.checked ? [...prev, est.id] : prev.filter(id => id !== est.id)))
+                        }
+                      />
+                    </td>
+                    <td style={{ textAlign: 'left' }}>
                       <strong style={{ fontFamily: 'var(--font-mono)' }}>{est.estimateNumber}</strong>
+                      {(est.depositMinor ?? 0) > 0 && (
+                        <div className="faint" style={{ fontSize: 11 }}>
+                          Deposit: {formatMoney(est.depositMinor, est.currency)}
+                        </div>
+                      )}
                     </td>
                     <td style={{ textAlign: 'left' }}>{est.customerName || 'Customer'}</td>
                     <td style={{ textAlign: 'left' }}>
@@ -391,6 +566,9 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                         <button type="button" className="ibtn ibtn-xs" title="Preview / Print PDF" onClick={() => setPreviewEst(est)}>
                           <Printer size={13} />
                         </button>
+                        <button type="button" className="ibtn ibtn-xs" title="Duplicate estimate" onClick={() => mut.duplicateEstimate.mutate(est.id)}>
+                          <Copy size={13} />
+                        </button>
                         {est.status !== 'invoiced' && (
                           <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditModal(est)}>
                             <Pencil size={12} /> Edit
@@ -402,23 +580,19 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                           </button>
                         )}
                         <button type="button" className="ibtn ibtn-xs" title="Copy public link" onClick={() => copyPublicUrl(est)}>
-                          <Copy size={13} />
-                        </button>
-                        <a href={`/p/estimate/${est.publicToken}`} target="_blank" rel="noreferrer" className="ibtn ibtn-xs" title="Open public page">
                           <ExternalLink size={13} />
-                        </a>
+                        </button>
                         {est.status !== 'invoiced' && est.status !== 'declined' && (
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
-                            onClick={() =>
-                              mut.convertEstimate.mutate(
-                                { id: est.id, body: { createProject: est.autoCreateProject } },
-                                { onSuccess: () => onOpenInvoices?.() },
-                              )
-                            }
+                            onClick={() => {
+                              setConvertModalEst(est);
+                              setConvertMode((est.depositMinor ?? 0) > 0 ? 'split' : 'full');
+                              setConvertCreateProject(est.autoCreateProject);
+                            }}
                           >
-                            <ArrowRight size={12} /> Convert to Invoice
+                            <ArrowRight size={12} /> Convert
                           </button>
                         )}
                       </div>
@@ -475,6 +649,17 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                     <Pencil size={13} /> Edit
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    mut.duplicateEstimate.mutate(detailQuery.data!.estimate.id, {
+                      onSuccess: res => setSelectedId(res.estimate.id),
+                    })
+                  }
+                >
+                  <Copy size={13} /> Duplicate
+                </button>
                 {detailQuery.data.estimate.status !== 'invoiced' && detailQuery.data.estimate.status !== 'declined' && (
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSendModalEst(detailQuery.data!.estimate)}>
                     <Send size={13} /> Send Estimate
@@ -484,19 +669,14 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
-                    onClick={() =>
-                      mut.convertEstimate.mutate(
-                        { id: detailQuery.data!.estimate.id, body: { createProject: true } },
-                        {
-                          onSuccess: () => {
-                            setSelectedId(null);
-                            onOpenInvoices?.();
-                          },
-                        },
-                      )
-                    }
+                    onClick={() => {
+                      const est = detailQuery.data!.estimate;
+                      setConvertModalEst(est);
+                      setConvertMode((est.depositMinor ?? 0) > 0 ? 'split' : 'full');
+                      setConvertCreateProject(true);
+                    }}
                   >
-                    <ArrowRight size={13} /> Convert to Invoice + Project
+                    <ArrowRight size={13} /> Convert to Invoice
                   </button>
                 )}
               </div>
@@ -525,36 +705,50 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
               )}
 
               <section className="panel">
-                {detailQuery.data.estimate.items.map(it => (
-                  <div key={it.id} className="mini" style={{ padding: '8px 12px', opacity: it.isSelected ? 1 : 0.5 }}>
-                    <div className="col grow">
-                      <strong>
-                        {it.name} {it.isOptional && <span className="badge">Optional</span>}
-                      </strong>
-                      {it.description && (
-                        <span className="faint" style={{ fontSize: 12 }}>
-                          {it.description}
-                        </span>
-                      )}
+                {detailQuery.data.estimate.items.map(it =>
+                  it.itemType === 'section' ? (
+                    <div key={it.id} style={{ padding: '8px 12px', background: 'var(--surface-2)', borderLeft: '3px solid var(--accent)' }}>
+                      <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em' }}>{it.name}</div>
+                      {it.description && <div className="faint" style={{ fontSize: 12 }}>{it.description}</div>}
                     </div>
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      {it.quantity} {it.unit} × {formatMoney(it.unitPriceMinor, detailQuery.data!.estimate.currency)}
-                    </span>
-                    <strong>{formatMoney(it.lineSubtotalMinor, detailQuery.data!.estimate.currency)}</strong>
-                  </div>
-                ))}
+                  ) : (
+                    <div key={it.id} className="mini" style={{ padding: '8px 12px', opacity: it.isSelected ? 1 : 0.5 }}>
+                      <div className="col grow">
+                        <strong>
+                          {it.name} {it.isOptional && <span className="badge">Optional</span>}
+                        </strong>
+                        {it.description && (
+                          <span className="faint" style={{ fontSize: 12 }}>
+                            {it.description}
+                          </span>
+                        )}
+                      </div>
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        {it.quantity} {it.unit} × {formatMoney(it.unitPriceMinor, detailQuery.data!.estimate.currency)}
+                      </span>
+                      <strong>{formatMoney(it.lineSubtotalMinor, detailQuery.data!.estimate.currency)}</strong>
+                    </div>
+                  ),
+                )}
                 <div className="row" style={{ padding: '10px 12px', borderTop: '1px solid var(--divider)' }}>
                   <strong>Total</strong>
                   <span className="sp" />
                   <strong>{formatMoney(detailQuery.data.estimate.totalMinor, detailQuery.data.estimate.currency)}</strong>
                 </div>
+                {(detailQuery.data.estimate.depositMinor ?? 0) > 0 && (
+                  <div className="row" style={{ padding: '8px 12px', background: 'var(--surface-2)', fontSize: 12.5 }}>
+                    <span className="muted">Deposit Required on Acceptance</span>
+                    <span className="sp" />
+                    <strong>{formatMoney(detailQuery.data.estimate.depositMinor, detailQuery.data.estimate.currency)}</strong>
+                  </div>
+                )}
               </section>
             </div>
           </div>
         </div>
       )}
 
-      {/* Create / Edit Estimate Modal */}
+      {/* Create / Edit Estimate Modal (Split-Screen Live Preview) */}
       {showNew && (
         <div className="modal-wrap">
           <div
@@ -564,117 +758,200 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
               setEditingEstimate(null);
             }}
           />
-          <form onSubmit={submitEstimate} className="modal fx-modal" style={{ maxWidth: 820 }}>
+          <form onSubmit={submitEstimate} className="modal fx-modal" style={{ maxWidth: showLivePreview ? 1240 : 860, width: '96vw' }}>
             <div className="modal-h">
               <h2>{editingEstimate ? `Edit Estimate ${editingEstimate.estimateNumber}` : 'New Estimate'}</h2>
-              <button
-                type="button"
-                className="ibtn ibtn-sm"
-                onClick={() => {
-                  setShowNew(false);
-                  setEditingEstimate(null);
-                }}
-              >
-                <X size={15} />
-              </button>
+              <div className="row" style={{ gap: 8 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${showLivePreview ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => setShowLivePreview(v => !v)}
+                >
+                  <Layers size={13} /> {showLivePreview ? 'Hide Live Preview' : 'Show Live Preview'}
+                </button>
+                <button
+                  type="button"
+                  className="ibtn ibtn-sm"
+                  onClick={() => {
+                    setShowNew(false);
+                    setEditingEstimate(null);
+                  }}
+                >
+                  <X size={15} />
+                </button>
+              </div>
             </div>
-            <div className="modal-b col" style={{ gap: 12, maxHeight: '72vh', overflowY: 'auto' }}>
-              <div className="grid2" style={{ gap: 10 }}>
+            <div
+              className="modal-b"
+              style={{
+                maxHeight: '75vh',
+                overflowY: 'auto',
+                display: 'grid',
+                gridTemplateColumns: showLivePreview ? 'minmax(0, 1.35fr) minmax(320px, 1fr)' : 'minmax(0, 1fr)',
+                gap: 16,
+                alignItems: 'start',
+              }}
+            >
+              <div className="col" style={{ gap: 12 }}>
+                <div className="grid2" style={{ gap: 10 }}>
+                  <div className="field">
+                    <label className="label">Customer *</label>
+                    <CustomerSelect
+                      customers={customers}
+                      value={customerId}
+                      onChange={setCustomerId}
+                      disabled={Boolean(editingEstimate)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="label">Project (optional)</label>
+                    <SearchableSelect
+                      options={data.projects
+                        .filter(p => !p.isArchived)
+                        .sort((a, b) => {
+                          const aMatch = customerId && a.customerId === customerId ? 0 : 1;
+                          const bMatch = customerId && b.customerId === customerId ? 0 : 1;
+                          return aMatch - bMatch || a.name.localeCompare(b.name);
+                        })
+                        .map(p => ({
+                          value: p.id,
+                          label: p.name,
+                          subtitle: p.key,
+                          badge: customerId && p.customerId === customerId ? 'Client project' : undefined,
+                        }))}
+                      value={projectId}
+                      onChange={setProjectId}
+                      allowClear
+                      clearLabel="None"
+                      placeholder="Search project…"
+                      defaultSort="default"
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="label">Issue Date</label>
+                    <DatePicker value={issueDate} onChange={setIssueDate} required />
+                  </div>
+                  <div className="field">
+                    <label className="label">Expiry Date</label>
+                    <DatePicker value={expiryDate} onChange={setExpiryDate} presets="due" required />
+                  </div>
+                  <div className="field">
+                    <label className="label">Currency</label>
+                    <select className="input" value={currency} onChange={e => setCurrency(e.target.value)}>
+                      {Object.keys(CURRENCY_META).map(c => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label className="label">PDF Template</label>
+                    <select className="input" value={templateKey} onChange={e => setTemplateKey(e.target.value as PdfTemplateKey)}>
+                      {PDF_TEMPLATES.map(t => (
+                        <option key={t} value={t}>
+                          {t.replace('_', ' ')}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Deposit Settings */}
+                <div className="panel" style={{ padding: 10, background: 'var(--surface-2)' }}>
+                  <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <strong style={{ fontSize: 12.5 }}>Upfront Deposit Requirement</strong>
+                    <select
+                      className="input"
+                      style={{ width: 140, height: 30, fontSize: 12 }}
+                      value={depositType}
+                      onChange={e => setDepositType(e.target.value as EstimateDepositType)}
+                    >
+                      <option value="none">No deposit</option>
+                      <option value="percent">Percentage (%)</option>
+                      <option value="fixed">Fixed ({currency})</option>
+                    </select>
+                    {depositType !== 'none' && (
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        className="input"
+                        style={{ width: 110, height: 30, fontSize: 12 }}
+                        placeholder={depositType === 'percent' ? '%' : currency}
+                        value={depositInput}
+                        onChange={e => setDepositInput(e.target.value)}
+                      />
+                    )}
+                    <span className="sp" />
+                    {previewDepositMinor > 0 && (
+                      <span className="badge green">Deposit on Accept: {formatMoney(previewDepositMinor, currency)}</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="row" style={{ gap: 16, flexWrap: 'wrap' }}>
+                  <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
+                    <input type="checkbox" checked={autoConvert} onChange={e => setAutoConvert(e.target.checked)} />
+                    Auto-convert to Invoice upon client acceptance
+                  </label>
+                  <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
+                    <input type="checkbox" checked={autoProject} onChange={e => setAutoProject(e.target.checked)} />
+                    Auto-create Project on conversion
+                  </label>
+                </div>
+
+                <LineItemsEditor
+                  items={items}
+                  onChange={setItems}
+                  currency={currency}
+                  taxes={taxes}
+                  catalog={catalog}
+                  allowOptional
+                  discountType={discountType}
+                  onDiscountTypeChange={setDiscountType}
+                  discountInput={discountInput}
+                  onDiscountInputChange={setDiscountInput}
+                  discountTiming={discountTiming}
+                  onDiscountTimingChange={setDiscountTiming}
+                  adjustmentMajor={adjustmentMajor}
+                  onAdjustmentMajorChange={setAdjustmentMajor}
+                />
+
                 <div className="field">
-                  <label className="label">Customer *</label>
-                  <CustomerSelect
-                    customers={customers}
-                    value={customerId}
-                    onChange={setCustomerId}
-                    disabled={Boolean(editingEstimate)}
+                  <label className="label">Client Notes</label>
+                  <textarea className="input" rows={2} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Scope summary or delivery notes…" />
+                </div>
+              </div>
+
+              {showLivePreview && (
+                <div style={{ position: 'sticky', top: 0 }}>
+                  <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 6, fontWeight: 700 }}>
+                    Live Client Preview
+                  </div>
+                  <BillingDocumentLivePreview
+                    docKind="ESTIMATE"
+                    documentNumber={editingEstimate?.estimateNumber}
+                    templateKey={templateKey}
+                    branding={branding}
+                    workspaceName={data.workspace.name}
+                    customer={customers.find(c => c.id === customerId) ?? null}
+                    issueDate={issueDate}
+                    secondaryDateLabel="Valid Until"
+                    secondaryDateValue={expiryDate}
+                    currency={currency}
+                    items={items}
+                    taxes={taxes}
+                    discountType={discountType}
+                    discountInput={discountInput}
+                    discountTiming={discountTiming}
+                    adjustmentMajor={adjustmentMajor}
+                    depositType={depositType}
+                    depositInput={depositInput}
+                    notes={notes}
                   />
                 </div>
-                <div className="field">
-                  <label className="label">Project (optional)</label>
-                  <SearchableSelect
-                    options={data.projects
-                      .filter(p => !p.isArchived)
-                      .sort((a, b) => {
-                        const aMatch = customerId && a.customerId === customerId ? 0 : 1;
-                        const bMatch = customerId && b.customerId === customerId ? 0 : 1;
-                        return aMatch - bMatch || a.name.localeCompare(b.name);
-                      })
-                      .map(p => ({
-                        value: p.id,
-                        label: p.name,
-                        subtitle: p.key,
-                        badge: customerId && p.customerId === customerId ? 'Client project' : undefined,
-                      }))}
-                    value={projectId}
-                    onChange={setProjectId}
-                    allowClear
-                    clearLabel="None"
-                    placeholder="Search project…"
-                    defaultSort="default"
-                  />
-                </div>
-                <div className="field">
-                  <label className="label">Issue Date</label>
-                  <DatePicker value={issueDate} onChange={setIssueDate} required />
-                </div>
-                <div className="field">
-                  <label className="label">Expiry Date</label>
-                  <DatePicker value={expiryDate} onChange={setExpiryDate} presets="due" required />
-                </div>
-                <div className="field">
-                  <label className="label">Currency</label>
-                  <select className="input" value={currency} onChange={e => setCurrency(e.target.value)}>
-                    {Object.keys(CURRENCY_META).map(c => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field">
-                  <label className="label">PDF Template</label>
-                  <select className="input" value={templateKey} onChange={e => setTemplateKey(e.target.value as PdfTemplateKey)}>
-                    {PDF_TEMPLATES.map(t => (
-                      <option key={t} value={t}>
-                        {t.replace('_', ' ')}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="row" style={{ gap: 16, flexWrap: 'wrap' }}>
-                <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
-                  <input type="checkbox" checked={autoConvert} onChange={e => setAutoConvert(e.target.checked)} />
-                  Auto-convert to Invoice upon client acceptance
-                </label>
-                <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
-                  <input type="checkbox" checked={autoProject} onChange={e => setAutoProject(e.target.checked)} />
-                  Auto-create Project on conversion
-                </label>
-              </div>
-
-              <LineItemsEditor
-                items={items}
-                onChange={setItems}
-                currency={currency}
-                taxes={taxes}
-                catalog={catalog}
-                allowOptional
-                discountType={discountType}
-                onDiscountTypeChange={setDiscountType}
-                discountInput={discountInput}
-                onDiscountInputChange={setDiscountInput}
-                discountTiming={discountTiming}
-                onDiscountTimingChange={setDiscountTiming}
-                adjustmentMajor={adjustmentMajor}
-                onAdjustmentMajorChange={setAdjustmentMajor}
-              />
-
-              <div className="field">
-                <label className="label">Client Notes</label>
-                <textarea className="input" rows={2} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Scope summary or delivery notes…" />
-              </div>
+              )}
             </div>
             <div className="modal-f">
               <button
@@ -692,6 +969,89 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Convert Estimate Modal (Full / Deposit / Split) */}
+      {convertModalEst && (
+        <div className="modal-wrap">
+          <div className="scrim" onClick={() => setConvertModalEst(null)} />
+          <div className="modal fx-modal" style={{ maxWidth: 480 }}>
+            <div className="modal-h">
+              <h2>Convert {convertModalEst.estimateNumber} to Invoice</h2>
+              <button type="button" className="ibtn ibtn-sm" onClick={() => setConvertModalEst(null)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="modal-b col" style={{ gap: 12 }}>
+              <div className="col" style={{ gap: 8, fontSize: 13 }}>
+                <label className="panel row" style={{ padding: 10, gap: 10, cursor: 'pointer', background: convertMode === 'full' ? 'var(--surface-2)' : undefined }}>
+                  <input type="radio" name="convMode" checked={convertMode === 'full'} onChange={() => setConvertMode('full')} />
+                  <div>
+                    <strong>Full Invoice</strong>
+                    <div className="faint" style={{ fontSize: 12 }}>
+                      Convert all selected items ({formatMoney(convertModalEst.totalMinor, convertModalEst.currency)}) into one invoice
+                      {(convertModalEst.depositMinor ?? 0) > 0 ? ' with deposit schedule' : ''}.
+                    </div>
+                  </div>
+                </label>
+                {(convertModalEst.depositMinor ?? 0) > 0 && convertModalEst.depositMinor < convertModalEst.totalMinor && (
+                  <>
+                    <label className="panel row" style={{ padding: 10, gap: 10, cursor: 'pointer', background: convertMode === 'deposit' ? 'var(--surface-2)' : undefined }}>
+                      <input type="radio" name="convMode" checked={convertMode === 'deposit'} onChange={() => setConvertMode('deposit')} />
+                      <div>
+                        <strong>Deposit Invoice Only ({formatMoney(convertModalEst.depositMinor, convertModalEst.currency)})</strong>
+                        <div className="faint" style={{ fontSize: 12 }}>
+                          Issue a single invoice for the upfront deposit milestone.
+                        </div>
+                      </div>
+                    </label>
+                    <label className="panel row" style={{ padding: 10, gap: 10, cursor: 'pointer', background: convertMode === 'split' ? 'var(--surface-2)' : undefined }}>
+                      <input type="radio" name="convMode" checked={convertMode === 'split'} onChange={() => setConvertMode('split')} />
+                      <div>
+                        <strong>Split into 2 Invoices (Deposit + Final Balance)</strong>
+                        <div className="faint" style={{ fontSize: 12 }}>
+                          Deposit {formatMoney(convertModalEst.depositMinor, convertModalEst.currency)} due immediately + Balance{' '}
+                          {formatMoney(convertModalEst.totalMinor - convertModalEst.depositMinor, convertModalEst.currency)}.
+                        </div>
+                      </div>
+                    </label>
+                  </>
+                )}
+              </div>
+              <label className="row" style={{ gap: 8, fontSize: 13, cursor: 'pointer' }}>
+                <input type="checkbox" checked={convertCreateProject} onChange={e => setConvertCreateProject(e.target.checked)} />
+                <span>Also create linked Project if none assigned</span>
+              </label>
+            </div>
+            <div className="modal-f">
+              <button type="button" className="btn btn-secondary" onClick={() => setConvertModalEst(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={mut.convertEstimate.isPending}
+                onClick={() =>
+                  mut.convertEstimate.mutate(
+                    {
+                      id: convertModalEst.id,
+                      body: { mode: convertMode, createProject: convertCreateProject },
+                    },
+                    {
+                      onSuccess: () => {
+                        setConvertModalEst(null);
+                        setSelectedId(null);
+                        onOpenInvoices?.();
+                      },
+                    },
+                  )
+                }
+              >
+                <ArrowRight size={14} /> Confirm Conversion
+              </button>
+            </div>
+          </div>
         </div>
       )}
       {previewEst && (

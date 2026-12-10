@@ -215,7 +215,11 @@ export interface CatalogItemDto {
 
 // --- Shared Line Item & Payment Schedule Schemas ---
 
+export const LINE_ITEM_TYPES = ['item', 'section'] as const;
+export type LineItemType = (typeof LINE_ITEM_TYPES)[number];
+
 export const documentLineItemInputSchema = z.object({
+  itemType: z.enum(LINE_ITEM_TYPES).optional().default('item'),
   catalogItemId: z.string().uuid().nullable().optional(),
   name: z.string().trim().min(1, 'Line item name is required').max(200),
   description: z.string().max(2000).optional().default(''),
@@ -229,7 +233,7 @@ export const documentLineItemInputSchema = z.object({
   sourceTimeEntryId: z.string().uuid().nullable().optional(),
   sourceExpenseId: z.string().uuid().nullable().optional(),
 });
-export type DocumentLineItemInput = z.infer<typeof documentLineItemInputSchema>;
+export type DocumentLineItemInput = z.input<typeof documentLineItemInputSchema>;
 
 export interface AppliedLineTaxDto {
   id?: string;
@@ -241,6 +245,7 @@ export interface AppliedLineTaxDto {
 
 export interface DocumentLineItemDto {
   id: string;
+  itemType: LineItemType;
   catalogItemId: string | null;
   sortOrder: number;
   name: string;
@@ -428,6 +433,25 @@ export interface BillingReminderDto {
 
 // --- 3.4 Estimates ---
 
+export const ESTIMATE_DEPOSIT_TYPES = ['none', 'percent', 'fixed'] as const;
+export type EstimateDepositType = (typeof ESTIMATE_DEPOSIT_TYPES)[number];
+
+export function computeEstimateDepositMinor(
+  totalMinor: number,
+  depositType: EstimateDepositType = 'none',
+  depositValue = 0,
+): number {
+  const safeTotal = Math.max(0, Math.round(totalMinor));
+  const val = Math.max(0, Math.round(depositValue || 0));
+  if (depositType === 'percent') {
+    return Math.min(safeTotal, Math.round((safeTotal * Math.min(10_000, val)) / 10_000));
+  }
+  if (depositType === 'fixed') {
+    return Math.min(safeTotal, val);
+  }
+  return 0;
+}
+
 export const createEstimateSchema = z.object({
   customerId: z.string().uuid(),
   projectId: z.string().uuid().nullable().optional(),
@@ -439,6 +463,8 @@ export const createEstimateSchema = z.object({
   discountValue: z.number().int().min(0).optional().default(0),
   discountTiming: z.enum(DISCOUNT_TIMINGS).optional().default('before_tax'),
   adjustmentMinor: z.number().int().optional().default(0),
+  depositType: z.enum(ESTIMATE_DEPOSIT_TYPES).optional().default('none'),
+  depositValue: z.number().int().min(0).optional().default(0),
   notes: z.string().max(4000).optional().default(''),
   terms: z.string().max(4000).optional().default(''),
   internalNotes: z.string().max(4000).optional().default(''),
@@ -467,6 +493,9 @@ export const convertEstimateSchema = z.object({
   projectName: z.string().trim().max(140).optional(),
   projectKey: z.string().trim().max(10).optional(),
   dueDays: z.number().int().min(0).max(365).optional().default(14),
+  mode: z.enum(['full', 'deposit', 'split']).optional().default('full'),
+  depositType: z.enum(ESTIMATE_DEPOSIT_TYPES).optional(),
+  depositValue: z.number().int().min(0).optional(),
 });
 
 export interface EstimateDto {
@@ -489,6 +518,9 @@ export interface EstimateDto {
   taxTotalMinor: number;
   adjustmentMinor: number;
   totalMinor: number;
+  depositType: EstimateDepositType;
+  depositValue: number;
+  depositMinor: number;
   taxBreakdown: TaxBreakdownEntry[];
   notes: string;
   terms: string;
@@ -808,4 +840,65 @@ export function expandRecurringPlaceholders(
     .replace(/\{\{\s*quarter\s*\}\}/gi, quarterStr)
     .replace(/\{\{\s*run_date\s*\}\}/gi, clean)
     .replace(/\{\{\s*billing_period\s*\}\}/gi, billingPeriod);
+}
+
+// --- Phase 2: Bulk Actions & Customer Statements ---
+
+export const bulkInvoiceActionSchema = z.object({
+  ids: z.array(z.string().uuid()).min(1, 'Select at least one invoice').max(100),
+  action: z.enum(['send', 'void', 'remind']),
+});
+export type BulkInvoiceActionInput = z.infer<typeof bulkInvoiceActionSchema>;
+
+export const bulkEstimateActionSchema = z.object({
+  ids: z.array(z.string().uuid()).min(1, 'Select at least one estimate').max(100),
+  action: z.enum(['send', 'mark_expired', 'duplicate']),
+});
+export type BulkEstimateActionInput = z.infer<typeof bulkEstimateActionSchema>;
+
+export interface BulkActionResultDto {
+  action: string;
+  succeededIds: string[];
+  failed: Array<{ id: string; error: string }>;
+}
+
+export interface CustomerStatementEntryDto {
+  id: string;
+  date: string;
+  kind: 'invoice' | 'payment' | 'credit_note' | 'credit_refund';
+  reference: string;
+  description: string;
+  dueDate?: string;
+  status?: string;
+  debitMinor: number;
+  creditMinor: number;
+  runningBalanceMinor: number;
+}
+
+export interface CustomerStatementAgingDto {
+  currentMinor: number;
+  days1To30Minor: number;
+  days31To60Minor: number;
+  days61To90Minor: number;
+  over90DaysMinor: number;
+  totalOutstandingMinor: number;
+}
+
+export interface CustomerStatementDto {
+  customerId: string;
+  customerName: string;
+  customerEmail: string;
+  currency: string;
+  availableCurrencies: string[];
+  fromDate: string;
+  toDate: string;
+  openingBalanceMinor: number;
+  invoicedMinor: number;
+  paymentsMinor: number;
+  creditsIssuedMinor: number;
+  refundsMinor: number;
+  closingBalanceMinor: number;
+  aging: CustomerStatementAgingDto;
+  entries: CustomerStatementEntryDto[];
+  generatedAt: string;
 }

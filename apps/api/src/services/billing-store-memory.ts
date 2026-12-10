@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   DOCUMENT_TYPES,
+  computeEstimateDepositMinor,
   expandRecurringPlaceholders,
   formatDocumentNumber,
   getResetPeriodKey,
@@ -16,9 +17,11 @@ import {
   type DocumentLineItemInput,
   type DocumentNumberingConfigDto,
   type DocumentType,
+  type EstimateDepositType,
   type EstimateDto,
   type InvoiceDto,
   type OfflinePaymentMethodDto,
+  type PaymentScheduleItemDto,
   type PublicCreditNotePayload,
   type PublicDocumentCustomerDto,
   type PublicDocumentWorkspaceDto,
@@ -626,6 +629,7 @@ export class MemoryBillingStore implements BillingStore {
     const itemsInput: DocumentLineItemInput[] = patch.items
       ? patch.items
       : found.items.map(it => ({
+          itemType: it.itemType,
           catalogItemId: it.catalogItemId,
           name: it.name,
           description: it.description,
@@ -729,6 +733,7 @@ export class MemoryBillingStore implements BillingStore {
       templateKey: src.templateKey,
       allowedPaymentMethods: [...src.allowedPaymentMethods],
       items: src.items.map(it => ({
+        itemType: it.itemType,
         catalogItemId: it.catalogItemId,
         name: it.name,
         description: it.description,
@@ -1035,6 +1040,8 @@ export class MemoryBillingStore implements BillingStore {
 
     const now = new Date().toISOString();
     const status = input.status === 'sent' ? 'sent' : 'draft';
+    const depositType = input.depositType ?? 'none';
+    const depositValue = input.depositValue ?? 0;
     const est: Scoped<EstimateDto> = {
       id: randomUUID(),
       workspaceId,
@@ -1056,6 +1063,9 @@ export class MemoryBillingStore implements BillingStore {
       taxTotalMinor: totals.taxTotalMinor,
       adjustmentMinor: totals.adjustmentMinor,
       totalMinor: totals.totalMinor,
+      depositType,
+      depositValue,
+      depositMinor: computeEstimateDepositMinor(totals.totalMinor, depositType, depositValue),
       taxBreakdown: totals.taxBreakdown,
       notes: input.notes ?? '',
       terms: input.terms ?? branding.defaultEstimateTerms,
@@ -1095,6 +1105,7 @@ export class MemoryBillingStore implements BillingStore {
     const itemsInput: DocumentLineItemInput[] = patch.items
       ? patch.items
       : found.items.map(it => ({
+          itemType: it.itemType,
           catalogItemId: it.catalogItemId,
           name: it.name,
           description: it.description,
@@ -1117,6 +1128,8 @@ export class MemoryBillingStore implements BillingStore {
       idGenerator: () => randomUUID(),
     });
 
+    const nextDepositType = patch.depositType ?? found.depositType;
+    const nextDepositValue = patch.depositValue ?? found.depositValue;
     Object.assign(found, {
       projectId: patch.projectId !== undefined ? patch.projectId : found.projectId,
       issueDate: patch.issueDate ?? found.issueDate,
@@ -1130,6 +1143,9 @@ export class MemoryBillingStore implements BillingStore {
       taxTotalMinor: totals.taxTotalMinor,
       adjustmentMinor: totals.adjustmentMinor,
       totalMinor: totals.totalMinor,
+      depositType: nextDepositType,
+      depositValue: nextDepositValue,
+      depositMinor: computeEstimateDepositMinor(totals.totalMinor, nextDepositType, nextDepositValue),
       taxBreakdown: totals.taxBreakdown,
       notes: patch.notes ?? found.notes,
       terms: patch.terms ?? found.terms,
@@ -1158,24 +1174,81 @@ export class MemoryBillingStore implements BillingStore {
     return dto;
   }
 
+  async expireEstimate(workspaceId: string, estimateId: string): Promise<EstimateDto | null> {
+    const found = this.estimatesList.find(e => e.id === estimateId && e.workspaceId === workspaceId);
+    if (!found) return null;
+    if (['accepted', 'invoiced', 'declined'].includes(found.status)) {
+      throw new BillingError(400, 'ESTIMATE_FINALIZED', `Cannot mark an estimate as expired when it is ${found.status}`);
+    }
+    found.status = 'expired';
+    found.pdfVersion += 1;
+    found.updatedAt = new Date().toISOString();
+    const { workspaceId: _w, ...dto } = found;
+    return dto;
+  }
+
+  async duplicateEstimate(workspaceId: string, estimateId: string, actorId: string | null): Promise<EstimateDto | null> {
+    const src = await this.getEstimate(workspaceId, estimateId);
+    if (!src) return null;
+    return this.createEstimate(workspaceId, actorId, {
+      customerId: src.customerId,
+      projectId: src.projectId,
+      currency: src.currency,
+      discountType: src.discountType,
+      discountValue: src.discountValue,
+      discountTiming: src.discountTiming,
+      adjustmentMinor: src.adjustmentMinor,
+      depositType: src.depositType,
+      depositValue: src.depositValue,
+      notes: src.notes,
+      terms: src.terms,
+      internalNotes: src.internalNotes,
+      templateKey: src.templateKey,
+      autoConvertToInvoice: src.autoConvertToInvoice,
+      autoCreateProject: src.autoCreateProject,
+      items: src.items.map(it => ({
+        itemType: it.itemType,
+        catalogItemId: it.catalogItemId,
+        name: it.name,
+        description: it.description,
+        quantity: it.quantity,
+        unit: it.unit,
+        unitPriceMinor: it.unitPriceMinor,
+        discountBps: it.discountBps,
+        taxRateIds: it.taxRateIds,
+        isOptional: it.isOptional,
+        isSelected: it.isSelected,
+      })),
+      status: 'draft',
+    });
+  }
+
   async convertEstimateToInvoice(
     workspaceId: string,
     estimateId: string,
     actorId: string | null,
-    opts?: { createProject?: boolean; projectName?: string; projectKey?: string; dueDays?: number },
-  ): Promise<{ estimate: EstimateDto; invoice: InvoiceDto; projectId: string | null }> {
+    opts?: {
+      createProject?: boolean;
+      projectName?: string;
+      projectKey?: string;
+      dueDays?: number;
+      mode?: 'full' | 'deposit' | 'split';
+      depositType?: EstimateDepositType;
+      depositValue?: number;
+    },
+  ): Promise<{ estimate: EstimateDto; invoice: InvoiceDto; secondaryInvoice?: InvoiceDto | null; projectId: string | null }> {
     const found = this.estimatesList.find(e => e.id === estimateId && e.workspaceId === workspaceId);
     if (!found) throw new BillingError(404, 'ESTIMATE_NOT_FOUND', 'Estimate not found');
     if (found.convertedInvoiceId) {
       const existingInv = await this.getInvoice(workspaceId, found.convertedInvoiceId);
       if (existingInv) {
         const { workspaceId: _w, ...eDto } = found;
-        return { estimate: eDto, invoice: existingInv, projectId: found.convertedProjectId };
+        return { estimate: eDto, invoice: existingInv, secondaryInvoice: null, projectId: found.convertedProjectId };
       }
     }
 
-    const selectedItems = found.items.filter(it => it.isSelected !== false);
-    if (selectedItems.length === 0) {
+    const selectedItems = found.items.filter(it => it.itemType === 'section' || it.isSelected !== false);
+    if (!selectedItems.some(it => it.itemType !== 'section')) {
       throw new BillingError(400, 'NO_SELECTED_ITEMS', 'Estimate has no selected line items to invoice');
     }
 
@@ -1201,47 +1274,125 @@ export class MemoryBillingStore implements BillingStore {
       projectId = proj.id;
     }
 
+    const mode = opts?.mode ?? 'full';
+    const effDepositType = opts?.depositType ?? found.depositType;
+    const effDepositValue = opts?.depositValue ?? found.depositValue;
+    const depositMinor = computeEstimateDepositMinor(found.totalMinor, effDepositType, effDepositValue);
     const issueDate = todayIso();
     const dueDate = addDaysIso(issueDate, opts?.dueDays ?? 14);
-    const invoice = await this.createInvoice(workspaceId, actorId, {
-      customerId: found.customerId,
-      projectId,
-      issueDate,
-      dueDate,
-      currency: found.currency,
-      exchangeRateMicros: found.exchangeRateMicros,
-      discountType: found.discountType,
-      discountValue: found.discountValue,
-      discountTiming: found.discountTiming,
-      adjustmentMinor: found.adjustmentMinor,
-      notes: found.notes,
-      terms: found.terms,
-      internalNotes: `Converted from Estimate ${found.estimateNumber}`,
-      templateKey: found.templateKey,
-      sourceEstimateId: found.id,
-      status: 'sent',
-      items: selectedItems.map(it => ({
-        catalogItemId: it.catalogItemId,
-        name: it.name,
-        description: it.description,
-        quantity: it.quantity,
-        unit: it.unit,
-        unitPriceMinor: it.unitPriceMinor,
-        discountBps: it.discountBps,
-        taxRateIds: it.taxRateIds,
-        isOptional: false,
-        isSelected: true,
-      })),
-    });
+
+    let primaryInvoice: InvoiceDto;
+    let secondaryInvoice: InvoiceDto | null = null;
+
+    if ((mode === 'deposit' || mode === 'split') && depositMinor > 0 && depositMinor < found.totalMinor) {
+      primaryInvoice = await this.createInvoice(workspaceId, actorId, {
+        customerId: found.customerId,
+        projectId,
+        issueDate,
+        dueDate: issueDate,
+        currency: found.currency,
+        exchangeRateMicros: found.exchangeRateMicros,
+        notes: found.notes,
+        terms: found.terms,
+        internalNotes: `Deposit invoice converted from Estimate ${found.estimateNumber}`,
+        templateKey: found.templateKey,
+        sourceEstimateId: found.id,
+        status: 'sent',
+        items: [
+          {
+            itemType: 'item',
+            name: `Deposit for Estimate ${found.estimateNumber}`,
+            description: `Initial milestone deposit`,
+            quantity: 1,
+            unit: 'deposit',
+            unitPriceMinor: depositMinor,
+            discountBps: 0,
+            taxRateIds: [],
+          },
+        ],
+      });
+      if (mode === 'split') {
+        const balanceMinor = found.totalMinor - depositMinor;
+        secondaryInvoice = await this.createInvoice(workspaceId, actorId, {
+          customerId: found.customerId,
+          projectId,
+          issueDate,
+          dueDate,
+          currency: found.currency,
+          exchangeRateMicros: found.exchangeRateMicros,
+          notes: found.notes,
+          terms: found.terms,
+          internalNotes: `Final balance invoice converted from Estimate ${found.estimateNumber}`,
+          templateKey: found.templateKey,
+          sourceEstimateId: found.id,
+          status: 'sent',
+          items: [
+            {
+              itemType: 'item',
+              name: `Final Balance for Estimate ${found.estimateNumber}`,
+              description: `Remaining project balance after deposit`,
+              quantity: 1,
+              unit: 'milestone',
+              unitPriceMinor: balanceMinor,
+              discountBps: 0,
+              taxRateIds: [],
+            },
+          ],
+        });
+      }
+    } else {
+      const paymentSchedule: PaymentScheduleItemDto[] =
+        depositMinor > 0
+          ? [
+              { id: randomUUID(), label: 'Deposit Due on Acceptance', dueDate: issueDate, amountMinor: depositMinor, status: 'pending' },
+              ...(found.totalMinor - depositMinor > 0
+                ? [{ id: randomUUID(), label: 'Final Balance', dueDate, amountMinor: found.totalMinor - depositMinor, status: 'pending' as const }]
+                : []),
+            ]
+          : [];
+
+      primaryInvoice = await this.createInvoice(workspaceId, actorId, {
+        customerId: found.customerId,
+        projectId,
+        issueDate,
+        dueDate,
+        currency: found.currency,
+        exchangeRateMicros: found.exchangeRateMicros,
+        discountType: found.discountType,
+        discountValue: found.discountValue,
+        discountTiming: found.discountTiming,
+        adjustmentMinor: found.adjustmentMinor,
+        paymentSchedule,
+        notes: found.notes,
+        terms: found.terms,
+        internalNotes: `Converted from Estimate ${found.estimateNumber}`,
+        templateKey: found.templateKey,
+        sourceEstimateId: found.id,
+        status: 'sent',
+        items: selectedItems.map(it => ({
+          itemType: it.itemType,
+          catalogItemId: it.catalogItemId,
+          name: it.name,
+          description: it.description,
+          quantity: it.quantity,
+          unit: it.unit,
+          unitPriceMinor: it.unitPriceMinor,
+          discountBps: it.discountBps,
+          taxRateIds: it.taxRateIds,
+          isOptional: false,
+          isSelected: true,
+        })),
+      });
+    }
 
     found.status = 'invoiced';
-    found.convertedInvoiceId = invoice.id;
+    found.convertedInvoiceId = primaryInvoice.id;
     found.convertedProjectId = projectId;
     found.pdfVersion += 1;
     found.updatedAt = new Date().toISOString();
 
     const { workspaceId: _w, ...eDto } = found;
-    return { estimate: eDto, invoice, projectId };
+    return { estimate: eDto, invoice: primaryInvoice, secondaryInvoice, projectId };
   }
 
   // --- 3.5 Credit Notes ---
@@ -1363,6 +1514,7 @@ export class MemoryBillingStore implements BillingStore {
     const rawItems: DocumentLineItemInput[] =
       input.items ??
       cn.items.map(it => ({
+        itemType: it.itemType,
         catalogItemId: it.catalogItemId,
         name: it.name,
         description: it.description,
@@ -1642,6 +1794,7 @@ export class MemoryBillingStore implements BillingStore {
       const selectedSet = new Set(input.selectedOptionalItemIds);
       const taxes = await this.ensureTaxDefaults(est.workspaceId);
       const updatedItemsInput: DocumentLineItemInput[] = est.items.map(it => ({
+        itemType: it.itemType,
         catalogItemId: it.catalogItemId,
         name: it.name,
         description: it.description,
@@ -1667,6 +1820,7 @@ export class MemoryBillingStore implements BillingStore {
       est.discountMinor = totals.discountMinor;
       est.taxTotalMinor = totals.taxTotalMinor;
       est.totalMinor = totals.totalMinor;
+      est.depositMinor = computeEstimateDepositMinor(totals.totalMinor, est.depositType, est.depositValue);
       est.taxBreakdown = totals.taxBreakdown;
     }
 
@@ -1682,9 +1836,10 @@ export class MemoryBillingStore implements BillingStore {
 
     let convertedInvoice: InvoiceDto | null = null;
     let convertedProjectId: string | null = null;
-    if (est.autoConvertToInvoice) {
+    if (est.autoConvertToInvoice || est.depositMinor > 0) {
       const conv = await this.convertEstimateToInvoice(est.workspaceId, est.id, null, {
         createProject: est.autoCreateProject,
+        mode: 'full',
       });
       convertedInvoice = conv.invoice;
       convertedProjectId = conv.projectId;
@@ -1830,6 +1985,7 @@ export class MemoryBillingStore implements BillingStore {
           taxTotalMinor: est.taxTotalMinor,
           adjustmentMinor: est.adjustmentMinor,
           totalMinor: est.totalMinor,
+          depositMinor: est.depositMinor,
           taxBreakdown: est.taxBreakdown,
           notes: est.notes,
           terms: est.terms,

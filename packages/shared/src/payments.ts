@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { CreditNoteDto, InvoiceDto } from './billing.js';
 import { partialSchema } from './zod-helpers.js';
 
 export const PAYMENT_PROVIDERS = ['paystack', 'flutterwave'] as const;
@@ -277,4 +278,40 @@ export interface OnlinePaymentInitResultDto {
   accessCode?: string;
   reference: string;
   publicKey: string;
+}
+
+export const lumpSumAllocationSchema = z.object({
+  invoiceId: z.string().uuid(),
+  amountMinor: z.number().int().positive('Allocation must be positive'),
+});
+
+export const recordLumpSumPaymentSchema = z.object({
+  customerId: z.string().uuid(),
+  method: z.enum(PAYMENT_METHODS),
+  offlineMethodId: z.string().uuid().nullable().optional(),
+  totalAmountMinor: z.number().int().positive('Total payment amount must be positive'),
+  currency: z
+    .string()
+    .trim()
+    .length(3)
+    .transform(v => v.toUpperCase()),
+  paymentDate: z.string().min(8).max(32).optional(),
+  reference: z.string().trim().max(120).optional().default(''),
+  payerName: z.string().trim().max(160).optional().default(''),
+  payerEmail: z.string().trim().max(200).optional().default(''),
+  notes: z.string().max(2000).optional().default(''),
+  allocations: z.array(lumpSumAllocationSchema).optional().default([]),
+  autoAllocateFifo: z.boolean().optional().default(false),
+  createCreditForOverpayment: z.boolean().optional().default(true),
+});
+
+export type RecordLumpSumPaymentInput = z.input<typeof recordLumpSumPaymentSchema>;
+
+export interface LumpSumPaymentResultDto {
+  batchId: string;
+  payments: PaymentDto[];
+  invoices: InvoiceDto[];
+  overpaymentCreditNote: CreditNoteDto | null;
+  totalAllocatedMinor: number;
+  excessMinor: number;
 }

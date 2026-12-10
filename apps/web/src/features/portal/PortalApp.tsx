@@ -57,10 +57,11 @@ import { useWorkspaceCustomCode } from '../../lib/customCode.js';
 import { toSameOriginApiUrl } from '../../lib/publicUrl.js';
 import { contractStatusBadge } from '../engagement/ContractsPage.js';
 import { proposalStatusBadge } from '../engagement/ProposalsPage.js';
+import { CustomerStatementPanel } from '../billing/CustomerStatementPanel.js';
 import { ClientDashboard, type ClientDashboardRoute } from './ClientDashboard.js';
 import { ClientProfilePage } from './ClientProfilePage.js';
 
-type PortalRoute = ClientDashboardRoute;
+type PortalRoute = ClientDashboardRoute | 'statement';
 
 export function PortalApp({
   theme,
@@ -693,9 +694,14 @@ export function PortalApp({
             </button>
           )}
           {perms.invoices && (
-            <button type="button" className={`sitem ${route === 'invoices' ? 'on' : ''}`} onClick={() => setRoute('invoices')}>
-              <Receipt size={16} /> <span>Invoices &amp; Payments</span>
-            </button>
+            <>
+              <button type="button" className={`sitem ${route === 'invoices' ? 'on' : ''}`} onClick={() => setRoute('invoices')}>
+                <Receipt size={16} /> <span>Invoices &amp; Payments</span>
+              </button>
+              <button type="button" className={`sitem ${route === 'statement' ? 'on' : ''}`} onClick={() => setRoute('statement')}>
+                <FileText size={16} /> <span>Account Statement</span>
+              </button>
+            </>
           )}
           {perms.credit_notes && (
             <button type="button" className={`sitem ${route === 'credit_notes' ? 'on' : ''}`} onClick={() => setRoute('credit_notes')}>
@@ -1217,6 +1223,18 @@ export function PortalApp({
                   </tbody>
                 </table>
               </div>
+            </div>
+          )}
+
+          {route === 'statement' && perms.invoices && (
+            <div className="page wide">
+              <div className="ph">
+                <div>
+                  <h1>Account Statement</h1>
+                  <p>View your opening balance, invoices, payments, credits, AR aging, and downloadable PDF statements.</p>
+                </div>
+              </div>
+              <CustomerStatementPanel mode="portal" customerName={session.customer.companyName} />
             </div>
           )}
 
