@@ -1,5 +1,13 @@
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{5})?$|^#[0-9a-fA-F]{4}$/;
+
 export function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/** Validates a CSS hex color token so untrusted values cannot inject arbitrary CSS declarations. */
+export function safeCssHexColor(color?: string | null, fallback = '#4b5bd6'): string {
+  const trimmed = (color ?? '').trim();
+  return HEX_COLOR_RE.test(trimmed) ? trimmed : fallback;
 }
 
 export interface StudioMinimalShellProps {
@@ -11,6 +19,7 @@ export interface StudioMinimalShellProps {
 
 /** Print-optimized HTML wrapper matching CRM Studio's calm typography and stone palette. */
 export function renderStudioMinimalHtml({ title, accentColor = '#4b5bd6', watermark, bodyHtml }: StudioMinimalShellProps): string {
+  const safeAccent = safeCssHexColor(accentColor);
   return `<!doctype html>
 <html lang="en">
   <head>
@@ -28,7 +37,7 @@ export function renderStudioMinimalHtml({ title, accentColor = '#4b5bd6', waterm
         line-height: 1.5;
         position: relative;
       }
-      .accent { color: ${escapeHtml(accentColor)}; }
+      .accent { color: ${safeAccent}; }
       .watermark {
         position: fixed;
         top: 42%;

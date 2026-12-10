@@ -1,4 +1,6 @@
 import { createDecipheriv, createHash, hkdfSync } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import {
@@ -157,6 +159,91 @@ export async function parseRawEmailMessage(raw: string | Buffer): Promise<Omit<I
   };
 }
 
+const BLOCKED_IMAP_HOSTS = new Set([
+  'localhost',
+  'localhost.localdomain',
+  'metadata.google.internal',
+  'metadata.goog',
+  'instance-data',
+  'postgres',
+  'redis',
+  'gotenberg',
+  'api',
+  'worker',
+  'web',
+]);
+
+function isPrivateOrReservedIp(rawIp: string): boolean {
+  const cleaned = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0] ?? '';
+  const mappedV4 = cleaned.startsWith('::ffff:') ? cleaned.slice(7) : null;
+  if (mappedV4 && isIP(mappedV4) === 4) {
+    return isPrivateOrReservedIp(mappedV4);
+  }
+  const version = isIP(cleaned);
+  if (version === 4) {
+    const parts = cleaned.split('.').map(Number);
+    if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts as [number, number, number, number];
+    if (a === 0 || a === 10 || a === 127) return true; // 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8
+    if (a === 169 && b === 254) return true; // link-local & cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+    if (a === 192 && b === 168) return true; // 192.168.0.0/16
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+    if (a >= 224) return true; // multicast/reserved
+    return false;
+  }
+  if (version === 6) {
+    if (cleaned === '::' || cleaned === '::1') return true;
+    if (/^f[cd][0-9a-f]{2}:/.test(cleaned) || /^f[cd]/.test(cleaned)) return true; // ULA fc00::/7
+    if (/^fe[89ab][0-9a-f]:/.test(cleaned)) return true; // link-local fe80::/10
+    if (cleaned.startsWith('ff')) return true; // multicast
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Validates an outbound IMAP host against SSRF targets (loopback, RFC 1918, link-local/metadata,
+ * single-label Docker service hostnames, and DNS resolutions to private ranges).
+ */
+export async function assertSafeImapHost(rawHost: string): Promise<void> {
+  if (process.env.ALLOW_PRIVATE_IMAP === 'true') return;
+  if (!rawHost || /[\r\n\t\0\s]/.test(rawHost.trim())) {
+    throw new Error('SSRF_BLOCKED: Invalid IMAP host.');
+  }
+  const host = rawHost.trim().toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
+  if (!host) {
+    throw new Error('SSRF_BLOCKED: IMAP host must not be empty.');
+  }
+  if (
+    BLOCKED_IMAP_HOSTS.has(host) ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.home.arpa')
+  ) {
+    throw new Error(`SSRF_BLOCKED: IMAP host "${host}" is not permitted.`);
+  }
+  if (isIP(host) !== 0) {
+    if (isPrivateOrReservedIp(host)) {
+      throw new Error(`SSRF_BLOCKED: IMAP IP "${host}" is in a private or reserved network range.`);
+    }
+    return;
+  }
+  if (!host.includes('.')) {
+    throw new Error(`SSRF_BLOCKED: IMAP host "${host}" must be a fully qualified domain name.`);
+  }
+  const records = await lookup(host, { all: true, verbatim: true });
+  if (!records.length) {
+    throw new Error(`SSRF_BLOCKED: IMAP host "${host}" did not resolve to any IP address.`);
+  }
+  for (const rec of records) {
+    if (isPrivateOrReservedIp(rec.address)) {
+      throw new Error(`SSRF_BLOCKED: IMAP host "${host}" resolved to private/reserved IP "${rec.address}".`);
+    }
+  }
+}
+
 /**
  * Standard IMAP4rev1 client backed by `imapflow` (supports TLS, STARTTLS, binary literal framing,
  * mailbox locking, and safe UID-based unseen message fetching).
@@ -168,6 +255,7 @@ export class ImapFlowClient implements ImapClient {
   constructor(private readonly cfg: ImapConnectionConfig) {}
 
   async connect(): Promise<void> {
+    await assertSafeImapHost(this.cfg.host);
     this.client = new ImapFlow({
       host: this.cfg.host,
       port: this.cfg.port || (this.cfg.secure ? 993 : 143),

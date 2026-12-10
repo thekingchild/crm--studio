@@ -508,6 +508,11 @@ export function createPortalRoutes(
     });
     if (!data) return c.json({ error: 'Customer not found' }, 404);
     c.header('Cache-Control', 'no-store');
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header(
+      'Content-Security-Policy',
+      "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' https: data:; frame-ancestors 'self'",
+    );
     return c.html(pdfService.renderCustomerStatementHtml(data.renderInput));
   });
 
@@ -534,6 +539,8 @@ export function createPortalRoutes(
         headers: {
           'content-type': 'application/pdf',
           'content-disposition': `${disp}; filename="${filename}"`,
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
         },
       });
     } catch (err) {

@@ -1,7 +1,7 @@
 import { formatMoney, type PaperSize, type PaymentScheduleItemDto, type PdfTemplateKey, type TaxBreakdownEntry } from '@crm-studio/shared';
 import { isSafePdfImageSrc } from './engagement-templates.js';
 import { renderQrCodeSvg } from './qr.js';
-import { escapeHtml } from './studio-minimal.js';
+import { escapeHtml, safeCssHexColor } from './studio-minimal.js';
 
 export interface PdfLineItem {
   itemType?: 'item' | 'section';
@@ -759,7 +759,7 @@ function getTemplateCss(templateKey: PdfTemplateKey, accent: string, cssSize: st
 }
 
 export function renderBillingDocumentHtml(input: PdfDocumentRenderInput): string {
-  const accent = input.workspace.brandColor || '#4b5bd6';
+  const accent = safeCssHexColor(input.workspace.brandColor);
   const paper = getPaperDimensions(input.paperSize);
   const watermark = input.watermark === undefined ? resolveWatermark(input.status) : input.watermark;
   const compact = input.templateKey === 'compact';
@@ -1086,7 +1086,7 @@ export interface PdfPaymentReceiptRenderInput {
 }
 
 export function renderPaymentReceiptHtml(input: PdfPaymentReceiptRenderInput): string {
-  const accent = input.workspace.brandColor || '#4b5bd6';
+  const accent = safeCssHexColor(input.workspace.brandColor);
   const paper = getPaperDimensions(input.paperSize);
   const isBold = input.templateKey === 'bold_brand';
   const isClassic = input.templateKey === 'executive_classic';

@@ -6,6 +6,17 @@ import type { CrmStore } from './crm-store.js';
 import type { PaymentService } from './payment-service.js';
 import type { PmStore } from './pm-store.js';
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const CURRENCY_RE = /^[A-Z]{3}$/;
+
+function parseValidIsoDate(raw?: string): string | null {
+  const candidate = raw?.trim().slice(0, 10) ?? '';
+  if (!ISO_DATE_RE.test(candidate)) return null;
+  const parsed = new Date(`${candidate}T00:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== candidate) return null;
+  return candidate;
+}
+
 function defaultFromDate(toDate: string): string {
   const year = toDate.slice(0, 4);
   return `${year}-01-01`;
@@ -27,8 +38,8 @@ export class StatementService {
     const customer = await this.crmStore.getCustomerById(workspaceId, customerId);
     if (!customer) return null;
 
-    const toDate = (opts?.toDate?.trim() || todayIso()).slice(0, 10);
-    const fromDate = (opts?.fromDate?.trim() || defaultFromDate(toDate)).slice(0, 10);
+    const toDate = parseValidIsoDate(opts?.toDate) ?? todayIso();
+    const fromDate = parseValidIsoDate(opts?.fromDate) ?? defaultFromDate(toDate);
 
     const [allInvoices, allPayments, allCreditNotes] = await Promise.all([
       this.billingStore.listInvoices(workspaceId, { customerId }),
@@ -42,7 +53,8 @@ export class StatementService {
     for (const pay of allPayments) currencySet.add(pay.currency.toUpperCase());
     for (const cn of allCreditNotes) currencySet.add(cn.currency.toUpperCase());
     const availableCurrencies = Array.from(currencySet);
-    const currency = (opts?.currency?.trim() || customer.currency || availableCurrencies[0] || 'NGN').toUpperCase();
+    const requestedCurrency = opts?.currency?.trim().toUpperCase() ?? '';
+    const currency = (CURRENCY_RE.test(requestedCurrency) ? requestedCurrency : customer.currency || availableCurrencies[0] || 'NGN').toUpperCase();
 
     const invs = allInvoices.filter(i => i.status !== 'void' && i.currency.toUpperCase() === currency);
     const pays = allPayments.filter(

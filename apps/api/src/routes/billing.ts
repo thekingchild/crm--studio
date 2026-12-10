@@ -51,6 +51,9 @@ import type { StatementService } from '../services/statement-service.js';
 import type { StorageService } from '../services/storage-service.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const STATEMENT_HTML_CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' https: data:; frame-ancestors 'self'";
+
 function handleBillingError(c: Context, err: unknown) {
   if (err instanceof BillingError) {
     return c.json({ error: err.message, code: err.code }, err.status as 400 | 404 | 409 | 500);
@@ -946,7 +949,9 @@ export function createBillingRoutes(
     const { workspace } = c.get('auth');
     const customerId = c.req.query('customerId')?.trim();
     if (!customerId) return c.json({ error: 'customerId query parameter is required' }, 400);
+    if (!UUID_RE.test(customerId)) return c.json({ error: 'Invalid customerId' }, 400);
     const projectId = c.req.query('projectId')?.trim() || undefined;
+    if (projectId && !UUID_RE.test(projectId)) return c.json({ error: 'Invalid projectId' }, 400);
     const unbilled = await billingStore.listUnbilledItemsForCustomer(workspace.id, customerId, projectId);
     return c.json(unbilled);
   });
@@ -1351,8 +1356,10 @@ export function createBillingRoutes(
 
   router.get('/customers/:id/statement', requirePermission('invoices:read'), async c => {
     if (!statementService) return c.json({ error: 'Statement service unavailable' }, 503);
+    const customerId = c.req.param('id');
+    if (!UUID_RE.test(customerId)) return c.json({ error: 'Invalid customerId' }, 400);
     const { workspace } = c.get('auth');
-    const statement = await statementService.buildCustomerStatement(workspace.id, c.req.param('id'), {
+    const statement = await statementService.buildCustomerStatement(workspace.id, customerId, {
       fromDate: c.req.query('from') || undefined,
       toDate: c.req.query('to') || undefined,
       currency: c.req.query('currency') || undefined,
@@ -1363,21 +1370,27 @@ export function createBillingRoutes(
 
   router.get('/customers/:id/statement/html', requirePermission('invoices:read'), async c => {
     if (!statementService) return c.json({ error: 'Statement service unavailable' }, 503);
+    const customerId = c.req.param('id');
+    if (!UUID_RE.test(customerId)) return c.json({ error: 'Invalid customerId' }, 400);
     const { workspace } = c.get('auth');
-    const data = await statementService.getStatementRenderInput(workspace.id, c.req.param('id'), {
+    const data = await statementService.getStatementRenderInput(workspace.id, customerId, {
       fromDate: c.req.query('from') || undefined,
       toDate: c.req.query('to') || undefined,
       currency: c.req.query('currency') || undefined,
     });
     if (!data) return c.json({ error: 'Customer not found' }, 404);
     c.header('Cache-Control', 'no-store');
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Content-Security-Policy', STATEMENT_HTML_CSP);
     return c.html(pdfService.renderCustomerStatementHtml(data.renderInput));
   });
 
   router.get('/customers/:id/statement/pdf', requirePermission('invoices:read'), async c => {
     if (!statementService) return c.json({ error: 'Statement service unavailable' }, 503);
+    const customerId = c.req.param('id');
+    if (!UUID_RE.test(customerId)) return c.json({ error: 'Invalid customerId' }, 400);
     const { workspace } = c.get('auth');
-    const data = await statementService.getStatementRenderInput(workspace.id, c.req.param('id'), {
+    const data = await statementService.getStatementRenderInput(workspace.id, customerId, {
       fromDate: c.req.query('from') || undefined,
       toDate: c.req.query('to') || undefined,
       currency: c.req.query('currency') || undefined,
@@ -1394,6 +1407,8 @@ export function createBillingRoutes(
         headers: {
           'content-type': 'application/pdf',
           'content-disposition': `${disp}; filename="${filename}"`,
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
         },
       });
     } catch (err) {
@@ -1409,12 +1424,14 @@ export function createBillingRoutes(
 
   router.post('/customers/:id/statement/send', requirePermission('invoices:send'), async c => {
     if (!statementService) return c.json({ error: 'Statement service unavailable' }, 503);
+    const customerId = c.req.param('id');
+    if (!UUID_RE.test(customerId)) return c.json({ error: 'Invalid customerId' }, 400);
     const { workspace } = c.get('auth');
     const rawBody = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const parsedOpts = sendDocumentOptionsSchema.safeParse(rawBody ?? {});
     if (!parsedOpts.success) return c.json({ error: parsedOpts.error.issues[0]?.message ?? 'Invalid send options' }, 400);
     const sendOpts = parsedOpts.data;
-    const data = await statementService.getStatementRenderInput(workspace.id, c.req.param('id'), {
+    const data = await statementService.getStatementRenderInput(workspace.id, customerId, {
       fromDate: typeof rawBody.fromDate === 'string' ? rawBody.fromDate : undefined,
       toDate: typeof rawBody.toDate === 'string' ? rawBody.toDate : undefined,
       currency: typeof rawBody.currency === 'string' ? rawBody.currency : undefined,

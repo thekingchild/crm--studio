@@ -1,6 +1,6 @@
 import { formatMoney, type CustomerStatementDto, type PaperSize } from '@crm-studio/shared';
 import { isSafePdfImageSrc } from './engagement-templates.js';
-import { escapeHtml } from './studio-minimal.js';
+import { escapeHtml, safeCssHexColor } from './studio-minimal.js';
 import { getPaperDimensions, type PdfOfflinePaymentAccount } from './templates.js';
 
 export interface PdfCustomerStatementRenderInput {
@@ -46,8 +46,8 @@ function renderLogo(logoUrl: string | null | undefined, workspaceName: string, a
 
 export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInput): string {
   const { statement: st, workspace, customer } = input;
-  const accent = workspace.brandColor || '#4b5bd6';
-  const safeAccent = escapeHtml(accent);
+  const safeAccent = safeCssHexColor(workspace.brandColor);
+  const accent = safeAccent;
   const dims = getPaperDimensions(input.paperSize ?? 'A4');
   const custAddr = formatAddress(customer.billingAddress);
 
@@ -104,6 +104,7 @@ export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInp
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Statement of Account — ${escapeHtml(customer.companyName)} (${escapeHtml(st.currency)})</title>
+  <script src="/api/v1/public/print-toolbar.js" defer></script>
   <style>
     @page { size: ${dims.cssSize}; margin: 12mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -155,7 +156,7 @@ export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInp
       <strong>Statement of Account</strong>
       <span class="muted"> · ${escapeHtml(customer.companyName)} (${escapeHtml(st.fromDate)} → ${escapeHtml(st.toDate)})</span>
     </div>
-    <button type="button" class="tb-btn" onclick="window.print()">Print / Save PDF</button>
+    <button type="button" class="tb-btn" data-print-trigger="1">Print / Save PDF</button>
   </div>
   <div class="sheet">
     <div class="doc">

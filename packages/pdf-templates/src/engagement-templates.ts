@@ -1,7 +1,7 @@
 import sanitizeHtmlLib from 'sanitize-html';
 import { formatMoney, type PaperSize, type ProposalBlock, type TaxBreakdownEntry } from '@crm-studio/shared';
 import { renderQrCodeSvg } from './qr.js';
-import { escapeHtml } from './studio-minimal.js';
+import { escapeHtml, safeCssHexColor } from './studio-minimal.js';
 import { getPaperDimensions, resolveWatermark } from './templates.js';
 
 const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+$/i;
@@ -197,7 +197,7 @@ function renderSignatureVisual(type: 'drawn' | 'typed', data: string): string {
 }
 
 export function renderProposalHtml(input: PdfProposalRenderInput): string {
-  const accent = input.workspace.brandColor || '#4b5bd6';
+  const accent = safeCssHexColor(input.workspace.brandColor);
   const dims = getPaperDimensions(input.paperSize ?? 'A4');
   const watermark = resolveWatermark(input.status);
   const qrSvg = input.publicUrl ? renderQrCodeSvg(input.publicUrl, 76) : '';
@@ -228,7 +228,7 @@ export function renderProposalHtml(input: PdfProposalRenderInput): string {
   const renderedBlocks = input.blocks
     .map(block => {
       if (block.type === 'cover') {
-        const coverAccent = block.accentColor || accent;
+        const coverAccent = safeCssHexColor(block.accentColor, accent);
         return `<section class="cover-card" style="border-top:5px solid ${escapeHtml(coverAccent)};">
           <div class="cover-top">
             <div>
@@ -478,7 +478,7 @@ ${watermark ? `<div class="wm">${escapeHtml(watermark)}</div>` : ''}
 }
 
 export function renderContractHtml(input: PdfContractRenderInput): string {
-  const accent = input.workspace.brandColor || '#4b5bd6';
+  const accent = safeCssHexColor(input.workspace.brandColor);
   const dims = getPaperDimensions(input.paperSize ?? 'A4');
   const watermark = input.status === 'draft' ? 'DRAFT' : input.status === 'terminated' ? 'TERMINATED' : input.status === 'expired' ? 'EXPIRED' : null;
   const qrSvg = input.publicUrl ? renderQrCodeSvg(input.publicUrl, 74) : '';
@@ -617,7 +617,7 @@ ${input.terms ? `<section class="terms"><span class="lbl">Additional Terms</span
 }
 
 export function renderContractCertificateHtml(input: PdfContractRenderInput): string {
-  const accent = input.workspace.brandColor || '#4b5bd6';
+  const accent = safeCssHexColor(input.workspace.brandColor);
   const dims = getPaperDimensions(input.paperSize ?? 'A4');
   const qrSvg = input.publicUrl ? renderQrCodeSvg(input.publicUrl, 96) : '';
 

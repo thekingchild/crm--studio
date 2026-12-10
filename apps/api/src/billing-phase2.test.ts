@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { renderCustomerStatementHtml } from '@crm-studio/pdf-templates';
 import { computeEstimateDepositMinor } from '@crm-studio/shared';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
@@ -361,5 +362,97 @@ describe('Phase 2 Pro Billing Upgrades', () => {
     const bulkVoid = (await bulkVoidRes.json()) as { succeededIds: string[]; failed: Array<{ id: string }> };
     expect(bulkVoid.succeededIds).toEqual([draftInv.id]);
     expect(bulkVoid.failed.map(f => f.id)).toEqual([secInv.id]);
+
+    // 6. Security regressions: CSS injection defense, UUID/date/currency validation, security headers, portal permission & lump-sum bounds
+    const injectedStmtHtml = renderCustomerStatementHtml({
+      workspace: {
+        name: 'Kora Digital Studio',
+        brandColor: '#000; } body { background: url(https://evil.test); }',
+      },
+      customer: { companyName: 'Zeta Retail Ltd' },
+      statement: {
+        customerId: custA.id,
+        customerName: 'Zeta Retail Ltd',
+        customerEmail: 'ap@zeta.test',
+        currency: 'NGN',
+        availableCurrencies: ['NGN'],
+        fromDate: '2026-10-01',
+        toDate: '2026-10-31',
+        openingBalanceMinor: 0,
+        invoicedMinor: 0,
+        paymentsMinor: 0,
+        creditsIssuedMinor: 0,
+        refundsMinor: 0,
+        closingBalanceMinor: 0,
+        aging: {
+          currentMinor: 0,
+          days1To30Minor: 0,
+          days31To60Minor: 0,
+          days61To90Minor: 0,
+          over90DaysMinor: 0,
+          totalOutstandingMinor: 0,
+        },
+        entries: [],
+        generatedAt: '2026-10-31T00:00:00.000Z',
+      },
+    });
+    expect(injectedStmtHtml).not.toContain('evil.test');
+    expect(injectedStmtHtml).toContain('#4b5bd6');
+
+    const badUnbilledRes = await app.request('/api/v1/billing/unbilled?customerId=not-a-uuid', { headers: { cookie } });
+    expect(badUnbilledRes.status).toBe(400);
+
+    const badStmtUuidRes = await app.request('/api/v1/customers/not-a-uuid/statement', { headers: { cookie } });
+    expect(badStmtUuidRes.status).toBe(400);
+
+    const badQueryStmtRes = await app.request(`/api/v1/customers/${custA.id}/statement?from=invalid-date&to=9999-99-99&currency=USD%3B`, {
+      headers: { cookie },
+    });
+    expect(badQueryStmtRes.status).toBe(200);
+    const sanitizedStmt = (await badQueryStmtRes.json()) as {
+      statement: { fromDate: string; toDate: string; currency: string };
+    };
+    expect(sanitizedStmt.statement.fromDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(sanitizedStmt.statement.toDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(sanitizedStmt.statement.currency).toBe('NGN');
+
+    const staffStmtHtmlRes = await app.request(`/api/v1/customers/${custA.id}/statement/html`, { headers: { cookie } });
+    expect(staffStmtHtmlRes.status).toBe(200);
+    expect(staffStmtHtmlRes.headers.get('cache-control')).toBe('no-store');
+    expect(staffStmtHtmlRes.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(staffStmtHtmlRes.headers.get('content-security-policy')).toContain("script-src 'self'");
+    expect(staffStmtHtmlRes.headers.get('content-security-policy')).toContain("frame-ancestors 'self'");
+
+    const badLumpAllocRes = await app.request('/api/v1/payments/lump-sum', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        customerId: custA.id,
+        method: 'bank_transfer',
+        totalAmountMinor: 100_000,
+        currency: 'NGN',
+        allocations: Array.from({ length: 201 }, () => ({ invoiceId: draftInv.id, amountMinor: 100 })),
+      }),
+    });
+    expect(badLumpAllocRes.status).toBe(400);
+
+    // Portal contact with invoices=false must get 403 on all statement endpoints
+    await app.request(`/api/v1/contacts/${contactA.id}/portal`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        portalEnabled: true,
+        permissions: { projects: true, invoices: false, proposals: false, estimates: false, contracts: false, tickets: false, credit_notes: false },
+      }),
+    });
+    const portalRelogin = await app.request('/api/v1/portal/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'chidi@zeta.test', password: 'ClientPassword1!' }),
+    });
+    const limitedPortalCookie = cookieOf(portalRelogin);
+    expect((await app.request('/api/v1/portal/statement', { headers: { cookie: limitedPortalCookie } })).status).toBe(403);
+    expect((await app.request('/api/v1/portal/statement/html', { headers: { cookie: limitedPortalCookie } })).status).toBe(403);
+    expect((await app.request('/api/v1/portal/statement/pdf', { headers: { cookie: limitedPortalCookie } })).status).toBe(403);
   }, 20_000);
 });

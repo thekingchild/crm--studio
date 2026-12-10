@@ -280,16 +280,22 @@ export interface OnlinePaymentInitResultDto {
   publicKey: string;
 }
 
+const MAX_MONEY_MINOR = 10_000_000_000_000;
+
 export const lumpSumAllocationSchema = z.object({
   invoiceId: z.string().uuid(),
-  amountMinor: z.number().int().positive('Allocation must be positive'),
+  amountMinor: z.number().int().positive('Allocation must be positive').max(MAX_MONEY_MINOR, 'Allocation exceeds maximum allowed amount'),
 });
 
 export const recordLumpSumPaymentSchema = z.object({
   customerId: z.string().uuid(),
   method: z.enum(PAYMENT_METHODS),
   offlineMethodId: z.string().uuid().nullable().optional(),
-  totalAmountMinor: z.number().int().positive('Total payment amount must be positive'),
+  totalAmountMinor: z
+    .number()
+    .int()
+    .positive('Total payment amount must be positive')
+    .max(MAX_MONEY_MINOR, 'Total payment amount exceeds maximum allowed amount'),
   currency: z
     .string()
     .trim()
@@ -298,9 +304,9 @@ export const recordLumpSumPaymentSchema = z.object({
   paymentDate: z.string().min(8).max(32).optional(),
   reference: z.string().trim().max(120).optional().default(''),
   payerName: z.string().trim().max(160).optional().default(''),
-  payerEmail: z.string().trim().max(200).optional().default(''),
+  payerEmail: z.string().trim().max(200).email('Valid email required').or(z.literal('')).optional().default(''),
   notes: z.string().max(2000).optional().default(''),
-  allocations: z.array(lumpSumAllocationSchema).optional().default([]),
+  allocations: z.array(lumpSumAllocationSchema).max(200, 'Too many allocations in one batch').optional().default([]),
   autoAllocateFifo: z.boolean().optional().default(false),
   createCreditForOverpayment: z.boolean().optional().default(true),
 });

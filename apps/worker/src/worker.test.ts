@@ -21,7 +21,7 @@ import {
   webhookEndpoints,
   type DbClient,
 } from '@crm-studio/db';
-import { extractTicketNumber, parseRawEmailMessage, processImapPipingJob, type ImapClient, type ImapMessage } from './imap-poller.js';
+import { assertSafeImapHost, extractTicketNumber, parseRawEmailMessage, processImapPipingJob, type ImapClient, type ImapMessage } from './imap-poller.js';
 import {
   processContractRenewalsJob,
   processEmailNotificationJob,
@@ -482,5 +482,12 @@ describe('CRM Studio Background Worker Execution', () => {
     const parsedUtf8 = await parseRawEmailMessage(utf8Mime);
     expect(parsedUtf8.subject).toBe('Invoice €500');
     expect(parsedUtf8.bodyText).toContain('€500');
+  });
+
+  it('blocks private, loopback, link-local, and internal service IMAP hosts against SSRF', async () => {
+    for (const unsafeHost of ['127.0.0.1', '169.254.169.254', '10.0.0.5', '192.168.1.1', '172.16.0.10', '::1', 'localhost', 'redis', 'postgres']) {
+      await expect(assertSafeImapHost(unsafeHost)).rejects.toThrow(/SSRF_BLOCKED/);
+    }
+    await expect(assertSafeImapHost('93.184.216.34')).resolves.toBeUndefined();
   });
 });

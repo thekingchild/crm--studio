@@ -37,6 +37,8 @@ import type { NotificationService } from '../services/notification-service.js';
 import type { HelpdeskQueueDispatcher } from '../services/queue-producers.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function handleHelpdeskError(c: Context, err: unknown) {
   if (err instanceof HelpdeskError) {
     return c.json({ error: err.message, code: err.code }, err.status as 400 | 401 | 403 | 404 | 409);
@@ -195,8 +197,10 @@ export function createHelpdeskRoutes(
 
   // Trigger immediate IMAP inbox sync via worker for a single department or all workspace IMAP mailboxes
   router.post('/tickets/departments/:id/poll-imap', requirePermission('tickets:write'), async c => {
+    const deptId = c.req.param('id');
+    if (!UUID_RE.test(deptId)) return c.json({ error: 'Invalid department ID' }, 400);
     const { workspace } = c.get('auth');
-    const saved = await helpdeskStore.getDepartmentImapCredentials(workspace.id, c.req.param('id'));
+    const saved = await helpdeskStore.getDepartmentImapCredentials(workspace.id, deptId);
     if (!saved) return c.json({ error: 'Department not found' }, 404);
     if (!saved.host || !saved.user) {
       return c.json({ error: 'Configure and save IMAP host and username on this department first.' }, 400);
@@ -206,7 +210,7 @@ export function createHelpdeskRoutes(
     }
     const result = await helpdeskQueueDispatcher.triggerImapPoll({
       workspaceId: workspace.id,
-      departmentId: c.req.param('id'),
+      departmentId: deptId,
     });
     return c.json(result, result.errors && result.errors.length > 0 ? 400 : 200);
   });

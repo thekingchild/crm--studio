@@ -21,6 +21,7 @@ import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { PaginationBar } from '../../components/PaginationBar.js';
 import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState, useToast } from '../../components/ui.js';
+import { buildCsv } from '../../lib/csv.js';
 import { useCustomers } from '../crm/useCrm.js';
 import { BillingDocumentLivePreview } from './BillingDocumentLivePreview.js';
 import { LineItemsEditor, createBlankLineItem, fromLineItemDtos, toLineItemInputs, type EditableLineItem } from './LineItemsEditor.js';
@@ -314,7 +315,7 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
         String(fromMinorUnits(e.depositMinor ?? 0, e.currency)),
       ]),
     ];
-    const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const csv = buildCsv(rows);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

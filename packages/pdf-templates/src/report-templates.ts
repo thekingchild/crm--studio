@@ -1,3 +1,5 @@
+import { safeCssHexColor } from './studio-minimal.js';
+
 export interface PdfReportRenderInput {
   workspaceName: string;
   brandColor?: string;
@@ -15,7 +17,7 @@ function esc(val: string | number): string {
 }
 
 export function renderReportHtml(input: PdfReportRenderInput): string {
-  const accent = input.brandColor || '#4b5bd6';
+  const accent = safeCssHexColor(input.brandColor);
   const kpiCards = input.kpis
     .map(
       k => `
