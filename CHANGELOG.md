@@ -3,6 +3,31 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] — 2026-12-10
+
+### Added
+- **Pro Billing Phase 1 — Modern Billing UX & Global Date Picker Card**:
+  - Replaced all native browser date inputs across Staff & Portal pages with an interactive `<DatePicker />` calendar popover (quick presets, month/year switcher, clear/today actions, keyboard support).
+  - Live Quick-Stats KPI ribbons, inline payment progress bars, quick-filter chips, 1-click **Pull Unbilled Time & Expenses** (`GET /api/v1/billing/unbilled`), **Recurring Invoice Generation History** (`GET /api/v1/billing/recurring/:id/invoices`), enhanced Send modals (CC/BCC, custom email body, PDF attachment toggle), and upgraded Credit Note invoice allocation & cash refund workflows.
+- **Pro Billing Phase 2 — Split-Screen Live Editor, Sections, Lump-Sum Payments, Statements & Deposits**:
+  - **Split-Screen Live Document Editor**: Real-time side-by-side preview (`<BillingDocumentLivePreview />`) synchronized with invoice/estimate line items, discounts, adjustments, deposits, notes, and PDF template selection.
+  - **Line Item Section Headers**: Group line items cleanly under styled `itemType: 'section'` dividers with zero pricing impact in subtotal/tax calculations and rendered PDFs/HTML.
+  - **Estimate Deposits & Split Invoicing**: Configure percentage or fixed deposits (`depositType`, `depositValue`, `depositMinor`) with Deposit-Only & Split (Deposit + Balance) conversion modes (`POST /api/v1/estimates/:id/convert`) and automatic 2-stage deposit payment schedules on public estimate acceptance.
+  - **Multi-Invoice Lump-Sum Payments**: `POST /api/v1/payments/lump-sum` and `<LumpSumPaymentModal />` supporting manual allocation, FIFO oldest-first auto-allocation, and optional automatic overpayment Credit Note creation.
+  - **Branded Customer Statements & 5-Bucket AR Aging**: Running-balance AR ledger and aging summary (Current, 1–30, 31–60, 61–90, 90+ days) across Staff (`GET /api/v1/customers/:id/statement*`, email delivery) and Client Portal (`GET /api/v1/portal/statement*`), with dedicated statement HTML/PDF template (`statement-template.ts`).
+  - **Bulk Actions & CSV Export**: Batch Send, Record Lump Sum / Remind / Void / Duplicate / Mark Expired across Invoices and Estimates with partial-failure reporting and CSV export (`POST /api/v1/invoices/bulk`, `POST /api/v1/estimates/bulk`).
+  - **Database Migration**: Added `packages/db/drizzle/0011_petite_daredevil.sql` for line-item `item_type` and estimate deposit columns.
+
+### Fixed
+- **Helpdesk IMAP Sync Reliability (`cb4ef79`)**: Automatically create individual customer records for unknown external IMAP senders, added `Message-ID` deduplication and auto-responder/self-loop guards in `apps/worker/src/imap-poller.ts`, and added instant **Sync IMAP Now** endpoints (`POST /api/v1/tickets/departments/:id/poll-imap`, `POST /api/v1/tickets/imap/poll`).
+
+### Security
+- **Worker IMAP SSRF Guard**: Added DNS-resolving `assertSafeImapHost()` in `ImapFlowClient.connect()` blocking loopback, RFC 1918 private ranges, link-local/metadata IPs, ULA IPv6, and single-label internal service hostnames, plus UUID validation on `POST /api/v1/tickets/departments/:id/poll-imap`.
+- **CSV Formula Injection Prevention (CWE-1236)**: Added `csvCell()` / `buildCsv()` in `apps/web/src/lib/csv.ts` neutralizing leading `=`, `+`, `-`, `@`, tab, and carriage-return triggers across bulk Invoice and Estimate CSV exports.
+- **PDF/HTML CSS Color Injection Defense-in-Depth**: Enforced `safeCssHexColor()` across all `brandColor` / `coverAccent` interpolations in `statement-template.ts`, `templates.ts`, `report-templates.ts`, `engagement-templates.ts`, and `studio-minimal.ts`; replaced inline `onclick` in `statement-template.ts` with CSP-safe `print-toolbar.js`.
+- **Statement Input Validation, Headers & Lump-Sum Bounds**: Added strict `YYYY-MM-DD` calendar-date and 3-letter currency validation in `StatementService`, UUID parameter checks on `/billing/unbilled` and `/customers/:id/statement*`, `Cache-Control: no-store` & `X-Content-Type-Options: nosniff` headers across staff/portal statement HTML & PDF endpoints, and upper caps (`MAX_MONEY_MINOR`, max 200 allocations) on `recordLumpSumPaymentSchema`.
+- **Verification**: `pnpm audit --prod` reports 0 vulnerabilities; expanded `apps/api/src/billing-phase2.test.ts` and `apps/worker/src/worker.test.ts` with automated security regression tests.
+
 ## [1.2.0] — 2026-12-09
 
 ### Added
