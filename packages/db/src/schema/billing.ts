@@ -371,6 +371,7 @@ export const creditAllocations = pgTable(
       .references(() => invoices.id, { onDelete: 'cascade' }),
     amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
     notes: text('notes').default('').notNull(),
+    historicalImport: boolean('historical_import').notNull().default(false),
     allocatedById: uuid('allocated_by_id').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },

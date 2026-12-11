@@ -46,6 +46,7 @@ export function PublicContractPage({ token }: { token: string }) {
 
   async function handleSign(e: FormEvent) {
     e.preventDefault();
+    if (!payload) return;
     const finalSig = sigType === 'typed' ? sigData.trim() || signerName.trim() : sigData;
     if (!signerName.trim() || !signerEmail.trim() || !finalSig) {
       setBanner({ kind: 'err', text: 'Please enter your name, email, and provide a drawn or typed signature.' });
@@ -61,6 +62,7 @@ export function PublicContractPage({ token }: { token: string }) {
       await apiFetch(`/api/v1/public/contract/${token}/sign`, {
         method: 'POST',
         body: JSON.stringify({
+          documentVersion: payload!.contract.pdfVersion,
           signerName: signerName.trim(),
           signerEmail: signerEmail.trim(),
           signerTitle: signerTitle.trim(),

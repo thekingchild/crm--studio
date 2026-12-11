@@ -1,10 +1,12 @@
+import { PaymentMutationConflictError, type UpdateStoredPaymentInput } from './payment-repo.js';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileTypeFromBuffer } from 'file-type';
 import {
   DEFAULT_GATEWAY_CURRENCIES,
   PAYMENT_PROVIDERS,
   formatMoney,
+  type GatewayCaptureAmounts,
   type InvoiceDto,
   type LumpSumPaymentResultDto,
   type OfflineMethodType,
@@ -15,6 +17,7 @@ import {
   type PaymentMethod,
   type PaymentMode,
   type PaymentProvider,
+  type PaymentRefundDto,
   type PublicInvoicePaymentOptionsDto,
   type PublicPaymentSummaryDto,
   type RecordLumpSumPaymentInput,
@@ -24,10 +27,18 @@ import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import type { BillingStore } from './billing-store.js';
 import { todayIso } from './billing-helpers.js';
 import type { CrmStore } from './crm-store.js';
-import { PaymentGatewayError, PaymentGatewayRegistry, maskSecretValue, type GatewayCredentials } from './payment-gateways.js';
+import {
+  PaymentGatewayError,
+  PaymentGatewayRegistry,
+  maskSecretValue,
+  type GatewayCredentials,
+  type GatewayRefundResult,
+  type PaymentGatewayAdapter,
+} from './payment-gateways.js';
 import type {
   CreateOfflineMethodInput,
   PaymentActivityEntry,
+  PaymentMutationActivity,
   PaymentNotificationEntry,
   PaymentRepository,
   StoredGatewayConfig,
@@ -44,6 +55,83 @@ export class PaymentError extends Error {
   ) {
     super(message);
   }
+}
+
+type RefundIntent = PaymentRefundDto & {
+  reason: string;
+  actorId: string | null;
+  submittedAt?: string;
+  confirmedAt?: string;
+  effectiveAt?: string;
+  customerFeeRefundedMinor?: number;
+  noTransfer?: { recordedAt: string; actorId: string; processorCaseReference: string };
+};
+
+function refundIntents(payment: StoredPayment): Record<string, RefundIntent> {
+  const history = payment.metadata.refundIntents;
+  return history && typeof history === 'object' && !Array.isArray(history) ? (history as Record<string, RefundIntent>) : {};
+}
+
+function unresolvedRefund(payment: StoredPayment) {
+  return Object.values(refundIntents(payment)).find(intent => !['processed', 'failed'].includes(intent.status));
+}
+
+function paymentMetadataForDisplay(payment: StoredPayment) {
+  const { refundIntents: _intents, refundRevision: _revision, ...visible } = payment.metadata;
+  return visible;
+}
+
+function capturedAmounts(payment: StoredPayment): GatewayCaptureAmounts | undefined {
+  const capture = payment.metadata.gatewayCapture as Partial<GatewayCaptureAmounts> | undefined;
+  if (!capture || !Number.isSafeInteger(capture.chargedMinor) || !Number.isSafeInteger(capture.customerFeeMinor)) return undefined;
+  const { chargedMinor, customerFeeMinor } = capture as GatewayCaptureAmounts;
+  if (customerFeeMinor < 0 || chargedMinor - customerFeeMinor !== payment.amountMinor) return undefined;
+  return { chargedMinor, customerFeeMinor };
+}
+
+function refundPrincipal(payment: StoredPayment, outcome: GatewayRefundResult): GatewayRefundResult {
+  const capture = capturedAmounts(payment);
+  if (
+    outcome.status === 'processed' &&
+    outcome.providerTransactionId === payment.providerTransactionId &&
+    outcome.currency === payment.currency &&
+    payment.refundedMinor === 0 &&
+    capture &&
+    capture.customerFeeMinor > 0 &&
+    outcome.amountMinor === capture.chargedMinor
+  ) {
+    return { ...outcome, amountMinor: payment.amountMinor, customerFeeRefundedMinor: capture.customerFeeMinor };
+  }
+  return outcome;
+}
+
+function refundDto(intent: RefundIntent | undefined): PaymentRefundDto | null {
+  if (!intent) return null;
+  const { requestId, amountMinor, status, providerRefundId } = intent;
+  return { requestId, amountMinor, status, providerRefundId };
+}
+
+function fallbackRefundRequestId(workspaceId: string, paymentId: string, amountMinor: number | undefined, reason: string) {
+  const [a, b, c, d, e] = createHash('sha256')
+    .update(JSON.stringify([workspaceId, paymentId, amountMinor ?? null, reason]))
+    .digest('hex')
+    .slice(0, 32)
+    .match(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/)!
+    .slice(1);
+  return `${a}-${b}-${c}-${d}-${e}`;
+}
+
+function processedRefundIds(payment: StoredPayment): string[] {
+  if (Array.isArray(payment.metadata.processedRefundIds)) return payment.metadata.processedRefundIds.filter((id): id is string => typeof id === 'string');
+  return typeof payment.metadata.gatewayRefundId === 'string' ? [payment.metadata.gatewayRefundId] : [];
+}
+
+function refundMetadata(payment: StoredPayment, intent: RefundIntent) {
+  return {
+    ...payment.metadata,
+    refundRevision: randomUUID(),
+    refundIntents: { ...refundIntents(payment), [intent.requestId]: intent },
+  };
 }
 
 const DEFAULT_DISPLAY_NAMES: Record<PaymentProvider, string> = {
@@ -127,6 +215,7 @@ export class PaymentService {
       id: row.id,
       provider: row.provider,
       enabled: row.enabled,
+      requiresOwnerConfirmation: Boolean(row.secretKeyEnc && !row.ownerConfirmed),
       mode: row.mode,
       displayName: row.displayName,
       publicKey: row.publicKey,
@@ -143,6 +232,8 @@ export class PaymentService {
   }
 
   private toCredentials(row: StoredGatewayConfig): GatewayCredentials {
+    if (!row.ownerConfirmed)
+      throw new PaymentError(409, 'GATEWAY_OWNER_CONFIRMATION_REQUIRED', 'The workspace owner must verify and save this gateway’s credentials.');
     return {
       provider: row.provider,
       mode: row.mode,
@@ -172,7 +263,9 @@ export class PaymentService {
       status: row.status,
       amountMinor: row.amountMinor,
       refundedMinor: row.refundedMinor,
+      unresolvedRefund: refundDto(unresolvedRefund(row)),
       feeMinor: row.feeMinor,
+      gatewayCapture: capturedAmounts(row),
       currency: row.currency,
       reference: row.reference,
       providerTransactionId: row.providerTransactionId,
@@ -190,7 +283,7 @@ export class PaymentService {
       verifiedById: row.verifiedById,
       verifiedAt: row.verifiedAt,
       refundedAt: row.refundedAt,
-      metadata: row.metadata,
+      metadata: paymentMetadataForDisplay(row),
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };
@@ -219,7 +312,9 @@ export class PaymentService {
       status: row.status,
       amountMinor: row.amountMinor,
       refundedMinor: row.refundedMinor,
+      unresolvedRefund: refundDto(unresolvedRefund(row)),
       feeMinor: row.feeMinor,
+      gatewayCapture: capturedAmounts(row),
       currency: row.currency,
       reference: row.reference,
       providerTransactionId: row.providerTransactionId,
@@ -237,7 +332,7 @@ export class PaymentService {
       verifiedById: row.verifiedById,
       verifiedAt: row.verifiedAt,
       refundedAt: row.refundedAt,
-      metadata: row.metadata,
+      metadata: paymentMetadataForDisplay(row),
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     }));
@@ -268,17 +363,25 @@ export class PaymentService {
     appUrl: string,
   ): Promise<PaymentGatewayConfigDto> {
     const existing = await this.repo.getGatewayRow(workspaceId, provider);
+    const previousConfirmed = existing?.ownerConfirmed === true;
+    if (existing?.secretKeyEnc && !previousConfirmed && !input.secretKey?.trim()) {
+      throw new PaymentError(409, 'GATEWAY_OWNER_CONFIRMATION_REQUIRED', 'Enter the gateway secret key from the provider dashboard before saving.');
+    }
     const nextPublicKey = input.publicKey !== undefined && input.publicKey !== '' ? input.publicKey : (existing?.publicKey ?? '');
     const nextSecretEnc =
       input.secretKey !== undefined && input.secretKey !== '' ? encryptSecret(input.secretKey, this.env.ENCRYPTION_KEY) : (existing?.secretKeyEnc ?? null);
     const nextWebhookEnc =
       input.webhookSecret !== undefined && input.webhookSecret !== ''
         ? encryptSecret(input.webhookSecret, this.env.ENCRYPTION_KEY)
-        : (existing?.webhookSecretEnc ?? null);
+        : previousConfirmed
+          ? (existing?.webhookSecretEnc ?? null)
+          : null;
     const nextEncryptionEnc =
       input.encryptionKey !== undefined && input.encryptionKey !== ''
         ? encryptSecret(input.encryptionKey, this.env.ENCRYPTION_KEY)
-        : (existing?.encryptionKeyEnc ?? null);
+        : previousConfirmed
+          ? (existing?.encryptionKeyEnc ?? null)
+          : null;
 
     if (input.enabled && (!nextPublicKey || !nextSecretEnc)) {
       throw new PaymentError(400, 'GATEWAY_KEYS_REQUIRED', `Enabling ${DEFAULT_DISPLAY_NAMES[provider]} requires both Public Key and Secret Key.`);
@@ -293,6 +396,7 @@ export class PaymentService {
 
     const saved = await this.repo.upsertGatewayRow(workspaceId, provider, {
       enabled: input.enabled,
+      ownerConfirmed: true,
       mode: input.mode,
       displayName: input.displayName?.trim() || existing?.displayName || DEFAULT_DISPLAY_NAMES[provider],
       publicKey: nextPublicKey,
@@ -346,6 +450,7 @@ export class PaymentService {
       .filter(
         g =>
           g.enabled &&
+          g.ownerConfirmed &&
           allowed.has(g.provider) &&
           Boolean(g.publicKey && g.secretKeyEnc) &&
           (g.supportedCurrencies.length === 0 || g.supportedCurrencies.includes(invoice.currency.toUpperCase())),
@@ -404,11 +509,13 @@ export class PaymentService {
     opts: {
       providerTransactionId?: string | null;
       feeMinor?: number;
+      gatewayCapture?: GatewayCaptureAmounts;
       webhookEventId?: string | null;
       actorId?: string | null;
       notes?: string;
       appUrl: string;
       skipPdfRegeneration?: boolean;
+      processorPaidAt?: string;
     },
   ): Promise<{ payment: PaymentDto; invoice: InvoiceDto; alreadySettled: boolean }> {
     // Serialize concurrent settlements for the same payment (e.g. redirect /verify + gateway webhook race)
@@ -437,17 +544,69 @@ export class PaymentService {
     }
   }
 
+  private async updatePaymentAndInvoice(
+    workspaceId: string,
+    previous: StoredPayment,
+    patch: UpdateStoredPaymentInput,
+    delta: number,
+    activity: PaymentMutationActivity,
+  ) {
+    if (this.repo.applyPaymentMutation) {
+      try {
+        const { payment, changed } = await this.repo.applyPaymentMutation(workspaceId, previous, patch, activity);
+        const invoice = await this.billingStore.getInvoice(workspaceId, previous.invoiceId);
+        if (!invoice) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
+        return { payment, invoice, changed };
+      } catch (error) {
+        if (error instanceof PaymentMutationConflictError) throw new PaymentError(409, 'PAYMENT_CONFLICT', error.message);
+        throw error;
+      }
+    }
+    const invoice = await this.billingStore.getInvoice(workspaceId, previous.invoiceId);
+    if (!invoice) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
+    const alreadyUnapplied = previous.metadata.unappliedCapture === true;
+    const closed = ['draft', 'void', 'cancelled'].includes(invoice.status) || invoice.currency !== previous.currency;
+    const unapplied = Boolean(activity.verifiedCapture && (closed || delta > invoice.balanceDueMinor));
+    if (unapplied) {
+      patch = {
+        ...patch,
+        receiptNumber: null,
+        metadata: {
+          ...previous.metadata,
+          ...patch.metadata,
+          unappliedCapture: true,
+          unappliedReason: closed ? 'invoice_unavailable' : 'insufficient_invoice_balance',
+          captureExchangeRateMicros: previous.metadata.captureExchangeRateMicros ?? invoice.exchangeRateMicros,
+        },
+      };
+    }
+    const payment =
+      patch.metadata?.refundRevision !== undefined
+        ? await this.repo.updateRefundState(workspaceId, previous, patch)
+        : await this.repo.updatePayment(workspaceId, previous.id, patch);
+    if (!payment && patch.metadata?.refundRevision !== undefined)
+      throw new PaymentError(409, 'PAYMENT_CONFLICT', 'Payment changed during refund reconciliation.');
+    if (!payment) throw new PaymentError(500, 'PAYMENT_UPDATE_FAILED', 'Unable to update payment');
+    return {
+      payment,
+      invoice: alreadyUnapplied || unapplied ? invoice : await this.billingStore.applyInvoicePaymentDelta(workspaceId, previous.invoiceId, delta, activity),
+      changed: true,
+    };
+  }
+
   private async executePaymentSettlement(
     workspaceId: string,
     payment: StoredPayment,
     opts: {
       providerTransactionId?: string | null;
       feeMinor?: number;
+      gatewayCapture?: GatewayCaptureAmounts;
       webhookEventId?: string | null;
       actorId?: string | null;
       notes?: string;
       appUrl: string;
       skipPdfRegeneration?: boolean;
+      processorPaidAt?: string;
     },
   ): Promise<{ payment: PaymentDto; invoice: InvoiceDto; alreadySettled: boolean }> {
     const invoice = await this.billingStore.getInvoice(workspaceId, payment.invoiceId);
@@ -461,31 +620,56 @@ export class PaymentService {
       }));
 
     const nowIso = new Date().toISOString();
-    const updatedRow = await this.repo.updatePayment(workspaceId, payment.id, {
-      receiptNumber,
-      status: 'succeeded',
-      providerTransactionId: opts.providerTransactionId ?? payment.providerTransactionId,
-      feeMinor: opts.feeMinor ?? payment.feeMinor,
-      webhookEventId: opts.webhookEventId ?? payment.webhookEventId,
-      verifiedById: opts.actorId ?? payment.verifiedById,
-      verifiedAt: nowIso,
-      ...(opts.notes ? { notes: payment.notes ? `${payment.notes}\n${opts.notes}` : opts.notes } : {}),
-    });
-    if (!updatedRow) throw new PaymentError(500, 'PAYMENT_UPDATE_FAILED', 'Unable to update payment');
-
-    const updatedInvoice = await this.billingStore.applyInvoicePaymentDelta(workspaceId, payment.invoiceId, payment.amountMinor, {
-      paidAt: new Date(nowIso),
-      actorId: opts.actorId ?? null,
-      activityVerb: `settled payment ${receiptNumber} (${payment.provider})`,
-      metadata: {
-        paymentId: payment.id,
+    const online = payment.provider === 'paystack' || payment.provider === 'flutterwave';
+    const captureTime = Date.parse(opts.processorPaidAt ?? '');
+    const captureDate = Number.isFinite(captureTime) && captureTime <= Date.now() ? new Date(captureTime).toISOString().slice(0, 10) : nowIso.slice(0, 10);
+    const {
+      payment: updatedRow,
+      invoice: updatedInvoice,
+      changed,
+    } = await this.updatePaymentAndInvoice(
+      workspaceId,
+      payment,
+      {
         receiptNumber,
-        provider: payment.provider,
-        reference: payment.reference,
-        amountMinor: payment.amountMinor,
-        currency: payment.currency,
+        status: 'succeeded',
+        ...(online ? { paymentDate: captureDate } : {}),
+        providerTransactionId: opts.providerTransactionId ?? payment.providerTransactionId,
+        feeMinor: opts.feeMinor ?? payment.feeMinor,
+        ...(opts.gatewayCapture ? { metadata: { ...payment.metadata, gatewayCapture: opts.gatewayCapture } } : {}),
+        webhookEventId: opts.webhookEventId ?? payment.webhookEventId,
+        verifiedById: opts.actorId ?? payment.verifiedById,
+        verifiedAt: nowIso,
+        ...(opts.notes ? { notes: payment.notes ? `${payment.notes}\n${opts.notes}` : opts.notes } : {}),
       },
-    });
+      payment.amountMinor,
+      {
+        verifiedCapture: Boolean(opts.providerTransactionId && (payment.provider === 'paystack' || payment.provider === 'flutterwave')),
+        paidAt: new Date(nowIso),
+        actorId: opts.actorId ?? null,
+        activityVerb: `settled payment ${receiptNumber} (${payment.provider})`,
+        metadata: {
+          paymentId: payment.id,
+          receiptNumber,
+          provider: payment.provider,
+          reference: payment.reference,
+          amountMinor: payment.amountMinor,
+          currency: payment.currency,
+        },
+      },
+    );
+
+    if (!changed) return { payment: await this.enrichPayment(workspaceId, updatedRow), invoice: updatedInvoice, alreadySettled: true };
+    if (updatedRow.metadata.unappliedCapture === true) {
+      await this.repo.notifyStaff(
+        workspaceId,
+        'Unapplied gateway capture',
+        `${formatMoney(updatedRow.amountMinor, updatedRow.currency)} was captured for ${updatedInvoice.invoiceNumber} and is available for reconciliation or refund.`,
+        'payment',
+        updatedRow.id,
+      );
+      return { payment: await this.enrichPayment(workspaceId, updatedRow), invoice: updatedInvoice, alreadySettled: false };
+    }
 
     await this.repo.logActivity(workspaceId, opts.actorId ?? null, `payment succeeded (${payment.provider})`, 'payment', payment.id, {
       invoiceId: updatedInvoice.id,
@@ -545,7 +729,7 @@ export class PaymentService {
     if (!found) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
 
     const { workspaceId, invoice } = found;
-    if (invoice.status === 'void') throw new PaymentError(400, 'INVOICE_VOID', 'Void invoices cannot be paid');
+    if (['draft', 'void', 'cancelled'].includes(invoice.status)) throw new PaymentError(400, 'INVOICE_NOT_PAYABLE', 'This invoice is not open for payment.');
     if (invoice.balanceDueMinor <= 0) throw new PaymentError(400, 'INVOICE_ALREADY_PAID', 'Invoice has no remaining balance due');
 
     if (!invoice.allowedPaymentMethods.includes(input.provider)) {
@@ -587,7 +771,6 @@ export class PaymentService {
         workspaceId,
         invoiceId: invoice.id,
         invoiceNumber: invoice.invoiceNumber,
-        publicToken,
       },
     });
 
@@ -605,6 +788,7 @@ export class PaymentService {
       payerEmail,
       paymentDate: todayIso(),
       metadata: {
+        captureExchangeRateMicros: invoice.exchangeRateMicros,
         mode: gwRow.mode,
         authorizationUrl: initRes.authorizationUrl,
         ...(initRes.accessCode ? { accessCode: initRes.accessCode } : {}),
@@ -622,11 +806,20 @@ export class PaymentService {
     };
   }
 
+  private recordCapturedException(payment: StoredPayment, captureId: string | undefined) {
+    return this.repo.recordSettlementException(payment.workspaceId, payment.id, {
+      providerTransactionId: captureId ?? payment.providerTransactionId,
+      recordedAt: new Date().toISOString(),
+      amountMinor: payment.amountMinor,
+      currency: payment.currency,
+    });
+  }
+
   async verifyPublicOnlinePayment(
     publicToken: string,
     input: { provider: PaymentProvider; reference: string; transactionId?: string },
     appUrl: string,
-  ): Promise<{ payment: PaymentDto; invoice: InvoiceDto }> {
+  ): Promise<{ payment: PaymentDto; invoice: InvoiceDto; settledWorkspaceId?: string }> {
     const found = await this.billingStore.getInvoiceByPublicToken(publicToken);
     if (!found) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
 
@@ -654,27 +847,52 @@ export class PaymentService {
       transactionId: input.transactionId,
     });
 
+    if (verified.reference !== payment.reference) {
+      throw new PaymentError(400, 'REFERENCE_MISMATCH', 'Verified transaction reference does not match this payment');
+    }
+
     if (verified.currency !== payment.currency) {
       throw new PaymentError(400, 'CURRENCY_MISMATCH', `Verified currency ${verified.currency} does not match invoice currency ${payment.currency}`);
     }
 
     if (verified.status === 'succeeded') {
-      if (verified.amountMinor < payment.amountMinor) {
-        throw new PaymentError(400, 'AMOUNT_MISMATCH', 'Verified transaction amount is less than expected payment amount');
+      if (verified.amountMinor !== payment.amountMinor) {
+        throw new PaymentError(400, 'AMOUNT_MISMATCH', 'Verified transaction amount does not match expected payment amount');
       }
-      const res = await this.settlePaymentSucceeded(workspaceId, payment, {
-        providerTransactionId: verified.providerTransactionId,
-        feeMinor: verified.feeMinor,
-        appUrl,
-      });
-      return { payment: res.payment, invoice: res.invoice };
+      try {
+        const res = await this.settlePaymentSucceeded(workspaceId, payment, {
+          providerTransactionId: verified.providerTransactionId,
+          processorPaidAt: verified.paidAt,
+          feeMinor: verified.feeMinor,
+          gatewayCapture: verified.gatewayCapture,
+          appUrl,
+        });
+        return {
+          payment: res.payment,
+          invoice: res.invoice,
+          ...(!res.alreadySettled && res.payment.metadata.unappliedCapture !== true ? { settledWorkspaceId: workspaceId } : {}),
+        };
+      } catch (error) {
+        if (error instanceof PaymentError && error.code === 'PAYMENT_CONFLICT') {
+          await this.recordCapturedException(payment, verified.providerTransactionId);
+        }
+        throw error;
+      }
     }
 
     if (verified.status === 'failed') {
-      const failedRow = await this.repo.updatePayment(workspaceId, payment.id, {
-        status: 'failed',
-        providerTransactionId: verified.providerTransactionId,
-      });
+      const failedRow = await this.repo.updatePayment(
+        workspaceId,
+        payment.id,
+        {
+          status: 'failed',
+          providerTransactionId: verified.providerTransactionId,
+        },
+        'pending',
+      );
+      if (!failedRow && payment.status === 'pending') {
+        throw new PaymentError(409, 'PAYMENT_CHANGED', 'The payment changed during verification. Refresh its status.');
+      }
       return {
         payment: await this.enrichPayment(workspaceId, failedRow ?? payment),
         invoice,
@@ -689,24 +907,38 @@ export class PaymentService {
     rawBody: string,
     headers: Record<string, string | undefined>,
     appUrl: string,
-  ): Promise<{ handled: boolean; duplicate: boolean; eventType: string; paymentId?: string; invoiceId?: string }> {
+  ): Promise<{
+    handled: boolean;
+    duplicate: boolean;
+    eventType: string;
+    paymentId?: string;
+    invoiceId?: string;
+    refundNotification?: { workspaceId: string; payment: PaymentDto };
+    settlementNotification?: { workspaceId: string; payment: PaymentDto; invoice: InvoiceDto };
+  }> {
     const adapter = this.gateways.get(provider);
     const configs = await this.repo.listAllGatewayRowsByProvider(provider);
 
     let matchedWorkspaceId: string | null = null;
+    let matchedCredentials: GatewayCredentials | null = null;
+    let matchedGatewayEnabled = false;
+    let confirmedFlutterwaveMeta: Record<string, unknown> | null = null;
     let verifiedEvent: Awaited<ReturnType<typeof adapter.verifyWebhook>> | null = null;
 
     for (const cfg of configs) {
-      if (!cfg.secretKeyEnc && !cfg.webhookSecretEnc) continue;
-      const ev = await adapter.verifyWebhook(this.toCredentials(cfg), { rawBody, headers });
+      if (!cfg.ownerConfirmed || !cfg.secretKeyEnc) continue;
+      const credentials = this.toCredentials(cfg);
+      const ev = await adapter.verifyWebhook(credentials, { rawBody, headers });
       if (ev.valid) {
         matchedWorkspaceId = cfg.workspaceId;
+        matchedCredentials = credentials;
+        matchedGatewayEnabled = cfg.enabled;
         verifiedEvent = ev;
         break;
       }
     }
 
-    if (!matchedWorkspaceId || !verifiedEvent || !verifiedEvent.valid) {
+    if (!matchedWorkspaceId || !matchedCredentials || !verifiedEvent || !verifiedEvent.valid) {
       throw new PaymentError(401, 'INVALID_WEBHOOK_SIGNATURE', `Invalid ${provider} webhook signature`);
     }
 
@@ -715,28 +947,64 @@ export class PaymentService {
       return { handled: true, duplicate: true, eventType: verifiedEvent.rawEventType };
     }
 
+    if (provider === 'flutterwave' && (verifiedEvent.eventType === 'payment.succeeded' || verifiedEvent.eventType === 'payment.failed')) {
+      if (!verifiedEvent.providerTransactionId || !verifiedEvent.reference || !matchedCredentials.secretKey) {
+        throw new PaymentError(400, 'PAYMENT_EVIDENCE_REQUIRED', 'Flutterwave confirmation requires a capture ID and reference.');
+      }
+      const confirmed = await adapter.verify(matchedCredentials, {
+        reference: verifiedEvent.reference,
+        transactionId: verifiedEvent.providerTransactionId,
+      });
+      const expectedStatus = verifiedEvent.eventType === 'payment.succeeded' ? 'succeeded' : 'failed';
+      if (
+        confirmed.status !== expectedStatus ||
+        confirmed.reference !== verifiedEvent.reference ||
+        confirmed.providerTransactionId !== verifiedEvent.providerTransactionId ||
+        confirmed.currency !== verifiedEvent.currency
+      ) {
+        throw new PaymentError(409, 'PAYMENT_EVIDENCE_MISMATCH', 'Flutterwave did not confirm this transaction and status.');
+      }
+      const captureData = confirmed.raw?.data as Record<string, unknown> | undefined;
+      if (captureData?.meta && typeof captureData.meta === 'object') confirmedFlutterwaveMeta = captureData.meta as Record<string, unknown>;
+      verifiedEvent = {
+        ...verifiedEvent,
+        amountMinor: confirmed.amountMinor,
+        feeMinor: confirmed.feeMinor,
+        gatewayCapture: confirmed.gatewayCapture,
+        paidAt: confirmed.paidAt,
+      };
+    }
+
     if (verifiedEvent.eventType === 'payment.succeeded') {
       let payment = verifiedEvent.reference ? await this.repo.findPaymentByReference(verifiedEvent.reference, matchedWorkspaceId) : null;
 
       // Support inline/external checkouts that passed invoiceId in gateway metadata without prior /initialize
-      if (!payment) {
+      if (!payment && matchedGatewayEnabled) {
         const rawData = (verifiedEvent.rawPayload.data ?? {}) as Record<string, unknown>;
-        const meta = (rawData.metadata ?? rawData.meta ?? {}) as Record<string, unknown>;
-        const metaInvoiceId = typeof meta.invoiceId === 'string' ? meta.invoiceId : null;
+        const meta = provider === 'flutterwave' ? confirmedFlutterwaveMeta : ((rawData.metadata ?? rawData.meta ?? {}) as Record<string, unknown>);
+        const metaInvoiceId = typeof meta?.invoiceId === 'string' ? meta.invoiceId : null;
         if (metaInvoiceId) {
           const inv = await this.billingStore.getInvoice(matchedWorkspaceId, metaInvoiceId);
-          if (inv && verifiedEvent.amountMinor && verifiedEvent.amountMinor > 0) {
-            payment = await this.repo.createPayment({
+          if (
+            inv &&
+            verifiedEvent.reference &&
+            verifiedEvent.currency === inv.currency &&
+            verifiedEvent.amountMinor &&
+            verifiedEvent.amountMinor > 0 &&
+            verifiedEvent.providerTransactionId
+          ) {
+            payment = await this.repo.findOrCreateGatewayPayment({
               workspaceId: matchedWorkspaceId,
               invoiceId: inv.id,
               customerId: inv.customerId,
               provider,
               method: provider,
               status: 'pending',
-              amountMinor: Math.min(verifiedEvent.amountMinor, inv.balanceDueMinor || verifiedEvent.amountMinor),
-              currency: verifiedEvent.currency || inv.currency,
-              reference: verifiedEvent.reference || `${provider.toUpperCase()}-${Date.now()}`,
+              amountMinor: verifiedEvent.amountMinor,
+              currency: verifiedEvent.currency,
+              reference: verifiedEvent.reference,
               providerTransactionId: verifiedEvent.providerTransactionId ?? null,
+              metadata: { captureExchangeRateMicros: inv.exchangeRateMicros },
               paymentDate: todayIso(),
             });
           }
@@ -756,12 +1024,67 @@ export class PaymentService {
         return { handled: false, duplicate: false, eventType: verifiedEvent.rawEventType };
       }
 
-      const settled = await this.settlePaymentSucceeded(matchedWorkspaceId, payment, {
-        providerTransactionId: verifiedEvent.providerTransactionId,
-        feeMinor: verifiedEvent.feeMinor,
-        webhookEventId: verifiedEvent.webhookEventId,
-        appUrl,
-      });
+      if (
+        provider === 'paystack' &&
+        payment.provider === provider &&
+        payment.currency === verifiedEvent.currency &&
+        payment.amountMinor !== verifiedEvent.amountMinor &&
+        verifiedEvent.providerTransactionId
+      ) {
+        const config = await this.repo.getGatewayRow(matchedWorkspaceId, provider);
+        if (config?.secretKeyEnc) {
+          const confirmed = await adapter.verify(this.toCredentials(config), {
+            reference: payment.reference,
+            transactionId: verifiedEvent.providerTransactionId,
+          });
+          if (
+            confirmed.status === 'succeeded' &&
+            confirmed.reference === payment.reference &&
+            confirmed.providerTransactionId === verifiedEvent.providerTransactionId &&
+            confirmed.currency === payment.currency &&
+            confirmed.amountMinor === payment.amountMinor &&
+            confirmed.gatewayCapture?.chargedMinor === (verifiedEvent.gatewayCapture?.chargedMinor ?? verifiedEvent.amountMinor)
+          ) {
+            verifiedEvent = {
+              ...verifiedEvent,
+              amountMinor: confirmed.amountMinor,
+              feeMinor: confirmed.feeMinor,
+              gatewayCapture: confirmed.gatewayCapture,
+              paidAt: confirmed.paidAt ?? verifiedEvent.paidAt,
+            };
+          }
+        }
+      }
+      if (payment.provider !== provider || payment.currency !== verifiedEvent.currency || payment.amountMinor !== verifiedEvent.amountMinor) {
+        throw new PaymentError(400, 'PAYMENT_MISMATCH', 'Gateway confirmation does not match the payment provider, currency and amount');
+      }
+
+      let settled: Awaited<ReturnType<PaymentService['settlePaymentSucceeded']>>;
+      try {
+        settled = await this.settlePaymentSucceeded(matchedWorkspaceId, payment, {
+          providerTransactionId: verifiedEvent.providerTransactionId,
+          processorPaidAt: verifiedEvent.paidAt,
+          feeMinor: verifiedEvent.feeMinor,
+          gatewayCapture: verifiedEvent.gatewayCapture,
+          webhookEventId: verifiedEvent.webhookEventId,
+          appUrl,
+        });
+      } catch (error) {
+        if (error instanceof PaymentError && error.code === 'PAYMENT_CONFLICT') {
+          await this.recordCapturedException(payment, verifiedEvent.providerTransactionId);
+          await this.repo.recordWebhookEvent({
+            workspaceId: matchedWorkspaceId,
+            provider,
+            webhookEventId: verifiedEvent.webhookEventId,
+            eventType: verifiedEvent.rawEventType,
+            reference: verifiedEvent.reference,
+            paymentId: payment.id,
+            status: 'failed',
+            payload: verifiedEvent.rawPayload,
+          });
+        }
+        throw error;
+      }
 
       await this.repo.recordWebhookEvent({
         workspaceId: matchedWorkspaceId,
@@ -780,17 +1103,25 @@ export class PaymentService {
         eventType: verifiedEvent.rawEventType,
         paymentId: settled.payment.id,
         invoiceId: settled.invoice.id,
+        ...(!settled.alreadySettled && settled.payment.metadata.unappliedCapture !== true
+          ? { settlementNotification: { workspaceId: matchedWorkspaceId, payment: settled.payment, invoice: settled.invoice } }
+          : {}),
       };
     }
 
     if (verifiedEvent.eventType === 'payment.failed') {
       const payment = verifiedEvent.reference ? await this.repo.findPaymentByReference(verifiedEvent.reference, matchedWorkspaceId) : null;
-      if (payment && payment.status === 'pending') {
-        await this.repo.updatePayment(matchedWorkspaceId, payment.id, {
-          status: 'failed',
-          providerTransactionId: verifiedEvent.providerTransactionId ?? payment.providerTransactionId,
-          webhookEventId: verifiedEvent.webhookEventId,
-        });
+      if (payment && payment.provider === provider && payment.status === 'pending') {
+        await this.repo.updatePayment(
+          matchedWorkspaceId,
+          payment.id,
+          {
+            status: 'failed',
+            providerTransactionId: verifiedEvent.providerTransactionId ?? payment.providerTransactionId,
+            webhookEventId: verifiedEvent.webhookEventId,
+          },
+          'pending',
+        );
       }
       await this.repo.recordWebhookEvent({
         workspaceId: matchedWorkspaceId,
@@ -805,50 +1136,53 @@ export class PaymentService {
       return { handled: true, duplicate: false, eventType: verifiedEvent.rawEventType, paymentId: payment?.id };
     }
 
-    if (verifiedEvent.eventType === 'refund.processed') {
-      const payment =
-        (verifiedEvent.reference ? await this.repo.findPaymentByReference(verifiedEvent.reference, matchedWorkspaceId) : null) ??
-        (verifiedEvent.providerTransactionId
-          ? await this.repo.findPaymentByProviderTxId(provider, verifiedEvent.providerTransactionId, matchedWorkspaceId)
-          : null);
-
-      if (payment && ['succeeded', 'partially_refunded'].includes(payment.status)) {
-        // Deduplicate against refunds already applied synchronously via POST /payments/:id/refund
-        const processedRefundIds = Array.isArray(payment.metadata?.processedRefundIds)
-          ? (payment.metadata.processedRefundIds as string[])
-          : payment.metadata?.gatewayRefundId
-            ? [String(payment.metadata.gatewayRefundId)]
-            : [];
-        const incomingRefundId = verifiedEvent.refundId || verifiedEvent.webhookEventId;
-        const alreadyApplied = Boolean(incomingRefundId && processedRefundIds.includes(incomingRefundId));
-
-        if (!alreadyApplied) {
-          const remaining = Math.max(0, payment.amountMinor - payment.refundedMinor);
-          const refundAmt = Math.min(remaining, verifiedEvent.amountMinor ?? remaining);
-          if (refundAmt > 0) {
-            const nextRefunded = payment.refundedMinor + refundAmt;
-            const nextStatus = nextRefunded >= payment.amountMinor ? 'refunded' : 'partially_refunded';
-            await this.repo.updatePayment(matchedWorkspaceId, payment.id, {
-              refundedMinor: nextRefunded,
-              status: nextStatus,
-              refundedAt: new Date().toISOString(),
-              metadata: {
-                ...payment.metadata,
-                processedRefundIds: [...processedRefundIds, incomingRefundId],
-              },
-            });
-            await this.billingStore.applyInvoicePaymentDelta(matchedWorkspaceId, payment.invoiceId, -refundAmt, {
-              activityVerb: `refund processed via ${provider}`,
-              metadata: { paymentId: payment.id, refundAmountMinor: refundAmt, webhookEventId: verifiedEvent.webhookEventId },
-            });
-            await this.repo.logActivity(matchedWorkspaceId, null, `payment refunded via ${provider} webhook`, 'payment', payment.id, {
-              refundAmountMinor: refundAmt,
-              status: nextStatus,
-            });
-          }
+    if (verifiedEvent.eventType === 'refund.processed' || verifiedEvent.eventType === 'refund.failed') {
+      const payment = verifiedEvent.providerTransactionId
+        ? await this.repo.findPaymentByProviderTxId(provider, verifiedEvent.providerTransactionId, matchedWorkspaceId)
+        : null;
+      let handled = false;
+      let refundNotification: { workspaceId: string; payment: PaymentDto } | undefined;
+      if (
+        payment &&
+        payment.provider === provider &&
+        verifiedEvent.refundId &&
+        (!verifiedEvent.reference || verifiedEvent.reference === payment.reference) &&
+        (!verifiedEvent.currency || verifiedEvent.currency === payment.currency)
+      ) {
+        const current = Object.values(refundIntents(payment)).find(
+          intent =>
+            (intent.providerRefundId === verifiedEvent.refundId || verifiedEvent.refundReference === intent.requestId) &&
+            (!['processed', 'failed'].includes(intent.status) || (intent.noTransfer && verifiedEvent.eventType === 'refund.processed')),
+        );
+        if (processedRefundIds(payment).includes(verifiedEvent.refundId)) {
+          handled = true;
+        } else if (
+          current &&
+          provider !== 'flutterwave' &&
+          verifiedEvent.currency === payment.currency &&
+          verifiedEvent.amountMinor === current.amountMinor &&
+          (provider !== 'paystack' || verifiedEvent.eventType === 'refund.failed' || verifiedEvent.refundEffectiveAt)
+        ) {
+          const result = await this.recordRefundOutcome(matchedWorkspaceId, payment.id, current.requestId, {
+            refundId: verifiedEvent.refundId,
+            amountMinor: verifiedEvent.amountMinor,
+            providerTransactionId: verifiedEvent.providerTransactionId,
+            currency: payment.currency,
+            effectiveAt: verifiedEvent.refundEffectiveAt,
+            status: verifiedEvent.eventType === 'refund.processed' ? 'processed' : 'failed',
+          });
+          if (result.refundApplied) refundNotification = { workspaceId: matchedWorkspaceId, payment: result.payment };
+          handled = result.refund.status === 'processed' || result.refund.status === 'failed';
+        } else if (current) {
+          const result = await this.reconcilePaymentRefund(matchedWorkspaceId, payment.id, verifiedEvent.refundId, current.requestId);
+          if (result.refundApplied) refundNotification = { workspaceId: matchedWorkspaceId, payment: result.payment };
+          handled = result.refund.status === 'processed' || result.refund.status === 'failed';
+        } else if (verifiedEvent.eventType === 'refund.processed') {
+          const external = await this.reconcileExternalRefund(payment, provider, verifiedEvent.refundId);
+          if (external?.refundApplied) refundNotification = { workspaceId: matchedWorkspaceId, payment: external.payment };
+          handled = external?.refund.status === 'processed';
         }
       }
-
       await this.repo.recordWebhookEvent({
         workspaceId: matchedWorkspaceId,
         provider,
@@ -856,17 +1190,10 @@ export class PaymentService {
         eventType: verifiedEvent.rawEventType,
         reference: verifiedEvent.reference,
         paymentId: payment?.id ?? null,
-        status: 'processed',
+        status: handled ? 'processed' : 'failed',
         payload: verifiedEvent.rawPayload,
       });
-
-      return {
-        handled: true,
-        duplicate: false,
-        eventType: verifiedEvent.rawEventType,
-        paymentId: payment?.id,
-        invoiceId: payment?.invoiceId,
-      };
+      return { handled, duplicate: false, eventType: verifiedEvent.rawEventType, paymentId: payment?.id, invoiceId: payment?.invoiceId, refundNotification };
     }
 
     await this.repo.recordWebhookEvent({
@@ -881,96 +1208,320 @@ export class PaymentService {
     return { handled: false, duplicate: false, eventType: verifiedEvent.rawEventType || 'ignored' };
   }
 
+  private async refundResult(workspaceId: string, payment: StoredPayment, refund: RefundIntent, applied = false) {
+    const invoice = await this.billingStore.getInvoice(workspaceId, payment.invoiceId);
+    if (!invoice) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
+    return { payment: await this.enrichPayment(workspaceId, payment), invoice, refund: refundDto(refund)!, refundApplied: applied };
+  }
+
+  private async verifyRefundCapture(payment: StoredPayment, adapter: PaymentGatewayAdapter, creds: GatewayCredentials, outcome: GatewayRefundResult) {
+    if (!payment.providerTransactionId || outcome.providerTransactionId !== payment.providerTransactionId) return outcome;
+    const stored = capturedAmounts(payment);
+    if (outcome.currency && (stored || outcome.amountMinor <= payment.amountMinor)) return refundPrincipal(payment, outcome);
+    const capture = await adapter.verify(creds, { reference: payment.reference, transactionId: payment.providerTransactionId });
+    if (
+      capture.reference !== payment.reference ||
+      capture.providerTransactionId !== payment.providerTransactionId ||
+      capture.currency !== payment.currency ||
+      capture.amountMinor !== payment.amountMinor ||
+      (outcome.currency && outcome.currency !== capture.currency)
+    )
+      return outcome;
+    const gatewayCapture = stored ?? capture.gatewayCapture;
+    return refundPrincipal(
+      { ...payment, metadata: { ...payment.metadata, gatewayCapture } },
+      { ...outcome, currency: capture.currency, verifiedCapture: gatewayCapture },
+    );
+  }
+
+  private async reconcileExternalRefund(payment: StoredPayment, provider: PaymentProvider, refundId: string) {
+    if (!payment.providerTransactionId || !['succeeded', 'partially_refunded'].includes(payment.status)) return null;
+    const config = await this.repo.getGatewayRow(payment.workspaceId, provider);
+    const adapter = this.gateways.get(provider);
+    if (!config?.secretKeyEnc || !adapter.lookupRefund) return null;
+    const credentials = this.toCredentials(config);
+    let evidence = await adapter.lookupRefund(credentials, refundId, payment.currency);
+    if (
+      evidence.refundId !== refundId ||
+      evidence.providerTransactionId !== payment.providerTransactionId ||
+      evidence.status !== 'processed' ||
+      !Number.isSafeInteger(evidence.amountMinor) ||
+      evidence.amountMinor <= 0
+    )
+      return null;
+    evidence = await this.verifyRefundCapture(payment, adapter, credentials, evidence);
+    if (evidence.currency !== payment.currency) return null;
+    if (evidence.amountMinor > payment.amountMinor - payment.refundedMinor) return null;
+
+    const linked = evidence.refundReference ? refundIntents(payment)[evidence.refundReference] : undefined;
+    if (linked) return this.recordRefundOutcome(payment.workspaceId, payment.id, linked.requestId, evidence);
+    const reason = 'Refund confirmed in the processor outside CRM Studio';
+    const requestId = fallbackRefundRequestId(payment.workspaceId, payment.id, evidence.amountMinor, `${reason} (${refundId})`);
+    const intent: RefundIntent = { requestId, amountMinor: evidence.amountMinor, reason, actorId: null, providerRefundId: refundId, status: 'pending' };
+    if (!refundIntents(payment)[requestId]) {
+      // A capture with an unidentified local submission can refer to the same transfer. Keep it fenced until correlated.
+      if (unresolvedRefund(payment) && !unresolvedRefund(payment)?.providerRefundId) return null;
+      const reserved = await this.repo.updateRefundState(payment.workspaceId, payment, { metadata: refundMetadata(payment, intent) });
+      if (!reserved) throw new PaymentError(409, 'PAYMENT_CONFLICT', 'The payment changed while recording the processor refund.');
+    }
+    return this.recordRefundOutcome(payment.workspaceId, payment.id, requestId, evidence);
+  }
+
+  private async recordRefundOutcome(workspaceId: string, paymentId: string, requestId: string, outcome: GatewayRefundResult | null) {
+    // A webhook and the gateway response can legitimately write the same intent at the same time.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const payment = await this.repo.getPayment(workspaceId, paymentId);
+      if (!payment) throw new PaymentError(404, 'PAYMENT_NOT_FOUND', 'Payment not found');
+      if (outcome) outcome = refundPrincipal(payment, outcome);
+      const intent = refundIntents(payment)[requestId];
+      if (!intent) throw new PaymentError(404, 'REFUND_NOT_FOUND', 'Refund request not found');
+      if (intent.status === 'processed' || (intent.status === 'failed' && !(intent.noTransfer && outcome?.status === 'processed'))) {
+        return this.refundResult(workspaceId, payment, intent);
+      }
+
+      if (
+        outcome &&
+        (!outcome.refundId ||
+          outcome.amountMinor !== intent.amountMinor ||
+          (outcome.currency && outcome.currency !== payment.currency) ||
+          (outcome.providerTransactionId && outcome.providerTransactionId !== payment.providerTransactionId) ||
+          (intent.providerRefundId && intent.providerRefundId !== outcome.refundId) ||
+          processedRefundIds(payment).includes(outcome.refundId))
+      ) {
+        outcome = null;
+      }
+
+      const next: RefundIntent = {
+        ...intent,
+        providerRefundId: outcome?.refundId || intent.providerRefundId,
+        customerFeeRefundedMinor: outcome?.customerFeeRefundedMinor ?? intent.customerFeeRefundedMinor,
+        status: outcome?.status ?? 'unknown',
+      };
+      if (!outcome && intent.status === 'pending' && intent.providerRefundId) return this.refundResult(workspaceId, payment, intent);
+      if (!outcome && intent.noTransfer) return this.refundResult(workspaceId, payment, intent);
+      if (next.status === 'processed') {
+        next.confirmedAt = new Date().toISOString();
+        const suppliedDate = outcome?.effectiveAt;
+        if (typeof suppliedDate === 'string' && /^\d{4}-\d{2}-\d{2}T.+(?:Z|[+-]\d{2}:\d{2})$/i.test(suppliedDate)) {
+          const timestamp = Date.parse(suppliedDate);
+          if (Number.isFinite(timestamp) && timestamp <= Date.parse(next.confirmedAt)) next.effectiveAt = new Date(timestamp).toISOString();
+        }
+      }
+      const metadata = refundMetadata(payment, next);
+      if (next.status !== 'processed') {
+        const updated = await this.repo.updateRefundState(workspaceId, payment, { metadata });
+        if (updated) return this.refundResult(workspaceId, updated, next);
+        continue;
+      }
+
+      const refundedMinor = payment.refundedMinor + next.amountMinor;
+      if (refundedMinor > payment.amountMinor) throw new PaymentError(409, 'REFUND_EXCEEDS_PAYMENT', 'Refund exceeds the current remaining payment amount');
+      const providerRefundId = next.providerRefundId!;
+      try {
+        const result = await this.updatePaymentAndInvoice(
+          workspaceId,
+          payment,
+          {
+            refundedMinor,
+            status: refundedMinor === payment.amountMinor ? 'refunded' : 'partially_refunded',
+            refundedAt: next.effectiveAt ?? next.confirmedAt,
+            metadata: {
+              ...metadata,
+              ...(outcome?.verifiedCapture && !capturedAmounts(payment) ? { gatewayCapture: outcome.verifiedCapture } : {}),
+              lastRefundReason: next.reason,
+              lastRefundDateBasis: next.effectiveAt ? 'processor_effective_date' : 'confirmation_date',
+              lastRefundConfirmedAt: next.confirmedAt,
+              lastRefundCustomerFeeMinor: next.customerFeeRefundedMinor ?? 0,
+              processedRefundIds: [...processedRefundIds(payment), providerRefundId],
+            },
+          },
+          -next.amountMinor,
+          {
+            actorId: next.actorId,
+            activityVerb: `refunded payment (${payment.provider})`,
+            metadata: {
+              paymentId,
+              requestId,
+              providerRefundId,
+              customerFeeRefundedMinor: next.customerFeeRefundedMinor ?? 0,
+              effectiveAt: next.effectiveAt ?? null,
+              confirmedAt: next.confirmedAt,
+            },
+          },
+        );
+        return this.refundResult(workspaceId, result.payment, next, result.changed);
+      } catch (error) {
+        if (!(error instanceof PaymentError) || error.code !== 'PAYMENT_CONFLICT') throw error;
+      }
+    }
+    throw new PaymentError(409, 'PAYMENT_CONFLICT', 'Refund status changed concurrently. Refresh the payment before reconciling it.');
+  }
+
   async refundPayment(
     workspaceId: string,
     paymentId: string,
     actorId: string,
-    input: { amountMinor?: number; reason?: string },
-    appUrl: string,
-  ): Promise<{ payment: PaymentDto; invoice: InvoiceDto }> {
+    input: { amountMinor?: number; reason?: string; requestId?: string },
+    _appUrl: string,
+  ) {
     const payment = await this.repo.getPayment(workspaceId, paymentId);
     if (!payment) throw new PaymentError(404, 'PAYMENT_NOT_FOUND', 'Payment not found');
+    const reason = input.reason ?? '';
+    const requestId = input.requestId ?? fallbackRefundRequestId(workspaceId, paymentId, input.amountMinor, reason);
+    const previous = refundIntents(payment)[requestId];
+    if (previous) {
+      if ((input.amountMinor !== undefined && input.amountMinor !== previous.amountMinor) || reason !== previous.reason) {
+        throw new PaymentError(409, 'REFUND_REQUEST_MISMATCH', 'This refund request ID was used with different terms');
+      }
+      return this.refundResult(workspaceId, payment, previous);
+    }
+    if (unresolvedRefund(payment)) {
+      throw new PaymentError(409, 'REFUND_UNRESOLVED', 'Reconcile the outstanding refund before requesting another refund');
+    }
     if (!['succeeded', 'partially_refunded'].includes(payment.status)) {
       throw new PaymentError(400, 'PAYMENT_NOT_REFUNDABLE', 'Only settled payments can be refunded');
     }
-
     const remaining = payment.amountMinor - payment.refundedMinor;
-    if (remaining <= 0) throw new PaymentError(400, 'ALREADY_FULLY_REFUNDED', 'Payment has already been fully refunded');
-
-    const refundAmount = input.amountMinor ?? remaining;
-    if (refundAmount <= 0 || refundAmount > remaining) {
+    const amountMinor = input.amountMinor ?? remaining;
+    if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > remaining) {
       throw new PaymentError(400, 'INVALID_REFUND_AMOUNT', `Refund amount must be between 1 and ${formatMoney(remaining, payment.currency)}`);
     }
-
-    let gatewayRefundId: string | null = null;
-    if (payment.provider === 'paystack' || payment.provider === 'flutterwave') {
-      const gwRow = await this.repo.getGatewayRow(workspaceId, payment.provider);
-      if (!gwRow || !gwRow.secretKeyEnc) {
-        throw new PaymentError(400, 'GATEWAY_NOT_CONFIGURED', `${DEFAULT_DISPLAY_NAMES[payment.provider]} secret key not configured`);
-      }
-      const adapter = this.gateways.get(payment.provider);
-      const res = await adapter.refund(this.toCredentials(gwRow), {
-        providerTransactionId: payment.providerTransactionId || payment.reference,
-        reference: payment.reference,
-        amountMinor: refundAmount,
-        currency: payment.currency,
-        reason: input.reason,
-      });
-      if (res.status === 'failed') {
-        throw new PaymentError(502, 'GATEWAY_REFUND_FAILED', 'Payment gateway rejected the refund request');
-      }
-      gatewayRefundId = res.refundId;
-    }
-
-    const existingRefundIds = Array.isArray(payment.metadata?.processedRefundIds)
-      ? (payment.metadata.processedRefundIds as string[])
-      : payment.metadata?.gatewayRefundId
-        ? [String(payment.metadata.gatewayRefundId)]
-        : [];
-    const nextProcessedRefundIds = gatewayRefundId ? [...new Set([...existingRefundIds, gatewayRefundId])] : existingRefundIds;
-
-    const nextRefunded = payment.refundedMinor + refundAmount;
-    const nextStatus = nextRefunded >= payment.amountMinor ? 'refunded' : 'partially_refunded';
-    const updatedRow = await this.repo.updatePayment(workspaceId, payment.id, {
-      refundedMinor: nextRefunded,
-      status: nextStatus,
-      refundedAt: new Date().toISOString(),
-      metadata: {
-        ...payment.metadata,
-        lastRefundReason: input.reason || '',
-        ...(gatewayRefundId ? { gatewayRefundId } : {}),
-        processedRefundIds: nextProcessedRefundIds,
-      },
-    });
-
-    const updatedInvoice = await this.billingStore.applyInvoicePaymentDelta(workspaceId, payment.invoiceId, -refundAmount, {
+    const intent: RefundIntent = {
+      requestId,
+      amountMinor,
+      reason,
       actorId,
-      activityVerb: `refunded payment (${payment.provider})`,
-      metadata: { paymentId: payment.id, refundAmountMinor: refundAmount, reason: input.reason || '' },
-    });
-
-    await this.repo.logActivity(workspaceId, actorId, `refunded payment (${payment.provider})`, 'payment', payment.id, {
-      invoiceId: payment.invoiceId,
-      refundAmountMinor: refundAmount,
-      gatewayRefundId,
-    });
-
-    if (this.pdfService && updatedRow) {
-      try {
-        const recEnv = await this.getReceiptRenderEnvelope(workspaceId, updatedRow.id, appUrl);
-        if (recEnv) await this.pdfService.renderReceiptPdf(recEnv);
-      } catch {
-        /* best-effort cache refresh */
+      providerRefundId: null,
+      status: 'submitting',
+      submittedAt: new Date().toISOString(),
+    };
+    const provider = payment.provider;
+    if (provider === 'paystack' || provider === 'flutterwave') {
+      const config = await this.repo.getGatewayRow(workspaceId, provider);
+      if (!config?.secretKeyEnc) throw new PaymentError(400, 'GATEWAY_NOT_CONFIGURED', `${DEFAULT_DISPLAY_NAMES[provider]} secret key not configured`);
+      const credentials = this.toCredentials(config);
+      if (!payment.providerTransactionId)
+        throw new PaymentError(409, 'CAPTURE_ID_REQUIRED', 'Reconcile the original payment before requesting a gateway refund');
+      const reserved = await this.repo.updateRefundState(workspaceId, payment, { metadata: refundMetadata(payment, intent) });
+      if (!reserved) {
+        const current = await this.repo.getPayment(workspaceId, paymentId);
+        const duplicate = current && refundIntents(current)[requestId];
+        if (current && duplicate && duplicate.amountMinor === amountMinor && duplicate.reason === reason) {
+          return this.refundResult(workspaceId, current, duplicate);
+        }
+        throw new PaymentError(409, 'REFUND_UNRESOLVED', 'A payment or refund changed while reserving this request. Refresh the payment.');
       }
+
+      let outcome: GatewayRefundResult | null;
+      try {
+        const adapter = this.gateways.get(provider);
+        outcome = await adapter.refund(credentials, {
+          requestId,
+          amountMinor,
+          reason,
+          currency: payment.currency,
+          reference: payment.reference,
+          providerTransactionId: payment.providerTransactionId,
+        });
+        if (outcome.status === 'processed' && outcome.amountMinor > amountMinor && !capturedAmounts(payment)) {
+          outcome = await this.verifyRefundCapture(payment, adapter, credentials, outcome);
+        }
+      } catch {
+        // An unavailable response does not tell us whether funds were refunded.
+        outcome = null;
+      }
+      return this.recordRefundOutcome(workspaceId, paymentId, requestId, outcome);
     }
 
-    return {
-      payment: await this.enrichPayment(workspaceId, updatedRow ?? payment),
-      invoice: updatedInvoice,
-    };
+    const completed: RefundIntent = { ...intent, status: 'processed' };
+    const refundedMinor = payment.refundedMinor + amountMinor;
+    const result = await this.updatePaymentAndInvoice(
+      workspaceId,
+      payment,
+      {
+        status: refundedMinor === payment.amountMinor ? 'refunded' : 'partially_refunded',
+        refundedMinor,
+        refundedAt: new Date().toISOString(),
+        metadata: { ...refundMetadata(payment, completed), lastRefundReason: reason },
+      },
+      -amountMinor,
+      { actorId, activityVerb: 'refunded offline payment', metadata: { paymentId, requestId, refundAmountMinor: amountMinor, reason } },
+    );
+    return this.refundResult(workspaceId, result.payment, completed, result.changed);
   }
 
-  // --- 4.4 Offline Payments & Proof-of-Payment Verification ---
+  async reconcilePaymentRefund(workspaceId: string, paymentId: string, providerRefundId?: string, requestId?: string) {
+    const payment = await this.repo.getPayment(workspaceId, paymentId);
+    if (!payment) throw new PaymentError(404, 'PAYMENT_NOT_FOUND', 'Payment not found');
+    const intent = requestId ? refundIntents(payment)[requestId] : unresolvedRefund(payment);
+    const provider = payment.provider;
+    if (!intent || (provider !== 'paystack' && provider !== 'flutterwave')) {
+      throw new PaymentError(409, 'REFUND_NOT_PENDING', 'No gateway refund is awaiting reconciliation');
+    }
+    if (intent.providerRefundId && providerRefundId && intent.providerRefundId !== providerRefundId) {
+      throw new PaymentError(400, 'REFUND_ID_REQUIRED', 'Provide the matching refund ID from the payment provider');
+    }
+    const config = await this.repo.getGatewayRow(workspaceId, provider);
+    const adapter = this.gateways.get(provider);
+    if (!config?.secretKeyEnc || !adapter.lookupRefund) throw new PaymentError(409, 'REFUND_LOOKUP_UNAVAILABLE', 'Gateway refund status is unavailable');
+    const credentials = this.toCredentials(config);
+    const correlatedId =
+      !intent.providerRefundId && !providerRefundId && payment.providerTransactionId && adapter.findRefundByReference
+        ? await adapter.findRefundByReference(credentials, payment.providerTransactionId, intent.requestId)
+        : null;
+    const refundId = intent.providerRefundId ?? providerRefundId ?? correlatedId;
+    if (!refundId)
+      throw new PaymentError(409, 'REFUND_ID_REQUIRED', 'Provider confirmation is unavailable. Check the payment provider before taking further action.');
+    const outcome = await adapter.lookupRefund(credentials, refundId, payment.currency);
+    const verified = await this.verifyRefundCapture(payment, adapter, credentials, outcome);
+    if (
+      verified.refundId !== refundId ||
+      !verified.providerTransactionId ||
+      verified.providerTransactionId !== payment.providerTransactionId ||
+      verified.currency !== payment.currency ||
+      verified.amountMinor !== intent.amountMinor ||
+      processedRefundIds(payment).includes(refundId) ||
+      Object.values(refundIntents(payment)).some(other => other.requestId !== intent.requestId && other.providerRefundId === refundId) ||
+      (!intent.providerRefundId && correlatedId !== refundId && verified.refundReference !== intent.requestId)
+    ) {
+      throw new PaymentError(409, 'REFUND_EVIDENCE_MISMATCH', 'Provider refund evidence does not match the request, capture, amount and currency');
+    }
+    return this.recordRefundOutcome(workspaceId, paymentId, intent.requestId, verified);
+  }
+
+  async recordRefundNoTransfer(workspaceId: string, paymentId: string, actorId: string, requestId: string, processorCaseReference: string) {
+    const payment = await this.repo.getPayment(workspaceId, paymentId);
+    if (!payment) throw new PaymentError(404, 'PAYMENT_NOT_FOUND', 'Payment not found');
+    const intent = refundIntents(payment)[requestId];
+    if (intent?.noTransfer?.processorCaseReference === processorCaseReference && intent.status === 'failed') {
+      return this.refundResult(workspaceId, payment, intent);
+    }
+    const provider = payment.provider;
+    if (
+      !intent ||
+      (intent.status !== 'unknown' && intent.status !== 'submitting') ||
+      intent.providerRefundId ||
+      !payment.providerTransactionId ||
+      (provider !== 'paystack' && provider !== 'flutterwave')
+    ) {
+      throw new PaymentError(409, 'REFUND_NOT_ELIGIBLE', 'Only an unresolved submission without a processor record can be closed this way.');
+    }
+    const submitted = Date.parse(intent.submittedAt ?? payment.updatedAt);
+    if (!Number.isFinite(submitted) || Date.now() - submitted < 30_000) {
+      throw new PaymentError(409, 'REFUND_SUBMISSION_IN_PROGRESS', 'Wait for the processor submission attempt to finish before recording the outcome.');
+    }
+    const cfg = await this.repo.getGatewayRow(workspaceId, provider);
+    const lookup = this.gateways.get(provider);
+    if (!cfg?.secretKeyEnc || !lookup.findRefundByReference) {
+      throw new PaymentError(409, 'REFUND_LOOKUP_UNAVAILABLE', 'Processor lookup is required before closing this refund request.');
+    }
+    const existing = await lookup.findRefundByReference(this.toCredentials(cfg), payment.providerTransactionId, intent.requestId, true);
+    if (existing) throw new PaymentError(409, 'REFUND_EXISTS', 'The processor has a refund record. Reconcile that record instead.');
+    const resolved: RefundIntent = { ...intent, status: 'failed', noTransfer: { actorId, processorCaseReference, recordedAt: new Date().toISOString() } };
+    const updated = await this.repo.updateRefundState(workspaceId, payment, { metadata: refundMetadata(payment, resolved) });
+    if (!updated) throw new PaymentError(409, 'PAYMENT_CONFLICT', 'The refund changed while reviewing it. Refresh the payment.');
+    return this.refundResult(workspaceId, updated, resolved);
+  }
 
   async reportPublicOfflinePayment(
     publicToken: string,
@@ -1111,19 +1662,25 @@ export class PaymentService {
       throw new PaymentError(400, 'INVALID_PAYMENT_STATE', 'Only pending verification payments can be rejected');
     }
 
-    const updated = await this.repo.updatePayment(workspaceId, payment.id, {
-      status: 'rejected',
-      rejectionReason: reason,
-      verifiedById: actorId,
-      verifiedAt: new Date().toISOString(),
-    });
+    const updated = await this.repo.updatePayment(
+      workspaceId,
+      payment.id,
+      {
+        status: 'rejected',
+        rejectionReason: reason,
+        verifiedById: actorId,
+        verifiedAt: new Date().toISOString(),
+      },
+      'pending_verification',
+    );
+    if (!updated) throw new PaymentError(409, 'PAYMENT_CHANGED', 'The payment changed during review. Refresh its status.');
 
     await this.repo.logActivity(workspaceId, actorId, 'rejected offline payment proof', 'payment', payment.id, {
       invoiceId: payment.invoiceId,
       reason,
     });
 
-    return { payment: await this.enrichPayment(workspaceId, updated ?? payment) };
+    return { payment: await this.enrichPayment(workspaceId, updated) };
   }
 
   async recordManualPayment(
@@ -1140,20 +1697,34 @@ export class PaymentService {
       payerEmail?: string;
       notes?: string;
       skipPdfRegeneration?: boolean;
+      historicalImportId?: string;
     },
     appUrl: string,
   ): Promise<{ payment: PaymentDto; invoice: InvoiceDto }> {
     const invoice = await this.billingStore.getInvoice(workspaceId, input.invoiceId);
     if (!invoice) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
     if (invoice.status === 'void') throw new PaymentError(400, 'INVOICE_VOID', 'Cannot record payment on a void invoice');
+    const importReference = input.historicalImportId === undefined ? null : `PFX-IMPORT-PAY-${input.historicalImportId}`;
+    const existingImport = importReference ? await this.repo.findPaymentByReference(importReference, workspaceId) : null;
+    if (existingImport) {
+      if (
+        existingImport.metadata.historicalImportId !== input.historicalImportId ||
+        existingImport.invoiceId !== invoice.id ||
+        existingImport.amountMinor !== input.amountMinor
+      ) {
+        throw new PaymentError(409, 'PERFEX_PAYMENT_CONFLICT', 'An existing imported payment has different source details');
+      }
+      const result = await this.settlePaymentSucceeded(workspaceId, existingImport, { actorId, appUrl, skipPdfRegeneration: true });
+      return { payment: result.payment, invoice: result.invoice };
+    }
     if (input.amountMinor <= 0 || input.amountMinor > invoice.balanceDueMinor) {
       throw new PaymentError(400, 'INVALID_PAYMENT_AMOUNT', `Payment amount must be between 1 and ${formatMoney(invoice.balanceDueMinor, invoice.currency)}`);
     }
 
     const customer = await this.crmStore.getCustomerById(workspaceId, invoice.customerId);
-    const rawRef = input.reference?.trim() || `MAN-${invoice.invoiceNumber}-${randomBytes(3).toString('hex').toUpperCase()}`;
+    const rawRef = importReference ?? (input.reference?.trim() || `MAN-${invoice.invoiceNumber}-${randomBytes(3).toString('hex').toUpperCase()}`);
     const existingRef = await this.repo.findPaymentByReference(rawRef, workspaceId);
-    const reference = existingRef ? `${rawRef}-${randomBytes(2).toString('hex').toUpperCase()}` : rawRef;
+    const reference = existingRef && !importReference ? `${rawRef}-${randomBytes(2).toString('hex').toUpperCase()}` : rawRef;
 
     const created = await this.repo.createPayment({
       workspaceId,
@@ -1170,6 +1741,9 @@ export class PaymentService {
       payerEmail: input.payerEmail?.trim() || customer?.email || '',
       paymentDate: input.paymentDate || todayIso(),
       notes: input.notes ?? '',
+      ...(importReference
+        ? { metadata: { historicalImport: true, historicalImportId: input.historicalImportId, legacyReference: input.reference ?? null } }
+        : {}),
     });
 
     const settled = await this.settlePaymentSucceeded(workspaceId, created, {
@@ -1328,7 +1902,12 @@ export class PaymentService {
     };
   }
 
-  async getReceiptRenderEnvelope(workspaceId: string, paymentId: string, appUrl: string): Promise<ReceiptRenderEnvelope | null> {
+  async getReceiptRenderEnvelope(
+    workspaceId: string,
+    paymentId: string,
+    appUrl: string,
+    visibility: 'private' | 'public' = 'private',
+  ): Promise<ReceiptRenderEnvelope | null> {
     const row = await this.repo.getPayment(workspaceId, paymentId);
     if (!row || !row.receiptNumber || !['succeeded', 'partially_refunded', 'refunded'].includes(row.status)) {
       return null;
@@ -1344,7 +1923,7 @@ export class PaymentService {
       workspaceId,
       paymentId: row.id,
       receiptNumber: row.receiptNumber,
-      versionKey: `${row.status}_${row.refundedMinor}_${invoice.balanceDueMinor}`,
+      versionKey: `${visibility}_${row.status}_${row.refundedMinor}_${invoice.balanceDueMinor}`,
       templateKey: invEnvelope.templateKey,
       paperSize: invEnvelope.paperSize,
       renderInput: {
@@ -1365,7 +1944,7 @@ export class PaymentService {
         providerTransactionId: row.providerTransactionId,
         payerName: row.payerName,
         payerEmail: row.payerEmail,
-        notes: row.notes,
+        notes: visibility === 'private' ? row.notes : '',
         publicUrl: `${appUrl.replace(/\/$/, '')}/p/invoice/${invoice.publicToken}`,
         workspace: invEnvelope.renderInput.workspace,
         customer: invEnvelope.renderInput.customer,
@@ -1378,7 +1957,7 @@ export class PaymentService {
     if (!found) return null;
     const row = await this.repo.getPayment(found.workspaceId, paymentId);
     if (!row || row.invoiceId !== found.invoice.id) return null;
-    return this.getReceiptRenderEnvelope(found.workspaceId, paymentId, appUrl);
+    return this.getReceiptRenderEnvelope(found.workspaceId, paymentId, appUrl, 'public');
   }
 
   async getPublicReceiptPayload(invoiceToken: string, paymentId: string, appUrl: string) {
@@ -1386,7 +1965,7 @@ export class PaymentService {
     if (!found) return null;
     const row = await this.repo.getPayment(found.workspaceId, paymentId);
     if (!row || row.invoiceId !== found.invoice.id) return null;
-    const envp = await this.getReceiptRenderEnvelope(found.workspaceId, paymentId, appUrl);
+    const envp = await this.getReceiptRenderEnvelope(found.workspaceId, paymentId, appUrl, 'public');
     if (!envp) return null;
     const base = appUrl.replace(/\/$/, '');
     return {
@@ -1404,7 +1983,7 @@ export class PaymentService {
         payerName: row.payerName,
         payerEmail: row.payerEmail,
         providerTransactionId: row.providerTransactionId,
-        notes: row.notes,
+        notes: '',
         proofFileName: row.proofFileName,
         rejectionReason: row.rejectionReason,
         receiptPdfUrl: `${base}/api/v1/public/invoice/${invoiceToken}/payments/${row.id}/receipt/pdf`,

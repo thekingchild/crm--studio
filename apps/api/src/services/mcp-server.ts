@@ -4,8 +4,14 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import {
   APP_NAME,
+  ACCOUNTING_REPORT_TYPES,
+  accountingAccountSchema,
+  accountingJournalSchema,
+  accountingLedgerFilterSchema,
   CUSTOM_FIELD_ENTITIES,
   EXPENSE_STATUSES,
+  expenseStatusPermission,
+  expenseVendorPaymentSchema,
   hasPermission,
   type CustomFieldEntity,
   type ExpenseStatus,
@@ -14,11 +20,13 @@ import {
 import type { Env } from '../config/env.js';
 import { buildCustomerEmailMap, customerMatchesEmail, resolveMatchingCustomerIdsByEmail } from '../lib/customer-search.js';
 import { extractSessionToken } from '../middleware/auth.js';
+import { AccountingError, type AccountingService } from './accounting-service.js';
+import { AccountingLedgerQueryError } from './accounting-store.js';
 import type { AuthService } from './auth-service.js';
 import type { AutomationService } from './automation-service.js';
 import type { BillingStore } from './billing-store.js';
 import type { CampaignService } from './campaign-service.js';
-import type { CrmStore } from './crm-store.js';
+import { ExpenseWorkflowError, type CrmStore } from './crm-store.js';
 import type { EngagementStore } from './engagement-store.js';
 import type { HelpdeskStore } from './helpdesk-store.js';
 import type { NotificationService } from './notification-service.js';
@@ -38,6 +46,7 @@ export interface McpRouteDeps {
   engagementStore: EngagementStore;
   notificationService: NotificationService;
   reportService: ReportService;
+  accountingService?: AccountingService;
   helpdeskStore?: HelpdeskStore;
   automationService?: AutomationService;
   campaignService?: CampaignService;
@@ -92,6 +101,117 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       },
     });
   };
+
+  if (deps.accountingService) {
+    const accounting = deps.accountingService;
+    const workspaceForAccounting = async () => {
+      const workspace = await deps.authService.getWorkspaceRaw(actor.workspaceId);
+      if (!workspace) throw new AccountingError(404, 'Workspace not found');
+      return workspace;
+    };
+    const runAccounting = async (scope: Permission, run: (workspace: Awaited<ReturnType<typeof workspaceForAccounting>>) => Promise<unknown>) => {
+      const denied = checkScope(scope);
+      if (denied) return errorText(denied);
+      try {
+        return jsonText(await run(await workspaceForAccounting()));
+      } catch (err) {
+        if (err instanceof AccountingError || err instanceof AccountingLedgerQueryError) return errorText(err.message);
+        throw err;
+      }
+    };
+
+    server.registerTool(
+      'list_accounts',
+      { description: 'List the numbered chart of accounts with rolled-up balances as of a posting date.', inputSchema: { asOf: z.iso.date() } },
+      args => runAccounting('accounting:read', workspace => accounting.chart(workspace, args.asOf)),
+    );
+    server.registerTool(
+      'get_general_ledger',
+      {
+        description: 'Read a paginated ledger with opening, debit, credit, running, and closing balances in workspace minor units.',
+        inputSchema: accountingLedgerFilterSchema.shape,
+      },
+      args => runAccounting('accounting:read', workspace => accounting.ledger(workspace, args)),
+    );
+    server.registerTool(
+      'get_accounting_report',
+      {
+        description: 'Read a trial balance, profit and loss, balance sheet, cash movement or tax summary based on posted journals.',
+        inputSchema: {
+          type: z.enum(ACCOUNTING_REPORT_TYPES),
+          from: z.iso.date(),
+          to: z.iso.date(),
+        },
+      },
+      args => runAccounting('accounting:read', workspace => accounting.report(workspace, args.type, args.from, args.to)),
+    );
+    server.registerTool(
+      'get_journal_entry',
+      { description: 'Get a journal entry and its source transaction reference.', inputSchema: { id: z.string().uuid() } },
+      args => runAccounting('accounting:read', workspace => accounting.journal(workspace, args.id)),
+    );
+    server.registerTool(
+      'save_account',
+      {
+        description: 'Create or edit a chart of accounts entry. Use a group parent to maintain the account hierarchy.',
+        inputSchema: { id: z.string().uuid().optional(), ...accountingAccountSchema.shape },
+      },
+      args =>
+        runAccounting('accounting:accounts', async workspace => {
+          const { id, ...input } = args;
+          const account = await accounting.saveAccount(workspace, input, id);
+          await audit('mcp:save_account', 'account', account.id);
+          return account;
+        }),
+    );
+    server.registerTool(
+      'get_transaction_journals',
+      {
+        description: 'Find posted journal entries for an invoice, payment, credit note or expense.',
+        inputSchema: {
+          sourceType: z.enum(['invoice', 'payment', 'credit_note', 'expense']),
+          sourceId: z.string().uuid(),
+        },
+      },
+      args => runAccounting('accounting:read', workspace => accounting.sourceJournals(workspace, args.sourceType, args.sourceId)),
+    );
+    server.registerTool(
+      'draft_journal_entry',
+      { description: 'Validate and save a balanced journal draft. Reuse requestId for a retry.', inputSchema: accountingJournalSchema.shape },
+      args =>
+        runAccounting('accounting:draft', async workspace => {
+          const journal = await accounting.draft(workspace, actor.actorId, args);
+          await audit('mcp:draft_journal_entry', 'journal', journal.id);
+          return journal;
+        }),
+    );
+    server.registerTool(
+      'post_journal_entry',
+      {
+        description: 'Post a reviewed draft to the general ledger. Requires explicit confirmation.',
+        inputSchema: { id: z.string().uuid(), confirm: z.literal(true) },
+      },
+      args =>
+        runAccounting('accounting:post', async workspace => {
+          const journal = await accounting.post(workspace, actor.actorId, args.id);
+          await audit('mcp:post_journal_entry', 'journal', journal.id);
+          return journal;
+        }),
+    );
+    server.registerTool(
+      'reverse_journal_entry',
+      {
+        description: 'Reverse a posted manual journal in an open period. Requires explicit confirmation.',
+        inputSchema: { id: z.string().uuid(), postingDate: z.iso.date(), reason: z.string().trim().min(1).max(500), confirm: z.literal(true) },
+      },
+      args =>
+        runAccounting('accounting:post', async workspace => {
+          const journal = await accounting.reverse(workspace, actor.actorId, args.id, args.postingDate, args.reason);
+          await audit('mcp:reverse_journal_entry', 'journal', journal.id, { reversalOfId: args.id });
+          return journal;
+        }),
+    );
+  }
 
   // 1. search_customers
   server.registerTool(
@@ -168,6 +288,7 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       await audit('mcp:get_customer_360', 'customer', resolvedId, matchedByEmail ? { matchedByEmail } : undefined);
       return jsonText({
         ...detail,
+        expenses: hasPermission(actor.scopes, 'expenses:read') ? detail.expenses : [],
         ...(matchedByEmail ? { matchedByEmail } : {}),
         ...(recentInvoices ? { recentInvoices } : {}),
       });
@@ -449,7 +570,7 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       },
     },
     async args => {
-      const denied = checkScope('credit_notes:write');
+      const denied = checkScope('credit_notes:apply');
       if (denied) return errorText(denied);
       const result = await deps.billingStore.applyCreditNoteToInvoice(actor.workspaceId, args.creditNoteId, actor.actorId, {
         invoiceId: args.invoiceId,
@@ -898,7 +1019,7 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
         projectId: z.string().uuid().optional(),
         billable: z.boolean().optional(),
         reimbursable: z.boolean().optional(),
-        status: z.enum(EXPENSE_STATUSES).optional(),
+        status: z.enum(['draft', 'submitted']).optional(),
         notes: z.string().optional(),
       },
     },
@@ -920,7 +1041,7 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
         reference: '',
         isBillable: Boolean(args.billable),
         reimbursable: Boolean(args.reimbursable),
-        status: args.status,
+        status: args.status ?? 'submitted',
       });
       await audit('mcp:create_expense', 'expense', expense.id, { title: expense.title, amountMinor: expense.amountMinor });
       return jsonText({ expense });
@@ -934,22 +1055,45 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       inputSchema: {
         expenseId: z.string().uuid(),
         status: z.enum(EXPENSE_STATUSES),
-        rejectionReason: z.string().optional(),
+        rejectionReason: z.string().max(500).optional(),
       },
     },
     async args => {
-      const denied = checkScope('expenses:write');
+      const denied = checkScope(expenseStatusPermission(args.status));
       if (denied) return errorText(denied);
-      const expense = await deps.crmStore.updateExpenseStatus(
-        actor.workspaceId,
-        args.expenseId,
-        actor.actorId,
-        args.status as ExpenseStatus,
-        args.rejectionReason,
-      );
-      if (!expense) return errorText(`Expense ${args.expenseId} not found.`);
-      await audit('mcp:update_expense_status', 'expense', expense.id, { status: expense.status });
+      const outcome = await deps.crmStore
+        .updateExpenseStatus(actor.workspaceId, args.expenseId, actor.actorId, args.status as ExpenseStatus, args.rejectionReason)
+        .catch(err => {
+          if (err instanceof ExpenseWorkflowError) return err;
+          throw err;
+        });
+      if (outcome instanceof ExpenseWorkflowError) return errorText(outcome.message);
+      if (!outcome) return errorText(`Expense ${args.expenseId} not found.`);
+      const { expense, changed } = outcome;
+      if (changed) await audit('mcp:update_expense_status', 'expense', expense.id, { status: expense.status });
       return jsonText({ expense });
+    },
+  );
+
+  server.registerTool(
+    'record_vendor_payment',
+    {
+      description: 'Record a payment already made against an approved supplier bill. This records accounting activity and does not transfer funds.',
+      inputSchema: { expenseId: z.string().uuid(), confirm: z.literal(true), ...expenseVendorPaymentSchema.shape },
+    },
+    async args => {
+      const denied = checkScope('expenses:reimburse');
+      if (denied) return errorText(denied);
+      const { expenseId, confirm: _confirm, ...input } = args;
+      try {
+        const expense = await deps.crmStore.recordExpenseVendorPayment(actor.workspaceId, expenseId, actor.actorId, input);
+        if (!expense) return errorText('Expense not found');
+        await audit('mcp:record_vendor_payment', 'expense', expenseId, { requestId: input.requestId });
+        return jsonText({ expense });
+      } catch (error) {
+        if (error instanceof ExpenseWorkflowError) return errorText(error.message);
+        throw error;
+      }
     },
   );
 

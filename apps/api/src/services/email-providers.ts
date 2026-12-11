@@ -38,6 +38,8 @@ export interface DecryptedEmailConfig {
   fromEmail: string;
   replyTo: string;
   smtpHost: string;
+  smtpAddress?: string;
+  smtpRequireTls?: boolean;
   smtpPort: number;
   smtpSecure: boolean;
   smtpUser: string;
@@ -132,7 +134,9 @@ export class SmtpEmailTransport implements EmailTransportAdapter {
 
     const port = config.smtpPort || 587;
     const transporter = nodemailer.createTransport({
-      host: config.smtpHost,
+      host: config.smtpAddress ?? config.smtpHost,
+      ...(config.smtpAddress ? { tls: { servername: config.smtpHost } } : {}),
+      requireTLS: Boolean(config.smtpAddress || config.smtpRequireTls),
       port,
       secure: config.smtpSecure || port === 465,
       auth: config.smtpUser ? { user: config.smtpUser, pass: config.smtpPass } : undefined,

@@ -122,6 +122,29 @@ describe('Phase 1 Billing UX & Functionality Upgrades', () => {
     expect(expRes.status).toBe(201);
     const { expense } = (await expRes.json()) as { expense: { id: string } };
 
+    const rolesResponse = await app.request('/api/v1/roles', { headers: { cookie } });
+    const { roles } = (await rolesResponse.json()) as { roles: Array<{ id: string; key: string }> };
+    const reviewerEmail = 'expense-reviewer@kora.test';
+    const invited = await app.request('/api/v1/members/invite', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ name: 'Expense Reviewer', email: reviewerEmail, roleId: roles.find(role => role.key === 'admin')!.id }),
+    });
+    expect(invited.status).toBe(201);
+    const { temporaryPassword } = (await invited.json()) as { temporaryPassword: string };
+    const reviewer = await app.request('/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: reviewerEmail, password: temporaryPassword }),
+    });
+    expect(reviewer.status).toBe(200);
+    const approved = await app.request(`/api/v1/expenses/${expense.id}/status`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: cookieOf(reviewer) },
+      body: JSON.stringify({ status: 'approved' }),
+    });
+    expect(approved.status).toBe(200);
+
     // 1. Customer-wide unbilled items endpoint lists billable time & expenses
     const unbilledRes = await app.request(`/api/v1/billing/unbilled?customerId=${customer.id}`, {
       headers: { cookie },

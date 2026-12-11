@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, Clock, DatabaseBackup, Download, HardDrive
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   BACKUP_FREQUENCIES,
+  type BackupDestination,
   type BackupFrequency,
   type BackupRestoreResultDto,
   type BackupRunDto,
@@ -21,7 +22,7 @@ function formatBytes(bytes: number): string {
 
 export function BackupRestoreSection() {
   const { can } = useAuth();
-  const canManage = can('backups:manage') || can('workspace:manage');
+  const canManage = can('backups:manage');
   const { toast } = useToast();
   const qc = useQueryClient();
 
@@ -33,6 +34,7 @@ export function BackupRestoreSection() {
   const [manualPassphrase, setManualPassphrase] = useState('');
 
   // Scheduler & retention state
+  const [destination, setDestination] = useState<BackupDestination>('default');
   const [enabled, setEnabled] = useState(false);
   const [frequency, setFrequency] = useState<BackupFrequency>('daily');
   const [hourUtc, setHourUtc] = useState(2);
@@ -45,6 +47,7 @@ export function BackupRestoreSection() {
   const [schedPassphrase, setSchedPassphrase] = useState('');
 
   // Restore state
+  const [restoreRun, setRestoreRun] = useState('');
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
   const [restorePassphrase, setRestorePassphrase] = useState('');
   const [validation, setValidation] = useState<BackupValidationResultDto | null>(null);
@@ -60,6 +63,7 @@ export function BackupRestoreSection() {
   useEffect(() => {
     const s = backupsQuery.data?.settings;
     if (!s) return;
+    setDestination(s.destination ?? 'default');
     setEnabled(s.enabled);
     setFrequency(s.frequency);
     setHourUtc(s.hourUtc);
@@ -93,6 +97,7 @@ export function BackupRestoreSection() {
       apiFetch<{ settings: BackupSettingsDto }>('/api/v1/backups/settings', {
         method: 'PUT',
         body: JSON.stringify({
+          destination,
           enabled,
           frequency,
           hourUtc,
@@ -129,14 +134,28 @@ export function BackupRestoreSection() {
     },
   });
 
+  const testS3 = useMutation({
+    mutationFn: () => apiFetch('/api/v1/backups/destination/test', { method: 'POST' }),
+    onSuccess: () => toast('S3 backup destination passed write, read and delete checks'),
+    onError: error => toast(error.message),
+  });
+
+  async function archiveRequest<T>(endpoint: 'validate' | 'restore') {
+    const migrationPassphrase = restorePassphrase.trim() || undefined;
+    if (restoreRun)
+      return apiFetch<T>(`/api/v1/backups/${endpoint}?runId=${encodeURIComponent(restoreRun)}`, {
+        method: 'POST',
+        body: JSON.stringify({ migrationPassphrase }),
+      });
+    if (!restoreFile) throw new Error('Select a backup archive first');
+    const body = new FormData();
+    body.append('file', restoreFile);
+    if (migrationPassphrase) body.append('migrationPassphrase', migrationPassphrase);
+    return apiFetch<T>(`/api/v1/backups/${endpoint}`, { method: 'POST', body });
+  }
+
   const validateMut = useMutation({
-    mutationFn: async () => {
-      if (!restoreFile) throw new Error('Select a backup archive file first');
-      const fd = new FormData();
-      fd.append('file', restoreFile);
-      if (restorePassphrase.trim()) fd.append('migrationPassphrase', restorePassphrase.trim());
-      return apiFetch<BackupValidationResultDto>('/api/v1/backups/validate', { method: 'POST', body: fd });
-    },
+    mutationFn: () => archiveRequest<BackupValidationResultDto>('validate'),
     onSuccess: res => {
       setValidation(res);
       setRestoreResult(null);
@@ -146,13 +165,7 @@ export function BackupRestoreSection() {
   });
 
   const restoreMut = useMutation({
-    mutationFn: async () => {
-      if (!restoreFile) throw new Error('Select a backup archive file first');
-      const fd = new FormData();
-      fd.append('file', restoreFile);
-      if (restorePassphrase.trim()) fd.append('migrationPassphrase', restorePassphrase.trim());
-      return apiFetch<BackupRestoreResultDto>('/api/v1/backups/restore', { method: 'POST', body: fd });
-    },
+    mutationFn: () => archiveRequest<BackupRestoreResultDto>('restore'),
     onSuccess: res => {
       setRestoreResult(res);
       setConfirmOverwrite(false);
@@ -163,6 +176,7 @@ export function BackupRestoreSection() {
 
   function onFileSelected(e: ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0] ?? null;
+    setRestoreRun('');
     setRestoreFile(f);
     setValidation(null);
     setRestoreResult(null);
@@ -178,7 +192,7 @@ export function BackupRestoreSection() {
     return (
       <>
         <h1>Backup &amp; Restore</h1>
-        <p className="lead">You need the `backups:manage` or `workspace:manage` permission to manage full system backups.</p>
+        <p className="lead">You need the `backups:manage` permission to manage full system backups.</p>
       </>
     );
   }
@@ -344,6 +358,21 @@ export function BackupRestoreSection() {
               Enable Automated Backup Scheduler
             </label>
 
+            <label className="field">
+              <span className="label">Backup destination</span>
+              <select className="input" value={destination} onChange={event => setDestination(event.target.value as BackupDestination)}>
+                <option value="default">Deployment storage</option>
+                <option value="local">Local backup storage</option>
+                <option value="s3" disabled={!settings?.s3Available}>
+                  S3-compatible backup bucket
+                </option>
+              </select>
+            </label>
+            {settings?.s3Available && (
+              <button type="button" className="btn btn-secondary" disabled={testS3.isPending} onClick={() => testS3.mutate()}>
+                Test S3 destination
+              </button>
+            )}
             <div className="grid2" style={{ gap: 12 }}>
               <div className="field">
                 <label className="label">Backup Frequency</label>
@@ -464,6 +493,29 @@ export function BackupRestoreSection() {
             </p>
             <div className="col" style={{ gap: 12, maxWidth: 520 }}>
               <div className="field">
+                <label className="label">Existing backup</label>
+                <select
+                  className="input"
+                  value={restoreRun}
+                  onChange={event => {
+                    setRestoreRun(event.target.value);
+                    setRestoreFile(null);
+                    setValidation(null);
+                    setRestoreResult(null);
+                    setConfirmOverwrite(false);
+                  }}
+                >
+                  <option value="">Upload an archive instead</option>
+                  {runs
+                    .filter(run => run.status === 'completed')
+                    .map(run => (
+                      <option value={run.id} key={run.id}>
+                        {run.fileName}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div className="field" hidden={Boolean(restoreRun)}>
                 <label className="label">Backup Archive File</label>
                 <input type="file" accept=".gz,.json,.crmbackup" className="input" onChange={onFileSelected} />
               </div>
@@ -474,11 +526,20 @@ export function BackupRestoreSection() {
                   className="input"
                   placeholder="Enter passphrase used during backup"
                   value={restorePassphrase}
-                  onChange={e => setRestorePassphrase(e.target.value)}
+                  onChange={e => {
+                    setRestorePassphrase(e.target.value);
+                    setValidation(null);
+                    setConfirmOverwrite(false);
+                  }}
                 />
               </div>
               <div className="row" style={{ gap: 8 }}>
-                <button type="button" className="btn btn-secondary" disabled={!restoreFile || validateMut.isPending} onClick={() => validateMut.mutate()}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={(!restoreFile && !restoreRun) || validateMut.isPending}
+                  onClick={() => validateMut.mutate()}
+                >
                   {validateMut.isPending ? 'Validating…' : '1. Validate & Preview Archive'}
                 </button>
               </div>

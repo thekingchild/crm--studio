@@ -1,3 +1,4 @@
+export * from './accounting.js';
 export * from './auth.js';
 export * from './automations.js';
 export * from './billing.js';

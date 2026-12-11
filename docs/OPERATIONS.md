@@ -94,6 +94,20 @@ curl -fsS https://crm.yourdomain.com/health/ready
 - Archives are `.json.gz` bundles containing all workspace tables, uploaded files, and AES-256-GCM passphrase-wrapped secrets with SHA-256 checksum verification.
 - Can be restored onto **any** CRM Studio server regardless of `ENCRYPTION_KEY` differences!
 
+### Store portable archives off-site
+
+Configure `BACKUP_S3_BUCKET`, `BACKUP_S3_REGION` and, for a compatible provider, `BACKUP_S3_ENDPOINT`. Use a private bucket with encryption at rest. Scope access to `BACKUP_S3_PREFIX/backups/` and allow object put, get and delete. Provide `BACKUP_S3_ACCESS_KEY_ID` and `BACKUP_S3_SECRET_ACCESS_KEY` together or use the deployment's AWS credential chain. Set `BACKUP_S3_FORCE_PATH_STYLE=true` when the provider requires path-style requests. The endpoint is deployment-controlled and defaults to HTTPS. For an isolated MinIO deployment that requires HTTP, explicitly set `BACKUP_S3_ALLOW_HTTP=true`.
+
+In **Settings → Backup & Restore → Scheduler & Retention**, choose **S3-compatible backup bucket**, run **Test S3 destination**, then save. Manual and scheduled archives use the chosen destination. Validate a stored run in **Restore / Migrate** before restoring it. For a brand-new server, download the archive from the bucket using operator credentials and use the initial Setup screen. Keep the migration passphrase separately from the bucket.
+
+Application retention prunes the oldest completed objects above the configured count or age and keeps the newest verified archive. A failed object deletion stays in the catalog for retry. For a versioned bucket, configure an appropriate lifecycle for noncurrent versions and delete markers. Keep the original destination configuration available when changing buckets or prefixes so earlier runs can still be located. The PostgreSQL dump bucket and its lifecycle are configured independently.
+
+### Confirm payment gateways after upgrade
+
+A workspace owner must re-enter the Paystack or Flutterwave secret key from the provider dashboard and save the gateway before using its stored configuration after upgrade. Re-enter any provider webhook secret the workspace uses. Existing payment and refund records remain available while the gateway awaits confirmation.
+
+Payments apply the invoice principal, show the customer’s total charge and fee, and post the fee borne by the merchant to the ledger. A verified full refund that includes a returned customer fee reopens only the invoice principal.
+
 ### Strategy 2: Automated PostgreSQL Sidecar + Volume Backups (Recommended for Infrastructure DR)
 
 Enable the `backups` Compose profile:
@@ -174,3 +188,21 @@ curl -fsS http://localhost:8080/health/ready
 | Decryption error after DB restore            | `ENCRYPTION_KEY` changed between old and new server     | Restore original `ENCRYPTION_KEY` OR re-export using a portable backup with Migration Passphrase    |
 | Emails/Webhooks stuck in `queued`            | `worker` container not running or Redis memory evicted  | Check `docker compose logs worker`; verify Redis has `--maxmemory-policy noeviction`                |
 | Google OAuth callback error                  | Redirect URI mismatch                                   | Copy exact callback URL from **Settings → Google, Turnstile & Clients** into Google Cloud Console   |
+
+## Accounting cutover and Perfex imports
+
+Open **Accounting → Chart of Accounts** to initialize and review the numbered starter chart. **View Ledger** on a group includes every descendant account. Financial reports use posted journals. Review the posting queue before closing a period and retry blocked entries after fixing the accounting date or currency configuration.
+
+For an existing workspace, choose a cutover date and reconcile the receivables, payables, cash, tax, and other opening balances against the previous books. Record balanced opening entries in **Accounting → Journals** and post them before relying on financial statements. Existing and Perfex-imported historical invoices, expenses, payments, and allocations use the import and cutover workflow. Include their balances once in the opening journal and reconcile them to the import report by currency.
+
+To track an approved supplier invoice as payable, select **Vendor bill (pay later)** when recording the expense and enter the supplier and due date. Record actual payments on the bill as they occur. Payables aging uses outstanding bills and their recorded partial payments. Receivables aging reports the current invoice balances.
+
+### Connect an accounting agent
+
+Give a reporting agent an API key scoped to `accounting:read`. Use `list_accounts` to find numbered accounts, `get_general_ledger` and `get_accounting_report` to report by period, and `get_transaction_journals` to reconcile a billing or expense record with its posted journals. Pair this scope with the applicable billing read scopes to look up the source records.
+
+Use `accounting:draft` for creating journals and reuse the same `requestId` after a retry. Review the entries with `get_journal_entry`. Posting and reversing require `accounting:post` and `confirm: true`. Chart maintenance has its own `accounting:accounts` scope. These tools work on the native `/mcp` endpoint and through the stdio bridge. [Stdio setup](../packages/mcp-stdio/README.md)
+
+## Provision WhatsApp document templates
+
+Save the intended WhatsApp Business Account ID and a token with template management permission in **Settings → Email & WhatsApp**. Use **Submit default document templates** to request Meta review for the proposal, contract, and estimate defaults. This uses the public HTTPS `APP_URL` for dynamic document buttons. Check the returned status in the template catalog, select the approved template for each event, inspect the button mapping, and enable the event in Notification Limits. Test with a consenting recipient before enabling routine sends. [Meta template documentation](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview/)

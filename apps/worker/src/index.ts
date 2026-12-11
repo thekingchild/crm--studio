@@ -1,12 +1,11 @@
+import { assertSafeOutboundUrl, requestPublicUrl } from '@crm-studio/shared/node-outbound';
 import { createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
-import { lookup } from 'node:dns/promises';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import { Queue, Worker, type ConnectionOptions, type Job } from 'bullmq';
 import { Redis } from 'ioredis';
-import ipaddr from 'ipaddr.js';
 import nodemailer from 'nodemailer';
 import {
   and,
@@ -48,6 +47,8 @@ import {
   formatMoney,
   getResetPeriodKey,
   normalizeNotificationPolicy,
+  parseQueueRedisUrl,
+  perfexImportLockKey,
   renderBrandedEmailHtml,
   resolveEmailLogoUrl,
   shouldResetCounter,
@@ -72,7 +73,16 @@ export const QUEUE_NAMES = {
   WEBHOOKS: 'crm-webhooks',
 } as const;
 
+interface ScheduledInvoiceDelivery {
+  workspaceId: string;
+  invoiceId: string;
+  eventType: 'invoice.sent' | 'invoice.overdue';
+  channels: Array<'email' | 'whatsapp'>;
+  daysOverdue?: number;
+}
+
 export interface NotificationQueueHooks {
+  enqueueInvoiceDelivery?: (delivery: ScheduledInvoiceDelivery) => Promise<void>;
   enqueueEmail(workspaceId: string, logId: string): Promise<void>;
   enqueueWhatsapp(workspaceId: string, logId: string): Promise<void>;
 }
@@ -436,7 +446,7 @@ export async function processOverdueInvoicesJob(
         Math.floor((Date.parse(`${today}T00:00:00Z`) - new Date(row.lastReminderSentAt).getTime()) / 86_400_000) >= policy.minDaysBetweenInvoiceReminders);
 
     if (newlyOverdue) {
-      await db
+      const [changed] = await db
         .update(invoices)
         .set({
           status: 'overdue',
@@ -445,20 +455,40 @@ export async function processOverdueInvoicesJob(
           ...(canSendReminder ? { reminderCount: row.reminderCount + 1, lastReminderSentAt: new Date() } : {}),
           updatedAt: new Date(),
         })
-        .where(eq(invoices.id, row.id));
+        .where(
+          and(
+            eq(invoices.id, row.id),
+            eq(invoices.workspaceId, row.workspaceId),
+            eq(invoices.status, row.status),
+            eq(invoices.pdfVersion, row.pdfVersion),
+            eq(invoices.reminderCount, row.reminderCount),
+          ),
+        )
+        .returning({ id: invoices.id });
+      if (!changed) continue;
       overdueFlagged += 1;
     } else if (canSendReminder) {
       // Only send follow-up overdue reminder on configured schedule days (or if schedule empty, when min spacing passed)
       const matchesSchedule = policy.overdueReminderDaysAfter.length === 0 || policy.overdueReminderDaysAfter.includes(daysOverdue);
       if (!matchesSchedule) continue;
-      await db
+      const [changed] = await db
         .update(invoices)
         .set({
           reminderCount: row.reminderCount + 1,
           lastReminderSentAt: new Date(),
           updatedAt: new Date(),
         })
-        .where(eq(invoices.id, row.id));
+        .where(
+          and(
+            eq(invoices.id, row.id),
+            eq(invoices.workspaceId, row.workspaceId),
+            eq(invoices.status, row.status),
+            eq(invoices.pdfVersion, row.pdfVersion),
+            eq(invoices.reminderCount, row.reminderCount),
+          ),
+        )
+        .returning({ id: invoices.id });
+      if (!changed) continue;
     } else {
       continue;
     }
@@ -480,6 +510,17 @@ export async function processOverdueInvoicesJob(
     const amountFmt = formatMoney(row.balanceDueMinor, row.currency);
     const publicUrl = `${appUrl.replace(/\/+$/, '')}/p/invoice/${row.publicToken}`;
     const text = `Hi ${recipient.contactName}, Invoice ${row.invoiceNumber} (${amountFmt} balance due) is ${daysOverdue} day(s) overdue. View & pay online: ${publicUrl}`;
+
+    if (queues?.enqueueInvoiceDelivery) {
+      const channels: ScheduledInvoiceDelivery['channels'] = [];
+      if (recipient.email && policy.invoiceReminderChannels.includes('email') && (!policy.respectContactOptIn || recipient.emailOptIn)) channels.push('email');
+      if (recipient.phone && policy.invoiceReminderChannels.includes('whatsapp') && recipient.whatsappOptIn) channels.push('whatsapp');
+      if (channels.length) {
+        await queues.enqueueInvoiceDelivery({ workspaceId: row.workspaceId, invoiceId: row.id, eventType: 'invoice.overdue', channels, daysOverdue });
+        notificationsQueued += channels.length;
+      }
+      continue;
+    }
 
     if (recipient.email && policy.invoiceReminderChannels.includes('email') && (!policy.respectContactOptIn || recipient.emailOptIn)) {
       const subject = `Payment Reminder: Invoice ${row.invoiceNumber} (${amountFmt}) is overdue`;
@@ -727,6 +768,16 @@ export async function processRecurringScanJob(
       const publicUrl = `${appUrl.replace(/\/+$/, '')}/p/invoice/${createdInvoice.publicToken}`;
       const amountFmt = formatMoney(createdInvoice.totalMinor, createdInvoice.currency);
       const text = `Hi ${recipient.contactName}, your recurring invoice ${createdInvoice.invoiceNumber} (${amountFmt}) is ready. Due ${dueDate}. View & pay: ${publicUrl}`;
+      if (queues?.enqueueInvoiceDelivery) {
+        const channels: ScheduledInvoiceDelivery['channels'] = [];
+        if (recipient.email && (!policy.respectContactOptIn || recipient.emailOptIn)) channels.push('email');
+        if (recipient.phone && recipient.whatsappOptIn) channels.push('whatsapp');
+        if (channels.length) {
+          await queues.enqueueInvoiceDelivery({ workspaceId: rec.workspaceId, invoiceId: createdInvoice.id, eventType: 'invoice.sent', channels });
+          notificationsQueued += channels.length;
+        }
+        continue;
+      }
       if (recipient.email && (!policy.respectContactOptIn || recipient.emailOptIn)) {
         const subject = `Invoice ${createdInvoice.invoiceNumber} (${amountFmt}) — ${rec.title}`;
         const bodyHtml = `<p style="margin:0 0 16px;">Hi ${escapeWorkerHtml(recipient.contactName)},</p><p style="margin:0 0 16px;">Your recurring invoice <strong>${escapeWorkerHtml(createdInvoice.invoiceNumber)}</strong> for <strong>${escapeWorkerHtml(amountFmt)}</strong> has been generated (due ${escapeWorkerHtml(dueDate)}).</p><p style="margin:22px 0 6px;"><a href="${escapeWorkerHtml(publicUrl)}" style="display:inline-block;padding:10px 20px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">View &amp; pay invoice</a></p>`;
@@ -801,11 +852,18 @@ export async function processContractRenewalsJob(
   for (const row of activeContracts) {
     if (!row.endDate) continue;
     const daysRemaining = Math.round((Date.parse(`${row.endDate}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
+    const unchanged = and(eq(contracts.id, row.id), eq(contracts.status, row.status), eq(contracts.pdfVersion, row.pdfVersion));
     if (daysRemaining < 0) {
-      await db.update(contracts).set({ status: 'expired', updatedAt: new Date() }).where(eq(contracts.id, row.id));
+      const [updated] = await db.update(contracts).set({ status: 'expired', updatedAt: new Date() }).where(unchanged).returning({ id: contracts.id });
+      if (!updated) continue;
       contractsExpired += 1;
     } else if (daysRemaining <= row.renewalNoticeDays) {
-      await db.update(contracts).set({ status: 'expiring_soon', renewalAlertSentAt: new Date(), updatedAt: new Date() }).where(eq(contracts.id, row.id));
+      const [updated] = await db
+        .update(contracts)
+        .set({ status: 'expiring_soon', renewalAlertSentAt: new Date(), updatedAt: new Date() })
+        .where(unchanged)
+        .returning({ id: contracts.id });
+      if (!updated) continue;
       contractsExpiring += 1;
 
       const existing = await db
@@ -898,65 +956,6 @@ export interface NotificationJobData {
 }
 
 const HKDF_SECRET_INFO = Buffer.from('crm-studio:secret:v2', 'utf8');
-const WORKER_BLOCKED_HOSTS = new Set([
-  'localhost',
-  'localhost.localdomain',
-  'metadata.google.internal',
-  'metadata.goog',
-  'instance-data',
-  'postgres',
-  'redis',
-  'gotenberg',
-  'api',
-  'worker',
-  'web',
-]);
-
-function isPublicUnicastIp(rawIp: string): boolean {
-  const cleaned = rawIp.trim().replace(/^\[|\]$/g, '');
-  if (!ipaddr.isValid(cleaned)) return false;
-  try {
-    return ipaddr.process(cleaned).range() === 'unicast';
-  } catch {
-    return false;
-  }
-}
-
-async function assertSafeWorkerWebhookUrl(rawUrl: string, resolveDns: boolean): Promise<void> {
-  const parsed = new URL(rawUrl);
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('SSRF_BLOCKED: Webhook URL must use http or https.');
-  }
-  if (process.env.NODE_ENV === 'production' && parsed.protocol !== 'https:') {
-    throw new Error('SSRF_BLOCKED: Webhook URL must use HTTPS in production.');
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error('SSRF_BLOCKED: Webhook URL must not include credentials.');
-  }
-  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
-  if (!host || WORKER_BLOCKED_HOSTS.has(host) || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
-    throw new Error(`SSRF_BLOCKED: Host "${host}" is not permitted.`);
-  }
-  const unbracketed = host.replace(/^\[|\]$/g, '');
-  if (ipaddr.isValid(unbracketed)) {
-    if (!isPublicUnicastIp(unbracketed)) {
-      throw new Error(`SSRF_BLOCKED: IP "${unbracketed}" is in a private or reserved range.`);
-    }
-    return;
-  }
-  if (!host.includes('.')) {
-    throw new Error(`SSRF_BLOCKED: Host "${host}" must be a fully qualified domain name.`);
-  }
-  if (!resolveDns) return;
-  const records = await lookup(host, { all: true, verbatim: true });
-  if (!records.length) throw new Error(`SSRF_BLOCKED: Host "${host}" did not resolve.`);
-  for (const rec of records) {
-    if (!isPublicUnicastIp(rec.address)) {
-      throw new Error(`SSRF_BLOCKED: Host "${host}" resolved to private IP "${rec.address}".`);
-    }
-  }
-}
-
 export function decryptSecretWorker(ciphertext: string | null, encryptionKey: string): string {
   if (!ciphertext) return '';
   const parts = ciphertext.split(':');
@@ -981,6 +980,7 @@ export type WorkerSmtpSender = (opts: {
   host: string;
   port: number;
   secure: boolean;
+  requireTls?: boolean;
   user: string;
   pass: string;
   from: string;
@@ -998,6 +998,7 @@ const defaultSmtpSender: WorkerSmtpSender = async opts => {
     host: opts.host,
     port: opts.port,
     secure: opts.secure || opts.port === 465,
+    requireTLS: opts.requireTls,
     auth: opts.user ? { user: opts.user, pass: opts.pass } : undefined,
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,
@@ -1057,15 +1058,18 @@ export async function processEmailNotificationJob(
     .returning();
   if (!claimed) return { status: 'already_claimed' };
   const sending = and(scoped, eq(notificationDeliveryLogs.status, 'sending'), eq(notificationDeliveryLogs.attempts, attempts));
-  if (!cfg || !cfg.enabled) {
+  const isAuthEmail = ['auth.password_reset', 'auth.staff_invite', 'portal.magic_link'].includes(log.eventType);
+  const authEmailUnsafe = isAuthEmail && (!cfg?.authMailApproved || typeof log.payloadJson?.emailPayloadEnc !== 'string');
+  if (!cfg?.enabled || authEmailUnsafe) {
+    const error = authEmailUnsafe ? 'Owner-approved email configuration and a fresh authentication link are required.' : 'Email provider is not enabled';
     await db
       .update(notificationDeliveryLogs)
-      .set({ status: 'failed', attempts, errorMessage: 'Email provider is not enabled', failedAt: new Date(), updatedAt: new Date() })
+      .set({ status: 'failed', attempts, errorMessage: error, failedAt: new Date(), updatedAt: new Date() })
       .where(sending);
-    return { status: 'failed', error: 'Email provider is not enabled' };
+    return { status: 'failed', error };
   }
 
-  const payload = (log.payloadJson ?? {}) as {
+  type EmailJobPayload = {
     to?: string;
     cc?: string[];
     bcc?: string[];
@@ -1084,6 +1088,10 @@ export async function processEmailNotificationJob(
 
   let providerMessageId = '';
   try {
+    const envelope = log.payloadJson ?? {};
+    const payload = (
+      typeof envelope.emailPayloadEnc === 'string' ? JSON.parse(decryptSecretWorker(envelope.emailPayloadEnc, encryptionKey)) : envelope
+    ) as EmailJobPayload;
     const recipient = cleanStrip(payload.to || log.recipient);
     const ccList = Array.isArray(payload.cc) ? payload.cc.map(cleanStrip).filter(Boolean) : [];
     const bccList = Array.isArray(payload.bcc) ? payload.bcc.map(cleanStrip).filter(Boolean) : [];
@@ -1150,6 +1158,7 @@ export async function processEmailNotificationJob(
         host: cfg.smtpHost,
         port: cfg.smtpPort || 587,
         secure: Boolean(cfg.smtpSecure),
+        requireTls: isAuthEmail,
         user: cfg.smtpUser || '',
         pass: smtpPass,
         from: fromHeader,
@@ -1222,7 +1231,7 @@ export async function processEmailNotificationJob(
       throw new Error(`Unsupported email provider configured: ${String(cfg.provider)}`);
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = isAuthEmail ? 'Authentication email delivery failed.' : err instanceof Error ? err.message : String(err);
     await db
       .update(notificationDeliveryLogs)
       .set({ status: 'failed', attempts, errorMessage: msg, failedAt: new Date(), updatedAt: new Date() })
@@ -1265,13 +1274,8 @@ export interface WebhookDeliveryJobData {
 export interface PerfexMigrationWorkerJobData {
   workspaceId: string;
   jobId?: string;
-  apiUrl?: string;
-  apiKey?: string;
-  sourceType: 'sql_dump' | 'mysql';
-  sqlContent?: string;
-  tablePrefix?: string;
-  fileName?: string | null;
-  uploadsZipBase64?: string | null;
+  encryptedInput?: string;
+  sourceType?: 'sql_dump' | 'mysql';
 }
 
 async function enqueuePendingEmailTicketWebhooks(db: DbClient, queue: Queue) {
@@ -1350,26 +1354,27 @@ export async function processOutgoingWebhookJob(
     const timestamp = String(Math.floor(Date.now() / 1000));
     const rawBody = JSON.stringify(delivery.payloadJson);
     const signature = `sha256=${createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')}`;
-    await assertSafeWorkerWebhookUrl(ep.url, fetchImpl === fetch);
-
-    const res = await fetchImpl(ep.url, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'CRM-Studio-Webhooks/1.0',
-        'X-CRM-Event': delivery.eventType,
-        'X-CRM-Delivery': delivery.eventId,
-        'X-CRM-Timestamp': timestamp,
-        'X-CRM-Signature-256': signature,
-      },
-      body: rawBody,
-      signal: AbortSignal.timeout(10_000),
-    });
-
+    const headers = {
+      'Content-Type': 'application/json',
+      'User-Agent': 'CRM-Studio-Webhooks/1.0',
+      'X-CRM-Event': delivery.eventType,
+      'X-CRM-Delivery': delivery.eventId,
+      'X-CRM-Timestamp': timestamp,
+      'X-CRM-Signature-256': signature,
+    };
+    const requireHttps = process.env.NODE_ENV === 'production';
+    const res = await (async () => {
+      if (fetchImpl === fetch) {
+        const response = await requestPublicUrl(ep.url, { method: 'POST', headers, body: rawBody, requireHttps, maxBytes: 1000, truncate: true });
+        return { status: response.status, text: response.bytes.toString('utf8') };
+      }
+      await assertSafeOutboundUrl(ep.url, { requireHttps, resolveDns: false });
+      const response = await fetchImpl(ep.url, { method: 'POST', redirect: 'manual', headers, body: rawBody, signal: AbortSignal.timeout(10_000) });
+      return { status: response.status, text: (await response.text().catch(() => '')).slice(0, 1000) };
+    })();
     const isRedirect = res.status >= 300 && res.status < 400;
-    const succeeded = res.ok && !isRedirect;
-    const bodyText = isRedirect ? '' : (await res.text().catch(() => '')).slice(0, 1000);
+    const succeeded = res.status >= 200 && res.status < 300;
+    const bodyText = isRedirect ? '' : res.text;
     const errorMessage = isRedirect ? `Webhook redirect blocked (HTTP ${res.status})` : succeeded ? null : `HTTP ${res.status}`;
 
     await db
@@ -1424,51 +1429,56 @@ export async function processPerfexMigrationJob(
   data: PerfexMigrationWorkerJobData,
   fallbackApiUrl: string,
   fetchImpl: typeof fetch = fetch,
+  encryptionKey?: string,
+  finalAttempt = false,
 ): Promise<{ status: string; jobId?: string }> {
-  const targetUrl = `${(data.apiUrl || fallbackApiUrl).replace(/\/+$/, '')}/api/v1/migrations/perfex/run`;
-  if (!data.apiKey) {
+  const targetUrl = `${fallbackApiUrl.replace(/\/+$/, '')}/api/v1/auth/internal/perfex/run`;
+  if (!data.encryptedInput || !encryptionKey) {
     const errMsg = 'Perfex migration worker job missing API credentials; refusing to mark migration completed without execution.';
-    if (data.jobId) {
-      await db
-        .update(migrationJobs)
-        .set({ status: 'failed', errorMessage: errMsg, completedAt: new Date(), updatedAt: new Date() })
-        .where(and(eq(migrationJobs.workspaceId, data.workspaceId), eq(migrationJobs.id, data.jobId)));
-    }
+    await finishAbandonedPerfexJob(db, data, errMsg);
     throw new Error(errMsg);
   }
 
-  const res = await fetchImpl(targetUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${data.apiKey}`,
-    },
-    body: JSON.stringify({
-      sourceType: data.sourceType,
-      sqlContent: data.sqlContent,
-      tablePrefix: data.tablePrefix,
-      fileName: data.fileName,
-      uploadsZipBase64: data.uploadsZipBase64,
-      async: false,
-    }),
-    signal: AbortSignal.timeout(300_000),
+  const ts = String(Date.now());
+  const digest = createHash('sha256').update(data.encryptedInput).digest('hex');
+  const signature = createHmac('sha256', encryptionKey).update(`perfex-import:${ts}:${digest}`).digest('hex');
+  try {
+    const res = await fetchImpl(targetUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain', 'x-crm-worker-ts': ts, 'x-crm-worker-sig': signature, 'x-crm-worker-digest': digest },
+      body: data.encryptedInput,
+      signal: AbortSignal.timeout(300_000),
+      redirect: 'error',
+    });
+    const payload = (await res.json().catch(() => ({}))) as { job?: { id?: string; status?: string } };
+    if (payload.job?.status === 'failed' || (res.ok && payload.job?.status === 'completed')) {
+      return { status: payload.job.status, jobId: payload.job.id };
+    }
+    throw new Error(res.ok ? 'Perfex import is waiting for its workspace lock.' : `Perfex migration worker HTTP ${res.status}`);
+  } catch (error) {
+    if (finalAttempt) await finishAbandonedPerfexJob(db, data, 'Import did not finish after repeated delivery attempts. Retry the import.');
+    throw error;
+  }
+}
+
+async function finishAbandonedPerfexJob(db: DbClient, data: PerfexMigrationWorkerJobData, errorMessage: string) {
+  if (!data.jobId) return;
+  await db.transaction(async tx => {
+    const [lock] = await tx.execute<{ acquired: boolean }>(
+      sql`select pg_try_advisory_xact_lock(hashtextextended(${perfexImportLockKey(data.workspaceId)}, 0)) as acquired`,
+    );
+    if (!lock?.acquired) return;
+    const completedAt = new Date();
+    await tx
+      .update(migrationJobs)
+      .set({ status: 'failed', errorMessage, completedAt, updatedAt: completedAt })
+      .where(and(eq(migrationJobs.workspaceId, data.workspaceId), eq(migrationJobs.id, data.jobId!), inArray(migrationJobs.status, ['pending', 'running'])));
   });
-  const payload = (await res.json().catch(() => ({}))) as { job?: { id?: string; status?: string }; error?: string };
-  if (!res.ok) throw new Error(payload.error || `Perfex migration worker HTTP ${res.status}`);
-  return { status: payload.job?.status ?? 'completed', jobId: payload.job?.id };
 }
 
 function parseWorkerRedisConnection(redisUrl: string): ConnectionOptions {
-  const parsed = new URL(redisUrl);
-  const dbPath = parsed.pathname.replace(/^\//, '');
-  const db = dbPath ? Number.parseInt(dbPath, 10) : 0;
   return {
-    host: parsed.hostname || '127.0.0.1',
-    port: parsed.port ? Number.parseInt(parsed.port, 10) : 6379,
-    username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
-    password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
-    db: Number.isFinite(db) ? db : 0,
-    tls: parsed.protocol === 'rediss:' ? {} : undefined,
+    ...parseQueueRedisUrl(redisUrl),
     maxRetriesPerRequest: null,
     retryStrategy: (times: number) => Math.min(times * 250, 5000),
   };
@@ -1502,12 +1512,19 @@ export function startWorkers() {
   const emailQueue = new Queue(QUEUE_NAMES.EMAIL, { connection: connectionOptions });
   const whatsappQueue = new Queue(QUEUE_NAMES.WHATSAPP, { connection: connectionOptions });
   const webhookQueue = new Queue(QUEUE_NAMES.WEBHOOKS, { connection: connectionOptions });
-  const realtimePublisher = new Redis(redisUrl, { maxRetriesPerRequest: 1, enableOfflineQueue: false });
+  const realtimePublisher = new Redis({ ...parseQueueRedisUrl(redisUrl), maxRetriesPerRequest: 1, enableOfflineQueue: false });
   realtimePublisher.on('error', () => {
     // Ticket counts are reconciled when clients reconnect.
   });
 
   const queueHooks: NotificationQueueHooks = {
+    async enqueueInvoiceDelivery(delivery) {
+      await billingQueue.add('billing:deliver-invoice', delivery, {
+        jobId: `invoice-delivery-${delivery.invoiceId}-${delivery.eventType}-${delivery.daysOverdue ?? 0}`,
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 5000 },
+      });
+    },
     async enqueueEmail(workspaceId, logId) {
       await emailQueue.add('email:send', { workspaceId, logId }, { attempts: 3, backoff: { type: 'exponential', delay: 5000 } });
     },
@@ -1521,6 +1538,7 @@ export function startWorkers() {
   void billingQueue.upsertJobScheduler('daily-contract-renewals', { pattern: '0 7 * * *' }, { name: 'contracts:check-renewals', data: {} });
   void billingQueue.upsertJobScheduler('daily-overdue-reminders', { pattern: '0 8 * * *' }, { name: 'billing:check-overdue', data: {} });
   void billingQueue.upsertJobScheduler('hourly-backup-scheduler', { pattern: '5 * * * *' }, { name: 'backups:run-scheduled', data: {} });
+  void billingQueue.upsertJobScheduler('process-accounting-postings', { pattern: '* * * * *' }, { name: 'accounting:process', data: {} });
   void billingQueue.upsertJobScheduler('daily-log-retention', { pattern: '15 3 * * *' }, { name: 'logs:run-retention', data: {} });
   void billingQueue.upsertJobScheduler('dispatch-scheduled-campaigns', { pattern: '* * * * *' }, { name: 'campaigns:dispatch-scheduled', data: {} });
   void helpdeskQueue.upsertJobScheduler('poll-imap-inboxes', { pattern: '*/5 * * * *' }, { name: 'helpdesk:poll-imap', data: {} });
@@ -1542,6 +1560,32 @@ export function startWorkers() {
     if (queueName === QUEUE_NAMES.BILLING && job.name === 'contracts:check-renewals') {
       const res = await processContractRenewalsJob(db, (job.data as { asOfDate?: string } | undefined)?.asOfDate, queueHooks, publicAppUrl);
       return { processedAt: new Date().toISOString(), ...res } satisfies BillingCronResult;
+    }
+
+    if (queueName === QUEUE_NAMES.BILLING && job.name === 'billing:deliver-invoice') {
+      const ts = String(Date.now());
+      const body = JSON.stringify(job.data);
+      const signature = createHmac('sha256', encryptionKey).update(`scheduled-invoice-delivery:${ts}:${body}`).digest('hex');
+      const response = await fetch(`${internalApiUrl.replace(/\/+$/, '')}/api/v1/auth/internal/notifications/invoice/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-crm-worker-ts': ts, 'x-crm-worker-sig': signature },
+        body,
+        signal: AbortSignal.timeout(120_000),
+      });
+      if (!response.ok) throw new Error(`Invoice notification worker returned HTTP ${response.status}`);
+      return response.json();
+    }
+
+    if (queueName === QUEUE_NAMES.BILLING && job.name === 'accounting:process') {
+      const ts = String(Date.now());
+      const sig = createHmac('sha256', encryptionKey).update(`accounting-cron:${ts}`).digest('hex');
+      const response = await fetch(`${internalApiUrl.replace(/\/+$/, '')}/api/v1/auth/internal/accounting/process`, {
+        method: 'POST',
+        headers: { 'x-crm-worker-ts': ts, 'x-crm-worker-sig': sig },
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) throw new Error(`Accounting worker returned HTTP ${response.status}`);
+      return response.json();
     }
 
     if (queueName === QUEUE_NAMES.BILLING && job.name === 'backups:run-scheduled') {
@@ -1638,7 +1682,8 @@ export function startWorkers() {
     }
 
     if (queueName === QUEUE_NAMES.MIGRATIONS && job.name === 'migrations:perfex-run') {
-      const res = await processPerfexMigrationJob(db, job.data as PerfexMigrationWorkerJobData, internalApiUrl);
+      const finalAttempt = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+      const res = await processPerfexMigrationJob(db, job.data as PerfexMigrationWorkerJobData, internalApiUrl, fetch, encryptionKey, finalAttempt);
       return { processedAt: new Date().toISOString(), ...res };
     }
 
@@ -1656,7 +1701,7 @@ export function startWorkers() {
     return worker;
   });
 
-  console.log(`[crm-studio/worker] Started ${workers.length} BullMQ workers connected to ${redisUrl}`);
+  console.log(`[crm-studio/worker] Started ${workers.length} BullMQ workers`);
 
   async function shutdown(signal: string) {
     console.log(`[crm-studio/worker] Received ${signal}, closing workers...`);

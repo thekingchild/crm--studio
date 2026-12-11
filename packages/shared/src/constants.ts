@@ -57,6 +57,8 @@ export const PERMISSIONS = [
   'payments:refund',
   'expenses:read',
   'expenses:write',
+  'expenses:approve',
+  'expenses:reimburse',
   'expenses:delete',
   'contracts:read',
   'contracts:write',
@@ -70,6 +72,10 @@ export const PERMISSIONS = [
   'campaigns:send',
   'campaigns:delete',
   'reports:read',
+  'accounting:read',
+  'accounting:accounts',
+  'accounting:draft',
+  'accounting:post',
   'api_keys:manage',
   'webhooks:manage',
   'migrations:run',
@@ -85,6 +91,11 @@ export interface PermissionCatalogEntry {
 }
 
 export const PERMISSION_CATALOG: PermissionCatalogEntry[] = [
+  { key: 'accounting:read', group: 'Accounting', label: 'View Accounting', description: 'Read the chart of accounts and journal and ledger reports' },
+  { key: 'accounting:accounts', group: 'Accounting', label: 'Manage Accounts', description: 'Create, edit and archive accounts', risk: 'elevated' },
+  { key: 'accounting:draft', group: 'Accounting', label: 'Draft Journals', description: 'Prepare balanced draft journal entries' },
+  { key: 'accounting:post', group: 'Accounting', label: 'Post Journals', description: 'Post and reverse journals and manage period locks', risk: 'elevated' },
+
   // Workspace & Administration
   {
     key: 'workspace:manage',
@@ -191,6 +202,20 @@ export const PERMISSION_CATALOG: PermissionCatalogEntry[] = [
   { key: 'payments:refund', group: 'Payments & Expenses', label: 'Issue Payment Refunds', description: 'Process full or partial refunds', risk: 'elevated' },
   { key: 'expenses:read', group: 'Payments & Expenses', label: 'View Expenses', description: 'Browse project and workspace expenses' },
   { key: 'expenses:write', group: 'Payments & Expenses', label: 'Create & Edit Expenses', description: 'Log billable and non-billable expenses' },
+  {
+    key: 'expenses:approve',
+    group: 'Payments & Expenses',
+    label: 'Approve Expenses',
+    description: 'Approve or reject submitted expenses from other staff',
+    risk: 'elevated',
+  },
+  {
+    key: 'expenses:reimburse',
+    group: 'Payments & Expenses',
+    label: 'Reimburse Expenses',
+    description: 'Record reimbursement for approved expenses',
+    risk: 'elevated',
+  },
   { key: 'expenses:delete', group: 'Payments & Expenses', label: 'Delete Expenses', description: 'Remove expense records' },
   // Proposals & Contracts
   { key: 'proposals:read', group: 'Proposals & Contracts', label: 'View Proposals', description: 'Access block-based proposals and templates' },
@@ -287,7 +312,13 @@ export const CUSTOM_ROLE_PRESETS: Array<{ name: string; description: string; per
       'payments:refund',
       'expenses:read',
       'expenses:write',
+      'expenses:approve',
+      'expenses:reimburse',
       'reports:read',
+      'accounting:read',
+      'accounting:accounts',
+      'accounting:draft',
+      'accounting:post',
     ],
   },
   {

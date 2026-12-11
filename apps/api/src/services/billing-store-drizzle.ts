@@ -1,3 +1,4 @@
+import { billableExpensePrice } from './billing-helpers.js';
 import { randomUUID } from 'node:crypto';
 import {
   activityLogs,
@@ -195,7 +196,8 @@ export class DrizzleBillingStore implements BillingStore {
     if (explicitRate && explicitRate > 0) return explicitRate;
     const list = await this.listCurrencies(workspaceId);
     const match = list.find(c => c.code === code.toUpperCase());
-    return match?.exchangeRateMicros ?? 1_000_000;
+    if (!match || match.exchangeRateMicros <= 0) throw new BillingError(400, 'EXCHANGE_RATE_REQUIRED', 'Configure an exchange rate for this currency.');
+    return match.exchangeRateMicros;
   }
 
   private async loadLineItems(workspaceId: string, docType: BillingDocType, docIds: string[]): Promise<Map<string, DocumentLineItemDto[]>> {
@@ -235,12 +237,18 @@ export class DrizzleBillingStore implements BillingStore {
     return map;
   }
 
-  private async replaceLineItems(workspaceId: string, docType: BillingDocType, documentId: string, items: DocumentLineItemDto[]) {
-    await this.db
+  private async replaceLineItems(
+    workspaceId: string,
+    docType: BillingDocType,
+    documentId: string,
+    items: DocumentLineItemDto[],
+    writer: Pick<DbClient, 'delete' | 'insert'> = this.db,
+  ) {
+    await writer
       .delete(documentLineItems)
       .where(and(eq(documentLineItems.workspaceId, workspaceId), eq(documentLineItems.documentType, docType), eq(documentLineItems.documentId, documentId)));
     if (items.length === 0) return;
-    await this.db.insert(documentLineItems).values(
+    await writer.insert(documentLineItems).values(
       items.map(it => ({
         id: it.id,
         workspaceId,
@@ -1027,15 +1035,27 @@ export class DrizzleBillingStore implements BillingStore {
       const unbilledExpenses = await this.db
         .select()
         .from(expenses)
-        .where(and(eq(expenses.workspaceId, workspaceId), inArray(expenses.id, input.importExpenseIds), isNull(expenses.billedInvoiceId)));
+        .where(
+          and(
+            eq(expenses.workspaceId, workspaceId),
+            inArray(expenses.id, input.importExpenseIds),
+            isNull(expenses.billedInvoiceId),
+            eq(expenses.isBillable, true),
+            eq(expenses.customerId, input.customerId),
+            eq(expenses.currency, currency),
+            inArray(expenses.status, ['approved', 'reimbursed']),
+          ),
+        );
+      if (unbilledExpenses.length !== new Set(input.importExpenseIds).size)
+        throw new BillingError(409, 'INVALID_BILLABLE_EXPENSE', 'Choose approved, unbilled expenses for this customer and currency');
       for (const exp of unbilledExpenses) {
         importedExpenseIds.push(exp.id);
         combinedItems.push({
           name: exp.title,
-          description: exp.notes || `Billable expense (${exp.expenseDate})`,
+          description: `Billable expense (${exp.expenseDate})`,
           quantity: 1,
           unit: 'expense',
-          unitPriceMinor: exp.amountMinor,
+          unitPriceMinor: billableExpensePrice(exp.amountMinor, exp.markupBps),
           discountBps: 0,
           taxRateIds: [],
           isOptional: false,
@@ -1146,10 +1166,23 @@ export class DrizzleBillingStore implements BillingStore {
           .where(and(eq(timeEntries.workspaceId, workspaceId), inArray(timeEntries.id, importedTimeEntryIds), isNull(timeEntries.billedInvoiceId)));
       }
       if (importedExpenseIds.length > 0) {
-        await tx
+        const linked = await tx
           .update(expenses)
           .set({ billedInvoiceId: inserted.id, updatedAt: new Date() })
-          .where(and(eq(expenses.workspaceId, workspaceId), inArray(expenses.id, importedExpenseIds), isNull(expenses.billedInvoiceId)));
+          .where(
+            and(
+              eq(expenses.workspaceId, workspaceId),
+              inArray(expenses.id, importedExpenseIds),
+              isNull(expenses.billedInvoiceId),
+              eq(expenses.isBillable, true),
+              eq(expenses.customerId, input.customerId),
+              eq(expenses.currency, currency),
+              inArray(expenses.status, ['approved', 'reimbursed']),
+            ),
+          )
+          .returning({ id: expenses.id });
+        if (linked.length !== importedExpenseIds.length)
+          throw new BillingError(409, 'EXPENSE_LINK_CHANGED', 'One or more expenses were billed or changed during invoicing');
       }
 
       await tx.insert(activityLogs).values({
@@ -1168,6 +1201,17 @@ export class DrizzleBillingStore implements BillingStore {
     return this.mapInvoiceRow(row, lineDtos, customer.companyName);
   }
 
+  private invoiceWriteVersion(workspaceId: string, invoice: InvoiceDto) {
+    return and(
+      eq(invoices.workspaceId, workspaceId),
+      eq(invoices.id, invoice.id),
+      eq(invoices.pdfVersion, invoice.pdfVersion),
+      eq(invoices.status, invoice.status),
+      eq(invoices.amountPaidMinor, invoice.amountPaidMinor),
+      eq(invoices.creditsAppliedMinor, invoice.creditsAppliedMinor),
+    );
+  }
+
   async updateInvoice(workspaceId: string, invoiceId: string, patch: UpdateInvoiceInput): Promise<InvoiceDto | null> {
     const existing = await this.getInvoice(workspaceId, invoiceId);
     if (!existing) return null;
@@ -1175,7 +1219,15 @@ export class DrizzleBillingStore implements BillingStore {
 
     const taxes = await this.listTaxRates(workspaceId);
     const nextCurrency = patch.currency ? patch.currency.toUpperCase() : existing.currency;
-    const nextRate = patch.exchangeRateMicros ?? (patch.currency ? await this.getExchangeRate(workspaceId, nextCurrency) : existing.exchangeRateMicros);
+    const nextRate =
+      patch.exchangeRateMicros ?? (nextCurrency !== existing.currency ? await this.getExchangeRate(workspaceId, nextCurrency) : existing.exchangeRateMicros);
+
+    if (
+      existing.status !== 'draft' &&
+      (nextCurrency !== existing.currency || nextRate !== existing.exchangeRateMicros || (patch.issueDate && patch.issueDate !== existing.issueDate))
+    ) {
+      throw new BillingError(409, 'INVOICE_TERMS_POSTED', 'Currency, exchange rate and issue date are fixed after invoice issuance');
+    }
 
     const itemsInput: DocumentLineItemInput[] = patch.items
       ? patch.items
@@ -1205,70 +1257,89 @@ export class DrizzleBillingStore implements BillingStore {
       idGenerator: () => randomUUID(),
     });
 
-    const balanceDueMinor = Math.max(0, totals.totalMinor - existing.amountPaidMinor - existing.creditsAppliedMinor);
+    const balanceDueMinor = totals.totalMinor - existing.amountPaidMinor - existing.creditsAppliedMinor;
+    if (balanceDueMinor < 0)
+      throw new BillingError(409, 'INVOICE_TOTAL_BELOW_SETTLEMENT', 'Invoice total cannot be less than its recorded payments and credits.');
+    const dueDate = patch.dueDate ?? existing.dueDate;
+    const status =
+      existing.status === 'draft'
+        ? 'draft'
+        : balanceDueMinor === 0
+          ? 'paid'
+          : existing.amountPaidMinor > 0 || existing.creditsAppliedMinor > 0
+            ? 'partially_paid'
+            : dueDate < todayIso()
+              ? 'overdue'
+              : 'sent';
 
-    const [updated] = await this.db
-      .update(invoices)
-      .set({
-        projectId: patch.projectId !== undefined ? patch.projectId : existing.projectId,
-        issueDate: patch.issueDate ?? existing.issueDate,
-        dueDate: patch.dueDate ?? existing.dueDate,
-        currency: nextCurrency,
-        exchangeRateMicros: nextRate,
-        discountType: patch.discountType ?? existing.discountType,
-        discountValue: patch.discountValue ?? existing.discountValue,
-        discountTiming: patch.discountTiming ?? existing.discountTiming,
-        subtotalMinor: totals.subtotalMinor,
-        discountMinor: totals.discountMinor,
-        taxTotalMinor: totals.taxTotalMinor,
-        adjustmentMinor: totals.adjustmentMinor,
-        totalMinor: totals.totalMinor,
-        balanceDueMinor,
-        taxBreakdownJson: totals.taxBreakdown,
-        paymentScheduleJson: patch.paymentSchedule ?? existing.paymentSchedule,
-        notes: patch.notes ?? existing.notes,
-        terms: patch.terms ?? existing.terms,
-        internalNotes: patch.internalNotes ?? existing.internalNotes,
-        templateKey: patch.templateKey ?? existing.templateKey,
-        allowedPaymentMethodsJson: patch.allowedPaymentMethods ?? existing.allowedPaymentMethods,
-        pdfVersion: existing.pdfVersion + 1,
-        pdfCacheKey: null,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(invoices.id, invoiceId), eq(invoices.workspaceId, workspaceId)))
-      .returning();
+    return this.db.transaction(async tx => {
+      const [updated] = await tx
+        .update(invoices)
+        .set({
+          projectId: patch.projectId !== undefined ? patch.projectId : existing.projectId,
+          issueDate: patch.issueDate ?? existing.issueDate,
+          dueDate,
+          status,
+          paidAt: status === 'paid' ? (existing.paidAt ? new Date(existing.paidAt) : new Date()) : null,
+          currency: nextCurrency,
+          exchangeRateMicros: nextRate,
+          discountType: patch.discountType ?? existing.discountType,
+          discountValue: patch.discountValue ?? existing.discountValue,
+          discountTiming: patch.discountTiming ?? existing.discountTiming,
+          subtotalMinor: totals.subtotalMinor,
+          discountMinor: totals.discountMinor,
+          taxTotalMinor: totals.taxTotalMinor,
+          adjustmentMinor: totals.adjustmentMinor,
+          totalMinor: totals.totalMinor,
+          balanceDueMinor,
+          taxBreakdownJson: totals.taxBreakdown,
+          paymentScheduleJson: patch.paymentSchedule ?? existing.paymentSchedule,
+          notes: patch.notes ?? existing.notes,
+          terms: patch.terms ?? existing.terms,
+          internalNotes: patch.internalNotes ?? existing.internalNotes,
+          templateKey: patch.templateKey ?? existing.templateKey,
+          allowedPaymentMethodsJson: patch.allowedPaymentMethods ?? existing.allowedPaymentMethods,
+          pdfVersion: existing.pdfVersion + 1,
+          pdfCacheKey: null,
+          updatedAt: new Date(),
+        })
+        .where(this.invoiceWriteVersion(workspaceId, existing))
+        .returning();
 
-    if (!updated) return null;
-    await this.replaceLineItems(workspaceId, 'invoice', invoiceId, lineDtos);
-    return this.mapInvoiceRow(updated, lineDtos, existing.customerName);
+      if (!updated) throw new BillingError(409, 'INVOICE_CHANGED', 'Invoice changed during this operation. Refresh it and retry.');
+      await this.replaceLineItems(workspaceId, 'invoice', invoiceId, lineDtos, tx);
+      return this.mapInvoiceRow(updated, lineDtos, existing.customerName);
+    });
   }
 
   async sendInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null> {
     const existing = await this.getInvoice(workspaceId, invoiceId);
     if (!existing) return null;
     if (existing.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Cannot send a void invoice');
-    const [updated] = await this.db
-      .update(invoices)
-      .set({
-        status: existing.status === 'draft' ? 'sent' : existing.status,
-        sentAt: existing.sentAt ? new Date(existing.sentAt) : new Date(),
-        pdfVersion: existing.pdfVersion + 1,
-        pdfCacheKey: null,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(invoices.id, invoiceId), eq(invoices.workspaceId, workspaceId)))
-      .returning();
-    if (!updated) return null;
-    await this.db.insert(activityLogs).values({
-      workspaceId,
-      actorId,
-      actorType: actorId ? 'user' : 'system',
-      verb: 'sent invoice',
-      entityType: 'invoice',
-      entityId: invoiceId,
-      metadataJson: { name: existing.invoiceNumber },
+    return this.db.transaction(async tx => {
+      const [updated] = await tx
+        .update(invoices)
+        .set({
+          status: existing.status === 'draft' ? 'sent' : existing.status,
+          sentAt: existing.sentAt ? new Date(existing.sentAt) : new Date(),
+          pdfVersion: existing.pdfVersion + 1,
+          pdfCacheKey: null,
+          updatedAt: new Date(),
+        })
+        .where(this.invoiceWriteVersion(workspaceId, existing))
+        .returning();
+      if (!updated) throw new BillingError(409, 'INVOICE_CHANGED', 'Invoice changed during this operation. Refresh it and retry.');
+      await tx.insert(activityLogs).values({
+        workspaceId,
+        actorId,
+        actorType: actorId ? 'user' : 'system',
+        verb: 'sent invoice',
+        entityType: 'invoice',
+        entityId: invoiceId,
+        metadataJson: { name: existing.invoiceNumber },
+      });
+      return this.mapInvoiceRow(updated, existing.items, existing.customerName);
     });
-    return this.mapInvoiceRow(updated, existing.items, existing.customerName);
   }
 
   async voidInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null> {
@@ -1277,22 +1348,24 @@ export class DrizzleBillingStore implements BillingStore {
     if (existing.amountPaidMinor > 0 || existing.creditsAppliedMinor > 0) {
       throw new BillingError(400, 'INVOICE_HAS_PAYMENTS', 'Cannot void an invoice with payments or credits applied');
     }
-    const [updated] = await this.db
-      .update(invoices)
-      .set({ status: 'void', balanceDueMinor: 0, voidedAt: new Date(), pdfVersion: existing.pdfVersion + 1, pdfCacheKey: null, updatedAt: new Date() })
-      .where(and(eq(invoices.id, invoiceId), eq(invoices.workspaceId, workspaceId)))
-      .returning();
-    if (!updated) return null;
-    await this.db.insert(activityLogs).values({
-      workspaceId,
-      actorId,
-      actorType: actorId ? 'user' : 'system',
-      verb: 'voided invoice',
-      entityType: 'invoice',
-      entityId: invoiceId,
-      metadataJson: { name: existing.invoiceNumber },
+    return this.db.transaction(async tx => {
+      const [updated] = await tx
+        .update(invoices)
+        .set({ status: 'void', balanceDueMinor: 0, voidedAt: new Date(), pdfVersion: existing.pdfVersion + 1, pdfCacheKey: null, updatedAt: new Date() })
+        .where(this.invoiceWriteVersion(workspaceId, existing))
+        .returning();
+      if (!updated) throw new BillingError(409, 'INVOICE_CHANGED', 'Invoice changed during this operation. Refresh it and retry.');
+      await tx.insert(activityLogs).values({
+        workspaceId,
+        actorId,
+        actorType: actorId ? 'user' : 'system',
+        verb: 'voided invoice',
+        entityType: 'invoice',
+        entityId: invoiceId,
+        metadataJson: { name: existing.invoiceNumber },
+      });
+      return this.mapInvoiceRow(updated, existing.items, existing.customerName);
     });
-    return this.mapInvoiceRow(updated, existing.items, existing.customerName);
   }
 
   async duplicateInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null> {
@@ -1549,7 +1622,7 @@ export class DrizzleBillingStore implements BillingStore {
       });
 
     const unbilledExp = custExpenses
-      .filter(exp => exp.isBillable && !exp.billedInvoiceId && exp.status !== 'rejected')
+      .filter(exp => exp.isBillable && !exp.billedInvoiceId && (exp.status === 'approved' || exp.status === 'reimbursed'))
       .map(exp => ({
         id: exp.id,
         projectId: exp.projectId,
@@ -1558,7 +1631,7 @@ export class DrizzleBillingStore implements BillingStore {
         notes: exp.notes,
         expenseDate: exp.expenseDate,
         amountMinor: exp.amountMinor,
-        billableAmountMinor: exp.amountMinor,
+        billableAmountMinor: billableExpensePrice(exp.amountMinor, exp.markupBps),
         markupPct: Math.round((exp.markupBps ?? 0) / 100),
         currency: exp.currency || boot.workspace.defaultCurrency,
       }));
@@ -1675,10 +1748,14 @@ export class DrizzleBillingStore implements BillingStore {
       if (row.balanceDueMinor <= 0) continue;
       const daysOverdue = Math.max(1, daysBetweenIso(row.dueDate, today));
       if (row.status !== 'overdue') {
-        await this.db
+        const [changed] = await this.db
           .update(invoices)
           .set({ status: 'overdue', pdfVersion: row.pdfVersion + 1, pdfCacheKey: null, updatedAt: new Date() })
-          .where(eq(invoices.id, row.id));
+          .where(
+            and(eq(invoices.id, row.id), eq(invoices.workspaceId, row.workspaceId), eq(invoices.status, row.status), eq(invoices.pdfVersion, row.pdfVersion)),
+          )
+          .returning({ id: invoices.id });
+        if (!changed) continue;
         const dto = await this.getInvoice(row.workspaceId, row.id);
         if (dto) flagged.push(dto);
       }
@@ -2387,6 +2464,17 @@ export class DrizzleBillingStore implements BillingStore {
     return hydrated[0]!;
   }
 
+  private creditNoteWriteVersion(workspaceId: string, creditNote: CreditNoteDto) {
+    return and(
+      eq(creditNotes.workspaceId, workspaceId),
+      eq(creditNotes.id, creditNote.id),
+      eq(creditNotes.pdfVersion, creditNote.pdfVersion),
+      eq(creditNotes.status, creditNote.status),
+      eq(creditNotes.creditsAppliedMinor, creditNote.creditsAppliedMinor),
+      eq(creditNotes.refundedMinor, creditNote.refundedMinor),
+    );
+  }
+
   async updateCreditNote(workspaceId: string, creditNoteId: string, _actorId: string | null, input: UpdateCreditNoteInput): Promise<CreditNoteDto | null> {
     const existing = await this.getCreditNote(workspaceId, creditNoteId);
     if (!existing) return null;
@@ -2394,10 +2482,19 @@ export class DrizzleBillingStore implements BillingStore {
       throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot edit a credit note that is void, closed, or already has allocations/refunds');
     }
 
+    if (existing.status === 'open' && input.status === 'draft') {
+      throw new BillingError(409, 'CREDIT_NOTE_ALREADY_ISSUED', 'An issued credit note cannot return to draft.');
+    }
     const currency = (input.currency || existing.currency).toUpperCase();
     const exchangeRateMicros =
       input.exchangeRateMicros ?? (currency === existing.currency ? existing.exchangeRateMicros : await this.getExchangeRate(workspaceId, currency));
     const taxes = await this.listTaxRates(workspaceId);
+    if (
+      existing.status !== 'draft' &&
+      (currency !== existing.currency || exchangeRateMicros !== existing.exchangeRateMicros || (input.issueDate && input.issueDate !== existing.issueDate))
+    ) {
+      throw new BillingError(409, 'CREDIT_TERMS_POSTED', 'Currency, exchange rate and issue date are fixed after credit note issuance');
+    }
     const rawItems: DocumentLineItemInput[] =
       input.items ??
       existing.items.map(it => ({
@@ -2425,34 +2522,38 @@ export class DrizzleBillingStore implements BillingStore {
     });
 
     const nextStatus = input.status ?? existing.status;
-    await this.db
-      .update(creditNotes)
-      .set({
-        issueDate: input.issueDate ?? existing.issueDate,
-        currency,
-        exchangeRateMicros,
-        status: nextStatus === 'draft' || nextStatus === 'open' ? nextStatus : existing.status,
-        subtotalMinor: totals.subtotalMinor,
-        discountType: input.discountType ?? existing.discountType,
-        discountValue: input.discountValue ?? existing.discountValue,
-        discountTiming: input.discountTiming ?? existing.discountTiming,
-        discountMinor: totals.discountMinor,
-        taxTotalMinor: totals.taxTotalMinor,
-        adjustmentMinor: totals.adjustmentMinor,
-        totalMinor: totals.totalMinor,
-        remainingMinor: totals.totalMinor,
-        taxBreakdownJson: totals.taxBreakdown,
-        reason: input.reason ?? existing.reason,
-        notes: input.notes ?? existing.notes,
-        terms: input.terms ?? existing.terms,
-        templateKey: input.templateKey ?? existing.templateKey,
-        pdfVersion: existing.pdfVersion + 1,
-        pdfCacheKey: null,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(creditNotes.id, creditNoteId), eq(creditNotes.workspaceId, workspaceId)));
+    await this.db.transaction(async tx => {
+      const [updated] = await tx
+        .update(creditNotes)
+        .set({
+          issueDate: input.issueDate ?? existing.issueDate,
+          currency,
+          exchangeRateMicros,
+          status: nextStatus === 'draft' || nextStatus === 'open' ? nextStatus : existing.status,
+          subtotalMinor: totals.subtotalMinor,
+          discountType: input.discountType ?? existing.discountType,
+          discountValue: input.discountValue ?? existing.discountValue,
+          discountTiming: input.discountTiming ?? existing.discountTiming,
+          discountMinor: totals.discountMinor,
+          taxTotalMinor: totals.taxTotalMinor,
+          adjustmentMinor: totals.adjustmentMinor,
+          totalMinor: totals.totalMinor,
+          remainingMinor: totals.totalMinor,
+          taxBreakdownJson: totals.taxBreakdown,
+          reason: input.reason ?? existing.reason,
+          notes: input.notes ?? existing.notes,
+          terms: input.terms ?? existing.terms,
+          templateKey: input.templateKey ?? existing.templateKey,
+          pdfVersion: existing.pdfVersion + 1,
+          pdfCacheKey: null,
+          updatedAt: new Date(),
+        })
+        .where(this.creditNoteWriteVersion(workspaceId, existing))
+        .returning({ id: creditNotes.id });
+      if (!updated) throw new BillingError(409, 'CREDIT_NOTE_CHANGED', 'Credit note changed during this operation. Refresh it and retry.');
 
-    await this.replaceLineItems(workspaceId, 'credit_note', creditNoteId, lineDtos);
+      await this.replaceLineItems(workspaceId, 'credit_note', creditNoteId, lineDtos, tx);
+    });
     return this.getCreditNote(workspaceId, creditNoteId);
   }
 
@@ -2462,10 +2563,12 @@ export class DrizzleBillingStore implements BillingStore {
     if (existing.creditsAppliedMinor > 0 || existing.refundedMinor > 0) {
       throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot void a credit note with allocations or refunds');
     }
-    await this.db
+    const [updated] = await this.db
       .update(creditNotes)
       .set({ status: 'void', remainingMinor: 0, pdfVersion: existing.pdfVersion + 1, pdfCacheKey: null, updatedAt: new Date() })
-      .where(and(eq(creditNotes.id, creditNoteId), eq(creditNotes.workspaceId, workspaceId)));
+      .where(this.creditNoteWriteVersion(workspaceId, existing))
+      .returning({ id: creditNotes.id });
+    if (!updated) throw new BillingError(409, 'CREDIT_NOTE_CHANGED', 'Credit note changed during this operation. Refresh it and retry.');
     return this.getCreditNote(workspaceId, creditNoteId);
   }
 
@@ -2473,7 +2576,7 @@ export class DrizzleBillingStore implements BillingStore {
     workspaceId: string,
     creditNoteId: string,
     actorId: string | null,
-    input: { invoiceId: string; amountMinor: number; notes?: string },
+    input: { invoiceId: string; amountMinor: number; notes?: string; historicalImport?: boolean },
   ): Promise<{ creditNote: CreditNoteDto; invoice: InvoiceDto; allocation: CreditAllocationDto }> {
     const allocRow = await this.db.transaction(async tx => {
       const [cn] = await tx
@@ -2492,10 +2595,15 @@ export class DrizzleBillingStore implements BillingStore {
         .limit(1);
       if (!inv) throw new BillingError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
 
-      if (cn.status === 'void' || cn.status === 'closed') throw new BillingError(400, 'CREDIT_NOTE_UNAVAILABLE', 'Credit note has no available credit');
-      if (inv.status === 'void' || inv.status === 'paid') throw new BillingError(400, 'INVOICE_NOT_PAYABLE', 'Cannot apply credit to a paid or void invoice');
+      if (cn.status === 'void' || cn.status === 'closed' || (!input.historicalImport && cn.status === 'draft'))
+        throw new BillingError(400, 'CREDIT_NOTE_UNAVAILABLE', 'Credit note has no available credit');
+      if (inv.status === 'void' || inv.status === 'paid' || (!input.historicalImport && inv.status === 'draft'))
+        throw new BillingError(400, 'INVOICE_NOT_PAYABLE', 'Cannot apply credit to a paid or void invoice');
       if (cn.customerId !== inv.customerId) throw new BillingError(400, 'CUSTOMER_MISMATCH', 'Credit note and invoice must belong to the same customer');
       if (cn.currency !== inv.currency) throw new BillingError(400, 'CURRENCY_MISMATCH', 'Credit note and invoice currencies must match');
+      if (!input.historicalImport && cn.exchangeRateMicros !== inv.exchangeRateMicros) {
+        throw new BillingError(409, 'EXCHANGE_RATE_MISMATCH', 'The invoice and credit note have different booked exchange rates');
+      }
       if (input.amountMinor <= 0 || input.amountMinor > cn.remainingMinor) {
         throw new BillingError(400, 'EXCEEDS_CREDIT_BALANCE', 'Allocation exceeds credit note remaining balance');
       }
@@ -2512,6 +2620,7 @@ export class DrizzleBillingStore implements BillingStore {
           amountMinor: input.amountMinor,
           notes: input.notes ?? '',
           allocatedById: actorId,
+          historicalImport: Boolean(input.historicalImport),
         })
         .returning();
 
@@ -2577,7 +2686,8 @@ export class DrizzleBillingStore implements BillingStore {
         .for('update')
         .limit(1);
       if (!cn) throw new BillingError(404, 'CREDIT_NOTE_NOT_FOUND', 'Credit note not found');
-      if (cn.status === 'void' || cn.status === 'closed') throw new BillingError(400, 'CREDIT_NOTE_UNAVAILABLE', 'Credit note cannot be refunded');
+      if (cn.status === 'void' || cn.status === 'closed' || cn.status === 'draft')
+        throw new BillingError(400, 'CREDIT_NOTE_UNAVAILABLE', 'Credit note cannot be refunded');
       if (input.amountMinor <= 0 || input.amountMinor > cn.remainingMinor) {
         throw new BillingError(400, 'EXCEEDS_CREDIT_BALANCE', 'Refund exceeds remaining credit balance');
       }
@@ -2663,11 +2773,11 @@ export class DrizzleBillingStore implements BillingStore {
       await this.db
         .update(invoices)
         .set({
-          viewCount: row.viewCount + 1,
-          viewedAt: row.viewedAt ?? new Date(),
-          ...(row.status === 'sent' ? { status: 'viewed' } : {}),
+          viewCount: sql`${invoices.viewCount} + 1`,
+          viewedAt: sql`coalesce(${invoices.viewedAt}, now())`,
+          status: sql`case when ${invoices.status} = 'sent' then 'viewed' else ${invoices.status} end`,
         })
-        .where(eq(invoices.id, row.id));
+        .where(and(eq(invoices.id, row.id), eq(invoices.workspaceId, row.workspaceId)));
       if (firstView) {
         await this.notifyWorkspaceStaff(
           row.workspaceId,
@@ -3157,43 +3267,48 @@ export class DrizzleBillingStore implements BillingStore {
     if (!existing) throw new BillingError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
     if (existing.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Cannot apply payment to void invoice');
 
-    const nextPaid = Math.max(0, existing.amountPaidMinor + deltaAmountPaidMinor);
+    const nextPaid = existing.amountPaidMinor + deltaAmountPaidMinor;
+    if (!Number.isSafeInteger(nextPaid) || nextPaid < 0 || (deltaAmountPaidMinor > 0 && deltaAmountPaidMinor > existing.balanceDueMinor)) {
+      throw new BillingError(409, 'INVOICE_PAYMENT_AMOUNT_INVALID', 'Payment is outside the current invoice balance.');
+    }
     const nextBalance = Math.max(0, existing.totalMinor - nextPaid - existing.creditsAppliedMinor);
     const nextStatus: InvoiceStatus =
       nextBalance === 0 ? 'paid' : nextPaid > 0 || existing.creditsAppliedMinor > 0 ? 'partially_paid' : existing.dueDate < todayIso() ? 'overdue' : 'sent';
     const nextPaidAt = nextBalance === 0 ? (opts?.paidAt ?? (existing.paidAt ? new Date(existing.paidAt) : new Date())) : null;
 
-    await this.db
-      .update(invoices)
-      .set({
-        amountPaidMinor: nextPaid,
-        balanceDueMinor: nextBalance,
-        status: nextStatus,
-        paidAt: nextPaidAt,
-        pdfVersion: existing.pdfVersion + 1,
-        pdfCacheKey: null,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(invoices.id, invoiceId), eq(invoices.workspaceId, workspaceId)));
+    return this.db.transaction(async tx => {
+      const [written] = await tx
+        .update(invoices)
+        .set({
+          amountPaidMinor: nextPaid,
+          balanceDueMinor: nextBalance,
+          status: nextStatus,
+          paidAt: nextPaidAt,
+          pdfVersion: existing.pdfVersion + 1,
+          pdfCacheKey: null,
+          updatedAt: new Date(),
+        })
+        .where(this.invoiceWriteVersion(workspaceId, existing))
+        .returning();
+      if (!written) throw new BillingError(409, 'INVOICE_CHANGED', 'Invoice changed during this operation. Refresh it and retry.');
 
-    await this.db.insert(activityLogs).values({
-      workspaceId,
-      actorId: opts?.actorId ?? null,
-      actorType: opts?.actorId ? 'user' : 'system',
-      verb: opts?.activityVerb ?? (deltaAmountPaidMinor >= 0 ? 'recorded payment on invoice' : 'refunded payment on invoice'),
-      entityType: 'invoice',
-      entityId: invoiceId,
-      metadataJson: {
-        name: existing.invoiceNumber,
-        deltaAmountPaidMinor,
-        nextStatus,
-        balanceDueMinor: nextBalance,
-        ...(opts?.metadata ?? {}),
-      },
+      await tx.insert(activityLogs).values({
+        workspaceId,
+        actorId: opts?.actorId ?? null,
+        actorType: opts?.actorId ? 'user' : 'system',
+        verb: opts?.activityVerb ?? (deltaAmountPaidMinor >= 0 ? 'recorded payment on invoice' : 'refunded payment on invoice'),
+        entityType: 'invoice',
+        entityId: invoiceId,
+        metadataJson: {
+          name: existing.invoiceNumber,
+          deltaAmountPaidMinor,
+          nextStatus,
+          balanceDueMinor: nextBalance,
+          ...(opts?.metadata ?? {}),
+        },
+      });
+
+      return this.mapInvoiceRow(written, existing.items, existing.customerName);
     });
-
-    const updated = await this.getInvoice(workspaceId, invoiceId);
-    if (!updated) throw new BillingError(500, 'INVOICE_UPDATE_FAILED', 'Failed to reload updated invoice');
-    return updated;
   }
 }

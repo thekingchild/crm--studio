@@ -12,6 +12,7 @@ export const paymentGatewayConfigs = pgTable(
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     provider: text('provider').notNull(), // paystack | flutterwave
     enabled: boolean('enabled').default(false).notNull(),
+    ownerConfirmed: boolean('owner_confirmed').default(false).notNull(),
     mode: text('mode').default('test').notNull(), // test | live
     displayName: text('display_name').notNull(),
     publicKey: text('public_key').default('').notNull(),

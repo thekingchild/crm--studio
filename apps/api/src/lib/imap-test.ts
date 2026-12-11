@@ -52,8 +52,9 @@ export async function testImapConnection(cfg: ImapTestConfig, timeoutMs = 10_000
     return { ok: false, message: 'IMAP password is required (save password or enter one to test).', latencyMs: 0 };
   }
 
+  let address: string;
   try {
-    await assertSafeHost(host);
+    address = await assertSafeHost(host);
   } catch (err) {
     return {
       ok: false,
@@ -65,7 +66,7 @@ export async function testImapConnection(cfg: ImapTestConfig, timeoutMs = 10_000
   return new Promise<ImapTestResult>(resolve => {
     let settled = false;
     let buffer = '';
-    let step: 'greeting' | 'login' | 'select' | 'logout' = 'greeting';
+    let step: 'greeting' | 'starttls' | 'login' | 'select' | 'logout' = 'greeting';
     let mailboxMessages: number | undefined;
 
     const finish = (res: ImapTestResult) => {
@@ -80,7 +81,17 @@ export async function testImapConnection(cfg: ImapTestConfig, timeoutMs = 10_000
       resolve(res);
     };
 
-    const socket: net.Socket = cfg.secure ? tls.connect({ host, port, servername: host, rejectUnauthorized: true }) : net.connect({ host, port });
+    const tlsOptions = {
+      servername: net.isIP(host) ? undefined : host,
+      rejectUnauthorized: true,
+      checkServerIdentity: (_name: string, cert: tls.PeerCertificate) => tls.checkServerIdentity(host, cert),
+    };
+    let socket: net.Socket = cfg.secure ? tls.connect({ host: address, port, ...tlsOptions }) : net.connect({ host: address, port });
+
+    const login = () => {
+      step = 'login';
+      socket.write(`A1 LOGIN ${quoteImapString(cfg.user.trim())} ${quoteImapString(cfg.password)}\r\n`);
+    };
 
     const timer = setTimeout(() => {
       finish({
@@ -90,25 +101,27 @@ export async function testImapConnection(cfg: ImapTestConfig, timeoutMs = 10_000
       });
     }, timeoutMs);
 
-    socket.on('error', err => {
-      finish({
-        ok: false,
-        message: `IMAP connection error: ${err.message}`,
-        latencyMs: Date.now() - start,
-      });
-    });
-
-    socket.on('close', () => {
-      if (!settled) {
+    const monitor = (connection: net.Socket) => {
+      connection.on('error', err => {
         finish({
           ok: false,
-          message: 'IMAP server closed the connection unexpectedly.',
+          message: `IMAP connection error: ${err.message}`,
           latencyMs: Date.now() - start,
         });
-      }
-    });
+      });
 
-    socket.on('data', chunk => {
+      connection.on('close', () => {
+        if (!settled) {
+          finish({
+            ok: false,
+            message: 'IMAP server closed the connection unexpectedly.',
+            latencyMs: Date.now() - start,
+          });
+        }
+      });
+    };
+
+    const onData = (chunk: Buffer) => {
       buffer += chunk.toString('utf8');
       if (buffer.length > MAX_IMAP_BUFFER_BYTES) {
         finish({
@@ -125,10 +138,31 @@ export async function testImapConnection(cfg: ImapTestConfig, timeoutMs = 10_000
         if (!line) continue;
         if (step === 'greeting') {
           if (line.startsWith('* OK') || line.startsWith('* PREAUTH')) {
-            step = 'login';
-            socket.write(`A1 LOGIN ${quoteImapString(cfg.user.trim())} ${quoteImapString(cfg.password)}\r\n`);
+            if (cfg.secure) {
+              login();
+            } else {
+              step = 'starttls';
+              socket.write('A0 STARTTLS\r\n');
+            }
           } else if (line.startsWith('* BYE') || line.startsWith('* NO')) {
             finish({ ok: false, message: `Server rejected connection: ${line}`, latencyMs: Date.now() - start });
+            return;
+          }
+        } else if (step === 'starttls') {
+          if (/^A0 OK(?: |$)/i.test(line)) {
+            socket.off('data', onData);
+            buffer = '';
+            const secured = tls.connect({ socket, ...tlsOptions });
+            socket = secured;
+            monitor(secured);
+            secured.once('secureConnect', () => {
+              secured.on('data', onData);
+              login();
+            });
+            return;
+          }
+          if (/^A0 (?:NO|BAD)(?: |$)/i.test(line)) {
+            finish({ ok: false, message: 'The IMAP server did not accept STARTTLS.', latencyMs: Date.now() - start });
             return;
           }
         } else if (step === 'login') {
@@ -138,7 +172,7 @@ export async function testImapConnection(cfg: ImapTestConfig, timeoutMs = 10_000
           } else if (line.startsWith('A1 NO') || line.startsWith('A1 BAD')) {
             finish({
               ok: false,
-              message: `Authentication failed for ${cfg.user}: ${line.replace(/^A1\s+(NO|BAD)\s*/i, '')}`,
+              message: `Authentication failed for ${cfg.user}.`,
               latencyMs: Date.now() - start,
             });
             return;
@@ -168,6 +202,8 @@ export async function testImapConnection(cfg: ImapTestConfig, timeoutMs = 10_000
           }
         }
       }
-    });
+    };
+    monitor(socket);
+    socket.on('data', onData);
   });
 }

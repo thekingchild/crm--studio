@@ -13,6 +13,7 @@ import {
   upsertNotificationTemplateSchema,
   upsertWhatsappConfigSchema,
   whatsappMappingPreviewSchema,
+  whatsappMetaIdPattern,
   type NotificationChannel,
   type NotificationDeliveryStatus,
   type NotificationEventType,
@@ -86,6 +87,36 @@ export function createInternalNotificationRoutes(notificationService: Notificati
       return handleNotifError(c, err);
     }
   });
+  router.post('/internal/notifications/invoice/send', async c => {
+    const timestamp = c.req.header('x-crm-worker-ts') ?? '';
+    const signature = c.req.header('x-crm-worker-sig') ?? '';
+    if (!/^\d{13}$/.test(timestamp) || Math.abs(Date.now() - Number(timestamp)) > 5 * 60_000 || !/^[a-f0-9]{64}$/.test(signature)) {
+      return c.json({ error: 'Invalid worker signature' }, 401);
+    }
+    const body = await c.req.text();
+    const expected = createHmac('sha256', encryptionKey).update(`scheduled-invoice-delivery:${timestamp}:${body}`).digest();
+    if (!timingSafeEqual(expected, Buffer.from(signature, 'hex'))) return c.json({ error: 'Invalid worker signature' }, 401);
+    let data: unknown;
+    try {
+      data = JSON.parse(body);
+    } catch {
+      return c.json({ error: 'Invalid scheduled invoice notification job' }, 400);
+    }
+    const input = z
+      .object({
+        workspaceId: z.uuid(),
+        invoiceId: z.uuid(),
+        eventType: z.enum(['invoice.sent', 'invoice.overdue']),
+        channels: z.array(z.enum(NOTIFICATION_CHANNELS)).min(1).max(2),
+        daysOverdue: z.number().int().min(0).optional(),
+      })
+      .safeParse(data);
+    if (!input.success) return c.json({ error: 'Invalid scheduled invoice notification job' }, 400);
+    const { workspaceId, invoiceId, ...options } = input.data;
+    const deliveries = await notificationService.notifyInvoice(workspaceId, invoiceId, options);
+    return c.json({ statuses: deliveries.map(delivery => delivery.status) });
+  });
+
   return router;
 }
 
@@ -103,7 +134,10 @@ export function createNotificationRoutes(authService: AuthService, notificationS
   router.put('/notifications/email-config', requirePermission('workspace:manage'), async c => {
     const parsed = upsertEmailProviderConfigSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid email provider config' }, 400);
-    const { workspace } = c.get('auth');
+    const { workspace, user } = c.get('auth');
+    if (user.role.key !== 'owner' || c.get('actorType') !== 'user') {
+      return c.json({ error: 'Only the workspace owner can change the email provider.', code: 'FORBIDDEN' }, 403);
+    }
     const config = await notificationService.saveEmailConfig(workspace.id, parsed.data);
     return c.json({ config });
   });
@@ -144,6 +178,17 @@ export function createNotificationRoutes(authService: AuthService, notificationS
       return c.json(await notificationService.listWhatsappCatalog(workspace.id, after));
     } catch (err) {
       return handleNotifError(c, err);
+    }
+  });
+
+  router.post('/notifications/whatsapp-templates/document-defaults', requirePermission('workspace:manage'), async c => {
+    const parsed = z.object({ wabaId: z.string().regex(whatsappMetaIdPattern), confirm: z.literal(true) }).safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Confirm the intended WhatsApp Business Account' }, 400);
+    try {
+      const { workspace } = c.get('auth');
+      return c.json({ results: await notificationService.provisionWhatsappDocumentTemplates(workspace.id, parsed.data.wabaId) });
+    } catch (error) {
+      return handleNotifError(c, error);
     }
   });
 
@@ -320,7 +365,7 @@ export function createNotificationRoutes(authService: AuthService, notificationS
     return c.json({ logs }, 201);
   });
 
-  router.post('/notifications/dispatch/payment/:id', requirePermission('payments:read'), async c => {
+  router.post('/notifications/dispatch/payment/:id', requirePermission('payments:write'), async c => {
     const parsed = dispatchDocumentNotificationSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid dispatch options' }, 400);
     const { workspace } = c.get('auth');

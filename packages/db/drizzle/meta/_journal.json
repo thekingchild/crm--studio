@@ -120,6 +120,69 @@
       "when": 1796977690311,
       "tag": "0016_last_jackpot",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797006525433,
+      "tag": "0017_supplementary_accounting",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797006597144,
+      "tag": "0018_supplementary_source_markers",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797006813715,
+      "tag": "0019_supplementary_approval_and_consent",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797007686753,
+      "tag": "0020_vendor_bill_payments",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797007687753,
+      "tag": "0021_unapplied_gateway_capture",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797015268907,
+      "tag": "0022_futuristic_robin_chapel",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797021753128,
+      "tag": "0023_supplementary_posting_integrity",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797023424531,
+      "tag": "0024_ledger_recognition_dates",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797024488009,
+      "tag": "0025_confirm_payment_gateway_credentials",
+      "breakpoints": true
     }
   ]
 }

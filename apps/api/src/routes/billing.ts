@@ -758,6 +758,9 @@ export function createBillingRoutes(
     try {
       const { user, workspace } = c.get('auth');
       const body = createInvoiceSchema.parse(await c.req.json());
+      if (body.importExpenseIds.length && user.role.key !== 'owner' && !hasPermission(user.role.permissions, 'expenses:read')) {
+        return c.json({ error: 'Permission to read expenses is required for rebilling' }, 403);
+      }
       const invoice = await billingStore.createInvoice(workspace.id, user.id, body);
       await webhookDispatcher?.emit(workspace.id, 'invoice.created', {
         invoiceId: invoice.id,
@@ -824,8 +827,10 @@ export function createBillingRoutes(
               result.failed.push({ id, error: 'Invoice not found' });
               continue;
             }
-            if (notificationService) await notificationService.notifyInvoice(workspace.id, inv.id);
-            result.succeededIds.push(id);
+            const deliveries = await notificationService?.notifyInvoice(workspace.id, inv.id);
+            const failed = deliveries?.find(log => log.status === 'failed' || log.status === 'uncertain');
+            if (failed) result.failed.push({ id, error: failed.errorMessage || 'Invoice delivery failed' });
+            else result.succeededIds.push(id);
           } else if (body.action === 'remind') {
             const inv = await billingStore.getInvoice(workspace.id, id);
             if (!inv) {
@@ -858,6 +863,12 @@ export function createBillingRoutes(
     }
   });
 
+  router.get('/invoices/:id/send-preview', requirePermission('invoices:send'), async c => {
+    const { workspace } = c.get('auth');
+    const preview = await notificationService?.previewInvoiceEmail(workspace.id, c.req.param('id'));
+    return preview ? c.json(preview) : c.json({ error: 'Invoice email preview not found' }, 404);
+  });
+
   router.post('/invoices/:id/send', requirePermission('invoices:send'), async c => {
     try {
       const { user, workspace } = c.get('auth');
@@ -876,7 +887,7 @@ export function createBillingRoutes(
             recipientPhone: sendOpts.recipientPhone || undefined,
             subject: sendOpts.subject || undefined,
             customMessage: sendOpts.customMessage || undefined,
-            attachPdf: sendOpts.attachPdf,
+            attachPdf: typeof rawBody?.attachPdf === 'boolean' ? sendOpts.attachPdf : undefined,
           })
         : [];
       await webhookDispatcher?.emit(workspace.id, 'invoice.sent', {
@@ -971,14 +982,14 @@ export function createBillingRoutes(
   });
 
   router.get('/billing/unbilled', requirePermission('invoices:read'), async c => {
-    const { workspace } = c.get('auth');
+    const { workspace, user } = c.get('auth');
     const customerId = c.req.query('customerId')?.trim();
     if (!customerId) return c.json({ error: 'customerId query parameter is required' }, 400);
     if (!UUID_RE.test(customerId)) return c.json({ error: 'Invalid customerId' }, 400);
     const projectId = c.req.query('projectId')?.trim() || undefined;
     if (projectId && !UUID_RE.test(projectId)) return c.json({ error: 'Invalid projectId' }, 400);
     const unbilled = await billingStore.listUnbilledItemsForCustomer(workspace.id, customerId, projectId);
-    return c.json(unbilled);
+    return c.json(user.role.key === 'owner' || hasPermission(user.role.permissions, 'expenses:read') ? unbilled : { ...unbilled, expenses: [] });
   });
 
   router.post('/billing/recurring/run-due', requirePermission('invoices:write'), async c => {

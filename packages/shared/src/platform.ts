@@ -113,7 +113,12 @@ export const WEBHOOK_EVENT_GROUPS: Array<{ group: string; events: WebhookEventTy
 export const BACKUP_FREQUENCIES = ['hourly', 'daily', 'weekly', 'monthly'] as const;
 export type BackupFrequency = (typeof BACKUP_FREQUENCIES)[number];
 
+export const BACKUP_DESTINATIONS = ['default', 'local', 's3'] as const;
+export type BackupDestination = (typeof BACKUP_DESTINATIONS)[number];
+export const MAX_PORTABLE_BACKUP_FILE_MIB = 64;
+
 export const updateBackupSettingsSchema = z.object({
+  destination: z.enum(BACKUP_DESTINATIONS).optional(),
   enabled: z.boolean(),
   frequency: z.enum(BACKUP_FREQUENCIES).default('daily'),
   hourUtc: z.coerce.number().int().min(0).max(23).default(2),
@@ -127,6 +132,8 @@ export const updateBackupSettingsSchema = z.object({
 });
 
 export interface BackupSettingsDto {
+  destination?: BackupDestination;
+  s3Available?: boolean;
   enabled: boolean;
   frequency: BackupFrequency;
   hourUtc: number;
@@ -147,7 +154,7 @@ export interface BackupRunDto {
   id: string;
   workspaceId: string;
   trigger: 'manual' | 'scheduled';
-  status: 'running' | 'completed' | 'failed';
+  status: 'running' | 'completed' | 'failed' | 'deleting';
   fileName: string;
   storageKey: string;
   sizeBytes: number;

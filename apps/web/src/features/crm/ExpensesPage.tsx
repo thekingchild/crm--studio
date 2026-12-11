@@ -39,6 +39,7 @@ const PAYMENT_LABELS: Record<string, string> = {
   mobile_money: 'Mobile Money',
   cheque: 'Cheque',
   other: 'Other',
+  accounts_payable: 'Vendor bill (pay later)',
 };
 
 interface ExpenseFormState {
@@ -53,6 +54,7 @@ interface ExpenseFormState {
   taxRatePct: string;
   taxInclusive: boolean;
   expenseDate: string;
+  dueOn: string;
   paymentMode: string;
   reference: string;
   status: ExpenseStatus;
@@ -77,6 +79,7 @@ function makeEmptyForm(defaultCurrency: string): ExpenseFormState {
     taxRatePct: '0',
     taxInclusive: false,
     expenseDate: new Date().toISOString().slice(0, 10),
+    dueOn: '',
     paymentMode: 'bank_transfer',
     reference: '',
     status: 'submitted',
@@ -90,10 +93,13 @@ function makeEmptyForm(defaultCurrency: string): ExpenseFormState {
 }
 
 export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootstrapPayload; initialExpenseId?: string }) {
-  const { can } = useAuth();
+  const { can, session } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
   const canWrite = can('expenses:write');
+  const canApprove = can('expenses:approve');
+  const canDelete = can('expenses:delete');
+  const canReimburse = can('expenses:reimburse');
   const canInvoice = can('invoices:write');
   const defaultCurrency = data.workspace.defaultCurrency || 'NGN';
 
@@ -106,6 +112,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
 
   // Create / Edit modal state
   const [showForm, setShowForm] = useState(false);
+  const [vendorPayment, setVendorPayment] = useState<{ expense: ExpenseDto; requestId: string } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<ExpenseFormState>(() => makeEmptyForm(defaultCurrency));
   const [pendingReceiptFile, setPendingReceiptFile] = useState<File | null>(null);
@@ -219,6 +226,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
         taxInclusive: form.taxInclusive,
         expenseDate: form.expenseDate,
         paymentMode: form.paymentMode,
+        dueOn: form.paymentMode === 'accounts_payable' ? form.dueOn : null,
         reference: form.reference.trim(),
         status: form.status,
         isBillable: form.isBillable,
@@ -256,6 +264,19 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
       setForm(makeEmptyForm(defaultCurrency));
     },
     onError: (err: Error) => toast(err.message),
+  });
+
+  const vendorPaymentMutation = useMutation({
+    mutationFn: (input: { expenseId: string; requestId: string; postingDate: string; amountMinor: number; reference: string; method: string }) => {
+      const { expenseId, ...payment } = input;
+      return apiFetch(`/api/v1/expenses/${expenseId}/vendor-payments`, { method: 'POST', body: JSON.stringify(payment) });
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['crm', 'expenses'] });
+      void qc.invalidateQueries({ queryKey: ['accounting'] });
+      setVendorPayment(null);
+      toast('Vendor payment recorded');
+    },
   });
 
   const statusMut = useMutation({
@@ -320,6 +341,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
       taxInclusive: Boolean(e.taxInclusive),
       expenseDate: e.expenseDate,
       paymentMode: e.paymentMode || 'bank_transfer',
+      dueOn: e.dueOn ?? '',
       reference: e.reference ?? '',
       status: e.status ?? 'submitted',
       isBillable: e.isBillable,
@@ -391,6 +413,18 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
           <button type="button" className="btn btn-secondary btn-sm" onClick={exportCsv} disabled={filtered.length === 0}>
             <Download size={13} /> Export CSV
           </button>
+          {canApprove && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                setSourceExpenseId(undefined);
+                setStatusFilter(statusFilter === 'submitted' ? '' : 'submitted');
+              }}
+            >
+              {statusFilter === 'submitted' ? 'All expenses' : 'Approval inbox'}
+            </button>
+          )}
           {canWrite && (
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowCatAdd(v => !v)}>
               <Plus size={13} /> Category
@@ -610,6 +644,19 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                 ))}
               </select>
             </div>
+            {form.paymentMode === 'accounts_payable' && (
+              <label className="field">
+                <span className="label">Supplier payment due</span>
+                <input
+                  className="input"
+                  type="date"
+                  value={form.dueOn}
+                  min={form.expenseDate}
+                  required
+                  onChange={event => setForm(previous => ({ ...previous, dueOn: event.target.value }))}
+                />
+              </label>
+            )}
             <div className="field">
               <label className="label">Receipt / Invoice Ref #</label>
               <input
@@ -621,8 +668,13 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
             </div>
             <div className="field">
               <label className="label">Initial Status</label>
-              <select className="input" value={form.status} onChange={e => setForm(p => ({ ...p, status: e.target.value as ExpenseStatus }))}>
-                {EXPENSE_STATUSES.map(st => (
+              <select
+                className="input"
+                disabled={Boolean(editingId)}
+                value={form.status}
+                onChange={e => setForm(p => ({ ...p, status: e.target.value as ExpenseStatus }))}
+              >
+                {EXPENSE_STATUSES.filter(st => st === 'draft' || st === 'submitted' || st === form.status).map(st => (
                   <option key={st} value={st}>
                     {STATUS_META[st].label}
                   </option>
@@ -886,8 +938,21 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                       )}
                     </td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      {Boolean(exp.decisions?.length) && (
+                        <details style={{ textAlign: 'left' }}>
+                          <summary>Approval history</summary>
+                          <ul>
+                            {exp.decisions?.map((decision, index) => (
+                              <li key={index}>
+                                {STATUS_META[decision.to].label} · {new Date(decision.at).toLocaleString()}
+                                {decision.reason ? ` · ${decision.reason}` : ''}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
                       <div className="row" style={{ gap: 4, justifyContent: 'flex-end' }}>
-                        {canWrite && st === 'draft' && (
+                        {canWrite && (st === 'draft' || st === 'rejected') && (
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
@@ -897,7 +962,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                             <Send size={12} /> Submit
                           </button>
                         )}
-                        {canWrite && st === 'submitted' && (
+                        {canApprove && st === 'submitted' && session?.user.id !== exp.userId && (
                           <>
                             <button
                               type="button"
@@ -913,7 +978,8 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                               className="btn btn-ghost btn-sm"
                               style={{ color: 'var(--red)' }}
                               onClick={() => {
-                                const reason = window.prompt('Rejection reason (optional):') ?? '';
+                                const reason = window.prompt('Rejection reason')?.trim();
+                                if (!reason) return;
                                 statusMut.mutate({ id: exp.id, status: 'rejected', rejectionReason: reason });
                               }}
                               title="Reject expense"
@@ -922,7 +988,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                             </button>
                           </>
                         )}
-                        {canWrite && st === 'approved' && exp.reimbursable && (
+                        {canReimburse && st === 'approved' && exp.reimbursable && (
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
@@ -932,7 +998,22 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                             <FileCheck2 size={12} /> Reimburse
                           </button>
                         )}
-                        {canInvoice && exp.isBillable && exp.customerId && !exp.billedInvoiceId && st !== 'rejected' && (
+                        {canReimburse &&
+                          exp.paymentMode === 'accounts_payable' &&
+                          st === 'approved' &&
+                          (exp.vendorPayments ?? []).reduce((sum, payment) => sum + payment.amountMinor, 0) < exp.amountMinor && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => {
+                                vendorPaymentMutation.reset();
+                                setVendorPayment({ expense: exp, requestId: crypto.randomUUID() });
+                              }}
+                            >
+                              Record vendor payment
+                            </button>
+                          )}
+                        {canInvoice && exp.isBillable && exp.customerId && !exp.billedInvoiceId && (st === 'approved' || st === 'reimbursed') && (
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
@@ -943,12 +1024,12 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                             <FileSpreadsheet size={12} /> Invoice
                           </button>
                         )}
-                        {canWrite && (
+                        {canWrite && st !== 'approved' && st !== 'reimbursed' && (
                           <button type="button" className="btn btn-ghost btn-sm" onClick={() => openEdit(exp)} title="Edit expense">
                             <Edit3 size={13} />
                           </button>
                         )}
-                        {canWrite && (
+                        {canDelete && st !== 'approved' && st !== 'reimbursed' && !exp.billedInvoiceId && (
                           <button
                             type="button"
                             className="btn btn-ghost btn-sm"
@@ -966,6 +1047,73 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
               })}
             </tbody>
           </table>
+        </div>
+      )}
+      {vendorPayment && (
+        <div className="modal-wrap">
+          <div className="scrim" onClick={() => setVendorPayment(null)} />
+          <form
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Record vendor payment"
+            onSubmit={event => {
+              event.preventDefault();
+              const form = new FormData(event.currentTarget);
+              vendorPaymentMutation.mutate({
+                expenseId: vendorPayment.expense.id,
+                requestId: vendorPayment.requestId,
+                postingDate: String(form.get('date')),
+                amountMinor: Number(form.get('amount')),
+                method: String(form.get('method')),
+                reference: String(form.get('reference')),
+              });
+            }}
+          >
+            <div className="modal-h">
+              <h2>Record vendor payment</h2>
+            </div>
+            <div className="modal-b col">
+              <p>
+                {vendorPayment.expense.vendor} · {vendorPayment.expense.title}
+              </p>
+              <label className="field">
+                <span className="label">Amount ({vendorPayment.expense.currency} minor units)</span>
+                <input name="amount" className="input" type="number" min="1" step="1" required />
+              </label>
+              <label className="field">
+                <span className="label">Posting date</span>
+                <input
+                  name="date"
+                  className="input"
+                  type="date"
+                  defaultValue={new Date().toISOString().slice(0, 10)}
+                  min={vendorPayment.expense.expenseDate}
+                  required
+                />
+              </label>
+              <label className="field">
+                <span className="label">Payment method</span>
+                <select name="method" className="input">
+                  <option value="bank_transfer">Bank transfer</option>
+                  <option value="cash">Cash</option>
+                </select>
+              </label>
+              <label className="field">
+                <span className="label">Reference</span>
+                <input name="reference" className="input" required maxLength={120} />
+              </label>
+              {vendorPaymentMutation.isError && <p role="alert">{vendorPaymentMutation.error.message}</p>}
+            </div>
+            <div className="modal-f">
+              <button type="button" className="btn btn-secondary" onClick={() => setVendorPayment(null)}>
+                Cancel
+              </button>
+              <button className="btn btn-primary" disabled={vendorPaymentMutation.isPending}>
+                Record payment
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

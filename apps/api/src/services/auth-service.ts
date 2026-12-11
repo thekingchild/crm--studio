@@ -22,7 +22,7 @@ import {
   verifyTotpCodeWithStep,
 } from '../lib/crypto.js';
 import { sanitizeHtml } from '../lib/sanitize.js';
-import type { AuthStore } from './auth-store.js';
+import { WorkspaceAlreadyInitializedError, type AuthStore } from './auth-store.js';
 
 export interface ActiveSessionSummary {
   id: string;
@@ -178,12 +178,19 @@ export class AuthService {
       throw new AuthError(409, 'ALREADY_INITIALIZED', 'CRM Studio is already initialized. Please sign in.');
     }
 
-    const ws = await this.store.createWorkspace({
-      name: input.workspaceName,
-      slug: slugify(input.workspaceName),
-      defaultCurrency: input.defaultCurrency.toUpperCase(),
-      timezone: input.timezone,
-    });
+    const ws = await this.store
+      .createWorkspace({
+        name: input.workspaceName,
+        slug: slugify(input.workspaceName),
+        defaultCurrency: input.defaultCurrency.toUpperCase(),
+        timezone: input.timezone,
+        onlyIfEmpty: true,
+      })
+      .catch(error => {
+        if (error instanceof WorkspaceAlreadyInitializedError)
+          throw new AuthError(409, 'ALREADY_INITIALIZED', 'CRM Studio is already initialized. Please sign in.');
+        throw error;
+      });
 
     const ownerRole = await this.store.createRole({
       workspaceId: ws.id,
@@ -254,12 +261,35 @@ export class AuthService {
       throw new AuthError(403, 'ACCOUNT_DEACTIVATED', 'This account has been deactivated. Contact an administrator.');
     }
 
-    if (user.totpEnabled && user.totpSecretEnc) {
-      if (!input.totpCode) {
+    this.assertLoginTotp(user, input.totpCode);
+
+    const [role, ws] = await Promise.all([this.store.getRoleById(user.roleId), this.store.getWorkspaceById(user.workspaceId)]);
+    if (!role || !ws) {
+      throw new AuthError(500 as 400, 'ACCOUNT_MISCONFIGURED', 'User role or workspace not found.');
+    }
+
+    await this.store.updateUser(user.id, { lastActiveAt: new Date(), status: 'active' });
+    const { sessionToken, expiresAt } = await this.issueSession(user.id, input.rememberMe ?? true, meta);
+    return {
+      sessionToken,
+      expiresAt,
+      session: {
+        user: toUserSummary({ ...user, status: 'active' }, role),
+        workspace: toWorkspaceSummary(ws),
+      },
+    };
+  }
+
+  private assertLoginTotp(user: User, code: string | undefined) {
+    if (user.totpEnabled) {
+      if (!user.totpSecretEnc) {
+        throw new AuthError(401, 'TOTP_UNAVAILABLE', 'Two-factor authentication is misconfigured for this account.');
+      }
+      if (!code) {
         throw new AuthError(401, 'TOTP_REQUIRED', 'Two-factor authentication code is required.');
       }
       const secret = decryptSecret(user.totpSecretEnc, this.encryptionKey);
-      const matchedStep = verifyTotpCodeWithStep(secret, input.totpCode);
+      const matchedStep = verifyTotpCodeWithStep(secret, code);
       if (matchedStep === null) {
         throw new AuthError(401, 'INVALID_TOTP', 'Invalid two-factor authentication code.');
       }
@@ -273,23 +303,6 @@ export class AuthService {
         if (oldestKey) this.lastAcceptedTotpStep.delete(oldestKey);
       }
     }
-
-    const [role, ws] = await Promise.all([this.store.getRoleById(user.roleId), this.store.getWorkspaceById(user.workspaceId)]);
-    if (!role || !ws) {
-      throw new AuthError(500 as 400, 'ACCOUNT_MISCONFIGURED', 'User role or workspace not found.');
-    }
-
-    await this.store.updateUser(user.id, { lastActiveAt: new Date(), status: 'active' });
-    const { sessionToken, expiresAt } = await this.issueSession(user.id, input.rememberMe ?? true, meta);
-
-    return {
-      sessionToken,
-      expiresAt,
-      session: {
-        user: toUserSummary({ ...user, status: 'active' }, role),
-        workspace: toWorkspaceSummary(ws),
-      },
-    };
   }
 
   async logout(sessionToken: string): Promise<void> {
@@ -362,9 +375,9 @@ export class AuthService {
     if (!record || record.usedAt || record.expiresAt.getTime() <= Date.now()) {
       throw new AuthError(400, 'INVALID_RESET_TOKEN', 'Reset link is invalid or has expired.');
     }
-    await this.store.updateUser(record.userId, { passwordHash: await hashPassword(newPassword) });
-    await this.store.markPasswordResetUsed(record.id);
-    await this.store.deleteAllUserSessions(record.userId);
+    if (!(await this.store.consumePasswordReset(record.id, await hashPassword(newPassword)))) {
+      throw new AuthError(400, 'INVALID_RESET_TOKEN', 'Reset link is invalid or has expired.');
+    }
   }
 
   async beginTotpEnrollment(userId: string, currentPassword?: string): Promise<{ secret: string; otpAuthUri: string }> {
@@ -711,7 +724,7 @@ export class AuthService {
     };
   }
 
-  async deleteRole(workspaceId: string, roleId: string, reassignRoleId?: string): Promise<{ deleted: boolean; reassignedMembers: number }> {
+  async deleteRole(workspaceId: string, roleId: string, reassignRoleId: string | undefined, caller: AuthUserSummary) {
     const role = await this.store.getRoleById(roleId);
     if (!role || role.workspaceId !== workspaceId) {
       throw new AuthError(404, 'ROLE_NOT_FOUND', 'Role not found.');
@@ -719,9 +732,13 @@ export class AuthService {
     if (role.isSystem || ['owner', 'admin', 'member', 'guest'].includes(role.key)) {
       throw new AuthError(403, 'SYSTEM_ROLE_IMMUTABLE', 'Built-in system roles cannot be deleted.');
     }
+    if (role.id === caller.role.id) {
+      throw new AuthError(403, 'CANNOT_MODIFY_OWN_ROLE', 'You cannot delete your own role.');
+    }
+    this.assertPermissionsWithinCallerScope(caller, role.permissions);
     const members = await this.store.listUsers(workspaceId);
     const assigned = members.filter(m => m.roleId === role.id);
-    let reassignedMembers = 0;
+    let targetRoleId: string | undefined;
 
     if (assigned.length > 0) {
       if (!reassignRoleId) {
@@ -737,11 +754,11 @@ export class AuthService {
       if (target.key === 'owner') {
         throw new AuthError(403, 'OWNER_ROLE_RESTRICTED', 'Cannot bulk reassign members into the Owner role.');
       }
-      reassignedMembers = await this.store.reassignUsersRole(workspaceId, role.id, target.id);
+      this.assertPermissionsWithinCallerScope(caller, target.permissions);
+      targetRoleId = target.id;
     }
 
-    const deleted = await this.store.deleteRole(role.id);
-    return { deleted, reassignedMembers };
+    return this.store.deleteRole(workspaceId, role.id, targetRoleId);
   }
 
   async getFirstWorkspaceRaw(): Promise<Workspace | null> {
@@ -758,7 +775,7 @@ export class AuthService {
 
   async loginOrSignupWithGoogle(
     profile: { sub: string; email: string; name: string; picture?: string | null },
-    options: { allowSignup: boolean; defaultRoleId?: string | null; allowedDomains?: string[] },
+    options: { allowSignup: boolean; defaultRoleId?: string | null; allowedDomains?: string[]; totpCode?: string },
     meta: { ipAddress?: string; userAgent?: string } = {},
   ): Promise<{ sessionToken: string; expiresAt: Date; session: AuthSessionPayload; created: boolean }> {
     const email = profile.email.trim().toLowerCase();
@@ -771,9 +788,13 @@ export class AuthService {
     let created = false;
 
     if (user) {
+      if (user.workspaceId !== ws.id || (user.googleSub && user.googleSub !== profile.sub)) {
+        throw new AuthError(403, 'GOOGLE_IDENTITY_MISMATCH', 'The Google identity does not match this staff account.');
+      }
       if (user.status === 'deactivated') {
         throw new AuthError(403, 'ACCOUNT_DEACTIVATED', 'This account has been deactivated. Contact an administrator.');
       }
+      this.assertLoginTotp(user, options.totpCode);
       await this.store.updateUser(user.id, {
         googleSub: profile.sub,
         avatarUrl: profile.picture ?? user.avatarUrl,
@@ -796,10 +817,9 @@ export class AuthService {
         }
       }
       const rolesList = await this.store.listRoles(ws.id);
-      const targetRole =
-        (options.defaultRoleId ? rolesList.find(r => r.id === options.defaultRoleId && r.key !== 'owner') : null) ??
-        rolesList.find(r => r.key === 'member') ??
-        rolesList.find(r => r.key !== 'owner');
+      const targetRole = options.defaultRoleId
+        ? rolesList.find(r => r.id === options.defaultRoleId && r.key !== 'owner')
+        : rolesList.find(r => r.key === 'member');
       if (!targetRole) {
         throw new AuthError(400, 'NO_SIGNUP_ROLE', 'No default role available for new Google staff accounts.');
       }

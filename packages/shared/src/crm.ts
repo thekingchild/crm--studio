@@ -134,6 +134,7 @@ export const createContactSchema = z.object({
   emailOptIn: z.boolean().optional().default(true),
   whatsappOptIn: z.boolean().optional().default(true),
   whatsappVerified: z.boolean().optional(),
+  whatsappConsentRecorded: z.boolean().optional(),
 });
 
 export const updateContactSchema = partialSchema(createContactSchema);
@@ -262,8 +263,9 @@ export const createExpenseSchema = z.object({
   currency: z.string().trim().length(3).optional().default('NGN'),
   expenseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expense date must be YYYY-MM-DD'),
   paymentMode: z.string().max(60).optional().default('bank_transfer'),
+  dueOn: z.iso.date().nullable().optional(),
   reference: z.string().max(120).optional().default(''),
-  status: z.enum(EXPENSE_STATUSES).optional().default('approved'),
+  status: z.enum(EXPENSE_STATUSES).optional().default('submitted'),
   taxRateId: z.string().uuid().nullable().optional(),
   taxName: z.string().trim().max(80).optional().default(''),
   taxRateBps: z.coerce.number().int().min(0).max(5000).optional().default(0),
@@ -277,6 +279,33 @@ export const createExpenseSchema = z.object({
 });
 
 export const updateExpenseSchema = partialSchema(createExpenseSchema);
+
+export const expenseVendorPaymentSchema = z.object({
+  requestId: z.string().uuid(),
+  amountMinor: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  postingDate: z.iso.date(),
+  method: z.enum(['bank_transfer', 'cash']),
+  reference: z.string().trim().min(1).max(120),
+});
+export type ExpenseVendorPaymentInput = z.output<typeof expenseVendorPaymentSchema>;
+export interface ExpenseVendorPaymentDto extends ExpenseVendorPaymentInput {
+  actorId: string;
+  recordedAt: string;
+}
+
+export interface ExpenseDecisionDto {
+  from: ExpenseStatus;
+  to: ExpenseStatus;
+  actorId: string;
+  at: string;
+  reason?: string;
+}
+
+export function expenseStatusPermission(status: ExpenseStatus) {
+  if (status === 'reimbursed') return 'expenses:reimburse' as const;
+  if (status === 'approved' || status === 'rejected') return 'expenses:approve' as const;
+  return 'expenses:write' as const;
+}
 
 export const updateExpenseStatusSchema = z.object({
   status: z.enum(EXPENSE_STATUSES),
@@ -307,6 +336,8 @@ export interface ContactDto {
   emailOptIn: boolean;
   whatsappOptIn: boolean;
   whatsappVerified?: boolean;
+  whatsappConsentAt?: string | null;
+  whatsappConsentSource?: string | null;
   createdAt: string;
 }
 
@@ -440,6 +471,9 @@ export interface ExpenseCategoryDto {
 }
 
 export interface ExpenseDto {
+  decisions?: ExpenseDecisionDto[];
+  dueOn?: string | null;
+  vendorPayments?: ExpenseVendorPaymentDto[];
   id: string;
   categoryId: string | null;
   customerId: string | null;

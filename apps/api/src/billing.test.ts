@@ -110,6 +110,29 @@ describe('CRM Studio Phase 3 APIs (Numbering, Catalog/Taxes, Invoicing, Recurrin
       expect(expRes.status).toBe(201);
       const { expense } = (await expRes.json()) as { expense: { id: string } };
 
+      const rolesResponse = await app.request('/api/v1/roles', { headers: { cookie } });
+      const { roles } = (await rolesResponse.json()) as { roles: Array<{ id: string; key: string }> };
+      const reviewerEmail = 'phase-three-reviewer@kora.test';
+      const invitation = await app.request('/api/v1/members/invite', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ name: 'Expense Reviewer', email: reviewerEmail, roleId: roles.find(role => role.key === 'admin')!.id }),
+      });
+      expect(invitation.status).toBe(201);
+      const { temporaryPassword } = (await invitation.json()) as { temporaryPassword: string };
+      const reviewer = await app.request('/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: reviewerEmail, password: temporaryPassword }),
+      });
+      expect(reviewer.status).toBe(200);
+      const approval = await app.request(`/api/v1/expenses/${expense.id}/status`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: cookieOf(reviewer) },
+        body: JSON.stringify({ status: 'approved' }),
+      });
+      expect(approval.status).toBe(200);
+
       // 3.1 Configure Document Numbering & Branding + Verify Concurrent Creation Has Zero Collisions
       const numList = await app.request('/api/v1/billing/numbering', { headers: { cookie } });
       expect(numList.status).toBe(200);

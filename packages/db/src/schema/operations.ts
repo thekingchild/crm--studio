@@ -12,6 +12,7 @@ export const emailProviderConfigs = pgTable(
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     provider: text('provider').default('smtp').notNull(), // smtp | resend | postmark | ses
     enabled: boolean('enabled').default(false).notNull(),
+    authMailApproved: boolean('auth_mail_approved').default(false).notNull(),
     fromName: text('from_name').default('CRM Studio').notNull(),
     fromEmail: text('from_email').default('').notNull(),
     replyTo: text('reply_to').default('').notNull(),

@@ -4,11 +4,15 @@ import {
   and,
   desc,
   eq,
+  ne,
+  inArray,
   notifications,
+  invoices,
   offlinePaymentMethods,
   paymentGatewayConfigs,
   paymentWebhookEvents,
   payments,
+  sql,
   users,
   type DbClient,
 } from '@crm-studio/db';
@@ -19,6 +23,7 @@ export interface StoredGatewayConfig {
   workspaceId: string;
   provider: PaymentProvider;
   enabled: boolean;
+  ownerConfirmed: boolean;
   mode: PaymentMode;
   displayName: string;
   publicKey: string;
@@ -32,6 +37,7 @@ export interface StoredGatewayConfig {
 
 export interface UpsertGatewayRowInput {
   enabled: boolean;
+  ownerConfirmed: boolean;
   mode: PaymentMode;
   displayName: string;
   publicKey: string;
@@ -117,6 +123,7 @@ export interface CreateStoredPaymentInput {
 }
 
 export interface UpdateStoredPaymentInput {
+  paymentDate?: string;
   receiptNumber?: string | null;
   status?: PaymentStatus;
   refundedMinor?: number;
@@ -163,7 +170,24 @@ export interface PaymentNotificationEntry {
   createdAt: string;
 }
 
+export class PaymentMutationConflictError extends Error {}
+
+export interface PaymentMutationActivity {
+  actorId?: string | null;
+  activityVerb?: string;
+  metadata?: Record<string, unknown>;
+  paidAt?: Date | null;
+  verifiedCapture?: boolean;
+}
+
 export interface PaymentRepository {
+  applyPaymentMutation?(
+    workspaceId: string,
+    expected: StoredPayment,
+    patch: UpdateStoredPaymentInput,
+    activity?: PaymentMutationActivity,
+  ): Promise<{ payment: StoredPayment; changed: boolean }>;
+
   getGatewayRows(workspaceId: string): Promise<StoredGatewayConfig[]>;
   getGatewayRow(workspaceId: string, provider: PaymentProvider): Promise<StoredGatewayConfig | null>;
   listAllGatewayRowsByProvider(provider: PaymentProvider): Promise<StoredGatewayConfig[]>;
@@ -180,7 +204,10 @@ export interface PaymentRepository {
   findPaymentByReference(reference: string, workspaceId?: string): Promise<StoredPayment | null>;
   findPaymentByProviderTxId(provider: PaymentProvider, providerTransactionId: string, workspaceId?: string): Promise<StoredPayment | null>;
   createPayment(input: CreateStoredPaymentInput): Promise<StoredPayment>;
-  updatePayment(workspaceId: string, paymentId: string, patch: UpdateStoredPaymentInput): Promise<StoredPayment | null>;
+  findOrCreateGatewayPayment(input: CreateStoredPaymentInput): Promise<StoredPayment>;
+  updatePayment(workspaceId: string, paymentId: string, patch: UpdateStoredPaymentInput, expectedStatus?: PaymentStatus): Promise<StoredPayment | null>;
+  updateRefundState(workspaceId: string, expected: StoredPayment, patch: UpdateStoredPaymentInput): Promise<StoredPayment | null>;
+  recordSettlementException(workspaceId: string, paymentId: string, details: Record<string, unknown>): Promise<void>;
 
   hasWebhookEvent(provider: PaymentProvider, webhookEventId: string): Promise<boolean>;
   recordWebhookEvent(input: RecordWebhookEventInput): Promise<void>;
@@ -204,7 +231,7 @@ export class MemoryPaymentRepository implements PaymentRepository {
   private gateways = new Map<string, StoredGatewayConfig>();
   private offlineMethods: Array<OfflinePaymentMethodDto & { workspaceId: string }> = [];
   private paymentsList: StoredPayment[] = [];
-  private webhookEvents = new Set<string>();
+  private webhookEvents = new Map<string, RecordWebhookEventInput['status']>();
   private activities: PaymentActivityEntry[] = [];
   private notificationsList: PaymentNotificationEntry[] = [];
 
@@ -322,7 +349,8 @@ export class MemoryPaymentRepository implements PaymentRepository {
   }
 
   async getPayment(workspaceId: string, paymentId: string): Promise<StoredPayment | null> {
-    return this.paymentsList.find(p => p.id === paymentId && p.workspaceId === workspaceId) ?? null;
+    const payment = this.paymentsList.find(p => p.id === paymentId && p.workspaceId === workspaceId);
+    return payment ? { ...payment } : null;
   }
 
   async findPaymentByReference(reference: string, workspaceId?: string): Promise<StoredPayment | null> {
@@ -335,6 +363,11 @@ export class MemoryPaymentRepository implements PaymentRepository {
         p => p.provider === provider && p.providerTransactionId === providerTransactionId && (!workspaceId || p.workspaceId === workspaceId),
       ) ?? null
     );
+  }
+
+  async findOrCreateGatewayPayment(input: CreateStoredPaymentInput) {
+    const existing = this.paymentsList.find(row => row.workspaceId === input.workspaceId && row.reference === input.reference);
+    return existing ?? this.createPayment(input);
   }
 
   async createPayment(input: CreateStoredPaymentInput): Promise<StoredPayment> {
@@ -375,9 +408,9 @@ export class MemoryPaymentRepository implements PaymentRepository {
     return row;
   }
 
-  async updatePayment(workspaceId: string, paymentId: string, patch: UpdateStoredPaymentInput): Promise<StoredPayment | null> {
+  async updatePayment(workspaceId: string, paymentId: string, patch: UpdateStoredPaymentInput, expectedStatus?: PaymentStatus): Promise<StoredPayment | null> {
     const found = this.paymentsList.find(p => p.id === paymentId && p.workspaceId === workspaceId);
-    if (!found) return null;
+    if (!found || (expectedStatus && found.status !== expectedStatus)) return null;
     Object.assign(found, {
       ...patch,
       updatedAt: new Date().toISOString(),
@@ -385,12 +418,32 @@ export class MemoryPaymentRepository implements PaymentRepository {
     return found;
   }
 
+  async updateRefundState(workspaceId: string, expected: StoredPayment, patch: UpdateStoredPaymentInput) {
+    const current = this.paymentsList.find(row => row.workspaceId === workspaceId && row.id === expected.id);
+    if (
+      !current ||
+      current.status !== expected.status ||
+      current.refundedMinor !== expected.refundedMinor ||
+      current.metadata.refundRevision !== expected.metadata.refundRevision
+    )
+      return null;
+    return this.updatePayment(workspaceId, expected.id, patch, expected.status);
+  }
+
   async hasWebhookEvent(provider: PaymentProvider, webhookEventId: string): Promise<boolean> {
-    return this.webhookEvents.has(`${provider}:${webhookEventId}`);
+    const status = this.webhookEvents.get(`${provider}:${webhookEventId}`);
+    return Boolean(status && status !== 'failed');
   }
 
   async recordWebhookEvent(input: RecordWebhookEventInput): Promise<void> {
-    this.webhookEvents.add(`${input.provider}:${input.webhookEventId}`);
+    const key = `${input.provider}:${input.webhookEventId}`;
+    const status = this.webhookEvents.get(key);
+    if (!status || status === 'failed') this.webhookEvents.set(key, input.status);
+  }
+
+  async recordSettlementException(workspaceId: string, paymentId: string, details: Record<string, unknown>) {
+    const payment = this.paymentsList.find(row => row.workspaceId === workspaceId && row.id === paymentId && row.status === 'pending');
+    if (payment) payment.metadata = { ...payment.metadata, settlementException: details };
   }
 
   async notifyStaff(workspaceId: string, title: string, body: string, entityType: string, entityId: string): Promise<void> {
@@ -445,6 +498,7 @@ export class DrizzlePaymentRepository implements PaymentRepository {
       workspaceId: r.workspaceId,
       provider: r.provider as PaymentProvider,
       enabled: r.enabled,
+      ownerConfirmed: r.ownerConfirmed,
       mode: r.mode as PaymentMode,
       displayName: r.displayName,
       publicKey: r.publicKey,
@@ -540,6 +594,7 @@ export class DrizzlePaymentRepository implements PaymentRepository {
         .update(paymentGatewayConfigs)
         .set({
           enabled: input.enabled,
+          ownerConfirmed: input.ownerConfirmed,
           mode: input.mode,
           displayName: input.displayName,
           publicKey: input.publicKey,
@@ -561,6 +616,7 @@ export class DrizzlePaymentRepository implements PaymentRepository {
         workspaceId,
         provider,
         enabled: input.enabled,
+        ownerConfirmed: input.ownerConfirmed,
         mode: input.mode,
         displayName: input.displayName,
         publicKey: input.publicKey,
@@ -711,8 +767,25 @@ export class DrizzlePaymentRepository implements PaymentRepository {
     return row ? this.mapPayment(row) : null;
   }
 
+  async findOrCreateGatewayPayment(input: CreateStoredPaymentInput) {
+    return this.db.transaction(async tx => {
+      const key = `gateway-reference:${input.workspaceId}:${input.reference}`;
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+      const [existing] = await tx
+        .select()
+        .from(payments)
+        .where(and(eq(payments.workspaceId, input.workspaceId), eq(payments.reference, input.reference)))
+        .limit(1);
+      return existing ? this.mapPayment(existing) : this.insertPayment(tx, input);
+    });
+  }
+
   async createPayment(input: CreateStoredPaymentInput): Promise<StoredPayment> {
-    const [row] = await this.db
+    return this.insertPayment(this.db, input);
+  }
+
+  private async insertPayment(db: Pick<DbClient, 'insert'>, input: CreateStoredPaymentInput): Promise<StoredPayment> {
+    const [row] = await db
       .insert(payments)
       .values({
         workspaceId: input.workspaceId,
@@ -745,10 +818,26 @@ export class DrizzlePaymentRepository implements PaymentRepository {
     return this.mapPayment(row!);
   }
 
-  async updatePayment(workspaceId: string, paymentId: string, patch: UpdateStoredPaymentInput): Promise<StoredPayment | null> {
-    const [row] = await this.db
+  async updatePayment(workspaceId: string, paymentId: string, patch: UpdateStoredPaymentInput, expectedStatus?: PaymentStatus): Promise<StoredPayment | null> {
+    return this.updatePaymentRow(this.db, workspaceId, paymentId, patch, expectedStatus);
+  }
+
+  async updateRefundState(workspaceId: string, expected: StoredPayment, patch: UpdateStoredPaymentInput) {
+    return this.updatePaymentRow(this.db, workspaceId, expected.id, patch, expected.status, expected);
+  }
+
+  private async updatePaymentRow(
+    db: Pick<DbClient, 'update'>,
+    workspaceId: string,
+    paymentId: string,
+    patch: UpdateStoredPaymentInput,
+    expectedStatus?: PaymentStatus,
+    expectedRefund?: StoredPayment,
+  ) {
+    const [row] = await db
       .update(payments)
       .set({
+        ...(patch.paymentDate !== undefined ? { paymentDate: patch.paymentDate } : {}),
         ...(patch.receiptNumber !== undefined ? { receiptNumber: patch.receiptNumber } : {}),
         ...(patch.status !== undefined ? { status: patch.status } : {}),
         ...(patch.refundedMinor !== undefined ? { refundedMinor: patch.refundedMinor } : {}),
@@ -763,16 +852,151 @@ export class DrizzlePaymentRepository implements PaymentRepository {
         ...(patch.metadata !== undefined ? { metadataJson: patch.metadata } : {}),
         updatedAt: new Date(),
       })
-      .where(and(eq(payments.id, paymentId), eq(payments.workspaceId, workspaceId)))
+      .where(
+        and(
+          eq(payments.id, paymentId),
+          eq(payments.workspaceId, workspaceId),
+          expectedStatus ? eq(payments.status, expectedStatus) : undefined,
+          expectedRefund ? eq(payments.refundedMinor, expectedRefund.refundedMinor) : undefined,
+          expectedRefund
+            ? sql`(${payments.metadataJson}->>'refundRevision') IS NOT DISTINCT FROM ${expectedRefund.metadata.refundRevision ?? null}::text`
+            : undefined,
+        ),
+      )
       .returning();
     return row ? this.mapPayment(row) : null;
+  }
+
+  async applyPaymentMutation(workspaceId: string, expected: StoredPayment, patch: UpdateStoredPaymentInput, activity?: PaymentMutationActivity) {
+    return this.db.transaction(async tx => {
+      if (patch.status === 'succeeded' && patch.providerTransactionId && (expected.provider === 'paystack' || expected.provider === 'flutterwave')) {
+        const captureId = patch.providerTransactionId;
+        const captureKey = `payment-capture:${workspaceId}:${expected.provider}:${captureId}`;
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${captureKey}, 0))`);
+        const [duplicate] = await tx
+          .select({ id: payments.id })
+          .from(payments)
+          .where(
+            and(
+              eq(payments.workspaceId, workspaceId),
+              eq(payments.provider, expected.provider),
+              eq(payments.providerTransactionId, captureId),
+              inArray(payments.status, ['succeeded', 'partially_refunded', 'refunded']),
+              ne(payments.id, expected.id),
+            ),
+          )
+          .limit(1);
+        if (duplicate) throw new PaymentMutationConflictError('The provider capture is already recorded against a different payment.');
+      }
+      const [oldPayment] = await tx
+        .select()
+        .from(payments)
+        .where(and(eq(payments.workspaceId, workspaceId), eq(payments.id, expected.id)))
+        .for('update')
+        .limit(1);
+      if (!oldPayment) throw new PaymentMutationConflictError('Payment is no longer available');
+      const financiallySettled = (status: string) => ['succeeded', 'refunded', 'partially_refunded'].includes(status);
+      if (patch.status === 'succeeded' && financiallySettled(oldPayment.status)) return { payment: this.mapPayment(oldPayment), changed: false };
+      const nextRefund = patch.refundedMinor ?? oldPayment.refundedMinor;
+      if (
+        oldPayment.status !== expected.status ||
+        oldPayment.refundedMinor !== expected.refundedMinor ||
+        oldPayment.metadataJson.refundRevision !== expected.metadata.refundRevision ||
+        nextRefund < oldPayment.refundedMinor ||
+        nextRefund > oldPayment.amountMinor
+      ) {
+        throw new PaymentMutationConflictError('Payment changed while processing. Refresh and reconcile its current state.');
+      }
+      const [invoice] = await tx
+        .select()
+        .from(invoices)
+        .where(and(eq(invoices.workspaceId, workspaceId), eq(invoices.id, oldPayment.invoiceId)))
+        .for('update')
+        .limit(1);
+      if (!invoice) {
+        throw new PaymentMutationConflictError('The invoice cannot accept this payment change');
+      }
+      const wasUnapplied = oldPayment.metadataJson.unappliedCapture === true;
+      const previousPaid = financiallySettled(oldPayment.status) && !wasUnapplied ? oldPayment.amountMinor - oldPayment.refundedMinor : 0;
+      const newPaid = financiallySettled(patch.status ?? oldPayment.status) && !wasUnapplied ? oldPayment.amountMinor - nextRefund : 0;
+      const delta = newPaid - previousPaid;
+      const closed = ['draft', 'void', 'cancelled'].includes(invoice.status) || invoice.currency !== oldPayment.currency;
+      const excess = delta > 0 && delta > invoice.balanceDueMinor;
+      if (wasUnapplied || (activity?.verifiedCapture && patch.status === 'succeeded' && patch.providerTransactionId && (closed || excess))) {
+        const captured = wasUnapplied
+          ? patch
+          : {
+              ...patch,
+              receiptNumber: null,
+              metadata: {
+                ...oldPayment.metadataJson,
+                ...patch.metadata,
+                unappliedCapture: true,
+                unappliedReason: closed ? 'invoice_unavailable' : 'insufficient_invoice_balance',
+                captureExchangeRateMicros:
+                  oldPayment.metadataJson.captureExchangeRateMicros ?? (invoice.currency === oldPayment.currency ? invoice.exchangeRateMicros : null),
+              },
+            };
+        const payment = await this.updatePaymentRow(tx, workspaceId, expected.id, captured);
+        if (!payment) throw new PaymentMutationConflictError('Payment is no longer available');
+        await tx.insert(activityLogs).values({
+          workspaceId,
+          actorId: activity?.actorId ?? null,
+          actorType: activity?.actorId ? 'user' : 'system',
+          verb: wasUnapplied ? (activity?.activityVerb ?? 'updated unapplied capture') : 'recorded unapplied gateway capture',
+          entityType: 'payment',
+          entityId: payment.id,
+          metadataJson: { invoiceId: invoice.id, reference: payment.reference, providerTransactionId: payment.providerTransactionId, ...activity?.metadata },
+        });
+        return { payment, changed: true };
+      }
+      const amountPaidMinor = invoice.amountPaidMinor + delta;
+      if (closed || !Number.isSafeInteger(amountPaidMinor) || amountPaidMinor < 0 || excess) {
+        throw new PaymentMutationConflictError('Payment is outside the current invoice balance. Reconcile any funds already captured before continuing.');
+      }
+      const balanceDueMinor = Math.max(0, invoice.totalMinor - amountPaidMinor - invoice.creditsAppliedMinor);
+      const status =
+        balanceDueMinor === 0
+          ? 'paid'
+          : amountPaidMinor > 0 || invoice.creditsAppliedMinor > 0
+            ? 'partially_paid'
+            : invoice.dueDate < new Date().toISOString().slice(0, 10)
+              ? 'overdue'
+              : 'sent';
+      const payment = await this.updatePaymentRow(tx, workspaceId, expected.id, patch);
+      if (!payment) throw new PaymentMutationConflictError('Payment is no longer available');
+      await tx
+        .update(invoices)
+        .set({
+          amountPaidMinor,
+          balanceDueMinor,
+          status,
+          paidAt: balanceDueMinor === 0 ? (activity?.paidAt ?? invoice.paidAt ?? new Date()) : null,
+          pdfVersion: invoice.pdfVersion + 1,
+          pdfCacheKey: null,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(invoices.workspaceId, workspaceId), eq(invoices.id, invoice.id)));
+      await tx.insert(activityLogs).values({
+        workspaceId,
+        actorId: activity?.actorId ?? null,
+        actorType: activity?.actorId ? 'user' : 'system',
+        verb: activity?.activityVerb ?? 'applied payment to invoice',
+        entityType: 'invoice',
+        entityId: invoice.id,
+        metadataJson: { name: invoice.invoiceNumber, deltaAmountPaidMinor: delta, nextStatus: status, balanceDueMinor, ...activity?.metadata },
+      });
+      return { payment, changed: true };
+    });
   }
 
   async hasWebhookEvent(provider: PaymentProvider, webhookEventId: string): Promise<boolean> {
     const [row] = await this.db
       .select({ id: paymentWebhookEvents.id })
       .from(paymentWebhookEvents)
-      .where(and(eq(paymentWebhookEvents.provider, provider), eq(paymentWebhookEvents.webhookEventId, webhookEventId)))
+      .where(
+        and(eq(paymentWebhookEvents.provider, provider), eq(paymentWebhookEvents.webhookEventId, webhookEventId), ne(paymentWebhookEvents.status, 'failed')),
+      )
       .limit(1);
     return Boolean(row);
   }
@@ -790,7 +1014,21 @@ export class DrizzlePaymentRepository implements PaymentRepository {
         status: input.status,
         payloadJson: input.payload,
       })
-      .onConflictDoNothing();
+      .onConflictDoUpdate({
+        target: [paymentWebhookEvents.provider, paymentWebhookEvents.webhookEventId],
+        set: { status: input.status, paymentId: input.paymentId ?? null },
+        setWhere: and(eq(paymentWebhookEvents.status, 'failed'), eq(paymentWebhookEvents.workspaceId, input.workspaceId)),
+      });
+  }
+
+  async recordSettlementException(workspaceId: string, paymentId: string, details: Record<string, unknown>) {
+    await this.db
+      .update(payments)
+      .set({
+        metadataJson: sql`${payments.metadataJson} || ${JSON.stringify({ settlementException: details })}::jsonb`,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(payments.workspaceId, workspaceId), eq(payments.id, paymentId), eq(payments.status, 'pending')));
   }
 
   async notifyStaff(workspaceId: string, title: string, body: string, entityType: string, entityId: string): Promise<void> {

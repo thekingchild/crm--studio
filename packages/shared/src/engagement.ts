@@ -257,6 +257,7 @@ export const createProposalSchema = z.object({
 export const updateProposalSchema = partialSchema(createProposalSchema);
 
 export const acceptProposalSchema = z.object({
+  documentVersion: z.number().int().positive(),
   signerName: z.string().trim().min(2, 'Full name is required').max(140),
   signerEmail: z.string().trim().email('Valid email is required'),
   signerTitle: z.string().trim().max(120).optional().default(''),
@@ -275,6 +276,7 @@ export const acceptProposalSchema = z.object({
 });
 
 export const declineProposalSchema = z.object({
+  documentVersion: z.number().int().positive(),
   reason: z.string().max(1500).optional().default(''),
 });
 
@@ -423,6 +425,7 @@ export const createContractSchema = z.object({
 export const updateContractSchema = partialSchema(createContractSchema);
 
 export const signContractSchema = z.object({
+  documentVersion: z.number().int().positive(),
   signerName: z.string().trim().min(2, 'Full legal name is required').max(140),
   signerEmail: z.string().trim().email('Valid email is required'),
   signerTitle: z.string().trim().max(120).optional().default(''),

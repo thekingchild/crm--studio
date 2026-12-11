@@ -1,0 +1,194 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { accountingEvents, and, isNull, workspaces, eq, type DbClient } from '@crm-studio/db';
+import { Hono } from 'hono';
+import { z } from 'zod';
+import { ACCOUNTING_REPORT_TYPES, accountingAccountSchema, accountingJournalSchema, accountingLedgerFilterSchema } from '@crm-studio/shared';
+import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
+import { AccountingError, type AccountingService } from '../services/accounting-service.js';
+import { AccountingLedgerQueryError } from '../services/accounting-store.js';
+import type { AuthService } from '../services/auth-service.js';
+import type { PlatformStore } from '../services/platform-store.js';
+
+const uuid = z.string().uuid();
+const date = z.iso.date();
+const reversalSchema = z.object({ postingDate: date, reason: z.string().trim().min(1).max(500) });
+
+function csvCell(value: string | number | null | undefined) {
+  const raw = String(value ?? '');
+  const safe = typeof value === 'string' && /^[\t\r\n ]*[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+export function createAccountingRoutes(authService: AuthService, accounting: AccountingService, platform: PlatformStore) {
+  const router = new Hono<{ Variables: AuthContextVariables }>();
+  router.use('/accounting/*', createRequireAuth(authService));
+
+  router.onError((err, c) => {
+    if (err instanceof AccountingError) return c.json({ error: err.message }, err.status);
+    if (err instanceof AccountingLedgerQueryError) return c.json({ error: err.message }, 409);
+    if (err instanceof z.ZodError || err instanceof SyntaxError)
+      return c.json({ error: err instanceof z.ZodError ? err.issues[0]?.message : 'Invalid JSON' }, 400);
+    throw err;
+  });
+
+  const read = requirePermission('accounting:read');
+  const accounts = requirePermission('accounting:accounts');
+  const draft = requirePermission('accounting:draft');
+  const post = requirePermission('accounting:post');
+
+  router.get('/accounting/accounts', read, async c => {
+    const { workspace } = c.get('auth');
+    const asOf = date.parse(c.req.query('asOf') ?? new Date().toISOString().slice(0, 10));
+    return c.json(await accounting.chart(workspace, asOf));
+  });
+
+  router.post('/accounting/accounts', accounts, async c => {
+    const { workspace } = c.get('auth');
+    const account = await accounting.saveAccount(workspace, accountingAccountSchema.parse(await c.req.json()));
+    return c.json({ account }, 201);
+  });
+
+  router.put('/accounting/accounts/:id', accounts, async c => {
+    const { workspace } = c.get('auth');
+    const account = await accounting.saveAccount(workspace, accountingAccountSchema.parse(await c.req.json()), uuid.parse(c.req.param('id')));
+    return c.json({ account });
+  });
+
+  router.delete('/accounting/accounts/:id', accounts, async c => {
+    const { workspace } = c.get('auth');
+    await accounting.deleteAccount(workspace, uuid.parse(c.req.param('id')));
+    return c.json({ ok: true });
+  });
+
+  router.get('/accounting/journals', read, async c => {
+    const page = z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(100000)
+      .parse(c.req.query('page') ?? 1);
+    return c.json(await accounting.journals(c.get('auth').workspace, page));
+  });
+
+  router.get('/accounting/journals/:id', read, async c => {
+    return c.json({ journal: await accounting.journal(c.get('auth').workspace, uuid.parse(c.req.param('id'))) });
+  });
+
+  router.post('/accounting/journals', draft, async c => {
+    const { workspace, user } = c.get('auth');
+    const journal = await accounting.draft(workspace, user.id, accountingJournalSchema.parse(await c.req.json()));
+    return c.json({ journal }, 201);
+  });
+
+  router.post('/accounting/journals/:id/post', post, async c => {
+    const { workspace, user } = c.get('auth');
+    return c.json({ journal: await accounting.post(workspace, user.id, uuid.parse(c.req.param('id'))) });
+  });
+
+  router.post('/accounting/journals/:id/reverse', post, async c => {
+    const { workspace, user } = c.get('auth');
+    const { postingDate, reason } = reversalSchema.parse(await c.req.json());
+    return c.json({ journal: await accounting.reverse(workspace, user.id, uuid.parse(c.req.param('id')), postingDate, reason) });
+  });
+
+  router.put('/accounting/period-lock', post, async c => {
+    const { workspace, user } = c.get('auth');
+    const { through, reason } = z.object({ through: date.nullable(), reason: z.string().trim().min(1).max(500) }).parse(await c.req.json());
+    const settings = await accounting.setClosedDate(workspace, through);
+    await platform.recordAuditLog({
+      workspaceId: workspace.id,
+      actorId: user.id,
+      actorType: c.get('actorType'),
+      verb: 'accounting:period_lock',
+      entityType: 'accounting_period',
+      entityId: null,
+      metadataJson: { through, reason },
+    });
+    return c.json({ settings });
+  });
+
+  router.get('/accounting/postings/pending', read, async c => c.json({ postings: await accounting.pendingPostings(c.get('auth').workspace) }));
+  router.post('/accounting/postings/retry', post, async c => c.json(await accounting.processEvents(c.get('auth').workspace, true)));
+
+  router.get('/accounting/reports/:type', read, async c => {
+    const type = z.enum(ACCOUNTING_REPORT_TYPES).parse(c.req.param('type'));
+    const { from, to } = z.object({ from: date, to: date }).parse(c.req.query());
+    return c.json({ report: await accounting.report(c.get('auth').workspace, type, from, to) });
+  });
+
+  router.get('/accounting/ledger', read, async c => {
+    return c.json({ ledger: await accounting.ledger(c.get('auth').workspace, accountingLedgerFilterSchema.parse(c.req.query())) });
+  });
+
+  router.get('/accounting/ledger.csv', read, async c => {
+    const ledger = await accounting.ledger(c.get('auth').workspace, accountingLedgerFilterSchema.parse(c.req.query()), true);
+    const rows = [
+      [
+        'Posting date',
+        'Account number',
+        'Account name',
+        'Voucher',
+        'Source type',
+        'Debit minor',
+        'Credit minor',
+        'Balance minor',
+        'Currency',
+        'Transaction currency',
+        'Transaction minor',
+        'Offset accounts',
+        'Memo',
+      ],
+      ['', '', 'Opening', '', '', '', '', ledger.openingMinor, ledger.currency],
+      ...ledger.rows.map(row => [
+        row.postingDate,
+        row.accountNumber,
+        row.accountName,
+        row.voucher,
+        row.sourceType,
+        row.debitMinor,
+        row.creditMinor,
+        row.balanceMinor,
+        ledger.currency,
+        row.transactionCurrency,
+        row.transactionMinor,
+        row.offsetAccounts.join(', '),
+        row.memo,
+      ]),
+      ['', '', 'Period totals', '', '', ledger.debitMinor, ledger.creditMinor, '', ledger.currency],
+      ['', '', 'Closing', '', '', '', '', ledger.closingMinor, ledger.currency],
+    ];
+    return new Response(rows.map(row => row.map(csvCell).join(',')).join('\r\n'), {
+      headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="general-ledger.csv"', 'Cache-Control': 'no-store' },
+    });
+  });
+
+  return router;
+}
+
+export function createInternalAccountingRoutes(db: DbClient | undefined, accounting: AccountingService, encryptionKey: string) {
+  const router = new Hono();
+  router.post('/internal/accounting/process', async c => {
+    const timestamp = c.req.header('x-crm-worker-ts') ?? '';
+    const signature = c.req.header('x-crm-worker-sig') ?? '';
+    if (!db || !encryptionKey || !/^\d{13}$/.test(timestamp) || Math.abs(Date.now() - Number(timestamp)) > 60_000 || !/^[0-9a-f]{64}$/.test(signature)) {
+      return c.json({ error: 'Invalid worker credentials' }, 401);
+    }
+    const expected = createHmac('sha256', encryptionKey).update(`accounting-cron:${timestamp}`).digest();
+    if (!timingSafeEqual(expected, Buffer.from(signature, 'hex'))) return c.json({ error: 'Invalid worker credentials' }, 401);
+    const pending = await db
+      .selectDistinct({ id: workspaces.id, defaultCurrency: workspaces.defaultCurrency })
+      .from(accountingEvents)
+      .innerJoin(workspaces, eq(workspaces.id, accountingEvents.workspaceId))
+      .where(and(isNull(accountingEvents.processedAt), isNull(accountingEvents.error)))
+      .limit(30);
+    let posted = 0;
+    let failed = 0;
+    for (const workspace of pending) {
+      const result = await accounting.processEvents(workspace);
+      posted += result.posted;
+      failed += result.failed;
+    }
+    return c.json({ posted, failed });
+  });
+  return router;
+}

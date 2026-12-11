@@ -336,38 +336,18 @@ export class PortalService {
       expiresAt: new Date(Date.now() + PORTAL_MAGIC_LINK_TTL_MS),
     });
     const magicUrl = `${appUrl.replace(/\/$/, '')}/portal?magic_token=${encodeURIComponent(rawToken)}`;
-    if (this.notificationService) {
-      const boot = await this.pmStore.getBootstrap(record.workspaceId, '').catch(() => null);
-      await this.notificationService
-        .dispatch({
-          workspaceId: record.workspaceId,
-          eventType: 'portal.magic_link',
-          channels: ['email'],
-          customerId: record.contact.customerId,
-          contactId: record.contact.id,
-          recipientEmail: record.contact.email,
-          publicUrl: magicUrl,
-          attachPdf: false,
-          variables: {
-            workspace_name: boot?.workspace.name || 'CRM Studio',
-            contact_name: `${record.contact.firstName} ${record.contact.lastName}`.trim() || record.contact.email,
-            public_url: magicUrl,
-          },
-        })
-        .catch(() => null);
-    }
+    await this.deliverMagicLink(record.workspaceId, record.contact, magicUrl).catch(() => null);
     return { sent: true, magicToken: rawToken, magicUrl };
   }
 
-  async generateMagicLinkForContact(
-    workspaceId: string,
-    contactId: string,
-    appUrl: string,
-  ): Promise<{ magicToken: string; magicUrl: string; expiresAt: string }> {
+  async sendMagicLinkToContact(workspaceId: string, contactId: string, appUrl: string): Promise<{ sent: true }> {
     const record = await this.crmStore.getContactAuthRecord(workspaceId, contactId);
     if (!record) throw new EngagementError(404, 'CONTACT_NOT_FOUND', 'Contact not found');
     if (!record.contact.portalEnabled) {
       throw new EngagementError(400, 'PORTAL_DISABLED', 'Enable portal access on this contact before generating a magic link');
+    }
+    if (!this.notificationService || !record.contact.email) {
+      throw new EngagementError(503, 'PORTAL_EMAIL_UNAVAILABLE', 'A configured email provider and contact email are required.');
     }
     const rawToken = generateOpaqueToken(32);
     const expiresAt = new Date(Date.now() + PORTAL_MAGIC_LINK_TTL_MS);
@@ -378,31 +358,25 @@ export class PortalService {
       expiresAt,
     });
     const magicUrl = `${appUrl.replace(/\/$/, '')}/portal?magic_token=${encodeURIComponent(rawToken)}`;
-    if (this.notificationService && record.contact.email) {
-      const boot = await this.pmStore.getBootstrap(workspaceId, '').catch(() => null);
-      await this.notificationService
-        .dispatch({
-          workspaceId,
-          eventType: 'portal.magic_link',
-          channels: ['email'],
-          customerId: record.contact.customerId,
-          contactId: record.contact.id,
-          recipientEmail: record.contact.email,
-          publicUrl: magicUrl,
-          attachPdf: false,
-          variables: {
-            workspace_name: boot?.workspace.name || 'CRM Studio',
-            contact_name: `${record.contact.firstName} ${record.contact.lastName}`.trim() || record.contact.email,
-            public_url: magicUrl,
-          },
-        })
-        .catch(() => null);
+    const delivery = await this.deliverMagicLink(workspaceId, record.contact, magicUrl);
+    if (!delivery || !['sent', 'queued', 'delivered'].includes(delivery.status)) {
+      throw new EngagementError(503, 'PORTAL_EMAIL_UNAVAILABLE', 'Unable to send a portal sign-in link. Check your email settings.');
     }
-    return {
-      magicToken: rawToken,
-      magicUrl,
-      expiresAt: expiresAt.toISOString(),
-    };
+    return { sent: true };
+  }
+
+  private deliverMagicLink(workspaceId: string, contact: { id: string; customerId: string; email: string }, magicUrl: string) {
+    return (
+      this.notificationService?.sendTransactionalEmail(workspaceId, {
+        eventType: 'portal.magic_link',
+        to: contact.email,
+        subject: 'Your CRM Studio portal sign-in link',
+        html: `<p>Use this one-time link to sign in to your client portal.</p><p><a href="${magicUrl}">Sign in to the client portal</a></p><p>If you did not request this link, you can ignore this message.</p>`,
+        text: `Sign in to your client portal: ${magicUrl}\n\nIf you did not request this link, you can ignore this message.`,
+        customerId: contact.customerId,
+        contactId: contact.id,
+      }) ?? Promise.resolve(null)
+    );
   }
 
   async verifyMagicLink(rawToken: string, meta?: { ipAddress?: string; userAgent?: string }): Promise<{ token: string; session: PortalSessionPayload }> {

@@ -16,6 +16,9 @@ type CatalogPage = { templates: WhatsappCatalogTemplate[]; next: string | null }
 type TemplateEditorProps = { template: NotificationTemplateDto; canManage: boolean; onViewLogs: () => void };
 
 const starterMappings: Record<string, readonly WhatsappMergeField[]> = {
+  crm_proposal_sent: ['contact_name', 'document_number', 'workspace_name'],
+  crm_contract_sent: ['contact_name', 'document_number', 'workspace_name'],
+  crm_estimate_sent: ['contact_name', 'document_number', 'workspace_name'],
   crm_studio_invoice_issued: ['contact_name', 'document_number', 'amount_formatted', 'due_date'],
   crm_studio_invoice_overdue: ['contact_name', 'document_number', 'balance_due_formatted'],
   crm_studio_payment_received: ['contact_name', 'amount_formatted', 'document_number', 'receipt_number'],
@@ -28,6 +31,9 @@ const defaultTemplates: Partial<Record<NotificationTemplateDto['eventType'], str
   'invoice.overdue': 'crm_studio_invoice_overdue',
   'payment.receipt': 'crm_studio_payment_received',
   'ticket.created': 'crm_studio_ticket_received',
+  'proposal.sent': 'crm_proposal_sent',
+  'contract.sent': 'crm_contract_sent',
+  'estimate.sent': 'crm_estimate_sent',
 };
 
 export function WhatsAppTemplateMappingEditor({ template, canManage, onViewLogs }: TemplateEditorProps) {
@@ -106,7 +112,12 @@ export function WhatsAppTemplateMappingEditor({ template, canManage, onViewLogs 
         return field ? [[parameter.key, field]] : [];
       }),
     );
-    setMapping({ templateId: row.id, name: row.name, language: row.language, fields });
+    const buttons = Object.fromEntries(
+      row.buttons.flatMap(button =>
+        button.url?.endsWith('{{1}}') ? [[String(button.index), { source: 'public_url' as const, urlPrefix: button.url.slice(0, -5) }]] : [],
+      ),
+    );
+    setMapping({ templateId: row.id, name: row.name, language: row.language, fields, buttons });
   }
 
   return (
@@ -202,17 +213,58 @@ export function WhatsAppTemplateMappingEditor({ template, canManage, onViewLogs 
                 <div>
                   <strong>Template buttons</strong>
                   <ul>
-                    {selected.buttons.map(button => (
-                      <li key={button.index}>
-                        {button.label}
-                        {button.url && (
-                          <>
-                            {' '}
-                            · {button.url.endsWith('{{1}}') ? 'CRM document link' : 'Fixed Meta destination'} · <code>{button.url}</code>
-                          </>
-                        )}
-                      </li>
-                    ))}
+                    {selected.buttons.map(button => {
+                      const prefix = button.url?.endsWith('{{1}}') ? button.url.slice(0, -5) : null;
+                      return (
+                        <li key={button.index}>
+                          {prefix ? (
+                            <label className="field">
+                              <span>
+                                {button.index + 1}. {button.label}
+                              </span>
+                              <code>
+                                {prefix}
+                                {'{{1}}'}
+                              </code>
+                              <select
+                                className="input"
+                                value={mapping?.buttons?.[button.index]?.source ?? 'public_url'}
+                                onChange={event => {
+                                  if (!mapping) return;
+                                  const source = event.target.value === 'pdf_url' ? 'pdf_url' : 'public_url';
+                                  const buttons =
+                                    mapping.buttons ??
+                                    Object.fromEntries(
+                                      selected.buttons.flatMap(row =>
+                                        row.url?.endsWith('{{1}}')
+                                          ? [[String(row.index), { source: 'public_url' as const, urlPrefix: row.url.slice(0, -5) }]]
+                                          : [],
+                                      ),
+                                    );
+                                  setMapping({ ...mapping, buttons: { ...buttons, [button.index]: { source, urlPrefix: prefix } } });
+                                  previewRequest.reset();
+                                  test.reset();
+                                  save.reset();
+                                }}
+                              >
+                                <option value="public_url">Public document link</option>
+                                {mergeFields.includes('pdf_url') && <option value="pdf_url">Public PDF link</option>}
+                              </select>
+                            </label>
+                          ) : (
+                            <>
+                              {button.index + 1}. {button.label}
+                              {button.url && (
+                                <>
+                                  {' '}
+                                  · Fixed Meta destination · <code>{button.url}</code>
+                                </>
+                              )}
+                            </>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               )}

@@ -1,9 +1,10 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import {
   FLUTTERWAVE_SUPPORTED_CURRENCIES,
   PAYSTACK_SUPPORTED_CURRENCIES,
   fromMinorUnits,
   toMinorUnits,
+  type GatewayCaptureAmounts,
   type PaymentMode,
   type PaymentProvider,
 } from '@crm-studio/shared';
@@ -47,6 +48,7 @@ export interface GatewayVerifyResult {
   providerTransactionId: string;
   amountMinor: number;
   feeMinor: number;
+  gatewayCapture?: GatewayCaptureAmounts;
   currency: string;
   paidAt?: string;
   raw?: Record<string, unknown>;
@@ -60,14 +62,18 @@ export interface GatewayWebhookVerifyInput {
 export interface GatewayWebhookEvent {
   valid: boolean;
   webhookEventId: string;
-  eventType: 'payment.succeeded' | 'payment.failed' | 'refund.processed' | 'ignored';
+  eventType: 'payment.succeeded' | 'payment.failed' | 'refund.processed' | 'refund.failed' | 'ignored';
   rawEventType: string;
   reference: string;
   providerTransactionId?: string;
   refundId?: string;
+  refundReference?: string;
+  refundEffectiveAt?: string;
   amountMinor?: number;
   feeMinor?: number;
+  gatewayCapture?: GatewayCaptureAmounts;
   currency?: string;
+  paidAt?: string;
   rawPayload: Record<string, unknown>;
 }
 
@@ -77,12 +83,19 @@ export interface GatewayRefundInput {
   amountMinor: number;
   currency: string;
   reason?: string;
+  requestId?: string;
 }
 
 export interface GatewayRefundResult {
   refundId: string;
   status: 'processed' | 'pending' | 'failed';
   amountMinor: number;
+  providerTransactionId?: string;
+  currency?: string;
+  refundReference?: string;
+  effectiveAt?: string;
+  customerFeeRefundedMinor?: number;
+  verifiedCapture?: GatewayCaptureAmounts;
   raw?: Record<string, unknown>;
 }
 
@@ -93,6 +106,8 @@ export interface PaymentGatewayAdapter {
   verify(creds: GatewayCredentials, input: GatewayVerifyInput): Promise<GatewayVerifyResult>;
   verifyWebhook(creds: GatewayCredentials, input: GatewayWebhookVerifyInput): Promise<GatewayWebhookEvent>;
   refund(creds: GatewayCredentials, input: GatewayRefundInput): Promise<GatewayRefundResult>;
+  lookupRefund?(creds: GatewayCredentials, refundId: string, currency: string): Promise<GatewayRefundResult>;
+  findRefundByReference?(creds: GatewayCredentials, providerTransactionId: string, requestId: string, requireComplete?: boolean): Promise<string | null>;
 }
 
 export class PaymentGatewayError extends Error {
@@ -125,6 +140,24 @@ export class PaystackGatewayAdapter implements PaymentGatewayAdapter {
   readonly supportedCurrencies = PAYSTACK_SUPPORTED_CURRENCIES;
 
   constructor(private readonly fetchFn: FetchLike = fetch) {}
+
+  private paymentAmounts(received: unknown, fee: unknown, requested: unknown) {
+    const amountMinor = Number(received ?? 0);
+    const feeMinor = Number(fee ?? 0);
+    const requestedMinor = Number(requested ?? 0);
+    // Paystack adds the fee to the capture when the customer pays it. The merchant receives the principal.
+    if (
+      Number.isSafeInteger(amountMinor) &&
+      Number.isSafeInteger(feeMinor) &&
+      feeMinor > 0 &&
+      Number.isSafeInteger(requestedMinor) &&
+      requestedMinor > 0 &&
+      amountMinor - feeMinor === requestedMinor
+    ) {
+      return { amountMinor: requestedMinor, feeMinor: 0, gatewayCapture: { chargedMinor: amountMinor, customerFeeMinor: feeMinor } };
+    }
+    return { amountMinor, feeMinor, gatewayCapture: { chargedMinor: amountMinor, customerFeeMinor: 0 } };
+  }
 
   async initialize(creds: GatewayCredentials, input: GatewayInitializeInput): Promise<GatewayInitializeResult> {
     if (!creds.secretKey) {
@@ -190,6 +223,7 @@ export class PaystackGatewayAdapter implements PaymentGatewayAdapter {
         status?: string;
         reference?: string;
         amount?: number;
+        requested_amount?: number;
         fees?: number;
         currency?: string;
         paid_at?: string;
@@ -208,8 +242,7 @@ export class PaystackGatewayAdapter implements PaymentGatewayAdapter {
       status: mappedStatus,
       reference: String(json.data.reference || input.reference),
       providerTransactionId: String(json.data.id ?? input.reference),
-      amountMinor: Math.round(Number(json.data.amount ?? 0)),
-      feeMinor: Math.round(Number(json.data.fees ?? 0)),
+      ...this.paymentAmounts(json.data.amount, json.data.fees, json.data.requested_amount),
       currency: String(json.data.currency || 'NGN').toUpperCase(),
       paidAt: json.data.paid_at,
       raw: json as unknown as Record<string, unknown>,
@@ -272,27 +305,30 @@ export class PaystackGatewayAdapter implements PaymentGatewayAdapter {
         rawEventType,
         reference: ref,
         providerTransactionId: txId,
-        amountMinor: Math.round(Number(data.amount ?? 0)),
-        feeMinor: Math.round(Number(data.fees ?? 0)),
+        ...this.paymentAmounts(data.amount, data.fees, data.requested_amount),
         currency: String(data.currency || 'NGN').toUpperCase(),
+        paidAt: typeof data.paid_at === 'string' ? data.paid_at : undefined,
         rawPayload,
       };
     }
 
-    if (rawEventType === 'refund.processed') {
-      const ref = String(data.transaction_reference || data.reference || '');
-      const refundId = String(data.id ?? ref);
-      const txId = data.transaction_id != null ? String(data.transaction_id) : undefined;
+    if (rawEventType === 'refund.processed' || rawEventType === 'refund.failed') {
+      const tx = typeof data.transaction === 'object' && data.transaction ? (data.transaction as Record<string, unknown>) : undefined;
+      const ref = String(data.transaction_reference || tx?.reference || '');
+      const refundId = data.id == null ? undefined : String(data.id);
+      const capture = data.transaction_id ?? tx?.id ?? (typeof data.transaction === 'number' ? data.transaction : undefined);
       return {
         valid: true,
-        webhookEventId: `paystack:${rawEventType}:${refundId}`,
-        eventType: 'refund.processed',
+        webhookEventId: `paystack:${rawEventType}:${refundId ?? createHash('sha256').update(input.rawBody).digest('hex')}`,
+        eventType: rawEventType,
         rawEventType,
         reference: ref,
-        providerTransactionId: txId,
+        providerTransactionId: capture == null ? undefined : String(capture),
         refundId,
-        amountMinor: Math.round(Number(data.amount ?? 0)),
-        currency: String(data.currency || 'NGN').toUpperCase(),
+        refundReference: typeof data.reference === 'string' ? data.reference : undefined,
+        refundEffectiveAt: typeof data.refunded_at === 'string' ? data.refunded_at : undefined,
+        amountMinor: data.amount == null ? undefined : Number(data.amount),
+        currency: typeof data.currency === 'string' ? data.currency.toUpperCase() : undefined,
         rawPayload,
       };
     }
@@ -323,6 +359,7 @@ export class PaystackGatewayAdapter implements PaymentGatewayAdapter {
         transaction: input.providerTransactionId || input.reference,
         amount: input.amountMinor,
         currency: input.currency.toUpperCase(),
+        ...(input.requestId ? { reference: input.requestId } : {}),
         merchant_note: input.reason || 'Refund initiated via CRM Studio',
       }),
       signal: AbortSignal.timeout(15_000),
@@ -331,7 +368,14 @@ export class PaystackGatewayAdapter implements PaymentGatewayAdapter {
     const json = (await res.json().catch(() => ({}))) as {
       status?: boolean;
       message?: string;
-      data?: { id?: number | string; status?: string; amount?: number };
+      data?: {
+        id?: number | string;
+        status?: string;
+        amount?: number;
+        currency?: string;
+        refunded_at?: string;
+        transaction?: number | string | { id?: number | string };
+      };
     };
 
     if (!res.ok || !json.status || !json.data) {
@@ -339,12 +383,69 @@ export class PaystackGatewayAdapter implements PaymentGatewayAdapter {
     }
 
     const st = String(json.data.status || '').toLowerCase();
+    const capture = typeof json.data.transaction === 'object' ? json.data.transaction?.id : json.data.transaction;
     return {
-      refundId: String(json.data.id ?? `psk_ref_${Date.now()}`),
+      refundId: String(json.data.id ?? ''),
       status: st === 'failed' ? 'failed' : st === 'processed' ? 'processed' : 'pending',
-      amountMinor: Math.round(Number(json.data.amount ?? input.amountMinor)),
+      amountMinor: Number(json.data.amount ?? 0),
+      currency: json.data.currency?.toUpperCase(),
+      providerTransactionId: capture == null ? undefined : String(capture),
+      effectiveAt: json.data.refunded_at,
       raw: json as unknown as Record<string, unknown>,
     };
+  }
+
+  async lookupRefund(creds: GatewayCredentials, refundId: string): Promise<GatewayRefundResult> {
+    const response = await this.fetchFn(`https://api.paystack.co/refund/${encodeURIComponent(refundId)}`, {
+      headers: { authorization: `Bearer ${creds.secretKey}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const { status, data } = (await response.json()) as {
+      status?: boolean;
+      data?: {
+        id?: string | number;
+        transaction?: string | number | { id?: string | number };
+        amount?: number;
+        currency?: string;
+        status?: string;
+        reference?: string;
+        refunded_at?: string;
+      };
+    };
+    const capture = typeof data?.transaction === 'object' ? data.transaction?.id : data?.transaction;
+    if (!response.ok || !status || !data || String(data.id) !== refundId || !capture || !data.currency) {
+      throw new PaymentGatewayError(502, 'PAYSTACK_REFUND_LOOKUP_FAILED', 'Paystack did not return a verifiable refund record');
+    }
+    return {
+      refundId,
+      refundReference: data.reference,
+      effectiveAt: data.refunded_at,
+      providerTransactionId: String(capture),
+      currency: data.currency.toUpperCase(),
+      amountMinor: Number(data.amount ?? 0),
+      status: data.status === 'processed' ? 'processed' : data.status === 'failed' ? 'failed' : 'pending',
+    };
+  }
+
+  async findRefundByReference(creds: GatewayCredentials, providerTransactionId: string, requestId: string, requireComplete = false): Promise<string | null> {
+    const query = new URLSearchParams({ transaction: providerTransactionId, reference: requestId, page: '1', perPage: '100' });
+    const response = await this.fetchFn(`https://api.paystack.co/refund?${query}`, {
+      headers: { authorization: `Bearer ${creds.secretKey}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const { status, data, meta } = (await response.json()) as {
+      status?: boolean;
+      data?: Array<{ id?: string | number; reference?: string }>;
+      meta?: { total?: number; pageCount?: number };
+    };
+    if (!response.ok || !status || !Array.isArray(data)) {
+      throw new PaymentGatewayError(502, 'PAYSTACK_REFUND_LOOKUP_FAILED', 'Paystack did not return refund search results');
+    }
+    const matches = data.filter(row => row.reference === requestId && row.id != null);
+    if (matches.length > 1 || (!matches.length && requireComplete && !(meta?.total === 0 || meta?.pageCount === 1))) {
+      throw new PaymentGatewayError(409, 'REFUND_LOOKUP_AMBIGUOUS', 'Paystack did not return a complete refund search.');
+    }
+    return matches.length === 1 ? String(matches[0]!.id) : null;
   }
 }
 
@@ -353,6 +454,24 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
   readonly supportedCurrencies = FLUTTERWAVE_SUPPORTED_CURRENCIES;
 
   constructor(private readonly fetchFn: FetchLike = fetch) {}
+
+  private paymentAmounts(currency: string, principal: unknown, charged: unknown, appFee: unknown) {
+    const amountMinor = toMinorUnits(Number(principal ?? 0), currency);
+    const chargedMinor = charged == null ? amountMinor : toMinorUnits(Number(charged), currency);
+    const appFeeMinor = toMinorUnits(Number(appFee ?? 0), currency);
+    if (
+      !Number.isSafeInteger(amountMinor) ||
+      amountMinor < 0 ||
+      !Number.isSafeInteger(chargedMinor) ||
+      chargedMinor < amountMinor ||
+      !Number.isSafeInteger(appFeeMinor) ||
+      appFeeMinor < 0
+    ) {
+      throw new PaymentGatewayError(502, 'FLUTTERWAVE_AMOUNT_INVALID', 'Flutterwave returned inconsistent charge amounts.');
+    }
+    const customerFeeMinor = chargedMinor - amountMinor;
+    return { amountMinor, feeMinor: Math.max(0, appFeeMinor - customerFeeMinor), gatewayCapture: { chargedMinor, customerFeeMinor } };
+  }
 
   async initialize(creds: GatewayCredentials, input: GatewayInitializeInput): Promise<GatewayInitializeResult> {
     if (!creds.secretKey) {
@@ -425,6 +544,7 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
         tx_ref?: string;
         status?: string;
         amount?: number;
+        charged_amount?: number;
         app_fee?: number;
         currency?: string;
         created_at?: string;
@@ -442,12 +562,10 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
 
     return {
       status: mappedStatus,
-      reference: String(json.data.tx_ref || input.reference),
+      reference: String(json.data.tx_ref || ''),
       providerTransactionId: String(json.data.id ?? input.transactionId ?? input.reference),
-      amountMinor: toMinorUnits(Number(json.data.amount ?? 0), currency),
-      feeMinor: toMinorUnits(Number(json.data.app_fee ?? 0), currency),
+      ...this.paymentAmounts(currency, json.data.amount, json.data.charged_amount, json.data.app_fee),
       currency,
-      paidAt: json.data.created_at,
       raw: json as unknown as Record<string, unknown>,
     };
   }
@@ -499,8 +617,7 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
           rawEventType,
           reference: ref,
           providerTransactionId: txId,
-          amountMinor: toMinorUnits(Number(data.amount ?? 0), currency),
-          feeMinor: toMinorUnits(Number(data.app_fee ?? 0), currency),
+          ...this.paymentAmounts(currency, data.amount, data.charged_amount, data.app_fee),
           currency,
           rawPayload,
         };
@@ -520,17 +637,21 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
       }
     }
 
-    if (rawEventType === 'refund.completed' || rawEventType === 'charge.refunded') {
+    if (rawEventType === 'refund.completed' || rawEventType === 'charge.refunded' || rawEventType === 'refund.failed') {
+      const refundId = data.id == null ? undefined : String(data.id);
+      const capture = data.transaction_id ?? data.TransactionId;
       return {
         valid: true,
-        webhookEventId: `flutterwave:${rawEventType}:${txId}`,
-        eventType: 'refund.processed',
+        webhookEventId: `flutterwave:${rawEventType}:${refundId ?? createHash('sha256').update(input.rawBody).digest('hex')}`,
+        eventType: rawEventType === 'refund.failed' ? 'refund.failed' : 'refund.processed',
         rawEventType,
-        reference: ref,
-        providerTransactionId: String(data.transaction_id ?? txId),
-        refundId: txId,
-        amountMinor: toMinorUnits(Number(data.amount_refunded ?? data.amount ?? 0), currency),
-        currency,
+        reference: typeof data.tx_ref === 'string' ? data.tx_ref : '',
+        providerTransactionId: capture == null ? undefined : String(capture),
+        refundId,
+        refundReference: typeof data.comments === 'string' ? /^CRM Studio refund ([0-9a-f-]{36})/i.exec(data.comments)?.[1] : undefined,
+        refundEffectiveAt: typeof data.completed_at === 'string' ? data.completed_at : undefined,
+        amountMinor: typeof data.currency === 'string' ? toMinorUnits(Number(data.amount_refunded ?? data.AmountRefunded ?? 0), currency) : undefined,
+        currency: typeof data.currency === 'string' ? currency : undefined,
         rawPayload,
       };
     }
@@ -562,7 +683,7 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
       },
       body: JSON.stringify({
         amount: fromMinorUnits(input.amountMinor, currency),
-        comments: input.reason || 'Refund initiated via CRM Studio',
+        comments: input.requestId ? `CRM Studio refund ${input.requestId}` : input.reason || 'Refund initiated via CRM Studio',
       }),
       signal: AbortSignal.timeout(15_000),
     });
@@ -570,7 +691,7 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
     const json = (await res.json().catch(() => ({}))) as {
       status?: string;
       message?: string;
-      data?: { id?: number | string; status?: string; amount_refunded?: number };
+      data?: { id?: number | string; tx_id?: number | string; status?: string; amount_refunded?: number; currency?: string; completed_at?: string };
     };
 
     if (!res.ok || json.status !== 'success' || !json.data) {
@@ -579,11 +700,76 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
 
     const st = String(json.data.status || '').toLowerCase();
     return {
-      refundId: String(json.data.id ?? `flw_ref_${Date.now()}`),
+      refundId: String(json.data.id ?? ''),
       status: st === 'failed' ? 'failed' : st === 'completed' || st === 'completed-mpgs' ? 'processed' : 'pending',
-      amountMinor: json.data.amount_refunded != null ? toMinorUnits(Number(json.data.amount_refunded), currency) : input.amountMinor,
+      amountMinor: toMinorUnits(Number(json.data.amount_refunded ?? 0), currency),
+      providerTransactionId: String(json.data.tx_id ?? input.providerTransactionId),
+      currency: json.data.currency?.toUpperCase() ?? currency,
+      effectiveAt: json.data.completed_at,
       raw: json as unknown as Record<string, unknown>,
     };
+  }
+
+  async lookupRefund(creds: GatewayCredentials, refundId: string, currency: string): Promise<GatewayRefundResult> {
+    const response = await this.fetchFn(`https://api.flutterwave.com/v3/refunds/${encodeURIComponent(refundId)}`, {
+      headers: { authorization: `Bearer ${creds.secretKey}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    type Refund = {
+      id?: string | number;
+      transaction_id?: string | number;
+      TransactionId?: string | number;
+      tx_id?: string | number;
+      amount_refunded?: number;
+      AmountRefunded?: number;
+      status?: string;
+      currency?: string;
+      comment?: string;
+      comments?: string;
+      completed_at?: string;
+    };
+    const json = (await response.json()) as Refund & { data?: Refund };
+    const data = json.data ?? json;
+    const capture = data.transaction_id ?? data.TransactionId ?? data.tx_id;
+    if (!response.ok || String(data.id) !== refundId || !capture) {
+      throw new PaymentGatewayError(502, 'FLUTTERWAVE_REFUND_LOOKUP_FAILED', 'Flutterwave did not return a verifiable refund record');
+    }
+    return {
+      refundId,
+      providerTransactionId: String(capture),
+      currency: data.currency?.toUpperCase(),
+      amountMinor: toMinorUnits(Number(data.amount_refunded ?? data.AmountRefunded ?? 0), data.currency?.toUpperCase() ?? currency),
+      refundReference: /^CRM Studio refund ([0-9a-f-]{36})/i.exec(data.comment ?? data.comments ?? '')?.[1],
+      effectiveAt: data.completed_at,
+      status: ['completed', 'completed-mpgs'].includes(data.status ?? '') ? 'processed' : data.status === 'failed' ? 'failed' : 'pending',
+    };
+  }
+
+  async findRefundByReference(creds: GatewayCredentials, providerTransactionId: string, requestId: string, requireComplete = false): Promise<string | null> {
+    const query = new URLSearchParams({ id: providerTransactionId });
+    const response = await this.fetchFn(`https://api.flutterwave.com/v3/refunds?${query}`, {
+      headers: { authorization: `Bearer ${creds.secretKey}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const result = (await response.json()) as {
+      status?: string;
+      data?: Array<{ id?: string | number; transaction_id?: string | number; comment?: string; comments?: string }>;
+      meta?: { page_info?: { total_pages?: number; total?: number } };
+    };
+    if (!response.ok || result.status !== 'success' || !Array.isArray(result.data)) {
+      throw new PaymentGatewayError(502, 'FLUTTERWAVE_REFUND_LOOKUP_FAILED', 'Flutterwave did not return refund search results.');
+    }
+    const matches = result.data.filter(
+      row => String(row.transaction_id) === providerTransactionId && (row.comment ?? row.comments) === `CRM Studio refund ${requestId}` && row.id != null,
+    );
+    const pages = result.meta?.page_info;
+    if (
+      matches.length > 1 ||
+      (matches.length === 0 && ((pages?.total_pages ?? 0) > 1 || (requireComplete && !(pages?.total === 0 || pages?.total_pages === 1))))
+    ) {
+      throw new PaymentGatewayError(409, 'REFUND_LOOKUP_AMBIGUOUS', 'Confirm the Flutterwave refund using its processor ID.');
+    }
+    return matches[0]?.id == null ? null : String(matches[0].id);
   }
 }
 

@@ -77,9 +77,20 @@ export function validateWhatsAppMapping(template: WhatsappCatalogTemplate, mappi
   if (Object.keys(mapping.fields).some(key => !template.parameters.some(parameter => parameter.key === key))) {
     throw new WhatsAppTemplateError('The selected Meta template has changed. Reload it and review the field mappings.');
   }
+  const dynamicButtons = template.buttons.filter(button => hasDynamicWhatsAppUrl(button.url));
+  if (
+    mapping.buttons &&
+    (dynamicButtons.some(button => !Object.hasOwn(mapping.buttons!, String(button.index))) ||
+      Object.keys(mapping.buttons).some(index => !dynamicButtons.some(button => String(button.index) === index)))
+  ) {
+    throw new WhatsAppTemplateError('The dynamic button layout changed. Reload the Meta template and map each dynamic button.');
+  }
   for (const button of template.buttons) {
     if (!button.url || !hasDynamicWhatsAppUrl(button.url)) continue;
     const base = button.url.replace(dynamicUrlPattern, '');
+    if (mapping.buttons && mapping.buttons[String(button.index)]?.urlPrefix !== base) {
+      throw new WhatsAppTemplateError('The approved button URL changed. Reload the Meta template and select its link source.');
+    }
     const target = URL.canParse(base) ? new URL(base) : null;
     if (!target || target.protocol !== 'https:' || target.username || target.password || target.hash) {
       throw new WhatsAppTemplateError('Dynamic WhatsApp buttons need an approved HTTPS URL prefix.');
@@ -120,11 +131,16 @@ export function buildWhatsAppTemplate(
     if (!button.url || !hasDynamicWhatsAppUrl(button.url)) return { label: button.label, url: button.url };
     const base = button.url.replace(dynamicUrlPattern, '');
     const approved = new URL(base);
-    const publicUrl = String(variables.public_url ?? '');
+    const source = mapping.buttons?.[String(button.index)]?.source ?? 'public_url';
+    const publicUrl = String(variables[source] ?? '');
     const destination = URL.canParse(publicUrl) ? new URL(publicUrl) : null;
     const sampleLink = destination ? new URL(destination.pathname + destination.search, approved.origin).href : '';
     const link = previewSample ? (sampleLink.startsWith(base) && sampleLink !== base ? sampleLink : `${base}crm-studio-preview`) : (destination?.href ?? '');
-    if (!link.startsWith(base) || (!previewSample && destination?.origin !== approved.origin) || link === base) {
+    if (
+      !link.startsWith(base) ||
+      (!previewSample && (destination?.origin !== approved.origin || destination.username || destination.password || destination.hash)) ||
+      link === base
+    ) {
       throw new WhatsAppTemplateError('The CRM document link does not match this button’s approved URL prefix.');
     }
     components.push({ type: 'button', sub_type: 'url', index: String(button.index), parameters: [{ type: 'text', text: link.slice(base.length) }] });

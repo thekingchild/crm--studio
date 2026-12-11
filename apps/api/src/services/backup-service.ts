@@ -2,6 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import {
   activityLogs,
+  accountingAccounts,
+  accountingEvents,
+  accountingJournals,
+  accountingSettings,
   and,
   automationRules,
   automationRuns,
@@ -38,6 +42,7 @@ import {
   expenses,
   files,
   inArray,
+  sql,
   invoices,
   kbArticles,
   kbArticleVotes,
@@ -88,15 +93,17 @@ import {
 } from '@crm-studio/db';
 import type {
   BackupArchiveManifest,
+  BackupDestination,
   BackupFrequency,
   BackupRestoreResultDto,
   BackupRunDto,
   BackupSettingsDto,
   BackupValidationResultDto,
 } from '@crm-studio/shared';
+import { MAX_PORTABLE_BACKUP_FILE_MIB, perfexImportLockKey } from '@crm-studio/shared';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import type { AuthService } from './auth-service.js';
-import type { AuthStore } from './auth-store.js';
+import { WORKSPACE_INITIALIZATION_LOCK, type AuthStore } from './auth-store.js';
 import type { StorageService } from './storage-service.js';
 import type { WebhookDispatcher } from './webhook-dispatcher.js';
 
@@ -114,6 +121,9 @@ export interface BackupArchivePayload {
 }
 
 interface StoredBackupSettings {
+  destination?: BackupDestination;
+  leaseId?: string;
+  leaseUntil?: string;
   enabled: boolean;
   frequency: BackupFrequency;
   hourUtc: number;
@@ -148,8 +158,8 @@ const DEFAULT_BACKUP_SETTINGS: StoredBackupSettings = {
 };
 
 const PORTABLE_PREFIX = 'portable::';
-const MAX_SINGLE_FILE_BYTES = 15 * 1024 * 1024;
 const MAX_TOTAL_FILES_BYTES = 100 * 1024 * 1024;
+const MAX_SINGLE_FILE_BYTES = MAX_PORTABLE_BACKUP_FILE_MIB * 1024 * 1024;
 
 // Encrypted fields mapped by table name
 const ENCRYPTED_COLUMNS: Record<string, string[]> = {
@@ -199,21 +209,25 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'leads', table: leads, scope: 'workspace_id' },
   { name: 'web_to_lead_forms', table: webToLeadForms, scope: 'workspace_id' },
   { name: 'expense_categories', table: expenseCategories, scope: 'workspace_id' },
+  { name: 'accounting_settings', table: accountingSettings, scope: 'workspace_id' },
+  { name: 'accounting_accounts', table: accountingAccounts, scope: 'workspace_id' },
+  { name: 'accounting_journals', table: accountingJournals, scope: 'workspace_id' },
+  { name: 'accounting_events', table: accountingEvents, scope: 'workspace_id' },
   { name: 'document_numbering_configs', table: documentNumberingConfigs, scope: 'workspace_id' },
   { name: 'tax_rates', table: taxRates, scope: 'workspace_id' },
   { name: 'workspace_currencies', table: workspaceCurrencies, scope: 'workspace_id' },
   { name: 'catalog_items', table: catalogItems, scope: 'workspace_id' },
   { name: 'estimates', table: estimates, scope: 'workspace_id' },
+  { name: 'recurring_invoices', table: recurringInvoices, scope: 'workspace_id' },
   { name: 'invoices', table: invoices, scope: 'workspace_id' },
   { name: 'credit_notes', table: creditNotes, scope: 'workspace_id' },
-  { name: 'document_line_items', table: documentLineItems, scope: 'workspace_id' },
   { name: 'credit_allocations', table: creditAllocations, scope: 'workspace_id' },
   { name: 'credit_refunds', table: creditRefunds, scope: 'workspace_id' },
-  { name: 'recurring_invoices', table: recurringInvoices, scope: 'workspace_id' },
   { name: 'document_comments', table: documentComments, scope: 'workspace_id' },
   { name: 'billing_reminders', table: billingReminders, scope: 'workspace_id' },
   { name: 'time_entries', table: timeEntries, scope: 'workspace_id' },
   { name: 'expenses', table: expenses, scope: 'workspace_id' },
+  { name: 'document_line_items', table: documentLineItems, scope: 'workspace_id' },
   { name: 'payment_gateway_configs', table: paymentGatewayConfigs, scope: 'workspace_id' },
   { name: 'offline_payment_methods', table: offlinePaymentMethods, scope: 'workspace_id' },
   { name: 'payments', table: payments, scope: 'workspace_id' },
@@ -315,15 +329,22 @@ function serializeRow(row: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-function transformWorkspaceSettingsSecrets(
+function transformArchiveWorkspaceSettings(
   settingsJson: Record<string, unknown> | undefined,
-  mode: 'export_portable' | 'export_strip' | 'import_portable',
+  mode: 'export_portable' | 'export_strip' | 'import_portable' | 'preserve_secrets',
   sourceKey: string,
   targetKey: string,
   counter: { count: number },
 ): Record<string, unknown> {
   if (!settingsJson || typeof settingsJson !== 'object') return {};
   const clone = JSON.parse(JSON.stringify(settingsJson)) as Record<string, unknown>;
+  const backupObj = clone.backup as Record<string, unknown> | undefined;
+  if (backupObj && typeof backupObj === 'object') {
+    delete backupObj.leaseId;
+    delete backupObj.leaseUntil;
+  }
+  if (mode === 'preserve_secrets') return clone;
+
   const paths: Array<[string, string, string]> = [
     ['security', 'googleAuth', 'clientSecretEnc'],
     ['security', 'turnstile', 'secretKeyEnc'],
@@ -353,7 +374,6 @@ function transformWorkspaceSettingsSecrets(
   }
 
   // Strip stored backup passphrase on export or transform it
-  const backupObj = clone.backup as Record<string, unknown> | undefined;
   if (backupObj && typeof backupObj.migrationPassphraseEnc === 'string') {
     if (mode === 'export_strip') {
       backupObj.migrationPassphraseEnc = null;
@@ -378,6 +398,46 @@ function transformWorkspaceSettingsSecrets(
 function computeArchiveChecksum(tables: Record<string, Array<Record<string, unknown>>>, filesArr: BackupArchiveFileEntry[]): string {
   const payload = JSON.stringify({ tables, files: filesArr });
   return createHash('sha256').update(payload, 'utf8').digest('hex');
+}
+
+const ARCHIVE_FILE_COLUMNS = [
+  { table: 'files', key: 'storageKey', mime: 'mimeType' },
+  { table: 'payments', key: 'proofFileKey', mime: 'proofFileMime' },
+  { table: 'expenses', key: 'receiptStorageKey', mime: 'receiptMimeType' },
+] as const;
+
+function missingFilePrefix(workspaceId: string) {
+  return `workspaces/${workspaceId}/missing/`;
+}
+
+function listArchiveObjects(tables: BackupArchivePayload['tables'], workspaceId: string) {
+  const references = new Map<string, { mime: string; rows: Array<{ row: Record<string, unknown>; field: string }> }>();
+  const missingPrefix = missingFilePrefix(workspaceId);
+  for (const descriptor of ARCHIVE_FILE_COLUMNS) {
+    for (const row of tables[descriptor.table] ?? []) {
+      const original = row[descriptor.key];
+      if (typeof original !== 'string' || !original) continue;
+      if (
+        descriptor.table === 'files' &&
+        original.startsWith(missingPrefix) &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(original.slice(missingPrefix.length))
+      )
+        continue;
+      const key = descriptor.table === 'payments' && !original.includes('/') ? `payment-proofs/${original}` : original;
+      const safe =
+        key.split('/').every(segment => segment && segment !== '.' && segment !== '..') &&
+        !key.includes('\\') &&
+        ![...key].some(character => character.charCodeAt(0) < 32);
+      const local = key.startsWith(`workspaces/${workspaceId}/`) || key.startsWith(`expense-receipts/${workspaceId}/`);
+      const legacyProof = descriptor.table === 'payments' && /^payment-proofs\/[^/]+$/.test(key);
+      if (!safe || (!local && !legacyProof)) continue;
+      const mime = row[descriptor.mime];
+      const reference = references.get(key) ?? { mime: typeof mime === 'string' ? mime : 'application/octet-stream', rows: [] };
+      reference.rows.push({ row, field: descriptor.key });
+      references.set(key, reference);
+    }
+  }
+  return references;
 }
 
 const MAX_BACKUP_COMPRESSED_BYTES = 100 * 1024 * 1024; // 100 MB compressed upload cap
@@ -418,8 +478,24 @@ function parseArchiveBytes(rawBytes: Uint8Array): BackupArchivePayload {
   return parsed;
 }
 
+class BackupLeaseUnavailable extends Error {
+  constructor() {
+    super('A backup is already running or the workspace schedule is no longer due');
+  }
+}
+
+type BackupCatalogTx = Parameters<Parameters<DbClient['transaction']>[0]>[0];
+type BackupRequest = {
+  trigger: 'manual' | 'scheduled';
+  createdById?: string | null;
+  includeFiles?: boolean;
+  includeSecrets?: boolean;
+  migrationPassphrase?: string;
+};
+
 export class BackupService {
   private readonly memoryRuns: BackupRunDto[] = [];
+  private memoryCatalogLock = Promise.resolve();
 
   constructor(
     private readonly db: DbClient | undefined,
@@ -428,7 +504,41 @@ export class BackupService {
     private readonly storage: StorageService,
     private readonly encryptionKey: string,
     private readonly webhookDispatcher?: WebhookDispatcher,
+    private readonly backupStorage?: { local: StorageService; s3?: StorageService; prefix?: string; identity?: string },
   ) {}
+
+  private async withCatalogLock<T>(work: (tx?: BackupCatalogTx) => Promise<T>): Promise<T> {
+    if (this.db) {
+      return this.db.transaction(async tx => {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${WORKSPACE_INITIALIZATION_LOCK}))`);
+        return work(tx);
+      });
+    }
+    const scheduled = this.memoryCatalogLock.then(() => work());
+    this.memoryCatalogLock = scheduled.then(
+      () => {},
+      () => {},
+    );
+    return scheduled;
+  }
+
+  private async updateBackupSettings(
+    tx: BackupCatalogTx | undefined,
+    workspaceId: string,
+    update: (settings: StoredBackupSettings) => StoredBackupSettings | null,
+  ) {
+    const build = (current: Record<string, unknown>) => {
+      const next = update(this.extractStoredSettings(current));
+      return next ? { ...current, backup: next } : current;
+    };
+    if (!tx) return this.authService.updateWorkspaceSettings(workspaceId, build);
+    const [workspace] = await tx.select().from(workspaces).where(eq(workspaces.id, workspaceId)).for('update');
+    if (!workspace) return null;
+    const current = workspace.settingsJson ?? {};
+    const next = build(current);
+    if (next !== current) await tx.update(workspaces).set({ settingsJson: next, updatedAt: new Date() }).where(eq(workspaces.id, workspaceId));
+    return workspace;
+  }
 
   private extractStoredSettings(settingsJson: Record<string, unknown> | undefined): StoredBackupSettings {
     const raw = (settingsJson?.backup ?? {}) as Partial<StoredBackupSettings>;
@@ -445,6 +555,8 @@ export class BackupService {
 
   private toSettingsDto(stored: StoredBackupSettings): BackupSettingsDto {
     return {
+      destination: stored.destination ?? 'default',
+      s3Available: Boolean(this.backupStorage?.s3),
       enabled: stored.enabled,
       frequency: stored.frequency,
       hourUtc: stored.hourUtc,
@@ -472,6 +584,7 @@ export class BackupService {
     workspaceId: string,
     input: {
       enabled: boolean;
+      destination?: BackupDestination;
       frequency: BackupFrequency;
       hourUtc: number;
       dayOfWeek: number;
@@ -483,6 +596,7 @@ export class BackupService {
       migrationPassphrase?: string;
     },
   ): Promise<BackupSettingsDto> {
+    if (input.destination === 's3' && !this.backupStorage?.s3) throw new Error('Configure the S3 backup destination in deployment settings first');
     let resultStored = DEFAULT_BACKUP_SETTINGS;
     await this.authService.updateWorkspaceSettings(workspaceId, current => {
       const prev = this.extractStoredSettings(current);
@@ -496,6 +610,7 @@ export class BackupService {
       const next: StoredBackupSettings = {
         ...prev,
         enabled: input.enabled,
+        destination: input.destination ?? prev.destination,
         frequency: input.frequency,
         hourUtc: input.hourUtc,
         dayOfWeek: input.dayOfWeek,
@@ -513,14 +628,14 @@ export class BackupService {
     return this.toSettingsDto(resultStored);
   }
 
-  async listRuns(workspaceId: string): Promise<BackupRunDto[]> {
-    if (this.db) {
-      const rows = await this.db.select().from(backupRuns).where(eq(backupRuns.workspaceId, workspaceId)).orderBy(desc(backupRuns.createdAt)).limit(100);
+  async listRuns(workspaceId: string, db: Pick<DbClient, 'select'> | undefined = this.db): Promise<BackupRunDto[]> {
+    if (db) {
+      const rows = await db.select().from(backupRuns).where(eq(backupRuns.workspaceId, workspaceId)).orderBy(desc(backupRuns.createdAt), desc(backupRuns.id));
       return rows.map(r => ({
         id: r.id,
         workspaceId: r.workspaceId,
         trigger: r.trigger as 'manual' | 'scheduled',
-        status: r.status as 'running' | 'completed' | 'failed',
+        status: r.status as BackupRunDto['status'],
         fileName: r.fileName,
         storageKey: r.storageKey,
         sizeBytes: r.sizeBytes,
@@ -539,39 +654,173 @@ export class BackupService {
     return this.memoryRuns.filter(r => r.workspaceId === workspaceId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
+  private archiveObject(workspaceId: string, storageKey: string) {
+    const managedKey = `backups/${workspaceId}/`;
+    const localPrefix = `targets/local/${managedKey}`;
+    if (storageKey.startsWith(localPrefix)) {
+      const service = this.backupStorage?.local ?? (this.storage.driver === 'local' ? this.storage : undefined);
+      if (!service) throw new Error('Local backup storage is unavailable');
+      return { service, key: storageKey.slice('targets/local/'.length) };
+    }
+    if (storageKey.startsWith('targets/s3/')) {
+      const prefix = `targets/s3/${this.backupStorage?.identity ?? 'configured'}/`;
+      if (!this.backupStorage?.s3 || !storageKey.startsWith(prefix + managedKey)) {
+        throw new Error('Connect the original S3 backup destination to access this archive');
+      }
+      return { service: this.backupStorage.s3, key: `${this.backupStorage.prefix ?? 'crm-studio'}/${storageKey.slice(prefix.length)}` };
+    }
+    if (!storageKey.startsWith(managedKey)) throw new Error('Invalid workspace backup key');
+    return { service: this.storage, key: storageKey };
+  }
+
+  async testS3(workspaceId: string) {
+    const { service, key } = this.archiveObject(
+      workspaceId,
+      `targets/s3/${this.backupStorage?.identity ?? 'configured'}/backups/${workspaceId}/.probe-${randomUUID()}`,
+    );
+    const probe = Buffer.from('CRM Studio backup connection test');
+    let removed = false;
+    await service.putObject(key, probe, 'application/octet-stream');
+    try {
+      const downloaded = await service.getObject(key);
+      if (!downloaded || !probe.equals(Buffer.from(downloaded))) throw new Error('Backup connection integrity test failed');
+    } finally {
+      removed = await service.deleteObject(key);
+    }
+    if (!removed) throw new Error('Backup destination could not delete its test object');
+  }
+
+  private catalogObject(run: BackupRunDto) {
+    // Run ownership can move on restore. Only the server-written catalog preserves the object's original namespace.
+    const namespace = /^(?:targets\/(?:local\/|s3\/[^/]+\/))?backups\/([a-f0-9-]{36})\/[^/]+$/i.exec(run.storageKey)?.[1];
+    if (!namespace) throw new Error('Invalid backup catalog object key');
+    return this.archiveObject(namespace, run.storageKey);
+  }
+
   async getRunArchive(workspaceId: string, runId: string): Promise<{ run: BackupRunDto; bytes: Uint8Array } | null> {
     const runs = await this.listRuns(workspaceId);
-    const run = runs.find(r => r.id === runId);
+    const run = runs.find(r => r.id === runId && r.status === 'completed');
     if (!run) return null;
-    const bytes = await this.storage.getObject(run.storageKey);
+    const { service, key } = this.catalogObject(run);
+    const bytes = await service.getObject(key);
     if (!bytes) return null;
+    const validation = this.validateArchive(bytes);
+    if (!validation.checksumMatched || validation.manifest.checksumSha256 !== run.checksumSha256) {
+      throw new Error('The stored backup failed checksum verification');
+    }
     return { run, bytes };
   }
 
-  async deleteRun(workspaceId: string, runId: string): Promise<boolean> {
-    const runs = await this.listRuns(workspaceId);
-    const run = runs.find(r => r.id === runId);
-    if (!run) return false;
-    await this.storage.deleteObject(run.storageKey).catch(() => false);
-    if (this.db) {
-      await this.db.delete(backupRuns).where(and(eq(backupRuns.workspaceId, workspaceId), eq(backupRuns.id, runId)));
+  private async markDeleting(tx: BackupCatalogTx | undefined, run: BackupRunDto) {
+    if (tx) {
+      await tx.update(backupRuns).set({ status: 'deleting', errorMessage: null }).where(eq(backupRuns.id, run.id));
     } else {
-      const idx = this.memoryRuns.findIndex(r => r.workspaceId === workspaceId && r.id === runId);
-      if (idx >= 0) this.memoryRuns.splice(idx, 1);
+      run.status = 'deleting';
+      run.errorMessage = null;
     }
+  }
+
+  private async removeMarkedRun(run: BackupRunDto): Promise<boolean> {
+    let removed = false;
+    try {
+      const { service, key } = this.catalogObject(run);
+      removed = await service.deleteObject(key);
+    } catch {
+      // The durable marker allows an idempotent retry even if provider completion was ambiguous.
+    }
+    await this.withCatalogLock(async tx => {
+      const errorMessage = 'Backup object could not be deleted. Verify storage permissions and retry.';
+      if (tx) {
+        const match = and(eq(backupRuns.id, run.id), eq(backupRuns.storageKey, run.storageKey), eq(backupRuns.status, 'deleting'));
+        if (removed) await tx.delete(backupRuns).where(match);
+        else await tx.update(backupRuns).set({ errorMessage }).where(match);
+      } else {
+        const index = this.memoryRuns.findIndex(row => row.id === run.id && row.status === 'deleting');
+        if (index >= 0) {
+          if (removed) this.memoryRuns.splice(index, 1);
+          else this.memoryRuns[index]!.errorMessage = errorMessage;
+        }
+      }
+    });
+    if (!removed) throw new Error('Backup object could not be deleted. Verify storage permissions and retry.');
     return true;
   }
 
-  async createBackup(
-    workspaceId: string,
-    opts: {
-      trigger: 'manual' | 'scheduled';
-      createdById?: string | null;
-      includeFiles?: boolean;
-      includeSecrets?: boolean;
-      migrationPassphrase?: string;
-    },
-  ): Promise<BackupRunDto> {
+  async deleteRun(workspaceId: string, runId: string): Promise<boolean> {
+    const run = await this.withCatalogLock(async tx => {
+      const catalog = await this.listRuns(workspaceId, tx);
+      const found = catalog.find(row => row.id === runId && row.status !== 'running');
+      if (!found) return null;
+      if (
+        found.status === 'completed' &&
+        catalog.some(row => row.status === 'deleting') &&
+        !catalog.some(row => row.id !== found.id && row.status === 'completed')
+      ) {
+        throw new Error('Wait for pending backup deletions before deleting the last completed archive.');
+      }
+      this.catalogObject(found);
+      await this.markDeleting(tx, found);
+      return found;
+    });
+    return run ? this.removeMarkedRun(run) : false;
+  }
+
+  async createBackup(workspaceId: string, opts: BackupRequest): Promise<BackupRunDto> {
+    const leaseId = randomUUID();
+    const now = Date.now();
+    let acquired = false;
+    const workspace = await this.withCatalogLock(tx =>
+      this.updateBackupSettings(tx, workspaceId, settings => {
+        if (settings.leaseUntil && Date.parse(settings.leaseUntil) > now) return null;
+        if (opts.trigger === 'scheduled' && (!settings.enabled || (settings.nextRunAt && Date.parse(settings.nextRunAt) > now))) return null;
+        acquired = true;
+        return { ...settings, leaseId, leaseUntil: new Date(now + 20 * 60_000).toISOString() };
+      }),
+    );
+    if (!workspace) throw new Error('Workspace not found');
+    if (!acquired) throw new BackupLeaseUnavailable();
+    let run: BackupRunDto;
+    try {
+      run = await this.writeBackup(workspaceId, opts, leaseId);
+    } finally {
+      await this.withCatalogLock(tx =>
+        this.updateBackupSettings(tx, workspaceId, settings => {
+          if (settings.leaseId !== leaseId) return null;
+          const { leaseId: _leaseId, leaseUntil: _leaseUntil, ...released } = settings;
+          return released;
+        }),
+      ).catch(() => {});
+    }
+    await this.enforceRetention(workspaceId).catch(() => {});
+    return run;
+  }
+
+  private async publishRun(run: BackupRunDto, leaseId: string) {
+    await this.withCatalogLock(async tx => {
+      const finished = new Date(run.completedAt ?? run.createdAt);
+      let ownsLease = false;
+      await this.updateBackupSettings(tx, run.workspaceId, prev => {
+        if (prev.leaseId !== leaseId || !prev.leaseUntil || Date.parse(prev.leaseUntil) <= Date.now()) return null;
+        ownsLease = true;
+        return {
+          ...prev,
+          lastRunAt: finished.toISOString(),
+          nextRunAt: computeNextBackupRunAt(prev, finished),
+          lastStatus: run.status === 'completed' ? 'succeeded' : 'failed',
+          lastError: run.errorMessage,
+        };
+      });
+      if (!ownsLease) throw new BackupLeaseUnavailable();
+      if (tx) {
+        const { tableCounts, createdAt, completedAt: _completedAt, ...row } = run;
+        await tx.insert(backupRuns).values({ ...row, tableCountsJson: tableCounts, createdAt: new Date(createdAt), completedAt: finished });
+      } else {
+        this.memoryRuns.unshift(run);
+      }
+    });
+  }
+
+  private async writeBackup(workspaceId: string, opts: BackupRequest, leaseId: string): Promise<BackupRunDto> {
     const ws = await this.authStore.getWorkspaceById(workspaceId);
     if (!ws) throw new Error('Workspace not found');
 
@@ -590,9 +839,17 @@ export class BackupService {
     const runId = randomUUID();
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const safeSlug = ws.slug.replace(/[^a-z0-9_-]/gi, '-').slice(0, 40) || 'workspace';
-    const fileName = `crm-studio-${safeSlug}-${stamp}.crmbackup.json.gz`;
-    const storageKey = `backups/${workspaceId}/${fileName}`;
+    const fileName = `crm-studio-${safeSlug}-${stamp}-${runId.slice(0, 8)}.crmbackup.json.gz`;
+    const destination = storedSettings.destination ?? 'default';
+    const relativeKey = `backups/${workspaceId}/${fileName}`;
+    const storageKey =
+      destination === 's3'
+        ? `targets/s3/${this.backupStorage?.identity ?? 'configured'}/${relativeKey}`
+        : destination === 'local'
+          ? `targets/local/${relativeKey}`
+          : relativeKey;
     const secretsMode: BackupArchiveManifest['secretsMode'] = !includeSecrets ? 'excluded' : passphrase ? 'passphrase_aes256gcm' : 'raw_encrypted';
+    let uploaded: { service: StorageService; key: string } | undefined;
 
     try {
       const tablesData: Record<string, Array<Record<string, unknown>>> = {};
@@ -601,85 +858,81 @@ export class BackupService {
       const secretCounter = { count: 0 };
 
       if (this.db) {
-        const teamIds = (await this.db.select({ id: teams.id }).from(teams).where(eq(teams.workspaceId, workspaceId))).map(r => r.id);
-        const projectIds = (await this.db.select({ id: projects.id }).from(projects).where(eq(projects.workspaceId, workspaceId))).map(r => r.id);
-        const taskIds = (await this.db.select({ id: tasks.id }).from(tasks).where(eq(tasks.workspaceId, workspaceId))).map(r => r.id);
+        await this.db.transaction(
+          async tx => {
+            const teamIds = (await tx.select({ id: teams.id }).from(teams).where(eq(teams.workspaceId, workspaceId))).map(r => r.id);
+            const projectIds = (await tx.select({ id: projects.id }).from(projects).where(eq(projects.workspaceId, workspaceId))).map(r => r.id);
+            const taskIds = (await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.workspaceId, workspaceId))).map(r => r.id);
 
-        for (const descTable of BACKUP_TABLES) {
-          let rows: Record<string, unknown>[] = [];
-          if (descTable.scope === 'workspace_self') {
-            rows = (await this.db.select().from(descTable.table).where(eq(descTable.table.id, workspaceId))) as Record<string, unknown>[];
-          } else if (descTable.scope === 'workspace_id') {
-            rows = (await this.db.select().from(descTable.table).where(eq(descTable.table.workspaceId, workspaceId))) as Record<string, unknown>[];
-          } else if (descTable.scope === 'team_id') {
-            rows = teamIds.length
-              ? ((await this.db.select().from(descTable.table).where(inArray(descTable.table.teamId, teamIds))) as Record<string, unknown>[])
-              : [];
-          } else if (descTable.scope === 'project_id') {
-            rows = projectIds.length
-              ? ((await this.db.select().from(descTable.table).where(inArray(descTable.table.projectId, projectIds))) as Record<string, unknown>[])
-              : [];
-          } else if (descTable.scope === 'task_id') {
-            rows = taskIds.length
-              ? ((await this.db.select().from(descTable.table).where(inArray(descTable.table.taskId, taskIds))) as Record<string, unknown>[])
-              : [];
-          }
-
-          const encCols = ENCRYPTED_COLUMNS[descTable.name] ?? [];
-          const processed = rows.map(rawRow => {
-            const row = serializeRow(rawRow);
-            if (descTable.name === 'workspaces') {
-              row.settingsJson = transformWorkspaceSettingsSecrets(
-                row.settingsJson as Record<string, unknown>,
-                !includeSecrets ? 'export_strip' : passphrase ? 'export_portable' : 'export_strip',
-                this.encryptionKey,
-                passphrase || this.encryptionKey,
-                secretCounter,
-              );
-              if (includeSecrets && !passphrase) {
-                // Keep original raw encrypted workspace settings when no passphrase supplied
-                row.settingsJson = rawRow.settingsJson;
+            for (const descTable of BACKUP_TABLES) {
+              let rows: Record<string, unknown>[] = [];
+              if (descTable.scope === 'workspace_self') {
+                rows = (await tx.select().from(descTable.table).where(eq(descTable.table.id, workspaceId))) as Record<string, unknown>[];
+              } else if (descTable.scope === 'workspace_id') {
+                rows = (await tx.select().from(descTable.table).where(eq(descTable.table.workspaceId, workspaceId))) as Record<string, unknown>[];
+              } else if (descTable.scope === 'team_id') {
+                rows = teamIds.length
+                  ? ((await tx.select().from(descTable.table).where(inArray(descTable.table.teamId, teamIds))) as Record<string, unknown>[])
+                  : [];
+              } else if (descTable.scope === 'project_id') {
+                rows = projectIds.length
+                  ? ((await tx.select().from(descTable.table).where(inArray(descTable.table.projectId, projectIds))) as Record<string, unknown>[])
+                  : [];
+              } else if (descTable.scope === 'task_id') {
+                rows = taskIds.length
+                  ? ((await tx.select().from(descTable.table).where(inArray(descTable.table.taskId, taskIds))) as Record<string, unknown>[])
+                  : [];
               }
-            }
-            for (const col of encCols) {
-              const val = row[col];
-              if (typeof val !== 'string' || !val) continue;
-              if (!includeSecrets) {
-                row[col] = null;
-              } else if (passphrase) {
-                try {
-                  const plain = decryptSecret(val, this.encryptionKey);
-                  row[col] = `${PORTABLE_PREFIX}${encryptSecret(plain, passphrase)}`;
-                  secretCounter.count += 1;
-                } catch {
-                  // keep as-is if already plain or undecryptable
+
+              const encCols = ENCRYPTED_COLUMNS[descTable.name] ?? [];
+              const processed = rows.map(rawRow => {
+                const row = serializeRow(rawRow);
+                if (descTable.name === 'workspaces') {
+                  row.settingsJson = transformArchiveWorkspaceSettings(
+                    row.settingsJson as Record<string, unknown>,
+                    !includeSecrets ? 'export_strip' : passphrase ? 'export_portable' : 'preserve_secrets',
+                    this.encryptionKey,
+                    passphrase || this.encryptionKey,
+                    secretCounter,
+                  );
                 }
-              }
-            }
-            return row;
-          });
+                for (const col of encCols) {
+                  const val = row[col];
+                  if (typeof val !== 'string' || !val) continue;
+                  if (!includeSecrets) {
+                    row[col] = null;
+                  } else if (passphrase) {
+                    try {
+                      const plain = decryptSecret(val, this.encryptionKey);
+                      row[col] = `${PORTABLE_PREFIX}${encryptSecret(plain, passphrase)}`;
+                      secretCounter.count += 1;
+                    } catch {
+                      // keep as-is if already plain or undecryptable
+                    }
+                  }
+                }
+                return row;
+              });
 
-          tablesData[descTable.name] = processed;
-          tableCounts[descTable.name] = processed.length;
-        }
+              tablesData[descTable.name] = processed;
+              tableCounts[descTable.name] = processed.length;
+            }
+          },
+          { isolationLevel: 'repeatable read', accessMode: 'read only' },
+        );
 
         if (includeFiles) {
-          const storageKeys = new Set<string>();
-          for (const f of tablesData.files ?? []) {
-            if (typeof f.storageKey === 'string' && f.storageKey) storageKeys.add(f.storageKey);
-          }
-          for (const p of tablesData.payments ?? []) {
-            if (typeof p.proofFileKey === 'string' && p.proofFileKey) storageKeys.add(p.proofFileKey);
-          }
           let totalFileBytes = 0;
-          for (const key of storageKeys) {
-            const bytes = await this.storage.getObject(key).catch(() => null);
-            if (!bytes) continue;
-            if (bytes.byteLength > MAX_SINGLE_FILE_BYTES || totalFileBytes + bytes.byteLength > MAX_TOTAL_FILES_BYTES) continue;
+          for (const [key, reference] of listArchiveObjects(tablesData, workspaceId)) {
+            const bytes = await this.storage.getObject(key);
+            if (!bytes) throw new Error('A required attachment is missing. Existing backups were retained.');
+            if (bytes.byteLength > MAX_SINGLE_FILE_BYTES || totalFileBytes + bytes.byteLength > MAX_TOTAL_FILES_BYTES) {
+              throw new Error('Required attachments exceed the archive limits. Existing backups were retained.');
+            }
             totalFileBytes += bytes.byteLength;
             fileEntries.push({
               storageKey: key,
-              mimeType: 'application/octet-stream',
+              mimeType: reference.mime,
               sizeBytes: bytes.byteLength,
               contentBase64: Buffer.from(bytes).toString('base64'),
             });
@@ -689,23 +942,13 @@ export class BackupService {
         // Memory mode backup (for unit/integration tests without live Postgres)
         const [wsRoles, wsUsers] = await Promise.all([this.authStore.listRoles(workspaceId), this.authStore.listUsers(workspaceId)]);
         const wsRow = serializeRow(ws as unknown as Record<string, unknown>);
-        if (!includeSecrets) {
-          wsRow.settingsJson = transformWorkspaceSettingsSecrets(
-            wsRow.settingsJson as Record<string, unknown>,
-            'export_strip',
-            this.encryptionKey,
-            this.encryptionKey,
-            secretCounter,
-          );
-        } else if (passphrase) {
-          wsRow.settingsJson = transformWorkspaceSettingsSecrets(
-            wsRow.settingsJson as Record<string, unknown>,
-            'export_portable',
-            this.encryptionKey,
-            passphrase,
-            secretCounter,
-          );
-        }
+        wsRow.settingsJson = transformArchiveWorkspaceSettings(
+          wsRow.settingsJson as Record<string, unknown>,
+          !includeSecrets ? 'export_strip' : passphrase ? 'export_portable' : 'preserve_secrets',
+          this.encryptionKey,
+          passphrase || this.encryptionKey,
+          secretCounter,
+        );
         tablesData.workspaces = [wsRow];
         tablesData.roles = wsRoles.map(r => serializeRow(r as unknown as Record<string, unknown>));
         tablesData.users = wsUsers.map(u => {
@@ -753,8 +996,17 @@ export class BackupService {
         files: fileEntries,
       };
 
-      const compressed = gzipSync(Buffer.from(JSON.stringify(archivePayload), 'utf8'));
-      await this.storage.putObject(storageKey, new Uint8Array(compressed), 'application/gzip');
+      const jsonArchive = Buffer.from(JSON.stringify(archivePayload), 'utf8');
+      if (jsonArchive.byteLength > MAX_BACKUP_DECOMPRESSED_BYTES) throw new Error('Backup exceeds the uncompressed restore limit (150 MB).');
+      const compressed = gzipSync(jsonArchive);
+      if (compressed.byteLength > MAX_BACKUP_COMPRESSED_BYTES) throw new Error('Backup exceeds the supported compressed restore limit (100 MB).');
+      const { service, key } = this.archiveObject(workspaceId, storageKey);
+      await service.putObject(key, compressed, 'application/gzip');
+      uploaded = { service, key };
+      if (service.driver === 's3') {
+        const downloaded = await service.getObject(key);
+        if (!downloaded || !compressed.equals(downloaded)) throw new Error('Off-site backup failed read-back verification');
+      }
 
       const runDto: BackupRunDto = {
         id: runId,
@@ -776,44 +1028,7 @@ export class BackupService {
         completedAt: now.toISOString(),
       };
 
-      if (this.db) {
-        await this.db.insert(backupRuns).values({
-          id: runId,
-          workspaceId,
-          createdById: opts.createdById ?? null,
-          trigger: opts.trigger,
-          status: 'completed',
-          fileName,
-          storageKey,
-          sizeBytes: compressed.byteLength,
-          checksumSha256,
-          includeFiles,
-          includeSecrets,
-          portableEncrypted: runDto.portableEncrypted,
-          tableCountsJson: tableCounts,
-          filesCount: fileEntries.length,
-          completedAt: now,
-          createdAt: now,
-        });
-      } else {
-        this.memoryRuns.unshift(runDto);
-      }
-
-      await this.authService.updateWorkspaceSettings(workspaceId, current => {
-        const prev = this.extractStoredSettings(current);
-        return {
-          ...current,
-          backup: {
-            ...prev,
-            lastRunAt: now.toISOString(),
-            nextRunAt: computeNextBackupRunAt(prev, now),
-            lastStatus: 'succeeded',
-            lastError: null,
-          },
-        };
-      });
-
-      await this.enforceRetention(workspaceId, storedSettings);
+      await this.publishRun(runDto, leaseId);
       await this.webhookDispatcher
         ?.emit(workspaceId, 'backup.completed', {
           backupId: runDto.id,
@@ -849,67 +1064,80 @@ export class BackupService {
         createdAt: now.toISOString(),
         completedAt: now.toISOString(),
       };
-      if (this.db) {
-        await this.db
-          .insert(backupRuns)
-          .values({
-            id: runId,
-            workspaceId,
-            createdById: opts.createdById ?? null,
-            trigger: opts.trigger,
-            status: 'failed',
-            fileName,
-            storageKey,
-            sizeBytes: 0,
-            checksumSha256: '',
-            includeFiles,
-            includeSecrets,
-            portableEncrypted: false,
-            tableCountsJson: {},
-            filesCount: 0,
-            errorMessage: errMsg,
-            completedAt: now,
-            createdAt: now,
-          })
-          .catch(() => {});
-      } else {
-        this.memoryRuns.unshift(failedRun);
-      }
-      await this.authService
-        .updateWorkspaceSettings(workspaceId, current => {
-          const prev = this.extractStoredSettings(current);
-          return {
-            ...current,
-            backup: {
-              ...prev,
-              lastRunAt: now.toISOString(),
-              nextRunAt: computeNextBackupRunAt(prev, now),
-              lastStatus: 'failed',
-              lastError: errMsg,
-            },
-          };
-        })
-        .catch(() => {});
+      if (err instanceof BackupLeaseUnavailable) {
+        if (uploaded) await uploaded.service.deleteObject(uploaded.key).catch(() => false);
+      } else await this.publishRun(failedRun, leaseId).catch(() => {});
       throw err;
     }
   }
 
-  async enforceRetention(workspaceId: string, settings?: StoredBackupSettings): Promise<{ deletedCount: number }> {
-    const ws = await this.authStore.getWorkspaceById(workspaceId);
-    const cfg = settings ?? this.extractStoredSettings(ws?.settingsJson as Record<string, unknown> | undefined);
-    const runs = (await this.listRuns(workspaceId)).filter(r => r.status === 'completed');
-    const cutoffMs = Date.now() - cfg.retentionDays * 24 * 60 * 60 * 1000;
+  async enforceRetention(workspaceId: string): Promise<{ deletedCount: number }> {
+    const select = async (tx?: BackupCatalogTx) => {
+      const settings = tx
+        ? (await tx.select({ settings: workspaces.settingsJson }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('update'))[0]?.settings
+        : (await this.authStore.getWorkspaceById(workspaceId))?.settingsJson;
+      const cfg = this.extractStoredSettings(settings);
+      const catalog = await this.listRuns(workspaceId, tx);
+      const pending = catalog.filter(run => run.status === 'deleting');
+      const completed = catalog.filter(run => run.status === 'completed');
+      const newest = completed[0];
+      const latestFull = completed.find(run => run.includeFiles);
+      const cutoff = Date.now() - cfg.retentionDays * 24 * 60 * 60 * 1000;
+      const expired = completed.filter(
+        (run, index) => run.id !== newest?.id && run.id !== latestFull?.id && (index >= cfg.retentionCount || Date.parse(run.createdAt) < cutoff),
+      );
+      return { newest, latestFull, expired, pending };
+    };
+    const plan = await this.withCatalogLock(select);
+    if (!plan.newest || (!plan.expired.length && !plan.pending.length)) return { deletedCount: 0 };
+
+    const verifies = async (run: BackupRunDto, requireFiles: boolean) => {
+      try {
+        const { service, key } = this.catalogObject(run);
+        const bytes = await service.getObject(key);
+        if (!bytes) return false;
+        const archive = parseArchiveBytes(bytes);
+        const checksum = computeArchiveChecksum(archive.tables, archive.files);
+        if (checksum !== run.checksumSha256 || checksum !== archive.manifest.checksumSha256) return false;
+        if (!requireFiles) return true;
+        const referenced = listArchiveObjects(archive.tables, archive.manifest.sourceWorkspaceId);
+        const included = new Set(
+          archive.files.filter(file => Buffer.from(file.contentBase64, 'base64').byteLength === file.sizeBytes).map(file => file.storageKey),
+        );
+        return (
+          archive.manifest.includeFiles &&
+          archive.files.length === included.size &&
+          included.size === referenced.size &&
+          [...referenced.keys()].every(key => included.has(key))
+        );
+      } catch {
+        return false;
+      }
+    };
+    if (!(await verifies(plan.newest, false))) return { deletedCount: 0 };
+    const needsFull = [...plan.expired, ...plan.pending].some(run => run.includeFiles);
+    const fullArchiveAvailable = !needsFull || Boolean(plan.latestFull && (await verifies(plan.latestFull, true)));
+    const planKey = (value: typeof plan) =>
+      JSON.stringify([
+        value.newest?.id,
+        value.newest?.checksumSha256,
+        value.latestFull?.id,
+        value.latestFull?.checksumSha256,
+        value.expired.map(run => run.id),
+        value.pending.map(run => run.id),
+      ]);
+    const verifiedPlan = planKey(plan);
+    const candidates = await this.withCatalogLock(async tx => {
+      const current = await select(tx);
+      if (planKey(current) !== verifiedPlan) return [];
+      const removable = current.expired.filter(run => fullArchiveAvailable || !run.includeFiles);
+      for (const run of removable) await this.markDeleting(tx, run);
+      return [...current.pending.filter(run => fullArchiveAvailable || !run.includeFiles), ...removable];
+    });
 
     let deletedCount = 0;
-    for (let i = 0; i < runs.length; i++) {
-      const run = runs[i]!;
-      const createdMs = Date.parse(run.createdAt);
-      const exceedsCount = i >= cfg.retentionCount;
-      const exceedsAge = Number.isFinite(createdMs) && createdMs < cutoffMs && i > 0; // always keep at least 1 newest backup
-      if (exceedsCount || exceedsAge) {
-        const ok = await this.deleteRun(workspaceId, run.id);
-        if (ok) deletedCount += 1;
-      }
+    for (const run of candidates) {
+      if (await this.removeMarkedRun(run).catch(() => false)) deletedCount++;
     }
     return { deletedCount };
   }
@@ -987,8 +1215,26 @@ export class BackupService {
 
     const archive = parseArchiveBytes(rawBytes);
     const sourceWsRow = (archive.tables.workspaces ?? [])[0];
-    if (!sourceWsRow || typeof sourceWsRow.id !== 'string') {
-      throw new Error('Backup archive does not contain a valid workspace record.');
+    if (
+      (archive.tables.workspaces ?? []).length !== 1 ||
+      typeof sourceWsRow?.id !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sourceWsRow.id)
+    ) {
+      throw new Error('Backup archive must contain exactly one valid workspace.');
+    }
+    const sourceId = sourceWsRow.id;
+    for (const descriptor of BACKUP_TABLES) {
+      const rows = archive.tables[descriptor.name];
+      if (rows === undefined) continue;
+      if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || (descriptor.scope === 'workspace_id' && row.workspaceId !== sourceId))) {
+        throw new Error(`Archive contains invalid workspace rows in ${descriptor.name}`);
+      }
+      const relations = { team_id: ['teams', 'teamId'], project_id: ['projects', 'projectId'], task_id: ['tasks', 'taskId'] } as const;
+      if (descriptor.scope in relations) {
+        const [table, field] = relations[descriptor.scope as keyof typeof relations];
+        const ids = new Set((archive.tables[table] ?? []).map(row => row.id));
+        if (rows.some(row => !ids.has(row[field]))) throw new Error(`Archive contains an out-of-scope relation in ${descriptor.name}`);
+      }
     }
 
     const passphrase = opts.migrationPassphrase?.trim() || '';
@@ -998,10 +1244,15 @@ export class BackupService {
 
     const reencryptRow = (tableName: string, rawRow: Record<string, unknown>): Record<string, unknown> => {
       const row = { ...rawRow };
-      if (tableName === 'workspaces' && passphrase) {
-        row.settingsJson = transformWorkspaceSettingsSecrets(
+      if (tableName === 'migration_jobs' && ['pending', 'running', 'analyzing'].includes(String(row.status))) {
+        row.status = 'failed';
+        row.errorMessage = 'Import was interrupted by backup restore. Check the source before starting another import.';
+        row.completedAt = new Date().toISOString();
+      }
+      if (tableName === 'workspaces') {
+        row.settingsJson = transformArchiveWorkspaceSettings(
           row.settingsJson as Record<string, unknown>,
-          'import_portable',
+          passphrase ? 'import_portable' : 'preserve_secrets',
           passphrase,
           this.encryptionKey,
           secretsCounter,
@@ -1019,126 +1270,212 @@ export class BackupService {
       return row;
     };
 
-    if (this.db) {
-      await this.db.transaction(async tx => {
-        // Delete existing workspace(s) cleanly when migrating into a target installation so UUIDs & slugs never collide
-        const existingWorkspaces = await tx.select({ id: workspaces.id }).from(workspaces);
-        const idsToReplace = new Set<string>([sourceWsRow.id as string]);
-        if (opts.targetWorkspaceId) idsToReplace.add(opts.targetWorkspaceId);
-        // Single-deployment CRM: if restoring an entire workspace migration, replace existing workspace row(s)
-        for (const existing of existingWorkspaces) {
-          idsToReplace.add(existing.id);
+    const staged: string[] = [];
+    let restoreCommitMayHaveSucceeded = false;
+    let filesRestored = 0;
+    let resultWorkspaceId = sourceId;
+    try {
+      const references = listArchiveObjects(archive.tables, sourceId);
+      for (const entry of archive.files) {
+        if (!entry || typeof entry.storageKey !== 'string' || typeof entry.contentBase64 !== 'string') throw new Error('Invalid archive file');
+        const reference = references.get(entry.storageKey);
+        if (!reference) throw new Error('Archive file does not belong to a workspace record');
+        references.delete(entry.storageKey);
+        const bytes = Buffer.from(entry.contentBase64, 'base64');
+        if (bytes.byteLength !== entry.sizeBytes || bytes.byteLength > MAX_SINGLE_FILE_BYTES) throw new Error('Invalid archive file size');
+        const proofPrefix = `workspaces/${sourceId}/payment-proofs/`;
+        let key = `workspaces/${sourceId}/restored/${randomUUID()}`;
+        if (entry.storageKey.startsWith(proofPrefix)) {
+          const invoiceId = entry.storageKey.slice(proofPrefix.length).split('/')[0];
+          if (!invoiceId || !(archive.tables.invoices ?? []).some(invoice => invoice.id === invoiceId)) {
+            throw new Error('Archived payment proof is missing its invoice reference.');
+          }
+          key = `${proofPrefix}${invoiceId}/${randomUUID()}`;
         }
-        for (const wsId of idsToReplace) {
-          await tx.delete(workspaces).where(eq(workspaces.id, wsId));
-        }
+        staged.push(key);
+        await this.storage.putObject(key, bytes, reference.mime);
+        for (const { row, field } of reference.rows) row[field] = key;
+        filesRestored++;
+      }
 
-        for (const descTable of BACKUP_TABLES) {
-          const rawRows = archive.tables[descTable.name] ?? [];
-          if (rawRows.length === 0) {
-            restoredCounts[descTable.name] = 0;
+      // Imported metadata alone must not point at an arbitrary existing object.
+      // Same-workspace restores can reuse scoped uploads; cross-workspace and fresh restores need embedded bytes.
+      const embedded = new Set(staged);
+      let unavailable = 0;
+      for (const descriptor of ARCHIVE_FILE_COLUMNS) {
+        for (const row of archive.tables[descriptor.table] ?? []) {
+          const key = row[descriptor.key];
+          if (typeof key !== 'string' || !key || embedded.has(key)) continue;
+          const scoped = key.startsWith(`workspaces/${sourceId}/`) || key.startsWith(`expense-receipts/${sourceId}/`);
+          if (
+            opts.targetWorkspaceId === sourceId &&
+            scoped &&
+            references.has(key) &&
+            references.get(key)!.rows.some(reference => reference.row === row && reference.field === descriptor.key)
+          )
             continue;
-          }
-          const rowsToInsert = rawRows.map(r => reviveDatesForDrizzleRow(reencryptRow(descTable.name, r)));
-          // Insert in batches of 200 to stay well under PostgreSQL parameter limits
-          for (let i = 0; i < rowsToInsert.length; i += 200) {
-            const batch = rowsToInsert.slice(i, i + 200);
-            await tx.insert(descTable.table).values(batch).onConflictDoNothing();
-          }
-          restoredCounts[descTable.name] = rowsToInsert.length;
+          row[descriptor.key] = descriptor.table === 'files' ? `${missingFilePrefix(sourceId)}${randomUUID()}` : null;
+          unavailable++;
         }
-      });
-    } else {
-      // Memory mode restore (supports restoring onto a fresh installation or overwriting in tests)
-      const wsData = reencryptRow('workspaces', sourceWsRow);
-      let targetWs = await this.authStore.getFirstWorkspace();
-      if (!targetWs) {
-        targetWs = await this.authStore.createWorkspace({
-          name: String(wsData.name ?? 'Restored Workspace'),
-          slug: String(wsData.slug ?? 'restored-workspace'),
-          defaultCurrency: String(wsData.defaultCurrency ?? 'NGN'),
-          timezone: String(wsData.timezone ?? 'UTC'),
-          brandColor: String(wsData.brandColor ?? '#4b5bd6'),
+      }
+      if (unavailable) warnings.push(`${unavailable} attachment references had no usable file in the archive or original workspace.`);
+
+      if (this.db) {
+        await this.db.transaction(async tx => {
+          await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${WORKSPACE_INITIALIZATION_LOCK}))`);
+          await tx.execute(sql`select set_config('crm.accounting_skip_capture', 'on', true)`);
+          const existingWorkspaces = await tx.select({ id: workspaces.id }).from(workspaces);
+          const targetId = opts.targetWorkspaceId;
+          if (!targetId && existingWorkspaces.length) throw new Error('CRM Studio is already initialized. Use an owner session.');
+          if (targetId && !existingWorkspaces.some(row => row.id === targetId)) throw new Error('Target workspace is no longer available.');
+          if (existingWorkspaces.some(row => row.id === sourceId && row.id !== targetId)) throw new Error('The archive belongs to another existing workspace.');
+          if (targetId) {
+            const [importLock] = await tx.execute<{ acquired: boolean }>(
+              sql`select pg_try_advisory_xact_lock(hashtextextended(${perfexImportLockKey(targetId)}, 0)) as acquired`,
+            );
+            if (!importLock?.acquired) throw new Error('Wait for the current Perfex import to finish before restoring.');
+            const [target] = await tx.select({ settings: workspaces.settingsJson }).from(workspaces).where(eq(workspaces.id, targetId)).for('update');
+            const { leaseUntil } = this.extractStoredSettings(target?.settings);
+            if (leaseUntil && Date.parse(leaseUntil) > Date.now()) throw new Error('Wait for the current backup to finish before restoring.');
+          }
+          const retainedRuns = targetId ? await tx.select().from(backupRuns).where(eq(backupRuns.workspaceId, targetId)) : [];
+          if (targetId) {
+            await tx.delete(payments).where(eq(payments.workspaceId, targetId));
+            await tx.delete(workspaces).where(eq(workspaces.id, targetId));
+          }
+
+          for (const descTable of BACKUP_TABLES) {
+            const rawRows = archive.tables[descTable.name] ?? [];
+            if (rawRows.length === 0) {
+              restoredCounts[descTable.name] = 0;
+              continue;
+            }
+            const rowsToInsert = rawRows.map(r => {
+              const row = reviveDatesForDrizzleRow(reencryptRow(descTable.name, r));
+              if (descTable.name === 'recurring_invoices') row.lastGeneratedInvoiceId = null;
+              return row;
+            });
+            // Insert in batches of 200 to stay well under PostgreSQL parameter limits
+            for (let i = 0; i < rowsToInsert.length; i += 200) {
+              const batch = rowsToInsert.slice(i, i + 200);
+              await tx.insert(descTable.table).values(batch);
+            }
+            restoredCounts[descTable.name] = rowsToInsert.length;
+          }
+          for (const recurring of archive.tables.recurring_invoices ?? []) {
+            if (typeof recurring.id === 'string' && typeof recurring.lastGeneratedInvoiceId === 'string') {
+              await tx
+                .update(recurringInvoices)
+                .set({ lastGeneratedInvoiceId: recurring.lastGeneratedInvoiceId })
+                .where(and(eq(recurringInvoices.id, recurring.id), eq(recurringInvoices.workspaceId, sourceId)));
+            }
+          }
+          if (retainedRuns.length) {
+            const restoredUserIds = new Set((archive.tables.users ?? []).map(user => user.id));
+            await tx.insert(backupRuns).values(
+              retainedRuns.map(run => ({
+                ...run,
+                workspaceId: sourceId,
+                createdById: restoredUserIds.has(run.createdById) ? run.createdById : null,
+              })),
+            );
+          }
+          restoreCommitMayHaveSucceeded = true;
+        });
+      } else {
+        await this.withCatalogLock(async () => {
+          // Memory mode restore (supports restoring onto a fresh installation or overwriting in tests)
+          const wsData = reencryptRow('workspaces', sourceWsRow);
+          let targetWs = opts.targetWorkspaceId ? await this.authStore.getWorkspaceById(opts.targetWorkspaceId) : null;
+          if (opts.targetWorkspaceId && !targetWs) throw new Error('Target workspace is no longer available.');
+          if (!targetWs) {
+            targetWs = await this.authStore.createWorkspace({
+              name: String(wsData.name ?? 'Restored Workspace'),
+              slug: String(wsData.slug ?? 'restored-workspace'),
+              defaultCurrency: String(wsData.defaultCurrency ?? 'NGN'),
+              timezone: String(wsData.timezone ?? 'UTC'),
+              brandColor: String(wsData.brandColor ?? '#4b5bd6'),
+              onlyIfEmpty: true,
+            });
+          }
+          await this.authStore.updateWorkspaceSettings(targetWs.id, current => {
+            const { leaseUntil } = this.extractStoredSettings(current);
+            if (leaseUntil && Date.parse(leaseUntil) > Date.now()) throw new Error('Wait for the current backup to finish before restoring.');
+            return wsData.settingsJson as Record<string, unknown>;
+          });
+          resultWorkspaceId = targetWs.id;
+          restoredCounts.workspaces = 1;
+
+          const roleIdMap = new Map<string, string>();
+          const existingRoles = await this.authStore.listRoles(targetWs.id);
+          for (const rawRole of archive.tables.roles ?? []) {
+            const key = String(rawRole.key ?? 'custom');
+            const found = existingRoles.find(r => r.key === key);
+            if (found) {
+              await this.authStore.updateRole(found.id, {
+                name: String(rawRole.name ?? found.name),
+                description: String(rawRole.description ?? ''),
+                permissions: Array.isArray(rawRole.permissions) ? (rawRole.permissions as string[]) : [],
+              });
+              roleIdMap.set(String(rawRole.id), found.id);
+            } else {
+              const created = await this.authStore.createRole({
+                workspaceId: targetWs.id,
+                key,
+                name: String(rawRole.name ?? key),
+                description: String(rawRole.description ?? ''),
+                permissions: Array.isArray(rawRole.permissions) ? (rawRole.permissions as string[]) : [],
+                isSystem: Boolean(rawRole.isSystem),
+              });
+              roleIdMap.set(String(rawRole.id), created.id);
+            }
+          }
+          restoredCounts.roles = (archive.tables.roles ?? []).length;
+
+          let usersRestored = 0;
+          for (const rawUser of archive.tables.users ?? []) {
+            const u = reencryptRow('users', rawUser);
+            const email = String(u.email ?? '').toLowerCase();
+            if (!email) continue;
+            const mappedRoleId = roleIdMap.get(String(u.roleId)) ?? (await this.authStore.listRoles(targetWs.id))[0]?.id;
+            if (!mappedRoleId) continue;
+            const existingUser = await this.authStore.getUserByEmail(email);
+            if (existingUser) {
+              await this.authStore.updateUser(existingUser.id, {
+                name: String(u.name ?? existingUser.name),
+                title: String(u.title ?? ''),
+                roleId: mappedRoleId,
+                passwordHash: String(u.passwordHash ?? existingUser.passwordHash),
+                totpSecretEnc: (u.totpSecretEnc as string | null) ?? null,
+                totpEnabled: Boolean(u.totpEnabled),
+              });
+            } else {
+              await this.authStore.createUser({
+                workspaceId: targetWs.id,
+                roleId: mappedRoleId,
+                email,
+                passwordHash: String(u.passwordHash ?? ''),
+                name: String(u.name ?? email),
+                title: String(u.title ?? ''),
+                avatarColor: String(u.avatarColor ?? '#4b5bd6'),
+                timezone: String(u.timezone ?? 'UTC'),
+                status: String(u.status ?? 'active'),
+              });
+            }
+            usersRestored += 1;
+          }
+          restoredCounts.users = usersRestored;
         });
       }
-      if (wsData.settingsJson && typeof wsData.settingsJson === 'object') {
-        await this.authStore.updateWorkspaceSettings(targetWs.id, () => wsData.settingsJson as Record<string, unknown>);
-      }
-      restoredCounts.workspaces = 1;
-
-      const roleIdMap = new Map<string, string>();
-      const existingRoles = await this.authStore.listRoles(targetWs.id);
-      for (const rawRole of archive.tables.roles ?? []) {
-        const key = String(rawRole.key ?? 'custom');
-        const found = existingRoles.find(r => r.key === key);
-        if (found) {
-          await this.authStore.updateRole(found.id, {
-            name: String(rawRole.name ?? found.name),
-            description: String(rawRole.description ?? ''),
-            permissions: Array.isArray(rawRole.permissions) ? (rawRole.permissions as string[]) : [],
-          });
-          roleIdMap.set(String(rawRole.id), found.id);
-        } else {
-          const created = await this.authStore.createRole({
-            workspaceId: targetWs.id,
-            key,
-            name: String(rawRole.name ?? key),
-            description: String(rawRole.description ?? ''),
-            permissions: Array.isArray(rawRole.permissions) ? (rawRole.permissions as string[]) : [],
-            isSystem: Boolean(rawRole.isSystem),
-          });
-          roleIdMap.set(String(rawRole.id), created.id);
-        }
-      }
-      restoredCounts.roles = (archive.tables.roles ?? []).length;
-
-      let usersRestored = 0;
-      for (const rawUser of archive.tables.users ?? []) {
-        const u = reencryptRow('users', rawUser);
-        const email = String(u.email ?? '').toLowerCase();
-        if (!email) continue;
-        const mappedRoleId = roleIdMap.get(String(u.roleId)) ?? (await this.authStore.listRoles(targetWs.id))[0]?.id;
-        if (!mappedRoleId) continue;
-        const existingUser = await this.authStore.getUserByEmail(email);
-        if (existingUser) {
-          await this.authStore.updateUser(existingUser.id, {
-            name: String(u.name ?? existingUser.name),
-            title: String(u.title ?? ''),
-            roleId: mappedRoleId,
-            passwordHash: String(u.passwordHash ?? existingUser.passwordHash),
-            totpSecretEnc: (u.totpSecretEnc as string | null) ?? null,
-            totpEnabled: Boolean(u.totpEnabled),
-          });
-        } else {
-          await this.authStore.createUser({
-            workspaceId: targetWs.id,
-            roleId: mappedRoleId,
-            email,
-            passwordHash: String(u.passwordHash ?? ''),
-            name: String(u.name ?? email),
-            title: String(u.title ?? ''),
-            avatarColor: String(u.avatarColor ?? '#4b5bd6'),
-            timezone: String(u.timezone ?? 'UTC'),
-            status: String(u.status ?? 'active'),
-          });
-        }
-        usersRestored += 1;
-      }
-      restoredCounts.users = usersRestored;
-    }
-
-    let filesRestored = 0;
-    for (const fileEntry of archive.files) {
-      if (!fileEntry.storageKey || !fileEntry.contentBase64) continue;
-      const bytes = new Uint8Array(Buffer.from(fileEntry.contentBase64, 'base64'));
-      await this.storage.putObject(fileEntry.storageKey, bytes, fileEntry.mimeType || 'application/octet-stream');
-      filesRestored += 1;
+    } catch (error) {
+      if (!restoreCommitMayHaveSucceeded) await Promise.allSettled(staged.map(key => this.storage.deleteObject(key)));
+      throw error;
     }
 
     const totalRowsRestored = Object.values(restoredCounts).reduce((sum, n) => sum + n, 0);
     return {
       restored: true,
-      workspaceId: String(sourceWsRow.id),
+      workspaceId: resultWorkspaceId,
       workspaceName: String(sourceWsRow.name ?? 'CRM Studio'),
       tableCounts: restoredCounts,
       totalRowsRestored,
@@ -1164,8 +1501,8 @@ export class BackupService {
       try {
         await this.createBackup(ws.id, { trigger: 'scheduled', createdById: null });
         triggered += 1;
-      } catch {
-        failed += 1;
+      } catch (error) {
+        if (!(error instanceof BackupLeaseUnavailable)) failed += 1;
       }
     }
 

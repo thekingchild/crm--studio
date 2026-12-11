@@ -1,3 +1,4 @@
+import type { ExpenseDecisionDto, ExpenseVendorPaymentDto } from '@crm-studio/shared';
 import { bigint, boolean, date, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { invoices } from './billing.js';
 import { users, workspaces } from './core.js';
@@ -72,6 +73,8 @@ export const contacts = pgTable(
     emailOptIn: boolean('email_opt_in').default(true).notNull(),
     whatsappOptIn: boolean('whatsapp_opt_in').default(true).notNull(),
     whatsappVerified: boolean('whatsapp_verified').default(false).notNull(),
+    whatsappConsentAt: timestamp('whatsapp_consent_at', { withTimezone: true, mode: 'string' }),
+    whatsappConsentSource: text('whatsapp_consent_source'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -310,6 +313,9 @@ export const expenses = pgTable(
     taxInclusive: boolean('tax_inclusive').default(false).notNull(),
     currency: text('currency').default('NGN').notNull(),
     expenseDate: date('expense_date').notNull(),
+    bookedExchangeRateMicros: bigint('booked_exchange_rate_micros', { mode: 'number' }),
+    dueOn: date('due_on'),
+    vendorPayments: jsonb('vendor_payments_json').$type<ExpenseVendorPaymentDto[]>().notNull().default([]),
     paymentMode: text('payment_mode').default('bank_transfer').notNull(),
     reference: text('reference').default('').notNull(),
     status: text('status').default('approved').notNull(), // draft | submitted | approved | rejected | reimbursed
@@ -321,6 +327,8 @@ export const expenses = pgTable(
     receiptFileName: text('receipt_file_name'),
     receiptStorageKey: text('receipt_storage_key'),
     receiptMimeType: text('receipt_mime_type'),
+    decisions: jsonb('decisions_json').$type<ExpenseDecisionDto[]>().notNull().default([]),
+    historicalImport: boolean('historical_import').notNull().default(false),
     approvedById: uuid('approved_by_id').references(() => users.id, { onDelete: 'set null' }),
     approvedAt: timestamp('approved_at', { withTimezone: true }),
     rejectionReason: text('rejection_reason').default('').notNull(),

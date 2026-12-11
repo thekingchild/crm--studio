@@ -54,6 +54,7 @@ export interface PaymentGatewayConfigDto {
   id: string;
   provider: PaymentProvider;
   enabled: boolean;
+  requiresOwnerConfirmation?: boolean;
   mode: PaymentMode;
   displayName: string;
   publicKey: string;
@@ -166,9 +167,26 @@ export const rejectOfflinePaymentSchema = z.object({
 });
 
 export const refundPaymentSchema = z.object({
+  requestId: z.string().uuid().optional(),
   amountMinor: z.number().int().positive('Refund amount must be positive').optional(),
   reason: z.string().trim().max(500).optional().default(''),
 });
+
+export const reconcilePaymentRefundSchema = z.object({
+  providerRefundId: z.string().trim().regex(/^\d+$/).max(32).optional(),
+});
+
+export interface PaymentRefundDto {
+  requestId: string;
+  amountMinor: number;
+  status: 'submitting' | 'pending' | 'unknown' | 'processed' | 'failed';
+  providerRefundId: string | null;
+}
+
+export interface GatewayCaptureAmounts {
+  chargedMinor: number;
+  customerFeeMinor: number;
+}
 
 export interface PaymentDto {
   id: string;
@@ -182,7 +200,9 @@ export interface PaymentDto {
   status: PaymentStatus;
   amountMinor: number;
   refundedMinor: number;
+  unresolvedRefund?: PaymentRefundDto | null;
   feeMinor: number;
+  gatewayCapture?: GatewayCaptureAmounts;
   currency: string;
   reference: string;
   providerTransactionId: string | null;

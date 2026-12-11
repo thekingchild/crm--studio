@@ -88,13 +88,17 @@ export class CampaignService {
     }
   }
 
-  private async assertSafeSmtpIfNeeded(provider: EmailProviderType, transportMode: 'dedicated' | 'workspace_default', smtpHost: string): Promise<void> {
-    if (transportMode !== 'dedicated' || provider !== 'smtp') return;
+  private async assertSafeSmtpIfNeeded(
+    provider: EmailProviderType,
+    transportMode: 'dedicated' | 'workspace_default',
+    smtpHost: string,
+  ): Promise<string | undefined> {
+    if (transportMode !== 'dedicated' || provider !== 'smtp') return undefined;
     if (!smtpHost.trim()) {
       throw new CampaignError(400, 'SMTP_HOST_REQUIRED', 'SMTP host is required for dedicated SMTP sender profiles');
     }
     try {
-      await assertSafeHost(smtpHost, { resolveDns: this.env.NODE_ENV !== 'test' });
+      return await assertSafeHost(smtpHost, { resolveDns: this.env.NODE_ENV !== 'test' });
     } catch (err) {
       throw new CampaignError(400, 'SSRF_BLOCKED', err instanceof Error ? err.message : 'SMTP host is not permitted');
     }
@@ -126,7 +130,7 @@ export class CampaignService {
       throw new CampaignError(400, 'SENDER_INACTIVE', `Sender profile "${sender.dto.name}" is disabled`);
     }
     if (sender && sender.dto.transportMode === 'dedicated') {
-      await this.assertSafeSmtpIfNeeded(sender.dto.provider, sender.dto.transportMode, sender.dto.smtpHost);
+      const smtpAddress = await this.assertSafeSmtpIfNeeded(sender.dto.provider, sender.dto.transportMode, sender.dto.smtpHost);
       return {
         senderDto: sender.dto,
         emailCfg: {
@@ -136,6 +140,7 @@ export class CampaignService {
           fromEmail: sender.dto.fromEmail,
           replyTo: sender.dto.replyTo,
           smtpHost: sender.dto.smtpHost,
+          smtpAddress,
           smtpPort: sender.dto.smtpPort,
           smtpSecure: sender.dto.smtpSecure,
           smtpUser: sender.dto.smtpUser,
@@ -154,9 +159,7 @@ export class CampaignService {
       throw new CampaignError(400, 'EMAIL_NOT_CONFIGURED', 'Select an active dedicated sender or enable the workspace email provider.');
     }
     const provider = wsCfg.provider as EmailProviderType;
-    if (provider === 'smtp') {
-      await this.assertSafeSmtpIfNeeded('smtp', 'dedicated', wsCfg.smtpHost);
-    }
+    const smtpAddress = await this.assertSafeSmtpIfNeeded(provider, 'dedicated', wsCfg.smtpHost);
     return {
       senderDto: sender?.dto ?? null,
       emailCfg: {
@@ -166,6 +169,7 @@ export class CampaignService {
         fromEmail: sender?.dto.fromEmail || wsCfg.fromEmail,
         replyTo: sender?.dto.replyTo || wsCfg.replyTo,
         smtpHost: wsCfg.smtpHost,
+        smtpAddress,
         smtpPort: wsCfg.smtpPort,
         smtpSecure: wsCfg.smtpSecure,
         smtpUser: wsCfg.smtpUser,
@@ -356,7 +360,7 @@ export class CampaignService {
       };
     } else {
       const host = input.smtpHost ?? stored.dto.smtpHost;
-      await this.assertSafeSmtpIfNeeded(effectiveProvider, effectiveMode, host);
+      const smtpAddress = await this.assertSafeSmtpIfNeeded(effectiveProvider, 'dedicated', host);
       cfg = {
         provider: effectiveProvider,
         enabled: true,
@@ -364,6 +368,7 @@ export class CampaignService {
         fromEmail: input.fromEmail ?? stored.dto.fromEmail,
         replyTo: input.replyTo ?? stored.dto.replyTo,
         smtpHost: host,
+        smtpAddress,
         smtpPort: input.smtpPort ?? stored.dto.smtpPort,
         smtpSecure: input.smtpSecure ?? stored.dto.smtpSecure,
         smtpUser: input.smtpUser ?? stored.dto.smtpUser,

@@ -169,7 +169,7 @@ export const backupRuns = pgTable(
       .references(() => workspaces.id, { onDelete: 'cascade' }),
     createdById: uuid('created_by_id').references(() => users.id, { onDelete: 'set null' }),
     trigger: text('trigger').default('manual').notNull(), // manual | scheduled
-    status: text('status').default('running').notNull(), // running | completed | failed
+    status: text('status').default('running').notNull(), // running | completed | failed | deleting
     fileName: text('file_name').notNull(),
     storageKey: text('storage_key').notNull(),
     sizeBytes: bigint('size_bytes', { mode: 'number' }).default(0).notNull(),

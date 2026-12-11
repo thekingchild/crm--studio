@@ -1,6 +1,8 @@
 import { Queue, QueueEvents, type ConnectionOptions } from 'bullmq';
+import { parseQueueRedisUrl } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
-import type { MigrationQueueDispatcher } from '../routes/migrations.js';
+import { encryptSecret } from '../lib/crypto.js';
+import { MAX_ENCRYPTED_PERFEX_BYTES, type MigrationQueueDispatcher } from '../routes/migrations.js';
 import type { NotificationQueueDispatcher } from './notification-service.js';
 import type { WebhookQueueDispatcher } from './webhook-dispatcher.js';
 
@@ -31,16 +33,8 @@ export interface HelpdeskQueueDispatcher {
 }
 
 export function parseRedisConnectionOptions(redisUrl: string): ConnectionOptions {
-  const parsed = new URL(redisUrl);
-  const dbPath = parsed.pathname.replace(/^\//, '');
-  const db = dbPath ? Number.parseInt(dbPath, 10) : 0;
   return {
-    host: parsed.hostname || '127.0.0.1',
-    port: parsed.port ? Number.parseInt(parsed.port, 10) : 6379,
-    username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
-    password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
-    db: Number.isFinite(db) ? db : 0,
-    tls: parsed.protocol === 'rediss:' ? {} : undefined,
+    ...parseQueueRedisUrl(redisUrl),
     maxRetriesPerRequest: null,
     enableOfflineQueue: false,
     retryStrategy: (times: number) => Math.min(times * 250, 5000),
@@ -107,21 +101,23 @@ export function createBullMqDispatchers(env: Env): BullMqRuntimeDispatchers {
 
   const migrationQueueDispatcher: MigrationQueueDispatcher = {
     async enqueuePerfexMigration(payload) {
+      const { jobId } = payload;
+      const encryptedInput = encryptSecret(JSON.stringify(payload), env.ENCRYPTION_KEY);
+      if (Buffer.byteLength(encryptedInput) > MAX_ENCRYPTED_PERFEX_BYTES) return { queued: false };
       const job = await migrationsQueue.add(
         'migrations:perfex-run',
         {
           workspaceId: payload.workspaceId,
           actorId: payload.actorId,
-          sourceType: payload.input.sourceType,
-          sqlContent: payload.input.sqlContent,
-          tablePrefix: payload.input.tablePrefix,
-          fileName: payload.input.fileName ?? null,
-          uploadsZipBase64: payload.input.uploadsZipBase64 ?? null,
+          jobId,
+          encryptedInput,
         },
         {
-          attempts: 1,
-          removeOnComplete: 100,
-          removeOnFail: 100,
+          attempts: 10,
+          backoff: { type: 'exponential', delay: 5000 },
+          jobId,
+          removeOnComplete: true,
+          removeOnFail: true,
         },
       );
       return { queued: true, queueJobId: job.id };

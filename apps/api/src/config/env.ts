@@ -17,6 +17,17 @@ const envSchema = z.object({
   S3_REGION: z.string().default('auto'),
   S3_ACCESS_KEY_ID: z.string().optional(),
   S3_SECRET_ACCESS_KEY: z.string().optional(),
+  BACKUP_S3_BUCKET: z.string().optional(),
+  BACKUP_S3_ENDPOINT: z.string().optional(),
+  BACKUP_S3_REGION: z.string().default('auto'),
+  BACKUP_S3_ACCESS_KEY_ID: z.string().optional(),
+  BACKUP_S3_SECRET_ACCESS_KEY: z.string().optional(),
+  BACKUP_S3_PREFIX: z
+    .string()
+    .regex(/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/)
+    .default('crm-studio'),
+  BACKUP_S3_FORCE_PATH_STYLE: z.preprocess(value => (value === '' ? undefined : value), booleanEnv.optional()),
+  BACKUP_S3_ALLOW_HTTP: booleanEnv.optional(),
   S3_PUBLIC_BASE_URL: z.string().optional(),
   MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(200).default(25),
   AUTO_MIGRATE: booleanEnv.optional(),

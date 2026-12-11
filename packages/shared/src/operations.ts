@@ -1,4 +1,26 @@
 import { z } from 'zod';
+
+export function perfexImportLockKey(workspaceId: string) {
+  return `perfex-import:${workspaceId}`;
+}
+
+export function parseQueueRedisUrl(redisUrl: string) {
+  try {
+    const parsed = new URL(redisUrl);
+    if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:') throw new Error();
+    const db = Number.parseInt(parsed.pathname.slice(1), 10);
+    return {
+      host: parsed.hostname || '127.0.0.1',
+      port: parsed.port ? Number.parseInt(parsed.port, 10) : 6379,
+      username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
+      password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
+      db: Number.isFinite(db) ? db : 0,
+      tls: parsed.protocol === 'rediss:' ? {} : undefined,
+    };
+  } catch {
+    throw new Error('REDIS_URL must be a valid Redis URL with URL-encoded credentials.');
+  }
+}
 import { partialSchema } from './zod-helpers.js';
 import type { PortalTicketPriority, PortalTicketStatus } from './engagement.js';
 
@@ -309,6 +331,7 @@ export const NOTIFICATION_MERGE_VARIABLES = [
   'due_date',
   'payment_date',
   'public_url',
+  'pdf_url',
   'receipt_number',
   'ticket_number',
   'ticket_subject',
@@ -318,7 +341,17 @@ export const NOTIFICATION_MERGE_VARIABLES = [
   'days_overdue',
 ] as const;
 
+export const whatsappButtonSources = ['public_url', 'pdf_url'] as const;
 export const whatsappTemplateMappingSchema = z.object({
+  buttons: z
+    .record(
+      z.string().regex(/^(0|[1-9][0-9]?)$/),
+      z.object({
+        source: z.enum(whatsappButtonSources),
+        urlPrefix: z.string().startsWith('https://').max(2000),
+      }),
+    )
+    .optional(),
   templateId: z.string().regex(whatsappMetaIdPattern).max(120),
   name: z
     .string()
@@ -342,11 +375,15 @@ export type WhatsappTemplateMapping = z.infer<typeof whatsappTemplateMappingSche
 export type WhatsappMergeField = WhatsappTemplateMapping['fields'][string];
 
 const whatsappCommonFields = ['workspace_name', 'customer_name', 'contact_name', 'public_url'] as const;
-const whatsappInvoiceFields = ['document_number', 'amount_formatted', 'balance_due_formatted', 'issue_date', 'due_date'] as const;
+const whatsappInvoiceFields = ['pdf_url', 'document_number', 'amount_formatted', 'balance_due_formatted', 'issue_date', 'due_date'] as const;
 export const WHATSAPP_EVENT_FIELDS: Partial<Record<NotificationEventType, readonly WhatsappMergeField[]>> = {
   'invoice.sent': [...whatsappCommonFields, ...whatsappInvoiceFields],
   'invoice.overdue': [...whatsappCommonFields, ...whatsappInvoiceFields, 'days_overdue'],
-  'payment.receipt': [...whatsappCommonFields, 'document_number', 'amount_formatted', 'balance_due_formatted', 'receipt_number', 'payment_date'],
+  'estimate.sent': [...whatsappCommonFields, 'pdf_url', 'document_number', 'amount_formatted', 'issue_date', 'due_date'],
+  'proposal.sent': [...whatsappCommonFields, 'pdf_url', 'document_number', 'document_title', 'amount_formatted', 'due_date'],
+  'contract.sent': [...whatsappCommonFields, 'pdf_url', 'document_number', 'document_title', 'amount_formatted', 'due_date'],
+  'credit_note.sent': [...whatsappCommonFields, 'pdf_url', 'document_number', 'amount_formatted', 'issue_date'],
+  'payment.receipt': [...whatsappCommonFields, 'pdf_url', 'document_number', 'amount_formatted', 'balance_due_formatted', 'receipt_number', 'payment_date'],
   'ticket.created': [...whatsappCommonFields, 'ticket_number', 'ticket_subject', 'sla_tier'],
 };
 

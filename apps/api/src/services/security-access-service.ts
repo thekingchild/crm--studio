@@ -46,6 +46,7 @@ interface StoredSecuritySettings {
     clientSecretEnc?: string | null;
     allowStaffLogin?: boolean;
     allowStaffSignup?: boolean;
+    staffSignupApproved?: boolean;
     defaultStaffRoleId?: string | null;
     allowedStaffDomains?: string[];
     allowClientPortalAuth?: boolean;
@@ -186,7 +187,7 @@ export class SecurityAccessService {
       clientId,
       clientSecret,
       allowStaffLogin: g.allowStaffLogin ?? true,
-      allowStaffSignup: g.allowStaffSignup ?? false,
+      allowStaffSignup: g.staffSignupApproved === true && g.allowStaffSignup === true,
       defaultStaffRoleId: g.defaultStaffRoleId ?? null,
       allowedStaffDomains: Array.isArray(g.allowedStaffDomains) ? g.allowedStaffDomains : [],
       allowClientPortalAuth: g.allowClientPortalAuth ?? true,
@@ -329,7 +330,13 @@ export class SecurityAccessService {
           clientSecretEnc,
           allowStaffLogin: patch.googleAuth.allowStaffLogin ?? prevG.allowStaffLogin ?? true,
           allowStaffSignup: patch.googleAuth.allowStaffSignup ?? prevG.allowStaffSignup ?? false,
-          defaultStaffRoleId: patch.googleAuth.defaultStaffRoleId !== undefined ? patch.googleAuth.defaultStaffRoleId : (prevG.defaultStaffRoleId ?? null),
+          staffSignupApproved: patch.googleAuth.allowStaffSignup ?? prevG.staffSignupApproved ?? false,
+          defaultStaffRoleId:
+            patch.googleAuth.defaultStaffRoleId !== undefined
+              ? patch.googleAuth.defaultStaffRoleId
+              : prevG.staffSignupApproved
+                ? (prevG.defaultStaffRoleId ?? null)
+                : null,
           allowedStaffDomains: patch.googleAuth.allowedStaffDomains ?? prevG.allowedStaffDomains ?? [],
           allowClientPortalAuth: patch.googleAuth.allowClientPortalAuth ?? prevG.allowClientPortalAuth ?? true,
         };
@@ -613,7 +620,7 @@ export class SecurityAccessService {
     };
   }
 
-  async completeGoogleStaffAuth(profile: GoogleUserProfile, meta?: { ipAddress?: string; userAgent?: string }) {
+  async completeGoogleStaffAuth(profile: GoogleUserProfile, meta?: { ipAddress?: string; userAgent?: string }, totpCode?: string) {
     const ws = await this.authService.getFirstWorkspaceRaw();
     if (!ws) throw new SecurityAccessError(400, 'WORKSPACE_NOT_INITIALIZED', 'Workspace not initialized.');
     const stored = this.resolveStoredSecurity(ws.settingsJson as Record<string, unknown> | undefined);
@@ -624,9 +631,10 @@ export class SecurityAccessService {
     return this.authService.loginOrSignupWithGoogle(
       { sub: profile.sub, email: profile.email, name: profile.name, picture: profile.picture },
       {
-        allowSignup: g.allowStaffSignup,
+        allowSignup: g.allowStaffSignup && totpCode === undefined,
         defaultRoleId: g.defaultStaffRoleId,
         allowedDomains: g.allowedStaffDomains,
+        totpCode,
       },
       meta,
     );

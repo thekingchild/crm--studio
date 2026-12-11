@@ -332,8 +332,10 @@ export class MemoryEngagementStore implements EngagementStore {
   }
 
   async updateProposal(workspaceId: string, proposalId: string, patch: Partial<CreateProposalInput>): Promise<ProposalDto | null> {
-    const row = this.proposalsList.find(p => p.workspaceId === workspaceId && p.id === proposalId);
-    if (!row) return null;
+    const existing = this.proposalsList.find(p => p.workspaceId === workspaceId && p.id === proposalId);
+    if (!existing) return null;
+    const row = structuredClone(existing);
+    const { pdfVersion, status } = existing;
     if (row.status === 'accepted' || row.status === 'converted') {
       throw new EngagementError(409, 'PROPOSAL_LOCKED', 'Accepted or converted proposals cannot be modified');
     }
@@ -373,13 +375,19 @@ export class MemoryEngagementStore implements EngagementStore {
     row.pdfVersion += 1;
     row.updatedAt = new Date().toISOString();
 
+    if (!this.proposalsList.includes(existing) || existing.pdfVersion !== pdfVersion || existing.status !== status) {
+      throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The document changed. Refresh it before retrying.');
+    }
+    Object.assign(existing, row);
     const { workspaceId: _w, ...dto } = row;
     return structuredClone(dto);
   }
 
   async deleteProposal(workspaceId: string, proposalId: string): Promise<boolean> {
     const before = this.proposalsList.length;
-    this.proposalsList = this.proposalsList.filter(p => !(p.workspaceId === workspaceId && p.id === proposalId));
+    this.proposalsList = this.proposalsList.filter(
+      p => !(p.workspaceId === workspaceId && p.id === proposalId && !['accepted', 'converted'].includes(p.status)),
+    );
     return this.proposalsList.length < before;
   }
 
@@ -608,8 +616,13 @@ export class MemoryEngagementStore implements EngagementStore {
   }
 
   async acceptPublicProposal(token: string, input: AcceptProposalInput): Promise<ProposalDto | null> {
-    const row = this.proposalsList.find(p => p.publicToken === token);
-    if (!row) return null;
+    const existing = this.proposalsList.find(p => p.publicToken === token);
+    if (!existing) return null;
+    if (existing.pdfVersion !== input.documentVersion) {
+      throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The document changed. Refresh and review the current version before responding.');
+    }
+    const row = structuredClone(existing);
+    const { pdfVersion, status } = existing;
     if (row.status === 'accepted' || row.status === 'converted') {
       throw new EngagementError(409, 'ALREADY_ACCEPTED', 'This proposal has already been accepted');
     }
@@ -669,13 +682,20 @@ export class MemoryEngagementStore implements EngagementStore {
     });
     row.pdfVersion += 1;
     row.updatedAt = now;
+    if (!this.proposalsList.includes(existing) || existing.pdfVersion !== pdfVersion || existing.status !== status) {
+      throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The document changed. Refresh it before retrying.');
+    }
+    Object.assign(existing, row);
     const { workspaceId: _w, ...dto } = row;
     return structuredClone(dto);
   }
 
-  async declinePublicProposal(token: string, reason: string): Promise<ProposalDto | null> {
+  async declinePublicProposal(token: string, reason: string, documentVersion: number): Promise<ProposalDto | null> {
     const row = this.proposalsList.find(p => p.publicToken === token);
     if (!row) return null;
+    if (row.pdfVersion !== documentVersion) {
+      throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The document changed. Refresh and review the current version before responding.');
+    }
     if (row.status === 'accepted' || row.status === 'converted') {
       throw new EngagementError(409, 'ALREADY_ACCEPTED', 'Accepted proposals cannot be declined');
     }
@@ -916,8 +936,10 @@ export class MemoryEngagementStore implements EngagementStore {
   }
 
   async updateContract(workspaceId: string, contractId: string, patch: Partial<CreateContractInput>): Promise<ContractDto | null> {
-    const row = this.contractsList.find(c => c.workspaceId === workspaceId && c.id === contractId);
-    if (!row) return null;
+    const existing = this.contractsList.find(c => c.workspaceId === workspaceId && c.id === contractId);
+    if (!existing) return null;
+    const row = structuredClone(existing);
+    const { pdfVersion, status } = existing;
     if (row.signedAt) {
       throw new EngagementError(409, 'CONTRACT_SIGNED', 'Signed contracts are immutable for legal audit integrity');
     }
@@ -957,13 +979,17 @@ export class MemoryEngagementStore implements EngagementStore {
     });
     row.pdfVersion += 1;
     row.updatedAt = new Date().toISOString();
+    if (!this.contractsList.includes(existing) || existing.pdfVersion !== pdfVersion || existing.status !== status) {
+      throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The document changed. Refresh it before retrying.');
+    }
+    Object.assign(existing, row);
     const { workspaceId: _w, ...dto } = row;
     return structuredClone(dto);
   }
 
   async deleteContract(workspaceId: string, contractId: string): Promise<boolean> {
     const before = this.contractsList.length;
-    this.contractsList = this.contractsList.filter(c => !(c.workspaceId === workspaceId && c.id === contractId));
+    this.contractsList = this.contractsList.filter(c => !(c.workspaceId === workspaceId && c.id === contractId && !c.signedAt && !c.countersignedAt));
     return this.contractsList.length < before;
   }
 
@@ -981,6 +1007,9 @@ export class MemoryEngagementStore implements EngagementStore {
   async countersignContract(workspaceId: string, contractId: string, _actorId: string | null, input: CountersignContractInput): Promise<ContractDto | null> {
     const row = this.contractsList.find(c => c.workspaceId === workspaceId && c.id === contractId);
     if (!row) return null;
+    if (row.countersignedAt || ['expired', 'terminated'].includes(row.status)) {
+      throw new EngagementError(409, 'CONTRACT_CLOSED', 'The contract is already countersigned or closed.');
+    }
     const now = new Date().toISOString();
     row.countersignedByName = input.signerName;
     row.countersignedByTitle = input.signerTitle ?? 'Authorized Representative';
@@ -1101,6 +1130,9 @@ export class MemoryEngagementStore implements EngagementStore {
   async signPublicContract(token: string, input: SignContractInput): Promise<ContractDto | null> {
     const row = this.contractsList.find(c => c.publicToken === token);
     if (!row) return null;
+    if (row.pdfVersion !== input.documentVersion) {
+      throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The document changed. Refresh and review the current version before responding.');
+    }
     if (row.signedAt) {
       throw new EngagementError(409, 'ALREADY_SIGNED', 'This contract has already been electronically signed');
     }

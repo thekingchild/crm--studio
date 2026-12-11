@@ -81,6 +81,22 @@ function extractOrigin(urlOrOrigin: string | undefined): string | null {
  * Verifies Origin/Referer/Sec-Fetch-Site on cookie-authenticated state-changing requests
  * (POST/PUT/PATCH/DELETE) for both Staff and Client Portal sessions to defend against CSRF.
  */
+const INBOUND_WEBHOOK_PATHS = new Set([
+  '/api/v1/webhooks/whatsapp',
+  '/api/v1/webhooks/paystack',
+  '/api/v1/webhooks/flutterwave',
+  '/api/v1/webhooks/tickets/email-pipe',
+]);
+const SESSION_JSON_PATHS = new Set([
+  '/api/v1/auth/login',
+  '/api/v1/auth/setup',
+  '/api/v1/auth/google/token',
+  '/api/v1/auth/google/totp',
+  '/api/v1/auth/client-register',
+  '/api/v1/portal/auth/login',
+  '/api/v1/portal/auth/magic-link/verify',
+]);
+
 export function createCsrfProtectionMiddleware(env: Env) {
   const allowedOrigins = new Set<string>();
   const appOrigin = extractOrigin(env.APP_URL);
@@ -102,20 +118,19 @@ export function createCsrfProtectionMiddleware(env: Env) {
     }
 
     // Inbound third-party webhooks & public form submissions are cross-origin by design
-    if (c.req.path.startsWith('/api/v1/webhooks/') || c.req.path.startsWith('/api/v1/public/')) {
+    const path = c.req.path.replace(/\/+$/, '');
+    if (INBOUND_WEBHOOK_PATHS.has(path) || path.startsWith('/api/v1/public/')) {
       await next();
       return;
     }
 
-    // Token-authenticated API clients are immune to cookie CSRF
-    if (c.req.header('authorization')?.startsWith('Bearer ') || c.req.header('x-api-key')) {
-      await next();
-      return;
+    const sessionJson = SESSION_JSON_PATHS.has(path);
+    if (sessionJson && c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+      return c.json({ error: 'Session requests require application/json.', code: 'UNSUPPORTED_MEDIA_TYPE' }, 415);
     }
-
     const cookie = c.req.header('cookie') || '';
     const hasSessionCookie = cookie.includes('crm_studio_session=') || cookie.includes('crm_studio_portal_session=') || cookie.includes('crm_portal_session=');
-    if (!hasSessionCookie) {
+    if (!hasSessionCookie && !sessionJson && path !== '/api/v1/auth/setup/restore') {
       await next();
       return;
     }
@@ -132,11 +147,20 @@ export function createCsrfProtectionMiddleware(env: Env) {
       );
     }
 
-    const reqOrigin = extractOrigin(c.req.header('origin')) ?? extractOrigin(c.req.header('referer'));
+    const originHeader = c.req.header('origin');
+    const reqOrigin = originHeader === undefined ? extractOrigin(c.req.header('referer')) : extractOrigin(originHeader);
+    if (originHeader !== undefined && !reqOrigin) {
+      return c.json({ error: 'Invalid browser origin.', code: 'CSRF_ORIGIN_MISMATCH' }, 403);
+    }
 
     // In production, cookie-authenticated state-changing requests MUST provide Origin/Referer or same-origin Sec-Fetch-Site
     if (!reqOrigin) {
-      if (env.NODE_ENV === 'production' && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+      if (
+        (hasSessionCookie || path === '/api/v1/auth/setup/restore') &&
+        env.NODE_ENV === 'production' &&
+        secFetchSite !== 'same-origin' &&
+        secFetchSite !== 'none'
+      ) {
         return c.json(
           {
             error: 'Missing Origin or Referer header on authenticated request.',

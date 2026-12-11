@@ -107,9 +107,32 @@ describe('Enterprise Upgrades: Expenses, Helpdesk SLA & Numbering, Branded Email
     expect(submitRes.status).toBe(200);
     expect(((await submitRes.json()) as { expense: { status: string } }).expense.status).toBe('submitted');
 
-    const approveRes = await app.request(`/api/v1/expenses/${expense.id}/status`, {
+    const selfApproval = await app.request(`/api/v1/expenses/${expense.id}/status`, {
       method: 'POST',
       headers,
+      body: JSON.stringify({ status: 'approved' }),
+    });
+    expect(selfApproval.status).toBe(403);
+
+    const roles = await app.request('/api/v1/roles', { headers });
+    const { roles: allRoles } = (await roles.json()) as { roles: Array<{ id: string; key: string }> };
+    const email = 'reviewer@apex.test';
+    const invitation = await app.request('/api/v1/members/invite', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ email, name: 'Expense reviewer', roleId: allRoles.find(role => role.key === 'admin')!.id }),
+    });
+    expect(invitation.status).toBe(201);
+    const { temporaryPassword } = (await invitation.json()) as { temporaryPassword: string };
+    const login = await app.request('/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email, password: temporaryPassword }),
+    });
+    expect(login.status).toBe(200);
+    const approveRes = await app.request(`/api/v1/expenses/${expense.id}/status`, {
+      method: 'POST',
+      headers: { ...headers, cookie: extractCookieHeader(login) },
       body: JSON.stringify({ status: 'approved' }),
     });
     expect(approveRes.status).toBe(200);

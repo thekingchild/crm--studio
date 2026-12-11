@@ -12,7 +12,12 @@ export interface GotenbergPdfOptions {
 /** Sends a self-contained HTML document to Gotenberg Chromium endpoint and returns the PDF bytes. */
 export async function renderHtmlToPdf(options: GotenbergPdfOptions): Promise<Uint8Array> {
   const form = new FormData();
-  const blob = new Blob([options.html], { type: 'text/html; charset=utf-8' });
+  const policy =
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'\">";
+  const html = /<head\b[^>]*>/i.test(options.html)
+    ? options.html.replace(/<head\b[^>]*>/i, tag => `${tag}${policy}`)
+    : `<!doctype html><html><head>${policy}</head><body>${options.html}</body></html>`;
+  const blob = new Blob([html], { type: 'text/html; charset=utf-8' });
   form.append('files', blob, 'index.html');
   form.append('printBackground', 'true');
   form.append('paperWidth', options.paperWidth ?? '8.27'); // A4 default

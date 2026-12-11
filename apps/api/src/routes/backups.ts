@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { updateBackupSettingsSchema } from '@crm-studio/shared';
-import { createRequireAuth, requireAnyPermission, type AuthContextVariables } from '../middleware/auth.js';
+import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { BackupService } from '../services/backup-service.js';
 
@@ -56,7 +56,7 @@ async function extractArchiveFromRequest(c: Context): Promise<{ bytes: Uint8Arra
 export function createBackupRoutes(authService: AuthService, backupService: BackupService) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
-  const requireBackupPerm = requireAnyPermission('backups:manage', 'workspace:manage');
+  const requireBackupPerm = requirePermission('backups:manage');
 
   router.use('/backups', requireAuth);
   router.use('/backups/*', requireAuth);
@@ -105,47 +105,68 @@ export function createBackupRoutes(authService: AuthService, backupService: Back
     }
   });
 
+  router.post('/backups/destination/test', requireBackupPerm, async c => {
+    try {
+      await backupService.testS3(c.get('auth').workspace.id);
+      return c.json({ ok: true });
+    } catch {
+      return c.json({ error: 'Cannot write, verify, and delete objects on the configured S3 backup destination' }, 502);
+    }
+  });
+
   router.get('/backups/:id/download', requireBackupPerm, async c => {
     const { workspace } = c.get('auth');
-    const found = await backupService.getRunArchive(workspace.id, c.req.param('id'));
-    if (!found) return c.json({ error: 'Backup archive not found' }, 404);
-    return new Response(Buffer.from(found.bytes), {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/gzip',
-        'Content-Disposition': `attachment; filename="${found.run.fileName}"`,
-        'X-Backup-Checksum': found.run.checksumSha256,
-        'X-Content-Type-Options': 'nosniff',
-      },
-    });
+    try {
+      const found = await backupService.getRunArchive(workspace.id, c.req.param('id'));
+      if (!found) return c.json({ error: 'Backup archive not found' }, 404);
+      return new Response(Buffer.from(found.bytes), {
+        headers: {
+          'Content-Type': 'application/gzip',
+          'Content-Disposition': `attachment; filename="${found.run.fileName}"`,
+          'X-Backup-Checksum': found.run.checksumSha256,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+        },
+      });
+    } catch {
+      return c.json({ error: 'Cannot read or verify the stored backup' }, 502);
+    }
   });
 
   router.delete('/backups/:id', requireBackupPerm, async c => {
     const { workspace } = c.get('auth');
-    const ok = await backupService.deleteRun(workspace.id, c.req.param('id'));
-    if (!ok) return c.json({ error: 'Backup not found' }, 404);
-    return c.json({ ok: true });
+    try {
+      const ok = await backupService.deleteRun(workspace.id, c.req.param('id'));
+      return ok ? c.json({ ok: true }) : c.json({ error: 'Backup not found' }, 404);
+    } catch {
+      return c.json({ error: 'Backup object could not be deleted. Verify storage permissions and retry.' }, 502);
+    }
   });
+
+  async function extractWorkspaceArchive(c: Context<{ Variables: AuthContextVariables }>) {
+    const runId = c.req.query('runId');
+    if (!runId) return extractArchiveFromRequest(c);
+    const { migrationPassphrase } = z.object({ migrationPassphrase: z.string().max(256).optional() }).parse(await c.req.json());
+    const archive = await backupService.getRunArchive(c.get('auth').workspace.id, z.string().uuid().parse(runId));
+    if (!archive) throw new Error('Stored backup archive not found');
+    return { bytes: archive.bytes, migrationPassphrase };
+  }
 
   router.post('/backups/validate', requireBackupPerm, async c => {
     try {
-      const { bytes, migrationPassphrase } = await extractArchiveFromRequest(c);
-      const result = backupService.validateArchive(bytes, migrationPassphrase);
-      return c.json(result);
+      const { bytes, migrationPassphrase } = await extractWorkspaceArchive(c);
+      return c.json(backupService.validateArchive(bytes, migrationPassphrase));
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : 'Invalid backup archive' }, 400);
     }
   });
 
   router.post('/backups/restore', requireBackupPerm, async c => {
+    const { workspace, user } = c.get('auth');
+    if (user.role.key !== 'owner' || c.get('actorType') !== 'user') return c.json({ error: 'An owner session is required to restore a workspace' }, 403);
     try {
-      const { workspace } = c.get('auth');
-      const { bytes, migrationPassphrase } = await extractArchiveFromRequest(c);
-      const result = await backupService.restoreArchive(bytes, {
-        migrationPassphrase,
-        targetWorkspaceId: workspace.id,
-      });
-      return c.json(result);
+      const { bytes, migrationPassphrase } = await extractWorkspaceArchive(c);
+      return c.json(await backupService.restoreArchive(bytes, { migrationPassphrase, targetWorkspaceId: workspace.id }));
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : 'Backup restore failed' }, 400);
     }

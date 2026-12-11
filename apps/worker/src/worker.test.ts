@@ -95,7 +95,7 @@ function createMockDb(seed: Record<string, unknown[]>) {
       set: (patch: unknown) => ({
         where: () => {
           (updated.get(table) ?? []).push(patch);
-          const rows = table === notificationDeliveryLogs ? (tables.get(table) ?? []) : [];
+          const rows = table === notificationDeliveryLogs || table === invoices || table === contracts ? (tables.get(table) ?? []) : [];
           for (const row of rows) Object.assign(row as object, patch);
           return Object.assign(Promise.resolve(rows), { returning: async () => rows });
         },
@@ -485,6 +485,7 @@ describe('CRM Studio Background Worker Execution', () => {
     const { db: migDb, updated: migUpdated } = createMockDb({
       migrationJobs: [{ id: 'mig-1', workspaceId: 'ws-1', status: 'running' }],
     });
+    migDb.execute = (async () => [{ acquired: true }]) as unknown as typeof migDb.execute;
     await expect(processPerfexMigrationJob(migDb, { workspaceId: 'ws-1', jobId: 'mig-1', sourceType: 'sql_dump' }, 'http://api:4000')).rejects.toThrow(
       /missing API credentials/i,
     );
@@ -508,7 +509,7 @@ describe('CRM Studio Background Worker Execution', () => {
     for (const unsafeHost of ['127.0.0.1', '169.254.169.254', '10.0.0.5', '192.168.1.1', '172.16.0.10', '::1', 'localhost', 'redis', 'postgres']) {
       await expect(assertSafeImapHost(unsafeHost)).rejects.toThrow(/SSRF_BLOCKED/);
     }
-    await expect(assertSafeImapHost('93.184.216.34')).resolves.toBeUndefined();
+    await expect(assertSafeImapHost('93.184.216.34')).resolves.toBe('93.184.216.34');
   });
 
   it('allocates custom saved ticket numbering formats during IMAP email polling', async () => {

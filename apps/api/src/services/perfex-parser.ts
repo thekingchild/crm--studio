@@ -1,6 +1,7 @@
 import yauzl from 'yauzl';
 import type { PerfexMysqlConnectionInput } from '@crm-studio/shared';
 import { assertSafeHost } from '../lib/ssrf.js';
+import { connect } from 'node:net';
 
 export type PerfexRow = Record<string, string | number | null>;
 
@@ -338,58 +339,71 @@ export function parsePerfexSqlDump(sqlContent: string, explicitPrefix?: string):
  * Extracts PerfexCRM tables directly from a live MySQL / MariaDB database using a read-only session.
  */
 export async function extractPerfexFromMysql(config: PerfexMysqlConnectionInput): Promise<PerfexDataset> {
-  if (process.env.ALLOW_PRIVATE_MIGRATION_HOSTS !== 'true') {
-    await assertSafeHost(config.host);
-  }
-  const mysql = await import('mysql2/promise');
+  const port = config.port ?? 3306;
+  const address = process.env.ALLOW_PRIVATE_MIGRATION_HOSTS === 'true' ? null : await assertSafeHost(config.host);
+  const mysql = await import('mysql2');
   const prefix = config.tablePrefix ?? 'tbl';
-  const connection = await mysql.createConnection({
+  const connection = mysql.createConnection({
     host: config.host,
-    port: config.port ?? 3306,
+    port,
+    ...(address ? { stream: () => connect({ host: address, port }) } : {}),
     user: config.user,
     password: config.password,
     database: config.database,
-    ssl: config.ssl ? { rejectUnauthorized: true } : undefined,
+    ssl: config.ssl ? { rejectUnauthorized: true, verifyIdentity: true } : undefined,
     connectTimeout: 10_000,
   });
 
   const tables: Record<string, PerfexRow[]> = {};
-  const warnings: string[] = [];
+  const existing = new Set<string>();
+  let rowsRead = 0;
+  let bytesRead = 0;
+  let expired = false;
+  const deadline = setTimeout(() => {
+    expired = true;
+    connection.destroy();
+  }, 120_000);
+  deadline.unref();
 
-  try {
-    await connection.query('SET SESSION TRANSACTION READ ONLY');
-    const [existingRows] = await connection.query('SHOW TABLES');
-    const existingSet = new Set(
-      (existingRows as Array<Record<string, string>>).map(r => {
-        const val = Object.values(r)[0];
-        return String(val ?? '').toLowerCase();
-      }),
-    );
-
-    for (const logical of PERFEX_CORE_TABLES) {
-      const physical = `${prefix}${logical}`;
-      if (!existingSet.has(physical.toLowerCase())) continue;
-      try {
-        const [rows] = await connection.query(`SELECT * FROM \`${physical.replace(/`/g, '')}\``);
-        tables[logical] = (rows as Array<Record<string, unknown>>).map(r => {
-          const normalized: PerfexRow = {};
-          for (const [k, v] of Object.entries(r)) {
-            if (v === null || v === undefined) normalized[k.toLowerCase()] = null;
-            else if (v instanceof Date) normalized[k.toLowerCase()] = v.toISOString();
-            else if (typeof v === 'number' || typeof v === 'string') normalized[k.toLowerCase()] = v;
-            else normalized[k.toLowerCase()] = String(v);
-          }
-          return normalized;
-        });
-      } catch (err) {
-        warnings.push(`Could not read MySQL table "${physical}": ${err instanceof Error ? err.message : String(err)}`);
+  async function* readRows(sql: string) {
+    const results = connection.query({ sql, timeout: 15_000 }).stream({ highWaterMark: 8 });
+    for await (const row of results) {
+      rowsRead++;
+      bytesRead += Buffer.byteLength(JSON.stringify(row));
+      if (rowsRead > 250_000 || bytesRead > 64 * 1024 * 1024) {
+        throw new Error('Live MySQL import exceeds the read limit. Use a Perfex SQL export.');
       }
+      yield row as Record<string, unknown>;
     }
-  } finally {
-    await connection.end();
+    if (expired) throw new Error('Live MySQL import exceeded the source read deadline.');
   }
 
-  return { tablePrefix: prefix, tables, warnings };
+  try {
+    await connection.promise().query({ sql: 'SET SESSION TRANSACTION READ ONLY', timeout: 15_000 });
+    for await (const row of readRows('SHOW TABLES')) {
+      existing.add(String(Object.values(row)[0] ?? '').toLowerCase());
+    }
+    for (const logical of PERFEX_CORE_TABLES) {
+      const physical = `${prefix}${logical}`;
+      if (!existing.has(physical.toLowerCase())) continue;
+      const target: PerfexRow[] = [];
+      const table = physical.replaceAll('`', '``');
+      for await (const raw of readRows('SELECT * FROM `' + table + '`')) {
+        const normalized: PerfexRow = {};
+        for (const [key, value] of Object.entries(raw)) {
+          normalized[key.toLowerCase()] =
+            value == null ? null : value instanceof Date ? value.toISOString() : typeof value === 'number' || typeof value === 'string' ? value : String(value);
+        }
+        target.push(normalized);
+      }
+      tables[logical] = target;
+    }
+  } finally {
+    clearTimeout(deadline);
+    connection.destroy();
+  }
+
+  return { tablePrefix: prefix, tables, warnings: [] };
 }
 
 export interface ExtractedZipEntry {

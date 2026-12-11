@@ -11,6 +11,7 @@ import {
   type CustomerStatementDto,
   type EmailProviderConfigDto,
   type EmailProviderType,
+  type InvoiceDto,
   type NotificationChannel,
   type NotificationDeliveryLogDto,
   type NotificationDeliveryStatus,
@@ -33,7 +34,13 @@ import type { EngagementStore } from './engagement-store.js';
 import type { PaymentService } from './payment-service.js';
 import type { PdfService } from './pdf-service.js';
 import type { PmStore } from './pm-store.js';
-import type { NotificationStore, StoredEmailConfig, StoredWhatsappConfig, UpdateDeliveryLogInput } from './notification-store.js';
+import {
+  PRIVATE_AUTH_EMAIL_EVENTS,
+  type NotificationStore,
+  type StoredEmailConfig,
+  type StoredWhatsappConfig,
+  type UpdateDeliveryLogInput,
+} from './notification-store.js';
 import {
   MetaWhatsAppProvider,
   normalizeWhatsAppPhone,
@@ -82,6 +89,7 @@ export interface DispatchEventInput {
   customMessage?: string;
   attachPdf?: boolean;
   attachment?: EmailAttachment | null;
+  attachmentError?: string;
   pdfLinkUrl?: string | null;
   fromNameOverride?: string;
   replyToOverride?: string;
@@ -93,7 +101,6 @@ export interface DispatchEventInput {
   whatsappTestMapping?: WhatsappTemplateMapping;
 }
 
-const CRITICAL_BYPASS_EVENTS = new Set<NotificationEventType>(['auth.password_reset', 'auth.staff_invite', 'portal.magic_link']);
 const AUTOMATED_REMINDER_EVENTS = new Set<NotificationEventType>(['invoice.upcoming', 'invoice.overdue', 'contract.renewal_alert']);
 const DOCUMENT_SEND_EVENTS = new Set<NotificationEventType>(['invoice.sent', 'estimate.sent', 'proposal.sent', 'credit_note.sent', 'contract.sent']);
 const COUNTED_SEND_STATUSES: NotificationDeliveryStatus[] = ['queued', 'sent', 'delivered', 'read'];
@@ -109,9 +116,20 @@ const WHATSAPP_LINK_EXAMPLES: Partial<Record<NotificationEventType, string>> = {
   'ticket.created': '/portal',
 };
 
+function whatsappSamplePdfPath(eventType: NotificationEventType) {
+  const pathname = WHATSAPP_LINK_EXAMPLES[eventType];
+  if (!pathname) return undefined;
+  if (eventType === 'payment.receipt') return pathname;
+  if (pathname.startsWith('/p/')) return `/api/v1/public/${pathname.slice(3)}/pdf`;
+  return undefined;
+}
+
 function validateWhatsappEventFields(eventType: NotificationEventType, mapping: WhatsappTemplateMapping) {
   const allowed = WHATSAPP_EVENT_FIELDS[eventType];
-  if (allowed && Object.values(mapping.fields).some(field => !allowed.includes(field))) {
+  if (
+    allowed &&
+    [...Object.values(mapping.fields), ...Object.values(mapping.buttons ?? {}).map(button => button.source)].some(field => !allowed.includes(field))
+  ) {
     throw new WhatsAppTemplateError('Choose fields that are available for this CRM event.');
   }
 }
@@ -282,9 +300,17 @@ export class NotificationService {
     },
   ): Promise<EmailProviderConfigDto> {
     const existing = await this.store.getEmailConfig(workspaceId);
+    const sameSmtpTarget =
+      existing?.provider === 'smtp' &&
+      input.provider === 'smtp' &&
+      existing.smtpHost === (input.smtpHost ?? '') &&
+      existing.smtpPort === (input.smtpPort ?? 587) &&
+      existing.smtpUser === (input.smtpUser ?? '') &&
+      existing.smtpSecure === (input.smtpSecure ?? false);
     const saved = await this.store.upsertEmailConfig(workspaceId, {
       provider: input.provider,
       enabled: input.enabled,
+      authMailApproved: true,
       fromName: input.fromName,
       fromEmail: input.fromEmail,
       replyTo: input.replyTo ?? '',
@@ -292,7 +318,7 @@ export class NotificationService {
       smtpPort: input.smtpPort ?? 587,
       smtpSecure: input.smtpSecure ?? false,
       smtpUser: input.smtpUser ?? '',
-      smtpPassEnc: input.smtpPass ? encryptSecret(input.smtpPass, this.env.ENCRYPTION_KEY) : (existing?.smtpPassEnc ?? null),
+      smtpPassEnc: input.smtpPass ? encryptSecret(input.smtpPass, this.env.ENCRYPTION_KEY) : sameSmtpTarget ? existing.smtpPassEnc : null,
       apiKeyEnc: input.apiKey ? encryptSecret(input.apiKey, this.env.ENCRYPTION_KEY) : (existing?.apiKeyEnc ?? null),
       sesRegion: input.sesRegion ?? 'us-east-1',
       sesAccessKeyId: input.sesAccessKeyId ?? '',
@@ -371,17 +397,67 @@ export class NotificationService {
     throw new WhatsAppTemplateError('The selected template and language are unavailable on the connected Meta account.');
   }
 
+  async provisionWhatsappDocumentTemplates(workspaceId: string, expectedWabaId: string) {
+    const config = await this.getDecryptedWhatsappConfig(workspaceId);
+    if (!config || config.wabaId !== expectedWabaId || !this.whatsappProvider.createTemplate) {
+      throw new WhatsAppTemplateError('Save and confirm the intended WhatsApp Business Account before submitting templates.');
+    }
+    const origin = new URL(this.env.APP_URL);
+    if (origin.protocol !== 'https:' || origin.username || origin.password) {
+      throw new WhatsAppTemplateError('A public HTTPS CRM Studio URL is required for template buttons.');
+    }
+    const templates = [
+      { type: 'proposal', name: 'crm_proposal_sent', button: 'View Proposal' },
+      { type: 'contract', name: 'crm_contract_sent', button: 'View Contract' },
+      { type: 'estimate', name: 'crm_estimate_sent', button: 'View Estimate' },
+    ];
+    const results = [];
+    for (const template of templates) {
+      try {
+        const { templates: catalog } = await this.whatsappProvider.listTemplates(config, { name: template.name });
+        const existing = catalog.find(row => row.name === template.name && row.language === 'en_US');
+        if (existing) {
+          results.push({ name: template.name, status: existing.status, existing: true });
+          continue;
+        }
+        const prefix = `${origin.origin}/p/${template.type}/`;
+        const result = await this.whatsappProvider.createTemplate(config, {
+          name: template.name,
+          language: 'en_US',
+          category: 'UTILITY',
+          components: [
+            {
+              type: 'BODY',
+              text: `Hi {{1}}, ${template.type} {{2}} from {{3}} is ready for your review.`,
+              example: { body_text: [['Sample Customer', 'TEST-0001', 'Sample Business']] },
+            },
+            { type: 'BUTTONS', buttons: [{ type: 'URL', text: template.button, url: `${prefix}{{1}}`, example: ['crm-studio-preview'] }] },
+          ],
+        });
+        results.push({ name: template.name, status: result.status, existing: false });
+      } catch (error) {
+        results.push({
+          name: template.name,
+          status: 'FAILED',
+          error: error instanceof WhatsAppTemplateError ? error.message : 'Could not submit this template.',
+        });
+      }
+    }
+    return results;
+  }
+
   async previewWhatsappMapping(workspaceId: string, eventType: NotificationEventType, mapping: WhatsappTemplateMapping, requireApproved = false) {
     const config = await this.getDecryptedWhatsappConfig(workspaceId);
     if (!config) throw new NotificationError(400, 'WHATSAPP_CONFIG_MISSING', 'Save your WhatsApp connection settings first.');
     validateWhatsappEventFields(eventType, mapping);
     const template = await this.getMappedWhatsappTemplate(config, mapping);
     const variables = await this.getWhatsappMappingSamples(workspaceId, eventType);
-    return buildWhatsAppTemplate(template, mapping, variables, true, requireApproved).preview;
+    return buildWhatsAppTemplate(template, mapping, variables, !mapping.buttons, requireApproved).preview;
   }
 
   private async getWhatsappMappingSamples(workspaceId: string, eventType: NotificationEventType): Promise<WhatsAppMergeValues> {
     const pathname = WHATSAPP_LINK_EXAMPLES[eventType];
+    const pdfPath = whatsappSamplePdfPath(eventType);
     return {
       ...getSampleNotificationVariables(await this.getWorkspaceName(workspaceId)),
       contact_name: 'CRM Studio test recipient',
@@ -389,7 +465,8 @@ export class NotificationService {
       document_number: 'TEST-0001',
       amount_formatted: '₦0.00',
       balance_due_formatted: '₦0.00',
-      ...(pathname ? { public_url: `https://studio.example.com${pathname}` } : {}),
+      ...(pathname ? { public_url: new URL(pathname, this.env.APP_URL).href } : {}),
+      ...(pdfPath ? { pdf_url: new URL(pdfPath, this.env.APP_URL).href } : {}),
     };
   }
 
@@ -559,6 +636,8 @@ export class NotificationService {
       bodyHtml: safeInnerHtml,
       preheader: input.text.slice(0, 140),
     });
+    const privateAuthEmail = PRIVATE_AUTH_EMAIL_EVENTS.has(input.eventType);
+    const payload = { to: input.to.trim(), subject: input.subject, html: wrappedHtml, text: input.text };
     const created = await this.store.createDeliveryLog({
       workspaceId,
       customerId: input.customerId ?? null,
@@ -570,16 +649,11 @@ export class NotificationService {
       documentId: null,
       recipient: input.to.trim(),
       subject: input.subject,
-      bodyPreview: input.text.slice(0, 260),
+      bodyPreview: privateAuthEmail ? '' : input.text.slice(0, 260),
       status: guard.blocked ? guard.status : 'queued',
       attachmentName: null,
-      publicUrl: input.publicUrl ?? null,
-      payloadJson: {
-        to: input.to.trim(),
-        subject: input.subject,
-        html: wrappedHtml,
-        text: input.text,
-      },
+      publicUrl: privateAuthEmail ? null : (input.publicUrl ?? null),
+      payloadJson: privateAuthEmail ? { emailPayloadEnc: encryptSecret(JSON.stringify(payload), this.env.ENCRYPTION_KEY) } : payload,
       metadataJson: { eventType: input.eventType, transactional: true },
     });
 
@@ -689,7 +763,7 @@ export class NotificationService {
     policy: NotificationPolicyDto,
     reservation?: { store: NotificationStore; units: number },
   ): Promise<{ blocked: false } | { blocked: true; status: 'throttled' | 'skipped'; reason: string }> {
-    if (!reservation && (input.bypassThrottle || CRITICAL_BYPASS_EVENTS.has(input.eventType))) {
+    if (!reservation && (input.bypassThrottle || PRIVATE_AUTH_EMAIL_EVENTS.has(input.eventType))) {
       return { blocked: false };
     }
 
@@ -841,12 +915,13 @@ export class NotificationService {
     return { blocked: false };
   }
 
-  private async getDecryptedEmailConfig(workspaceId: string): Promise<DecryptedEmailConfig | null> {
+  private async getDecryptedEmailConfig(workspaceId: string): Promise<(DecryptedEmailConfig & { authMailApproved?: boolean }) | null> {
     const row = await this.store.getEmailConfig(workspaceId);
     if (!row) return null;
     return {
       provider: row.provider,
       enabled: row.enabled,
+      authMailApproved: row.authMailApproved,
       fromName: row.fromName,
       fromEmail: row.fromEmail,
       replyTo: row.replyTo,
@@ -892,9 +967,8 @@ export class NotificationService {
 
         const emailCfg = await this.getDecryptedEmailConfig(input.workspaceId);
         const providerName = emailCfg?.provider ?? 'smtp';
-        const subject = input.subjectOverride?.trim()
-          ? input.subjectOverride.trim()
-          : renderNotificationTemplate(template?.subject || `Update from ${this.env.APP_NAME}`, input.variables);
+        const privateAuthEmail = PRIVATE_AUTH_EMAIL_EVENTS.has(input.eventType);
+        const subject = privateAuthEmail ? 'Your CRM Studio sign-in link' : input.subjectOverride?.trim() || this.renderEmailSubject(template, input.variables);
         const htmlVars = input.htmlVariableOverrides ? { ...input.variables, ...input.htmlVariableOverrides } : input.variables;
         const rawHtml = sanitizeHtml(renderNotificationTemplate(template?.bodyHtml || '<p>{{document_title}}</p>', htmlVars));
         const innerHtml = input.customMessage ? `<p>${escapeHtmlText(input.customMessage)}</p>${rawHtml}` : rawHtml;
@@ -902,7 +976,11 @@ export class NotificationService {
         const text = input.customMessage ? `${input.customMessage}\n\n${rawText}` : rawText;
 
         const guard = await this.evaluatePolicyGuard(input.workspaceId, 'email', to, input, policy);
-        if (guard.blocked) {
+        const shouldAttach = input.attachPdf ?? template?.attachPdf ?? false;
+        const failure = shouldAttach && input.attachmentError ? input.attachmentError : undefined;
+        if (guard.blocked || failure) {
+          const status = guard.blocked ? guard.status : 'failed';
+          const reason = guard.blocked ? guard.reason : failure;
           const blockedLog = await this.store.createDeliveryLog({
             workspaceId: input.workspaceId,
             customerId: input.customerId ?? null,
@@ -914,15 +992,15 @@ export class NotificationService {
             documentId: input.documentId ?? null,
             recipient: to,
             subject,
-            bodyPreview: text.slice(0, 260),
-            status: guard.status,
-            publicUrl: input.publicUrl ?? null,
+            bodyPreview: privateAuthEmail ? '' : text.slice(0, 260),
+            status,
+            publicUrl: privateAuthEmail ? null : (input.publicUrl ?? null),
             payloadJson: {},
-            metadataJson: { eventType: input.eventType, blockedByPolicy: true, reason: guard.reason },
+            metadataJson: { eventType: input.eventType, blockedByPolicy: guard.blocked, needsInvoiceResend: Boolean(failure && !guard.blocked), reason },
           });
           const updated = await this.store.updateDeliveryLog(input.workspaceId, blockedLog.dto.id, {
-            status: guard.status,
-            errorMessage: guard.reason,
+            status,
+            errorMessage: reason,
           });
           results.push(updated?.dto ?? blockedLog.dto);
           continue;
@@ -934,8 +1012,21 @@ export class NotificationService {
           bodyHtml: innerHtml,
           preheader: text.slice(0, 140),
         });
-        const shouldAttach = input.attachPdf ?? template?.attachPdf ?? false;
         const attachment = shouldAttach ? input.attachment : null;
+        const payload = {
+          to,
+          cc: input.ccEmails?.filter(Boolean) ?? [],
+          bcc: input.bccEmails?.filter(Boolean) ?? [],
+          subject,
+          html,
+          text,
+          fromNameOverride: input.fromNameOverride ?? null,
+          replyToOverride: input.replyToOverride ?? null,
+          inReplyTo: input.inReplyTo ?? null,
+          attachmentFilename: attachment?.filename ?? null,
+          attachmentBase64: attachment ? Buffer.from(attachment.content).toString('base64') : null,
+          attachmentContentType: attachment?.contentType ?? null,
+        };
 
         const created = await this.store.createDeliveryLog({
           workspaceId: input.workspaceId,
@@ -948,24 +1039,11 @@ export class NotificationService {
           documentId: input.documentId ?? null,
           recipient: to,
           subject,
-          bodyPreview: text.slice(0, 260),
+          bodyPreview: privateAuthEmail ? '' : text.slice(0, 260),
           status: 'queued',
           attachmentName: attachment?.filename ?? null,
-          publicUrl: input.publicUrl ?? null,
-          payloadJson: {
-            to,
-            cc: input.ccEmails?.filter(Boolean) ?? [],
-            bcc: input.bccEmails?.filter(Boolean) ?? [],
-            subject,
-            html,
-            text,
-            fromNameOverride: input.fromNameOverride ?? null,
-            replyToOverride: input.replyToOverride ?? null,
-            inReplyTo: input.inReplyTo ?? null,
-            attachmentFilename: attachment?.filename ?? null,
-            attachmentBase64: attachment ? Buffer.from(attachment.content).toString('base64') : null,
-            attachmentContentType: attachment?.contentType ?? null,
-          },
+          publicUrl: privateAuthEmail ? null : (input.publicUrl ?? null),
+          payloadJson: privateAuthEmail ? { emailPayloadEnc: encryptSecret(JSON.stringify(payload), this.env.ENCRYPTION_KEY) } : payload,
           metadataJson: { eventType: input.eventType },
         });
 
@@ -1029,6 +1107,7 @@ export class NotificationService {
         const mappedVariables = mapping
           ? {
               ...Object.fromEntries(Object.values(mapping.fields).map(field => [field, input.variables[field]])),
+              pdf_url: input.pdfLinkUrl ?? input.variables.pdf_url,
               public_url: input.documentType === 'payment_receipt' ? (input.pdfLinkUrl ?? input.variables.public_url) : input.variables.public_url,
             }
           : undefined;
@@ -1101,7 +1180,7 @@ export class NotificationService {
   async executeEmailDelivery(
     workspaceId: string,
     logId: string,
-    preloadedCfg?: DecryptedEmailConfig | null,
+    preloadedCfg?: (DecryptedEmailConfig & { authMailApproved?: boolean }) | null,
     retry = false,
   ): Promise<NotificationDeliveryLogDto> {
     const rec = await this.store.getDeliveryLog(workspaceId, logId);
@@ -1131,14 +1210,18 @@ export class NotificationService {
     if (!claimed) return (await this.store.getDeliveryLog(workspaceId, logId))?.dto ?? log;
     const sending = { status: 'sending' as const, attempts };
 
-    if (!cfg || !cfg.enabled) {
+    const isAuthEmail = PRIVATE_AUTH_EMAIL_EVENTS.has(log.eventType);
+    const authEmailUnsafe = isAuthEmail && (!cfg?.authMailApproved || typeof rec.payload.emailPayloadEnc !== 'string');
+    if (!cfg?.enabled || authEmailUnsafe) {
       const updated = await this.store.updateDeliveryLog(
         workspaceId,
         logId,
         {
           status: 'failed',
           attempts,
-          errorMessage: 'Email provider is not enabled or configured in Settings → Email & WhatsApp',
+          errorMessage: authEmailUnsafe
+            ? 'An owner must approve the authentication email provider and request a fresh link.'
+            : 'Email provider is not enabled or configured in Settings → Email & WhatsApp',
           failedAt: new Date(),
         },
         sending,
@@ -1149,7 +1232,9 @@ export class NotificationService {
     let delivery: EmailSendResult;
     try {
       const transport = this.emailTransports.get(cfg.provider);
-      const payload = rec.payload as {
+      const payloadData: Record<string, unknown> =
+        typeof rec.payload.emailPayloadEnc === 'string' ? JSON.parse(decryptSecret(rec.payload.emailPayloadEnc, this.env.ENCRYPTION_KEY)) : rec.payload;
+      const payload = payloadData as {
         to: string;
         cc?: string[];
         bcc?: string[];
@@ -1174,27 +1259,30 @@ export class NotificationService {
             ]
           : [];
 
-      delivery = await transport.send(cfg, {
-        fromName: payload.fromNameOverride || cfg.fromName,
-        fromEmail: cfg.fromEmail,
-        replyTo: payload.replyToOverride || cfg.replyTo || undefined,
-        cc: payload.cc,
-        bcc: payload.bcc,
-        inReplyTo: payload.inReplyTo || undefined,
-        references: payload.inReplyTo || undefined,
-        to: payload.to,
-        subject: payload.subject,
-        html: payload.html,
-        text: payload.text,
-        attachments,
-      });
+      delivery = await transport.send(
+        { ...cfg, smtpRequireTls: isAuthEmail },
+        {
+          fromName: payload.fromNameOverride || cfg.fromName,
+          fromEmail: cfg.fromEmail,
+          replyTo: payload.replyToOverride || cfg.replyTo || undefined,
+          cc: payload.cc,
+          bcc: payload.bcc,
+          inReplyTo: payload.inReplyTo || undefined,
+          references: payload.inReplyTo || undefined,
+          to: payload.to,
+          subject: payload.subject,
+          html: payload.html,
+          text: payload.text,
+          attachments,
+        },
+      );
     } catch (err) {
       const updated = await this.store.updateDeliveryLog(
         workspaceId,
         logId,
         {
           status: 'failed',
-          errorMessage: err instanceof Error ? err.message : String(err),
+          errorMessage: isAuthEmail ? 'Authentication email delivery failed.' : err instanceof Error ? err.message : String(err),
           failedAt: new Date(),
         },
         sending,
@@ -1246,19 +1334,15 @@ export class NotificationService {
 
     const policy = await this.store.getNotificationPolicy(workspaceId);
     const cfg = preloadedCfg === undefined ? await this.getDecryptedWhatsappConfig(workspaceId) : preloadedCfg;
-    const needsVerifiedTicketAddress = log.eventType === 'ticket.created' && log.metadata.test !== true;
-    const customer =
-      (policy.respectContactOptIn || needsVerifiedTicketAddress) && log.contactId && log.customerId
-        ? await this.deps.crmStore?.getCustomer360(workspaceId, log.customerId)
-        : null;
-    const contact = customer?.contacts.find(contact => contact.id === log.contactId);
-    const optedOut = contact && !contact.whatsappOptIn;
-    const unverifiedTicketAddress =
-      needsVerifiedTicketAddress && (!contact?.whatsappVerified || normalizeWhatsAppPhone(contact.whatsappPhone) !== normalizeWhatsAppPhone(log.recipient));
-    const policyReason = unverifiedTicketAddress
-      ? 'The ticket contact no longer has this confirmed WhatsApp number.'
-      : optedOut
-        ? 'This contact has opted out of WhatsApp notifications.'
+    const isTest = log.metadata.test === true;
+    const customer = log.customerId && !isTest ? await this.deps.crmStore?.getCustomer360(workspaceId, log.customerId) : null;
+    const address = normalizeWhatsAppPhone(log.recipient);
+    const matchingContacts = customer?.contacts.filter(contact => normalizeWhatsAppPhone(contact.whatsappPhone) === address) ?? [];
+    const contact = matchingContacts.find(row => row.id === log.contactId) ?? matchingContacts[0];
+    const consent = log.eventType === 'ticket.created' ? contact?.id === log.contactId && contact?.whatsappVerified : contact?.whatsappConsentAt;
+    const policyReason =
+      !isTest && (!consent || !contact?.whatsappOptIn)
+        ? 'This WhatsApp destination has no active, recorded consent for this notification.'
         : !policy.whatsappEnabled || !policy.whatsappAllowedEventTypes.includes(log.eventType)
           ? 'WhatsApp or this event is disabled in Notification Limits.'
           : null;
@@ -1323,7 +1407,9 @@ export class NotificationService {
       if (mapping && Object.values(mapping.fields).includes('workspace_name') && !values.workspace_name) {
         values.workspace_name = await this.getWorkspaceName(workspaceId);
       }
-      const resolved = mapping ? buildWhatsAppTemplate(await this.getMappedWhatsappTemplate(cfg, mapping), mapping, values, payload.whatsappSample) : undefined;
+      const resolved = mapping
+        ? buildWhatsAppTemplate(await this.getMappedWhatsappTemplate(cfg, mapping), mapping, values, Boolean(payload.whatsappSample && !mapping.buttons))
+        : undefined;
       mappedBody = resolved?.preview.body;
 
       res = await this.whatsappProvider.send(cfg, {
@@ -1392,6 +1478,9 @@ export class NotificationService {
     const rec = await this.store.getDeliveryLog(workspaceId, logId);
     if (!rec) throw new NotificationError(404, 'LOG_NOT_FOUND', 'Delivery log not found');
     if (rec.dto.channel === 'email') {
+      if (rec.dto.metadata.needsInvoiceResend === true) {
+        throw new NotificationError(409, 'INVOICE_PDF_RESEND_REQUIRED', 'Open the invoice and send it again after the PDF renderer is available.');
+      }
       return this.executeEmailDelivery(workspaceId, logId, undefined, true);
     }
     return this.executeWhatsappDelivery(workspaceId, logId, undefined, true);
@@ -1546,6 +1635,51 @@ export class NotificationService {
     return channels;
   }
 
+  private renderEmailSubject(template: NotificationTemplateDto | null, variables: DispatchEventInput['variables']) {
+    return renderNotificationTemplate(template?.subject || `Update from ${this.env.APP_NAME}`, variables);
+  }
+
+  private async invoiceNotificationContext(
+    workspaceId: string,
+    invoice: InvoiceDto,
+    opts?: { recipientEmail?: string; recipientPhone?: string; daysOverdue?: number },
+  ) {
+    const [recipient, workspaceName] = await Promise.all([
+      this.resolveCustomerRecipients(workspaceId, invoice.customerId, opts?.recipientEmail, opts?.recipientPhone),
+      this.getWorkspaceName(workspaceId),
+    ]);
+    const baseUrl = this.env.APP_URL.replace(/\/$/, '');
+    const publicUrl = `${baseUrl}/p/invoice/${invoice.publicToken}`;
+    return {
+      recipient,
+      baseUrl,
+      publicUrl,
+      variables: {
+        workspace_name: workspaceName,
+        customer_name: recipient.customerName,
+        contact_name: recipient.contactName,
+        document_number: invoice.invoiceNumber,
+        document_title: `Invoice ${invoice.invoiceNumber}`,
+        amount_formatted: formatMoney(invoice.totalMinor, invoice.currency),
+        balance_due_formatted: formatMoney(invoice.balanceDueMinor, invoice.currency),
+        issue_date: invoice.issueDate,
+        due_date: invoice.dueDate,
+        public_url: publicUrl,
+        days_overdue: opts?.daysOverdue ?? 0,
+      },
+    };
+  }
+
+  async previewInvoiceEmail(workspaceId: string, invoiceId: string) {
+    const invoice = await this.deps.billingStore?.getInvoice(workspaceId, invoiceId);
+    if (!invoice) return null;
+    const [template, { variables }] = await Promise.all([
+      this.store.getTemplate(workspaceId, 'invoice.sent', 'email'),
+      this.invoiceNotificationContext(workspaceId, invoice),
+    ]);
+    return { subject: this.renderEmailSubject(template, variables), attachPdf: template?.attachPdf ?? false };
+  }
+
   async notifyInvoice(
     workspaceId: string,
     invoiceId: string,
@@ -1569,31 +1703,30 @@ export class NotificationService {
     const channels = await this.resolveActiveChannels(workspaceId, opts?.channels);
     if (channels.length === 0) return [];
 
-    const [recipient, workspaceName] = await Promise.all([
-      this.resolveCustomerRecipients(workspaceId, invoice.customerId, opts?.recipientEmail, opts?.recipientPhone),
-      this.getWorkspaceName(workspaceId),
-    ]);
-
-    const baseUrl = this.env.APP_URL.replace(/\/$/, '');
-    const publicUrl = `${baseUrl}/p/invoice/${invoice.publicToken}`;
+    const { recipient, baseUrl, publicUrl, variables } = await this.invoiceNotificationContext(workspaceId, invoice, opts);
     const pdfLinkUrl = `${baseUrl}/api/v1/public/invoice/${invoice.publicToken}/pdf`;
+    const eventType = opts?.eventType ?? 'invoice.sent';
+    const emailTemplate = channels.includes('email') ? await this.store.getTemplate(workspaceId, eventType, 'email') : null;
+    const emailNeedsPdf = channels.includes('email') && (opts?.attachPdf ?? emailTemplate?.attachPdf ?? false);
+    const whatsappMayNeedPdf = channels.includes('whatsapp') && opts?.attachPdf !== false;
 
     let attachment: EmailAttachment | null = null;
-    if (this.deps.pdfService && opts?.attachPdf !== false) {
+    if (emailNeedsPdf || whatsappMayNeedPdf) {
       try {
-        const env = await this.deps.billingStore.getPublicDocumentRenderEnvelope('invoice', invoice.publicToken, baseUrl);
-        if (env) {
-          const pdf = await this.deps.pdfService.renderPdf(env);
+        const envelope = await this.deps.billingStore.getPublicDocumentRenderEnvelope('invoice', invoice.publicToken, baseUrl);
+        if (envelope && this.deps.pdfService) {
+          const pdf = await this.deps.pdfService.renderPdf(envelope);
+          if (!pdf.bytes.byteLength) throw new Error('Empty PDF');
           attachment = { filename: pdf.filename, contentType: 'application/pdf', content: pdf.bytes };
         }
       } catch {
-        // Non-fatal if Gotenberg isn't reachable during notification dispatch
+        // Dispatch records the failure without sending an attachment-free invoice email.
       }
     }
 
     return this.dispatch({
       workspaceId,
-      eventType: opts?.eventType ?? 'invoice.sent',
+      eventType,
       channels,
       customerId: invoice.customerId,
       contactId: recipient.contactId,
@@ -1606,22 +1739,11 @@ export class NotificationService {
       publicUrl,
       pdfLinkUrl,
       attachment,
+      attachmentError: !attachment ? 'Invoice PDF could not be generated. Try again after the PDF service is available.' : undefined,
       attachPdf: opts?.attachPdf,
       subjectOverride: opts?.subject,
       customMessage: opts?.customMessage,
-      variables: {
-        workspace_name: workspaceName,
-        customer_name: recipient.customerName,
-        contact_name: recipient.contactName,
-        document_number: invoice.invoiceNumber,
-        document_title: `Invoice ${invoice.invoiceNumber}`,
-        amount_formatted: formatMoney(invoice.totalMinor, invoice.currency),
-        balance_due_formatted: formatMoney(invoice.balanceDueMinor, invoice.currency),
-        issue_date: invoice.issueDate,
-        due_date: invoice.dueDate,
-        public_url: publicUrl,
-        days_overdue: opts?.daysOverdue ?? 0,
-      },
+      variables,
     });
   }
 
@@ -1920,7 +2042,7 @@ export class NotificationService {
     let attachment: EmailAttachment | null = null;
     if (this.deps.pdfService && opts?.attachPdf !== false) {
       try {
-        const env = await this.deps.paymentService.getReceiptRenderEnvelope(workspaceId, payment.id, baseUrl);
+        const env = await this.deps.paymentService.getReceiptRenderEnvelope(workspaceId, payment.id, baseUrl, 'public');
         if (env) {
           const pdf = await this.deps.pdfService.renderReceiptPdf(env);
           attachment = { filename: pdf.filename, contentType: 'application/pdf', content: pdf.bytes };

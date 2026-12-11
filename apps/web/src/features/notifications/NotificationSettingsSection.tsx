@@ -324,6 +324,16 @@ export function NotificationSettingsSection() {
     mutationFn: () => apiFetch<{ check: WhatsappConnectionCheckDto }>('/api/v1/notifications/whatsapp-config/check', { method: 'POST' }),
   });
 
+  const submitDocumentTemplates = useMutation({
+    mutationFn: (wabaId: string) =>
+      apiFetch<{ results: Array<{ name: string; status: string; existing?: boolean; error?: string }> }>(
+        '/api/v1/notifications/whatsapp-templates/document-defaults',
+        { method: 'POST', body: JSON.stringify({ wabaId, confirm: true }) },
+      ),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['notifications', 'whatsapp-catalog'] });
+    },
+  });
   const saveTplMut = useMutation({
     mutationFn: (body: Record<string, unknown>) =>
       apiFetch<{ template: NotificationTemplateDto }>('/api/v1/notifications/templates', { method: 'PUT', body: JSON.stringify(body) }),
@@ -878,6 +888,30 @@ export function NotificationSettingsSection() {
                 </button>
               )}
             </div>
+            {canManage && waCfg?.wabaId && (
+              <div className="col" style={{ gap: 8 }}>
+                <p className="muted">Submit proposal, contract and estimate templates to WhatsApp Business Account {waCfg.wabaId} for Meta review.</p>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={submitDocumentTemplates.isPending}
+                  onClick={() => submitDocumentTemplates.mutate(waCfg.wabaId)}
+                >
+                  {submitDocumentTemplates.isPending ? 'Submitting templates…' : 'Submit default document templates'}
+                </button>
+                {submitDocumentTemplates.error && <p role="alert">{submitDocumentTemplates.error.message}</p>}
+                {submitDocumentTemplates.data && (
+                  <ul>
+                    {submitDocumentTemplates.data.results.map(item => (
+                      <li key={item.name}>
+                        {item.name} · {item.status}
+                        {item.error ? ` · ${item.error}` : item.existing ? ' · Already in Meta' : ''}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             {checkWaMut.error && <p role="alert">{checkWaMut.error.message}</p>}
             {checkWaMut.data && (
               <div role="status" className="col" style={{ gap: 6, marginTop: 12 }}>

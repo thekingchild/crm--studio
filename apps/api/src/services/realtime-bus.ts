@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { REALTIME_REDIS_CHANNEL_PREFIX } from '@crm-studio/shared';
+import { parseQueueRedisUrl, REALTIME_REDIS_CHANNEL_PREFIX } from '@crm-studio/shared';
 import { Redis } from 'ioredis';
 
 export type RealtimeChannel = 'pm' | 'crm' | 'billing' | 'payments' | 'engagement' | 'helpdesk' | 'notifications' | 'files';
@@ -52,13 +52,14 @@ export class RealtimeEventBus {
       this.attachSubscriber();
     } else if (opts.redisUrl) {
       const redisOpts = {
+        ...parseQueueRedisUrl(opts.redisUrl),
         maxRetriesPerRequest: 1,
         connectTimeout: 2500,
         enableOfflineQueue: false,
         retryStrategy: (times: number) => Math.min(times * 250, 5000),
       };
-      const pub = new Redis(opts.redisUrl, redisOpts);
-      const sub = new Redis(opts.redisUrl, {
+      const pub = new Redis(redisOpts);
+      const sub = new Redis({
         ...redisOpts,
         enableOfflineQueue: true,
       });

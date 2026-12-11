@@ -103,7 +103,9 @@ function GatewayConfigCard({
         <div className="col grow">
           <div className="row" style={{ gap: 8 }}>
             <strong>{config.displayName}</strong>
-            <span className={`badge ${config.enabled ? 'green' : ''}`}>{config.enabled ? 'Enabled' : 'Disabled'}</span>
+            <span className={`badge ${config.requiresOwnerConfirmation ? 'amber' : config.enabled ? 'green' : ''}`}>
+              {config.requiresOwnerConfirmation ? 'Owner review required' : config.enabled ? 'Enabled' : 'Disabled'}
+            </span>
             <span className={`badge ${config.mode === 'live' ? 'amber' : ''}`}>{config.mode.toUpperCase()}</span>
           </div>
           <span className="faint" style={{ fontSize: 12 }}>
@@ -117,6 +119,8 @@ function GatewayConfigCard({
           Active
         </label>
       </div>
+
+      {config.requiresOwnerConfirmation && <p>Enter the secret key and any webhook secret from the provider dashboard, then save as the workspace owner.</p>}
 
       <div className="grid2" style={{ gap: 10 }}>
         <div className="field">
@@ -251,7 +255,7 @@ function GatewayConfigCard({
 }
 
 export function PaymentSettingsSection() {
-  const { can } = useAuth();
+  const { can, session } = useAuth();
   const canManage = can('workspace:manage');
   const gatewaysQuery = usePaymentGateways();
   const offlineQuery = useOfflinePaymentMethods();
@@ -314,7 +318,7 @@ export function PaymentSettingsSection() {
 
       <div className="tabs">
         <button type="button" className={`tab ${subTab === 'gateways' ? 'on' : ''}`} onClick={() => setSubTab('gateways')}>
-          <CreditCard size={14} /> Online Gateways ({gateways.filter(g => g.enabled).length}/2)
+          <CreditCard size={14} /> Online Gateways ({gateways.filter(g => g.enabled && !g.requiresOwnerConfirmation).length}/2)
         </button>
         <button type="button" className={`tab ${subTab === 'offline' ? 'on' : ''}`} onClick={() => setSubTab('offline')}>
           <Landmark size={14} /> Offline Bank & Mobile Accounts ({offlineMethods.length})
@@ -330,7 +334,7 @@ export function PaymentSettingsSection() {
             <GatewayConfigCard
               key={gw.provider}
               config={gw}
-              canManage={canManage}
+              canManage={canManage && session?.user.role.key === 'owner'}
               saving={mut.saveGateway.isPending}
               onSave={(provider, body) => mut.saveGateway.mutate({ provider, body })}
             />

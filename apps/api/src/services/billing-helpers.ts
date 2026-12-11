@@ -1,3 +1,4 @@
+import { BillingError } from './billing-store.js';
 import {
   CURRENCY_META,
   DEFAULT_NUMBERING_CONFIGS,
@@ -219,4 +220,10 @@ export function resolveLineItemsAndTotals(params: {
 
 export function getDefaultNumberingConfig(docType: DocumentType) {
   return DEFAULT_NUMBERING_CONFIGS[docType];
+}
+
+export function billableExpensePrice(amountMinor: number, markupBps: number): number {
+  const price = Number((BigInt(amountMinor) * (10_000n + BigInt(markupBps)) + 5_000n) / 10_000n);
+  if (!Number.isSafeInteger(price)) throw new BillingError(400, 'INVALID_EXPENSE_AMOUNT', 'The billable expense amount exceeds the supported range');
+  return price;
 }

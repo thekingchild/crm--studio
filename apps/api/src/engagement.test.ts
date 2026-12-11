@@ -207,7 +207,10 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
     // Public view resolves merge fields & tracks view count
     const pubPropRes = await app.request(`/api/v1/public/proposal/${prop.publicToken}`);
     expect(pubPropRes.status).toBe(200);
-    const pubProp = (await pubPropRes.json()) as { proposal: { status: string; viewCount: number }; resolvedBlocks: Array<{ type: string; html?: string }> };
+    const pubProp = (await pubPropRes.json()) as {
+      proposal: { status: string; viewCount: number; pdfVersion: number };
+      resolvedBlocks: Array<{ type: string; html?: string }>;
+    };
     expect(pubProp.proposal.status).toBe('viewed');
     expect(pubProp.proposal.viewCount).toBe(1);
     const richBlock = pubProp.resolvedBlocks.find(b => b.type === 'rich_text');
@@ -219,6 +222,7 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-forwarded-for': '102.89.44.10' },
       body: JSON.stringify({
+        documentVersion: pubProp.proposal.pdfVersion,
         signerName: 'Adaeze Okafor',
         signerEmail: 'adaeze@paybridge.africa',
         signerTitle: 'CTO',
@@ -300,7 +304,8 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
     expect(ctr.documentHash).toHaveLength(64);
     const contractSend = await app.request(`/api/v1/contracts/${ctr.id}/send`, { method: 'POST', headers: { cookie: staffCookie } });
     expect(contractSend.status).toBe(200);
-    expect(await contractSend.json()).toMatchObject({
+    const sentContract = (await contractSend.json()) as { contract: { pdfVersion: number } };
+    expect(sentContract).toMatchObject({
       contract: { status: 'sent' },
       deliveries: [{ channel: 'email', status: 'sent', providerMessageId: 'fixture-email-2' }],
     });
@@ -311,6 +316,7 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-forwarded-for': '41.58.12.99', 'user-agent': 'CRMStudioTestBrowser/1.0' },
       body: JSON.stringify({
+        documentVersion: sentContract.contract.pdfVersion,
         signerName: 'Adaeze Okafor',
         signerEmail: 'adaeze@paybridge.africa',
         signerTitle: 'CTO',

@@ -617,6 +617,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
   const [rejectReason, setRejectReason] = useState('');
   const [refundPaymentTarget, setRefundPaymentTarget] = useState<PaymentDto | null>(null);
   const [refundAmountMajor, setRefundAmountMajor] = useState('');
+  const [refundRequestId, setRefundRequestId] = useState('');
   const [refundReason, setRefundReason] = useState('');
   const [editContact, setEditContact] = useState<ContactDto | null>(null);
   const [ecFirst, setEcFirst] = useState('');
@@ -625,6 +626,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
   const [ecPhone, setEcPhone] = useState('');
   const [ecWa, setEcWa] = useState('');
   const [ecWaConfirmed, setEcWaConfirmed] = useState(false);
+  const [ecWaConsent, setEcWaConsent] = useState(false);
   const [ecTitle, setEcTitle] = useState('');
   const [ecPrimary, setEcPrimary] = useState(false);
 
@@ -633,7 +635,6 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
   const [pEnabled, setPEnabled] = useState(false);
   const [pPassword, setPPassword] = useState('');
   const [pPerms, setPPerms] = useState<PortalPermissionsMap>(() => normalizePortalPermissions());
-  const [generatedMagicUrl, setGeneratedMagicUrl] = useState<string | null>(null);
 
   // Add contact state
   const [cFirst, setCFirst] = useState('');
@@ -641,6 +642,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
   const [cEmail, setCEmail] = useState('');
   const [cWa, setCWa] = useState('');
   const [cWaConfirmed, setCWaConfirmed] = useState(false);
+  const [cWaConsent, setCWaConsent] = useState(false);
   const [cTitle, setCTitle] = useState('');
   const [cPrimary, setCPrimary] = useState(false);
 
@@ -684,6 +686,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
           email: cEmail.trim(),
           whatsappPhone: cWa.trim(),
           whatsappVerified: cWaConfirmed,
+          whatsappConsentRecorded: cWaConsent,
           title: cTitle.trim(),
           isPrimary: cPrimary,
         },
@@ -695,6 +698,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
           setCEmail('');
           setCWa('');
           setCWaConfirmed(false);
+          setCWaConsent(false);
           setCTitle('');
           setCPrimary(false);
         },
@@ -942,15 +946,22 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                     onChange={value => {
                       setCWa(value);
                       setCWaConfirmed(false);
+                      setCWaConsent(false);
                     }}
                     placeholder="WhatsApp number"
                     whatsappHint
                   />
                   {cWa && (
-                    <label className="row" style={{ marginTop: 6, fontSize: 12 }}>
-                      <input type="checkbox" checked={cWaConfirmed} onChange={e => setCWaConfirmed(e.target.checked)} /> Confirmed number and consent for
-                      WhatsApp ticket updates
-                    </label>
+                    <>
+                      <label className="row" style={{ marginTop: 6, fontSize: 12 }}>
+                        <input type="checkbox" checked={cWaConfirmed} onChange={e => setCWaConfirmed(e.target.checked)} /> Confirmed number and consent for
+                        WhatsApp ticket updates
+                      </label>
+                      <label className="row">
+                        <input type="checkbox" checked={cWaConsent} onChange={event => setCWaConsent(event.target.checked)} />
+                        Recipient consented to WhatsApp document and billing notifications
+                      </label>
+                    </>
                   )}
                 </div>
                 <div className="record-actions">
@@ -1024,6 +1035,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                             setEcPhone(ct.phone);
                             setEcWa(ct.whatsappPhone);
                             setEcWaConfirmed(ct.whatsappVerified === true);
+                            setEcWaConsent(Boolean(ct.whatsappConsentAt));
                             setEcTitle(ct.title);
                             setEcPrimary(ct.isPrimary);
                           }}
@@ -1038,7 +1050,6 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                             setPEnabled(ct.portalEnabled);
                             setPPassword('');
                             setPPerms(normalizePortalPermissions(ct.portalPermissions));
-                            setGeneratedMagicUrl(null);
                           }}
                         >
                           <Shield size={12} /> Portal Access
@@ -1438,16 +1449,18 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                 Enable Client Portal sign-in for {portalContact.email}
               </label>
 
-              <div className="field">
-                <label className="label">Set / Reset Portal Password (optional, min 8 chars)</label>
-                <input
-                  className="input"
-                  type="password"
-                  value={pPassword}
-                  onChange={e => setPPassword(e.target.value)}
-                  placeholder={portalContact.hasPortalPassword ? 'Leave blank to keep existing password' : 'Set initial portal password'}
-                />
-              </div>
+              {can('customers:impersonate') && (
+                <div className="field">
+                  <label className="label">Set / Reset Portal Password (optional, min 8 chars)</label>
+                  <input
+                    className="input"
+                    type="password"
+                    value={pPassword}
+                    onChange={e => setPPassword(e.target.value)}
+                    placeholder={portalContact.hasPortalPassword ? 'Leave blank to keep existing password' : 'Set initial portal password'}
+                  />
+                </div>
+              )}
 
               <div className="col" style={{ gap: 6 }}>
                 <label className="label">Per-Contact Portal Permissions</label>
@@ -1468,17 +1481,12 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                     className="btn btn-secondary btn-sm"
                     onClick={() => {
                       engMut.generateContactMagicLink.mutate(portalContact.id, {
-                        onSuccess: res => {
-                          setGeneratedMagicUrl(res.magicUrl);
-                          void navigator.clipboard.writeText(res.magicUrl);
-                          toast('Magic login link copied to clipboard');
-                        },
+                        onSuccess: () => toast('Portal sign-in email accepted for delivery'),
                       });
                     }}
                   >
-                    <Sparkles size={13} /> Generate &amp; Copy 1-Time Magic Login Link
+                    <Sparkles size={13} /> Email one-time sign-in link
                   </button>
-                  {generatedMagicUrl && <code style={{ fontSize: 11, marginTop: 6, wordBreak: 'break-all', color: 'var(--accent)' }}>{generatedMagicUrl}</code>}
                 </div>
               )}
             </div>
@@ -1524,6 +1532,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                     phone: ecPhone.trim(),
                     whatsappPhone: ecWa.trim(),
                     whatsappVerified: ecWaConfirmed,
+                    whatsappConsentRecorded: ecWaConsent,
                     ...(ecWaConfirmed && !editContact.whatsappVerified ? { whatsappOptIn: true } : {}),
                     title: ecTitle.trim(),
                     isPrimary: ecPrimary,
@@ -1571,14 +1580,21 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                   onChange={value => {
                     setEcWa(value);
                     setEcWaConfirmed(false);
+                    setEcWaConsent(false);
                   }}
                   whatsappHint
                 />
                 {ecWa && (
-                  <label className="row" style={{ fontSize: 12 }}>
-                    <input type="checkbox" checked={ecWaConfirmed} onChange={e => setEcWaConfirmed(e.target.checked)} /> Confirmed number and consent for
-                    WhatsApp ticket updates
-                  </label>
+                  <>
+                    <label className="row" style={{ fontSize: 12 }}>
+                      <input type="checkbox" checked={ecWaConfirmed} onChange={e => setEcWaConfirmed(e.target.checked)} /> Confirmed number and consent for
+                      WhatsApp ticket updates
+                    </label>
+                    <label className="row">
+                      <input type="checkbox" checked={ecWaConsent} onChange={event => setEcWaConsent(event.target.checked)} />
+                      Recipient consented to WhatsApp document and billing notifications
+                    </label>
+                  </>
                 )}
               </div>
               <label className="row" style={{ gap: 8, fontSize: 13 }}>
@@ -1610,10 +1626,13 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
             setRejectReason('');
             setRejectPaymentTarget(p);
           }}
+          reconcilingRefund={payMut.reconcileRefund.isPending}
+          onReconcileRefund={(p, providerRefundId) => payMut.reconcileRefund.mutate({ id: p.id, providerRefundId }, { onSuccess: () => setViewPayment(null) })}
           onRefund={p => {
             const rem = Math.max(0, p.amountMinor - p.refundedMinor);
             setViewPayment(null);
             setRefundPaymentTarget(p);
+            setRefundRequestId(crypto.randomUUID());
             setRefundAmountMajor(String(fromMinorUnits(rem, p.currency)));
             setRefundReason('');
           }}
@@ -1672,7 +1691,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
               const amt = toMinorUnits(Number(refundAmountMajor) || 0, refundPaymentTarget.currency);
               if (amt <= 0) return;
               payMut.refundPayment.mutate(
-                { id: refundPaymentTarget.id, amountMinor: amt, reason: refundReason.trim() },
+                { id: refundPaymentTarget.id, amountMinor: amt, reason: refundReason.trim(), requestId: refundRequestId },
                 { onSuccess: () => setRefundPaymentTarget(null) },
               );
             }}

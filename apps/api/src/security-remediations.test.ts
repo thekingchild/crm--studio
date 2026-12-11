@@ -4,9 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { isSafePdfImageSrc, renderProposalHtml } from '@crm-studio/pdf-templates';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
-import { generateTotpCode } from './lib/crypto.js';
+import { encryptSecret, generateTotpCode, generateTotpSecret } from './lib/crypto.js';
 import { assertSafeHost } from './lib/ssrf.js';
 import { MemoryAuthStore } from './services/auth-store.js';
+import { EmailTransportRegistry } from './services/email-providers.js';
+import { MemoryNotificationStore } from './services/notification-store.js';
 import { extractPerfexFromMysql } from './services/perfex-parser.js';
 
 function extractCookie(res: Response): string {
@@ -52,6 +54,83 @@ async function inviteAndLogin(app: ReturnType<typeof createApp>, ownerCookie: st
 }
 
 describe('Security Remediations Regression Suite (P0 & P1)', () => {
+  it('requires the enrolled factor after Google staff sign-in', async () => {
+    const authStore = new MemoryAuthStore();
+    const env = loadEnv({ NODE_ENV: 'test', APP_URL: 'https://fixture.example.test' });
+    const profile = {
+      sub: 'fixture-staff',
+      email: 'owner@sectest.local',
+      emailVerified: true,
+      name: 'Fixture Owner',
+      givenName: 'Fixture',
+      familyName: 'Owner',
+    };
+    const app = createApp({ env, authStore, googleIdTokenVerifier: async () => profile });
+    const { cookie, session } = await setupWorkspace(app);
+    const secret = generateTotpSecret();
+    await authStore.updateUser(session.user.id, { totpEnabled: true, totpSecretEnc: encryptSecret(secret, env.ENCRYPTION_KEY) });
+    const settings = await app.request('/api/v1/security/settings', {
+      method: 'PUT',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ googleAuth: { enabled: true, clientId: 'fixture-client', allowStaffLogin: true } }),
+    });
+    expect(settings.status).toBe(200);
+    const verifiedIdentity = await app.request('/api/v1/auth/google/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ idToken: 'synthetic-google-identity-token' }),
+    });
+    expect(verifiedIdentity.status).toBe(202);
+    expect(verifiedIdentity.headers.get('set-cookie')).not.toContain('crm_studio_session=');
+    const completion = await app.request('/api/v1/auth/google/totp', {
+      method: 'POST',
+      headers: { cookie: extractCookie(verifiedIdentity), 'content-type': 'application/json', origin: env.APP_URL },
+      body: JSON.stringify({ totpCode: generateTotpCode(secret) }),
+    });
+    expect(completion.status).toBe(200);
+    expect(completion.headers.get('set-cookie')).toContain('crm_studio_session=');
+  });
+
+  it('keeps authentication links in the delivered email and out of the delivery log', async () => {
+    const notificationStore = new MemoryNotificationStore();
+    const messages: string[] = [];
+    const app = createApp({
+      env: loadEnv({ NODE_ENV: 'test' }),
+      authStore: new MemoryAuthStore(),
+      notificationStore,
+      emailTransports: new EmailTransportRegistry({
+        resend: {
+          provider: 'resend',
+          async send(_config, message) {
+            messages.push(message.text);
+            return { provider: 'resend', messageId: 'fixture-auth-mail' };
+          },
+        },
+      }),
+    });
+    const { cookie, session } = await setupWorkspace(app);
+    const config = await app.request('/api/v1/notifications/email-config', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ provider: 'resend', enabled: true, fromEmail: 'no-reply@example.test', apiKey: 'synthetic-mail-fixture' }),
+    });
+    expect(config.status).toBe(200);
+    const reset = await app.request('/api/v1/auth/forgot-password', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'owner@sectest.local' }),
+    });
+    expect(reset.status).toBe(200);
+    expect(messages[0]).toContain('/reset-password?token=');
+    const response = await app.request('/api/v1/notifications/logs', { headers: { cookie } });
+    const { logs } = (await response.json()) as { logs: Array<{ id: string; eventType: string; bodyPreview: string; publicUrl: string | null }> };
+    const log = logs.find(row => row.eventType === 'auth.password_reset');
+    expect(log).toMatchObject({ bodyPreview: '', publicUrl: null });
+    const stored = await notificationStore.getDeliveryLog(session.workspace.id, log!.id);
+    expect(Object.keys(stored!.payload)).toEqual(['emailPayloadEnc']);
+    expect(JSON.stringify(stored)).not.toContain('/reset-password?token=');
+  });
+
   it('enforces mailbox, document delivery, and project read permissions before side effects', async () => {
     const app = createApp({ env: loadEnv({ NODE_ENV: 'test' }), authStore: new MemoryAuthStore() });
     const { cookie: owner } = await setupWorkspace(app);
@@ -183,6 +262,14 @@ describe('Security Remediations Regression Suite (P0 & P1)', () => {
     });
     expect(editOwnRole.status).toBe(403);
     expect(((await editOwnRole.json()) as { code: string }).code).toBe('CANNOT_MODIFY_OWN_ROLE');
+
+    const deleteOwnRole = await app.request(`/api/v1/roles/${mgrRole.id}`, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json', cookie: mgr.cookie },
+      body: JSON.stringify({ reassignRoleId: memberRole.id }),
+    });
+    expect(deleteOwnRole.status).toBe(403);
+    expect(((await deleteOwnRole.json()) as { code: string }).code).toBe('CANNOT_MODIFY_OWN_ROLE');
 
     // 5. Non-owner CANNOT mint an API key with scopes they do not hold
     const escalateKey = await app.request('/api/v1/api-keys', {
@@ -474,7 +561,8 @@ describe('Security Remediations Regression Suite (P0 & P1)', () => {
     expect(indexBlockMatch?.[1]).toContain("frame-ancestors 'none'");
 
     const webDocker = await fs.readFile(path.join(repoRoot, 'deploy/Dockerfile.web'), 'utf8');
-    expect(webDocker).toContain('nginxinc/nginx-unprivileged:1.27-alpine');
+    expect(webDocker).toMatch(/^FROM (?:nginx|nginxinc)\/nginx-unprivileged:[^\s]+ AS runner$/m);
+    expect(webDocker).toMatch(/^USER 101$/m);
     expect(webDocker).toContain('EXPOSE 8080');
 
     const compose = await fs.readFile(path.join(repoRoot, 'deploy/docker-compose.yml'), 'utf8');

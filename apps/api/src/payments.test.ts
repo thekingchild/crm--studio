@@ -1,10 +1,11 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
+import { encryptSecret } from './lib/crypto.js';
 import { MemoryAuthStore } from './services/auth-store.js';
 import { FlutterwaveGatewayAdapter, PaymentGatewayRegistry, PaystackGatewayAdapter, type FetchLike } from './services/payment-gateways.js';
 import { MemoryPaymentRepository } from './services/payment-repo.js';
@@ -17,6 +18,10 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
   it('verifies end-to-end Phase 4.1–4.4 workflows including encrypted keys, Paystack/Flutterwave webhooks, idempotency, refunds, and offline proof approval', async () => {
     const tmpStorage = await fs.mkdtemp(path.join(os.tmpdir(), 'crm-studio-pay-test-'));
     const renderedDocs: string[] = [];
+    let refundCapture = 99002233;
+    let paystackFinalReference: string | undefined;
+    let flutterwaveReference: string | undefined;
+    let refundResponseUnavailable = false;
     const gatewayCalls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
 
     const mockFetch: FetchLike = async (input, init) => {
@@ -44,16 +49,18 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
       // Paystack verify
       if (url.startsWith('https://api.paystack.co/transaction/verify/') && method === 'GET') {
         const ref = decodeURIComponent(url.split('/').pop() ?? '');
+        const final = ref === paystackFinalReference;
         return new Response(
           JSON.stringify({
             status: true,
             message: 'Verification successful',
             data: {
-              id: 88001122,
+              id: final ? 99002233 : 88001122,
               status: 'success',
               reference: ref,
-              amount: 4_000_000,
-              fees: 60_000,
+              amount: final ? 6_090_000 : 4_060_000,
+              requested_amount: final ? 6_000_000 : 4_000_000,
+              fees: final ? 90_000 : 60_000,
               currency: 'NGN',
               paid_at: '2026-12-08T10:00:00Z',
             },
@@ -64,18 +71,29 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
 
       // Paystack refund
       if (url === 'https://api.paystack.co/refund' && method === 'POST') {
+        if (refundResponseUnavailable) return Response.json({ status: false }, { status: 503 });
         return new Response(
           JSON.stringify({
             status: true,
             message: 'Refund queued',
             data: {
               id: 55101,
-              status: 'processed',
+              status: 'pending',
               amount: body?.amount ?? 0,
             },
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
+      }
+
+      if (url === 'https://api.paystack.co/refund/55101' && method === 'GET') {
+        return Response.json({
+          status: true,
+          data: { id: 55101, transaction: refundCapture, currency: 'NGN', amount: 2_000_000, status: 'processed', refunded_at: '2024-11-01T23:52:00+01:00' },
+        });
+      }
+      if (url.startsWith('https://api.paystack.co/refund?') && method === 'GET') {
+        return Response.json({ status: true, data: [], meta: { total: 0, pageCount: 0 } });
       }
 
       // Flutterwave initialize
@@ -101,9 +119,10 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
             message: 'Transaction fetched successfully',
             data: {
               id: Number(txId) || 770011,
-              tx_ref: 'FLW_VERIFY_REF',
+              tx_ref: flutterwaveReference,
               status: 'successful',
               amount: 250,
+              charged_amount: 252.5,
               app_fee: 4.5,
               currency: 'USD',
               created_at: '2026-12-08T11:00:00Z',
@@ -122,7 +141,8 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
             data: {
               id: 99123,
               status: 'completed',
-              amount_refunded: body?.amount ?? 0,
+              amount_refunded: body?.amount === 250 ? 252.5 : (body?.amount ?? 0),
+              tx_id: 770099,
             },
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
@@ -188,6 +208,28 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
       // 4.1 Gateway Settings (AES-256-GCM encryption + masking + per-invoice toggle)
       // -----------------------------------------------------------------------
       const pskSecret = 'sk_test_paystack_super_secret_123456';
+      await paymentRepo.upsertGatewayRow(setupBody.workspace.id, 'paystack', {
+        enabled: true,
+        ownerConfirmed: false,
+        mode: 'test',
+        displayName: 'Paystack',
+        publicKey: 'fixture-public-key',
+        secretKeyEnc: encryptSecret('fixture-legacy-secret', env.ENCRYPTION_KEY),
+        webhookSecretEnc: encryptSecret('fixture-legacy-webhook-secret', env.ENCRYPTION_KEY),
+        encryptionKeyEnc: null,
+        supportedCurrencies: ['NGN'],
+        isDefault: false,
+      });
+      const legacySettings = await app.request('/api/v1/payments/gateways', { headers: { cookie } });
+      expect(await legacySettings.json()).toMatchObject({
+        gateways: expect.arrayContaining([expect.objectContaining({ provider: 'paystack', requiresOwnerConfirmation: true })]),
+      });
+      const retainedLegacy = await app.request('/api/v1/payments/gateways/paystack', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ enabled: true, mode: 'test' }),
+      });
+      expect(retainedLegacy.status).toBe(409);
       const savePsk = await app.request('/api/v1/payments/gateways/paystack', {
         method: 'PUT',
         headers: { 'content-type': 'application/json', cookie },
@@ -213,6 +255,7 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
       const storedPsk = await paymentRepo.getGatewayRow(setupBody.workspace.id, 'paystack');
       expect(storedPsk?.secretKeyEnc).toMatch(/^aes256gcm:/);
       expect(storedPsk?.secretKeyEnc).not.toContain(pskSecret);
+      expect(storedPsk).toMatchObject({ ownerConfirmed: true, webhookSecretEnc: null });
 
       // Update Paystack without re-sending secretKey — must preserve encrypted secret
       const updatePsk = await app.request('/api/v1/payments/gateways/paystack', {
@@ -351,6 +394,9 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
         invoice: { status: string; amountPaidMinor: number; balanceDueMinor: number };
       };
       expect(verifyPartialBody.payment.status).toBe('succeeded');
+      expect(verifyPartialBody.payment).not.toHaveProperty('feeMinor');
+      expect(await paymentRepo.getPayment(setupBody.workspace.id, verifyPartialBody.payment.id)).toMatchObject({ feeMinor: 0 });
+      expect(verifyPartialBody.payment).toMatchObject({ gatewayCapture: { chargedMinor: 4_060_000, customerFeeMinor: 60_000 } });
       expect(verifyPartialBody.payment.receiptNumber).toMatch(/^RCP-/);
       expect(verifyPartialBody.invoice.status).toBe('partially_paid');
       expect(verifyPartialBody.invoice.amountPaidMinor).toBe(4_000_000);
@@ -364,13 +410,14 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
       });
       expect(initPskFinal.status).toBe(201);
       const pskFinalData = (await initPskFinal.json()) as { reference: string; payment: { id: string } };
+      paystackFinalReference = pskFinalData.reference;
 
       const pskWebhookBody = JSON.stringify({
         event: 'charge.success',
         data: {
           id: 99002233,
           reference: pskFinalData.reference,
-          amount: 6_000_000,
+          amount: 6_090_000,
           fees: 90_000,
           currency: 'NGN',
           status: 'success',
@@ -396,6 +443,11 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
       const pskWhJson = (await goodPskWebhook.json()) as { handled: boolean; duplicate: boolean };
       expect(pskWhJson.handled).toBe(true);
       expect(pskWhJson.duplicate).toBe(false);
+      expect(await paymentRepo.getPayment(setupBody.workspace.id, pskFinalData.payment.id)).toMatchObject({
+        amountMinor: 6_000_000,
+        feeMinor: 0,
+        metadata: { gatewayCapture: { chargedMinor: 6_090_000, customerFeeMinor: 90_000 } },
+      });
 
       // Replaying the exact same Paystack webhook must be idempotently deduplicated
       const replayPskWebhook = await app.request('/api/v1/webhooks/paystack', {
@@ -427,21 +479,66 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
       expect(receiptPdfRes.status).toBe(200);
       expect(receiptPdfRes.headers.get('content-type')).toBe('application/pdf');
 
-      // Test Paystack partial refund (2,000,000 minor) -> restores balance due to 2,000,000 & marks partially_paid
-      const refundPskRes = await app.request(`/api/v1/payments/${pskFinalData.payment.id}/refund`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', cookie },
-        body: JSON.stringify({ amountMinor: 2_000_000, reason: 'Overpayment adjustment' }),
+      // Pending provider refunds reserve the request without changing the paid invoice.
+      const refundRequestId = randomUUID();
+      const refundUrl = `/api/v1/payments/${pskFinalData.payment.id}/refund`;
+      const refundHeaders = { 'content-type': 'application/json', cookie };
+      const postRefund = (requestId: string) =>
+        app.request(refundUrl, {
+          method: 'POST',
+          headers: refundHeaders,
+          body: JSON.stringify({ amountMinor: 2_000_000, reason: 'Refund fixture', requestId }),
+        });
+      const refundPskRes = await postRefund(refundRequestId);
+      expect(refundPskRes.status).toBe(202);
+      expect(await refundPskRes.json()).toMatchObject({
+        refund: { status: 'pending', providerRefundId: '55101' },
+        payment: { refundedMinor: 0 },
+        invoice: { balanceDueMinor: 0 },
       });
-      expect(refundPskRes.status).toBe(200);
-      const refundPskBody = (await refundPskRes.json()) as {
-        payment: { status: string; refundedMinor: number };
+      const [repeat, separate] = await Promise.all([postRefund(refundRequestId), postRefund(randomUUID())]);
+      expect(repeat.status).toBe(202);
+      expect(separate.status).toBe(409);
+      expect(gatewayCalls.filter(call => call.url === 'https://api.paystack.co/refund')).toHaveLength(1);
+
+      const reconcile = () => app.request(refundUrl + '/reconcile', { method: 'POST', headers: refundHeaders, body: '{}' });
+      refundCapture = 42244;
+      expect((await reconcile()).status).toBe(409);
+      refundCapture = 99002233;
+      const refundReconciled = await reconcile();
+      expect(refundReconciled.status).toBe(200);
+      const refundPskBody = (await refundReconciled.json()) as {
+        payment: { status: string; refundedMinor: number; refundedAt: string; metadata: { lastRefundDateBasis: string } };
         invoice: { status: string; balanceDueMinor: number };
       };
       expect(refundPskBody.payment.status).toBe('partially_refunded');
       expect(refundPskBody.payment.refundedMinor).toBe(2_000_000);
+      expect(refundPskBody.payment.refundedAt).toBe('2024-11-01T22:52:00.000Z');
+      expect(refundPskBody.payment.metadata.lastRefundDateBasis).toBe('processor_effective_date');
       expect(refundPskBody.invoice.status).toBe('partially_paid');
       expect(refundPskBody.invoice.balanceDueMinor).toBe(2_000_000);
+
+      refundResponseUnavailable = true;
+      const unresolvedRequestId = randomUUID();
+      const unresolved = await postRefund(unresolvedRequestId);
+      expect(unresolved.status).toBe(202);
+      expect(await unresolved.json()).toMatchObject({ refund: { status: 'unknown' }, payment: { refundedMinor: 2_000_000 } });
+      const savedPayment = await paymentRepo.getPayment(setupBody.workspace.id, pskFinalData.payment.id);
+      const pending = savedPayment!.metadata.refundIntents as Record<string, { submittedAt: string }>;
+      pending[unresolvedRequestId]!.submittedAt = new Date(Date.now() - 60_000).toISOString();
+      const dismissed = await app.request(refundUrl + '/no-transfer', {
+        method: 'POST',
+        headers: refundHeaders,
+        body: JSON.stringify({ requestId: unresolvedRequestId, processorCaseReference: 'Fixture case 42' }),
+      });
+      expect(dismissed.status).toBe(200);
+      expect(await dismissed.json()).toMatchObject({
+        refund: { status: 'failed' },
+        payment: { refundedMinor: 2_000_000, unresolvedRefund: null },
+        invoice: { balanceDueMinor: 2_000_000 },
+      });
+      expect(gatewayCalls.filter(call => call.url === 'https://api.paystack.co/refund')).toHaveLength(2);
+      refundResponseUnavailable = false;
 
       // -----------------------------------------------------------------------
       // 4.3 Flutterwave End-to-End: Multi-currency USD Checkout + Verified Webhook + Refund
@@ -466,6 +563,7 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
       });
       expect(initFlwRes.status).toBe(201);
       const flwInit = (await initFlwRes.json()) as { reference: string; authorizationUrl: string; payment: { id: string } };
+      flutterwaveReference = flwInit.reference;
       expect(flwInit.authorizationUrl).toContain('checkout.flutterwave.com');
       // Verify Flutterwave received major units (250) instead of minor units (25000)
       const flwInitCall = gatewayCalls.find(c => c.url === 'https://api.flutterwave.com/v3/payments');
@@ -479,6 +577,7 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
           id: 770099,
           tx_ref: flwInit.reference,
           amount: 250,
+          charged_amount: 252.5,
           app_fee: 4.5,
           currency: 'USD',
           status: 'successful',
@@ -507,6 +606,11 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
       expect(inv2Detail.invoice.status).toBe('paid');
       expect(inv2Detail.invoice.amountPaidMinor).toBe(25_000);
       expect(inv2Detail.invoice.balanceDueMinor).toBe(0);
+      expect(await paymentRepo.getPayment(setupBody.workspace.id, flwInit.payment.id)).toMatchObject({
+        amountMinor: 25_000,
+        feeMinor: 200,
+        metadata: { gatewayCapture: { chargedMinor: 25_250, customerFeeMinor: 250 } },
+      });
 
       // Full Flutterwave refund via API
       const refundFlwRes = await app.request(`/api/v1/payments/${flwInit.payment.id}/refund`, {
@@ -518,6 +622,10 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
       const refundFlwBody = (await refundFlwRes.json()) as { payment: { status: string }; invoice: { status: string; balanceDueMinor: number } };
       expect(refundFlwBody.payment.status).toBe('refunded');
       expect(refundFlwBody.invoice.balanceDueMinor).toBe(25_000);
+      expect(await paymentRepo.getPayment(setupBody.workspace.id, flwInit.payment.id)).toMatchObject({
+        refundedMinor: 25_000,
+        metadata: { lastRefundCustomerFeeMinor: 250 },
+      });
 
       // -----------------------------------------------------------------------
       // 4.4 Offline Payments: Client Proof Upload -> Staff Reject -> Resubmit -> 1-Click Approve + Manual Recording
@@ -614,6 +722,11 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
       expect(approveBody.invoice.status).toBe('partially_paid');
       expect(approveBody.invoice.amountPaidMinor).toBe(3_000_000);
       expect(approveBody.invoice.balanceDueMinor).toBe(2_000_000);
+      const publicReceipt = `/api/v1/public/invoice/${inv3.publicToken}/payments/${pendingPay2.id}/receipt`;
+      expect(await (await app.request(publicReceipt)).json()).toMatchObject({ payment: { notes: '' } });
+      expect(await (await app.request(publicReceipt + '/html')).text()).not.toContain('Confirmed on GTBank statement');
+      const privateReceipt = await app.request(`/api/v1/payments/${pendingPay2.id}/receipt/html`, { headers: { cookie } });
+      expect(await privateReceipt.text()).toContain('Confirmed on GTBank statement');
 
       // Staff directly records remaining 2,000,000 via Manual Payment -> marks invoice 3 PAID
       const manualRes = await app.request('/api/v1/payments/manual', {
