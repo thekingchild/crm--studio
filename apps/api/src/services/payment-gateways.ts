@@ -99,6 +99,26 @@ export interface GatewayRefundResult {
   raw?: Record<string, unknown>;
 }
 
+export function flutterwaveRefundMinimumMinor(currency: string): number {
+  return currency === 'NGN' ? 10_000 : currency === 'KES' ? 1_000 : 0;
+}
+
+function flutterwaveRefundStatus(status?: string): GatewayRefundResult['status'] {
+  switch (status?.trim().toLowerCase()) {
+    case 'completed-bank-transfer':
+    case 'completed-momo':
+    case 'completed-mpgs':
+    case 'completed-offline':
+    case 'completed-preauth':
+      return 'processed';
+    case 'failed':
+      return 'failed';
+    default:
+      // Flutterwave uses "completed" for initiation pending disbursement.
+      return 'pending';
+  }
+}
+
 export interface PaymentGatewayAdapter {
   readonly provider: PaymentProvider;
   readonly supportedCurrencies: readonly string[];
@@ -639,7 +659,7 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
 
     if (rawEventType === 'refund.completed' || rawEventType === 'charge.refunded' || rawEventType === 'refund.failed') {
       const refundId = data.id == null ? undefined : String(data.id);
-      const capture = data.transaction_id ?? data.TransactionId;
+      const capture = data.transaction_id ?? data.TransactionId ?? data.tx_id;
       return {
         valid: true,
         webhookEventId: `flutterwave:${rawEventType}:${refundId ?? createHash('sha256').update(input.rawBody).digest('hex')}`,
@@ -698,10 +718,9 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
       throw new PaymentGatewayError(502, 'FLUTTERWAVE_REFUND_FAILED', json.message || `Flutterwave refund failed (HTTP ${res.status})`);
     }
 
-    const st = String(json.data.status || '').toLowerCase();
     return {
       refundId: String(json.data.id ?? ''),
-      status: st === 'failed' ? 'failed' : st === 'completed' || st === 'completed-mpgs' ? 'processed' : 'pending',
+      status: flutterwaveRefundStatus(json.data.status),
       amountMinor: toMinorUnits(Number(json.data.amount_refunded ?? 0), currency),
       providerTransactionId: String(json.data.tx_id ?? input.providerTransactionId),
       currency: json.data.currency?.toUpperCase() ?? currency,
@@ -741,7 +760,7 @@ export class FlutterwaveGatewayAdapter implements PaymentGatewayAdapter {
       amountMinor: toMinorUnits(Number(data.amount_refunded ?? data.AmountRefunded ?? 0), data.currency?.toUpperCase() ?? currency),
       refundReference: /^CRM Studio refund ([0-9a-f-]{36})/i.exec(data.comment ?? data.comments ?? '')?.[1],
       effectiveAt: data.completed_at,
-      status: ['completed', 'completed-mpgs'].includes(data.status ?? '') ? 'processed' : data.status === 'failed' ? 'failed' : 'pending',
+      status: flutterwaveRefundStatus(data.status),
     };
   }
 

@@ -30,6 +30,7 @@ import type { CrmStore } from './crm-store.js';
 import {
   PaymentGatewayError,
   PaymentGatewayRegistry,
+  flutterwaveRefundMinimumMinor,
   maskSecretValue,
   type GatewayCredentials,
   type GatewayRefundResult,
@@ -92,7 +93,7 @@ function capturedAmounts(payment: StoredPayment): GatewayCaptureAmounts | undefi
 function refundPrincipal(payment: StoredPayment, outcome: GatewayRefundResult): GatewayRefundResult {
   const capture = capturedAmounts(payment);
   if (
-    outcome.status === 'processed' &&
+    outcome.status !== 'failed' &&
     outcome.providerTransactionId === payment.providerTransactionId &&
     outcome.currency === payment.currency &&
     payment.refundedMinor === 0 &&
@@ -100,7 +101,11 @@ function refundPrincipal(payment: StoredPayment, outcome: GatewayRefundResult): 
     capture.customerFeeMinor > 0 &&
     outcome.amountMinor === capture.chargedMinor
   ) {
-    return { ...outcome, amountMinor: payment.amountMinor, customerFeeRefundedMinor: capture.customerFeeMinor };
+    return {
+      ...outcome,
+      amountMinor: payment.amountMinor,
+      ...(outcome.status === 'processed' ? { customerFeeRefundedMinor: capture.customerFeeMinor } : {}),
+    };
   }
   return outcome;
 }
@@ -1397,6 +1402,10 @@ export class PaymentService {
     };
     const provider = payment.provider;
     if (provider === 'paystack' || provider === 'flutterwave') {
+      const minimum = provider === 'flutterwave' ? flutterwaveRefundMinimumMinor(payment.currency) : 0;
+      if (amountMinor < minimum) {
+        throw new PaymentError(400, 'INVALID_REFUND_AMOUNT', `Flutterwave requires a refund of at least ${formatMoney(minimum, payment.currency)}.`);
+      }
       const config = await this.repo.getGatewayRow(workspaceId, provider);
       if (!config?.secretKeyEnc) throw new PaymentError(400, 'GATEWAY_NOT_CONFIGURED', `${DEFAULT_DISPLAY_NAMES[provider]} secret key not configured`);
       const credentials = this.toCredentials(config);
@@ -1423,7 +1432,7 @@ export class PaymentService {
           reference: payment.reference,
           providerTransactionId: payment.providerTransactionId,
         });
-        if (outcome.status === 'processed' && outcome.amountMinor > amountMinor && !capturedAmounts(payment)) {
+        if (outcome.status !== 'failed' && outcome.amountMinor > amountMinor && !capturedAmounts(payment)) {
           outcome = await this.verifyRefundCapture(payment, adapter, credentials, outcome);
         }
       } catch {

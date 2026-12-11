@@ -21,6 +21,7 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
     let refundCapture = 99002233;
     let paystackFinalReference: string | undefined;
     let flutterwaveReference: string | undefined;
+    let flutterwaveRefundStatus = 'completed';
     let refundResponseUnavailable = false;
     const gatewayCalls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
 
@@ -147,6 +148,18 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
+      }
+      if (url === 'https://api.flutterwave.com/v3/refunds/99123' && method === 'GET') {
+        return Response.json({
+          status: 'success',
+          data: {
+            id: 99123,
+            transaction_id: 770099,
+            status: flutterwaveRefundStatus,
+            AmountRefunded: 252.5,
+            currency: 'USD',
+          },
+        });
       }
 
       return new Response(JSON.stringify({ status: false, message: `Unhandled mock URL: ${url}` }), { status: 404 });
@@ -618,10 +631,28 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
         headers: { 'content-type': 'application/json', cookie },
         body: JSON.stringify({ reason: 'Project cancelled' }),
       });
-      expect(refundFlwRes.status).toBe(200);
-      const refundFlwBody = (await refundFlwRes.json()) as { payment: { status: string }; invoice: { status: string; balanceDueMinor: number } };
-      expect(refundFlwBody.payment.status).toBe('refunded');
-      expect(refundFlwBody.invoice.balanceDueMinor).toBe(25_000);
+      expect(refundFlwRes.status).toBe(202);
+      expect(await refundFlwRes.json()).toMatchObject({
+        payment: { status: 'succeeded', refundedMinor: 0 },
+        invoice: { balanceDueMinor: 0 },
+        refund: { status: 'pending', providerRefundId: '99123' },
+      });
+      const reconcileFlw = () =>
+        app.request(`/api/v1/payments/${flwInit.payment.id}/refund/reconcile`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: '{}',
+        });
+      const pendingFlw = await reconcileFlw();
+      expect(await pendingFlw.json()).toMatchObject({ refund: { status: 'pending' }, invoice: { balanceDueMinor: 0 } });
+      flutterwaveRefundStatus = 'completed-mpgs';
+      const confirmedFlw = await reconcileFlw();
+      expect(confirmedFlw.status).toBe(200);
+      expect(await confirmedFlw.json()).toMatchObject({
+        payment: { status: 'refunded' },
+        invoice: { balanceDueMinor: 25_000 },
+        refund: { status: 'processed' },
+      });
       expect(await paymentRepo.getPayment(setupBody.workspace.id, flwInit.payment.id)).toMatchObject({
         refundedMinor: 25_000,
         metadata: { lastRefundCustomerFeeMinor: 250 },
