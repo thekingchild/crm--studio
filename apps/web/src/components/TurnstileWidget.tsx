@@ -151,9 +151,7 @@ export function TurnstileWidget({ siteKey, action, theme = 'auto', appearance = 
         </div>
       )}
       {loadErr && (
-        <div style={{ fontSize: 12, color: 'var(--red)', padding: '6px 0' }}>
-          Unable to load Cloudflare Turnstile. Check network or ad-blocker settings.
-        </div>
+        <div style={{ fontSize: 12, color: 'var(--red)', padding: '6px 0' }}>Unable to load Cloudflare Turnstile. Check network or ad-blocker settings.</div>
       )}
       <div ref={containerRef} />
     </div>

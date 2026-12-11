@@ -57,7 +57,10 @@ export function useCustomers(opts?: {
     customers: CustomerDto[];
     meta?: { total: number; page: number; pageSize: number; totalPages: number; hasMore: boolean };
   }>({
-    queryKey: ['crm-customers', { search: opts?.search, status: opts?.status, sortBy: opts?.sortBy, sortDir: opts?.sortDir, page: opts?.page, pageSize: opts?.pageSize }],
+    queryKey: [
+      'crm-customers',
+      { search: opts?.search, status: opts?.status, sortBy: opts?.sortBy, sortDir: opts?.sortDir, page: opts?.page, pageSize: opts?.pageSize },
+    ],
     queryFn: () => apiFetch(`/api/v1/customers${query ? `?${query}` : ''}`),
     enabled: opts?.enabled ?? true,
   });

@@ -1,17 +1,4 @@
-import {
-  bigint,
-  boolean,
-  date,
-  index,
-  integer,
-  jsonb,
-  pgTable,
-  text,
-  timestamp,
-  uniqueIndex,
-  uuid,
-  type AnyPgColumn,
-} from 'drizzle-orm/pg-core';
+import { bigint, boolean, date, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { ProposalBlock, TaxBreakdownEntry } from '@crm-studio/shared';
 import { estimates, invoices } from './billing.js';
 import { users, workspaces } from './core.js';
@@ -305,6 +292,7 @@ export const portalTickets = pgTable(
     customFieldsJson: jsonb('custom_fields_json').$type<Record<string, unknown>>().default({}).notNull(),
     description: text('description').notNull(),
     descriptionHtml: text('description_html'),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },

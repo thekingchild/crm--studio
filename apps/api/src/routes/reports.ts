@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { REPORT_TYPES, type ReportType } from '@crm-studio/shared';
+import { hasPermission, REPORT_LEDGER_METRICS, REPORT_SOURCE_PERMISSIONS, REPORT_TYPES, type ReportType } from '@crm-studio/shared';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { PdfService } from '../services/pdf-service.js';
@@ -53,6 +53,30 @@ export function createReportRoutes(authService: AuthService, reportService: Repo
     const { workspace } = c.get('auth');
     const report = await reportService.getSalesPipelineReport(workspace.id, { from: c.req.query('from'), to: c.req.query('to') });
     return c.json({ report });
+  });
+
+  router.get('/reports/:type/ledger', requirePermission('reports:read'), async c => {
+    const type = c.req.param('type').replace(/-/g, '_');
+    const metric = c.req.query('metric') ?? '';
+    if (!isReportType(type) || !Object.hasOwn(REPORT_LEDGER_METRICS[type], metric)) {
+      return c.json({ error: 'Unknown report figure' }, 400);
+    }
+    const { user, workspace } = c.get('auth');
+    const definition = REPORT_LEDGER_METRICS[type][metric]!;
+    if (user.role.key !== 'owner' && definition.sources.some(source => !hasPermission(user.role.permissions, REPORT_SOURCE_PERMISSIONS[source]))) {
+      return c.json({ error: 'Permission to read the source records is required', code: 'FORBIDDEN' }, 403);
+    }
+    const page = Number(c.req.query('page') ?? 1);
+    const group = c.req.query('group') || undefined;
+    if (!Number.isSafeInteger(page) || page < 1 || page > 100_000 || (group && group.length > 320)) {
+      return c.json({ error: 'Invalid ledger filter' }, 400);
+    }
+    const ledger = await reportService.getReportLedger(workspace.id, type, metric, group, page, {
+      from: c.req.query('from'),
+      to: c.req.query('to'),
+      asOfDate: c.req.query('asOfDate'),
+    });
+    return c.json({ ledger });
   });
 
   router.get('/reports/:type/export.csv', requirePermission('reports:read'), async c => {

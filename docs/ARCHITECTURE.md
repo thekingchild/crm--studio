@@ -37,38 +37,38 @@
 
 ## 2. Backend Route Map (`apps/api/src/routes/`)
 
-| Module | Base Path | Responsibility |
-| --- | --- | --- |
-| `auth.ts` | `/api/v1/auth/*` | Setup wizard, login/logout, `/me`, `/profile` (GET/PATCH), `/change-password`, 2FA TOTP, sessions, password reset |
-| `security-access.ts` | `/api/v1/auth/*`, `/api/v1/security/*`, `/api/v1/client-registrations/*` | Public auth config, Google OAuth flows, Cloudflare Turnstile, Client Self-Registration & approval queue |
-| `dashboard.ts` | `/api/v1/dashboard/summary` | Permission-aware executive dashboard aggregation (Finance, CRM, Engagement, Projects, Helpdesk, Action Center) |
-| `members.ts` | `/api/v1/members/*`, `/api/v1/roles/*` | Team invites, role assignment, granular custom RBAC role CRUD |
-| `pm.ts` | `/api/v1/workspace`, `/api/v1/projects/*`, `/api/v1/tasks/*`, `/api/v1/notifications/*` | Workspace bootstrap, projects, tasks, subtasks, dependencies, milestones, comments, saved views, activity |
-| `crm.ts` | `/api/v1/customers/*`, `/api/v1/leads/*`, `/api/v1/time-entries/*`, `/api/v1/expenses/*` | Customer 360°, contacts, encrypted credential vault, custom fields, lead pipelines, web-to-lead, timers, expenses |
-| `billing.ts` | `/api/v1/invoices/*`, `/api/v1/estimates/*`, `/api/v1/credit-notes/*`, `/api/v1/recurring-invoices/*`, `/api/v1/billing/*` | Invoicing, multi-currency FX, tax rules, document numbering, PDF templates, catalog, recurring schedules |
-| `payments.ts` | `/api/v1/payments/*`, `/api/v1/webhooks/:provider` | Paystack & Flutterwave online checkout + signed webhooks, offline bank proof approval, refunds, receipts |
-| `engagement.ts` | `/api/v1/proposals/*`, `/api/v1/contracts/*`, `/api/v1/public/*` | Block-based proposal builder, legal contracts & SHA-256 e-signature certificates, public share links (`/p/*`) |
-| `portal.ts` | `/api/v1/portal/*` | Client Portal auth (password/magic link), enriched dashboard, profile/preferences/password, projects, billing, tickets |
-| `helpdesk.ts` | `/api/v1/helpdesk/*`, `/api/v1/kb/*`, `/api/v1/public/kb/*` | Support ticketing, SLA tracking, canned replies, IMAP email piping, Knowledge Base |
-| `notifications.ts` | `/api/v1/notifications/*` | SMTP/Resend/Postmark/SES email providers, Meta WhatsApp Cloud API templates & delivery logs |
-| `reports.ts` | `/api/v1/reports/*` | 7 ledger-reconciled financial/CRM/productivity reports with CSV & PDF exports |
-| `backups.ts` | `/api/v1/backups/*`, `/api/v1/auth/setup/restore*` | Portable workspace backups, retention policies, checksum validation, fresh-install restore |
-| `platform.ts` | `/api/v1/api-keys/*`, `/api/v1/webhooks/*`, `/api/v1/audit-logs` | Scoped API keys (`crm_live_*`), outgoing webhooks with retries, audit log |
-| `migrations.ts` | `/api/v1/migrations/perfex/*` | PerfexCRM SQL + uploads migration engine & financial reconciliation |
-| `mcp-server.ts` | `/mcp` | Native Streamable HTTP Model Context Protocol server |
-| `realtime.ts` | `/api/v1/realtime/events` | Server-Sent Events (SSE) live workspace synchronization (Redis pub/sub backed) |
+| Module               | Base Path                                                                                                                  | Responsibility                                                                                                         |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `auth.ts`            | `/api/v1/auth/*`                                                                                                           | Setup wizard, login/logout, `/me`, `/profile` (GET/PATCH), `/change-password`, 2FA TOTP, sessions, password reset      |
+| `security-access.ts` | `/api/v1/auth/*`, `/api/v1/security/*`, `/api/v1/client-registrations/*`                                                   | Public auth config, Google OAuth flows, Cloudflare Turnstile, Client Self-Registration & approval queue                |
+| `dashboard.ts`       | `/api/v1/dashboard/summary`                                                                                                | Permission-aware executive dashboard aggregation (Finance, CRM, Engagement, Projects, Helpdesk, Action Center)         |
+| `members.ts`         | `/api/v1/members/*`, `/api/v1/roles/*`                                                                                     | Team invites, role assignment, granular custom RBAC role CRUD                                                          |
+| `pm.ts`              | `/api/v1/workspace`, `/api/v1/projects/*`, `/api/v1/tasks/*`, `/api/v1/notifications/*`                                    | Workspace bootstrap, projects, tasks, subtasks, dependencies, milestones, comments, saved views, activity              |
+| `crm.ts`             | `/api/v1/customers/*`, `/api/v1/leads/*`, `/api/v1/time-entries/*`, `/api/v1/expenses/*`                                   | Customer 360°, contacts, encrypted credential vault, custom fields, lead pipelines, web-to-lead, timers, expenses      |
+| `billing.ts`         | `/api/v1/invoices/*`, `/api/v1/estimates/*`, `/api/v1/credit-notes/*`, `/api/v1/recurring-invoices/*`, `/api/v1/billing/*` | Invoicing, multi-currency FX, tax rules, document numbering, PDF templates, catalog, recurring schedules               |
+| `payments.ts`        | `/api/v1/payments/*`, `/api/v1/webhooks/:provider`                                                                         | Paystack & Flutterwave online checkout + signed webhooks, offline bank proof approval, refunds, receipts               |
+| `engagement.ts`      | `/api/v1/proposals/*`, `/api/v1/contracts/*`, `/api/v1/public/*`                                                           | Block-based proposal builder, legal contracts & SHA-256 e-signature certificates, public share links (`/p/*`)          |
+| `portal.ts`          | `/api/v1/portal/*`                                                                                                         | Client Portal auth (password/magic link), enriched dashboard, profile/preferences/password, projects, billing, tickets |
+| `helpdesk.ts`        | `/api/v1/helpdesk/*`, `/api/v1/kb/*`, `/api/v1/public/kb/*`                                                                | Support ticketing, SLA tracking, canned replies, IMAP email piping, Knowledge Base                                     |
+| `notifications.ts`   | `/api/v1/notifications/*`                                                                                                  | SMTP/Resend/Postmark/SES email providers, Meta WhatsApp Cloud API templates & delivery logs                            |
+| `reports.ts`         | `/api/v1/reports/*`                                                                                                        | 7 ledger-reconciled financial/CRM/productivity reports with CSV & PDF exports                                          |
+| `backups.ts`         | `/api/v1/backups/*`, `/api/v1/auth/setup/restore*`                                                                         | Portable workspace backups, retention policies, checksum validation, fresh-install restore                             |
+| `platform.ts`        | `/api/v1/api-keys/*`, `/api/v1/webhooks/*`, `/api/v1/audit-logs`                                                           | Scoped API keys (`crm_live_*`), outgoing webhooks with retries, audit log                                              |
+| `migrations.ts`      | `/api/v1/migrations/perfex/*`                                                                                              | PerfexCRM SQL + uploads migration engine & financial reconciliation                                                    |
+| `mcp-server.ts`      | `/mcp`                                                                                                                     | Native Streamable HTTP Model Context Protocol server                                                                   |
+| `realtime.ts`        | `/api/v1/realtime/events`                                                                                                  | Server-Sent Events (SSE) live workspace synchronization (Redis pub/sub backed)                                         |
 
 ## 3. Background Queues (`apps/worker/src/index.ts`)
 
-| Queue | Purpose |
-| --- | --- |
-| `crm-email` | Asynchronous transactional email delivery with retries & delivery logs |
-| `crm-whatsapp` | Meta WhatsApp Cloud API message dispatch |
-| `crm-pdf` | Gotenberg HTML-to-PDF rendering & storage caching |
-| `crm-billing` | Recurring invoice generation, overdue invoice reminders, contract renewal alerts |
-| `crm-helpdesk` | Scheduled IMAP inbox polling to convert emails into support tickets |
-| `crm-migrations` | Background PerfexCRM SQL/uploads import jobs |
-| `crm-webhooks` | Signed outgoing webhook delivery with exponential backoff & SSRF validation |
+| Queue            | Purpose                                                                          |
+| ---------------- | -------------------------------------------------------------------------------- |
+| `crm-email`      | Asynchronous transactional email delivery with retries & delivery logs           |
+| `crm-whatsapp`   | Meta WhatsApp Cloud API message dispatch                                         |
+| `crm-pdf`        | Gotenberg HTML-to-PDF rendering & storage caching                                |
+| `crm-billing`    | Recurring invoice generation, overdue invoice reminders, contract renewal alerts |
+| `crm-helpdesk`   | Scheduled IMAP inbox polling to convert emails into support tickets              |
+| `crm-migrations` | Background PerfexCRM SQL/uploads import jobs                                     |
+| `crm-webhooks`   | Signed outgoing webhook delivery with exponential backoff & SSRF validation      |
 
 ## 4. Database Schema Modules (`packages/db/src/schema/`)
 

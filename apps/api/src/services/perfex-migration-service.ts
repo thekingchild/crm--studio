@@ -1043,12 +1043,18 @@ export class PerfexMigrationService {
         const rawName = asStr(row.taxname, 'TAX').split('|')[0]!.trim() || 'TAX';
         const rateBps = Math.round(asNum(row.taxrate) * 100);
         const key = `${rawName.toLowerCase()}:${rateBps}`;
-        const baseCode = (rawName.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 12) || 'TAX');
+        const baseCode =
+          rawName
+            .replace(/[^a-zA-Z0-9]/g, '')
+            .toUpperCase()
+            .slice(0, 12) || 'TAX';
         let taxId = taxRateKeyToId.get(key) ?? taxRateKeyToId.get(`${baseCode.toLowerCase()}:${rateBps}`);
         if (!taxId && rateBps > 0) {
           let code = baseCode;
           if (usedTaxCodes.has(code)) {
-            const rateSuffix = String(rateBps / 100).replace(/\.0+$/, '').replace('.', '_');
+            const rateSuffix = String(rateBps / 100)
+              .replace(/\.0+$/, '')
+              .replace('.', '_');
             code = `${baseCode.slice(0, Math.max(1, 11 - rateSuffix.length))}_${rateSuffix}`;
             let n = 2;
             while (usedTaxCodes.has(code)) {
@@ -1177,17 +1183,14 @@ export class PerfexMigrationService {
         if (!isDraftSentinel) {
           trackSeq('invoice', seqNum);
         }
-        const legacyNumber = isDraftSentinel
-          ? `${asStr(row.prefix, 'INV-')}DRAFT-${sid}`
-          : formatLegacyDocNumber(asStr(row.prefix, 'INV-'), seqNum);
+        const legacyNumber = isDraftSentinel ? `${asStr(row.prefix, 'INV-')}DRAFT-${sid}` : formatLegacyDocNumber(asStr(row.prefix, 'INV-'), seqNum);
         importedInvoiceNumbersByPerfexId.set(sid, legacyNumber);
 
         const cur = getCur(row.currency);
         const srcTotalMinor = toMinorUnits(asNum(row.total), cur);
         const discountMinor = toMinorUnits(asNum(row.discount_total), cur);
         const discountType: 'none' | 'fixed' = discountMinor > 0 ? 'fixed' : 'none';
-        const discountTiming: 'before_tax' | 'after_tax' =
-          asStr(row.discount_type).toLowerCase() === 'after_tax' ? 'after_tax' : 'before_tax';
+        const discountTiming: 'before_tax' | 'after_tax' = asStr(row.discount_type).toLowerCase() === 'after_tax' ? 'after_tax' : 'before_tax';
         const adjustmentMinor = toMinorUnits(asNum(row.adjustment), cur);
         const items = buildLineItems('invoice', sid, cur, srcTotalMinor, `Perfex Invoice ${legacyNumber}`);
         const { effectiveAdjustmentMinor, deltaMinor } = reconcileAdjustmentForPerfexTotal({
@@ -1266,9 +1269,7 @@ export class PerfexMigrationService {
         if (!isDraftSentinel) {
           trackSeq('estimate', seqNum);
         }
-        const legacyNumber = isDraftSentinel
-          ? `${asStr(row.prefix, 'EST-')}DRAFT-${sid}`
-          : formatLegacyDocNumber(asStr(row.prefix, 'EST-'), seqNum);
+        const legacyNumber = isDraftSentinel ? `${asStr(row.prefix, 'EST-')}DRAFT-${sid}` : formatLegacyDocNumber(asStr(row.prefix, 'EST-'), seqNum);
         if (await this.deps.repo.getMappedTargetId(workspaceId, 'estimates', sid)) {
           estSkipped += 1;
           continue;
@@ -1282,8 +1283,7 @@ export class PerfexMigrationService {
         const srcTotalMinor = toMinorUnits(asNum(row.total), cur);
         const discountMinor = toMinorUnits(asNum(row.discount_total), cur);
         const discountType: 'none' | 'fixed' = discountMinor > 0 ? 'fixed' : 'none';
-        const discountTiming: 'before_tax' | 'after_tax' =
-          asStr(row.discount_type).toLowerCase() === 'after_tax' ? 'after_tax' : 'before_tax';
+        const discountTiming: 'before_tax' | 'after_tax' = asStr(row.discount_type).toLowerCase() === 'after_tax' ? 'after_tax' : 'before_tax';
         const adjustmentMinor = toMinorUnits(asNum(row.adjustment), cur);
         const items = buildLineItems('estimate', sid, cur, srcTotalMinor, `Perfex Estimate ${legacyNumber}`);
         const { effectiveAdjustmentMinor } = reconcileAdjustmentForPerfexTotal({
@@ -1401,8 +1401,7 @@ export class PerfexMigrationService {
         const srcTotalMinor = toMinorUnits(asNum(row.total), cur);
         const discountMinor = toMinorUnits(asNum(row.discount_total), cur);
         const discountType: 'none' | 'fixed' = discountMinor > 0 ? 'fixed' : 'none';
-        const discountTiming: 'before_tax' | 'after_tax' =
-          asStr(row.discount_type).toLowerCase() === 'after_tax' ? 'after_tax' : 'before_tax';
+        const discountTiming: 'before_tax' | 'after_tax' = asStr(row.discount_type).toLowerCase() === 'after_tax' ? 'after_tax' : 'before_tax';
         const adjustmentMinor = toMinorUnits(asNum(row.adjustment), cur);
         const items = buildLineItems('credit_note', sid, cur, srcTotalMinor, `Perfex Credit Note ${legacyNumber}`);
         const { effectiveAdjustmentMinor } = reconcileAdjustmentForPerfexTotal({

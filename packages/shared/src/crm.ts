@@ -133,6 +133,7 @@ export const createContactSchema = z.object({
   portalPermissions: z.record(z.string(), z.boolean()).optional(),
   emailOptIn: z.boolean().optional().default(true),
   whatsappOptIn: z.boolean().optional().default(true),
+  whatsappVerified: z.boolean().optional(),
 });
 
 export const updateContactSchema = partialSchema(createContactSchema);
@@ -305,6 +306,7 @@ export interface ContactDto {
   hasPortalPassword?: boolean;
   emailOptIn: boolean;
   whatsappOptIn: boolean;
+  whatsappVerified?: boolean;
   createdAt: string;
 }
 

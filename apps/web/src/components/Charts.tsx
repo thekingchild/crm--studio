@@ -135,20 +135,8 @@ export function InteractiveGroupedBarChart({
               const startX = gx + (groupW - totalBarsW) / 2;
 
               return (
-                <g
-                  key={`${lbl}-${idx}`}
-                  onMouseEnter={() => setHoverIdx(idx)}
-                  onMouseLeave={() => setHoverIdx(null)}
-                  style={{ cursor: 'pointer' }}
-                >
-                  <rect
-                    x={gx + 2}
-                    y={padTop}
-                    width={Math.max(0, groupW - 4)}
-                    height={plotH}
-                    rx={6}
-                    fill={isHover ? 'var(--accent-soft)' : 'transparent'}
-                  />
+                <g key={`${lbl}-${idx}`} onMouseEnter={() => setHoverIdx(idx)} onMouseLeave={() => setHoverIdx(null)} style={{ cursor: 'pointer' }}>
+                  <rect x={gx + 2} y={padTop} width={Math.max(0, groupW - 4)} height={plotH} rx={6} fill={isHover ? 'var(--accent-soft)' : 'transparent'} />
                   {visibleSeries.map((s, sIdx) => {
                     const val = s.values[idx] ?? 0;
                     const h = val > 0 ? Math.max(3, (val / niceMax) * plotH) : 0;
@@ -214,7 +202,7 @@ export function InteractiveDonutChart({
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const nonZero = slices.filter(s => s.value > 0);
   const total = nonZero.reduce((sum, s) => sum + s.value, 0);
-  const active = activeKey ? nonZero.find(s => s.key === activeKey) ?? null : null;
+  const active = activeKey ? (nonZero.find(s => s.key === activeKey) ?? null) : null;
 
   const strokeW = 18;
   const r = (size - strokeW - 8) / 2;
@@ -287,9 +275,7 @@ export function InteractiveDonutChart({
             padding: 16,
           }}
         >
-          <span style={{ fontSize: 20, fontWeight: 700, fontVariantNumeric: 'tabular-nums', lineHeight: 1.1 }}>
-            {active ? active.value : total}
-          </span>
+          <span style={{ fontSize: 20, fontWeight: 700, fontVariantNumeric: 'tabular-nums', lineHeight: 1.1 }}>{active ? active.value : total}</span>
           <span className="muted trunc" style={{ fontSize: 11, maxWidth: size - 44, marginTop: 2 }}>
             {active ? `${active.label} (${Math.round((active.value / total) * 100)}%)` : centerLabel}
           </span>
@@ -330,9 +316,7 @@ export function InteractiveDonutChart({
                   {slice.detail}
                 </span>
               )}
-              <span style={{ fontSize: 12, fontWeight: 600, fontVariantNumeric: 'tabular-nums', minWidth: 22, textAlign: 'right' }}>
-                {slice.value}
-              </span>
+              <span style={{ fontSize: 12, fontWeight: 600, fontVariantNumeric: 'tabular-nums', minWidth: 22, textAlign: 'right' }}>{slice.value}</span>
               <span className="faint" style={{ fontSize: 11, minWidth: 32, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                 {pct}%
               </span>
@@ -368,7 +352,11 @@ export function InteractivePipelineFunnel({
   const useValueWidth = stages.some(s => s.valueMinor > 0);
 
   if (stages.length === 0) {
-    return <span className="muted" style={{ fontSize: 13 }}>No pipeline stages configured yet.</span>;
+    return (
+      <span className="muted" style={{ fontSize: 13 }}>
+        No pipeline stages configured yet.
+      </span>
+    );
   }
 
   return (

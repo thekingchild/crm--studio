@@ -29,11 +29,14 @@ import {
   type NotificationPolicyDto,
   type NotificationTemplateDto,
   type NotificationUsageStatsDto,
+  type SendTestNotificationInput,
+  type WhatsappConnectionCheckDto,
   type WhatsappConfigDto,
 } from '@crm-studio/shared';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
+import { WhatsAppTemplateMappingEditor } from './WhatsAppTemplateMappingEditor.js';
 
 const PROVIDER_LABELS: Record<EmailProviderType, string> = {
   smtp: 'Custom SMTP',
@@ -48,6 +51,29 @@ function statusBadgeClass(status: NotificationDeliveryLogDto['status']): string 
   if (status === 'failed') return 'red';
   if (status === 'throttled' || status === 'skipped') return 'amber';
   return 'amber';
+}
+
+function deliveryStatusLabel(log: NotificationDeliveryLogDto): string {
+  if (log.channel === 'whatsapp' && log.status === 'sent') {
+    return log.providerMessageId?.startsWith('wamid.') ? 'Accepted by Meta' : 'Sent · Meta ID unavailable';
+  }
+  if (log.status === 'held') return 'Held by Meta';
+  if (log.status === 'uncertain') return 'Acceptance unknown';
+  if (log.status === 'sending' && Date.now() - Date.parse(log.updatedAt) > 120_000) return 'Acceptance unknown';
+  return log.status;
+}
+
+function formatLimitReset(iso: string): string {
+  if (!Number.isFinite(Date.parse(iso))) return 'Reset time unavailable';
+  return new Intl.DateTimeFormat(undefined, {
+    timeZone: 'UTC',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+    timeZoneName: 'short',
+  }).format(new Date(iso));
 }
 
 const EVENT_LABELS: Record<NotificationEventType, string> = {
@@ -121,7 +147,7 @@ export function NotificationSettingsSection() {
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['notifications', 'usage'] });
-      toast('Notification limits & WhatsApp cost controls saved');
+      toast('Notification limits saved');
     },
     onError: (err: Error) => toast(err.message),
   });
@@ -154,6 +180,9 @@ export function NotificationSettingsSection() {
       if (logStatus) qs.set('status', logStatus);
       return apiFetch<{ logs: NotificationDeliveryLogDto[] }>(`/api/v1/notifications/logs${qs.toString() ? `?${qs}` : ''}`);
     },
+    enabled: canManage,
+    refetchInterval: query =>
+      (tab === 'logs' || tab === 'whatsapp') && query.state.data?.logs.some(log => log.status === 'queued' || log.status === 'sending') ? 3000 : false,
   });
 
   // Email form state
@@ -207,9 +236,13 @@ export function NotificationSettingsSection() {
     webhookVerifyToken: '',
     appSecret: '',
     defaultLanguage: 'en_US',
-    sendPdfDocuments: true,
+    sendPdfDocuments: false,
   });
   const [testWaTo, setTestWaTo] = useState('');
+  const [testWaTemplate, setTestWaTemplate] = useState('');
+  const [testWaLanguage, setTestWaLanguage] = useState('');
+  const [testWaParameters, setTestWaParameters] = useState('');
+  const [testWaButtonSuffix, setTestWaButtonSuffix] = useState('');
 
   useEffect(() => {
     const c = waQuery.data?.config;
@@ -230,8 +263,10 @@ export function NotificationSettingsSection() {
 
   // Template editor state
   const templates = templatesQuery.data?.templates ?? [];
+  const [templateChannel, setTemplateChannel] = useState<NotificationChannel>('email');
   const [selectedTplKey, setSelectedTplKey] = useState<string>('');
-  const activeTpl = templates.find(t => `${t.eventType}:${t.channel}` === selectedTplKey) ?? templates[0] ?? null;
+  const visibleTemplates = templates.filter(template => template.channel === templateChannel);
+  const activeTpl = visibleTemplates.find(t => `${t.eventType}:${t.channel}` === selectedTplKey) ?? visibleTemplates[0] ?? null;
 
   const [tplDraft, setTplDraft] = useState({
     name: '',
@@ -279,9 +314,14 @@ export function NotificationSettingsSection() {
       apiFetch<{ config: WhatsappConfigDto }>('/api/v1/notifications/whatsapp-config', { method: 'PUT', body: JSON.stringify(body) }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['notifications', 'whatsapp-config'] });
+      void qc.invalidateQueries({ queryKey: ['notifications', 'whatsapp-catalog'] });
       toast('Meta WhatsApp Cloud API settings saved');
     },
     onError: (err: Error) => toast(err.message),
+  });
+
+  const checkWaMut = useMutation({
+    mutationFn: () => apiFetch<{ check: WhatsappConnectionCheckDto }>('/api/v1/notifications/whatsapp-config/check', { method: 'POST' }),
   });
 
   const saveTplMut = useMutation({
@@ -316,10 +356,15 @@ export function NotificationSettingsSection() {
   });
 
   const testMut = useMutation({
-    mutationFn: (body: { channel: NotificationChannel; recipient: string; eventType: string }) =>
+    mutationFn: (body: SendTestNotificationInput) =>
       apiFetch<{ log: NotificationDeliveryLogDto }>('/api/v1/notifications/test', { method: 'POST', body: JSON.stringify(body) }),
     onSuccess: res => {
       void qc.invalidateQueries({ queryKey: ['notifications', 'logs'] });
+      void qc.invalidateQueries({ queryKey: ['notifications', 'usage'] });
+      if (res.log.channel === 'whatsapp') {
+        toast(`WhatsApp test · ${deliveryStatusLabel(res.log)}${res.log.errorMessage ? ` · ${res.log.errorMessage}` : ''}`);
+        return;
+      }
       if (res.log.status === 'sent') toast(`Test ${res.log.channel} sent to ${res.log.recipient}`);
       else toast(`Test ${res.log.channel} failed: ${res.log.errorMessage || 'Check credentials'}`);
     },
@@ -330,7 +375,8 @@ export function NotificationSettingsSection() {
     mutationFn: (id: string) => apiFetch<{ log: NotificationDeliveryLogDto }>(`/api/v1/notifications/logs/${id}/retry`, { method: 'POST' }),
     onSuccess: res => {
       void qc.invalidateQueries({ queryKey: ['notifications', 'logs'] });
-      toast(res.log.status === 'sent' ? 'Retry succeeded' : `Retry failed: ${res.log.errorMessage || 'Provider error'}`);
+      void qc.invalidateQueries({ queryKey: ['notifications', 'usage'] });
+      toast(`Retry · ${deliveryStatusLabel(res.log)}${res.log.errorMessage ? ` · ${res.log.errorMessage}` : ''}`);
     },
     onError: (err: Error) => toast(err.message),
   });
@@ -358,6 +404,7 @@ export function NotificationSettingsSection() {
 
   function handleSaveWa(e: FormEvent) {
     e.preventDefault();
+    checkWaMut.reset();
     const payload: Record<string, unknown> = {
       enabled: waForm.enabled,
       phoneNumberId: waForm.phoneNumberId.trim(),
@@ -400,12 +447,11 @@ export function NotificationSettingsSection() {
       <div>
         <h1>Email Engine &amp; Meta WhatsApp Cloud API</h1>
         <p className="lead" style={{ marginBottom: 8 }}>
-          Event-driven notification dispatcher with AES-256-GCM encrypted credentials, automatic PDF attachments, live merge-tag templates, and Meta
-          delivery/read webhooks.
+          Configure how invoices, receipts, and other workspace notifications are sent.
         </p>
       </div>
 
-      <div className="tabs">
+      <div className="tabs" style={{ flexWrap: 'wrap' }}>
         <button type="button" className={`tab ${tab === 'email' ? 'on' : ''}`} onClick={() => setTab('email')}>
           <Mail size={14} /> Email Engine
         </button>
@@ -663,7 +709,7 @@ export function NotificationSettingsSection() {
               <div className="col grow">
                 <strong>Meta WhatsApp Cloud API</strong>
                 <span className="faint" style={{ fontSize: 12 }}>
-                  Approved template messages with interactive URL CTA buttons, direct PDF delivery, and delivery/read webhooks.
+                  Send approved WhatsApp templates and see the outcome in Delivery Logs.
                 </span>
               </div>
               <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
@@ -674,9 +720,16 @@ export function NotificationSettingsSection() {
 
             <div className="grid2" style={{ gap: 10 }}>
               <div className="field">
-                <label className="label">Phone Number ID</label>
+                <label className="label" htmlFor="whatsapp-phone-id">
+                  Phone Number ID
+                </label>
                 <input
                   className="input"
+                  id="whatsapp-phone-id"
+                  inputMode="numeric"
+                  pattern="[0-9]+"
+                  autoComplete="off"
+                  required={waForm.enabled}
                   placeholder="104499887766"
                   value={waForm.phoneNumberId}
                   onChange={e => setWaForm(p => ({ ...p, phoneNumberId: e.target.value }))}
@@ -684,9 +737,15 @@ export function NotificationSettingsSection() {
                 />
               </div>
               <div className="field">
-                <label className="label">WhatsApp Business Account (WABA) ID</label>
+                <label className="label" htmlFor="whatsapp-account-id">
+                  WhatsApp Business Account ID
+                </label>
                 <input
                   className="input"
+                  id="whatsapp-account-id"
+                  inputMode="numeric"
+                  pattern="[0-9]+"
+                  autoComplete="off"
                   placeholder="205599887766"
                   value={waForm.wabaId}
                   onChange={e => setWaForm(p => ({ ...p, wabaId: e.target.value }))}
@@ -694,59 +753,41 @@ export function NotificationSettingsSection() {
                 />
               </div>
               <div className="field">
-                <label className="label">Graph API Version</label>
+                <label className="label" htmlFor="whatsapp-api-version">
+                  Graph API version
+                </label>
                 <input
                   className="input"
+                  id="whatsapp-api-version"
                   value={waForm.apiVersion}
                   onChange={e => setWaForm(p => ({ ...p, apiVersion: e.target.value }))}
                   disabled={!canManage}
                 />
               </div>
               <div className="field">
-                <label className="label">Default Template Language</label>
+                <label className="label" htmlFor="whatsapp-language">
+                  Default template language
+                </label>
                 <input
                   className="input"
+                  id="whatsapp-language"
                   value={waForm.defaultLanguage}
                   onChange={e => setWaForm(p => ({ ...p, defaultLanguage: e.target.value }))}
                   disabled={!canManage}
                 />
               </div>
               <div className="field" style={{ gridColumn: '1 / -1' }}>
-                <label className="label">
-                  Permanent Access Token {waCfg?.hasAccessToken && <span className="faint">(Saved: {waCfg.accessTokenMasked})</span>}
+                <label className="label" htmlFor="whatsapp-access-token">
+                  Access token {waCfg?.hasAccessToken && <span className="faint">(Saved)</span>}
                 </label>
                 <input
                   type="password"
                   className="input"
+                  id="whatsapp-access-token"
+                  autoComplete="new-password"
                   placeholder={waCfg?.hasAccessToken ? 'Leave blank to keep encrypted token' : 'EAAG...'}
                   value={waForm.accessToken}
                   onChange={e => setWaForm(p => ({ ...p, accessToken: e.target.value }))}
-                  disabled={!canManage}
-                />
-              </div>
-              <div className="field">
-                <label className="label">
-                  Webhook Verify Token {waCfg?.hasWebhookVerifyToken && <span className="faint">(Saved: {waCfg.webhookVerifyTokenMasked})</span>}
-                </label>
-                <input
-                  type="password"
-                  className="input"
-                  placeholder={waCfg?.hasWebhookVerifyToken ? 'Leave blank to keep saved token' : 'Enter verify token'}
-                  value={waForm.webhookVerifyToken}
-                  onChange={e => setWaForm(p => ({ ...p, webhookVerifyToken: e.target.value }))}
-                  disabled={!canManage}
-                />
-              </div>
-              <div className="field">
-                <label className="label">
-                  Meta App Secret (HMAC-SHA256) {waCfg?.hasAppSecret && <span className="faint">(Saved: {waCfg.appSecretMasked})</span>}
-                </label>
-                <input
-                  type="password"
-                  className="input"
-                  placeholder={waCfg?.hasAppSecret ? 'Leave blank to keep saved secret' : 'Enter Meta App Secret'}
-                  value={waForm.appSecret}
-                  onChange={e => setWaForm(p => ({ ...p, appSecret: e.target.value }))}
                   disabled={!canManage}
                 />
               </div>
@@ -759,33 +800,77 @@ export function NotificationSettingsSection() {
                 onChange={e => setWaForm(p => ({ ...p, sendPdfDocuments: e.target.checked }))}
                 disabled={!canManage}
               />
-              Also send direct PDF document message after template CTA
+              Send a separate PDF message when the notification includes one
             </label>
 
-            {waCfg?.webhookUrl && (
-              <div className="field" style={{ marginTop: 12 }}>
-                <label className="label">Meta Webhook Callback URL</label>
-                <div className="row" style={{ gap: 6 }}>
-                  <input className="input grow" readOnly value={waCfg.webhookUrl} />
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(waCfg.webhookUrl);
-                      toast('Webhook URL copied');
-                    }}
-                  >
-                    <Copy size={13} /> Copy
-                  </button>
+            <details style={{ marginTop: 14 }}>
+              <summary>Delivery and read receipts (optional)</summary>
+              <p className="faint">CRM Studio records Meta’s send response directly. Keep your existing Chatwoot callback for incoming messages.</p>
+              <div className="grid2" style={{ gap: 10 }}>
+                <div className="field">
+                  <label className="label" htmlFor="whatsapp-verify-token">
+                    Webhook verify token {waCfg?.hasWebhookVerifyToken && <span className="faint">(Saved)</span>}
+                  </label>
+                  <input
+                    type="password"
+                    className="input"
+                    placeholder={waCfg?.hasWebhookVerifyToken ? 'Leave blank to keep saved token' : 'Enter verify token'}
+                    id="whatsapp-verify-token"
+                    autoComplete="new-password"
+                    value={waForm.webhookVerifyToken}
+                    onChange={e => setWaForm(p => ({ ...p, webhookVerifyToken: e.target.value }))}
+                    disabled={!canManage}
+                  />
+                </div>
+                <div className="field">
+                  <label className="label" htmlFor="whatsapp-app-secret">
+                    Meta app secret {waCfg?.hasAppSecret && <span className="faint">(Saved)</span>}
+                  </label>
+                  <input
+                    type="password"
+                    className="input"
+                    placeholder={waCfg?.hasAppSecret ? 'Leave blank to keep saved secret' : 'Enter Meta App Secret'}
+                    id="whatsapp-app-secret"
+                    autoComplete="new-password"
+                    value={waForm.appSecret}
+                    onChange={e => setWaForm(p => ({ ...p, appSecret: e.target.value }))}
+                    disabled={!canManage}
+                  />
                 </div>
               </div>
-            )}
+              {waCfg?.webhookUrl && (
+                <div className="field" style={{ marginTop: 12 }}>
+                  <label className="label" htmlFor="whatsapp-callback">
+                    Meta webhook callback URL
+                  </label>
+                  <div className="row" style={{ gap: 6 }}>
+                    <input id="whatsapp-callback" className="input grow" readOnly value={waCfg.webhookUrl} />
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(waCfg.webhookUrl);
+                        toast('Webhook URL copied');
+                      }}
+                    >
+                      <Copy size={13} /> Copy
+                    </button>
+                  </div>
+                </div>
+              )}
+            </details>
 
             <div className="row" style={{ marginTop: 14, gap: 10 }}>
-              <ShieldCheck size={14} className="muted" />
-              <span className="faint" style={{ fontSize: 12 }}>
-                Verified delivery &amp; read receipts sync to Customer 360° timeline
-              </span>
+              {canManage && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={!waCfg?.id || saveWaMut.isPending || checkWaMut.isPending}
+                  onClick={() => checkWaMut.mutate()}
+                >
+                  <ShieldCheck size={14} /> {checkWaMut.isPending ? 'Checking…' : 'Check saved connection'}
+                </button>
+              )}
               <span className="sp" />
               {canManage && (
                 <button type="submit" className="btn btn-primary btn-sm" disabled={saveWaMut.isPending}>
@@ -793,224 +878,325 @@ export function NotificationSettingsSection() {
                 </button>
               )}
             </div>
+            {checkWaMut.error && <p role="alert">{checkWaMut.error.message}</p>}
+            {checkWaMut.data && (
+              <div role="status" className="col" style={{ gap: 6, marginTop: 12 }}>
+                <div>
+                  <strong>Sender access</strong> · {checkWaMut.data.check.sender.detail}
+                </div>
+                <div>
+                  <strong>Template access</strong> · {checkWaMut.data.check.templates.detail}
+                </div>
+              </div>
+            )}
           </form>
 
           {canManage && (
-            <div className="panel" style={{ padding: 14 }}>
-              <div className="row" style={{ gap: 8 }}>
-                <input
-                  className="input grow"
-                  placeholder="Send a test WhatsApp message to E.164 number (e.g. +2348091112233)"
-                  value={testWaTo}
-                  onChange={e => setTestWaTo(e.target.value)}
+            <form
+              className="panel col"
+              style={{ padding: 14, gap: 10 }}
+              onSubmit={e => {
+                e.preventDefault();
+                testMut.mutate({
+                  channel: 'whatsapp',
+                  recipient: testWaTo.trim(),
+                  eventType: 'invoice.sent',
+                  whatsappTemplate: {
+                    name: testWaTemplate.trim(),
+                    language: testWaLanguage.trim() || waCfg?.defaultLanguage || 'en_US',
+                    bodyParameters: testWaParameters
+                      .split('\n')
+                      .map(value => value.trim())
+                      .filter(Boolean),
+                    buttonSuffix: testWaButtonSuffix.trim() || undefined,
+                  },
+                });
+              }}
+            >
+              <strong>Send a test WhatsApp</strong>
+              <p className="faint">Use a number you control and an approved template from the connected account. The outcome appears in Delivery Logs.</p>
+              <div className="grid2" style={{ gap: 10 }}>
+                <div className="field">
+                  <label htmlFor="whatsapp-test-phone" className="label">
+                    Test recipient
+                  </label>
+                  <input
+                    id="whatsapp-test-phone"
+                    className="input"
+                    type="tel"
+                    autoComplete="off"
+                    required
+                    placeholder="+2348012345678"
+                    value={testWaTo}
+                    onChange={e => setTestWaTo(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="whatsapp-test-template" className="label">
+                    Approved template name
+                  </label>
+                  <input
+                    id="whatsapp-test-template"
+                    className="input"
+                    required
+                    pattern="[a-z0-9_]+"
+                    placeholder="hello_world"
+                    value={testWaTemplate}
+                    onChange={e => setTestWaTemplate(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="whatsapp-test-language" className="label">
+                    Template language
+                  </label>
+                  <input
+                    id="whatsapp-test-language"
+                    className="input"
+                    placeholder={waCfg?.defaultLanguage || 'en_US'}
+                    value={testWaLanguage}
+                    onChange={e => setTestWaLanguage(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="whatsapp-test-url" className="label">
+                    First button’s URL parameter (optional)
+                  </label>
+                  <input id="whatsapp-test-url" className="input" value={testWaButtonSuffix} onChange={e => setTestWaButtonSuffix(e.target.value)} />
+                </div>
+              </div>
+              <div className="field">
+                <label htmlFor="whatsapp-test-parameters" className="label">
+                  Body parameters, one sample value per line (optional)
+                </label>
+                <textarea
+                  id="whatsapp-test-parameters"
+                  className="input"
+                  rows={2}
+                  value={testWaParameters}
+                  onChange={e => setTestWaParameters(e.target.value)}
                 />
+              </div>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <button type="submit" className="btn btn-secondary btn-sm" disabled={!waCfg?.enabled || testMut.isPending}>
+                  <Send size={13} /> Send test
+                </button>
+                {!waCfg?.enabled && <span className="faint">Enable and save the connection to send a test.</span>}
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={!testWaTo.trim() || testMut.isPending}
-                  onClick={() => testMut.mutate({ channel: 'whatsapp', recipient: testWaTo.trim(), eventType: 'invoice.sent' })}
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setLogChannel('whatsapp');
+                    setLogStatus('');
+                    setTab('logs');
+                  }}
                 >
-                  <Send size={13} /> Send Test WhatsApp
+                  View delivery logs
                 </button>
               </div>
-            </div>
+              {testMut.data?.log.channel === 'whatsapp' && <div role="status">{deliveryStatusLabel(testMut.data.log)}</div>}
+            </form>
           )}
         </div>
       )}
 
       {tab === 'templates' && (
-        <div className="grid2" style={{ alignItems: 'start', gap: 14 }}>
-          <div className="panel" style={{ maxHeight: 540, overflowY: 'auto' }}>
-            {templates.map(t => {
-              const key = `${t.eventType}:${t.channel}`;
-              const on = key === selectedTplKey;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  className="mini"
-                  style={{
-                    width: '100%',
-                    textAlign: 'left',
-                    padding: '10px 14px',
-                    background: on ? 'var(--surface-2)' : 'transparent',
-                    border: 'none',
-                    borderBottom: '1px solid var(--border)',
-                    cursor: 'pointer',
-                  }}
-                  onClick={() => setSelectedTplKey(key)}
-                >
-                  <div className="col grow" style={{ gap: 3 }}>
-                    <div className="row" style={{ gap: 6 }}>
-                      <strong style={{ fontSize: 13 }}>{t.name}</strong>
-                      <span className={`badge ${t.channel === 'whatsapp' ? 'green' : 'blue'}`}>{t.channel}</span>
-                    </div>
-                    <span className="faint" style={{ fontSize: 11.5 }}>
-                      <code>{t.eventType}</code> {t.attachPdf ? '· PDF attached' : ''}
-                    </span>
-                  </div>
-                  <span className={`badge ${t.isActive ? 'green' : ''}`}>{t.isActive ? 'Active' : 'Paused'}</span>
-                </button>
-              );
-            })}
+        <div className="col" style={{ gap: 12 }}>
+          <div className="row" style={{ gap: 8 }}>
+            <label className="label" htmlFor="notification-template-channel">
+              Channel
+            </label>
+            <select
+              className="input"
+              id="notification-template-channel"
+              value={templateChannel}
+              onChange={event => setTemplateChannel(event.target.value as NotificationChannel)}
+            >
+              <option value="email">Email</option>
+              <option value="whatsapp">WhatsApp</option>
+            </select>
           </div>
-
-          {activeTpl && (
-            <div className="panel" style={{ padding: 16 }}>
-              <div className="row" style={{ gap: 8, marginBottom: 12 }}>
-                <strong>{activeTpl.name}</strong>
-                <span className="badge">{activeTpl.channel.toUpperCase()}</span>
-                <span className="sp" />
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => void runPreview()}>
-                  <Eye size={13} /> Live Preview
-                </button>
-                {canManage && (
+          <div className="grid2" style={{ alignItems: 'start', gap: 14 }}>
+            <div className="panel" style={{ maxHeight: 540, overflowY: 'auto' }}>
+              {visibleTemplates.map(t => {
+                const key = `${t.eventType}:${t.channel}`;
+                const on = key === selectedTplKey;
+                return (
                   <button
+                    key={t.id}
                     type="button"
-                    className="btn btn-ghost btn-sm"
-                    disabled={resetTplMut.isPending}
-                    onClick={() => resetTplMut.mutate({ eventType: activeTpl.eventType, channel: activeTpl.channel })}
-                    title="Restore professionally styled default template"
+                    className="mini"
+                    style={{
+                      width: '100%',
+                      textAlign: 'left',
+                      padding: '10px 14px',
+                      background: on ? 'var(--surface-2)' : 'transparent',
+                      border: 'none',
+                      borderBottom: '1px solid var(--border)',
+                      cursor: 'pointer',
+                    }}
+                    onClick={() => setSelectedTplKey(key)}
                   >
-                    <RotateCcw size={13} /> Reset Default
+                    <div className="col grow" style={{ gap: 3 }}>
+                      <div className="row" style={{ gap: 6 }}>
+                        <strong style={{ fontSize: 13 }}>{t.name}</strong>
+                        <span className={`badge ${t.channel === 'whatsapp' ? 'green' : 'blue'}`}>{t.channel}</span>
+                      </div>
+                      <span className="faint" style={{ fontSize: 11.5 }}>
+                        <code>{t.eventType}</code> {t.attachPdf ? '· PDF attached' : ''}
+                      </span>
+                    </div>
+                    <span className={`badge ${t.isActive ? 'green' : ''}`}>{t.isActive ? 'Active' : 'Paused'}</span>
                   </button>
-                )}
-              </div>
+                );
+              })}
+            </div>
 
-              <div className="col" style={{ gap: 10 }}>
-                <div className="field">
-                  <label className="label">Template Name</label>
-                  <input className="input" value={tplDraft.name} onChange={e => setTplDraft(p => ({ ...p, name: e.target.value }))} />
-                </div>
-
-                {activeTpl.channel === 'email' ? (
-                  <>
-                    <div className="field">
-                      <label className="label">Email Subject</label>
-                      <input className="input" value={tplDraft.subject} onChange={e => setTplDraft(p => ({ ...p, subject: e.target.value }))} />
-                    </div>
-                    <div className="field">
-                      <label className="label">HTML Body</label>
-                      <textarea className="input" rows={5} value={tplDraft.bodyHtml} onChange={e => setTplDraft(p => ({ ...p, bodyHtml: e.target.value }))} />
-                    </div>
-                  </>
-                ) : (
-                  <div className="grid2" style={{ gap: 8 }}>
-                    <div className="field">
-                      <label className="label">Approved Meta Template Name</label>
-                      <input
-                        className="input"
-                        value={tplDraft.whatsappTemplateName}
-                        onChange={e => setTplDraft(p => ({ ...p, whatsappTemplateName: e.target.value }))}
-                      />
-                    </div>
-                    <div className="field">
-                      <label className="label">Interactive URL CTA Label</label>
-                      <input
-                        className="input"
-                        value={tplDraft.whatsappCtaLabel}
-                        onChange={e => setTplDraft(p => ({ ...p, whatsappCtaLabel: e.target.value }))}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <div className="field">
-                  <label className="label">Plain Text / Fallback Body</label>
-                  <textarea className="input" rows={3} value={tplDraft.bodyText} onChange={e => setTplDraft(p => ({ ...p, bodyText: e.target.value }))} />
-                </div>
-
-                <div className="row" style={{ gap: 14, flexWrap: 'wrap' }}>
-                  <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
-                    <input type="checkbox" checked={tplDraft.attachPdf} onChange={e => setTplDraft(p => ({ ...p, attachPdf: e.target.checked }))} />
-                    Auto-attach PDF document
-                  </label>
-                  <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
-                    <input type="checkbox" checked={tplDraft.isActive} onChange={e => setTplDraft(p => ({ ...p, isActive: e.target.checked }))} />
-                    Template active
-                  </label>
-                </div>
-
-                <div className="faint" style={{ fontSize: 11.5, lineHeight: 1.6 }}>
-                  Merge tags:{' '}
-                  {NOTIFICATION_MERGE_VARIABLES.map(v => (
-                    <code key={v} style={{ marginRight: 6 }}>
-                      {`{{${v}}}`}
-                    </code>
-                  ))}
-                </div>
-
-                {canManage && (
-                  <div className="row">
-                    <span className="sp" />
+            {activeTpl?.channel === 'whatsapp' && (
+              <WhatsAppTemplateMappingEditor
+                key={activeTpl.id}
+                template={activeTpl}
+                canManage={canManage}
+                onViewLogs={() => {
+                  setLogChannel('whatsapp');
+                  setLogStatus('');
+                  setTab('logs');
+                }}
+              />
+            )}
+            {activeTpl?.channel === 'email' && (
+              <div className="panel" style={{ padding: 16 }}>
+                <div className="row" style={{ gap: 8, marginBottom: 12 }}>
+                  <strong>{activeTpl.name}</strong>
+                  <span className="badge">{activeTpl.channel.toUpperCase()}</span>
+                  <span className="sp" />
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => void runPreview()}>
+                    <Eye size={13} /> Live Preview
+                  </button>
+                  {canManage && (
                     <button
                       type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={saveTplMut.isPending}
-                      onClick={() =>
-                        saveTplMut.mutate({
-                          eventType: activeTpl.eventType,
-                          channel: activeTpl.channel,
-                          ...tplDraft,
-                        })
-                      }
+                      className="btn btn-ghost btn-sm"
+                      disabled={resetTplMut.isPending}
+                      onClick={() => resetTplMut.mutate({ eventType: activeTpl.eventType, channel: activeTpl.channel })}
+                      title="Restore professionally styled default template"
                     >
-                      <Check size={13} /> Save Template
+                      <RotateCcw size={13} /> Reset Default
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
 
-                {previewOut && (
-                  <div className="panel" style={{ padding: 12, background: 'var(--surface-2)', marginTop: 6 }}>
-                    <div className="row" style={{ marginBottom: 8, gap: 8 }}>
-                      <span className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 700 }}>
-                        Branded Email Preview
-                      </span>
+                <div className="col" style={{ gap: 10 }}>
+                  <div className="field">
+                    <label className="label">Template Name</label>
+                    <input className="input" value={tplDraft.name} onChange={e => setTplDraft(p => ({ ...p, name: e.target.value }))} />
+                  </div>
+
+                  <div className="field">
+                    <label className="label">Email Subject</label>
+                    <input className="input" value={tplDraft.subject} onChange={e => setTplDraft(p => ({ ...p, subject: e.target.value }))} />
+                  </div>
+                  <div className="field">
+                    <label className="label">HTML Body</label>
+                    <textarea className="input" rows={5} value={tplDraft.bodyHtml} onChange={e => setTplDraft(p => ({ ...p, bodyHtml: e.target.value }))} />
+                  </div>
+
+                  <div className="field">
+                    <label className="label">Plain Text / Fallback Body</label>
+                    <textarea className="input" rows={3} value={tplDraft.bodyText} onChange={e => setTplDraft(p => ({ ...p, bodyText: e.target.value }))} />
+                  </div>
+
+                  <div className="row" style={{ gap: 14, flexWrap: 'wrap' }}>
+                    <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
+                      <input type="checkbox" checked={tplDraft.attachPdf} onChange={e => setTplDraft(p => ({ ...p, attachPdf: e.target.checked }))} />
+                      Auto-attach PDF document
+                    </label>
+                    <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
+                      <input type="checkbox" checked={tplDraft.isActive} onChange={e => setTplDraft(p => ({ ...p, isActive: e.target.checked }))} />
+                      Template active
+                    </label>
+                  </div>
+
+                  <div className="faint" style={{ fontSize: 11.5, lineHeight: 1.6 }}>
+                    Merge tags:{' '}
+                    {NOTIFICATION_MERGE_VARIABLES.map(v => (
+                      <code key={v} style={{ marginRight: 6 }}>
+                        {`{{${v}}}`}
+                      </code>
+                    ))}
+                  </div>
+
+                  {canManage && (
+                    <div className="row">
                       <span className="sp" />
-                      {activeTpl.channel === 'email' && (
-                        <div className="row" style={{ gap: 4 }}>
-                          <button
-                            type="button"
-                            className={`btn btn-sm ${previewViewport === 'desktop' ? 'btn-primary' : 'btn-secondary'}`}
-                            onClick={() => setPreviewViewport('desktop')}
-                          >
-                            <Monitor size={12} /> Desktop
-                          </button>
-                          <button
-                            type="button"
-                            className={`btn btn-sm ${previewViewport === 'mobile' ? 'btn-primary' : 'btn-secondary'}`}
-                            onClick={() => setPreviewViewport('mobile')}
-                          >
-                            <Smartphone size={12} /> Mobile
-                          </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={saveTplMut.isPending}
+                        onClick={() =>
+                          saveTplMut.mutate({
+                            eventType: activeTpl.eventType,
+                            channel: activeTpl.channel,
+                            ...tplDraft,
+                          })
+                        }
+                      >
+                        <Check size={13} /> Save Template
+                      </button>
+                    </div>
+                  )}
+
+                  {previewOut && (
+                    <div className="panel" style={{ padding: 12, background: 'var(--surface-2)', marginTop: 6 }}>
+                      <div className="row" style={{ marginBottom: 8, gap: 8 }}>
+                        <span className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 700 }}>
+                          Branded Email Preview
+                        </span>
+                        <span className="sp" />
+                        {activeTpl.channel === 'email' && (
+                          <div className="row" style={{ gap: 4 }}>
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${previewViewport === 'desktop' ? 'btn-primary' : 'btn-secondary'}`}
+                              onClick={() => setPreviewViewport('desktop')}
+                            >
+                              <Monitor size={12} /> Desktop
+                            </button>
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${previewViewport === 'mobile' ? 'btn-primary' : 'btn-secondary'}`}
+                              onClick={() => setPreviewViewport('mobile')}
+                            >
+                              <Smartphone size={12} /> Mobile
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      {previewOut.subject && <div style={{ fontWeight: 600, marginBottom: 8, fontSize: 13 }}>Subject: {previewOut.subject}</div>}
+                      {previewOut.bodyHtml && activeTpl.channel === 'email' ? (
+                        <div style={{ display: 'flex', justifyContent: 'center', background: '#eae8e3', borderRadius: 10, padding: 10, overflowX: 'auto' }}>
+                          <iframe
+                            title="Branded Email Preview"
+                            sandbox=""
+                            srcDoc={previewOut.bodyHtml}
+                            style={{
+                              width: previewViewport === 'mobile' ? 375 : '100%',
+                              maxWidth: 660,
+                              height: 460,
+                              border: '1px solid var(--border)',
+                              borderRadius: 10,
+                              background: '#ffffff',
+                            }}
+                          />
                         </div>
+                      ) : (
+                        <div style={{ fontSize: 12.5, whiteSpace: 'pre-wrap' }}>{previewOut.bodyText}</div>
                       )}
                     </div>
-                    {previewOut.subject && <div style={{ fontWeight: 600, marginBottom: 8, fontSize: 13 }}>Subject: {previewOut.subject}</div>}
-                    {previewOut.bodyHtml && activeTpl.channel === 'email' ? (
-                      <div style={{ display: 'flex', justifyContent: 'center', background: '#eae8e3', borderRadius: 10, padding: 10, overflowX: 'auto' }}>
-                        <iframe
-                          title="Branded Email Preview"
-                          sandbox=""
-                          srcDoc={previewOut.bodyHtml}
-                          style={{
-                            width: previewViewport === 'mobile' ? 375 : '100%',
-                            maxWidth: 660,
-                            height: 460,
-                            border: '1px solid var(--border)',
-                            borderRadius: 10,
-                            background: '#ffffff',
-                          }}
-                        />
-                      </div>
-                    ) : (
-                      <div style={{ fontSize: 12.5, whiteSpace: 'pre-wrap' }}>{previewOut.bodyText}</div>
-                    )}
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
@@ -1035,37 +1221,42 @@ export function NotificationSettingsSection() {
               </div>
               <div className="panel" style={{ padding: 14 }}>
                 <div className="faint" style={{ fontSize: 11.5 }}>
-                  WhatsApp API (Today)
+                  Daily WhatsApp send limit
                 </div>
                 <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
                   {usageQuery.data.usage.whatsappSentToday}{' '}
                   <span className="faint" style={{ fontSize: 12 }}>
-                    / {policyForm.whatsappMaxPerWorkspacePerDay}
+                    / {usageQuery.data.usage.policy.whatsappMaxPerWorkspacePerDay}
                   </span>
                 </div>
                 <div className="faint" style={{ fontSize: 11 }}>
-                  Daily workspace safety cap
+                  {Math.max(0, usageQuery.data.usage.policy.whatsappMaxPerWorkspacePerDay - usageQuery.data.usage.whatsappSentToday)} remaining
+                  {' · '}Resets {formatLimitReset(usageQuery.data.usage.whatsappDailyResetAt)}
                 </div>
               </div>
               <div className="panel" style={{ padding: 14 }}>
                 <div className="faint" style={{ fontSize: 11.5 }}>
-                  WhatsApp API (This Month)
+                  Monthly WhatsApp send limit
                 </div>
                 <div
                   style={{
                     fontSize: 20,
                     fontWeight: 700,
                     marginTop: 4,
-                    color: usageQuery.data.usage.whatsappSentThisMonth >= policyForm.whatsappMaxPerWorkspacePerMonth * 0.85 ? 'var(--amber)' : 'var(--text)',
+                    color:
+                      usageQuery.data.usage.whatsappSentThisMonth >= usageQuery.data.usage.policy.whatsappMaxPerWorkspacePerMonth
+                        ? 'var(--amber)'
+                        : 'var(--text)',
                   }}
                 >
                   {usageQuery.data.usage.whatsappSentThisMonth}{' '}
                   <span className="faint" style={{ fontSize: 12 }}>
-                    / {policyForm.whatsappMaxPerWorkspacePerMonth}
+                    / {usageQuery.data.usage.policy.whatsappMaxPerWorkspacePerMonth}
                   </span>
                 </div>
                 <div className="faint" style={{ fontSize: 11 }}>
-                  Monthly API budget cap
+                  {Math.max(0, usageQuery.data.usage.policy.whatsappMaxPerWorkspacePerMonth - usageQuery.data.usage.whatsappSentThisMonth)} remaining
+                  {' · '}Resets {formatLimitReset(usageQuery.data.usage.whatsappMonthlyResetAt)}
                 </div>
               </div>
               <div className="panel" style={{ padding: 14 }}>
@@ -1190,7 +1381,7 @@ export function NotificationSettingsSection() {
                           })
                         }
                       />
-                      {ch === 'email' ? 'Email (Low cost)' : 'WhatsApp Cloud API (Per-conversation Meta fee)'}
+                      {ch === 'email' ? 'Email' : 'WhatsApp Cloud API'}
                     </label>
                   );
                 })}
@@ -1198,13 +1389,13 @@ export function NotificationSettingsSection() {
             </div>
           </div>
 
-          {/* WhatsApp API Cost & Spam Protection */}
+          {/* WhatsApp send limits */}
           <div className="panel" style={{ padding: 16 }}>
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
               <div>
-                <div style={{ fontWeight: 600, fontSize: 14 }}>WhatsApp API Cost Caps &amp; Anti-Spam Limits</div>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>WhatsApp send limits</div>
                 <div className="faint" style={{ fontSize: 12 }}>
-                  Protect your Meta WhatsApp Business quality rating from spam reports and enforce strict monthly API spend caps.
+                  Each queued notification reserves one send. Held and uncertain sends count toward the limit. View charges in Meta billing.
                 </div>
               </div>
               <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
@@ -1252,7 +1443,7 @@ export function NotificationSettingsSection() {
                 />
               </div>
               <div className="field">
-                <label className="label">Workspace Daily Cap</label>
+                <label className="label">Daily WhatsApp send limit</label>
                 <input
                   className="input"
                   type="number"
@@ -1263,7 +1454,7 @@ export function NotificationSettingsSection() {
                 />
               </div>
               <div className="field">
-                <label className="label">Workspace Monthly Cap (API Budget)</label>
+                <label className="label">Monthly WhatsApp send limit</label>
                 <input
                   className="input"
                   type="number"
@@ -1429,11 +1620,14 @@ export function NotificationSettingsSection() {
             <select className="input" style={{ width: 150 }} value={logStatus} onChange={e => setLogStatus(e.target.value)}>
               <option value="">All statuses</option>
               <option value="queued">Queued</option>
-              <option value="sent">Sent</option>
+              <option value="sending">Sending</option>
+              <option value="sent">Sent / Accepted by Meta</option>
+              <option value="held">Held by Meta</option>
               <option value="delivered">Delivered</option>
               <option value="read">Read</option>
               <option value="failed">Failed</option>
-              <option value="throttled">Throttled (Rate/Budget Cap)</option>
+              <option value="uncertain">Acceptance unknown</option>
+              <option value="throttled">Throttled (Send limit)</option>
               <option value="skipped">Skipped (Policy/Opt-Out)</option>
             </select>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => void logsQuery.refetch()}>
@@ -1479,6 +1673,15 @@ export function NotificationSettingsSection() {
                           <Paperclip size={11} style={{ verticalAlign: 'middle' }} /> {l.attachmentName}
                         </span>
                       )}
+                      {l.channel === 'whatsapp' && l.providerMessageId?.startsWith('wamid.') && (
+                        <div style={{ fontSize: 11, overflowWrap: 'anywhere', maxWidth: 260 }}>Meta message ID {l.providerMessageId}</div>
+                      )}
+                      {l.channel === 'whatsapp' && l.attachmentName && typeof l.metadata.documentStatus === 'string' && (
+                        <div style={{ fontSize: 11 }}>
+                          PDF · {l.metadata.documentStatus === 'sent' ? 'Accepted by Meta' : l.metadata.documentStatus}
+                          {typeof l.metadata.documentError === 'string' && ` · ${l.metadata.documentError}`}
+                        </div>
+                      )}
                       {l.errorMessage && (
                         <div style={{ fontSize: 11.5, color: 'var(--red)' }}>
                           <XCircle size={11} style={{ verticalAlign: 'middle' }} /> {l.errorMessage}
@@ -1486,7 +1689,7 @@ export function NotificationSettingsSection() {
                       )}
                     </td>
                     <td>
-                      <span className={`badge ${statusBadgeClass(l.status)}`}>{l.status}</span>
+                      <span className={`badge ${statusBadgeClass(l.status)}`}>{deliveryStatusLabel(l)}</span>
                       {l.readAt && (
                         <div className="faint" style={{ fontSize: 10.5 }}>
                           Read {new Date(l.readAt).toLocaleTimeString()}
@@ -1494,7 +1697,7 @@ export function NotificationSettingsSection() {
                       )}
                     </td>
                     <td style={{ textAlign: 'right', paddingRight: 14 }}>
-                      {l.status === 'failed' && canManage && (
+                      {l.status === 'failed' && canManage && !l.providerMessageId && l.attempts < l.maxAttempts && (
                         <button type="button" className="btn btn-secondary btn-sm" disabled={retryMut.isPending} onClick={() => retryMut.mutate(l.id)}>
                           <RefreshCw size={12} /> Retry
                         </button>

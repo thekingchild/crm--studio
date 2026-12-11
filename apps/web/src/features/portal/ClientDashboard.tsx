@@ -19,16 +19,7 @@ import { ProgressBar, projectColorHex } from '../../components/ui.js';
 import { contractStatusBadge } from '../engagement/ContractsPage.js';
 import { proposalStatusBadge } from '../engagement/ProposalsPage.js';
 
-export type ClientDashboardRoute =
-  | 'dashboard'
-  | 'projects'
-  | 'proposals'
-  | 'estimates'
-  | 'invoices'
-  | 'credit_notes'
-  | 'contracts'
-  | 'tickets'
-  | 'profile';
+export type ClientDashboardRoute = 'dashboard' | 'projects' | 'proposals' | 'estimates' | 'invoices' | 'credit_notes' | 'contracts' | 'tickets' | 'profile';
 
 export function ClientDashboard({
   session,
@@ -99,14 +90,8 @@ export function ClientDashboard({
           {actionItems.length > 0 && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10, marginBottom: 18 }}>
               {actionItems.map(item => {
-                const borderCol =
-                  item.severity === 'danger' ? 'var(--red)' : item.severity === 'warning' ? 'var(--amber)' : 'var(--accent)';
-                const bgCol =
-                  item.severity === 'danger'
-                    ? 'var(--red-soft)'
-                    : item.severity === 'warning'
-                      ? 'var(--amber-soft)'
-                      : 'var(--accent-soft)';
+                const borderCol = item.severity === 'danger' ? 'var(--red)' : item.severity === 'warning' ? 'var(--amber)' : 'var(--accent)';
+                const bgCol = item.severity === 'danger' ? 'var(--red-soft)' : item.severity === 'warning' ? 'var(--amber-soft)' : 'var(--accent-soft)';
                 const content = (
                   <>
                     {item.severity === 'danger' ? (
@@ -252,9 +237,7 @@ export function ClientDashboard({
                 <div className="row muted" style={{ fontSize: 12, gap: 6 }}>
                   <FileText size={14} /> Proposals &amp; Quotes
                 </div>
-                <div style={{ fontSize: 22, fontWeight: 700, marginTop: 5 }}>
-                  {dashboard.summary.openProposals + dashboard.summary.openEstimates}
-                </div>
+                <div style={{ fontSize: 22, fontWeight: 700, marginTop: 5 }}>{dashboard.summary.openProposals + dashboard.summary.openEstimates}</div>
                 <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
                   {dashboard.summary.openProposals} proposals · {dashboard.summary.openEstimates} estimates
                 </div>

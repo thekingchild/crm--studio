@@ -735,3 +735,91 @@
 .select-menu .mi[aria-selected='true'] {
   font-weight: 500;
 }
+.report-source-link {
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.17em;
+}
+
+a.report-source-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.modal-wrap.campaign-builder-wrap {
+  padding-top: 4vh;
+}
+
+.modal.campaign-builder {
+  width: min(1100px, 96vw);
+  max-width: 1100px;
+  max-height: 92vh;
+}
+
+.campaign-steps {
+  padding: 0 18px;
+}
+
+.modal-b.campaign-builder-body {
+  display: grid;
+  gap: 16px;
+}
+
+.campaign-builder-body.campaign-with-preview {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+}
+
+.campaign-audience-summary,
+.campaign-action-feedback {
+  padding: 12px 14px;
+}
+
+.campaign-audience-summary > p {
+  margin: 8px 0;
+}
+
+.campaign-recipient-sample {
+  padding-left: 20px;
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.campaign-test-fields {
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.campaign-test-fields .field {
+  flex: 1;
+  min-width: 170px;
+}
+
+.campaign-preview-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  background: var(--surface-2);
+  border-radius: var(--r-sm);
+}
+
+.campaign-preview-pane iframe {
+  display: block;
+  margin-inline: auto;
+  height: min(48vh, 460px);
+  min-height: 300px;
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+}
+
+@media (max-width: 760px) {
+  .campaign-builder-body.campaign-with-preview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

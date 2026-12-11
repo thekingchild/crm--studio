@@ -1,16 +1,4 @@
-import {
-  Bell,
-  Building2,
-  Check,
-  KeyRound,
-  Monitor,
-  Moon,
-  Palette,
-  Save,
-  Shield,
-  Sun,
-  User as UserIcon,
-} from 'lucide-react';
+import { Bell, Building2, Check, KeyRound, Monitor, Moon, Palette, Save, Shield, Sun, User as UserIcon } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   DEFAULT_CLIENT_PORTAL_PREFERENCES,
@@ -292,9 +280,7 @@ export function ClientProfilePage({
                       </span>
                       <div className="col" style={{ gap: 3 }}>
                         <div className="row" style={{ gap: 8 }}>
-                          <strong style={{ fontSize: 16 }}>
-                            {`${firstName} ${lastName}`.trim() || session.contact.fullName}
-                          </strong>
+                          <strong style={{ fontSize: 16 }}>{`${firstName} ${lastName}`.trim() || session.contact.fullName}</strong>
                           {session.contact.isPrimary && (
                             <span className="badge" style={{ color: 'var(--accent)' }}>
                               Primary Contact
@@ -407,7 +393,13 @@ export function ClientProfilePage({
                       </div>
                       <div className="field">
                         <label className="label">Website</label>
-                        <input className="input" value={website} onChange={e => setWebsite(e.target.value)} placeholder="https://…" disabled={!canEditCompany} />
+                        <input
+                          className="input"
+                          value={website}
+                          onChange={e => setWebsite(e.target.value)}
+                          placeholder="https://…"
+                          disabled={!canEditCompany}
+                        />
                       </div>
                     </div>
 
@@ -418,7 +410,13 @@ export function ClientProfilePage({
                       </div>
                       <div className="field">
                         <label className="label">Tax / VAT ID</label>
-                        <input className="input" value={taxId} onChange={e => setTaxId(e.target.value)} placeholder="Optional tax registration" disabled={!canEditCompany} />
+                        <input
+                          className="input"
+                          value={taxId}
+                          onChange={e => setTaxId(e.target.value)}
+                          placeholder="Optional tax registration"
+                          disabled={!canEditCompany}
+                        />
                       </div>
                     </div>
 
@@ -598,11 +596,7 @@ export function ClientProfilePage({
                         ] as const
                       ).map(([k, label]) => (
                         <label key={k} className="panel row" style={{ padding: '10px 14px', gap: 10, cursor: 'pointer' }}>
-                          <input
-                            type="checkbox"
-                            checked={prefs[k]}
-                            onChange={e => setPrefs(p => ({ ...p, [k]: e.target.checked }))}
-                          />
+                          <input type="checkbox" checked={prefs[k]} onChange={e => setPrefs(p => ({ ...p, [k]: e.target.checked }))} />
                           <span style={{ fontSize: 13, fontWeight: 500 }}>{label}</span>
                         </label>
                       ))}
@@ -643,61 +637,61 @@ export function ClientProfilePage({
                       </div>
                     </div>
                   ) : (
-                  <form onSubmit={handlePasswordSave} className="sblock col" style={{ gap: 12, maxWidth: 440, marginTop: 0 }}>
-                    <div className="row" style={{ gap: 6 }}>
-                      <KeyRound size={15} />
-                      <h2 style={{ margin: 0 }}>{profile?.contact.hasPassword ? 'Change Portal Password' : 'Set Portal Password'}</h2>
-                    </div>
+                    <form onSubmit={handlePasswordSave} className="sblock col" style={{ gap: 12, maxWidth: 440, marginTop: 0 }}>
+                      <div className="row" style={{ gap: 6 }}>
+                        <KeyRound size={15} />
+                        <h2 style={{ margin: 0 }}>{profile?.contact.hasPassword ? 'Change Portal Password' : 'Set Portal Password'}</h2>
+                      </div>
 
-                    {profile?.contact.hasPassword && (
+                      {profile?.contact.hasPassword && (
+                        <div className="field">
+                          <label className="label">Current password</label>
+                          <input
+                            type="password"
+                            className="input"
+                            value={currentPassword}
+                            onChange={e => setCurrentPassword(e.target.value)}
+                            autoComplete="current-password"
+                            required
+                          />
+                        </div>
+                      )}
+
                       <div className="field">
-                        <label className="label">Current password</label>
+                        <label className="label">New password</label>
                         <input
                           type="password"
                           className="input"
-                          value={currentPassword}
-                          onChange={e => setCurrentPassword(e.target.value)}
-                          autoComplete="current-password"
+                          value={newPassword}
+                          onChange={e => setNewPassword(e.target.value)}
+                          autoComplete="new-password"
+                          required
+                        />
+                        {newPassword && (
+                          <span className="hint" style={{ color: pwStrength.color }}>
+                            Password strength: {pwStrength.label}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="field">
+                        <label className="label">Confirm new password</label>
+                        <input
+                          type="password"
+                          className="input"
+                          value={confirmPassword}
+                          onChange={e => setConfirmPassword(e.target.value)}
+                          autoComplete="new-password"
                           required
                         />
                       </div>
-                    )}
 
-                    <div className="field">
-                      <label className="label">New password</label>
-                      <input
-                        type="password"
-                        className="input"
-                        value={newPassword}
-                        onChange={e => setNewPassword(e.target.value)}
-                        autoComplete="new-password"
-                        required
-                      />
-                      {newPassword && (
-                        <span className="hint" style={{ color: pwStrength.color }}>
-                          Password strength: {pwStrength.label}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="field">
-                      <label className="label">Confirm new password</label>
-                      <input
-                        type="password"
-                        className="input"
-                        value={confirmPassword}
-                        onChange={e => setConfirmPassword(e.target.value)}
-                        autoComplete="new-password"
-                        required
-                      />
-                    </div>
-
-                    <div>
-                      <button type="submit" className="btn btn-primary" disabled={saving}>
-                        {saving ? 'Updating…' : profile?.contact.hasPassword ? 'Update password' : 'Set password'}
-                      </button>
-                    </div>
-                  </form>
+                      <div>
+                        <button type="submit" className="btn btn-primary" disabled={saving}>
+                          {saving ? 'Updating…' : profile?.contact.hasPassword ? 'Update password' : 'Set password'}
+                        </button>
+                      </div>
+                    </form>
                   )}
                 </>
               )}

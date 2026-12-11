@@ -304,9 +304,7 @@ export function PortalApp({
   }
 
   async function handleLogout() {
-    const res = await apiFetch<{ wasImpersonating?: boolean; returnUrl?: string }>('/api/v1/portal/auth/logout', { method: 'POST' }).catch(
-      () => null,
-    );
+    const res = await apiFetch<{ wasImpersonating?: boolean; returnUrl?: string }>('/api/v1/portal/auth/logout', { method: 'POST' }).catch(() => null);
     setSession(null);
     setDashboard(null);
     if (res?.wasImpersonating && res.returnUrl) {
@@ -518,8 +516,8 @@ export function PortalApp({
             </form>
           )}
 
-          {authTab === 'register' && (
-            canSelfRegister ? (
+          {authTab === 'register' &&
+            (canSelfRegister ? (
               <form className="col" style={{ gap: 11 }} onSubmit={handleClientRegister}>
                 {authCfg?.clientRegistration.welcomeMessage && (
                   <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
@@ -576,7 +574,14 @@ export function PortalApp({
                 )}
                 <div className="field">
                   <label className="label">Password *</label>
-                  <input className="input" type="password" value={regPassword} onChange={e => setRegPassword(e.target.value)} autoComplete="new-password" required />
+                  <input
+                    className="input"
+                    type="password"
+                    value={regPassword}
+                    onChange={e => setRegPassword(e.target.value)}
+                    autoComplete="new-password"
+                    required
+                  />
                   {regPassword && (
                     <span className="hint" style={{ color: pwStrength.color }}>
                       Password strength: {pwStrength.label}
@@ -585,7 +590,13 @@ export function PortalApp({
                 </div>
                 <div className="field">
                   <label className="label">Project / Inquiry Note (optional)</label>
-                  <textarea className="input" rows={2} value={regNotes} onChange={e => setRegNotes(e.target.value)} placeholder="Tell us briefly how we can help…" />
+                  <textarea
+                    className="input"
+                    rows={2}
+                    value={regNotes}
+                    onChange={e => setRegNotes(e.target.value)}
+                    placeholder="Tell us briefly how we can help…"
+                  />
                 </div>
                 {clientRegTurnstileOn && authCfg && (
                   <TurnstileWidget
@@ -599,19 +610,14 @@ export function PortalApp({
                 )}
                 <button type="submit" className="btn btn-primary" disabled={authBusy || (clientRegTurnstileOn && !turnstileToken)}>
                   <UserPlus size={14} />{' '}
-                  {authBusy
-                    ? 'Submitting…'
-                    : authCfg?.clientRegistration.approvalMode === 'auto'
-                      ? 'Create Client Account'
-                      : 'Submit Profile for Approval'}
+                  {authBusy ? 'Submitting…' : authCfg?.clientRegistration.approvalMode === 'auto' ? 'Create Client Account' : 'Submit Profile for Approval'}
                 </button>
               </form>
             ) : (
               <div className="muted" style={{ fontSize: 13 }}>
                 Self-registration is currently disabled. Contact your account manager to enable portal access.
               </div>
-            )
-          )}
+            ))}
 
           {showGooglePortal && (authTab !== 'register' || authCfg?.clientRegistration.allowGoogleSignup) && (
             <>
@@ -627,9 +633,15 @@ export function PortalApp({
               >
                 <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
                   <path fill="#4285F4" d="M23.52 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46a5.52 5.52 0 0 1-2.4 3.62v3h3.88c2.27-2.09 3.58-5.17 3.58-8.83z" />
-                  <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.88-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.71-4.95H1.28v3.1A12 12 0 0 0 12 24z" />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.88-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.71-4.95H1.28v3.1A12 12 0 0 0 12 24z"
+                  />
                   <path fill="#FBBC05" d="M5.29 14.3A7.2 7.2 0 0 1 4.91 12c0-.8.14-1.57.38-2.3V6.6H1.28a12 12 0 0 0 0 10.8l4.01-3.1z" />
-                  <path fill="#EA4335" d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.6l4.01 3.1C6.23 6.86 8.88 4.75 12 4.75z" />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.6l4.01 3.1C6.23 6.86 8.88 4.75 12 4.75z"
+                  />
                 </svg>
                 {authTab === 'register' ? 'Sign up with Google' : 'Continue with Google'}
               </a>
@@ -786,8 +798,8 @@ export function PortalApp({
             <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
               <ShieldAlert size={15} />
               <span>
-                <strong>Admin Impersonation Mode:</strong> Viewing as <strong>{session.contact.fullName}</strong> ({session.customer.companyName}) ·
-                Signed in by {session.impersonation.staffName} · Expires {new Date(session.impersonation.expiresAt).toLocaleTimeString()}
+                <strong>Admin Impersonation Mode:</strong> Viewing as <strong>{session.contact.fullName}</strong> ({session.customer.companyName}) · Signed in
+                by {session.impersonation.staffName} · Expires {new Date(session.impersonation.expiresAt).toLocaleTimeString()}
               </span>
             </div>
             <button
@@ -834,13 +846,7 @@ export function PortalApp({
             />
           )}
 
-          {route === 'profile' && (
-            <ClientProfilePage
-              session={session}
-              onSessionUpdated={setSession}
-              onApplyPortalAppearance={onApplyAppearance}
-            />
-          )}
+          {route === 'profile' && <ClientProfilePage session={session} onSessionUpdated={setSession} onApplyPortalAppearance={onApplyAppearance} />}
 
           {route === 'projects' && perms.projects && (
             <div className="page wide">
@@ -1271,12 +1277,7 @@ export function PortalApp({
                             <a className="btn btn-secondary btn-sm" href={`/p/credit-note/${cn.publicToken}`} target="_blank" rel="noreferrer">
                               <ExternalLink size={12} /> Open
                             </a>
-                            <a
-                              className="btn btn-secondary btn-sm"
-                              href={`/api/v1/public/credit-note/${cn.publicToken}/pdf`}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
+                            <a className="btn btn-secondary btn-sm" href={`/api/v1/public/credit-note/${cn.publicToken}/pdf`} target="_blank" rel="noreferrer">
                               <Download size={12} /> PDF
                             </a>
                           </div>

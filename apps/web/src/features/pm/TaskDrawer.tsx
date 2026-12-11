@@ -1,4 +1,4 @@
-import { Archive, Check, MessageSquare, Plus, Star, Trash2, X } from 'lucide-react';
+import { Archive, Check, Link, MessageSquare, Plus, Star, Trash2, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   TASK_PRIORITIES,
@@ -10,8 +10,8 @@ import {
   type TaskStatus,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
-import { DatePicker } from '../../components/DatePicker.js';
-import { Avatar, formatRelativeTime, PriorityIcon, StatusIcon } from '../../components/ui.js';
+import { useAuth } from '../auth/AuthContext.js';
+import { Avatar, formatRelativeTime, PriorityIcon, StatusIcon, useToast } from '../../components/ui.js';
 import { usePmMutations, useTaskComments } from './useWorkspace.js';
 
 interface TaskDrawerProps {
@@ -22,6 +22,17 @@ interface TaskDrawerProps {
 
 export function TaskDrawer({ task, data, onClose }: TaskDrawerProps) {
   const mut = usePmMutations();
+  const { can } = useAuth();
+  const { toast } = useToast();
+  const [startDate, setStartDate] = useState(task?.startDate ?? '');
+  const [dueDate, setDueDate] = useState(task?.dueDate ?? '');
+  const [newDependency, setNewDependency] = useState('');
+  useEffect(() => {
+    setStartDate(task?.startDate ?? '');
+    setDueDate(task?.dueDate ?? '');
+    setNewDependency('');
+  }, [task?.id, task?.startDate, task?.dueDate]);
+
   const commentsQuery = useTaskComments(task?.id ?? null);
   const [title, setTitle] = useState(task?.title ?? '');
   const [desc, setDesc] = useState(task?.description ?? '');
@@ -38,6 +49,10 @@ export function TaskDrawer({ task, data, onClose }: TaskDrawerProps) {
   const project = data.projects.find(p => p.id === task.projectId);
   const memberMap = new Map(data.members.map(m => [m.id, m]));
   const doneSubs = task.subtasks.filter(s => s.isDone).length;
+  const dependencyIds = task.dependsOnTaskIds ?? [];
+  const dependencies = data.tasks.filter(item => dependencyIds.includes(item.id));
+  const candidates = data.tasks.filter(item => item.id !== task.id && !item.isArchived && !dependencyIds.includes(item.id));
+  const invalidDates = Boolean(startDate && dueDate && startDate > dueDate);
 
   function saveTitle() {
     if (!task) return;
@@ -80,6 +95,20 @@ export function TaskDrawer({ task, data, onClose }: TaskDrawerProps) {
             </span>
           )}
           <span className="sp" />
+          <button
+            type="button"
+            className="ibtn ibtn-sm"
+            aria-label="Copy task link"
+            title="Copy task link"
+            onClick={() =>
+              void navigator.clipboard.writeText(window.location.href).then(
+                () => toast('Task link copied'),
+                () => toast('Could not copy the task link'),
+              )
+            }
+          >
+            <Link size={15} />
+          </button>
           <button
             type="button"
             className="ibtn ibtn-sm"
@@ -179,16 +208,88 @@ export function TaskDrawer({ task, data, onClose }: TaskDrawerProps) {
                 ))}
               </select>
             </div>
-
-            <div className="field">
-              <label className="label">Due date</label>
-              <DatePicker
-                value={task.dueDate ?? ''}
-                onChange={iso => mut.updateTask.mutate({ id: task.id, patch: { dueDate: iso || null } })}
-                presets="due"
-              />
-            </div>
           </div>
+
+          <section className="col" aria-label="Task schedule">
+            <h3>Schedule</h3>
+            <form
+              className="record-labels"
+              onSubmit={event => {
+                event.preventDefault();
+                if (invalidDates || !can('tasks:write')) return;
+                mut.updateTask.mutate({ id: task.id, patch: { startDate: startDate || null, dueDate: dueDate || null } });
+              }}
+            >
+              <label className="field">
+                <span>Start date</span>
+                <input type="date" className="input" value={startDate} disabled={!can('tasks:write')} onChange={e => setStartDate(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>Due date</span>
+                <input type="date" className="input" value={dueDate} disabled={!can('tasks:write')} onChange={e => setDueDate(e.target.value)} />
+              </label>
+              {can('tasks:write') && (
+                <button
+                  type="submit"
+                  className="btn btn-secondary btn-sm"
+                  disabled={invalidDates || mut.updateTask.isPending || (startDate === (task.startDate ?? '') && dueDate === (task.dueDate ?? ''))}
+                >
+                  Save dates
+                </button>
+              )}
+            </form>
+            {invalidDates && (
+              <p className="muted" role="alert">
+                Due date must be on or after the start date.
+              </p>
+            )}
+          </section>
+
+          <section className="col" aria-label="Task dependencies">
+            <h3>Depends on</h3>
+            {dependencies.length === 0 && <span className="muted">No dependencies</span>}
+            {dependencies.map(item => (
+              <div className="record-labels" key={item.id}>
+                <StatusIcon status={item.status} size={14} /> {item.key} · {item.title}
+                {can('tasks:write') && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    aria-label={`Remove dependency ${item.key}`}
+                    disabled={mut.setTaskDependencies.isPending}
+                    onClick={() => mut.setTaskDependencies.mutate({ id: task.id, dependsOnTaskIds: dependencyIds.filter(id => id !== item.id) })}
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            ))}
+            {can('tasks:write') && (
+              <form
+                className="record-labels"
+                onSubmit={event => {
+                  event.preventDefault();
+                  if (!newDependency) return;
+                  mut.setTaskDependencies.mutate(
+                    { id: task.id, dependsOnTaskIds: [...dependencyIds, newDependency] },
+                    { onSuccess: () => setNewDependency('') },
+                  );
+                }}
+              >
+                <select aria-label="Dependency task" className="input" value={newDependency} onChange={e => setNewDependency(e.target.value)}>
+                  <option value="">Choose a task</option>
+                  {candidates.map(item => (
+                    <option value={item.id} key={item.id}>
+                      {item.key} · {item.title}
+                    </option>
+                  ))}
+                </select>
+                <button type="submit" className="btn btn-secondary btn-sm" disabled={!newDependency || mut.setTaskDependencies.isPending}>
+                  Add dependency
+                </button>
+              </form>
+            )}
+          </section>
 
           <div className="field">
             <label className="label">Description</label>

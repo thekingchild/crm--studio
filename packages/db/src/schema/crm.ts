@@ -1,17 +1,4 @@
-import {
-  bigint,
-  boolean,
-  date,
-  index,
-  integer,
-  jsonb,
-  pgTable,
-  text,
-  timestamp,
-  uniqueIndex,
-  uuid,
-  type AnyPgColumn,
-} from 'drizzle-orm/pg-core';
+import { bigint, boolean, date, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { invoices } from './billing.js';
 import { users, workspaces } from './core.js';
 import { projects, tasks } from './pm.js';
@@ -84,6 +71,7 @@ export const contacts = pgTable(
     portalPermissionsJson: jsonb('portal_permissions_json').$type<Record<string, boolean>>().default({}).notNull(),
     emailOptIn: boolean('email_opt_in').default(true).notNull(),
     whatsappOptIn: boolean('whatsapp_opt_in').default(true).notNull(),
+    whatsappVerified: boolean('whatsapp_verified').default(false).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },

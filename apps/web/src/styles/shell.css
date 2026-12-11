@@ -262,6 +262,13 @@ svg.logo {
 .collapsed .sitem .chev {
   display: none !important;
 }
+.collapsed .sitem .ct.helpdesk-count {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  display: grid !important;
+  font-size: 9px;
+}
 .collapsed .sgroup {
   margin-top: 10px;
   padding-top: 10px;

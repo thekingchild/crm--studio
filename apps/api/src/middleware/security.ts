@@ -114,8 +114,7 @@ export function createCsrfProtectionMiddleware(env: Env) {
     }
 
     const cookie = c.req.header('cookie') || '';
-    const hasSessionCookie =
-      cookie.includes('crm_studio_session=') || cookie.includes('crm_studio_portal_session=') || cookie.includes('crm_portal_session=');
+    const hasSessionCookie = cookie.includes('crm_studio_session=') || cookie.includes('crm_studio_portal_session=') || cookie.includes('crm_portal_session=');
     if (!hasSessionCookie) {
       await next();
       return;

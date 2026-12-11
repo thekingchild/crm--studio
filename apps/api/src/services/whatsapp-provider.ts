@@ -1,5 +1,12 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { NotificationDeliveryStatus } from '@crm-studio/shared';
+import {
+  whatsappGraphVersionPattern,
+  whatsappMetaIdPattern,
+  type NotificationDeliveryStatus,
+  type WhatsappCatalogTemplate,
+  type WhatsappConnectionCheckDto,
+} from '@crm-studio/shared';
+import { decodeWhatsAppTemplate, WhatsAppTemplateError, type WhatsAppTemplateComponent } from './whatsapp-template.js';
 
 export interface DecryptedWhatsappConfig {
   enabled: boolean;
@@ -19,6 +26,8 @@ export interface WhatsAppSendRequest {
   languageCode: string;
   bodyParams: string[];
   ctaUrl?: string;
+  ctaSuffix?: string;
+  templateComponents?: WhatsAppTemplateComponent[];
   ctaLabel?: string;
   fallbackText: string;
   document?: {
@@ -31,12 +40,25 @@ export interface WhatsAppSendRequest {
 
 export interface WhatsAppSendResult {
   messageId: string;
+  status?: 'sent' | 'held';
   documentMessageId?: string;
+  documentStatus?: 'sent' | 'held' | 'failed' | 'uncertain';
+  documentError?: string;
   raw?: unknown;
+}
+
+export class WhatsAppSendError extends Error {
+  constructor(
+    message: string,
+    public readonly status: 'failed' | 'uncertain',
+  ) {
+    super(message);
+  }
 }
 
 export interface ParsedWhatsAppStatusEvent {
   providerMessageId: string;
+  phoneNumberId?: string;
   status: NotificationDeliveryStatus;
   recipientPhone: string;
   timestampIso: string;
@@ -44,6 +66,11 @@ export interface ParsedWhatsAppStatusEvent {
 }
 
 export interface WhatsAppProviderAdapter {
+  checkConnection(config: DecryptedWhatsappConfig): Promise<WhatsappConnectionCheckDto>;
+  listTemplates(
+    config: DecryptedWhatsappConfig,
+    options?: { after?: string; name?: string },
+  ): Promise<{ templates: WhatsappCatalogTemplate[]; next: string | null }>;
   send(config: DecryptedWhatsappConfig, req: WhatsAppSendRequest): Promise<WhatsAppSendResult>;
   verifyWebhookSignature(rawBody: string, signatureHeader: string | undefined, appSecret: string): boolean;
   parseStatusWebhook(payload: unknown): ParsedWhatsAppStatusEvent[];
@@ -56,13 +83,112 @@ export function normalizeWhatsAppPhone(raw: string): string {
 export class MetaWhatsAppProvider implements WhatsAppProviderAdapter {
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
 
+  async listTemplates(config: DecryptedWhatsappConfig, options?: { after?: string; name?: string }) {
+    if (!config.accessToken || !whatsappMetaIdPattern.test(config.wabaId) || !whatsappGraphVersionPattern.test(config.apiVersion)) {
+      throw new WhatsAppTemplateError('Save a valid WhatsApp Business Account ID, Graph API version, and access token first.');
+    }
+    const query = new URLSearchParams({ fields: 'id,name,language,status,category,components', limit: options?.name ? '100' : '50' });
+    if (options?.after) query.set('after', options.after);
+    if (options?.name) query.set('name', options.name);
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`https://graph.facebook.com/${config.apiVersion}/${config.wabaId}/message_templates?${query}`, {
+        headers: { Authorization: `Bearer ${config.accessToken}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      throw new WhatsAppTemplateError('Could not read templates from Meta. Check the connection and try again.');
+    }
+    const result = (await response.json().catch(() => null)) as { data?: unknown[]; paging?: { next?: string; cursors?: { after?: string } } } | null;
+    if (!response.ok || !Array.isArray(result?.data)) {
+      throw new WhatsAppTemplateError(
+        `Meta could not list this account’s templates (HTTP ${response.status}). Check the account ID and template-read permission.`,
+      );
+    }
+    return {
+      templates: result.data.map(decodeWhatsAppTemplate).filter((row): row is WhatsappCatalogTemplate => row !== null),
+      next: result.paging?.next ? (result.paging.cursors?.after ?? null) : null,
+    };
+  }
+
+  async checkConnection(config: DecryptedWhatsappConfig): Promise<WhatsappConnectionCheckDto> {
+    const check = async (id: string, suffix: string, label: string): Promise<WhatsappConnectionCheckDto['sender']> => {
+      if (!config.accessToken || !whatsappMetaIdPattern.test(id) || !whatsappGraphVersionPattern.test(config.apiVersion)) {
+        return { state: 'failed', detail: `Check the ${label} ID, saved access token, and Graph API version.` };
+      }
+      try {
+        const response = await this.fetchImpl(`https://graph.facebook.com/${config.apiVersion}/${id}${suffix}`, {
+          headers: { Authorization: `Bearer ${config.accessToken}` },
+          redirect: 'error',
+          signal: AbortSignal.timeout(10_000),
+        });
+        const body = (await response.json()) as {
+          id?: string;
+          verified_name?: string;
+          display_phone_number?: string;
+          data?: unknown[];
+        };
+        if (response.ok && label === 'sender' && body.id === id && body.display_phone_number) {
+          return { state: 'verified', detail: [body.verified_name, body.display_phone_number].filter(Boolean).join(' · ') };
+        }
+        if (response.ok && label === 'template account' && Array.isArray(body.data)) {
+          return { state: 'verified', detail: 'Meta allows this token to read the account’s templates.' };
+        }
+        return { state: 'failed', detail: `Meta could not verify ${label} access (HTTP ${response.status}). Check the ID and the token’s permissions.` };
+      } catch {
+        return { state: 'failed', detail: `Could not check ${label} access. Check the connection to Meta and try again.` };
+      }
+    };
+    const [sender, templates] = await Promise.all([
+      check(config.phoneNumberId, '?fields=id,verified_name,display_phone_number', 'sender'),
+      config.wabaId
+        ? check(config.wabaId, '/message_templates?fields=id&limit=1', 'template account')
+        : { state: 'not_configured' as const, detail: 'Add the WhatsApp Business Account ID to check access to its templates.' },
+    ]);
+    return { sender, templates };
+  }
+
+  private async postMessage(messagesUrl: string, accessToken: string, body: Record<string, unknown>): Promise<{ messageId: string; status: 'sent' | 'held' }> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(messagesUrl, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        redirect: 'error',
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch {
+      throw new WhatsAppSendError('Meta did not return a send result. Check for delivery before sending again.', 'uncertain');
+    }
+    const data = (await response.json().catch(() => null)) as {
+      messages?: Array<{ id?: string; message_status?: string }>;
+      error?: { code?: number; fbtrace_id?: string };
+    } | null;
+    if (!response.ok) {
+      if (response.status >= 500 || response.status === 408) {
+        throw new WhatsAppSendError(`Meta returned HTTP ${response.status}. Acceptance is unknown. Check for delivery before sending again.`, 'uncertain');
+      }
+      const code = typeof data?.error?.code === 'number' ? ` (Meta code ${data.error.code})` : '';
+      const traceId = data?.error?.fbtrace_id;
+      const trace = typeof traceId === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(traceId) ? ` Meta support trace ID: ${traceId}.` : '';
+      throw new WhatsAppSendError(`Meta rejected the message${code}. Check the sender, recipient, and approved template before retrying.${trace}`, 'failed');
+    }
+    const message = data?.messages?.[0];
+    if (typeof message?.id !== 'string' || !message.id.startsWith('wamid.')) {
+      throw new WhatsAppSendError('Meta’s response did not include a WhatsApp message ID. Check for delivery before sending again.', 'uncertain');
+    }
+    return { messageId: message.id, status: message.message_status === 'held_for_quality_assessment' ? 'held' : 'sent' };
+  }
+
   async send(config: DecryptedWhatsappConfig, req: WhatsAppSendRequest): Promise<WhatsAppSendResult> {
-    if (!config.phoneNumberId || !config.accessToken) {
-      throw new Error('Meta WhatsApp Cloud API Phone Number ID and Permanent Access Token are required');
+    if (!whatsappMetaIdPattern.test(config.phoneNumberId) || !config.accessToken || !whatsappGraphVersionPattern.test(config.apiVersion)) {
+      throw new WhatsAppSendError('Set a valid Phone Number ID, Graph API version, and access token in WhatsApp settings.', 'failed');
     }
     const to = normalizeWhatsAppPhone(req.toPhone);
     if (to.length < 7) {
-      throw new Error('Recipient WhatsApp phone number is invalid');
+      throw new WhatsAppSendError('The recipient needs a WhatsApp phone number with its country code.', 'failed');
     }
 
     const version = config.apiVersion || 'v21.0';
@@ -75,9 +201,9 @@ export class MetaWhatsAppProvider implements WhatsAppProviderAdapter {
         parameters: req.bodyParams.map(text => ({ type: 'text', text: text.slice(0, 1024) })),
       });
     }
-    if (req.ctaUrl) {
+    if (req.ctaSuffix || req.ctaUrl) {
       // Meta interactive URL CTA button component
-      const urlParam = req.ctaUrl.replace(/^https?:\/\/[^/]+/, '') || req.ctaUrl;
+      const urlParam = req.ctaSuffix ?? (req.ctaUrl?.replace(/^https?:\/\/[^/]+/, '') || req.ctaUrl);
       components.push({
         type: 'button',
         sub_type: 'url',
@@ -95,7 +221,7 @@ export class MetaWhatsAppProvider implements WhatsAppProviderAdapter {
           template: {
             name: req.templateName,
             language: { code: req.languageCode || config.defaultLanguage || 'en_US' },
-            ...(components.length > 0 ? { components } : {}),
+            ...((req.templateComponents ?? components).length > 0 ? { components: req.templateComponents ?? components } : {}),
           },
         }
       : {
@@ -109,27 +235,11 @@ export class MetaWhatsAppProvider implements WhatsAppProviderAdapter {
           },
         };
 
-    const primaryRes = await this.fetchImpl(messagesUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${config.accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(primaryBody),
-      signal: AbortSignal.timeout(15_000),
-    });
-
-    const primaryData = (await primaryRes.json().catch(() => ({}))) as {
-      messages?: Array<{ id?: string }>;
-      error?: { message?: string };
-    };
-    if (!primaryRes.ok) {
-      throw new Error(primaryData.error?.message || `Meta WhatsApp API returned HTTP ${primaryRes.status}`);
+    const primary = await this.postMessage(messagesUrl, config.accessToken, primaryBody);
+    if (!config.sendPdfDocuments || !req.document || (!req.document.bytes && !req.document.linkUrl) || primary.status === 'held') {
+      return primary;
     }
-    const messageId = primaryData.messages?.[0]?.id || `wamid_${Date.now()}`;
-
-    let documentMessageId: string | undefined;
-    if (config.sendPdfDocuments && req.document && (req.document.bytes || req.document.linkUrl)) {
+    try {
       let mediaId: string | undefined;
       if (req.document.bytes) {
         const mediaUrl = `https://graph.facebook.com/${version}/${encodeURIComponent(config.phoneNumberId)}/media`;
@@ -143,6 +253,7 @@ export class MetaWhatsAppProvider implements WhatsAppProviderAdapter {
           method: 'POST',
           headers: { Authorization: `Bearer ${config.accessToken}` },
           body: form,
+          redirect: 'error',
           signal: AbortSignal.timeout(20_000),
         });
         const uploadData = (await uploadRes.json().catch(() => ({}))) as { id?: string };
@@ -163,27 +274,17 @@ export class MetaWhatsAppProvider implements WhatsAppProviderAdapter {
             ...(req.document.caption ? { caption: req.document.caption } : {}),
           },
         };
-        const docRes = await this.fetchImpl(messagesUrl, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${config.accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(docPayload),
-          signal: AbortSignal.timeout(15_000),
-        });
-        const docData = (await docRes.json().catch(() => ({}))) as { messages?: Array<{ id?: string }> };
-        if (docRes.ok) {
-          documentMessageId = docData.messages?.[0]?.id;
-        }
+        const document = await this.postMessage(messagesUrl, config.accessToken, docPayload);
+        return { ...primary, documentMessageId: document.messageId, documentStatus: document.status };
       }
+      return { ...primary, documentStatus: 'failed', documentError: 'Meta did not accept the PDF upload. The message link is still available.' };
+    } catch (error) {
+      return {
+        ...primary,
+        documentStatus: error instanceof WhatsAppSendError ? error.status : 'failed',
+        documentError: error instanceof WhatsAppSendError ? error.message : 'Could not upload the PDF to Meta. The message link is still available.',
+      };
     }
-
-    return {
-      messageId,
-      documentMessageId,
-      raw: primaryData,
-    };
   }
 
   verifyWebhookSignature(rawBody: string, signatureHeader: string | undefined, appSecret: string): boolean {
@@ -207,6 +308,7 @@ export class MetaWhatsAppProvider implements WhatsAppProviderAdapter {
       entry?: Array<{
         changes?: Array<{
           value?: {
+            metadata?: { phone_number_id?: string };
             statuses?: Array<{
               id?: string;
               status?: string;
@@ -234,6 +336,7 @@ export class MetaWhatsAppProvider implements WhatsAppProviderAdapter {
             .join('; ');
           events.push({
             providerMessageId: st.id,
+            phoneNumberId: change.value?.metadata?.phone_number_id,
             status: mapped,
             recipientPhone: st.recipient_id ?? '',
             timestampIso,

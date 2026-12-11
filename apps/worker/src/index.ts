@@ -1,14 +1,16 @@
-import { createDecipheriv, createHash, createHmac, hkdfSync, randomBytes } from 'node:crypto';
+import { createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import { Queue, Worker, type ConnectionOptions, type Job } from 'bullmq';
+import { Redis } from 'ioredis';
 import ipaddr from 'ipaddr.js';
 import nodemailer from 'nodemailer';
 import {
   and,
+  asc,
   billingReminders,
   contacts,
   contractRenewalAlerts,
@@ -27,15 +29,19 @@ import {
   migrationJobs,
   notificationDeliveryLogs,
   recurringInvoices,
+  sql,
   taxRates,
   webhookDeliveries,
   webhookEndpoints,
-  whatsappConfigs,
+  workspaceCurrencies,
   workspaces,
   type DbClient,
 } from '@crm-studio/db';
 import { getPaperDimensions, renderBillingDocumentHtml, renderHtmlToPdf, type PdfDocumentRenderInput } from '@crm-studio/pdf-templates';
 import {
+  COUNTED_WHATSAPP_STATUSES,
+  EMAIL_TICKET_CREATED_EVENT_PREFIX,
+  REALTIME_REDIS_CHANNEL_PREFIX,
   computeDocumentTotals,
   expandRecurringPlaceholders,
   formatDocumentNumber,
@@ -47,6 +53,7 @@ import {
   shouldResetCounter,
   type DocumentLineItemInput,
   type NotificationEventType,
+  type NotificationDeliveryStatus,
   type NotificationPolicyDto,
   type NumberingConfig,
   type NumberingResetCycle,
@@ -193,23 +200,24 @@ async function resolveCustomerRecipient(
   };
 }
 
-async function allocateInvoiceNumberInWorker(db: DbClient, workspaceId: string, clientCode: string): Promise<string> {
+async function allocateInvoiceNumberInWorker(db: DbClient, workspaceId: string, clientCode: string, issueDate: string): Promise<string> {
   const [cfgRow] = await db
     .select()
     .from(documentNumberingConfigs)
     .where(and(eq(documentNumberingConfigs.workspaceId, workspaceId), eq(documentNumberingConfigs.documentType, 'invoice')))
+    .for('update')
     .limit(1);
 
-  const now = new Date();
+  const numberingDate = new Date(`${issueDate}T00:00:00Z`);
   if (!cfgRow) {
     const fallbackSeq = Math.floor(Date.now() % 1_000_000);
     return `INV-${String(fallbackSeq).padStart(6, '0')}`;
   }
 
   const cycle = cfgRow.resetCycle as NumberingResetCycle;
-  const reset = shouldResetCounter(cycle, cfgRow.lastResetPeriod, now);
+  const reset = shouldResetCounter(cycle, cfgRow.lastResetPeriod, numberingDate);
   const seq = reset ? 1 : cfgRow.nextSequence;
-  const periodKey = getResetPeriodKey(cycle, now);
+  const periodKey = getResetPeriodKey(cycle, numberingDate);
 
   const numberingConfig: NumberingConfig = {
     mode: cfgRow.mode as NumberingConfig['mode'],
@@ -220,14 +228,14 @@ async function allocateInvoiceNumberInWorker(db: DbClient, workspaceId: string, 
     customPattern: cfgRow.customPattern,
     resetCycle: cycle,
   };
-  const formatted = formatDocumentNumber(numberingConfig, { date: now, sequenceNumber: seq, clientCode });
+  const formatted = formatDocumentNumber(numberingConfig, { date: numberingDate, sequenceNumber: seq, clientCode });
 
   await db
     .update(documentNumberingConfigs)
     .set({
       nextSequence: seq + 1,
       lastResetPeriod: periodKey,
-      updatedAt: now,
+      updatedAt: new Date(),
     })
     .where(eq(documentNumberingConfigs.id, cfgRow.id));
 
@@ -264,26 +272,31 @@ async function checkWorkerChannelPolicy(
         gte(notificationDeliveryLogs.createdAt, startOfMonth),
       ),
     );
+  const countedStatuses: NotificationDeliveryStatus[] = channel === 'whatsapp' ? COUNTED_WHATSAPP_STATUSES : ['queued', 'sent', 'delivered', 'read'];
   const counted = recentLogs.filter(
     l =>
       l.workspaceId === workspaceId &&
       l.channel === channel &&
-      ['queued', 'sent', 'delivered', 'read'].includes(l.status) &&
+      countedStatuses.includes(l.status as NotificationDeliveryStatus) &&
       (!l.createdAt || new Date(l.createdAt).getTime() >= startOfMonth.getTime()),
   );
   const countedToday = counted.filter(l => !l.createdAt || new Date(l.createdAt).getTime() >= startOfDay.getTime());
-  const recipLower = recipient.trim().toLowerCase();
-  const recipToday = countedToday.filter(l => (l.recipient || '').trim().toLowerCase() === recipLower);
+  const normalizeRecipient = (value: string) => (channel === 'whatsapp' ? value.replace(/[^0-9]/g, '') : value.trim().toLowerCase());
+  const recipToday = countedToday.filter(l => normalizeRecipient(l.recipient) === normalizeRecipient(recipient));
 
   if (channel === 'whatsapp') {
     if (counted.length >= policy.whatsappMaxPerWorkspacePerMonth) {
-      return { allowed: false, status: 'throttled', reason: `Monthly WhatsApp API cap reached (${counted.length}/${policy.whatsappMaxPerWorkspacePerMonth}).` };
+      return {
+        allowed: false,
+        status: 'throttled',
+        reason: `Monthly WhatsApp send limit reached (${counted.length}/${policy.whatsappMaxPerWorkspacePerMonth}). Resets at 00:00 UTC on the first day of the month.`,
+      };
     }
     if (countedToday.length >= policy.whatsappMaxPerWorkspacePerDay) {
       return {
         allowed: false,
         status: 'throttled',
-        reason: `Daily WhatsApp workspace cap reached (${countedToday.length}/${policy.whatsappMaxPerWorkspacePerDay}).`,
+        reason: `Daily WhatsApp send limit reached (${countedToday.length}/${policy.whatsappMaxPerWorkspacePerDay}). Resets at 00:00 UTC.`,
       };
     }
     if (recipToday.length >= policy.whatsappMaxPerRecipientPerDay) {
@@ -317,6 +330,7 @@ async function enqueueNotificationLog(
     html?: string;
     text: string;
     publicUrl: string;
+    whatsappVariables?: Record<string, string | number | null>;
     policy?: NotificationPolicyDto;
   },
 ): Promise<boolean> {
@@ -373,6 +387,7 @@ async function enqueueNotificationLog(
               toPhone: params.recipient,
               fallbackText: params.text,
               ctaUrl: params.publicUrl,
+              whatsappVariables: params.whatsappVariables,
             },
       metadataJson: { eventType: params.eventType, automated: true },
     })
@@ -500,6 +515,17 @@ export async function processOverdueInvoicesJob(
         subject: `invoice.overdue`,
         text,
         publicUrl,
+        whatsappVariables: {
+          customer_name: recipient.companyName,
+          contact_name: recipient.contactName,
+          document_number: row.invoiceNumber,
+          amount_formatted: formatMoney(row.totalMinor, row.currency),
+          balance_due_formatted: amountFmt,
+          issue_date: row.issueDate,
+          due_date: row.dueDate,
+          public_url: publicUrl,
+          days_overdue: daysOverdue,
+        },
         policy,
       });
       if (ok) notificationsQueued += 1;
@@ -529,151 +555,179 @@ export async function processRecurringScanJob(
   let completedSchedules = 0;
   let notificationsQueued = 0;
 
-  for (const rec of due) {
-    const recipient = await resolveCustomerRecipient(db, rec.workspaceId, rec.customerId);
-    const wsTaxRates = await db.select().from(taxRates).where(eq(taxRates.workspaceId, rec.workspaceId));
-    const taxMap = new Map(wsTaxRates.map(t => [t.id, t]));
+  for (const candidate of due) {
+    const result = await db.transaction(async tx => {
+      const [rec] = await tx
+        .select()
+        .from(recurringInvoices)
+        .where(
+          and(
+            eq(recurringInvoices.id, candidate.id),
+            eq(recurringInvoices.workspaceId, candidate.workspaceId),
+            eq(recurringInvoices.status, 'active'),
+            eq(recurringInvoices.nextRunDate, candidate.nextRunDate),
+          ),
+        )
+        .for('update', { skipLocked: true });
+      if (!rec || (rec.endDate && rec.nextRunDate > rec.endDate) || (rec.maxOccurrences != null && rec.occurrencesGenerated >= rec.maxOccurrences)) return null;
+      const recipient = await resolveCustomerRecipient(tx, rec.workspaceId, rec.customerId);
+      const wsTaxRates = await tx.select().from(taxRates).where(eq(taxRates.workspaceId, rec.workspaceId));
+      const taxMap = new Map(wsTaxRates.map(t => [t.id, t]));
 
-    const freq = (rec.frequency as RecurringFrequency) || 'monthly';
-    const interval = rec.intervalCount ?? 1;
-    const rawItemsRaw: DocumentLineItemInput[] = Array.isArray(rec.itemsJson) ? rec.itemsJson : [];
-    const rawItems: DocumentLineItemInput[] = rawItemsRaw.map(item => ({
-      ...item,
-      name: expandRecurringPlaceholders(item.name, rec.nextRunDate, freq, interval),
-      description: expandRecurringPlaceholders(item.description ?? '', rec.nextRunDate, freq, interval),
-    }));
-    const expandedNotes = expandRecurringPlaceholders(rec.notes || '', rec.nextRunDate, freq, interval);
-    const expandedTerms = expandRecurringPlaceholders(rec.terms || '', rec.nextRunDate, freq, interval);
-    const calcInputItems = rawItems.map(item => ({
-      quantity: item.quantity,
-      unitPriceMinor: item.unitPriceMinor,
-      discountBps: item.discountBps ?? 0,
-      isSelected: item.isSelected ?? true,
-      taxes: (item.taxRateIds ?? [])
-        .map(id => taxMap.get(id))
-        .filter((t): t is NonNullable<typeof t> => Boolean(t))
-        .map(t => ({
-          id: t.id,
-          name: t.name,
-          rateBps: t.rateBps,
-          isCompound: t.taxType === 'compound',
-          isWithholding: t.taxType === 'withholding',
-        })),
-    }));
+      const freq = (rec.frequency as RecurringFrequency) || 'monthly';
+      const interval = rec.intervalCount ?? 1;
+      const rawItemsRaw: DocumentLineItemInput[] = Array.isArray(rec.itemsJson) ? rec.itemsJson : [];
+      const rawItems: DocumentLineItemInput[] = rawItemsRaw.map(item => ({
+        ...item,
+        name: expandRecurringPlaceholders(item.name, rec.nextRunDate, freq, interval),
+        description: expandRecurringPlaceholders(item.description ?? '', rec.nextRunDate, freq, interval),
+      }));
+      const expandedNotes = expandRecurringPlaceholders(rec.notes || '', rec.nextRunDate, freq, interval);
+      const expandedTerms = expandRecurringPlaceholders(rec.terms || '', rec.nextRunDate, freq, interval);
+      const calcInputItems = rawItems.map(item => ({
+        itemType: item.itemType,
+        quantity: item.quantity,
+        unitPriceMinor: item.unitPriceMinor,
+        discountBps: item.discountBps ?? 0,
+        isSelected: item.isSelected ?? true,
+        taxes: (item.taxRateIds ?? [])
+          .map(id => taxMap.get(id))
+          .filter((t): t is NonNullable<typeof t> => Boolean(t))
+          .map(t => ({
+            id: t.id,
+            name: t.name,
+            rateBps: t.rateBps,
+            isCompound: t.taxType === 'compound',
+            isWithholding: t.taxType === 'withholding',
+          })),
+      }));
 
-    const totals = computeDocumentTotals({
-      items: calcInputItems,
-      discountType: (rec.discountType as 'none' | 'percent' | 'fixed') ?? 'none',
-      discountValue: rec.discountValue ?? 0,
-      discountTiming: (rec.discountTiming as 'before_tax' | 'after_tax') ?? 'before_tax',
-      adjustmentMinor: rec.adjustmentMinor ?? 0,
+      const totals = computeDocumentTotals({
+        items: calcInputItems,
+        discountType: (rec.discountType as 'none' | 'percent' | 'fixed') ?? 'none',
+        discountValue: rec.discountValue ?? 0,
+        discountTiming: (rec.discountTiming as 'before_tax' | 'after_tax') ?? 'before_tax',
+        adjustmentMinor: rec.adjustmentMinor ?? 0,
+      });
+
+      const issueDate = rec.nextRunDate;
+      const invoiceNumber = await allocateInvoiceNumberInWorker(tx, rec.workspaceId, recipient.code, issueDate);
+      const [currencyConfig] = await tx
+        .select({ exchangeRateMicros: workspaceCurrencies.exchangeRateMicros })
+        .from(workspaceCurrencies)
+        .where(and(eq(workspaceCurrencies.workspaceId, rec.workspaceId), eq(workspaceCurrencies.code, rec.currency)))
+        .limit(1);
+      const publicToken = randomBytes(24).toString('base64url');
+      const dueDate = addDays(issueDate, rec.dueDays ?? 14);
+      const now = new Date();
+      const initialStatus = rec.autoSend ? 'sent' : 'draft';
+
+      const [createdInvoice] = await tx
+        .insert(invoices)
+        .values({
+          workspaceId: rec.workspaceId,
+          customerId: rec.customerId,
+          projectId: rec.projectId ?? null,
+          invoiceNumber,
+          publicToken,
+          status: initialStatus,
+          issueDate,
+          dueDate,
+          currency: rec.currency,
+          exchangeRateMicros: currencyConfig?.exchangeRateMicros ?? 1_000_000,
+          subtotalMinor: totals.subtotalMinor,
+          discountType: rec.discountType,
+          discountValue: rec.discountValue,
+          discountTiming: rec.discountTiming,
+          discountMinor: totals.discountMinor,
+          taxTotalMinor: totals.taxTotalMinor,
+          adjustmentMinor: totals.adjustmentMinor,
+          totalMinor: totals.totalMinor,
+          amountPaidMinor: 0,
+          creditsAppliedMinor: 0,
+          balanceDueMinor: totals.totalMinor,
+          taxBreakdownJson: totals.taxBreakdown,
+          notes: expandedNotes,
+          terms: expandedTerms,
+          templateKey: rec.templateKey,
+          recurringScheduleId: rec.id,
+          sentAt: rec.autoSend ? now : null,
+          createdById: rec.createdById ?? null,
+        })
+        .returning();
+
+      if (!createdInvoice) throw new Error('Failed to generate recurring invoice');
+      if (rawItems.length > 0) {
+        await tx.insert(documentLineItems).values(
+          rawItems.map((item, idx) => {
+            const lineNet = totals.lineTotalsMinor[idx] ?? Math.round(item.quantity * item.unitPriceMinor);
+            const lineTax = totals.lineTaxTotalsMinor[idx] ?? 0;
+            const appliedTaxes = (item.taxRateIds ?? [])
+              .map(id => taxMap.get(id))
+              .filter((t): t is NonNullable<typeof t> => Boolean(t))
+              .map(t => ({
+                id: t.id,
+                name: t.name,
+                rateBps: t.rateBps,
+                isCompound: t.taxType === 'compound',
+                isWithholding: t.taxType === 'withholding',
+              }));
+            return {
+              workspaceId: rec.workspaceId,
+              documentType: 'invoice',
+              documentId: createdInvoice.id,
+              catalogItemId: item.catalogItemId ?? null,
+              itemType: item.itemType ?? 'item',
+              sortOrder: idx,
+              name: item.name,
+              description: item.description ?? '',
+              quantity: item.quantity,
+              unit: item.unit ?? 'unit',
+              unitPriceMinor: item.unitPriceMinor,
+              discountBps: item.discountBps ?? 0,
+              taxRateIdsJson: item.taxRateIds ?? [],
+              taxesJson: appliedTaxes,
+              lineSubtotalMinor: lineNet,
+              lineTaxMinor: lineTax,
+              lineTotalMinor: lineNet + lineTax,
+              isOptional: item.isOptional ?? false,
+              isSelected: item.isSelected ?? true,
+            };
+          }),
+        );
+      }
+
+      const nextOccurrences = rec.occurrencesGenerated + 1;
+      const nextRunDate = advanceDate(rec.nextRunDate, rec.frequency as RecurringFrequency, rec.intervalCount);
+      const reachedMax = Boolean(rec.maxOccurrences && nextOccurrences >= rec.maxOccurrences);
+      const passedEnd = Boolean(rec.endDate && nextRunDate > rec.endDate);
+      const nextStatus = reachedMax || passedEnd ? 'completed' : 'active';
+
+      await tx
+        .update(recurringInvoices)
+        .set({
+          occurrencesGenerated: nextOccurrences,
+          nextRunDate,
+          status: nextStatus,
+          lastGeneratedInvoiceId: createdInvoice.id,
+          lastRunAt: now,
+          updatedAt: now,
+        })
+        .where(eq(recurringInvoices.id, rec.id));
+
+      return { rec, recipient, createdInvoice, dueDate, nextStatus };
     });
-
-    const invoiceNumber = await allocateInvoiceNumberInWorker(db, rec.workspaceId, recipient.code);
-    const publicToken = randomBytes(24).toString('base64url');
-    const issueDate = today;
-    const dueDate = addDays(issueDate, rec.dueDays ?? 14);
-    const now = new Date();
-    const initialStatus = rec.autoSend ? 'sent' : 'draft';
-
-    const [createdInvoice] = await db
-      .insert(invoices)
-      .values({
-        workspaceId: rec.workspaceId,
-        customerId: rec.customerId,
-        projectId: rec.projectId ?? null,
-        invoiceNumber,
-        publicToken,
-        status: initialStatus,
-        issueDate,
-        dueDate,
-        currency: rec.currency,
-        subtotalMinor: totals.subtotalMinor,
-        discountType: rec.discountType,
-        discountValue: rec.discountValue,
-        discountTiming: rec.discountTiming,
-        discountMinor: totals.discountMinor,
-        taxTotalMinor: totals.taxTotalMinor,
-        adjustmentMinor: totals.adjustmentMinor,
-        totalMinor: totals.totalMinor,
-        amountPaidMinor: 0,
-        creditsAppliedMinor: 0,
-        balanceDueMinor: totals.totalMinor,
-        taxBreakdownJson: totals.taxBreakdown,
-        notes: expandedNotes,
-        terms: expandedTerms,
-        templateKey: rec.templateKey,
-        recurringScheduleId: rec.id,
-        sentAt: rec.autoSend ? now : null,
-        createdById: rec.createdById ?? null,
-      })
-      .returning();
-
-    if (createdInvoice && rawItems.length > 0) {
-      await db.insert(documentLineItems).values(
-        rawItems.map((item, idx) => {
-          const lineNet = totals.lineTotalsMinor[idx] ?? Math.round(item.quantity * item.unitPriceMinor);
-          const lineTax = totals.lineTaxTotalsMinor[idx] ?? 0;
-          const appliedTaxes = (item.taxRateIds ?? [])
-            .map(id => taxMap.get(id))
-            .filter((t): t is NonNullable<typeof t> => Boolean(t))
-            .map(t => ({
-              id: t.id,
-              name: t.name,
-              rateBps: t.rateBps,
-              isCompound: t.taxType === 'compound',
-              isWithholding: t.taxType === 'withholding',
-            }));
-          return {
-            workspaceId: rec.workspaceId,
-            documentType: 'invoice',
-            documentId: createdInvoice.id,
-            catalogItemId: item.catalogItemId ?? null,
-            sortOrder: idx,
-            name: item.name,
-            description: item.description ?? '',
-            quantity: item.quantity,
-            unit: item.unit ?? 'unit',
-            unitPriceMinor: item.unitPriceMinor,
-            discountBps: item.discountBps ?? 0,
-            taxRateIdsJson: item.taxRateIds ?? [],
-            taxesJson: appliedTaxes,
-            lineSubtotalMinor: lineNet,
-            lineTaxMinor: lineTax,
-            lineTotalMinor: lineNet + lineTax,
-            isOptional: item.isOptional ?? false,
-            isSelected: item.isSelected ?? true,
-          };
-        }),
-      );
-    }
-
-    const nextOccurrences = rec.occurrencesGenerated + 1;
-    const nextRunDate = advanceDate(rec.nextRunDate, rec.frequency as RecurringFrequency, rec.intervalCount);
-    const reachedMax = Boolean(rec.maxOccurrences && nextOccurrences >= rec.maxOccurrences);
-    const passedEnd = Boolean(rec.endDate && nextRunDate > rec.endDate);
-    const nextStatus = reachedMax || passedEnd ? 'completed' : 'active';
-
-    await db
-      .update(recurringInvoices)
-      .set({
-        occurrencesGenerated: nextOccurrences,
-        nextRunDate,
-        status: nextStatus,
-        lastGeneratedInvoiceId: createdInvoice?.id ?? rec.lastGeneratedInvoiceId,
-        lastRunAt: now,
-        updatedAt: now,
-      })
-      .where(eq(recurringInvoices.id, rec.id));
-
+    if (!result) continue;
+    const { rec, recipient, createdInvoice, dueDate, nextStatus } = result;
     invoicesGenerated += 1;
     if (nextStatus === 'completed') completedSchedules += 1;
 
-    if (rec.autoSend && createdInvoice) {
+    if (rec.autoSend) {
+      const policy = await loadWorkspaceNotificationPolicy(db, rec.workspaceId);
       const publicUrl = `${appUrl.replace(/\/+$/, '')}/p/invoice/${createdInvoice.publicToken}`;
       const amountFmt = formatMoney(createdInvoice.totalMinor, createdInvoice.currency);
       const text = `Hi ${recipient.contactName}, your recurring invoice ${createdInvoice.invoiceNumber} (${amountFmt}) is ready. Due ${dueDate}. View & pay: ${publicUrl}`;
-      if (recipient.email) {
+      if (recipient.email && (!policy.respectContactOptIn || recipient.emailOptIn)) {
         const subject = `Invoice ${createdInvoice.invoiceNumber} (${amountFmt}) — ${rec.title}`;
         const bodyHtml = `<p style="margin:0 0 16px;">Hi ${escapeWorkerHtml(recipient.contactName)},</p><p style="margin:0 0 16px;">Your recurring invoice <strong>${escapeWorkerHtml(createdInvoice.invoiceNumber)}</strong> for <strong>${escapeWorkerHtml(amountFmt)}</strong> has been generated (due ${escapeWorkerHtml(dueDate)}).</p><p style="margin:22px 0 6px;"><a href="${escapeWorkerHtml(publicUrl)}" style="display:inline-block;padding:10px 20px;background:#4b5bd6;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:500;font-size:14px;">View &amp; pay invoice</a></p>`;
         const ok = await enqueueNotificationLog(db, queues, {
@@ -689,10 +743,11 @@ export async function processRecurringScanJob(
           html: await wrapWorkerEmail(db, rec.workspaceId, appUrl, { subject, bodyHtml, preheader: text.slice(0, 140) }),
           text,
           publicUrl,
+          policy,
         });
         if (ok) notificationsQueued += 1;
       }
-      if (recipient.phone) {
+      if (recipient.phone && (!policy.respectContactOptIn || recipient.whatsappOptIn)) {
         const ok = await enqueueNotificationLog(db, queues, {
           workspaceId: rec.workspaceId,
           customerId: rec.customerId,
@@ -705,6 +760,18 @@ export async function processRecurringScanJob(
           subject: 'invoice.sent',
           text,
           publicUrl,
+          policy,
+          whatsappVariables: {
+            customer_name: recipient.companyName,
+            contact_name: recipient.contactName,
+            document_number: createdInvoice.invoiceNumber,
+            document_title: rec.title,
+            amount_formatted: amountFmt,
+            balance_due_formatted: amountFmt,
+            issue_date: createdInvoice.issueDate,
+            due_date: createdInvoice.dueDate,
+            public_url: publicUrl,
+          },
         });
         if (ok) notificationsQueued += 1;
       }
@@ -955,21 +1022,46 @@ export async function processEmailNotificationJob(
   encryptionKey: string,
   fetchImpl: typeof fetch = fetch,
   smtpSender: WorkerSmtpSender = defaultSmtpSender,
+  retry = false,
 ): Promise<{ status: string; providerMessageId?: string | null; error?: string }> {
   const [log] = await db
     .select()
     .from(notificationDeliveryLogs)
     .where(and(eq(notificationDeliveryLogs.workspaceId, data.workspaceId), eq(notificationDeliveryLogs.id, data.logId)))
     .limit(1);
-  if (!log) return { status: 'not_found' };
+  if (!log || log.channel !== 'email') return { status: 'not_found' };
+  const scoped = and(eq(notificationDeliveryLogs.workspaceId, data.workspaceId), eq(notificationDeliveryLogs.id, data.logId));
+  const expected = and(scoped, eq(notificationDeliveryLogs.status, log.status), eq(notificationDeliveryLogs.attempts, log.attempts));
+  if (log.status === 'sending' && Date.now() - log.updatedAt.getTime() > 120_000) {
+    const [updated] = await db
+      .update(notificationDeliveryLogs)
+      .set({
+        status: 'uncertain',
+        errorMessage: 'The previous send ended without a recorded result. Check the provider before sending again.',
+        updatedAt: new Date(),
+      })
+      .where(expected)
+      .returning();
+    if (updated) return { status: updated.status, providerMessageId: updated.providerMessageId };
+  }
+  if (retry ? log.status !== 'failed' || log.providerMessageId || log.attempts >= log.maxAttempts : log.status !== 'queued') {
+    return { status: log.status, providerMessageId: log.providerMessageId };
+  }
 
   const [cfg] = await db.select().from(emailProviderConfigs).where(eq(emailProviderConfigs.workspaceId, data.workspaceId)).limit(1);
   const attempts = log.attempts + 1;
+  const [claimed] = await db
+    .update(notificationDeliveryLogs)
+    .set({ status: 'sending', attempts, errorMessage: null, failedAt: null, updatedAt: new Date() })
+    .where(expected)
+    .returning();
+  if (!claimed) return { status: 'already_claimed' };
+  const sending = and(scoped, eq(notificationDeliveryLogs.status, 'sending'), eq(notificationDeliveryLogs.attempts, attempts));
   if (!cfg || !cfg.enabled) {
     await db
       .update(notificationDeliveryLogs)
       .set({ status: 'failed', attempts, errorMessage: 'Email provider is not enabled', failedAt: new Date(), updatedAt: new Date() })
-      .where(eq(notificationDeliveryLogs.id, log.id));
+      .where(sending);
     return { status: 'failed', error: 'Email provider is not enabled' };
   }
 
@@ -990,8 +1082,8 @@ export async function processEmailNotificationJob(
 
   const cleanStrip = (v: string) => v.replace(/[\r\n\0]+/g, ' ').trim();
 
+  let providerMessageId = '';
   try {
-    let providerMessageId = '';
     const recipient = cleanStrip(payload.to || log.recipient);
     const ccList = Array.isArray(payload.cc) ? payload.cc.map(cleanStrip).filter(Boolean) : [];
     const bccList = Array.isArray(payload.bcc) ? payload.bcc.map(cleanStrip).filter(Boolean) : [];
@@ -1129,122 +1221,40 @@ export async function processEmailNotificationJob(
     } else {
       throw new Error(`Unsupported email provider configured: ${String(cfg.provider)}`);
     }
-
-    await db
-      .update(notificationDeliveryLogs)
-      .set({
-        status: 'sent',
-        provider: cfg.provider,
-        providerMessageId,
-        attempts,
-        errorMessage: null,
-        sentAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(notificationDeliveryLogs.id, log.id));
-    return { status: 'sent', providerMessageId };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     await db
       .update(notificationDeliveryLogs)
       .set({ status: 'failed', attempts, errorMessage: msg, failedAt: new Date(), updatedAt: new Date() })
-      .where(eq(notificationDeliveryLogs.id, log.id));
-    throw err;
+      .where(sending);
+    return { status: 'failed', error: msg };
   }
+  await db
+    .update(notificationDeliveryLogs)
+    .set({ status: 'sent', provider: cfg.provider, providerMessageId, sentAt: new Date(), updatedAt: new Date() })
+    .where(sending);
+  return { status: 'sent', providerMessageId };
 }
 
 export async function processWhatsappNotificationJob(
-  db: DbClient,
   data: NotificationJobData,
+  internalApiUrl: string,
   encryptionKey: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ status: string; providerMessageId?: string | null; error?: string }> {
-  const [log] = await db
-    .select()
-    .from(notificationDeliveryLogs)
-    .where(and(eq(notificationDeliveryLogs.workspaceId, data.workspaceId), eq(notificationDeliveryLogs.id, data.logId)))
-    .limit(1);
-  if (!log) return { status: 'not_found' };
-
-  const [cfg] = await db.select().from(whatsappConfigs).where(eq(whatsappConfigs.workspaceId, data.workspaceId)).limit(1);
-  const attempts = log.attempts + 1;
-  if (!cfg || !cfg.enabled) {
-    await db
-      .update(notificationDeliveryLogs)
-      .set({ status: 'failed', attempts, errorMessage: 'Meta WhatsApp Cloud API is not enabled', failedAt: new Date(), updatedAt: new Date() })
-      .where(eq(notificationDeliveryLogs.id, log.id));
-    return { status: 'failed', error: 'Meta WhatsApp Cloud API is not enabled' };
-  }
-
-  const accessToken = decryptSecretWorker(cfg.accessTokenEnc, encryptionKey);
-  const payload = (log.payloadJson ?? {}) as {
-    toPhone?: string;
-    templateName?: string;
-    languageCode?: string;
-    bodyParams?: string[];
-    ctaUrl?: string;
-    fallbackText?: string;
-  };
-
-  try {
-    const to = (payload.toPhone || log.recipient).replace(/[^\d]/g, '');
-    const version = cfg.apiVersion || 'v21.0';
-    const url = `https://graph.facebook.com/${version}/${encodeURIComponent(cfg.phoneNumberId)}/messages`;
-    const body = payload.templateName
-      ? {
-          messaging_product: 'whatsapp',
-          recipient_type: 'individual',
-          to,
-          type: 'template',
-          template: {
-            name: payload.templateName,
-            language: { code: payload.languageCode || cfg.defaultLanguage || 'en_US' },
-            components: [
-              ...(payload.bodyParams?.length ? [{ type: 'body', parameters: payload.bodyParams.map(text => ({ type: 'text', text })) }] : []),
-              ...(payload.ctaUrl
-                ? [
-                    {
-                      type: 'button',
-                      sub_type: 'url',
-                      index: '0',
-                      parameters: [{ type: 'text', text: payload.ctaUrl.replace(/^https?:\/\/[^/]+/, '') || payload.ctaUrl }],
-                    },
-                  ]
-                : []),
-            ],
-          },
-        }
-      : {
-          messaging_product: 'whatsapp',
-          recipient_type: 'individual',
-          to,
-          type: 'text',
-          text: { preview_url: Boolean(payload.ctaUrl), body: payload.fallbackText || log.bodyPreview },
-        };
-
-    const res = await fetchImpl(url, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000),
-    });
-    const json = (await res.json().catch(() => ({}))) as { messages?: Array<{ id?: string }>; error?: { message?: string } };
-    if (!res.ok) throw new Error(json.error?.message || `Meta WhatsApp HTTP ${res.status}`);
-    const providerMessageId = json.messages?.[0]?.id || `wamid_${Date.now()}`;
-
-    await db
-      .update(notificationDeliveryLogs)
-      .set({ status: 'sent', provider: 'meta_whatsapp', providerMessageId, attempts, errorMessage: null, sentAt: new Date(), updatedAt: new Date() })
-      .where(eq(notificationDeliveryLogs.id, log.id));
-    return { status: 'sent', providerMessageId };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    await db
-      .update(notificationDeliveryLogs)
-      .set({ status: 'failed', attempts, errorMessage: msg, failedAt: new Date(), updatedAt: new Date() })
-      .where(eq(notificationDeliveryLogs.id, log.id));
-    throw err;
-  }
+): Promise<{ status: string; providerMessageId?: string | null }> {
+  const body = JSON.stringify({ workspaceId: data.workspaceId, logId: data.logId });
+  const timestamp = String(Date.now());
+  const signature = createHmac('sha256', encryptionKey).update(`whatsapp-delivery:${timestamp}:${body}`).digest('hex');
+  const response = await fetchImpl(`${internalApiUrl.replace(/\/+$/, '')}/api/v1/auth/internal/notifications/whatsapp/send`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-crm-worker-ts': timestamp, 'x-crm-worker-sig': signature },
+    body,
+    redirect: 'error',
+    signal: AbortSignal.timeout(90_000),
+  });
+  if (response.status === 404) return { status: 'not_found' };
+  if (!response.ok) throw new Error(`WhatsApp delivery request failed (HTTP ${response.status}).`);
+  return (await response.json()) as { status: string; providerMessageId?: string | null };
 }
 
 export interface WebhookDeliveryJobData {
@@ -1262,6 +1272,36 @@ export interface PerfexMigrationWorkerJobData {
   tablePrefix?: string;
   fileName?: string | null;
   uploadsZipBase64?: string | null;
+}
+
+async function enqueuePendingEmailTicketWebhooks(db: DbClient, queue: Queue) {
+  const prefixMatches = sql<boolean>`starts_with(${webhookDeliveries.eventId}, ${EMAIL_TICKET_CREATED_EVENT_PREFIX})`;
+  const due = await db
+    .select({ workspaceId: webhookDeliveries.workspaceId, deliveryId: webhookDeliveries.id, attempts: webhookDeliveries.attempts })
+    .from(webhookDeliveries)
+    .innerJoin(webhookEndpoints, and(eq(webhookEndpoints.id, webhookDeliveries.endpointId), eq(webhookEndpoints.workspaceId, webhookDeliveries.workspaceId)))
+    .where(
+      and(
+        prefixMatches,
+        eq(webhookEndpoints.isActive, true),
+        inArray(webhookDeliveries.status, ['pending', 'failed']),
+        lte(webhookDeliveries.nextRetryAt, new Date()),
+        lt(webhookDeliveries.attempts, webhookDeliveries.maxAttempts),
+      ),
+    )
+    .orderBy(asc(webhookDeliveries.nextRetryAt))
+    .limit(100);
+
+  if (due.length) {
+    await queue.addBulk(
+      due.map(({ workspaceId, deliveryId, attempts }) => ({
+        name: 'webhooks:deliver',
+        data: { workspaceId, deliveryId },
+        opts: { jobId: `email-ticket-webhook-${deliveryId}-${attempts}`, removeOnComplete: true, removeOnFail: true },
+      })),
+    );
+  }
+  return due.length;
 }
 
 export async function processOutgoingWebhookJob(
@@ -1284,13 +1324,32 @@ export async function processOutgoingWebhookJob(
     .limit(1);
   if (!ep || !ep.isActive) return { status: 'endpoint_inactive' };
 
-  const secret = decryptSecretWorker(ep.secretEnc, encryptionKey);
-  const timestamp = String(Math.floor(Date.now() / 1000));
-  const rawBody = JSON.stringify(delivery.payloadJson);
-  const signature = `sha256=${createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')}`;
+  if (delivery.eventId.startsWith(EMAIL_TICKET_CREATED_EVENT_PREFIX)) {
+    const now = new Date();
+    const [claimed] = await db
+      .update(webhookDeliveries)
+      .set({ nextRetryAt: new Date(now.getTime() + 120_000) })
+      .where(
+        and(
+          eq(webhookDeliveries.id, delivery.id),
+          eq(webhookDeliveries.workspaceId, data.workspaceId),
+          eq(webhookDeliveries.attempts, delivery.attempts),
+          lt(webhookDeliveries.attempts, webhookDeliveries.maxAttempts),
+          inArray(webhookDeliveries.status, ['pending', 'failed']),
+          lte(webhookDeliveries.nextRetryAt, now),
+        ),
+      )
+      .returning({ id: webhookDeliveries.id });
+    if (!claimed) return { status: 'not_due' };
+  }
+
   const attempts = delivery.attempts + 1;
 
   try {
+    const secret = decryptSecretWorker(ep.secretEnc, encryptionKey);
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const rawBody = JSON.stringify(delivery.payloadJson);
+    const signature = `sha256=${createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')}`;
     await assertSafeWorkerWebhookUrl(ep.url, fetchImpl === fetch);
 
     const res = await fetchImpl(ep.url, {
@@ -1442,6 +1501,11 @@ export function startWorkers() {
   const helpdeskQueue = new Queue(QUEUE_NAMES.HELPDESK, { connection: connectionOptions });
   const emailQueue = new Queue(QUEUE_NAMES.EMAIL, { connection: connectionOptions });
   const whatsappQueue = new Queue(QUEUE_NAMES.WHATSAPP, { connection: connectionOptions });
+  const webhookQueue = new Queue(QUEUE_NAMES.WEBHOOKS, { connection: connectionOptions });
+  const realtimePublisher = new Redis(redisUrl, { maxRetriesPerRequest: 1, enableOfflineQueue: false });
+  realtimePublisher.on('error', () => {
+    // Ticket counts are reconciled when clients reconnect.
+  });
 
   const queueHooks: NotificationQueueHooks = {
     async enqueueEmail(workspaceId, logId) {
@@ -1460,6 +1524,7 @@ export function startWorkers() {
   void billingQueue.upsertJobScheduler('daily-log-retention', { pattern: '15 3 * * *' }, { name: 'logs:run-retention', data: {} });
   void billingQueue.upsertJobScheduler('dispatch-scheduled-campaigns', { pattern: '* * * * *' }, { name: 'campaigns:dispatch-scheduled', data: {} });
   void helpdeskQueue.upsertJobScheduler('poll-imap-inboxes', { pattern: '*/5 * * * *' }, { name: 'helpdesk:poll-imap', data: {} });
+  void webhookQueue.upsertJobScheduler('dispatch-email-ticket-webhooks', { pattern: '* * * * *' }, { name: 'webhooks:dispatch-email-tickets', data: {} });
 
   async function handleJob(queueName: string, job: Job): Promise<unknown> {
     console.log(`[crm-studio/worker] Processing ${queueName}:${job.name} (id=${job.id})`);
@@ -1526,6 +1591,25 @@ export function startWorkers() {
         undefined,
         data.workspaceId || data.departmentId ? { workspaceId: data.workspaceId, departmentId: data.departmentId } : undefined,
       );
+      if (res.checkedWorkspaceIds.length > 0) {
+        await Promise.allSettled(
+          res.checkedWorkspaceIds.map(workspaceId =>
+            realtimePublisher.publish(
+              `${REALTIME_REDIS_CHANNEL_PREFIX}${workspaceId}`,
+              JSON.stringify({
+                id: `evt_${randomUUID()}`,
+                workspaceId,
+                channel: 'helpdesk',
+                action: 'inboxes_checked',
+                actorId: null,
+                path: '/api/v1/tickets',
+                timestamp: new Date().toISOString(),
+              }),
+            ),
+          ),
+        );
+        if (res.ticketsCreated > 0) await enqueuePendingEmailTicketWebhooks(db, webhookQueue).catch(() => undefined);
+      }
       return { processedAt: new Date().toISOString(), ...res };
     }
 
@@ -1535,13 +1619,17 @@ export function startWorkers() {
     }
 
     if (queueName === QUEUE_NAMES.EMAIL && (job.name === 'email:send' || job.name === 'email:retry')) {
-      const res = await processEmailNotificationJob(db, job.data as NotificationJobData, encryptionKey);
+      const res = await processEmailNotificationJob(db, job.data as NotificationJobData, encryptionKey, fetch, defaultSmtpSender, job.name === 'email:retry');
       return { processedAt: new Date().toISOString(), ...res };
     }
 
     if (queueName === QUEUE_NAMES.WHATSAPP && (job.name === 'whatsapp:send' || job.name === 'whatsapp:retry')) {
-      const res = await processWhatsappNotificationJob(db, job.data as NotificationJobData, encryptionKey);
+      const res = await processWhatsappNotificationJob(job.data as NotificationJobData, internalApiUrl, encryptionKey);
       return { processedAt: new Date().toISOString(), ...res };
+    }
+
+    if (queueName === QUEUE_NAMES.WEBHOOKS && job.name === 'webhooks:dispatch-email-tickets') {
+      return { queued: await enqueuePendingEmailTicketWebhooks(db, webhookQueue) };
     }
 
     if (queueName === QUEUE_NAMES.WEBHOOKS && (job.name === 'webhooks:deliver' || job.name === 'webhooks:retry')) {
@@ -1573,7 +1661,8 @@ export function startWorkers() {
   async function shutdown(signal: string) {
     console.log(`[crm-studio/worker] Received ${signal}, closing workers...`);
     await Promise.all(workers.map(w => w.close()));
-    await Promise.all([billingQueue.close(), helpdeskQueue.close(), emailQueue.close(), whatsappQueue.close()]);
+    await Promise.all([billingQueue.close(), helpdeskQueue.close(), emailQueue.close(), whatsappQueue.close(), webhookQueue.close()]);
+    realtimePublisher.disconnect();
     await queryClient.end({ timeout: 5 });
     process.exit(0);
   }

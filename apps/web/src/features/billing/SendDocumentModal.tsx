@@ -193,32 +193,17 @@ export function SendDocumentModal({
               <div className="grid2" style={{ gap: 10 }}>
                 <div className="field">
                   <label className="label">CC (comma-separated)</label>
-                  <input
-                    className="input"
-                    placeholder="accounts@client.com, cfo@client.com"
-                    value={ccText}
-                    onChange={e => setCcText(e.target.value)}
-                  />
+                  <input className="input" placeholder="accounts@client.com, cfo@client.com" value={ccText} onChange={e => setCcText(e.target.value)} />
                 </div>
                 <div className="field">
                   <label className="label">BCC (comma-separated)</label>
-                  <input
-                    className="input"
-                    placeholder="archive@yourcompany.com"
-                    value={bccText}
-                    onChange={e => setBccText(e.target.value)}
-                  />
+                  <input className="input" placeholder="archive@yourcompany.com" value={bccText} onChange={e => setBccText(e.target.value)} />
                 </div>
               </div>
 
               <div className="field">
                 <label className="label">Subject</label>
-                <input
-                  className="input"
-                  value={subject}
-                  onChange={e => setSubject(e.target.value)}
-                  maxLength={200}
-                />
+                <input className="input" value={subject} onChange={e => setSubject(e.target.value)} maxLength={200} />
               </div>
             </>
           )}
@@ -242,9 +227,7 @@ export function SendDocumentModal({
           </div>
 
           {formError && (
-            <div style={{ padding: '8px 10px', borderRadius: 7, background: 'rgba(220,38,38,0.1)', color: 'var(--red)', fontSize: 12.5 }}>
-              {formError}
-            </div>
+            <div style={{ padding: '8px 10px', borderRadius: 7, background: 'rgba(220,38,38,0.1)', color: 'var(--red)', fontSize: 12.5 }}>{formError}</div>
           )}
         </div>
 
@@ -254,12 +237,7 @@ export function SendDocumentModal({
               <Eye size={13} /> Preview PDF
             </button>
           ) : (
-            <a
-              href={`/api/v1/billing/documents/${docType}/${docId}/html`}
-              target="_blank"
-              rel="noreferrer"
-              className="btn btn-secondary btn-sm"
-            >
+            <a href={`/api/v1/billing/documents/${docType}/${docId}/html`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
               <Eye size={13} /> Preview Document
             </a>
           )}

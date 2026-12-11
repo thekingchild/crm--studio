@@ -46,7 +46,10 @@ export class PortalService {
   ) {}
 
   private extractContactPrefs(customFields: Record<string, unknown> | undefined, contactId: string): ClientPortalPreferencesDto {
-    const bag = customFields && typeof customFields.__portalPrefs === 'object' && customFields.__portalPrefs ? (customFields.__portalPrefs as Record<string, unknown>) : {};
+    const bag =
+      customFields && typeof customFields.__portalPrefs === 'object' && customFields.__portalPrefs
+        ? (customFields.__portalPrefs as Record<string, unknown>)
+        : {};
     const raw = bag[contactId] && typeof bag[contactId] === 'object' ? (bag[contactId] as Record<string, unknown>) : undefined;
     return normalizeClientPortalPreferences(raw);
   }
@@ -484,9 +487,7 @@ export class PortalService {
       throw new EngagementError(400, 'NO_PORTAL_CONTACT', 'This customer has no contact with Client Portal access enabled.');
     }
     const target =
-      (opts?.contactId ? portalContacts.find(c => c.id === opts.contactId) : undefined) ??
-      portalContacts.find(c => c.isPrimary) ??
-      portalContacts[0]!;
+      (opts?.contactId ? portalContacts.find(c => c.id === opts.contactId) : undefined) ?? portalContacts.find(c => c.isPrimary) ?? portalContacts[0]!;
     return this.startImpersonation(workspaceId, target.id, staff, opts);
   }
 
@@ -558,8 +559,8 @@ export class PortalService {
       p => p.customerId === custId && !p.isArchived && normalizeProjectPortalVisibility(p.portalVisibility).visibleInPortal,
     );
     const clientProposals = proposals.filter(p => p.status !== 'draft');
-    const clientEstimates = estimates.filter(e => e.status !== 'draft');
-    const clientInvoices = invoices.filter(i => i.status !== 'draft');
+    const clientEstimates = estimates.filter(e => e.status !== 'draft').map(doc => ({ ...doc, internalNotes: '' }));
+    const clientInvoices = invoices.filter(i => i.status !== 'draft').map(doc => ({ ...doc, internalNotes: '' }));
     const clientContracts = contracts.filter(c => c.status !== 'draft');
 
     const unpaidInvoices = clientInvoices.filter(i => i.balanceDueMinor > 0 && i.status !== 'void');
@@ -647,9 +648,7 @@ export class PortalService {
           .flatMap(p => {
             const vis = normalizeProjectPortalVisibility(p.portalVisibility);
             if (!vis.showMilestones) return [];
-            return p.milestones
-              .filter(m => !m.completedAt)
-              .map(m => ({ id: m.id, projectId: p.id, projectName: p.name, name: m.name, dueDate: m.dueDate }));
+            return p.milestones.filter(m => !m.completedAt).map(m => ({ id: m.id, projectId: p.id, projectName: p.name, name: m.name, dueDate: m.dueDate }));
           })
           .sort((a, b) => (a.dueDate ?? '9999-12-31').localeCompare(b.dueDate ?? '9999-12-31'))
           .slice(0, 5)
@@ -880,7 +879,7 @@ export class PortalService {
   async listEstimates(session: PortalSessionPayload): Promise<EstimateDto[]> {
     this.assertPermission(session, 'estimates');
     const all = await this.billingStore.listEstimates(session.workspace.id, { customerId: session.customer.id });
-    return all.filter(e => e.status !== 'draft');
+    return all.filter(e => e.status !== 'draft').map(doc => ({ ...doc, internalNotes: '' }));
   }
 
   async listInvoicesAndPayments(session: PortalSessionPayload): Promise<{ invoices: InvoiceDto[]; payments: PaymentDto[] }> {
@@ -890,7 +889,7 @@ export class PortalService {
       this.paymentService.listPayments(session.workspace.id, { customerId: session.customer.id }),
     ]);
     return {
-      invoices: invoices.filter(i => i.status !== 'draft'),
+      invoices: invoices.filter(i => i.status !== 'draft').map(doc => ({ ...doc, internalNotes: '' })),
       payments,
     };
   }
@@ -919,9 +918,7 @@ export class PortalService {
     if (this.helpdeskStore) {
       return this.helpdeskStore.listPublicDepartments(session.workspace.id);
     }
-    return [
-      { id: 'general', name: 'General Support', description: 'General client questions', color: '#4b5bd6', isDefault: true },
-    ];
+    return [{ id: 'general', name: 'General Support', description: 'General client questions', color: '#4b5bd6', isDefault: true }];
   }
 
   async createTicket(

@@ -136,7 +136,13 @@ export const AUTOMATION_TRIGGER_FIELDS: Record<AutomationTrigger, AutomationTrig
     { field: 'email', label: 'Email Address', type: 'string', example: 'adaeze@lagosdesign.ng' },
     { field: 'source', label: 'Lead Source', type: 'string', description: 'e.g. website, referral, web_to_lead', example: 'website' },
     { field: 'stage', label: 'Pipeline Stage', type: 'string', example: 'New' },
-    { field: 'valueMinor', label: 'Estimated Value (minor units)', type: 'number', description: 'Amount in kobo/cents (100000 = 1,000.00)', example: '25000000' },
+    {
+      field: 'valueMinor',
+      label: 'Estimated Value (minor units)',
+      type: 'number',
+      description: 'Amount in kobo/cents (100000 = 1,000.00)',
+      example: '25000000',
+    },
     { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'NGN' },
   ],
   'lead.stage_changed': [
@@ -154,8 +160,27 @@ export const AUTOMATION_TRIGGER_FIELDS: Record<AutomationTrigger, AutomationTrig
   ],
   'customer.created': [
     { field: 'companyName', label: 'Company / Customer Name', type: 'string', example: 'Lagos Design Collective' },
-    { field: 'type', label: 'Customer Type', type: 'enum', options: [{ value: 'company', label: 'Company' }, { value: 'individual', label: 'Individual' }], example: 'company' },
-    { field: 'status', label: 'Customer Status', type: 'enum', options: [{ value: 'active', label: 'Active' }, { value: 'lead', label: 'Lead' }, { value: 'inactive', label: 'Inactive' }], example: 'active' },
+    {
+      field: 'type',
+      label: 'Customer Type',
+      type: 'enum',
+      options: [
+        { value: 'company', label: 'Company' },
+        { value: 'individual', label: 'Individual' },
+      ],
+      example: 'company',
+    },
+    {
+      field: 'status',
+      label: 'Customer Status',
+      type: 'enum',
+      options: [
+        { value: 'active', label: 'Active' },
+        { value: 'lead', label: 'Lead' },
+        { value: 'inactive', label: 'Inactive' },
+      ],
+      example: 'active',
+    },
     { field: 'currency', label: 'Default Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'NGN' },
     { field: 'email', label: 'Customer Email', type: 'string', example: 'finance@lagosdesign.ng' },
   ],
@@ -165,7 +190,18 @@ export const AUTOMATION_TRIGGER_FIELDS: Record<AutomationTrigger, AutomationTrig
     { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'NGN' },
     { field: 'totalMinor', label: 'Total Amount (minor units)', type: 'number', description: 'In kobo/cents (e.g. 100000 = 1,000.00)', example: '85000000' },
     { field: 'balanceDueMinor', label: 'Balance Due (minor units)', type: 'number', example: '85000000' },
-    { field: 'status', label: 'Invoice Status', type: 'enum', options: [{ value: 'draft', label: 'Draft' }, { value: 'sent', label: 'Sent' }, { value: 'overdue', label: 'Overdue' }, { value: 'paid', label: 'Paid' }], example: 'draft' },
+    {
+      field: 'status',
+      label: 'Invoice Status',
+      type: 'enum',
+      options: [
+        { value: 'draft', label: 'Draft' },
+        { value: 'sent', label: 'Sent' },
+        { value: 'overdue', label: 'Overdue' },
+        { value: 'paid', label: 'Paid' },
+      ],
+      example: 'draft',
+    },
   ],
   'invoice.sent': [
     { field: 'invoiceNumber', label: 'Invoice Number', type: 'string', example: 'INV-2026-000142' },
@@ -213,11 +249,32 @@ export const AUTOMATION_TRIGGER_FIELDS: Record<AutomationTrigger, AutomationTrig
     { field: 'name', label: 'Project Name', type: 'string', example: 'Website Redesign 2026' },
     { field: 'key', label: 'Project Key', type: 'string', example: 'WEB' },
     { field: 'customerName', label: 'Customer Name', type: 'string', example: 'Lagos Design Collective' },
-    { field: 'status', label: 'Status', type: 'enum', options: [{ value: 'active', label: 'Active' }, { value: 'on_hold', label: 'On Hold' }, { value: 'completed', label: 'Completed' }], example: 'active' },
+    {
+      field: 'status',
+      label: 'Status',
+      type: 'enum',
+      options: [
+        { value: 'active', label: 'Active' },
+        { value: 'on_hold', label: 'On Hold' },
+        { value: 'completed', label: 'Completed' },
+      ],
+      example: 'active',
+    },
   ],
   'task.status_changed': [
     { field: 'title', label: 'Task Title', type: 'string', example: 'Finalize homepage mockups' },
-    { field: 'status', label: 'New Status', type: 'enum', options: [{ value: 'todo', label: 'To Do' }, { value: 'in_progress', label: 'In Progress' }, { value: 'in_review', label: 'In Review' }, { value: 'done', label: 'Done' }], example: 'in_review' },
+    {
+      field: 'status',
+      label: 'New Status',
+      type: 'enum',
+      options: [
+        { value: 'todo', label: 'To Do' },
+        { value: 'in_progress', label: 'In Progress' },
+        { value: 'in_review', label: 'In Review' },
+        { value: 'done', label: 'Done' },
+      ],
+      example: 'in_review',
+    },
     { field: 'priority', label: 'Priority', type: 'enum', options: PRIORITY_OPTIONS, example: 'high' },
     { field: 'projectName', label: 'Project Name', type: 'string', example: 'Website Redesign' },
   ],
@@ -238,8 +295,26 @@ export const AUTOMATION_TRIGGER_FIELDS: Record<AutomationTrigger, AutomationTrig
   'ticket.replied': [
     { field: 'priority', label: 'Priority', type: 'enum', options: PRIORITY_OPTIONS, example: 'high' },
     { field: 'department', label: 'Department Name', type: 'string', example: 'General Support' },
-    { field: 'authorType', label: 'Reply Author', type: 'enum', options: [{ value: 'client', label: 'Client' }, { value: 'staff', label: 'Staff Agent' }], example: 'client' },
-    { field: 'isInternal', label: 'Internal Note?', type: 'boolean', options: [{ value: 'true', label: 'Yes (Internal)' }, { value: 'false', label: 'No (Public)' }], example: 'false' },
+    {
+      field: 'authorType',
+      label: 'Reply Author',
+      type: 'enum',
+      options: [
+        { value: 'client', label: 'Client' },
+        { value: 'staff', label: 'Staff Agent' },
+      ],
+      example: 'client',
+    },
+    {
+      field: 'isInternal',
+      label: 'Internal Note?',
+      type: 'boolean',
+      options: [
+        { value: 'true', label: 'Yes (Internal)' },
+        { value: 'false', label: 'No (Public)' },
+      ],
+      example: 'false',
+    },
     { field: 'status', label: 'Ticket Status', type: 'enum', options: TICKET_STATUS_OPTIONS, example: 'open' },
     { field: 'customerName', label: 'Customer Name', type: 'string', example: 'Lagos Design Collective' },
   ],
@@ -255,7 +330,16 @@ export const AUTOMATION_TRIGGER_FIELDS: Record<AutomationTrigger, AutomationTrig
     { field: 'vendor', label: 'Vendor Name', type: 'string', example: 'Amazon Web Services' },
     { field: 'amountMinor', label: 'Amount (minor units)', type: 'number', description: 'In kobo/cents (e.g. 100000 = 1,000.00)', example: '150000' },
     { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'USD' },
-    { field: 'billable', label: 'Billable to Client?', type: 'boolean', options: [{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }], example: 'true' },
+    {
+      field: 'billable',
+      label: 'Billable to Client?',
+      type: 'boolean',
+      options: [
+        { value: 'true', label: 'Yes' },
+        { value: 'false', label: 'No' },
+      ],
+      example: 'true',
+    },
     { field: 'categoryName', label: 'Category', type: 'string', example: 'Software & Hosting' },
   ],
   'expense.approved': [
@@ -263,7 +347,16 @@ export const AUTOMATION_TRIGGER_FIELDS: Record<AutomationTrigger, AutomationTrig
     { field: 'vendor', label: 'Vendor Name', type: 'string', example: 'Amazon Web Services' },
     { field: 'amountMinor', label: 'Amount (minor units)', type: 'number', example: '150000' },
     { field: 'currency', label: 'Currency', type: 'enum', options: CURRENCY_OPTIONS, example: 'USD' },
-    { field: 'billable', label: 'Billable to Client?', type: 'boolean', options: [{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }], example: 'true' },
+    {
+      field: 'billable',
+      label: 'Billable to Client?',
+      type: 'boolean',
+      options: [
+        { value: 'true', label: 'Yes' },
+        { value: 'false', label: 'No' },
+      ],
+      example: 'true',
+    },
   ],
 };
 
@@ -279,14 +372,7 @@ export function getSamplePayloadForTrigger(trigger: AutomationTrigger): Record<s
   return sample;
 }
 
-export const AUTOMATION_ACTION_TYPES = [
-  'notify_staff',
-  'send_email',
-  'send_whatsapp',
-  'create_task',
-  'update_ticket',
-  'trigger_webhook',
-] as const;
+export const AUTOMATION_ACTION_TYPES = ['notify_staff', 'send_email', 'send_whatsapp', 'create_task', 'update_ticket', 'trigger_webhook'] as const;
 export type AutomationActionType = (typeof AUTOMATION_ACTION_TYPES)[number];
 
 export const automationConditionSchema = z.object({

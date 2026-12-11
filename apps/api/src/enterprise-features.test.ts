@@ -3,8 +3,7 @@ import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { verifyWebhookSignature } from './services/webhook-dispatcher.js';
 
-const TINY_PNG_BASE64 =
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const TINY_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
 async function setupWorkspace(app: ReturnType<typeof createApp>, email = 'owner@enterprise.test', workspaceName = 'Enterprise Studio') {
   const res = await app.request('/api/v1/auth/setup', {

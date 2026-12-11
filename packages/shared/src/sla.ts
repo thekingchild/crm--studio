@@ -69,7 +69,10 @@ export const createSlaPolicySchema = z.object({
     .optional()
     .default(DEFAULT_SLA_TARGETS),
   warningThresholdPct: z.coerce.number().int().min(50).max(95).optional().default(80),
-  pauseOnStatuses: z.array(z.enum(['open', 'in_progress', 'answered', 'on_hold', 'closed'])).optional().default(['on_hold', 'answered']),
+  pauseOnStatuses: z
+    .array(z.enum(['open', 'in_progress', 'answered', 'on_hold', 'closed']))
+    .optional()
+    .default(['on_hold', 'answered']),
   escalationNotifyRoles: z.array(z.string().trim().min(1).max(40)).optional().default(['owner', 'admin']),
 });
 

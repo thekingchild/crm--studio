@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  advanceRecurringRunDate,
-  computeUpcomingRunDates,
-  expandRecurringPlaceholders,
-} from '@crm-studio/shared';
+import { advanceRecurringRunDate, computeUpcomingRunDates, expandRecurringPlaceholders } from '@crm-studio/shared';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { MemoryAuthStore } from './services/auth-store.js';
@@ -14,18 +10,11 @@ function cookieOf(res: Response): string {
 
 describe('Phase 1 Billing UX & Functionality Upgrades', () => {
   it('expands recurring placeholders and computes upcoming run dates accurately (including Feb month-end clamping and end boundaries)', () => {
-    expect(
-      expandRecurringPlaceholders(
-        'Retainer for {{month_name}} {{year}} ({{billing_period}}, {{quarter}})',
-        '2026-02-15',
-        'monthly',
-        1,
-      ),
-    ).toBe('Retainer for February 2026 (February 2026, Q1 2026)');
+    expect(expandRecurringPlaceholders('Retainer for {{month_name}} {{year}} ({{billing_period}}, {{quarter}})', '2026-02-15', 'monthly', 1)).toBe(
+      'Retainer for February 2026 (February 2026, Q1 2026)',
+    );
 
-    expect(
-      expandRecurringPlaceholders('Annual renewal {{billing_period}}', '2026-10-01', 'yearly', 1),
-    ).toBe('Annual renewal 2026');
+    expect(expandRecurringPlaceholders('Annual renewal {{billing_period}}', '2026-10-01', 'yearly', 1)).toBe('Annual renewal 2026');
 
     expect(advanceRecurringRunDate('2026-01-31', 'monthly', 1)).toBe('2026-02-28');
     expect(advanceRecurringRunDate('2024-01-31', 'monthly', 1)).toBe('2024-02-29');
@@ -338,13 +327,15 @@ describe('Phase 1 Billing UX & Functionality Upgrades', () => {
     expect(recEdited.schedule.title).toBe('Managed Cloud {{month_name}} {{year}}');
     expect(recEdited.schedule.dueDays).toBe(10);
 
-    const runRes = await app.request('/api/v1/billing/recurring/run-due', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', cookie },
-      body: JSON.stringify({ asOfDate: '2026-12-05' }),
-    });
-    expect(runRes.status).toBe(200);
-    const { generated } = (await runRes.json()) as {
+    const runDue = () =>
+      app.request('/api/v1/billing/recurring/run-due', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ asOfDate: '2026-12-05' }),
+      });
+    const concurrentRuns = await Promise.all([runDue(), runDue()]);
+    expect(concurrentRuns.map(response => response.status)).toEqual([200, 200]);
+    const runs = (await Promise.all(concurrentRuns.map(response => response.json()))) as Array<{
       generated: Array<{
         id: string;
         dueDate: string;
@@ -352,7 +343,8 @@ describe('Phase 1 Billing UX & Functionality Upgrades', () => {
         items: Array<{ name: string; description?: string }>;
         totalMinor: number;
       }>;
-    };
+    }>;
+    const generated = runs.flatMap(run => run.generated);
     expect(generated).toHaveLength(1);
     expect(generated[0]!.dueDate).toBe('2026-12-11');
     expect(generated[0]!.notes).toBe('Coverage for December 2026 (Q4 2026)');

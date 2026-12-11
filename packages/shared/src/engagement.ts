@@ -687,7 +687,8 @@ export function normalizeClientPortalPreferences(raw?: Record<string, unknown> |
     theme: USER_THEME_MODES.includes(src.theme as UserThemeMode) ? (src.theme as UserThemeMode) : DEFAULT_CLIENT_PORTAL_PREFERENCES.theme,
     accent: USER_ACCENT_KEYS.includes(src.accent as UserAccentKey) ? (src.accent as UserAccentKey) : DEFAULT_CLIENT_PORTAL_PREFERENCES.accent,
     density: USER_DENSITIES.includes(src.density as UserDensity) ? (src.density as UserDensity) : DEFAULT_CLIENT_PORTAL_PREFERENCES.density,
-    timezone: typeof src.timezone === 'string' && src.timezone.trim().length >= 2 ? src.timezone.trim().slice(0, 64) : DEFAULT_CLIENT_PORTAL_PREFERENCES.timezone,
+    timezone:
+      typeof src.timezone === 'string' && src.timezone.trim().length >= 2 ? src.timezone.trim().slice(0, 64) : DEFAULT_CLIENT_PORTAL_PREFERENCES.timezone,
     dateFormat: USER_DATE_FORMATS.includes(src.dateFormat as UserDateFormat)
       ? (src.dateFormat as UserDateFormat)
       : DEFAULT_CLIENT_PORTAL_PREFERENCES.dateFormat,

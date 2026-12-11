@@ -22,7 +22,10 @@ export interface ImapTestResult {
 const MAX_IMAP_BUFFER_BYTES = 64 * 1024;
 
 function quoteImapString(val: string): string {
-  const escaped = val.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\r\n]/g, '');
+  const escaped = val
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/[\r\n]/g, '');
   return `"${escaped}"`;
 }
 
@@ -77,9 +80,7 @@ export async function testImapConnection(cfg: ImapTestConfig, timeoutMs = 10_000
       resolve(res);
     };
 
-    const socket: net.Socket = cfg.secure
-      ? tls.connect({ host, port, servername: host, rejectUnauthorized: true })
-      : net.connect({ host, port });
+    const socket: net.Socket = cfg.secure ? tls.connect({ host, port, servername: host, rejectUnauthorized: true }) : net.connect({ host, port });
 
     const timer = setTimeout(() => {
       finish({

@@ -60,7 +60,19 @@ export interface AuthStore {
     patch: Partial<
       Pick<
         User,
-        'passwordHash' | 'roleId' | 'status' | 'totpSecretEnc' | 'totpEnabled' | 'lastActiveAt' | 'name' | 'title' | 'googleSub' | 'avatarUrl' | 'avatarColor' | 'timezone' | 'prefsJson'
+        | 'passwordHash'
+        | 'roleId'
+        | 'status'
+        | 'totpSecretEnc'
+        | 'totpEnabled'
+        | 'lastActiveAt'
+        | 'name'
+        | 'title'
+        | 'googleSub'
+        | 'avatarUrl'
+        | 'avatarColor'
+        | 'timezone'
+        | 'prefsJson'
       >
     >,
   ): Promise<User | null>;
@@ -218,7 +230,19 @@ export class DrizzleAuthStore implements AuthStore {
     patch: Partial<
       Pick<
         User,
-        'passwordHash' | 'roleId' | 'status' | 'totpSecretEnc' | 'totpEnabled' | 'lastActiveAt' | 'name' | 'title' | 'googleSub' | 'avatarUrl' | 'avatarColor' | 'timezone' | 'prefsJson'
+        | 'passwordHash'
+        | 'roleId'
+        | 'status'
+        | 'totpSecretEnc'
+        | 'totpEnabled'
+        | 'lastActiveAt'
+        | 'name'
+        | 'title'
+        | 'googleSub'
+        | 'avatarUrl'
+        | 'avatarColor'
+        | 'timezone'
+        | 'prefsJson'
       >
     >,
   ) {
@@ -449,7 +473,19 @@ export class MemoryAuthStore implements AuthStore {
     patch: Partial<
       Pick<
         User,
-        'passwordHash' | 'roleId' | 'status' | 'totpSecretEnc' | 'totpEnabled' | 'lastActiveAt' | 'name' | 'title' | 'googleSub' | 'avatarUrl' | 'avatarColor' | 'timezone' | 'prefsJson'
+        | 'passwordHash'
+        | 'roleId'
+        | 'status'
+        | 'totpSecretEnc'
+        | 'totpEnabled'
+        | 'lastActiveAt'
+        | 'name'
+        | 'title'
+        | 'googleSub'
+        | 'avatarUrl'
+        | 'avatarColor'
+        | 'timezone'
+        | 'prefsJson'
       >
     >,
   ) {

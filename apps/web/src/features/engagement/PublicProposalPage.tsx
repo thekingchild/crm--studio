@@ -207,7 +207,11 @@ export function PublicProposalPage({ token }: { token: string }) {
             <div>
               {logoSrc && (
                 <div style={{ marginBottom: 12 }}>
-                  <img src={logoSrc} alt={workspace.name} style={{ maxHeight: 52, maxWidth: 200, width: 'auto', height: 'auto', objectFit: 'contain', display: 'block' }} />
+                  <img
+                    src={logoSrc}
+                    alt={workspace.name}
+                    style={{ maxHeight: 52, maxWidth: 200, width: 'auto', height: 'auto', objectFit: 'contain', display: 'block' }}
+                  />
                 </div>
               )}
               <span className="badge" style={{ background: `${accent}18`, color: accent, borderColor: 'transparent', fontWeight: 700, marginBottom: 10 }}>

@@ -6,6 +6,7 @@ import {
   createSubtaskSchema,
   createTaskSchema,
   createTeamSchema,
+  hasPermission,
   updateProjectSchema,
   updateSubtaskSchema,
   updateTaskSchema,
@@ -13,7 +14,7 @@ import {
 } from '@crm-studio/shared';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
-import type { PmStore } from '../services/pm-store.js';
+import { TaskDependencyError, type PmStore } from '../services/pm-store.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handlePmError(c: Context, err: unknown) {
@@ -34,7 +35,19 @@ export function createPmRoutes(authService: AuthService, pmStore: PmStore, webho
     try {
       const { user, workspace } = c.get('auth');
       const data = await pmStore.getBootstrap(workspace.id, user.id);
-      return c.json(data);
+      const canReadProjects = user.role.key === 'owner' || hasPermission(user.role.permissions, 'projects:read');
+      const canReadTasks = user.role.key === 'owner' || hasPermission(user.role.permissions, 'tasks:read');
+      return c.json({
+        ...data,
+        projects: canReadProjects ? data.projects : [],
+        tasks: canReadTasks ? data.tasks : [],
+        files: canReadProjects ? data.files.filter(file => !file.taskId || canReadTasks) : [],
+        activity: data.activity.filter(entry => {
+          if (entry.entityType === 'project') return canReadProjects;
+          if (entry.entityType === 'task' || entry.entityType === 'subtask') return canReadTasks;
+          return canReadProjects && canReadTasks;
+        }),
+      });
     } catch (err) {
       return handlePmError(c, err);
     }
@@ -128,6 +141,19 @@ export function createPmRoutes(authService: AuthService, pmStore: PmStore, webho
       }
       return c.json({ task });
     } catch (err) {
+      return handlePmError(c, err);
+    }
+  });
+
+  router.put('/tasks/:id/dependencies', requirePermission('tasks:write'), async c => {
+    try {
+      const { workspace } = c.get('auth');
+      const id = z.uuid().parse(c.req.param('id'));
+      const { dependsOnTaskIds } = z.object({ dependsOnTaskIds: z.array(z.uuid()).max(50) }).parse(await c.req.json());
+      const updated = await pmStore.setTaskDependencies(workspace.id, id, [...new Set(dependsOnTaskIds)]);
+      return updated ? c.json({ ok: true }) : c.json({ error: 'Task not found' }, 404);
+    } catch (err) {
+      if (err instanceof TaskDependencyError) return c.json({ error: err.message, code: 'INVALID_TASK_DEPENDENCIES' }, 400);
       return handlePmError(c, err);
     }
   });
@@ -226,10 +252,33 @@ export function createPmRoutes(authService: AuthService, pmStore: PmStore, webho
   });
 
   // Notifications
+  router.get('/notifications/unread-count', async c => {
+    const { user, workspace } = c.get('auth');
+    return c.json({ unreadCount: await pmStore.countUnreadNotifications(workspace.id, user.id) });
+  });
+
+  router.get('/notifications/inbox', async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const { page, unread } = z
+        .object({
+          page: z.coerce.number().int().min(1).max(100_000).default(1),
+          unread: z.enum(['true', 'false']).default('false'),
+        })
+        .parse(c.req.query());
+      const pageSize = 25;
+      const items = await pmStore.listInboxNotifications(workspace.id, user.id, unread === 'true', (page - 1) * pageSize, pageSize + 1);
+      return c.json({ notifications: items.slice(0, pageSize), hasMore: items.length > pageSize });
+    } catch (err) {
+      return handlePmError(c, err);
+    }
+  });
+
   router.post('/notifications/:id/read', async c => {
     try {
       const { user, workspace } = c.get('auth');
-      const ok = await pmStore.markNotificationRead(workspace.id, user.id, c.req.param('id'));
+      const id = z.string().uuid().parse(c.req.param('id'));
+      const ok = await pmStore.markNotificationRead(workspace.id, user.id, id);
       if (!ok) return c.json({ error: 'Notification not found' }, 404);
       return c.json({ ok: true });
     } catch (err) {

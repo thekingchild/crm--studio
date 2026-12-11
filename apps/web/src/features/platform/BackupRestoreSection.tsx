@@ -191,7 +191,8 @@ export function BackupRestoreSection() {
       <div>
         <h1>Full Backup, Migration &amp; Restore</h1>
         <p className="lead">
-          Create portable, migration-ready workspace archives (database + uploaded files + passphrase-wrapped secrets), automate schedules, and enforce retention policies.
+          Create portable, migration-ready workspace archives (database + uploaded files + passphrase-wrapped secrets), automate schedules, and enforce
+          retention policies.
         </p>
       </div>
 
@@ -215,7 +216,8 @@ export function BackupRestoreSection() {
               <strong>Create Full Migration Backup Now</strong>
             </div>
             <p className="muted" style={{ margin: '0 0 12px', fontSize: 12.5 }}>
-              Exports every CRM, Billing, Payment, Project, Proposal, Contract, Helpdesk, and Settings table as a checksummed gzipped archive suitable for restoring onto this or a brand-new installation.
+              Exports every CRM, Billing, Payment, Project, Proposal, Contract, Helpdesk, and Settings table as a checksummed gzipped archive suitable for
+              restoring onto this or a brand-new installation.
             </p>
             <div className="row" style={{ gap: 16, flexWrap: 'wrap', marginBottom: 12 }}>
               <label className="row" style={{ gap: 6, fontSize: 13 }}>
@@ -303,7 +305,11 @@ export function BackupRestoreSection() {
                         <td>{formatBytes(r.sizeBytes)}</td>
                         <td className="faint" style={{ fontSize: 12 }}>
                           {totalRows.toLocaleString()} rows · {r.filesCount} files
-                          {r.portableEncrypted && <span className="badge green" style={{ marginLeft: 6 }}>Portable</span>}
+                          {r.portableEncrypted && (
+                            <span className="badge green" style={{ marginLeft: 6 }}>
+                              Portable
+                            </span>
+                          )}
                         </td>
                         <td>
                           <span className={`badge ${r.status === 'completed' ? 'green' : r.status === 'failed' ? 'red' : 'amber'}`}>{r.status}</span>
@@ -453,7 +459,8 @@ export function BackupRestoreSection() {
               <strong>Restore / Migrate from Backup Archive</strong>
             </div>
             <p className="muted" style={{ margin: '0 0 14px', fontSize: 13 }}>
-              Upload a <code>.crmbackup.json.gz</code> or <code>.json</code> archive created by CRM Studio. Validate its integrity and row counts first before applying. On a fresh installation, you can also restore directly from the initial Setup screen.
+              Upload a <code>.crmbackup.json.gz</code> or <code>.json</code> archive created by CRM Studio. Validate its integrity and row counts first before
+              applying. On a fresh installation, you can also restore directly from the initial Setup screen.
             </p>
             <div className="col" style={{ gap: 12, maxWidth: 520 }}>
               <div className="field">
@@ -488,7 +495,11 @@ export function BackupRestoreSection() {
                 }}
               >
                 <div className="row" style={{ gap: 8, marginBottom: 8 }}>
-                  {validation.valid ? <CheckCircle2 size={16} style={{ color: 'var(--green)' }} /> : <AlertTriangle size={16} style={{ color: 'var(--amber)' }} />}
+                  {validation.valid ? (
+                    <CheckCircle2 size={16} style={{ color: 'var(--green)' }} />
+                  ) : (
+                    <AlertTriangle size={16} style={{ color: 'var(--amber)' }} />
+                  )}
                   <strong>
                     Source Workspace: {validation.manifest.sourceWorkspaceName} ({validation.manifest.format})
                   </strong>
@@ -530,9 +541,7 @@ export function BackupRestoreSection() {
 
             {restoreResult && (
               <div className="panel" style={{ marginTop: 14, padding: 14, borderColor: 'var(--green)', background: 'rgba(61,142,95,0.08)' }}>
-                <strong style={{ color: 'var(--green)' }}>
-                  Restore Complete — {restoreResult.workspaceName}
-                </strong>
+                <strong style={{ color: 'var(--green)' }}>Restore Complete — {restoreResult.workspaceName}</strong>
                 <div style={{ fontSize: 12.5, marginTop: 4 }}>
                   Restored {restoreResult.totalRowsRestored.toLocaleString()} rows, {restoreResult.filesRestored} file(s), and re-encrypted{' '}
                   {restoreResult.secretsReencrypted} secret(s). Reload the page to view restored workspace data.

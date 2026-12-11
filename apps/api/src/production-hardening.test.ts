@@ -541,23 +541,27 @@ describe('Production Readiness Hardening', () => {
 
     // 9. Payment webhook adapters verify signature BEFORE parsing JSON (no SyntaxError on malformed body)
     const paystack = new PaystackGatewayAdapter();
-    const badPsk = await paystack.verifyWebhook({ secretKey: 'sk_test', webhookSecret: 'whsec_test', publicKey: '', mode: 'test' }, { rawBody: '{not-valid-json', headers: { 'x-paystack-signature': 'bad' } });
+    const badPsk = await paystack.verifyWebhook(
+      { secretKey: 'sk_test', webhookSecret: 'whsec_test', publicKey: '', mode: 'test' },
+      { rawBody: '{not-valid-json', headers: { 'x-paystack-signature': 'bad' } },
+    );
     expect(badPsk.valid).toBe(false);
 
     const flw = new FlutterwaveGatewayAdapter();
-    const badFlw = await flw.verifyWebhook({ secretKey: 'sk_test', webhookSecret: 'whsec_test', publicKey: '', mode: 'test' }, { rawBody: '{not-valid-json', headers: { 'verif-hash': 'wrong' } });
+    const badFlw = await flw.verifyWebhook(
+      { secretKey: 'sk_test', webhookSecret: 'whsec_test', publicKey: '', mode: 'test' },
+      { rawBody: '{not-valid-json', headers: { 'verif-hash': 'wrong' } },
+    );
     expect(badFlw.valid).toBe(false);
 
     // 10. CSV export neutralizes OWASP formula injection while keeping pure signed numbers intact
-    const csv = toCsv(['Name', 'Amount'], [['=CMD|\' /C calc\'!A0', '-125.50']]);
+    const csv = toCsv(['Name', 'Amount'], [["=CMD|' /C calc'!A0", '-125.50']]);
     expect(csv).toContain("'=CMD");
     expect(csv).toContain('-125.50');
     expect(csv).not.toContain("'-125.50");
 
     // 11. Perfex SQL parser handles consecutive backslashes & REPLACE INTO
-    const parsedSql = parsePerfexSqlDump(
-      "REPLACE INTO `tblclients` (`userid`, `company`) VALUES (1, 'C:\\\\Path\\\\;Next');",
-    );
+    const parsedSql = parsePerfexSqlDump("REPLACE INTO `tblclients` (`userid`, `company`) VALUES (1, 'C:\\\\Path\\\\;Next');");
     expect(parsedSql.tables.clients?.[0]?.company).toBe('C:\\Path\\;Next');
   });
 });

@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import type { ReportLedgerDto } from '@crm-studio/shared';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { EmailTransportRegistry, type EmailSendRequest, type EmailTransportAdapter } from './services/email-providers.js';
@@ -370,6 +371,26 @@ describe('Phase 6 — Notifications (Email + Meta WhatsApp), Helpdesk/KB & Repor
     const clientView = portalTickets.find(t => t.id === inboundBody.ticket.id)!;
     expect(clientView.replies.some(r => r.body.includes('Gotenberg container memory'))).toBe(false);
     expect(clientView.replies.some(r => r.body.includes('fixed the PDF worker'))).toBe(true);
+    const ticketPath = `/api/v1/tickets/${inboundBody.ticket.id}`;
+    const trashed = await app.request(ticketPath, { method: 'DELETE', headers: authHeaders });
+    expect(trashed.status).toBe(200);
+    expect((await app.request(ticketPath, { headers: authHeaders })).status).toBe(404);
+    const trash = await app.request('/api/v1/tickets/trash', { headers: authHeaders });
+    expect(await trash.json()).toMatchObject({ tickets: [{ id: inboundBody.ticket.id, deletedAt: expect.any(String) }] });
+    const visiblePortalTickets = await app.request('/api/v1/portal/tickets', { headers: { cookie: portalCookie } });
+    expect(await visiblePortalTickets.json()).toEqual({ tickets: [] });
+    const replyToTrashed = await app.request('/api/v1/webhooks/tickets/email-pipe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-email-pipe-secret': 'pipe_secret_777' },
+      body: JSON.stringify({
+        fromEmail: 'chidinma@naijatech.test',
+        subject: `Re: [#${inboundBody.ticket.ticketNumber}] Follow-up`,
+        bodyText: 'Reply to a ticket in Trash',
+      }),
+    });
+    expect(await replyToTrashed.json()).toMatchObject({ action: 'duplicate' });
+    expect((await app.request(`${ticketPath}/restore`, { method: 'POST', headers: authHeaders })).status).toBe(200);
+    expect((await app.request(ticketPath, { headers: authHeaders })).status).toBe(200);
 
     // Knowledge Base: public & internal articles + public search + voting
     const kbCatRes = await app.request('/api/v1/kb/categories', {
@@ -667,12 +688,28 @@ describe('Phase 6 — Notifications (Email + Meta WhatsApp), Helpdesk/KB & Repor
     const { report: rev } = (await revRes.json()) as { report: { currency: string; totals: { invoicedMinor: number } } };
     expect(rev.currency).toBe('NGN');
     expect(rev.totals.invoicedMinor).toBe(15_000_000);
+    async function openLedger(report: string, metric: string, group?: string) {
+      const filter = new URLSearchParams({ from: '2026-01-01', to: '2026-12-31', asOfDate: '2026-10-20', metric });
+      if (group) filter.set('group', group);
+      const res = await app.request(`/api/v1/reports/${report}/ledger?${filter}`, { headers: authHeaders });
+      expect(res.status).toBe(200);
+      const { ledger } = (await res.json()) as { ledger: ReportLedgerDto };
+      expect(ledger.rows.reduce((sum, row) => sum + row.contribution, 0)).toBe(ledger.total);
+      return ledger;
+    }
+    const invoiceLedger = await openLedger('revenue-mrr', 'invoiced', 'month:2026-10');
+    expect(invoiceLedger.total).toBe(rev.totals.invoicedMinor);
+    expect(invoiceLedger.rows).toMatchObject([{ kind: 'invoice', id: invoice.id, originalMinor: 10_000, originalCurrency: 'USD' }]);
+    expect((await app.request(`/api/v1/invoices/${invoiceLedger.rows[0]!.id}`, { headers: authHeaders })).status).toBe(200);
 
     // AR Aging report converts USD outstanding balance into NGN
     const arRes = await app.request('/api/v1/reports/ar-aging?asOfDate=2026-10-20', { headers: authHeaders });
     expect(arRes.status).toBe(200);
     const { report: ar } = (await arRes.json()) as { report: { totals: { totalOutstandingMinor: number } } };
     expect(ar.totals.totalOutstandingMinor).toBe(15_000_000);
+    const agingLedger = await openLedger('ar-aging', 'balance', 'bucket:1_30');
+    expect(agingLedger.total).toBe(ar.totals.totalOutstandingMinor);
+    expect(agingLedger.rows[0]?.id).toBe(invoice.id);
 
     // Record a $100.00 manual payment and verify P&L converts both income & expense to NGN
     const payRes = await app.request('/api/v1/payments/manual', {
@@ -687,6 +724,7 @@ describe('Phase 6 — Notifications (Email + Meta WhatsApp), Helpdesk/KB & Repor
       }),
     });
     expect(payRes.status).toBe(201);
+    const { payment } = (await payRes.json()) as { payment: { id: string } };
 
     const pnlRes = await app.request('/api/v1/reports/income-expenses?from=2026-01-01&to=2026-12-31', { headers: authHeaders });
     expect(pnlRes.status).toBe(200);
@@ -697,5 +735,31 @@ describe('Phase 6 — Notifications (Email + Meta WhatsApp), Helpdesk/KB & Repor
     expect(pnl.totals.incomeMinor).toBe(15_000_000);
     expect(pnl.totals.expensesMinor).toBe(3_000_000);
     expect(pnl.totals.netProfitMinor).toBe(12_000_000);
+    const paymentLedger = await openLedger('revenue-mrr', 'collected', 'month:2026-10');
+    expect(paymentLedger.total).toBe(pnl.totals.incomeMinor);
+    expect(paymentLedger.rows).toMatchObject([{ kind: 'payment', id: payment.id, invoiceId: invoice.id, originalMinor: 10_000, originalCurrency: 'USD' }]);
+    expect((await app.request(`/api/v1/payments/${paymentLedger.rows[0]!.id}`, { headers: authHeaders })).status).toBe(200);
+    const profitLedger = await openLedger('income-expenses', 'profit');
+    expect(profitLedger.total).toBe(pnl.totals.netProfitMinor);
+    expect(profitLedger.rows.map(row => row.contribution).sort((a, b) => a - b)).toEqual([-3_000_000, 15_000_000]);
+
+    // Use a fractional rate and a one-cent refund to exercise per-entry FX rounding.
+    const fractionalRate = await app.request('/api/v1/billing/currencies', {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({ code: 'USD', name: 'US Dollar', symbol: '$', exchangeRateMicros: 1_500_500_000, isBase: false }),
+    });
+    expect(fractionalRate.status).toBe(200);
+    const refund = await app.request(`/api/v1/payments/${payment.id}/refund`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ amountMinor: 1, reason: 'Test rounding' }),
+    });
+    expect(refund.status).toBe(200);
+    const net = await openLedger('revenue-mrr', 'collected');
+    const income = await openLedger('income-expenses', 'income');
+    expect(net.total).toBe(15_003_499);
+    expect(income.total).toBe(net.total);
+    expect(net.rows[0]?.refundedMinor).toBe(1);
   });
 });

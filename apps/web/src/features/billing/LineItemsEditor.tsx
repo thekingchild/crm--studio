@@ -320,13 +320,7 @@ export function LineItemsEditor({
                       onChange={e => updateRow(row.key, { name: e.target.value })}
                       required
                     />
-                    <button
-                      type="button"
-                      className="ibtn ibtn-xs"
-                      onClick={() => moveRow(idx, idx - 1)}
-                      disabled={idx === 0}
-                      title="Move section up"
-                    >
+                    <button type="button" className="ibtn ibtn-xs" onClick={() => moveRow(idx, idx - 1)} disabled={idx === 0} title="Move section up">
                       <ArrowUp size={12} />
                     </button>
                     <button
@@ -379,7 +373,13 @@ export function LineItemsEditor({
                       value={row.quantity}
                       onChange={e => updateRow(row.key, { quantity: e.target.value })}
                     />
-                    <input className="input" style={{ width: 70 }} placeholder="Unit" value={row.unit} onChange={e => updateRow(row.key, { unit: e.target.value })} />
+                    <input
+                      className="input"
+                      style={{ width: 70 }}
+                      placeholder="Unit"
+                      value={row.unit}
+                      onChange={e => updateRow(row.key, { unit: e.target.value })}
+                    />
                     <input
                       type="number"
                       step="0.01"
@@ -402,22 +402,10 @@ export function LineItemsEditor({
                       value={row.discountPct}
                       onChange={e => updateRow(row.key, { discountPct: e.target.value })}
                     />
-                    <button
-                      type="button"
-                      className="ibtn ibtn-xs"
-                      onClick={() => moveRow(idx, idx - 1)}
-                      disabled={idx === 0}
-                      title="Move up"
-                    >
+                    <button type="button" className="ibtn ibtn-xs" onClick={() => moveRow(idx, idx - 1)} disabled={idx === 0} title="Move up">
                       <ArrowUp size={12} />
                     </button>
-                    <button
-                      type="button"
-                      className="ibtn ibtn-xs"
-                      onClick={() => moveRow(idx, idx + 1)}
-                      disabled={idx === items.length - 1}
-                      title="Move down"
-                    >
+                    <button type="button" className="ibtn ibtn-xs" onClick={() => moveRow(idx, idx + 1)} disabled={idx === items.length - 1} title="Move down">
                       <ArrowDown size={12} />
                     </button>
                     <button

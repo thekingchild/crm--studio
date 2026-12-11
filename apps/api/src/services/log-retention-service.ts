@@ -66,10 +66,7 @@ export interface LogRetentionService {
   getPolicy(workspaceId: string): Promise<LogRetentionPolicyDto>;
   updatePolicy(workspaceId: string, patch: Partial<LogRetentionPolicyDto>): Promise<LogRetentionPolicyDto>;
   getOverview(workspaceId: string): Promise<LogOverviewDto>;
-  runCleanup(
-    workspaceId: string,
-    opts?: { dryRun?: boolean; categories?: LogRetentionCategory[] },
-  ): Promise<LogCleanupResultDto>;
+  runCleanup(workspaceId: string, opts?: { dryRun?: boolean; categories?: LogRetentionCategory[] }): Promise<LogCleanupResultDto>;
   runScheduledForAllWorkspaces(): Promise<{ workspacesChecked: number; totalDeleted: number }>;
   exportCategoryArchive(
     workspaceId: string,
@@ -202,10 +199,7 @@ export class MemoryLogRetentionService implements LogRetentionService {
     };
   }
 
-  async runCleanup(
-    workspaceId: string,
-    opts?: { dryRun?: boolean; categories?: LogRetentionCategory[] },
-  ): Promise<LogCleanupResultDto> {
+  async runCleanup(workspaceId: string, opts?: { dryRun?: boolean; categories?: LogRetentionCategory[] }): Promise<LogCleanupResultDto> {
     const dryRun = Boolean(opts?.dryRun);
     const executedAt = new Date().toISOString();
     const deletedByCategory = emptyDeletedMap();
@@ -219,10 +213,7 @@ export class MemoryLogRetentionService implements LogRetentionService {
     return { workspacesChecked: this.policies.size, totalDeleted: 0 };
   }
 
-  async exportCategoryArchive(
-    workspaceId: string,
-    category: LogRetentionCategory,
-  ): Promise<{ filename: string; bytes: Buffer; rowCount: number }> {
+  async exportCategoryArchive(workspaceId: string, category: LogRetentionCategory): Promise<{ filename: string; bytes: Buffer; rowCount: number }> {
     const rows = category === 'activity_logs' ? ((await this.platformStore?.listAuditLogs(workspaceId, { limit: 1000 })) ?? []) : [];
     const payload = JSON.stringify({ category, workspaceId, exportedAt: new Date().toISOString(), rowCount: rows.length, rows }, null, 2);
     const stamp = new Date().toISOString().slice(0, 10);
@@ -507,13 +498,7 @@ export class DrizzleLogRetentionService implements LogRetentionService {
         policy.automationRunsMaxRows,
       ),
       this.statTable('billing_reminders', workspaceId, daysAgoDate(policy.billingRemindersRetentionDays), policy.billingRemindersRetentionDays, null),
-      this.statTable(
-        'notifications',
-        workspaceId,
-        daysAgoDate(policy.readInAppNotificationsRetentionDays),
-        policy.readInAppNotificationsRetentionDays,
-        null,
-      ),
+      this.statTable('notifications', workspaceId, daysAgoDate(policy.readInAppNotificationsRetentionDays), policy.readInAppNotificationsRetentionDays, null),
       this.statTable('expired_tokens', workspaceId, null, null, null),
     ]);
 
@@ -526,10 +511,7 @@ export class DrizzleLogRetentionService implements LogRetentionService {
     };
   }
 
-  async runCleanup(
-    workspaceId: string,
-    opts?: { dryRun?: boolean; categories?: LogRetentionCategory[] },
-  ): Promise<LogCleanupResultDto> {
+  async runCleanup(workspaceId: string, opts?: { dryRun?: boolean; categories?: LogRetentionCategory[] }): Promise<LogCleanupResultDto> {
     const dryRun = Boolean(opts?.dryRun);
     const selected = new Set<LogRetentionCategory>(opts?.categories?.length ? opts.categories : LOG_RETENTION_CATEGORIES);
     const overview = await this.getOverview(workspaceId);

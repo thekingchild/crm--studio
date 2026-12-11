@@ -12,8 +12,9 @@ export type EmailProviderType = (typeof EMAIL_PROVIDERS)[number];
 export const NOTIFICATION_CHANNELS = ['email', 'whatsapp'] as const;
 export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number];
 
-export const NOTIFICATION_STATUSES = ['queued', 'sent', 'delivered', 'read', 'failed', 'throttled', 'skipped'] as const;
+export const NOTIFICATION_STATUSES = ['queued', 'sending', 'sent', 'held', 'delivered', 'read', 'failed', 'uncertain', 'throttled', 'skipped'] as const;
 export type NotificationDeliveryStatus = (typeof NOTIFICATION_STATUSES)[number];
+export const COUNTED_WHATSAPP_STATUSES: NotificationDeliveryStatus[] = ['queued', 'sending', 'sent', 'held', 'delivered', 'read', 'uncertain'];
 
 export const NOTIFICATION_EVENT_TYPES = [
   'invoice.sent',
@@ -204,6 +205,8 @@ export interface NotificationUsageStatsDto {
   emailSentToday: number;
   whatsappSentToday: number;
   whatsappSentThisMonth: number;
+  whatsappDailyResetAt: string;
+  whatsappMonthlyResetAt: string;
   throttledLast24h: number;
   throttledThisMonth: number;
   policy: NotificationPolicyDto;
@@ -248,17 +251,33 @@ export interface EmailProviderConfigDto {
   updatedAt: string;
 }
 
+export const whatsappGraphVersionPattern = /^v\d+\.\d+$/;
+export const whatsappMetaIdPattern = /^\d+$/;
+
+const whatsappMetaIdSchema = z
+  .string()
+  .trim()
+  .max(120)
+  .refine(value => !value || whatsappMetaIdPattern.test(value), {
+    message: 'Use the numeric ID from Meta.',
+  });
+
 export const upsertWhatsappConfigSchema = z.object({
   enabled: z.boolean().default(false),
-  phoneNumberId: z.string().trim().max(120).default(''),
-  wabaId: z.string().trim().max(120).default(''),
-  apiVersion: z.string().trim().max(24).optional().default('v21.0'),
-  accessToken: z.string().max(1000).optional(),
+  phoneNumberId: whatsappMetaIdSchema.default(''),
+  wabaId: whatsappMetaIdSchema.default(''),
+  apiVersion: z.string().trim().max(24).regex(whatsappGraphVersionPattern, 'Use a version such as v21.0.').default('v21.0'),
+  accessToken: z.string().trim().max(1000).optional(),
   webhookVerifyToken: z.string().max(240).optional(),
   appSecret: z.string().max(500).optional(),
   defaultLanguage: z.string().trim().max(16).optional().default('en_US'),
-  sendPdfDocuments: z.boolean().optional().default(true),
+  sendPdfDocuments: z.boolean().optional(),
 });
+
+export interface WhatsappConnectionCheckDto {
+  sender: { state: 'verified' | 'failed'; detail: string };
+  templates: { state: 'verified' | 'failed' | 'not_configured'; detail: string };
+}
 
 export interface WhatsappConfigDto {
   id: string;
@@ -278,6 +297,90 @@ export interface WhatsappConfigDto {
   updatedAt: string;
 }
 
+export const NOTIFICATION_MERGE_VARIABLES = [
+  'workspace_name',
+  'customer_name',
+  'contact_name',
+  'document_number',
+  'document_title',
+  'amount_formatted',
+  'balance_due_formatted',
+  'issue_date',
+  'due_date',
+  'payment_date',
+  'public_url',
+  'receipt_number',
+  'ticket_number',
+  'ticket_subject',
+  'sla_tier',
+  'sla_due_at',
+  'reply_body',
+  'days_overdue',
+] as const;
+
+export const whatsappTemplateMappingSchema = z.object({
+  templateId: z.string().regex(whatsappMetaIdPattern).max(120),
+  name: z
+    .string()
+    .min(1)
+    .max(140)
+    .regex(/^[a-z0-9_]+$/),
+  language: z
+    .string()
+    .min(2)
+    .max(16)
+    .regex(/^[a-zA-Z_]+$/),
+  fields: z.record(
+    z
+      .string()
+      .regex(/^(body|header):[a-zA-Z0-9_]+$/)
+      .max(90),
+    z.enum(NOTIFICATION_MERGE_VARIABLES),
+  ),
+});
+export type WhatsappTemplateMapping = z.infer<typeof whatsappTemplateMappingSchema>;
+export type WhatsappMergeField = WhatsappTemplateMapping['fields'][string];
+
+const whatsappCommonFields = ['workspace_name', 'customer_name', 'contact_name', 'public_url'] as const;
+const whatsappInvoiceFields = ['document_number', 'amount_formatted', 'balance_due_formatted', 'issue_date', 'due_date'] as const;
+export const WHATSAPP_EVENT_FIELDS: Partial<Record<NotificationEventType, readonly WhatsappMergeField[]>> = {
+  'invoice.sent': [...whatsappCommonFields, ...whatsappInvoiceFields],
+  'invoice.overdue': [...whatsappCommonFields, ...whatsappInvoiceFields, 'days_overdue'],
+  'payment.receipt': [...whatsappCommonFields, 'document_number', 'amount_formatted', 'balance_due_formatted', 'receipt_number', 'payment_date'],
+  'ticket.created': [...whatsappCommonFields, 'ticket_number', 'ticket_subject', 'sla_tier'],
+};
+
+export interface WhatsappCatalogTemplate {
+  id: string;
+  name: string;
+  language: string;
+  status: string;
+  category: string;
+  header: string;
+  body: string;
+  footer: string;
+  parameters: Array<{ key: string; section: 'header' | 'body'; token: string }>;
+  buttons: Array<{ index: number; type: string; label: string; url?: string }>;
+  unsupported: string | null;
+}
+
+export interface WhatsappTemplatePreview {
+  header: string;
+  body: string;
+  footer: string;
+  buttons: Array<{ label: string; url?: string }>;
+}
+
+export const whatsappMappingPreviewSchema = z.object({
+  eventType: z.enum(NOTIFICATION_EVENT_TYPES),
+  mapping: whatsappTemplateMappingSchema,
+  recipient: z
+    .string()
+    .trim()
+    .regex(/^\+[1-9]\d{6,14}$/, 'Use an international WhatsApp number with a leading +.')
+    .optional(),
+});
+
 export const upsertNotificationTemplateSchema = z.object({
   eventType: z.enum(NOTIFICATION_EVENT_TYPES),
   channel: z.enum(NOTIFICATION_CHANNELS),
@@ -290,6 +393,7 @@ export const upsertNotificationTemplateSchema = z.object({
   whatsappCtaLabel: z.string().trim().max(60).optional().default('View Document'),
   attachPdf: z.boolean().optional().default(true),
   isActive: z.boolean().optional().default(true),
+  whatsappMapping: whatsappTemplateMappingSchema.nullable().optional(),
 });
 
 export interface NotificationTemplateDto {
@@ -305,6 +409,7 @@ export interface NotificationTemplateDto {
   whatsappCtaLabel: string;
   attachPdf: boolean;
   isActive: boolean;
+  whatsappMapping?: WhatsappTemplateMapping | null;
   updatedAt: string;
 }
 
@@ -349,7 +454,26 @@ export const sendTestNotificationSchema = z.object({
   channel: z.enum(NOTIFICATION_CHANNELS),
   recipient: z.string().trim().min(3, 'Recipient email or WhatsApp phone number is required'),
   eventType: z.enum(NOTIFICATION_EVENT_TYPES).optional().default('invoice.sent'),
+  whatsappTemplate: z
+    .object({
+      name: z
+        .string()
+        .trim()
+        .min(1)
+        .max(140)
+        .regex(/^[a-z0-9_]+$/, 'Use the exact approved Meta template name.'),
+      language: z
+        .string()
+        .trim()
+        .min(2)
+        .max(16)
+        .regex(/^[a-zA-Z_]+$/),
+      bodyParameters: z.array(z.string().trim().min(1).max(1024)).max(20).default([]),
+      buttonSuffix: z.string().trim().min(1).max(1024).optional(),
+    })
+    .optional(),
 });
+export type SendTestNotificationInput = z.infer<typeof sendTestNotificationSchema>;
 
 export const dispatchDocumentNotificationSchema = z.object({
   channels: z.array(z.enum(NOTIFICATION_CHANNELS)).min(1).default(['email']),
@@ -358,25 +482,6 @@ export const dispatchDocumentNotificationSchema = z.object({
   customMessage: z.string().max(2000).optional(),
   attachPdf: z.boolean().optional(),
 });
-
-export const NOTIFICATION_MERGE_VARIABLES = [
-  'workspace_name',
-  'customer_name',
-  'contact_name',
-  'document_number',
-  'document_title',
-  'amount_formatted',
-  'balance_due_formatted',
-  'due_date',
-  'public_url',
-  'receipt_number',
-  'ticket_number',
-  'ticket_subject',
-  'sla_tier',
-  'sla_due_at',
-  'reply_body',
-  'days_overdue',
-] as const;
 
 export function getSampleNotificationVariables(workspaceName = 'CRM Studio'): Record<string, string> {
   return {
@@ -387,7 +492,9 @@ export function getSampleNotificationVariables(workspaceName = 'CRM Studio'): Re
     document_title: 'Brand Identity & Web Platform Retainer',
     amount_formatted: '₦850,000.00',
     balance_due_formatted: '₦850,000.00',
+    issue_date: '2026-12-11',
     due_date: '2026-12-22',
+    payment_date: '2026-12-12',
     public_url: 'https://studio.example.com/p/invoice/sample-token',
     receipt_number: 'RCPT-2026-000089',
     ticket_number: 'TKT-2026-0104',
@@ -417,6 +524,7 @@ export interface DefaultNotificationTemplateSeed {
   whatsappLanguage: string;
   whatsappCtaLabel: string;
   attachPdf: boolean;
+  isActive?: boolean;
 }
 
 export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] = [
@@ -637,6 +745,19 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     attachPdf: false,
   },
   {
+    eventType: 'ticket.created',
+    channel: 'whatsapp',
+    name: 'Support Ticket Received (WhatsApp)',
+    subject: '',
+    bodyHtml: '',
+    bodyText: '',
+    whatsappTemplateName: '',
+    whatsappLanguage: 'en_US',
+    whatsappCtaLabel: 'View ticket',
+    attachPdf: false,
+    isActive: false,
+  },
+  {
     eventType: 'ticket.replied',
     channel: 'email',
     name: 'Support Ticket Reply (Email)',
@@ -815,6 +936,8 @@ export interface EmailPipingConfigDto {
   imapUser: string;
   hasImapPassword: boolean;
   defaultDepartmentId: string | null;
+  lastPolledAt: string | null;
+  lastPollError: string | null;
   updatedAt: string;
 }
 
@@ -886,6 +1009,13 @@ export interface HelpdeskTicketReplyDto {
   createdAt: string;
 }
 
+export const ACTIVE_HELPDESK_TICKET_STATUSES = ['open', 'in_progress', 'on_hold'] as const;
+
+export interface HelpdeskQueueCountsDto {
+  active: number;
+  waitingOnCustomer: number;
+}
+
 export interface TicketSlaState {
   firstResponseStatus: 'met' | 'on_track' | 'at_risk' | 'breached' | 'paused' | 'none';
   resolutionStatus: 'met' | 'on_track' | 'at_risk' | 'breached' | 'paused' | 'none';
@@ -933,6 +1063,7 @@ export interface HelpdeskTicketDto {
   replies: HelpdeskTicketReplyDto[];
   createdAt: string;
   updatedAt: string;
+  deletedAt?: string | null;
 }
 
 export function computeTicketSlaState(
@@ -1100,6 +1231,7 @@ export interface RevenueMrrReportDto {
     intervalCount: number;
     cycleAmountMinor: number;
     mrrMinor: number;
+    reportMrrMinor: number;
     currency: string;
     nextRunDate: string;
   }>;

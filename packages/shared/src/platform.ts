@@ -5,6 +5,9 @@ import type { Permission } from './constants.js';
 // Phase 7.2 — Scoped API Keys, Idempotency & Outgoing Webhooks
 // ============================================================
 
+export const EMAIL_TICKET_CREATED_EVENT_PREFIX = 'evt_email_ticket_created_';
+export const REALTIME_REDIS_CHANNEL_PREFIX = 'crm:realtime:';
+
 export const WEBHOOK_EVENT_TYPES = [
   'customer.created',
   'customer.updated',
@@ -526,12 +529,7 @@ export function normalizeLogRetentionPolicy(raw?: Record<string, unknown> | null
     activityLogsMaxRows: clampInt(s.activityLogsMaxRows, 500, 2_000_000, DEFAULT_LOG_RETENTION_POLICY.activityLogsMaxRows),
     notificationLogsRetentionDays: clampInt(s.notificationLogsRetentionDays, 7, 3650, DEFAULT_LOG_RETENTION_POLICY.notificationLogsRetentionDays),
     notificationLogsMaxRows: clampInt(s.notificationLogsMaxRows, 500, 2_000_000, DEFAULT_LOG_RETENTION_POLICY.notificationLogsMaxRows),
-    stripNotificationPayloadsAfterDays: clampInt(
-      s.stripNotificationPayloadsAfterDays,
-      1,
-      365,
-      DEFAULT_LOG_RETENTION_POLICY.stripNotificationPayloadsAfterDays,
-    ),
+    stripNotificationPayloadsAfterDays: clampInt(s.stripNotificationPayloadsAfterDays, 1, 365, DEFAULT_LOG_RETENTION_POLICY.stripNotificationPayloadsAfterDays),
     webhookDeliveriesRetentionDays: clampInt(s.webhookDeliveriesRetentionDays, 7, 3650, DEFAULT_LOG_RETENTION_POLICY.webhookDeliveriesRetentionDays),
     webhookDeliveriesMaxRows: clampInt(s.webhookDeliveriesMaxRows, 500, 2_000_000, DEFAULT_LOG_RETENTION_POLICY.webhookDeliveriesMaxRows),
     automationRunsRetentionDays: clampInt(s.automationRunsRetentionDays, 7, 3650, DEFAULT_LOG_RETENTION_POLICY.automationRunsRetentionDays),
@@ -544,9 +542,7 @@ export function normalizeLogRetentionPolicy(raw?: Record<string, unknown> | null
       DEFAULT_LOG_RETENTION_POLICY.readInAppNotificationsRetentionDays,
     ),
     pruneExpiredSessionsAndTokens:
-      typeof s.pruneExpiredSessionsAndTokens === 'boolean'
-        ? s.pruneExpiredSessionsAndTokens
-        : DEFAULT_LOG_RETENTION_POLICY.pruneExpiredSessionsAndTokens,
+      typeof s.pruneExpiredSessionsAndTokens === 'boolean' ? s.pruneExpiredSessionsAndTokens : DEFAULT_LOG_RETENTION_POLICY.pruneExpiredSessionsAndTokens,
     lastRunAt: typeof s.lastRunAt === 'string' ? s.lastRunAt : null,
     lastRunDeletedTotal: typeof s.lastRunDeletedTotal === 'number' && Number.isFinite(s.lastRunDeletedTotal) ? s.lastRunDeletedTotal : 0,
     updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : undefined,

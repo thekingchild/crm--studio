@@ -52,6 +52,75 @@ async function inviteAndLogin(app: ReturnType<typeof createApp>, ownerCookie: st
 }
 
 describe('Security Remediations Regression Suite (P0 & P1)', () => {
+  it('enforces mailbox, document delivery, and project read permissions before side effects', async () => {
+    const app = createApp({ env: loadEnv({ NODE_ENV: 'test' }), authStore: new MemoryAuthStore() });
+    const { cookie: owner } = await setupWorkspace(app);
+    const send = (path: string, method: string, cookie = owner, body?: Record<string, unknown>) =>
+      app.request(`/api/v1${path}`, { method, headers: { 'content-type': 'application/json', cookie }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const roleResponse = await send('/roles', 'POST', owner, {
+      name: 'Taskless editor',
+      permissions: ['tickets:read', 'tickets:write', 'invoices:read', 'invoices:write', 'proposals:write', 'contracts:write'],
+    });
+    expect(roleResponse.status).toBe(201);
+    const { role } = (await roleResponse.json()) as { role: { id: string } };
+    const editor = (await inviteAndLogin(app, owner, role.id, 'editor@fixture.test', 'Fixture Editor')).cookie;
+
+    const departmentResponse = await send('/tickets/departments', 'POST', owner, {
+      name: 'Fixture Inbox',
+      imapEnabled: true,
+      imapHost: 'imap.fixture.test',
+      imapUser: 'fixture',
+      imapPassword: 'fixture-password',
+    });
+    expect(departmentResponse.status).toBe(201);
+    const { department } = (await departmentResponse.json()) as { department: { id: string } };
+    const departmentPath = `/tickets/departments/${department.id}`;
+    expect((await send(departmentPath, 'PATCH', editor, { imapHost: 'other.fixture.test' })).status).toBe(403);
+    expect((await send(`${departmentPath}/test-imap`, 'POST', editor)).status).toBe(403);
+    for (const input of [{ imapHost: 'other.fixture.test' }, { imapSecure: false }]) {
+      const response = await send(departmentPath, 'PATCH', owner, input);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ code: 'IMAP_PASSWORD_REQUIRED' });
+    }
+    expect((await send(departmentPath, 'PATCH', editor, { description: 'Ordinary department edit' })).status).toBe(200);
+    expect((await send(departmentPath, 'PATCH', owner, { imapHost: 'other.fixture.test', imapPassword: 'replacement-fixture-password' })).status).toBe(200);
+
+    const customerResponse = await send('/customers', 'POST', owner, { companyName: 'Release Fixture', email: 'billing@fixture.test' });
+    const { customer } = (await customerResponse.json()) as { customer: { id: string } };
+    const schedule = {
+      customerId: customer.id,
+      frequency: 'monthly',
+      nextRunDate: '2026-01-01',
+      currency: 'NGN',
+      items: [{ name: 'Item', quantity: 1, unitPriceMinor: 10_000 }],
+    };
+    expect((await send('/billing/recurring', 'POST', editor, { ...schedule, title: 'Auto denied', autoSend: true })).status).toBe(403);
+    expect((await send('/billing/recurring', 'POST', owner, { ...schedule, title: 'Scheduled only for sender', autoSend: true })).status).toBe(201);
+    expect((await send('/billing/recurring', 'POST', editor, { ...schedule, title: 'Draft only', autoSend: false })).status).toBe(201);
+    const run = await send('/billing/recurring/run-due', 'POST', editor, { asOfDate: '2026-01-10' });
+    expect(run.status).toBe(200);
+    const { generated } = (await run.json()) as { generated: Array<{ status: string }> };
+    expect(generated.map(item => item.status)).toEqual(['draft']);
+    for (const kind of ['proposals', 'contracts']) {
+      expect((await send(`/${kind}/00000000-0000-4000-8000-000000000001/send`, 'POST', editor)).status).toBe(403);
+    }
+
+    const projectResponse = await send('/projects', 'POST', owner, { name: 'Fixture project', key: 'FIX' });
+    const { project } = (await projectResponse.json()) as { project: { id: string } };
+    const taskIds: string[] = [];
+    for (const title of ['Prerequisite', 'Dependent']) {
+      const response = await send('/tasks', 'POST', owner, { title, projectId: project.id });
+      expect(response.status).toBe(201);
+      taskIds.push(((await response.json()) as { task: { id: string } }).task.id);
+    }
+    const [first, second] = taskIds;
+    expect((await send(`/tasks/${second}/dependencies`, 'PUT', owner, { dependsOnTaskIds: [first] })).status).toBe(200);
+    expect((await send(`/tasks/${first}/dependencies`, 'PUT', owner, { dependsOnTaskIds: [second] })).status).toBe(400);
+    expect(await (await send('/workspace/bootstrap', 'GET', editor)).json()).toMatchObject({ projects: [], tasks: [] });
+    const visible = (await (await send('/workspace/bootstrap', 'GET')).json()) as { tasks: Array<{ id: string; dependsOnTaskIds?: string[] }> };
+    expect(visible.tasks.find(task => task.id === second)?.dependsOnTaskIds).toEqual([first]);
+  });
+
   it('SEC-01: blocks RBAC vertical privilege escalation via member promotion, role editing, and API key minting', async () => {
     const app = createApp({ env: loadEnv({ NODE_ENV: 'test' }), authStore: new MemoryAuthStore() });
     const { cookie: ownerCookie } = await setupWorkspace(app);

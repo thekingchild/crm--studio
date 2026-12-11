@@ -1,6 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { applyListQuery, parseListQuery } from '../lib/pagination.js';
 import {
+  ACTIVE_HELPDESK_TICKET_STATUSES,
   createCannedReplySchema,
   createKbArticleSchema,
   createKbCategorySchema,
@@ -11,6 +12,7 @@ import {
   createTicketDepartmentSchema,
   createTicketLinkedTaskSchema,
   emailPipeInboundSchema,
+  hasPermission,
   PORTAL_TICKET_PRIORITIES,
   PORTAL_TICKET_STATUSES,
   updateCannedReplySchema,
@@ -37,6 +39,7 @@ import type { CrmStore } from '../services/crm-store.js';
 import { HelpdeskError, type HelpdeskStore } from '../services/helpdesk-store.js';
 import type { NotificationService } from '../services/notification-service.js';
 import type { HelpdeskQueueDispatcher } from '../services/queue-producers.js';
+import type { RealtimeEventBus } from '../services/realtime-bus.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -48,7 +51,12 @@ function handleHelpdeskError(c: Context, err: unknown) {
   throw err;
 }
 
-export function createHelpdeskWebhookRoutes(helpdeskStore: HelpdeskStore, notificationService?: NotificationService) {
+export function createHelpdeskWebhookRoutes(
+  helpdeskStore: HelpdeskStore,
+  notificationService?: NotificationService,
+  webhookDispatcher?: WebhookDispatcher,
+  realtimeBus?: RealtimeEventBus,
+) {
   const router = new Hono();
 
   // Inbound Email Piping Webhook (from SendGrid Inbound Parse, Mailgun, Postmark Inbound, Cloudflare Email Workers, or IMAP bridge)
@@ -71,6 +79,25 @@ export function createHelpdeskWebhookRoutes(helpdeskStore: HelpdeskStore, notifi
           ticketSubject: result.ticket.subject,
           customerId: result.ticket.customerId,
           contactId: result.ticket.contactId,
+        });
+      }
+      if (result.action !== 'duplicate') {
+        realtimeBus?.publish({ workspaceId, channel: 'helpdesk', action: 'email_imported', actorId: null, path: '/api/v1/tickets' });
+      }
+      if (result.action === 'created') {
+        const { id, ticketNumber, subject, customerId, customerName, department, priority, status, slaTierName, slaCoverage } = result.ticket;
+        await webhookDispatcher?.emit(workspaceId, 'ticket.created', {
+          ticketId: id,
+          ticketNumber,
+          subject,
+          customerId,
+          customerName,
+          department,
+          priority,
+          status,
+          source: 'email',
+          slaTierName: slaTierName || 'Standard',
+          slaCoverage: slaCoverage || 'none',
         });
       }
       return c.json(result, result.action === 'created' ? 201 : 200);
@@ -133,9 +160,13 @@ export function createHelpdeskRoutes(
   });
 
   router.post('/tickets/departments', requirePermission('tickets:write'), async c => {
-    const parsed = createTicketDepartmentSchema.safeParse(await c.req.json().catch(() => null));
+    const input = await c.req.json().catch(() => null);
+    const parsed = createTicketDepartmentSchema.safeParse(input);
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid department' }, 400);
-    const { workspace } = c.get('auth');
+    const { user, workspace } = c.get('auth');
+    if (Object.keys(input).some(key => key.startsWith('imap')) && user.role.key !== 'owner' && !hasPermission(user.role.permissions, 'workspace:manage')) {
+      return c.json({ error: 'Mailbox settings require workspace management permission.', code: 'FORBIDDEN' }, 403);
+    }
     const department = await helpdeskStore.createDepartment(workspace.id, parsed.data);
     return c.json({ department }, 201);
   });
@@ -143,10 +174,21 @@ export function createHelpdeskRoutes(
   router.patch('/tickets/departments/:id', requirePermission('tickets:write'), async c => {
     const parsed = updateTicketDepartmentSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid department update' }, 400);
-    const { workspace } = c.get('auth');
-    const department = await helpdeskStore.updateDepartment(workspace.id, c.req.param('id'), parsed.data);
-    if (!department) return c.json({ error: 'Department not found' }, 404);
-    return c.json({ department });
+    const { user, workspace } = c.get('auth');
+    if (
+      Object.keys(parsed.data).some(key => key.startsWith('imap')) &&
+      user.role.key !== 'owner' &&
+      !hasPermission(user.role.permissions, 'workspace:manage')
+    ) {
+      return c.json({ error: 'Mailbox settings require workspace management permission.', code: 'FORBIDDEN' }, 403);
+    }
+    try {
+      const department = await helpdeskStore.updateDepartment(workspace.id, c.req.param('id'), parsed.data);
+      if (!department) return c.json({ error: 'Department not found' }, 404);
+      return c.json({ department });
+    } catch (error) {
+      return handleHelpdeskError(c, error);
+    }
   });
 
   router.delete('/tickets/departments/:id', requirePermission('tickets:write'), async c => {
@@ -156,7 +198,7 @@ export function createHelpdeskRoutes(
     return c.json({ ok: true });
   });
 
-  router.post('/tickets/departments/:id/test-imap', requirePermission('tickets:write'), async c => {
+  router.post('/tickets/departments/:id/test-imap', requirePermission('workspace:manage'), async c => {
     const { workspace } = c.get('auth');
     const override = (await c.req.json().catch(() => ({}))) as {
       imapHost?: string;
@@ -171,17 +213,19 @@ export function createHelpdeskRoutes(
     const targetHost = override.imapHost?.trim() || saved.host;
     const targetPort = override.imapPort ?? saved.port;
     const targetUser = override.imapUser?.trim() || saved.user;
+    const targetSecure = override.imapSecure ?? saved.secure;
     // Prevent credential exfiltration: never send stored password if host/port/user was overridden
     const targetChanged =
       targetHost.toLowerCase() !== saved.host.trim().toLowerCase() ||
       Number(targetPort) !== Number(saved.port) ||
-      targetUser.toLowerCase() !== saved.user.trim().toLowerCase();
+      targetUser !== saved.user.trim() ||
+      targetSecure !== saved.secure;
     const password = override.imapPassword || (targetChanged ? '' : saved.password);
     if (targetChanged && !override.imapPassword) {
       return c.json(
         {
           ok: false,
-          message: 'Please enter the IMAP password when testing a different host, port, or username.',
+          message: 'Enter the IMAP password when testing a different host, port, username, or TLS mode.',
           latencyMs: 0,
         },
         400,
@@ -190,7 +234,7 @@ export function createHelpdeskRoutes(
     const result = await testImapConnection({
       host: targetHost,
       port: targetPort,
-      secure: override.imapSecure ?? saved.secure,
+      secure: targetSecure,
       user: targetUser,
       password,
       folder: override.imapFolder?.trim() || saved.folder,
@@ -357,8 +401,12 @@ export function createHelpdeskRoutes(
     const parsed = upsertEmailPipingConfigSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid email piping config' }, 400);
     const { workspace } = c.get('auth');
-    const config = await helpdeskStore.saveEmailPipingConfig(workspace.id, parsed.data);
-    return c.json({ config });
+    try {
+      const config = await helpdeskStore.saveEmailPipingConfig(workspace.id, parsed.data);
+      return c.json({ config });
+    } catch (error) {
+      return handleHelpdeskError(c, error);
+    }
   });
 
   router.post('/tickets/email-piping/test-imap', requirePermission('workspace:manage'), async c => {
@@ -378,16 +426,18 @@ export function createHelpdeskRoutes(
     const targetHost = override.imapHost?.trim() || savedHost;
     const targetPort = override.imapPort ?? savedPort;
     const targetUser = override.imapUser?.trim() || savedUser;
+    const targetSecure = override.imapSecure ?? saved?.secure ?? true;
     const targetChanged =
       !saved ||
       targetHost.toLowerCase() !== savedHost.trim().toLowerCase() ||
       Number(targetPort) !== Number(savedPort) ||
-      targetUser.toLowerCase() !== savedUser.trim().toLowerCase();
+      targetUser !== savedUser.trim() ||
+      targetSecure !== saved.secure;
     if (targetChanged && !override.imapPassword) {
       return c.json(
         {
           ok: false,
-          message: 'Please enter the IMAP password when testing a different host, port, or username.',
+          message: 'Enter the IMAP password when testing a different host, port, username, or TLS mode.',
           latencyMs: 0,
         },
         400,
@@ -396,7 +446,7 @@ export function createHelpdeskRoutes(
     const result = await testImapConnection({
       host: targetHost,
       port: targetPort,
-      secure: override.imapSecure ?? saved?.secure ?? true,
+      secure: targetSecure,
       user: targetUser,
       password: override.imapPassword || (targetChanged ? '' : saved?.password || ''),
       folder: override.imapFolder?.trim() || saved?.folder || 'INBOX',
@@ -405,8 +455,21 @@ export function createHelpdeskRoutes(
   });
 
   // ---- Support Tickets ----
-  router.get('/tickets', requirePermission('tickets:read'), async c => {
+  router.get('/tickets/queue-counts', requirePermission('tickets:read'), async c => {
     const { workspace } = c.get('auth');
+    return c.json(await helpdeskStore.getTicketQueueCounts(workspace.id));
+  });
+
+  router.get('/tickets/trash', requirePermission('tickets:read'), requirePermission('tickets:delete'), async c => {
+    const { workspace } = c.get('auth');
+    const rows = await helpdeskStore.listTickets(workspace.id, { deletion: 'trashed' });
+    return c.json({ tickets: rows.map(({ id, ticketNumber, subject, customerName, deletedAt }) => ({ id, ticketNumber, subject, customerName, deletedAt })) });
+  });
+
+  router.get('/tickets', requirePermission('tickets:read'), async c => {
+    const { workspace, user } = c.get('auth');
+    const view = c.req.query('view');
+    if (view && !['mine', 'unassigned', 'needs_reply', 'sla_at_risk'].includes(view)) return c.json({ error: 'Invalid ticket view' }, 400);
     const q = (c.req.query('q') || c.req.query('search') || '').trim();
     const emailFilter = (c.req.query('email') || '').trim().toLowerCase();
     const needEmailMap = Boolean(q || emailFilter);
@@ -420,14 +483,25 @@ export function createHelpdeskRoutes(
       }),
       needEmailMap ? buildCustomerEmailMap(crmStore, workspace.id) : Promise.resolve(new Map()),
     ]);
+    const visible = allTickets.filter(ticket => {
+      if (!view) return true;
+      if (!ACTIVE_HELPDESK_TICKET_STATUSES.some(status => status === ticket.status)) return false;
+      if (view === 'mine') return ticket.assignedToId === user.id;
+      if (view === 'unassigned') return ticket.assignedToId === null;
+      if (view === 'needs_reply') {
+        const latestReply = ticket.replies.filter(reply => !reply.isInternal).at(-1);
+        return ticket.status !== 'on_hold' && latestReply?.authorType !== 'staff';
+      }
+      return [ticket.sla.firstResponseStatus, ticket.sla.resolutionStatus].some(status => status === 'at_risk' || status === 'breached');
+    });
     const all = emailFilter
-      ? allTickets.filter(
+      ? visible.filter(
           t =>
             customerMatchesEmail(custEmailMap.get(t.customerId), emailFilter) ||
             (t.contactEmail ?? '').toLowerCase().includes(emailFilter) ||
             (t.emailFrom ?? '').toLowerCase().includes(emailFilter),
         )
-      : allTickets;
+      : visible;
     const { items, meta } = applyListQuery(all, parseListQuery(c), {
       searchFields: t => [
         t.ticketNumber,
@@ -487,6 +561,24 @@ export function createHelpdeskRoutes(
     const ticket = await helpdeskStore.getTicket(workspace.id, c.req.param('id'));
     if (!ticket) return c.json({ error: 'Ticket not found' }, 404);
     return c.json({ ticket });
+  });
+
+  router.delete('/tickets/:id', requirePermission('tickets:delete'), async c => {
+    const { workspace } = c.get('auth');
+    const id = c.req.param('id');
+    if (!UUID_RE.test(id) || !(await helpdeskStore.setTicketTrashed(workspace.id, id, true))) {
+      return c.json({ error: 'Ticket not found' }, 404);
+    }
+    return c.json({ ok: true });
+  });
+
+  router.post('/tickets/:id/restore', requirePermission('tickets:delete'), async c => {
+    const { workspace } = c.get('auth');
+    const id = c.req.param('id');
+    if (!UUID_RE.test(id) || !(await helpdeskStore.setTicketTrashed(workspace.id, id, false))) {
+      return c.json({ error: 'Ticket not found in Trash' }, 404);
+    }
+    return c.json({ ok: true });
   });
 
   router.patch('/tickets/:id', requirePermission('tickets:write'), async c => {

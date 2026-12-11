@@ -52,13 +52,7 @@ export function validateWebhookUrlSyntax(rawUrl: string, opts: { requireHttps?: 
   if (!host) {
     return 'Webhook URL must specify a hostname.';
   }
-  if (
-    BLOCKED_HOSTNAMES.has(host) ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host.endsWith('.home.arpa')
-  ) {
+  if (BLOCKED_HOSTNAMES.has(host) || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.home.arpa')) {
     return `Webhook target host "${host}" is not permitted.`;
   }
 
@@ -83,17 +77,15 @@ export function validateWebhookUrlSyntax(rawUrl: string, opts: { requireHttps?: 
  * Blocks loopback, RFC 1918 private networks, link-local/cloud metadata IPs, and single-label Docker service names.
  */
 export async function assertSafeHost(rawHost: string, opts: { resolveDns?: boolean } = {}): Promise<void> {
-  const host = rawHost.trim().toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
+  const host = rawHost
+    .trim()
+    .toLowerCase()
+    .replace(/\.$/, '')
+    .replace(/^\[|\]$/g, '');
   if (!host) {
     throw new Error('SSRF_BLOCKED: Host must not be empty.');
   }
-  if (
-    BLOCKED_HOSTNAMES.has(host) ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host.endsWith('.home.arpa')
-  ) {
+  if (BLOCKED_HOSTNAMES.has(host) || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.home.arpa')) {
     throw new Error(`SSRF_BLOCKED: Target host "${host}" is not permitted.`);
   }
   if (ipaddr.isValid(host)) {
@@ -122,10 +114,7 @@ export async function assertSafeHost(rawHost: string, opts: { resolveDns?: boole
  * Full outbound SSRF check: validates URL syntax, blocks private/reserved IP literals,
  * and (when `resolveDns` is true) resolves DNS and ensures every A/AAAA record is public unicast.
  */
-export async function assertSafeOutboundUrl(
-  rawUrl: string,
-  opts: { requireHttps?: boolean; resolveDns?: boolean } = {},
-): Promise<void> {
+export async function assertSafeOutboundUrl(rawUrl: string, opts: { requireHttps?: boolean; resolveDns?: boolean } = {}): Promise<void> {
   const syntaxErr = validateWebhookUrlSyntax(rawUrl, opts);
   if (syntaxErr) {
     throw new Error(`SSRF_BLOCKED: ${syntaxErr}`);

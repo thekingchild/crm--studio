@@ -229,7 +229,9 @@ export function SecurityAccessSettingsSection() {
     <div className="col" style={{ gap: 16 }}>
       <div>
         <h1>Google Auth, Cloudflare Turnstile &amp; Client Access</h1>
-        <p className="lead">Configure Google OAuth signup/login, fast-loading Cloudflare Turnstile bot protection, and client self-registration approval workflows.</p>
+        <p className="lead">
+          Configure Google OAuth signup/login, fast-loading Cloudflare Turnstile bot protection, and client self-registration approval workflows.
+        </p>
       </div>
 
       <div className="tabs">
@@ -248,7 +250,12 @@ export function SecurityAccessSettingsSection() {
         )}
         {canReviewClients && (
           <button type="button" className={`tab ${tab === 'approvals' ? 'on' : ''}`} onClick={() => setTab('approvals')}>
-            <UserCheck size={14} /> Approvals {pendingCount > 0 && <span className="badge amber" style={{ marginLeft: 4 }}>{pendingCount}</span>}
+            <UserCheck size={14} /> Approvals{' '}
+            {pendingCount > 0 && (
+              <span className="badge amber" style={{ marginLeft: 4 }}>
+                {pendingCount}
+              </span>
+            )}
           </button>
         )}
       </div>
@@ -355,7 +362,8 @@ export function SecurityAccessSettingsSection() {
               Enable Cloudflare Turnstile Bot Protection
             </label>
             <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
-              Preconnects to <code>challenges.cloudflare.com</code> and loads the Turnstile script lazily &amp; asynchronously only on enabled forms, with canonical server-side Siteverify validation.
+              Preconnects to <code>challenges.cloudflare.com</code> and loads the Turnstile script lazily &amp; asynchronously only on enabled forms, with
+              canonical server-side Siteverify validation.
             </p>
 
             <div className="grid2" style={{ gap: 12 }}>
@@ -364,9 +372,7 @@ export function SecurityAccessSettingsSection() {
                 <input className="input" placeholder="0x4AAAAAAA…" value={tSiteKey} onChange={e => setTSiteKey(e.target.value)} />
               </div>
               <div className="field">
-                <label className="label">
-                  Turnstile Secret Key {settings?.turnstile.hasSecretKey ? `(Saved: ${settings.turnstile.secretKeyMasked})` : ''}
-                </label>
+                <label className="label">Turnstile Secret Key {settings?.turnstile.hasSecretKey ? `(Saved: ${settings.turnstile.secretKeyMasked})` : ''}</label>
                 <input
                   type="password"
                   className="input"
@@ -385,12 +391,7 @@ export function SecurityAccessSettingsSection() {
               </div>
               <div className="field">
                 <label className="label">Allowed Hostnames (optional, comma-separated)</label>
-                <input
-                  className="input"
-                  placeholder="crm.yourdomain.com, localhost"
-                  value={tHostnames}
-                  onChange={e => setTHostnames(e.target.value)}
-                />
+                <input className="input" placeholder="crm.yourdomain.com, localhost" value={tHostnames} onChange={e => setTHostnames(e.target.value)} />
               </div>
             </div>
 

@@ -92,13 +92,8 @@ export function BillingDocumentLivePreview({
   });
 
   const depositValue =
-    depositType === 'percent'
-      ? Math.round((Number(depositInput) || 0) * 100)
-      : depositType === 'fixed'
-        ? toMinorUnits(Number(depositInput) || 0, currency)
-        : 0;
-  const depositMinor =
-    docKind === 'ESTIMATE' && depositType ? computeEstimateDepositMinor(totals.totalMinor, depositType, depositValue) : 0;
+    depositType === 'percent' ? Math.round((Number(depositInput) || 0) * 100) : depositType === 'fixed' ? toMinorUnits(Number(depositInput) || 0, currency) : 0;
+  const depositMinor = docKind === 'ESTIMATE' && depositType ? computeEstimateDepositMinor(totals.totalMinor, depositType, depositValue) : 0;
 
   const isBold = templateKey === 'bold_brand';
   const isExecutive = templateKey === 'executive_classic';
@@ -267,9 +262,7 @@ export function BillingDocumentLivePreview({
                           borderBottom: '1px solid #cbd5e1',
                         }}
                       >
-                        <div style={{ fontWeight: 700, fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#1e293b' }}>
-                          {it.name}
-                        </div>
+                        <div style={{ fontWeight: 700, fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#1e293b' }}>{it.name}</div>
                         {it.description && <div style={{ fontSize: 10.5, color: '#64748b' }}>{it.description}</div>}
                       </td>
                     </tr>
@@ -292,9 +285,7 @@ export function BillingDocumentLivePreview({
                     <td style={{ textAlign: 'right', padding: '6px', whiteSpace: 'nowrap' }}>
                       {it.quantity} {it.unit}
                     </td>
-                    <td style={{ textAlign: 'right', padding: '6px 8px', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                      {formatMoney(netMinor, currency)}
-                    </td>
+                    <td style={{ textAlign: 'right', padding: '6px 8px', fontWeight: 600, whiteSpace: 'nowrap' }}>{formatMoney(netMinor, currency)}</td>
                   </tr>
                 );
               })

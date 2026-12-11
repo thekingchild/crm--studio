@@ -13,7 +13,7 @@ function formatHours(minutes: number): string {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
-export function ProjectTimesheetsTab({ project, data }: { project: PmProjectDto; data: WorkspaceBootstrapPayload }) {
+export function ProjectTimesheetsTab({ project, data, initialEntryId }: { project: PmProjectDto; data: WorkspaceBootstrapPayload; initialEntryId?: string }) {
   const entriesQuery = useTimeEntries(project.id);
   const mut = useCrmMutations();
 
@@ -22,8 +22,10 @@ export function ProjectTimesheetsTab({ project, data }: { project: PmProjectDto;
   const [manualDesc, setManualDesc] = useState('');
   const [manualMinutes, setManualMinutes] = useState('60');
   const [manualBillable, setManualBillable] = useState(true);
+  const [sourceEntryId, setSourceEntryId] = useState(initialEntryId);
 
   const entries = entriesQuery.data?.entries ?? [];
+  const displayedEntries = sourceEntryId ? entries.filter(entry => entry.id === sourceEntryId) : entries;
   const running = entries.find(e => !e.endedAt);
   const memberMap = new Map(data.members.map(m => [m.id, m]));
 
@@ -123,12 +125,17 @@ export function ProjectTimesheetsTab({ project, data }: { project: PmProjectDto;
         <section className="panel">
           <div className="panel-h">
             <h2>Logged Time Entries</h2>
-            <span className="faint">{entries.length}</span>
+            <span className="faint">{displayedEntries.length}</span>
+            {sourceEntryId && (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSourceEntryId(undefined)}>
+                Show all entries
+              </button>
+            )}
           </div>
-          {entries.length === 0 ? (
+          {displayedEntries.length === 0 ? (
             <EmptyState icon={<Clock size={20} />} title="No time logged yet" text="Start the live timer or log manual hours for billable project tracking." />
           ) : (
-            entries.map(e => (
+            displayedEntries.map(e => (
               <div key={e.id} className="mini" style={{ padding: '10px 14px' }}>
                 <div className="col grow">
                   <strong>{e.description || 'Work session'}</strong>

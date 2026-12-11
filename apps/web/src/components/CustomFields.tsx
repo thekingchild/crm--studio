@@ -41,12 +41,7 @@ export function CustomFieldsInputs({
           if (field.fieldType === 'boolean') {
             return (
               <label key={field.id} className="row" style={{ gap: 8, fontSize: 13, alignItems: 'center', paddingTop: 18 }}>
-                <input
-                  type="checkbox"
-                  checked={Boolean(current)}
-                  disabled={disabled}
-                  onChange={e => setVal(field.key, e.target.checked)}
-                />
+                <input type="checkbox" checked={Boolean(current)} disabled={disabled} onChange={e => setVal(field.key, e.target.checked)} />
                 <span>
                   {field.label}
                   {field.isRequired && <span style={{ color: 'var(--red)' }}> *</span>}
@@ -71,7 +66,11 @@ export function CustomFieldsInputs({
                   value={String(current ?? '')}
                   onChange={e => setVal(field.key, e.target.value)}
                 />
-                {field.helpText && <span className="faint" style={{ fontSize: 11 }}>{field.helpText}</span>}
+                {field.helpText && (
+                  <span className="faint" style={{ fontSize: 11 }}>
+                    {field.helpText}
+                  </span>
+                )}
               </div>
             );
           }
@@ -97,7 +96,11 @@ export function CustomFieldsInputs({
                     </option>
                   ))}
                 </select>
-                {field.helpText && <span className="faint" style={{ fontSize: 11 }}>{field.helpText}</span>}
+                {field.helpText && (
+                  <span className="faint" style={{ fontSize: 11 }}>
+                    {field.helpText}
+                  </span>
+                )}
               </div>
             );
           }
@@ -129,7 +132,11 @@ export function CustomFieldsInputs({
                     );
                   })}
                 </div>
-                {field.helpText && <span className="faint" style={{ fontSize: 11 }}>{field.helpText}</span>}
+                {field.helpText && (
+                  <span className="faint" style={{ fontSize: 11 }}>
+                    {field.helpText}
+                  </span>
+                )}
               </div>
             );
           }
@@ -166,15 +173,15 @@ export function CustomFieldsInputs({
                 onChange={e =>
                   setVal(
                     field.key,
-                    field.fieldType === 'number' || field.fieldType === 'currency'
-                      ? e.target.value === ''
-                        ? ''
-                        : Number(e.target.value)
-                      : e.target.value,
+                    field.fieldType === 'number' || field.fieldType === 'currency' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value,
                   )
                 }
               />
-              {field.helpText && <span className="faint" style={{ fontSize: 11 }}>{field.helpText}</span>}
+              {field.helpText && (
+                <span className="faint" style={{ fontSize: 11 }}>
+                  {field.helpText}
+                </span>
+              )}
             </div>
           );
         })}
@@ -183,13 +190,7 @@ export function CustomFieldsInputs({
   );
 }
 
-export function CustomFieldsDisplay({
-  entityType,
-  values,
-}: {
-  entityType: CustomFieldEntity;
-  values?: Record<string, unknown>;
-}) {
+export function CustomFieldsDisplay({ entityType, values }: { entityType: CustomFieldEntity; values?: Record<string, unknown> }) {
   const q = useCustomFieldDefinitions(entityType);
   if (!values || Object.keys(values).length === 0) return null;
   const fields = (q.data?.fields ?? []).filter(f => {

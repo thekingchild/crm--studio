@@ -1,14 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import {
-  and,
-  automationRules,
-  automationRuns,
-  desc,
-  eq,
-  type AutomationRuleRecord,
-  type AutomationRunRecord,
-  type DbClient,
-} from '@crm-studio/db';
+import { and, automationRules, automationRuns, desc, eq, type AutomationRuleRecord, type AutomationRunRecord, type DbClient } from '@crm-studio/db';
 import {
   AUTOMATION_PRESETS,
   evaluateAutomationConditions,
@@ -425,12 +416,7 @@ export class AutomationService {
     return { run, conditionEvaluation };
   }
 
-  private async executeRule(
-    workspaceId: string,
-    rule: AutomationRuleDto,
-    payload: Record<string, unknown>,
-    forceRun: boolean,
-  ): Promise<AutomationRunDto> {
+  private async executeRule(workspaceId: string, rule: AutomationRuleDto, payload: Record<string, unknown>, forceRun: boolean): Promise<AutomationRunDto> {
     const summary: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(payload).slice(0, 12)) {
       if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') summary[k] = v;
@@ -474,12 +460,7 @@ export class AutomationService {
     }
   }
 
-  private async executeAction(
-    workspaceId: string,
-    rule: AutomationRuleDto,
-    action: AutomationAction,
-    payload: Record<string, unknown>,
-  ): Promise<void> {
+  private async executeAction(workspaceId: string, rule: AutomationRuleDto, action: AutomationAction, payload: Record<string, unknown>): Promise<void> {
     const cfg = action.config ?? {};
 
     switch (action.type) {
@@ -512,6 +493,7 @@ export class AutomationService {
         const body = interpolateTemplate(String(cfg.body || `Automated update for ${rule.trigger}.`), payload);
         await this.deps.notificationService.sendTransactionalEmail(workspaceId, {
           eventType: 'custom',
+          enforcePolicy: true,
           to,
           subject,
           html: `<p style="margin:0 0 12px;">${body.replace(/\n/g, '<br />')}</p>`,
@@ -550,20 +532,14 @@ export class AutomationService {
         const actorId = boot.members[0]?.id;
         if (!targetProjectId || !actorId) return;
         const dueInDays = Number(cfg.dueInDays ?? 0);
-        const dueDate =
-          Number.isFinite(dueInDays) && dueInDays > 0
-            ? new Date(Date.now() + dueInDays * 86_400_000).toISOString().slice(0, 10)
-            : null;
+        const dueDate = Number.isFinite(dueInDays) && dueInDays > 0 ? new Date(Date.now() + dueInDays * 86_400_000).toISOString().slice(0, 10) : null;
         await this.deps.pmStore.createTask(workspaceId, actorId, {
           projectId: targetProjectId,
           title: interpolateTemplate(String(cfg.title || `Follow-up: ${rule.name}`), payload),
           description: interpolateTemplate(String(cfg.description || `Auto-created by automation "${rule.name}".`), payload),
           status: 'todo',
           priority: (['low', 'medium', 'high', 'urgent'].includes(String(cfg.priority)) ? String(cfg.priority) : 'medium') as
-            | 'low'
-            | 'medium'
-            | 'high'
-            | 'urgent',
+            'low' | 'medium' | 'high' | 'urgent',
           assigneeId: typeof cfg.assigneeId === 'string' && cfg.assigneeId ? cfg.assigneeId : null,
           dueDate,
           labels: ['automation'],

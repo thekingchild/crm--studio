@@ -9,6 +9,7 @@ import {
   emailPipingConfigs,
   eq,
   inArray,
+  isNull,
   kbArticles,
   kbArticleVotes,
   kbCategories,
@@ -30,6 +31,7 @@ import {
   type TicketDepartmentRow,
 } from '@crm-studio/db';
 import {
+  ACTIVE_HELPDESK_TICKET_STATUSES,
   addSlaMinutes,
   computeEffectiveSlaContractStatus,
   computeTicketSlaState,
@@ -39,6 +41,7 @@ import {
   type CannedReplyDto,
   type DepartmentAutoAssignMode,
   type EmailPipingConfigDto,
+  type HelpdeskQueueCountsDto,
   type HelpdeskTicketDto,
   type HelpdeskTicketReplyDto,
   type KbArticleDto,
@@ -71,6 +74,28 @@ export class HelpdeskError extends Error {
     message: string,
   ) {
     super(message);
+  }
+}
+
+type ImapEndpoint = {
+  imapHost: string;
+  imapPort: number;
+  imapSecure: boolean;
+  imapUser: string;
+};
+
+function requireReplacementImapPassword(
+  previous: (ImapEndpoint & { imapPasswordEnc: string | null }) | undefined,
+  patch: Partial<ImapEndpoint> & { imapPassword?: string },
+) {
+  if (!previous?.imapPasswordEnc || patch.imapPassword) return;
+  const endpointChanged =
+    (patch.imapHost !== undefined && patch.imapHost.trim().toLowerCase() !== previous.imapHost.trim().toLowerCase()) ||
+    (patch.imapPort !== undefined && patch.imapPort !== previous.imapPort) ||
+    (patch.imapSecure !== undefined && patch.imapSecure !== previous.imapSecure) ||
+    (patch.imapUser !== undefined && patch.imapUser.trim() !== previous.imapUser.trim());
+  if (endpointChanged) {
+    throw new HelpdeskError(400, 'IMAP_PASSWORD_REQUIRED', 'Enter the mailbox password to change its host, port, username, or TLS mode.');
   }
 }
 
@@ -264,6 +289,17 @@ export interface EmailPipeInput {
   references?: string;
 }
 
+interface TicketListFilter {
+  customerId?: string;
+  status?: string;
+  priority?: string;
+  departmentId?: string;
+  assignedToId?: string;
+  search?: string;
+  excludeInternalReplies?: boolean;
+  deletion?: 'active' | 'trashed' | 'all';
+}
+
 export interface HelpdeskStore {
   // Departments
   listDepartments(workspaceId: string): Promise<TicketDepartmentDto[]>;
@@ -322,18 +358,9 @@ export interface HelpdeskStore {
   verifyEmailPipeSecret(secret: string | undefined, workspaceId?: string): Promise<string | null>;
 
   // Tickets
-  listTickets(
-    workspaceId: string,
-    filter?: {
-      customerId?: string;
-      status?: string;
-      priority?: string;
-      departmentId?: string;
-      assignedToId?: string;
-      search?: string;
-      excludeInternalReplies?: boolean;
-    },
-  ): Promise<HelpdeskTicketDto[]>;
+  setTicketTrashed(workspaceId: string, ticketId: string, trashed: boolean): Promise<boolean>;
+  getTicketQueueCounts(workspaceId: string): Promise<HelpdeskQueueCountsDto>;
+  listTickets(workspaceId: string, filter?: TicketListFilter): Promise<HelpdeskTicketDto[]>;
   getTicket(workspaceId: string, ticketId: string, opts?: { excludeInternalReplies?: boolean }): Promise<HelpdeskTicketDto | null>;
   createTicket(input: CreateHelpdeskTicketInput): Promise<HelpdeskTicketDto>;
   updateTicket(workspaceId: string, ticketId: string, patch: UpdateHelpdeskTicketInput): Promise<HelpdeskTicketDto | null>;
@@ -344,7 +371,7 @@ export interface HelpdeskStore {
     actorUserId: string,
     input: { projectId: string; title?: string; assigneeId?: string | null; dueDate?: string | null },
   ): Promise<{ ticket: HelpdeskTicketDto; taskId: string; taskKey: string }>;
-  ingestPipedEmail(input: EmailPipeInput, resolvedWorkspaceId: string): Promise<{ action: 'replied' | 'created'; ticket: HelpdeskTicketDto }>;
+  ingestPipedEmail(input: EmailPipeInput, resolvedWorkspaceId: string): Promise<{ action: 'replied' | 'created' | 'duplicate'; ticket: HelpdeskTicketDto }>;
 
   // Knowledge Base
   listKbCategories(workspaceId: string, visibility?: KbVisibility): Promise<KbCategoryDto[]>;
@@ -541,6 +568,8 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
       imapUser: string;
       imapPasswordEnc: string | null;
       defaultDepartmentId: string | null;
+      lastPolledAt: string | null;
+      lastPollError: string | null;
       updatedAt: string;
     } | null,
   ): EmailPipingConfigDto {
@@ -559,6 +588,8 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
         imapUser: '',
         hasImapPassword: false,
         defaultDepartmentId: null,
+        lastPolledAt: null,
+        lastPollError: null,
         updatedAt: new Date(0).toISOString(),
       };
     }
@@ -576,6 +607,8 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
       imapUser: rec.imapUser,
       hasImapPassword: Boolean(rec.imapPasswordEnc),
       defaultDepartmentId: rec.defaultDepartmentId,
+      lastPolledAt: rec.lastPolledAt,
+      lastPollError: rec.lastPollError,
       updatedAt: rec.updatedAt,
     };
   }
@@ -610,10 +643,19 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
     };
   }
 
-  async ingestPipedEmail(input: EmailPipeInput, resolvedWorkspaceId: string): Promise<{ action: 'replied' | 'created'; ticket: HelpdeskTicketDto }> {
+  async ingestPipedEmail(
+    input: EmailPipeInput,
+    resolvedWorkspaceId: string,
+  ): Promise<{ action: 'replied' | 'created' | 'duplicate'; ticket: HelpdeskTicketDto }> {
     const sanitizedHtml = input.bodyHtml?.trim() ? sanitizeHtml(input.bodyHtml).slice(0, 60_000) : null;
     const body = (input.bodyText?.trim() || (sanitizedHtml ? stripHtmlToText(sanitizedHtml) : '') || '(Empty email body)').slice(0, 30_000);
-    const existingTickets = await this.listTickets(resolvedWorkspaceId);
+    const existingTickets = await this.listTickets(resolvedWorkspaceId, { deletion: 'all' });
+    if (input.messageId) {
+      const duplicate = existingTickets.find(
+        ticket => ticket.emailMessageId === input.messageId || ticket.replies.some(reply => reply.emailMessageId === input.messageId),
+      );
+      if (duplicate) return { action: 'duplicate', ticket: duplicate };
+    }
 
     // 1. Try matching existing ticket by subject tag [#TKT-00001], In-Reply-To, or References
     const subjectTicketNum = extractTicketNumberFromSubject(input.subject);
@@ -635,24 +677,6 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
       }
     }
 
-    if (matched) {
-      await this.replyTicket({
-        workspaceId: resolvedWorkspaceId,
-        ticketId: matched.id,
-        authorType: 'client',
-        authorContactId: matched.contactId,
-        authorName: input.fromName || input.fromEmail,
-        body,
-        bodyHtml: sanitizedHtml,
-        emailMessageId: input.messageId ?? null,
-        isInternal: false,
-        source: 'email',
-        nextStatus: 'open',
-      });
-      const refreshed = (await this.getTicket(resolvedWorkspaceId, matched.id))!;
-      return { action: 'replied', ticket: refreshed };
-    }
-
     // 2. Find customer/contact by sender email, or create a customer record if unknown
     const customers = await this.crmStore.listCustomers(resolvedWorkspaceId);
     const lowerFrom = input.fromEmail.trim().toLowerCase();
@@ -670,6 +694,25 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
       if (custMatch) {
         customerId = custMatch.id;
       }
+    }
+
+    if (matched && (matched.customerId === customerId || matched.emailFrom?.toLowerCase() === lowerFrom)) {
+      if (matched.deletedAt) return { action: 'duplicate', ticket: matched };
+      await this.replyTicket({
+        workspaceId: resolvedWorkspaceId,
+        ticketId: matched.id,
+        authorType: 'client',
+        authorContactId: contactId ?? matched.contactId,
+        authorName: input.fromName || input.fromEmail,
+        body,
+        bodyHtml: sanitizedHtml,
+        emailMessageId: input.messageId ?? null,
+        isInternal: false,
+        source: 'email',
+        nextStatus: 'open',
+      });
+      const refreshed = (await this.getTicket(resolvedWorkspaceId, matched.id))!;
+      return { action: 'replied', ticket: refreshed };
     }
 
     if (!customerId) {
@@ -807,18 +850,9 @@ abstract class BaseHelpdeskStore implements HelpdeskStore {
     },
   ): Promise<EmailPipingConfigDto>;
   abstract verifyEmailPipeSecret(secret: string | undefined, workspaceId?: string): Promise<string | null>;
-  abstract listTickets(
-    workspaceId: string,
-    filter?: {
-      customerId?: string;
-      status?: string;
-      priority?: string;
-      departmentId?: string;
-      assignedToId?: string;
-      search?: string;
-      excludeInternalReplies?: boolean;
-    },
-  ): Promise<HelpdeskTicketDto[]>;
+  abstract setTicketTrashed(workspaceId: string, ticketId: string, trashed: boolean): Promise<boolean>;
+  abstract getTicketQueueCounts(workspaceId: string): Promise<HelpdeskQueueCountsDto>;
+  abstract listTickets(workspaceId: string, filter?: TicketListFilter): Promise<HelpdeskTicketDto[]>;
   abstract getTicket(workspaceId: string, ticketId: string, opts?: { excludeInternalReplies?: boolean }): Promise<HelpdeskTicketDto | null>;
   abstract createTicket(input: CreateHelpdeskTicketInput): Promise<HelpdeskTicketDto>;
   abstract updateTicket(workspaceId: string, ticketId: string, patch: UpdateHelpdeskTicketInput): Promise<HelpdeskTicketDto | null>;
@@ -931,6 +965,7 @@ interface MemoryTicketRecord {
   replies: HelpdeskTicketReplyDto[];
   createdAt: string;
   updatedAt: string;
+  deletedAt: string | null;
 }
 
 interface MemoryPipingRecord {
@@ -945,6 +980,8 @@ interface MemoryPipingRecord {
   imapUser: string;
   imapPasswordEnc: string | null;
   defaultDepartmentId: string | null;
+  lastPolledAt: string | null;
+  lastPollError: string | null;
   updatedAt: string;
 }
 
@@ -1132,7 +1169,7 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
 
   private toDeptDto(workspaceId: string, d: MemoryDeptRecord): TicketDepartmentDto {
     const { imapPasswordEnc, ...rest } = d;
-    const ticketCount = this.tickets.filter(t => t.workspaceId === workspaceId && t.departmentId === d.id).length;
+    const ticketCount = this.tickets.filter(t => t.workspaceId === workspaceId && !t.deletedAt && t.departmentId === d.id).length;
     return {
       ...rest,
       hasImapPassword: Boolean(imapPasswordEnc),
@@ -1194,6 +1231,7 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
       replies: excludeInternalReplies ? rec.replies.filter(r => !r.isInternal) : [...rec.replies],
       createdAt: rec.createdAt,
       updatedAt: rec.updatedAt,
+      deletedAt: rec.deletedAt,
     };
   }
 
@@ -1244,6 +1282,7 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
     const list = this.ensureDepts(workspaceId);
     const item = list.find(d => d.id === id);
     if (!item) return null;
+    requireReplacementImapPassword(item, patch);
     if (patch.isDefault) list.forEach(d => (d.isDefault = false));
     const { imapPassword, ...rest } = patch;
     Object.assign(item, rest, { updatedAt: new Date().toISOString() });
@@ -1360,6 +1399,7 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
     },
   ): Promise<EmailPipingConfigDto> {
     const existing = this.piping.get(workspaceId);
+    requireReplacementImapPassword(existing, input);
     const saved: MemoryPipingRecord = {
       id: existing?.id ?? randomUUID(),
       workspaceId,
@@ -1372,6 +1412,8 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
       imapUser: input.imapUser ?? existing?.imapUser ?? '',
       imapPasswordEnc: input.imapPassword ? encryptSecret(input.imapPassword, this.env.ENCRYPTION_KEY) : (existing?.imapPasswordEnc ?? null),
       defaultDepartmentId: input.defaultDepartmentId !== undefined ? input.defaultDepartmentId : (existing?.defaultDepartmentId ?? null),
+      lastPolledAt: null,
+      lastPollError: null,
       updatedAt: new Date().toISOString(),
     };
     this.piping.set(workspaceId, saved);
@@ -1394,20 +1436,29 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
     return rec ? this.hydrateTicket(rec) : undefined;
   }
 
-  async listTickets(
-    workspaceId: string,
-    filter?: {
-      customerId?: string;
-      status?: string;
-      priority?: string;
-      departmentId?: string;
-      assignedToId?: string;
-      search?: string;
-      excludeInternalReplies?: boolean;
-    },
-  ): Promise<HelpdeskTicketDto[]> {
+  async setTicketTrashed(workspaceId: string, ticketId: string, trashed: boolean): Promise<boolean> {
+    const ticket = this.tickets.find(row => row.workspaceId === workspaceId && row.id === ticketId);
+    if (!ticket || Boolean(ticket.deletedAt) === trashed) return false;
+    const now = new Date().toISOString();
+    ticket.deletedAt = trashed ? now : null;
+    ticket.updatedAt = now;
+    return true;
+  }
+
+  async getTicketQueueCounts(workspaceId: string): Promise<HelpdeskQueueCountsDto> {
+    const counts = { active: 0, waitingOnCustomer: 0 };
+    for (const ticket of this.tickets) {
+      if (ticket.workspaceId !== workspaceId || ticket.deletedAt) continue;
+      if (ticket.status === 'answered') counts.waitingOnCustomer += 1;
+      else if (ACTIVE_HELPDESK_TICKET_STATUSES.some(status => status === ticket.status)) counts.active += 1;
+    }
+    return counts;
+  }
+
+  async listTickets(workspaceId: string, filter?: TicketListFilter): Promise<HelpdeskTicketDto[]> {
     const matched = this.tickets
       .filter(t => t.workspaceId === workspaceId)
+      .filter(t => filter?.deletion === 'all' || Boolean(t.deletedAt) === (filter?.deletion === 'trashed'))
       .filter(t => (!filter?.customerId ? true : t.customerId === filter.customerId))
       .filter(t => (!filter?.status ? true : t.status === filter.status))
       .filter(t => (!filter?.priority ? true : t.priority === filter.priority))
@@ -1420,7 +1471,7 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
   }
 
   async getTicket(workspaceId: string, ticketId: string, opts?: { excludeInternalReplies?: boolean }): Promise<HelpdeskTicketDto | null> {
-    const rec = this.tickets.find(t => t.workspaceId === workspaceId && t.id === ticketId);
+    const rec = this.tickets.find(t => t.workspaceId === workspaceId && t.id === ticketId && !t.deletedAt);
     return rec ? this.hydrateTicket(rec, Boolean(opts?.excludeInternalReplies)) : null;
   }
 
@@ -1444,7 +1495,7 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
     if (!assignedToId && dept && dept.autoAssignMode !== 'none') {
       const openByAssignee = new Map<string, number>();
       for (const t of this.tickets) {
-        if (t.workspaceId === input.workspaceId && t.status !== 'closed' && t.assignedToId) {
+        if (t.workspaceId === input.workspaceId && !t.deletedAt && t.status !== 'closed' && t.assignedToId) {
           openByAssignee.set(t.assignedToId, (openByAssignee.get(t.assignedToId) ?? 0) + 1);
         }
       }
@@ -1497,13 +1548,14 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
       replies: [],
       createdAt: nowIso,
       updatedAt: nowIso,
+      deletedAt: null,
     };
     this.tickets.unshift(rec);
     return this.hydrateTicket(rec);
   }
 
   async updateTicket(workspaceId: string, ticketId: string, patch: UpdateHelpdeskTicketInput): Promise<HelpdeskTicketDto | null> {
-    const rec = this.tickets.find(t => t.workspaceId === workspaceId && t.id === ticketId);
+    const rec = this.tickets.find(t => t.workspaceId === workspaceId && t.id === ticketId && !t.deletedAt);
     if (!rec) return null;
     const now = new Date();
     if (patch.departmentId !== undefined) {
@@ -1535,7 +1587,7 @@ export class MemoryHelpdeskStore extends BaseHelpdeskStore {
   }
 
   async replyTicket(input: ReplyHelpdeskTicketInput): Promise<HelpdeskTicketReplyDto | null> {
-    const rec = this.tickets.find(t => t.workspaceId === input.workspaceId && t.id === input.ticketId);
+    const rec = this.tickets.find(t => t.workspaceId === input.workspaceId && t.id === input.ticketId && !t.deletedAt);
     if (!rec) return null;
     const nowDate = new Date();
     const now = nowDate.toISOString();
@@ -2109,7 +2161,7 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     const counts = await this.db
       .select({ departmentId: portalTickets.departmentId, cnt: sql<number>`count(*)::int` })
       .from(portalTickets)
-      .where(eq(portalTickets.workspaceId, workspaceId))
+      .where(and(eq(portalTickets.workspaceId, workspaceId), isNull(portalTickets.deletedAt)))
       .groupBy(portalTickets.departmentId);
     const countMap = new Map<string, number>();
     for (const c of counts) {
@@ -2161,20 +2213,26 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
   }
 
   async updateDepartment(workspaceId: string, id: string, patch: UpdateDepartmentInput): Promise<TicketDepartmentDto | null> {
-    if (patch.isDefault) {
-      await this.db.update(ticketDepartments).set({ isDefault: false }).where(eq(ticketDepartments.workspaceId, workspaceId));
-    }
-    const { imapPassword, ...rest } = patch;
-    const updateSet: Record<string, unknown> = { ...rest, updatedAt: new Date() };
-    if (imapPassword !== undefined && imapPassword !== '') {
-      updateSet.imapPasswordEnc = encryptSecret(imapPassword, this.env.ENCRYPTION_KEY);
-    }
-    const [row] = await this.db
-      .update(ticketDepartments)
-      .set(updateSet)
-      .where(and(eq(ticketDepartments.workspaceId, workspaceId), eq(ticketDepartments.id, id)))
-      .returning();
-    return row ? mapDeptRow(row) : null;
+    return this.db.transaction(async tx => {
+      const scope = and(eq(ticketDepartments.workspaceId, workspaceId), eq(ticketDepartments.id, id));
+      const [existing] = await tx.select().from(ticketDepartments).where(scope).for('update').limit(1);
+      if (!existing) return null;
+      requireReplacementImapPassword(existing, patch);
+      if (patch.isDefault) {
+        await tx.update(ticketDepartments).set({ isDefault: false }).where(eq(ticketDepartments.workspaceId, workspaceId));
+      }
+      const { imapPassword, ...rest } = patch;
+      const [row] = await tx
+        .update(ticketDepartments)
+        .set({
+          ...rest,
+          ...(imapPassword ? { imapPasswordEnc: encryptSecret(imapPassword, this.env.ENCRYPTION_KEY) } : {}),
+          updatedAt: new Date(),
+        })
+        .where(scope)
+        .returning();
+      return row ? mapDeptRow(row) : null;
+    });
   }
 
   async deleteDepartment(workspaceId: string, id: string): Promise<boolean> {
@@ -2300,6 +2358,8 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       imapUser: r.imapUser,
       imapPasswordEnc: r.imapPasswordEnc,
       defaultDepartmentId: r.defaultDepartmentId,
+      lastPolledAt: r.lastPolledAt?.toISOString() ?? null,
+      lastPollError: r.lastPollError,
       updatedAt: r.updatedAt.toISOString(),
     };
   }
@@ -2323,28 +2383,41 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       defaultDepartmentId?: string | null;
     },
   ): Promise<EmailPipingConfigDto> {
-    const [existing] = await this.db.select().from(emailPipingConfigs).where(eq(emailPipingConfigs.workspaceId, workspaceId)).limit(1);
-    const payload = {
-      enabled: input.enabled,
-      inboundAddress: input.inboundAddress ?? existing?.inboundAddress ?? '',
-      webhookSecretEnc: input.webhookSecret ? encryptSecret(input.webhookSecret, this.env.ENCRYPTION_KEY) : (existing?.webhookSecretEnc ?? null),
-      imapHost: input.imapHost ?? existing?.imapHost ?? '',
-      imapPort: input.imapPort ?? existing?.imapPort ?? 993,
-      imapSecure: input.imapSecure ?? existing?.imapSecure ?? true,
-      imapUser: input.imapUser ?? existing?.imapUser ?? '',
-      imapPasswordEnc: input.imapPassword ? encryptSecret(input.imapPassword, this.env.ENCRYPTION_KEY) : (existing?.imapPasswordEnc ?? null),
-      defaultDepartmentId: input.defaultDepartmentId !== undefined ? input.defaultDepartmentId : (existing?.defaultDepartmentId ?? null),
-      updatedAt: new Date(),
-    };
-    if (existing) {
-      const [row] = await this.db.update(emailPipingConfigs).set(payload).where(eq(emailPipingConfigs.id, existing.id)).returning();
+    return this.db.transaction(async tx => {
+      const [existing] = await tx.select().from(emailPipingConfigs).where(eq(emailPipingConfigs.workspaceId, workspaceId)).for('update').limit(1);
+      requireReplacementImapPassword(existing, input);
+      const payload = {
+        enabled: input.enabled,
+        inboundAddress: input.inboundAddress ?? existing?.inboundAddress ?? '',
+        webhookSecretEnc: input.webhookSecret ? encryptSecret(input.webhookSecret, this.env.ENCRYPTION_KEY) : (existing?.webhookSecretEnc ?? null),
+        imapHost: input.imapHost ?? existing?.imapHost ?? '',
+        imapPort: input.imapPort ?? existing?.imapPort ?? 993,
+        imapSecure: input.imapSecure ?? existing?.imapSecure ?? true,
+        imapUser: input.imapUser ?? existing?.imapUser ?? '',
+        imapPasswordEnc: input.imapPassword ? encryptSecret(input.imapPassword, this.env.ENCRYPTION_KEY) : (existing?.imapPasswordEnc ?? null),
+        defaultDepartmentId: input.defaultDepartmentId !== undefined ? input.defaultDepartmentId : (existing?.defaultDepartmentId ?? null),
+        updatedAt: new Date(),
+      };
+      if (existing) {
+        const changedConnection =
+          payload.imapHost !== existing.imapHost ||
+          payload.imapPort !== existing.imapPort ||
+          payload.imapSecure !== existing.imapSecure ||
+          payload.imapUser !== existing.imapUser ||
+          Boolean(input.imapPassword);
+        const [row] = await tx
+          .update(emailPipingConfigs)
+          .set({ ...payload, ...(changedConnection ? { lastPolledAt: null, lastPollError: null } : {}) })
+          .where(eq(emailPipingConfigs.id, existing.id))
+          .returning();
+        return this.formatPipingDto(this.mapPipingRow(row!));
+      }
+      const [row] = await tx
+        .insert(emailPipingConfigs)
+        .values({ workspaceId, ...payload })
+        .returning();
       return this.formatPipingDto(this.mapPipingRow(row!));
-    }
-    const [row] = await this.db
-      .insert(emailPipingConfigs)
-      .values({ workspaceId, ...payload })
-      .returning();
-    return this.formatPipingDto(this.mapPipingRow(row!));
+    });
   }
 
   async verifyEmailPipeSecret(secret: string | undefined, workspaceId?: string): Promise<string | null> {
@@ -2452,6 +2525,7 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       replies: mappedReplies,
       createdAt: t.createdAt.toISOString(),
       updatedAt: t.updatedAt.toISOString(),
+      deletedAt: t.deletedAt?.toISOString() ?? null,
     };
   }
 
@@ -2470,19 +2544,37 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     return this.hydrateTicketRow(row, replies);
   }
 
-  async listTickets(
-    workspaceId: string,
-    filter?: {
-      customerId?: string;
-      status?: string;
-      priority?: string;
-      departmentId?: string;
-      assignedToId?: string;
-      search?: string;
-      excludeInternalReplies?: boolean;
-    },
-  ): Promise<HelpdeskTicketDto[]> {
+  async setTicketTrashed(workspaceId: string, ticketId: string, trashed: boolean): Promise<boolean> {
+    const now = new Date();
+    const [updated] = await this.db
+      .update(portalTickets)
+      .set({ deletedAt: trashed ? now : null, updatedAt: now })
+      .where(
+        and(
+          eq(portalTickets.workspaceId, workspaceId),
+          eq(portalTickets.id, ticketId),
+          trashed ? isNull(portalTickets.deletedAt) : sql`${portalTickets.deletedAt} is not null`,
+        ),
+      )
+      .returning({ id: portalTickets.id });
+    return Boolean(updated);
+  }
+
+  async getTicketQueueCounts(workspaceId: string): Promise<HelpdeskQueueCountsDto> {
+    const [counts] = await this.db
+      .select({
+        active: sql<number>`count(*) filter (where ${inArray(portalTickets.status, [...ACTIVE_HELPDESK_TICKET_STATUSES])})`.mapWith(Number),
+        waitingOnCustomer: sql<number>`count(*) filter (where ${eq(portalTickets.status, 'answered')})`.mapWith(Number),
+      })
+      .from(portalTickets)
+      .where(and(eq(portalTickets.workspaceId, workspaceId), isNull(portalTickets.deletedAt)));
+    return counts ?? { active: 0, waitingOnCustomer: 0 };
+  }
+
+  async listTickets(workspaceId: string, filter?: TicketListFilter): Promise<HelpdeskTicketDto[]> {
     const conds = [eq(portalTickets.workspaceId, workspaceId)];
+    if (filter?.deletion === 'trashed') conds.push(sql`${portalTickets.deletedAt} is not null`);
+    else if (filter?.deletion !== 'all') conds.push(isNull(portalTickets.deletedAt));
     if (filter?.customerId) conds.push(eq(portalTickets.customerId, filter.customerId));
     if (filter?.status) conds.push(eq(portalTickets.status, filter.status));
     if (filter?.priority) conds.push(eq(portalTickets.priority, filter.priority));
@@ -2548,7 +2640,7 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     const [row] = await this.db
       .select()
       .from(portalTickets)
-      .where(and(eq(portalTickets.workspaceId, workspaceId), eq(portalTickets.id, ticketId)))
+      .where(and(eq(portalTickets.workspaceId, workspaceId), eq(portalTickets.id, ticketId), isNull(portalTickets.deletedAt)))
       .limit(1);
     if (!row) return null;
     const replies = await this.db
@@ -2640,7 +2732,7 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     const [existing] = await this.db
       .select()
       .from(portalTickets)
-      .where(and(eq(portalTickets.workspaceId, workspaceId), eq(portalTickets.id, ticketId)))
+      .where(and(eq(portalTickets.workspaceId, workspaceId), eq(portalTickets.id, ticketId), isNull(portalTickets.deletedAt)))
       .limit(1);
     if (!existing) return null;
 
@@ -2681,7 +2773,10 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
       else if (patch.status !== 'closed') updateSet.resolvedAt = null;
     }
 
-    await this.db.update(portalTickets).set(updateSet).where(eq(portalTickets.id, existing.id));
+    await this.db
+      .update(portalTickets)
+      .set(updateSet)
+      .where(and(eq(portalTickets.id, existing.id), isNull(portalTickets.deletedAt)));
     return this.getTicket(workspaceId, existing.id);
   }
 
@@ -2689,7 +2784,7 @@ export class DrizzleHelpdeskStore extends BaseHelpdeskStore {
     const [ticket] = await this.db
       .select()
       .from(portalTickets)
-      .where(and(eq(portalTickets.workspaceId, input.workspaceId), eq(portalTickets.id, input.ticketId)))
+      .where(and(eq(portalTickets.workspaceId, input.workspaceId), eq(portalTickets.id, input.ticketId), isNull(portalTickets.deletedAt)))
       .limit(1);
     if (!ticket) return null;
 

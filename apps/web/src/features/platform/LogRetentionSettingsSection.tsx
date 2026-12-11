@@ -120,12 +120,8 @@ export function LogRetentionSettingsSection() {
         </div>
         <div className="card" style={{ padding: 14 }}>
           <div style={{ fontSize: 11.5, color: 'var(--text-3)' }}>Last Scheduled / Manual Prune</div>
-          <div style={{ fontSize: 13.5, fontWeight: 600, marginTop: 8 }}>
-            {form.lastRunAt ? new Date(form.lastRunAt).toLocaleString() : 'Never run'}
-          </div>
-          {form.lastRunAt && (
-            <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{form.lastRunDeletedTotal.toLocaleString()} rows pruned</div>
-          )}
+          <div style={{ fontSize: 13.5, fontWeight: 600, marginTop: 8 }}>{form.lastRunAt ? new Date(form.lastRunAt).toLocaleString() : 'Never run'}</div>
+          {form.lastRunAt && <div style={{ fontSize: 11, color: 'var(--text-3)' }}>{form.lastRunDeletedTotal.toLocaleString()} rows pruned</div>}
         </div>
       </div>
 
@@ -188,16 +184,10 @@ export function LogRetentionSettingsSection() {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
           <div>
             <div style={{ fontWeight: 600, fontSize: 14 }}>Automated Retention &amp; Compaction Policy</div>
-            <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
-              The background worker runs automated retention daily at 03:15 UTC when enabled.
-            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-3)' }}>The background worker runs automated retention daily at 03:15 UTC when enabled.</div>
           </div>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={form.autoPruneEnabled}
-              onChange={e => setForm(f => (f ? { ...f, autoPruneEnabled: e.target.checked } : f))}
-            />
+            <input type="checkbox" checked={form.autoPruneEnabled} onChange={e => setForm(f => (f ? { ...f, autoPruneEnabled: e.target.checked } : f))} />
             <span>Enable Automated Daily Cleanup</span>
           </label>
         </div>

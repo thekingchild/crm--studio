@@ -7,6 +7,7 @@ import {
   createCampaignSchema,
   createCampaignSenderSchema,
   createCampaignTemplateSchema,
+  dispatchCampaignSchema,
   previewCampaignSchema,
   scheduleCampaignSchema,
   sendTestCampaignSchema,
@@ -245,6 +246,17 @@ export function createCampaignRoutes(authService: AuthService, campaignService: 
     }
   });
 
+  router.get('/campaigns/dispatch-readiness', requirePermission('campaigns:read'), async c => {
+    try {
+      const senderId = c.req.query('senderId') || null;
+      if (senderId && !UUID_RE.test(senderId)) return c.json({ error: 'Invalid sender ID' }, 400);
+      const { workspace } = c.get('auth');
+      return c.json({ sender: await campaignService.dispatchReadiness(workspace.id, senderId) });
+    } catch (err) {
+      return handleCampaignError(c, err);
+    }
+  });
+
   // Unsubscribe / Suppression List
   router.get('/campaigns/unsubscribes', requirePermission('campaigns:read'), async c => {
     const { workspace } = c.get('auth');
@@ -333,12 +345,16 @@ export function createCampaignRoutes(authService: AuthService, campaignService: 
   });
 
   router.delete('/campaigns/:id', requirePermission('campaigns:delete'), async c => {
-    const id = c.req.param('id');
-    if (!UUID_RE.test(id)) return c.json({ error: 'Invalid campaign ID' }, 400);
-    const { workspace } = c.get('auth');
-    const ok = await campaignService.deleteCampaign(workspace.id, id);
-    if (!ok) return c.json({ error: 'Campaign not found' }, 404);
-    return c.json({ ok: true });
+    try {
+      const id = c.req.param('id');
+      if (!UUID_RE.test(id)) return c.json({ error: 'Invalid campaign ID' }, 400);
+      const { workspace } = c.get('auth');
+      const ok = await campaignService.deleteCampaign(workspace.id, id);
+      if (!ok) return c.json({ error: 'Campaign not found' }, 404);
+      return c.json({ ok: true });
+    } catch (err) {
+      return handleCampaignError(c, err);
+    }
   });
 
   router.post('/campaigns/:id/duplicate', requirePermission('campaigns:write'), async c => {
@@ -384,7 +400,15 @@ export function createCampaignRoutes(authService: AuthService, campaignService: 
       const id = c.req.param('id');
       if (!UUID_RE.test(id)) return c.json({ error: 'Invalid campaign ID' }, 400);
       const { workspace } = c.get('auth');
-      const campaign = await campaignService.sendCampaignNow(workspace.id, id);
+      const raw = await c.req.text();
+      let input: unknown = {};
+      try {
+        if (raw.trim()) input = JSON.parse(raw);
+      } catch {
+        return c.json({ error: 'Use JSON to submit the reviewed audience.' }, 400);
+      }
+      const { reviewToken } = dispatchCampaignSchema.parse(input);
+      const campaign = await campaignService.sendCampaignNow(workspace.id, id, { reviewToken });
       return c.json({ campaign });
     } catch (err) {
       return handleCampaignError(c, err);
@@ -397,7 +421,7 @@ export function createCampaignRoutes(authService: AuthService, campaignService: 
       if (!UUID_RE.test(id)) return c.json({ error: 'Invalid campaign ID' }, 400);
       const { workspace } = c.get('auth');
       const body = scheduleCampaignSchema.parse(await c.req.json());
-      const campaign = await campaignService.scheduleCampaign(workspace.id, id, body.scheduledAt);
+      const campaign = await campaignService.scheduleCampaign(workspace.id, id, body.scheduledAt, body.reviewToken);
       return c.json({ campaign });
     } catch (err) {
       return handleCampaignError(c, err);
@@ -421,7 +445,7 @@ export function createCampaignRoutes(authService: AuthService, campaignService: 
       const id = c.req.param('id');
       if (!UUID_RE.test(id)) return c.json({ error: 'Invalid campaign ID' }, 400);
       const { workspace } = c.get('auth');
-      const campaign = await campaignService.sendCampaignNow(workspace.id, id);
+      const campaign = await campaignService.sendCampaignNow(workspace.id, id, { resumeOnly: true });
       return c.json({ campaign });
     } catch (err) {
       return handleCampaignError(c, err);

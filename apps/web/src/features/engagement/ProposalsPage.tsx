@@ -160,9 +160,11 @@ function makeBlock(type: ProposalBlockType): ProposalBlock {
 export function ProposalsPage({
   data,
   onNavigate,
+  initialProposalId,
 }: {
   data: WorkspaceBootstrapPayload;
   onNavigate?: (route: string, params?: Record<string, string>) => void;
+  initialProposalId?: string;
 }) {
   const { can } = useAuth();
   const { toast } = useToast();
@@ -204,7 +206,8 @@ export function ProposalsPage({
   const [showSaveTpl, setShowSaveTpl] = useState(false);
 
   // PDF/HTML preview modal state
-  const [previewProposal, setPreviewProposal] = useState<ProposalDto | null>(null);
+  const [previewProposalId, setPreviewProposal] = useState<string | null>(initialProposalId ?? null);
+  const previewProposal = proposalsQuery.data?.proposals.find(proposal => proposal.id === previewProposalId);
 
   const customers = customersQuery.data?.customers ?? [];
   const custEmailMap = new Map(
@@ -313,10 +316,14 @@ export function ProposalsPage({
       expiryDate,
       currency,
       blocks,
-      ...(sendNow ? { status: 'sent' } : {}),
     };
     if (editing === 'new') {
-      mut.createProposal.mutate(payload, { onSuccess: () => setEditing(null) });
+      mut.createProposal.mutate(payload, {
+        onSuccess: ({ proposal }) => {
+          if (sendNow) mut.sendProposal.mutate(proposal.id);
+          setEditing(null);
+        },
+      });
     } else if (editing) {
       mut.updateProposal.mutate(
         { id: editing.id, body: payload },
@@ -406,14 +413,16 @@ export function ProposalsPage({
             >
               Save draft
             </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => handleSaveProposal(true)}
-              disabled={mut.createProposal.isPending || mut.updateProposal.isPending}
-            >
-              <Send size={14} /> Save &amp; Send
-            </button>
+            {can('proposals:send') && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => handleSaveProposal(true)}
+                disabled={mut.createProposal.isPending || mut.updateProposal.isPending}
+              >
+                <Send size={14} /> Save &amp; Send
+              </button>
+            )}
           </div>
         </div>
 
@@ -981,8 +990,15 @@ export function ProposalsPage({
       {tab === 'proposals' ? (
         <>
           <div className="row" style={{ gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
-            <input className="input" style={{ width: 240 }} placeholder="Search proposals…" value={search} onChange={e => setSearch(e.target.value)} />
-            <select className="input" style={{ width: 160 }} value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+            <input
+              className="input"
+              style={{ width: 240 }}
+              aria-label="Search proposals"
+              placeholder="Search proposals…"
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+            />
+            <select className="input" style={{ width: 160 }} aria-label="Proposal status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
               <option value="">All statuses</option>
               {(['draft', 'sent', 'viewed', 'accepted', 'declined', 'converted'] as const).map(s => (
                 <option key={s} value={s}>
@@ -992,11 +1008,22 @@ export function ProposalsPage({
             </select>
           </div>
 
-          {proposals.length === 0 ? (
+          {proposalsQuery.isPending ? (
+            <div className="panel panel-b muted" role="status">
+              Loading proposals…
+            </div>
+          ) : proposalsQuery.isError ? (
+            <div className="panel panel-b record-labels" role="alert">
+              Couldn't load proposals.{' '}
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => void proposalsQuery.refetch()}>
+                Retry
+              </button>
+            </div>
+          ) : proposals.length === 0 ? (
             <section className="panel">
               <EmptyState
                 icon={<FileText size={20} />}
-                title="No proposals yet"
+                title={search.trim() || statusFilter ? 'No matching proposals' : 'No proposals yet'}
                 text="Create a visual proposal from a reusable template, share its interactive public URL, collect an e-signature, and convert it to an invoice or project."
                 action={
                   can('proposals:write') && (
@@ -1009,9 +1036,9 @@ export function ProposalsPage({
             </section>
           ) : (
             <div className="panel" style={{ overflowX: 'auto' }}>
-              <table className="perm-t" style={{ minWidth: 920 }}>
+              <table className="perm-t responsive-record-table" role="table" style={{ minWidth: 920 }}>
                 <thead>
-                  <tr>
+                  <tr role="row">
                     <th style={{ textAlign: 'left', paddingLeft: 14 }}>Proposal</th>
                     <th style={{ textAlign: 'left' }}>Customer</th>
                     <th style={{ textAlign: 'left' }}>Status</th>
@@ -1021,10 +1048,10 @@ export function ProposalsPage({
                     <th style={{ textAlign: 'right', paddingRight: 14 }}>Actions</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody role="rowgroup">
                   {proposals.map(p => (
-                    <tr key={p.id}>
-                      <td style={{ paddingLeft: 14 }}>
+                    <tr role="row" key={p.id}>
+                      <td className="record-table-title" role="cell" style={{ paddingLeft: 14 }}>
                         <div style={{ fontWeight: 600 }}>{p.title}</div>
                         <div className="muted" style={{ fontSize: 11.5, fontFamily: 'var(--mono)' }}>
                           {p.proposalNumber}
@@ -1033,20 +1060,35 @@ export function ProposalsPage({
                           {p.convertedProjectId && ' · Project'}
                         </div>
                       </td>
-                      <td>{p.customerName}</td>
-                      <td>{proposalStatusBadge(p.status)}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(p.totalMinor, p.currency)}</td>
-                      <td>{p.expiryDate}</td>
-                      <td style={{ textAlign: 'center' }}>{p.viewCount}</td>
-                      <td style={{ textAlign: 'right', paddingRight: 14 }}>
+                      <td data-label="Customer" role="cell">
+                        {p.customerName}
+                      </td>
+                      <td data-label="Status" role="cell">
+                        {proposalStatusBadge(p.status)}
+                      </td>
+                      <td data-label="Total" role="cell" style={{ textAlign: 'right', fontWeight: 600 }}>
+                        {formatMoney(p.totalMinor, p.currency)}
+                      </td>
+                      <td data-label="Valid until" role="cell">
+                        {p.expiryDate}
+                      </td>
+                      <td data-label="Views" role="cell" style={{ textAlign: 'center' }}>
+                        {p.viewCount}
+                      </td>
+                      <td className="record-table-actions" role="cell" style={{ textAlign: 'right', paddingRight: 14 }}>
                         <div className="row" style={{ gap: 4, justifyContent: 'flex-end' }}>
                           {p.status !== 'accepted' && p.status !== 'converted' && can('proposals:write') && (
                             <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditProposal(p)}>
                               Edit
                             </button>
                           )}
-                          {p.status === 'draft' && can('proposals:write') && (
-                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => mut.sendProposal.mutate(p.id)}>
+                          {p.status === 'draft' && can('proposals:send') && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              disabled={mut.sendProposal.isPending}
+                              onClick={() => mut.sendProposal.mutate(p.id)}
+                            >
                               <Send size={12} /> Send
                             </button>
                           )}
@@ -1070,7 +1112,7 @@ export function ProposalsPage({
                           <button type="button" className="ibtn ibtn-xs" title="Copy public link" onClick={() => copyPublicUrl(p.publicToken)}>
                             <Copy size={13} />
                           </button>
-                          <button type="button" className="ibtn ibtn-xs" title="Preview PDF" onClick={() => setPreviewProposal(p)}>
+                          <button type="button" className="ibtn ibtn-xs" title="Preview PDF" onClick={() => setPreviewProposal(p.id)}>
                             <Eye size={13} />
                           </button>
                           <a className="ibtn ibtn-xs" href={`/p/proposal/${p.publicToken}`} target="_blank" rel="noreferrer" title="Open public proposal">
@@ -1089,7 +1131,7 @@ export function ProposalsPage({
           )}
         </>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 14 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 300px), 1fr))', gap: 14 }}>
           {templates.map(tpl => (
             <section key={tpl.id} className="panel col" style={{ padding: 16, gap: 10 }}>
               <div className="row">

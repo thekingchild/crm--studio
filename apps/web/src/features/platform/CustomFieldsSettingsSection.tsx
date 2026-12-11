@@ -1,13 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Edit3, Plus, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import {
-  CUSTOM_FIELD_ENTITIES,
-  CUSTOM_FIELD_TYPES,
-  type CustomFieldDefinitionDto,
-  type CustomFieldEntity,
-  type CustomFieldType,
-} from '@crm-studio/shared';
+import { CUSTOM_FIELD_ENTITIES, CUSTOM_FIELD_TYPES, type CustomFieldDefinitionDto, type CustomFieldEntity, type CustomFieldType } from '@crm-studio/shared';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
@@ -187,7 +181,7 @@ export function CustomFieldsSettingsSection() {
     const payload = {
       entityType: draft.entityType,
       label: draft.label.trim(),
-      key: (draft.key.trim() || toSlugKey(draft.label)) || 'custom_field',
+      key: draft.key.trim() || toSlugKey(draft.label) || 'custom_field',
       fieldType: draft.fieldType,
       options,
       placeholder: draft.placeholder.trim(),
@@ -213,8 +207,8 @@ export function CustomFieldsSettingsSection() {
         <div className="col grow">
           <h1>Custom Fields</h1>
           <p className="lead" style={{ marginBottom: 4 }}>
-            Extend CRM Studio with structured custom fields across Customers, Contacts, Leads, Projects, Tasks, Billing Documents, Expenses, and
-            Helpdesk Tickets.
+            Extend CRM Studio with structured custom fields across Customers, Contacts, Leads, Projects, Tasks, Billing Documents, Expenses, and Helpdesk
+            Tickets.
           </p>
         </div>
         {canManage && (
@@ -226,11 +220,7 @@ export function CustomFieldsSettingsSection() {
 
       {/* Entity Area Filter Pills */}
       <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-        <button
-          type="button"
-          className={`btn btn-sm ${activeEntity === 'all' ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setActiveEntity('all')}
-        >
+        <button type="button" className={`btn btn-sm ${activeEntity === 'all' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setActiveEntity('all')}>
           All Areas ({allFields.length})
         </button>
         {CUSTOM_FIELD_ENTITIES.map(ent => {
@@ -285,11 +275,7 @@ export function CustomFieldsSettingsSection() {
             </div>
             <div className="field">
               <label className="label">Field Type</label>
-              <select
-                className="input"
-                value={draft.fieldType}
-                onChange={e => setDraft(p => ({ ...p, fieldType: e.target.value as CustomFieldType }))}
-              >
+              <select className="input" value={draft.fieldType} onChange={e => setDraft(p => ({ ...p, fieldType: e.target.value as CustomFieldType }))}>
                 {CUSTOM_FIELD_TYPES.map(t => (
                   <option key={t} value={t}>
                     {TYPE_LABELS[t]}
@@ -399,7 +385,9 @@ export function CustomFieldsSettingsSection() {
                   <td>
                     <div className="col" style={{ gap: 2 }}>
                       <strong>{f.label}</strong>
-                      <code className="faint" style={{ fontSize: 11 }}>{f.key}</code>
+                      <code className="faint" style={{ fontSize: 11 }}>
+                        {f.key}
+                      </code>
                     </div>
                   </td>
                   <td>

@@ -9,6 +9,7 @@ This document is the authoritative technical reference for AI coding agents, Dev
 **CRM Studio** is a single-deployment, self-hosted **CRM, Project Management, Invoicing, Payments, Client Portal, Helpdesk & Analytics** platform designed for agencies, studios, and B2B teams.
 
 ### Tech Stack
+
 - **Frontend (`apps/web`)**: React 19 + TypeScript + Vite 6 SPA, `@tanstack/react-query`, Lucide icons, TipTap rich text editor, custom Gr8r Studio CSS token system (`apps/web/src/styles/tokens.css`).
 - **API (`apps/api`)**: Node.js 22 + Hono REST API (`/api/v1/*`), OpenAPI 3.1 + Scalar docs (`/api/docs`), Server-Sent Events (`/api/v1/realtime/events`), Public client links (`/p/*`, `/kb/*`), Authenticated Client Portal (`/api/v1/portal/*`), Native Streamable HTTP MCP Server (`/mcp`).
 - **Background Worker (`apps/worker`)**: BullMQ + Redis 7 processor running 7 queues (`crm-email`, `crm-whatsapp`, `crm-pdf`, `crm-billing`, `crm-helpdesk`, `crm-migrations`, `crm-webhooks`) plus scheduled crons (recurring invoices, overdue reminders, contract renewals, IMAP piping, scheduled backups).
@@ -72,11 +73,13 @@ docs/
 ## 3. Installation & Running
 
 ### Prerequisites
+
 - **Node.js >= 20** (Node 22 LTS recommended; see `.nvmrc`)
 - **pnpm 10+** (`packageManager: pnpm@10.32.1`)
 - **Docker & Docker Compose** (for PostgreSQL 16, Redis 7, Gotenberg 8 in local dev or full production deploy)
 
 ### Local Development Setup
+
 ```bash
 # 1. Install workspace dependencies
 pnpm install
@@ -103,6 +106,7 @@ pnpm dev:all      # API (:4000) + Worker + Web (:5173)
 ```
 
 ### Production Single-Deployment (Docker / Coolify / Easypanel)
+
 Only the `web` service (port `80`, mapped to `${APP_PORT:-8080}`) should be exposed publicly. Nginx serves the built SPA and proxies `/api`, `/health`, and `/mcp` internally to `api:4000`.
 
 ```bash
@@ -119,6 +123,7 @@ docker compose -f deploy/docker-compose.yml --profile backups up -d
 ```
 
 ### Health & Verification Endpoints
+
 - **Liveness**: `GET /health/live` → `200 OK` (fast process check)
 - **Readiness**: `GET /health/ready` or `GET /health` → checks PostgreSQL, Redis, Gotenberg, and File Storage (`200` when all healthy, `503` if degraded)
 - **Metadata**: `GET /api/v1/meta` → version, capabilities, deployment mode
@@ -128,18 +133,18 @@ docker compose -f deploy/docker-compose.yml --profile backups up -d
 
 ## 4. Critical Environment Variables
 
-| Variable | Required | Default | Purpose |
-| --- | --- | --- | --- |
-| `APP_URL` | Yes (prod) | `http://localhost:5173` | Public origin used for CORS, CSRF validation, OAuth callbacks, public links & emails |
-| `DATABASE_URL` | Yes | — | PostgreSQL 16 connection URI |
-| `REDIS_URL` | Yes | `redis://localhost:6379` | Redis 7 URL for BullMQ queues, rate limits, brute-force guard, SSE pub/sub |
-| `GOTENBERG_URL` | Yes | `http://localhost:3000` | Internal Gotenberg 8 Chromium PDF renderer |
-| `SESSION_SECRET` | Yes (prod) | dev fallback | 64-char hex secret for session/CSRF signing |
-| `ENCRYPTION_KEY` | **CRITICAL** | dev fallback | 64-char hex AES-256-GCM master key encrypting all stored secrets (SMTP, WhatsApp, Paystack/Flutterwave, Google OAuth, Turnstile, Customer Vault, TOTP). **Back this up securely!** |
-| `AUTO_MIGRATE` | No | `true` | Runs Drizzle SQL migrations on API startup |
-| `STORAGE_DRIVER` | No | `local` | `local` (Docker volume `uploads_data`) or `s3` (Cloudflare R2 / MinIO / AWS S3) |
-| `STORAGE_LOCAL_DIR` | When `local` | `./uploads` | Local upload directory (`/app/uploads` in Docker) |
-| `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | When `s3` | — | S3-compatible object storage credentials |
+| Variable                                                                            | Required     | Default                  | Purpose                                                                                                                                                                            |
+| ----------------------------------------------------------------------------------- | ------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `APP_URL`                                                                           | Yes (prod)   | `http://localhost:5173`  | Public origin used for CORS, CSRF validation, OAuth callbacks, public links & emails                                                                                               |
+| `DATABASE_URL`                                                                      | Yes          | —                        | PostgreSQL 16 connection URI                                                                                                                                                       |
+| `REDIS_URL`                                                                         | Yes          | `redis://localhost:6379` | Redis 7 URL for BullMQ queues, rate limits, brute-force guard, SSE pub/sub                                                                                                         |
+| `GOTENBERG_URL`                                                                     | Yes          | `http://localhost:3000`  | Internal Gotenberg 8 Chromium PDF renderer                                                                                                                                         |
+| `SESSION_SECRET`                                                                    | Yes (prod)   | dev fallback             | 64-char hex secret for session/CSRF signing                                                                                                                                        |
+| `ENCRYPTION_KEY`                                                                    | **CRITICAL** | dev fallback             | 64-char hex AES-256-GCM master key encrypting all stored secrets (SMTP, WhatsApp, Paystack/Flutterwave, Google OAuth, Turnstile, Customer Vault, TOTP). **Back this up securely!** |
+| `AUTO_MIGRATE`                                                                      | No           | `true`                   | Runs Drizzle SQL migrations on API startup                                                                                                                                         |
+| `STORAGE_DRIVER`                                                                    | No           | `local`                  | `local` (Docker volume `uploads_data`) or `s3` (Cloudflare R2 / MinIO / AWS S3)                                                                                                    |
+| `STORAGE_LOCAL_DIR`                                                                 | When `local` | `./uploads`              | Local upload directory (`/app/uploads` in Docker)                                                                                                                                  |
+| `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | When `s3`    | —                        | S3-compatible object storage credentials                                                                                                                                           |
 
 > **WARNING on `ENCRYPTION_KEY`**: Losing `ENCRYPTION_KEY` makes encrypted secrets inside PostgreSQL backups unreadable. When migrating to a new server with a different `ENCRYPTION_KEY`, always use an **in-app portable backup archive with a Migration Passphrase** (Section 5.1) — or carry over the exact same `ENCRYPTION_KEY`.
 
@@ -150,6 +155,7 @@ docker compose -f deploy/docker-compose.yml --profile backups up -d
 CRM Studio provides **two complementary backup & restore systems**. See [docs/OPERATIONS.md](docs/OPERATIONS.md) for complete step-by-step runbooks.
 
 ### 5.1 In-App Portable Workspace Backups (Server-to-Server Migration Ready)
+
 - **UI**: **Settings → Backup & Restore** (requires `backups:manage` or `workspace:manage`).
 - **API Endpoints**:
   - `GET /api/v1/backups` — list backup runs & schedule settings
@@ -167,6 +173,7 @@ CRM Studio provides **two complementary backup & restore systems**. See [docs/OP
   - Supply the **Migration Passphrase** used when creating the backup so secrets are re-encrypted seamlessly under the destination server's `ENCRYPTION_KEY`.
 
 ### 5.2 PostgreSQL-Level Backups & Atomic Restore
+
 - **Automated Nightly Sidecar**:
   ```bash
   docker compose -f deploy/docker-compose.yml --profile backups up -d
@@ -186,6 +193,7 @@ CRM Studio provides **two complementary backup & restore systems**. See [docs/OP
 - **Uploaded Files**: When `STORAGE_DRIVER=local`, also back up the Docker volume `uploads_data` (`/app/uploads`). When `STORAGE_DRIVER=s3`, configure bucket versioning/replication on R2/S3.
 
 ### 5.3 PerfexCRM Migration Engine
+
 - **Web Wizard**: **Settings → PerfexCRM Import** (`migrations:run`).
 - **CLI**:
   ```bash

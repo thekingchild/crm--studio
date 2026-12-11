@@ -70,10 +70,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
       if (data.documentType === 'invoice') {
         const qp = new URLSearchParams(window.location.search).get('payAmount');
         const requestedMinor = qp && /^\d+$/.test(qp) ? Number(qp) : 0;
-        const prefillMinor =
-          requestedMinor > 0 && requestedMinor <= data.invoice.balanceDueMinor
-            ? requestedMinor
-            : data.invoice.balanceDueMinor;
+        const prefillMinor = requestedMinor > 0 && requestedMinor <= data.invoice.balanceDueMinor ? requestedMinor : data.invoice.balanceDueMinor;
         setPayAmountMajor(String(fromMinorUnits(prefillMinor, data.invoice.currency)));
         setPayerName(prev => prev || data.customer.companyName);
         setPayerEmail(prev => prev || data.customer.email);
@@ -648,10 +645,20 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                       if (it.itemType === 'section') {
                         return (
                           <tr key={it.id} style={{ background: 'var(--surface-2)' }}>
-                            <td colSpan={4} style={{ textAlign: 'left', padding: '10px 10px', borderTop: '1px solid var(--divider)', borderBottom: '1px solid var(--divider)' }}>
+                            <td
+                              colSpan={4}
+                              style={{
+                                textAlign: 'left',
+                                padding: '10px 10px',
+                                borderTop: '1px solid var(--divider)',
+                                borderBottom: '1px solid var(--divider)',
+                              }}
+                            >
                               <div style={{ fontWeight: 700, fontSize: 11.5, textTransform: 'uppercase', letterSpacing: '0.06em' }}>{it.name}</div>
                               {it.description && (
-                                <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>{it.description}</div>
+                                <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                                  {it.description}
+                                </div>
                               )}
                             </td>
                           </tr>
@@ -710,7 +717,11 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                         }}
                       >
                         <div style={{ fontWeight: 700, fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.05em' }}>{it.name}</div>
-                        {it.description && <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>{it.description}</div>}
+                        {it.description && (
+                          <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                            {it.description}
+                          </div>
+                        )}
                       </div>
                     );
                   }
@@ -738,7 +749,11 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                         )}
                         <div className="grow" style={{ minWidth: 0 }}>
                           <div style={{ fontWeight: 600, fontSize: 13.5, wordBreak: 'break-word' }}>{it.name}</div>
-                          {isOpt && <span className="badge" style={{ marginTop: 4 }}>Optional Add-On</span>}
+                          {isOpt && (
+                            <span className="badge" style={{ marginTop: 4 }}>
+                              Optional Add-On
+                            </span>
+                          )}
                           {it.description && (
                             <div className="muted" style={{ fontSize: 12, marginTop: 3, wordBreak: 'break-word' }}>
                               {it.description}
@@ -761,9 +776,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                         <span className="muted">
                           {it.quantity} {it.unit} × {formatMoney(it.unitPriceMinor, doc.currency)}
                         </span>
-                        <strong style={{ fontSize: 13.5, fontVariantNumeric: 'tabular-nums' }}>
-                          {formatMoney(it.lineSubtotalMinor, doc.currency)}
-                        </strong>
+                        <strong style={{ fontSize: 13.5, fontVariantNumeric: 'tabular-nums' }}>{formatMoney(it.lineSubtotalMinor, doc.currency)}</strong>
                       </div>
                     </div>
                   );
@@ -912,11 +925,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                 )}
                 {payload.documentType === 'estimate' &&
                   (() => {
-                    const depMinor = computeEstimateDepositMinor(
-                      liveTotals.totalMinor,
-                      payload.estimate.depositType,
-                      payload.estimate.depositValue,
-                    );
+                    const depMinor = computeEstimateDepositMinor(liveTotals.totalMinor, payload.estimate.depositType, payload.estimate.depositValue);
                     if (depMinor <= 0) return null;
                     return (
                       <div

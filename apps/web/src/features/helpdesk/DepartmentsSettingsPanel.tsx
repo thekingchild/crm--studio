@@ -1,22 +1,9 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  CheckCircle2,
-  Edit3,
-  Globe,
-  Inbox,
-  Lock,
-  Mail,
-  Plus,
-  RefreshCw,
-  ShieldAlert,
-  Star,
-  Trash2,
-  Users,
-  X,
-} from 'lucide-react';
+import { CheckCircle2, Edit3, Globe, Inbox, Lock, Mail, Plus, RefreshCw, ShieldAlert, Star, Trash2, Users, X } from 'lucide-react';
 import type { DepartmentAutoAssignMode, PortalTicketPriority, SlaPolicyDto, TicketDepartmentDto } from '@crm-studio/shared';
 import { apiFetch } from '../../lib/api.js';
+import { useAuth } from '../auth/AuthContext.js';
 import { useWorkspaceBootstrap } from '../pm/useWorkspace.js';
 
 function formatDuration(mins: number): string {
@@ -116,6 +103,8 @@ function deptToForm(d: TicketDepartmentDto): DeptFormState {
 
 export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boolean }) {
   const qc = useQueryClient();
+  const { can } = useAuth();
+  const canManageMailbox = can('workspace:manage');
   const { data: ws } = useWorkspaceBootstrap(true);
   const members = ws?.members ?? [];
 
@@ -178,15 +167,18 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
         isActive: form.isActive,
         isPublic: form.isPublic,
         autoReplyEnabled: form.autoReplyEnabled,
-        imapEnabled: form.imapEnabled,
-        imapHost: form.imapHost.trim(),
-        imapPort: Number(form.imapPort) || 993,
-        imapSecure: form.imapSecure,
-        imapUser: form.imapUser.trim(),
-        imapFolder: form.imapFolder.trim() || 'INBOX',
-        imapDeleteAfterImport: form.imapDeleteAfterImport,
       };
-      if (form.imapPassword.trim()) {
+      if (canManageMailbox)
+        Object.assign(payload, {
+          imapEnabled: form.imapEnabled,
+          imapHost: form.imapHost.trim(),
+          imapPort: Number(form.imapPort) || 993,
+          imapSecure: form.imapSecure,
+          imapUser: form.imapUser.trim(),
+          imapFolder: form.imapFolder.trim() || 'INBOX',
+          imapDeleteAfterImport: form.imapDeleteAfterImport,
+        });
+      if (canManageMailbox && form.imapPassword.trim()) {
         payload.imapPassword = form.imapPassword;
       }
       if (editing) {
@@ -305,7 +297,7 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: 12 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))', gap: 12 }}>
         {departments.map(dept => {
           const slaName = policyName(dept.slaPolicyId);
           return (
@@ -351,9 +343,7 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
                       {dept.isPublic ? 'Portal Public' : 'Internal Only'}
                     </span>
                   </div>
-                  {dept.description && (
-                    <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 4, lineHeight: 1.4 }}>{dept.description}</div>
-                  )}
+                  {dept.description && <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 4, lineHeight: 1.4 }}>{dept.description}</div>}
                 </div>
                 <span className="pill" style={{ background: 'var(--surface-2)', color: 'var(--text-2)', fontSize: 11, flexShrink: 0 }}>
                   {dept.ticketCount ?? 0} tickets
@@ -409,9 +399,7 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
                     )}
                   </div>
                   {dept.imapEnabled && dept.lastPolledAt && !dept.lastPollError && (
-                    <div style={{ fontSize: 10.5, color: 'var(--text-3)', marginTop: 2 }}>
-                      Last checked: {new Date(dept.lastPolledAt).toLocaleTimeString()}
-                    </div>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-3)', marginTop: 2 }}>Last checked: {new Date(dept.lastPolledAt).toLocaleTimeString()}</div>
                   )}
                 </div>
               </div>
@@ -440,11 +428,7 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
                       </button>
                     )}
                     {!dept.isDefault && dept.isActive && (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost"
-                        onClick={() => quickPatchMut.mutate({ id: dept.id, patch: { isDefault: true } })}
-                      >
+                      <button type="button" className="btn btn-sm btn-ghost" onClick={() => quickPatchMut.mutate({ id: dept.id, patch: { isDefault: true } })}>
                         Set Default
                       </button>
                     )}
@@ -480,7 +464,11 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
 
       {modalOpen && (
         <div className="modal-bg" onClick={() => setModalOpen(false)}>
-          <div className="modal" onClick={e => e.stopPropagation()} style={{ width: 'min(660px, 95vw)', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
+          <div
+            className="modal"
+            onClick={e => e.stopPropagation()}
+            style={{ width: 'min(660px, 95vw)', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}
+          >
             <div className="modal-h">
               <div>
                 <h3 style={{ margin: 0 }}>{editing ? `Configure Department — ${editing.name}` : 'Create Helpdesk Department'}</h3>
@@ -496,16 +484,18 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
                 { key: 'general', label: 'General & Email' },
                 { key: 'routing', label: 'SLA & Auto-Assignment' },
                 { key: 'imap', label: 'IMAP Inbox Piping' },
-              ].map(t => (
-                <button
-                  key={t.key}
-                  type="button"
-                  className={`btn btn-sm ${modalTab === t.key ? 'btn-primary' : 'btn-ghost'}`}
-                  onClick={() => setModalTab(t.key as typeof modalTab)}
-                >
-                  {t.label}
-                </button>
-              ))}
+              ]
+                .filter(t => t.key !== 'imap' || canManageMailbox)
+                .map(t => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    className={`btn btn-sm ${modalTab === t.key ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => setModalTab(t.key as typeof modalTab)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
             </div>
 
             <form
@@ -608,11 +598,7 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
                         <span>Visible in Client Portal</span>
                       </label>
                       <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={form.autoReplyEnabled}
-                          onChange={e => setForm(f => ({ ...f, autoReplyEnabled: e.target.checked }))}
-                        />
+                        <input type="checkbox" checked={form.autoReplyEnabled} onChange={e => setForm(f => ({ ...f, autoReplyEnabled: e.target.checked }))} />
                         <span>Send automatic confirmation email</span>
                       </label>
                       <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
@@ -645,11 +631,7 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
                       </label>
                       <label className="field">
                         <span>Linked SLA Tier Policy (optional)</span>
-                        <select
-                          className="input"
-                          value={form.slaPolicyId}
-                          onChange={e => setForm(f => ({ ...f, slaPolicyId: e.target.value }))}
-                        >
+                        <select className="input" value={form.slaPolicyId} onChange={e => setForm(f => ({ ...f, slaPolicyId: e.target.value }))}>
                           <option value="">Use manual SLA minutes below</option>
                           {slaPolicies.map(p => (
                             <option key={p.id} value={p.id}>
@@ -702,11 +684,7 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
                       {form.autoAssignMode === 'specific' && (
                         <label className="field">
                           <span>Default Assigned Agent</span>
-                          <select
-                            className="input"
-                            value={form.defaultAssigneeId}
-                            onChange={e => setForm(f => ({ ...f, defaultAssigneeId: e.target.value }))}
-                          >
+                          <select className="input" value={form.defaultAssigneeId} onChange={e => setForm(f => ({ ...f, defaultAssigneeId: e.target.value }))}>
                             <option value="">Select staff member…</option>
                             {members.map(m => (
                               <option key={m.id} value={m.id}>
@@ -736,8 +714,8 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
                     >
                       <Mail size={15} style={{ flexShrink: 0, marginTop: 2, color: 'var(--accent)' }} />
                       <div>
-                        Connect a dedicated IMAP mailbox (e.g. <code>billing@company.com</code>) to automatically convert incoming HTML &amp; plain-text
-                        emails into tickets in this department every 5 minutes.
+                        Connect a dedicated IMAP mailbox (e.g. <code>billing@company.com</code>) to automatically convert incoming HTML &amp; plain-text emails
+                        into tickets in this department every 5 minutes.
                       </div>
                     </div>
 
@@ -815,12 +793,7 @@ export function DepartmentsSettingsPanel({ canWrite = true }: { canWrite?: boole
 
                     {editing && (
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={testImapMut.isPending || !form.imapHost}
-                          onClick={() => testImapMut.mutate()}
-                        >
+                        <button type="button" className="btn btn-sm" disabled={testImapMut.isPending || !form.imapHost} onClick={() => testImapMut.mutate()}>
                           <RefreshCw size={12} /> {testImapMut.isPending ? 'Testing…' : 'Test IMAP Connection'}
                         </button>
                         {imapTestStatus && (

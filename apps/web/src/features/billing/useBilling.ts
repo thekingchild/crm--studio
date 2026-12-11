@@ -75,6 +75,7 @@ export function useInvoices(filters?: {
   const query = qs.toString();
   return useQuery<{
     invoices: InvoiceDto[];
+    summary: Record<string, { outstanding: number; paid: number; overdue: number; drafts: number; overdueCount: number; draftCount: number }>;
     meta?: { total: number; page: number; pageSize: number; totalPages: number; hasMore: boolean };
   }>({
     queryKey: ['billing', 'invoices', filters ?? {}],
@@ -129,10 +130,7 @@ export function useUnbilledItems(customerId: string | null, projectId?: string |
   });
 }
 
-export function useCustomerStatement(
-  customerId: string | null,
-  opts?: { fromDate?: string; toDate?: string; currency?: string },
-) {
+export function useCustomerStatement(customerId: string | null, opts?: { fromDate?: string; toDate?: string; currency?: string }) {
   const qs = new URLSearchParams();
   if (opts?.fromDate) qs.set('from', opts.fromDate);
   if (opts?.toDate) qs.set('to', opts.toDate);
@@ -200,6 +198,7 @@ export function useCreditNotes(filters?: {
   const query = qs.toString();
   return useQuery<{
     creditNotes: CreditNoteDto[];
+    summary: Record<string, { issued: number; available: number; applied: number; refunded: number }>;
     meta?: { total: number; page: number; pageSize: number; totalPages: number; hasMore: boolean };
   }>({
     queryKey: ['billing', 'credit-notes', filters ?? {}],
@@ -334,8 +333,7 @@ export function useBillingMutations() {
       onError,
     }),
     bulkInvoiceAction: useMutation({
-      mutationFn: (body: BulkInvoiceActionInput) =>
-        apiFetch<BulkActionResultDto>('/api/v1/invoices/bulk', { method: 'POST', body: JSON.stringify(body) }),
+      mutationFn: (body: BulkInvoiceActionInput) => apiFetch<BulkActionResultDto>('/api/v1/invoices/bulk', { method: 'POST', body: JSON.stringify(body) }),
       onSuccess: res => {
         invalidateAll();
         const failMsg = res.failed.length > 0 ? ` (${res.failed.length} failed)` : '';
@@ -377,10 +375,13 @@ export function useBillingMutations() {
       onError,
     }),
     runDueRecurring: useMutation({
-      mutationFn: () => apiFetch<{ generated: InvoiceDto[] }>('/api/v1/billing/recurring/run-due', { method: 'POST' }),
+      mutationFn: () => apiFetch<{ generated: InvoiceDto[]; notificationErrors: number }>('/api/v1/billing/recurring/run-due', { method: 'POST' }),
       onSuccess: res => {
         invalidateAll();
-        toast(`Generated ${res.generated.length} recurring invoice(s)`);
+        const count = res.generated.length;
+        toast(
+          `Generated ${count} recurring ${count === 1 ? 'invoice' : 'invoices'}${res.notificationErrors ? ` · ${res.notificationErrors} notification errors` : ''}`,
+        );
       },
       onError,
     }),
@@ -444,8 +445,7 @@ export function useBillingMutations() {
       onError,
     }),
     bulkEstimateAction: useMutation({
-      mutationFn: (body: BulkEstimateActionInput) =>
-        apiFetch<BulkActionResultDto>('/api/v1/estimates/bulk', { method: 'POST', body: JSON.stringify(body) }),
+      mutationFn: (body: BulkEstimateActionInput) => apiFetch<BulkActionResultDto>('/api/v1/estimates/bulk', { method: 'POST', body: JSON.stringify(body) }),
       onSuccess: res => {
         invalidateAll();
         const failMsg = res.failed.length > 0 ? ` (${res.failed.length} failed)` : '';

@@ -112,6 +112,7 @@ export interface PlatformStore {
   // Webhook Deliveries
   listWebhookDeliveries(workspaceId: string, endpointId?: string, limit?: number): Promise<WebhookDeliveryDto[]>;
   getWebhookDelivery(workspaceId: string, deliveryId: string): Promise<WebhookDeliveryDto | null>;
+  rescheduleExhaustedWebhookDelivery(workspaceId: string, deliveryId: string): Promise<WebhookDeliveryDto | null>;
   createWebhookDelivery(input: CreateWebhookDeliveryInput): Promise<WebhookDeliveryDto>;
   updateWebhookDelivery(
     workspaceId: string,
@@ -374,6 +375,15 @@ export class MemoryPlatformStore implements PlatformStore {
     if (patch.deliveredAt !== undefined) found.deliveredAt = patch.deliveredAt ? patch.deliveredAt.toISOString() : null;
     const ep = this.endpoints.get(found.endpointId);
     return { ...found, endpointName: ep?.name, endpointUrl: ep?.url };
+  }
+
+  async rescheduleExhaustedWebhookDelivery(workspaceId: string, deliveryId: string): Promise<WebhookDeliveryDto | null> {
+    const found = this.deliveries.find(delivery => delivery.workspaceId === workspaceId && delivery.id === deliveryId);
+    if (found?.status === 'failed' && !found.nextRetryAt) {
+      found.nextRetryAt = new Date().toISOString();
+      found.maxAttempts = Math.max(found.maxAttempts, found.attempts + 1);
+    }
+    return this.getWebhookDelivery(workspaceId, deliveryId);
   }
 
   async recordAuditLog(input: RecordAuditLogInput): Promise<AuditLogDto> {
@@ -688,6 +698,25 @@ export class DrizzlePlatformStore implements PlatformStore {
       .where(and(eq(webhookDeliveries.workspaceId, workspaceId), eq(webhookDeliveries.id, deliveryId)))
       .limit(1);
     return row ? this.toDeliveryDto(row) : null;
+  }
+
+  async rescheduleExhaustedWebhookDelivery(workspaceId: string, deliveryId: string): Promise<WebhookDeliveryDto | null> {
+    await this.db
+      .update(webhookDeliveries)
+      .set({
+        nextRetryAt: new Date(),
+        maxAttempts: sql`greatest(${webhookDeliveries.maxAttempts}, ${webhookDeliveries.attempts} + 1)`,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(webhookDeliveries.workspaceId, workspaceId),
+          eq(webhookDeliveries.id, deliveryId),
+          eq(webhookDeliveries.status, 'failed'),
+          isNull(webhookDeliveries.nextRetryAt),
+        ),
+      );
+    return this.getWebhookDelivery(workspaceId, deliveryId);
   }
 
   async createWebhookDelivery(input: CreateWebhookDeliveryInput): Promise<WebhookDeliveryDto> {

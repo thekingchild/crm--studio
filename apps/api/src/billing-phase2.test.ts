@@ -197,10 +197,7 @@ describe('Phase 2 Pro Billing Upgrades', () => {
 
     // 3. Customer Statement: opening balance, ledger, aging, HTML & strict Portal isolation
     // secInv was 2026-10-05 (20M). Querying 2026-11-01..2026-12-31 must have openingBalanceMinor = 20_000_000!
-    const stmtRes = await app.request(
-      `/api/v1/customers/${custA.id}/statement?from=2026-11-01&to=2026-12-31&currency=NGN`,
-      { headers: { cookie } },
-    );
+    const stmtRes = await app.request(`/api/v1/customers/${custA.id}/statement?from=2026-11-01&to=2026-12-31&currency=NGN`, { headers: { cookie } });
     expect(stmtRes.status).toBe(200);
     const { statement } = (await stmtRes.json()) as {
       statement: {
@@ -223,10 +220,7 @@ describe('Phase 2 Pro Billing Upgrades', () => {
     expect(statement.aging.days31To60Minor).toBe(2_000_000);
     expect(statement.aging.totalOutstandingMinor).toBe(2_000_000);
 
-    const stmtHtmlRes = await app.request(
-      `/api/v1/customers/${custA.id}/statement/html?from=2026-11-01&to=2026-12-31&currency=NGN`,
-      { headers: { cookie } },
-    );
+    const stmtHtmlRes = await app.request(`/api/v1/customers/${custA.id}/statement/html?from=2026-11-01&to=2026-12-31&currency=NGN`, { headers: { cookie } });
     expect(stmtHtmlRes.status).toBe(200);
     const stmtHtml = await stmtHtmlRes.text();
     expect(stmtHtml).toContain('STATEMENT OF ACCOUNT');

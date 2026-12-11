@@ -3,6 +3,26 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] — 2026-12-11
+
+### Added
+
+- WhatsApp sender and template checks, event-to-template mapping, message previews, and provider acceptance IDs. CRM Studio can send while Chatwoot continues to handle inbound conversations.
+- Helpdesk queue counts, triage views, reversible ticket Trash, mailbox health, and signed webhooks for tickets created from inbound email.
+- Source ledgers for reports, with links to invoices, payments, expenses, time entries, and leads.
+- An audience, message, and review flow for campaigns, with personalized previews, test sends, and a saved audience for scheduled deliveries.
+- Project task summaries, shared task filters, copyable task links, and navigable week and month timelines with milestones, dependencies, and undated tasks.
+
+### Fixed
+
+- Mobile layouts for contacts, customers, invoices, credit notes, proposals, contracts, and recurring schedules.
+- Accurate unread counts and paginated notifications, duplicate email job protection, and delivery feedback for proposal and contract sends.
+- Recurring invoice duplication across simultaneous runs, workspace billing totals by currency, and permission checks for customer-facing sends.
+- Mailbox credentials require a replacement when connection details change. WhatsApp ticket acknowledgments require a confirmed contact number and opt-in. Provider send limits include separately sent WhatsApp PDFs.
+- The web image uses a maintained Nginx base. The API and worker runtime images include Node.js and the app’s production dependencies.
+
+See [Upgrade and Recovery](docs/OPERATIONS.md#upgrading-to-v150) before updating.
+
 ## [1.4.0] — 2026-12-10
 
 ### Added

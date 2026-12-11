@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
 import { streamSSE } from 'hono/streaming';
+import { hasPermission } from '@crm-studio/shared';
 import { createRequireAuth, extractSessionToken, SESSION_COOKIE_NAME, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import { inferRealtimeChannel, type RealtimeEventBus } from '../services/realtime-bus.js';
@@ -60,6 +61,7 @@ export function createRealtimeRoutes(authService: AuthService, bus: RealtimeEven
 
   router.get('/events/stream', c => {
     const { workspace, user } = c.get('auth');
+    const canReadTickets = user.role.key === 'owner' || hasPermission(user.role.permissions, 'tickets:read');
     const lastEventId = c.req.header('last-event-id')?.trim() || c.req.query('lastEventId')?.trim() || '';
 
     c.header('X-Accel-Buffering', 'no');
@@ -98,6 +100,7 @@ export function createRealtimeRoutes(authService: AuthService, bus: RealtimeEven
       if (lastEventId) {
         for (const missed of bus.getEventsSince(workspace.id, lastEventId)) {
           if (closed) break;
+          if (missed.channel === 'helpdesk' && !canReadTickets) continue;
           await stream.writeSSE({
             id: missed.id,
             event: 'update',
@@ -107,7 +110,7 @@ export function createRealtimeRoutes(authService: AuthService, bus: RealtimeEven
       }
 
       unsubscribe = bus.subscribe(workspace.id, evt => {
-        if (closed) return;
+        if (closed || (evt.channel === 'helpdesk' && !canReadTickets)) return;
         void stream
           .writeSSE({
             id: evt.id,

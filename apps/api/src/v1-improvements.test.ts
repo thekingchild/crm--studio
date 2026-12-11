@@ -353,6 +353,14 @@ describe('CRM Studio v1.1 Improvements Suite', () => {
     const { ticket } = (await ticketRes.json()) as { ticket: { id: string; descriptionHtml: string | null } };
     expect(ticket.descriptionHtml).toContain('<b>Support</b>');
     expect(ticket.descriptionHtml).not.toContain('onerror');
+    const counts = async () => {
+      const response = await app.request('/api/v1/tickets/queue-counts', { headers });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    expect(await counts()).toEqual({ active: 1, waitingOnCustomer: 0 });
+    const needsReply = await app.request('/api/v1/tickets?view=needs_reply', { headers });
+    expect(await needsReply.json()).toMatchObject({ tickets: [{ id: ticket.id }] });
 
     // Public reply with signature enabled
     const pubReplyRes = await app.request(`/api/v1/tickets/${ticket.id}/replies`, {
@@ -369,6 +377,7 @@ describe('CRM Studio v1.1 Improvements Suite', () => {
     const { reply: pubReply } = (await pubReplyRes.json()) as { reply: { bodyHtml: string | null } };
     expect(pubReply.bodyHtml).toContain('<em>HTML</em>');
     expect(pubReply.bodyHtml).toContain('Head of Support');
+    expect(await counts()).toEqual({ active: 0, waitingOnCustomer: 1 });
 
     // Internal note must NEVER include agent signature even if includeSignature: true
     const intReplyRes = await app.request(`/api/v1/tickets/${ticket.id}/replies`, {
@@ -384,6 +393,7 @@ describe('CRM Studio v1.1 Improvements Suite', () => {
     expect(intReplyRes.status).toBe(201);
     const { reply: intReply } = (await intReplyRes.json()) as { reply: { bodyHtml: string | null } };
     expect(intReply.bodyHtml).not.toContain('Head of Support');
+    expect(await counts()).toEqual({ active: 0, waitingOnCustomer: 1 });
   });
 
   it('9. manages log retention policies, dry-run/live pruning, gzip archive export, and paginated activity search', async () => {
@@ -473,7 +483,7 @@ describe('CRM Studio v1.1 Improvements Suite', () => {
     expect(exfilRes.status).toBe(400);
     const exfilJson = (await exfilRes.json()) as { ok: boolean; message: string };
     expect(exfilJson.ok).toBe(false);
-    expect(exfilJson.message).toContain('enter the IMAP password');
+    expect(exfilJson.message).toMatch(/enter the IMAP password/i);
 
     // 2. SSRF attempt against internal services & cloud metadata
     for (const blockedHost of ['127.0.0.1', '169.254.169.254', 'postgres', 'localhost']) {

@@ -2,7 +2,12 @@ import sanitizeHtmlLib from 'sanitize-html';
 
 const ALLOWED_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+$/i;
 
-const SAFE_COLOR_RE = [/^#[0-9a-f]{3,8}$/i, /^rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)$/i, /^rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(?:0|1|0?\.\d+)\s*\)$/i, /^[a-z]+$/i];
+const SAFE_COLOR_RE = [
+  /^#[0-9a-f]{3,8}$/i,
+  /^rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)$/i,
+  /^rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(?:0|1|0?\.\d+)\s*\)$/i,
+  /^[a-z]+$/i,
+];
 const SAFE_SIZE_RE = [/^\d+(?:\.\d+)?(?:px|em|rem|%|pt)$/, /^0$/];
 const SAFE_SPACING_RE = [/^(?:\d+(?:\.\d+)?(?:px|em|rem|%)|0|auto)(?:\s+(?:\d+(?:\.\d+)?(?:px|em|rem|%)|0|auto)){0,3}$/];
 
@@ -124,12 +129,7 @@ export function sanitizeHtml(input: string): string {
  * Escapes plain text before embedding it inside an HTML context.
  */
 export function escapeHtmlText(input: string): string {
-  return input
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+  return input.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 export function sanitizeProposalBlocks<T extends { type: string }>(blocks: T[]): T[] {

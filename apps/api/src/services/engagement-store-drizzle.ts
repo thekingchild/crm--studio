@@ -1845,7 +1845,7 @@ export class DrizzleEngagementStore implements EngagementStore {
   }
 
   async listPortalTickets(workspaceId: string, filters?: { customerId?: string; status?: string }): Promise<PortalTicketDto[]> {
-    const conditions = [eq(portalTickets.workspaceId, workspaceId)];
+    const conditions = [eq(portalTickets.workspaceId, workspaceId), isNull(portalTickets.deletedAt)];
     if (filters?.customerId) conditions.push(eq(portalTickets.customerId, filters.customerId));
     if (filters?.status) conditions.push(eq(portalTickets.status, filters.status));
 
@@ -1904,7 +1904,7 @@ export class DrizzleEngagementStore implements EngagementStore {
     const [t] = await this.db
       .select()
       .from(portalTickets)
-      .where(and(eq(portalTickets.workspaceId, workspaceId), eq(portalTickets.id, ticketId)))
+      .where(and(eq(portalTickets.workspaceId, workspaceId), eq(portalTickets.id, ticketId), isNull(portalTickets.deletedAt)))
       .limit(1);
     if (!t) return null;
     const replies = await this.db.select().from(portalTicketReplies).where(eq(portalTicketReplies.ticketId, t.id)).orderBy(asc(portalTicketReplies.createdAt));
@@ -1997,7 +1997,7 @@ export class DrizzleEngagementStore implements EngagementStore {
     const [ticket] = await this.db
       .select()
       .from(portalTickets)
-      .where(and(eq(portalTickets.workspaceId, input.workspaceId), eq(portalTickets.id, input.ticketId)))
+      .where(and(eq(portalTickets.workspaceId, input.workspaceId), eq(portalTickets.id, input.ticketId), isNull(portalTickets.deletedAt)))
       .limit(1);
     if (!ticket) return null;
     const [reply] = await this.db
@@ -2034,7 +2034,7 @@ export class DrizzleEngagementStore implements EngagementStore {
     const [updated] = await this.db
       .update(portalTickets)
       .set({ status, updatedAt: new Date() })
-      .where(and(eq(portalTickets.workspaceId, workspaceId), eq(portalTickets.id, ticketId)))
+      .where(and(eq(portalTickets.workspaceId, workspaceId), eq(portalTickets.id, ticketId), isNull(portalTickets.deletedAt)))
       .returning();
     if (!updated) return null;
     return this.getPortalTicket(workspaceId, updated.id);

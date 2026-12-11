@@ -741,11 +741,7 @@ export class SecurityAccessService {
 
     const existingPending = await this.findPendingRegistrationByEmail(ws.id, email);
     if (existingPending) {
-      throw new SecurityAccessError(
-        409,
-        'REGISTRATION_ALREADY_PENDING',
-        'A registration request for this email is already awaiting administrator approval.',
-      );
+      throw new SecurityAccessError(409, 'REGISTRATION_ALREADY_PENDING', 'A registration request for this email is already awaiting administrator approval.');
     }
 
     const fullName = `${input.firstName} ${input.lastName ?? ''}`.trim();
@@ -864,11 +860,7 @@ export class SecurityAccessService {
             .from(clientRegistrations)
             .where(and(eq(clientRegistrations.workspaceId, workspaceId), eq(clientRegistrations.status, status)))
             .orderBy(desc(clientRegistrations.createdAt))
-        : await this.db
-            .select()
-            .from(clientRegistrations)
-            .where(eq(clientRegistrations.workspaceId, workspaceId))
-            .orderBy(desc(clientRegistrations.createdAt));
+        : await this.db.select().from(clientRegistrations).where(eq(clientRegistrations.workspaceId, workspaceId)).orderBy(desc(clientRegistrations.createdAt));
       return rows.map(toRegistrationDto);
     }
     return this.memoryRegistrations

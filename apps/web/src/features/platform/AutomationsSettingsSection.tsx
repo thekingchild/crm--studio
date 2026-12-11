@@ -153,10 +153,10 @@ export function AutomationsSettingsSection() {
 
   const testMut = useMutation({
     mutationFn: ({ id, evaluateConditions }: { id: string; evaluateConditions: boolean }) =>
-      apiFetch<{ run: AutomationRunDto; conditionEvaluation?: { matched: boolean; results: ConditionEvaluationDetail[] } }>(
-        `/api/v1/automations/${id}/test`,
-        { method: 'POST', body: JSON.stringify({ evaluateConditions }) },
-      ),
+      apiFetch<{ run: AutomationRunDto; conditionEvaluation?: { matched: boolean; results: ConditionEvaluationDetail[] } }>(`/api/v1/automations/${id}/test`, {
+        method: 'POST',
+        body: JSON.stringify({ evaluateConditions }),
+      }),
     onSuccess: res => {
       void qc.invalidateQueries({ queryKey: ['automations'] });
       if (res.conditionEvaluation && res.conditionEvaluation.results.length > 0) {
@@ -308,13 +308,7 @@ export function AutomationsSettingsSection() {
           <div className="grid2" style={{ gap: 10 }}>
             <div className="field">
               <label className="label">Rule Name *</label>
-              <input
-                className="input"
-                required
-                placeholder="e.g. Escalate Urgent Tickets to Admins"
-                value={name}
-                onChange={e => setName(e.target.value)}
-              />
+              <input className="input" required placeholder="e.g. Escalate Urgent Tickets to Admins" value={name} onChange={e => setName(e.target.value)} />
             </div>
             <div className="field">
               <label className="label">When This Event Happens (Trigger) *</label>
@@ -382,8 +376,8 @@ export function AutomationsSettingsSection() {
 
             {conditions.length === 0 ? (
               <div className="faint" style={{ fontSize: 12, padding: '6px 0' }}>
-                No conditions added — this automation will run every time <strong>{AUTOMATION_TRIGGER_META[trigger].label}</strong> fires. Click
-                &quot;Add Condition&quot; to filter by amount, priority, status, currency, customer, etc.
+                No conditions added — this automation will run every time <strong>{AUTOMATION_TRIGGER_META[trigger].label}</strong> fires. Click &quot;Add
+                Condition&quot; to filter by amount, priority, status, currency, customer, etc.
               </div>
             ) : (
               conditions.map((cond, idx) => {
@@ -395,10 +389,7 @@ export function AutomationsSettingsSection() {
                 const opMeta = AUTOMATION_CONDITION_OPERATOR_META[cond.operator];
                 const needsValue = opMeta?.requiresValue !== false;
                 const showEnumSelect =
-                  needsValue &&
-                  matchedSpec?.options &&
-                  matchedSpec.options.length > 0 &&
-                  (cond.operator === 'equals' || cond.operator === 'not_equals');
+                  needsValue && matchedSpec?.options && matchedSpec.options.length > 0 && (cond.operator === 'equals' || cond.operator === 'not_equals');
 
                 return (
                   <div
@@ -414,10 +405,7 @@ export function AutomationsSettingsSection() {
                     }}
                   >
                     <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                      <span
-                        className="badge"
-                        style={{ minWidth: 42, textAlign: 'center', fontSize: 11 }}
-                      >
+                      <span className="badge" style={{ minWidth: 42, textAlign: 'center', fontSize: 11 }}>
                         {idx === 0 ? 'IF' : conditionLogic === 'any' ? 'OR' : 'AND'}
                       </span>
 
@@ -432,12 +420,9 @@ export function AutomationsSettingsSection() {
                             return;
                           }
                           const nextSpec = triggerFields.find(f => f.field === val);
-                          const nextOp: AutomationConditionOperator =
-                            nextSpec?.type === 'number' ? 'gte' : 'equals';
+                          const nextOp: AutomationConditionOperator = nextSpec?.type === 'number' ? 'gte' : 'equals';
                           const nextVal = nextSpec?.options?.[0]?.value ?? '';
-                          setConditions(p =>
-                            p.map((c, i) => (i === idx ? { field: val, operator: nextOp, value: nextVal } : c)),
-                          );
+                          setConditions(p => p.map((c, i) => (i === idx ? { field: val, operator: nextOp, value: nextVal } : c)));
                         }}
                       >
                         {triggerFields.map(f => (
@@ -466,9 +451,7 @@ export function AutomationsSettingsSection() {
                           const op = e.target.value as AutomationConditionOperator;
                           setConditions(p =>
                             p.map((c, i) =>
-                              i === idx
-                                ? { ...c, operator: op, value: AUTOMATION_CONDITION_OPERATOR_META[op].requiresValue ? c.value : '' }
-                                : c,
+                              i === idx ? { ...c, operator: op, value: AUTOMATION_CONDITION_OPERATOR_META[op].requiresValue ? c.value : '' } : c,
                             ),
                           );
                         }}
@@ -500,9 +483,7 @@ export function AutomationsSettingsSection() {
                             className="input grow"
                             style={{ minWidth: 160 }}
                             type={matchedSpec?.type === 'number' && !['in', 'not_in'].includes(cond.operator) ? 'number' : 'text'}
-                            placeholder={
-                              opMeta?.valueHint || (matchedSpec?.example ? `e.g. ${matchedSpec.example}` : 'Enter comparison value')
-                            }
+                            placeholder={opMeta?.valueHint || (matchedSpec?.example ? `e.g. ${matchedSpec.example}` : 'Enter comparison value')}
                             value={cond.value}
                             onChange={e => setConditions(p => p.map((c, i) => (i === idx ? { ...c, value: e.target.value } : c)))}
                           />
@@ -527,7 +508,8 @@ export function AutomationsSettingsSection() {
               <strong>Summary:</strong> When <strong>{AUTOMATION_TRIGGER_META[trigger].label}</strong> occurs
               {conditions.length > 0 ? (
                 <>
-                  , if <strong>{conditionLogic === 'any' ? 'ANY' : 'ALL'}</strong> of ({conditions.map(c => describeCondition(trigger, c)).join(conditionLogic === 'any' ? ' OR ' : ' AND ')})
+                  , if <strong>{conditionLogic === 'any' ? 'ANY' : 'ALL'}</strong> of (
+                  {conditions.map(c => describeCondition(trigger, c)).join(conditionLogic === 'any' ? ' OR ' : ' AND ')})
                 </>
               ) : (
                 ' (always)'
@@ -665,22 +647,14 @@ export function AutomationsSettingsSection() {
 
                 {act.type === 'update_ticket' && (
                   <div className="grid2" style={{ gap: 8 }}>
-                    <select
-                      className="input"
-                      value={String(act.config.status ?? '')}
-                      onChange={e => updateActionConfig(idx, 'status', e.target.value)}
-                    >
+                    <select className="input" value={String(act.config.status ?? '')} onChange={e => updateActionConfig(idx, 'status', e.target.value)}>
                       <option value="">Keep Status</option>
                       <option value="open">Open</option>
                       <option value="in_progress">In Progress</option>
                       <option value="on_hold">On Hold</option>
                       <option value="closed">Closed</option>
                     </select>
-                    <select
-                      className="input"
-                      value={String(act.config.priority ?? '')}
-                      onChange={e => updateActionConfig(idx, 'priority', e.target.value)}
-                    >
+                    <select className="input" value={String(act.config.priority ?? '')} onChange={e => updateActionConfig(idx, 'priority', e.target.value)}>
                       <option value="">Keep Priority</option>
                       <option value="urgent">Urgent</option>
                       <option value="high">High</option>
@@ -728,11 +702,13 @@ export function AutomationsSettingsSection() {
                       <strong>{r.name}</strong>
                       <span className="badge blue">{AUTOMATION_TRIGGER_META[r.trigger]?.label ?? r.trigger}</span>
                       <span className={`badge ${r.isActive ? 'green' : ''}`}>{r.isActive ? 'Active' : 'Paused'}</span>
-                      {r.conditions.length > 1 && (
-                        <span className="badge">{r.conditionLogic === 'any' ? 'Match ANY' : 'Match ALL'}</span>
-                      )}
+                      {r.conditions.length > 1 && <span className="badge">{r.conditionLogic === 'any' ? 'Match ANY' : 'Match ALL'}</span>}
                     </div>
-                    {r.description && <span className="muted" style={{ fontSize: 12.5 }}>{r.description}</span>}
+                    {r.description && (
+                      <span className="muted" style={{ fontSize: 12.5 }}>
+                        {r.description}
+                      </span>
+                    )}
                     <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
                       {r.conditions.map((c, i) => (
                         <span key={i} className="badge">
@@ -764,19 +740,10 @@ export function AutomationsSettingsSection() {
                       >
                         <Play size={12} /> Test
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => toggleMut.mutate({ id: r.id, isActive: !r.isActive })}
-                      >
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => toggleMut.mutate({ id: r.id, isActive: !r.isActive })}>
                         {r.isActive ? 'Pause' : 'Enable'}
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        style={{ color: 'var(--red)' }}
-                        onClick={() => deleteMut.mutate(r.id)}
-                      >
+                      <button type="button" className="btn btn-ghost btn-sm" style={{ color: 'var(--red)' }} onClick={() => deleteMut.mutate(r.id)}>
                         <Trash2 size={13} />
                       </button>
                     </div>
@@ -795,7 +762,9 @@ export function AutomationsSettingsSection() {
                 <Sparkles size={15} style={{ color: 'var(--accent)' }} />
                 <strong>{p.name}</strong>
               </div>
-              <span className="muted" style={{ fontSize: 12.5 }}>{p.description}</span>
+              <span className="muted" style={{ fontSize: 12.5 }}>
+                {p.description}
+              </span>
               <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                 <span className="badge blue">{AUTOMATION_TRIGGER_META[p.trigger].label}</span>
                 {p.actions.map((a, idx) => (
@@ -837,12 +806,14 @@ export function AutomationsSettingsSection() {
                 {runs.map(run => (
                   <tr key={run.id}>
                     <td style={{ whiteSpace: 'nowrap', fontSize: 12 }}>{new Date(run.executedAt).toLocaleString()}</td>
-                    <td><strong>{run.ruleName}</strong></td>
-                    <td><code>{run.trigger}</code></td>
                     <td>
-                      <span className={`badge ${run.status === 'succeeded' ? 'green' : run.status === 'failed' ? 'red' : 'amber'}`}>
-                        {run.status}
-                      </span>
+                      <strong>{run.ruleName}</strong>
+                    </td>
+                    <td>
+                      <code>{run.trigger}</code>
+                    </td>
+                    <td>
+                      <span className={`badge ${run.status === 'succeeded' ? 'green' : run.status === 'failed' ? 'red' : 'amber'}`}>{run.status}</span>
                     </td>
                     <td>{run.actionsExecuted}</td>
                     <td className="faint" style={{ fontSize: 12 }}>

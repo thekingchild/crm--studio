@@ -54,7 +54,8 @@ import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
 import type { ActiveModal } from './Modals.js';
 import { ListView, TableView } from './ProjectViews.js';
-import { BOOTSTRAP_KEY, usePmMutations } from './useWorkspace.js';
+import { TaskFilters, filterTasks, type TaskFiltersValue } from './TaskFilters.js';
+import { BOOTSTRAP_KEY, useInboxNotifications, usePmMutations } from './useWorkspace.js';
 
 const BillingSettingsSection = lazy(() => import('../billing/BillingSettingsSection.js').then(m => ({ default: m.BillingSettingsSection })));
 const NotificationSettingsSection = lazy(() =>
@@ -70,9 +71,7 @@ const LogRetentionSettingsSection = lazy(() => import('../platform/LogRetentionS
 const CustomCodeSettingsSection = lazy(() => import('../platform/CustomCodeSettingsSection.js').then(m => ({ default: m.CustomCodeSettingsSection })));
 const PerfexMigrationSection = lazy(() => import('../platform/PerfexMigrationSection.js').then(m => ({ default: m.PerfexMigrationSection })));
 const RolesSettingsSection = lazy(() => import('../auth/RolesSettingsSection.js').then(m => ({ default: m.RolesSettingsSection })));
-const SecurityAccessSettingsSection = lazy(() =>
-  import('../auth/SecurityAccessSettingsSection.js').then(m => ({ default: m.SecurityAccessSettingsSection })),
-);
+const SecurityAccessSettingsSection = lazy(() => import('../auth/SecurityAccessSettingsSection.js').then(m => ({ default: m.SecurityAccessSettingsSection })));
 const BackupRestoreSection = lazy(() => import('../platform/BackupRestoreSection.js').then(m => ({ default: m.BackupRestoreSection })));
 
 export const ACCENT_SWATCHES = [
@@ -247,48 +246,70 @@ export function HomePage({
   );
 }
 
-export function InboxPage({ data }: { data: WorkspaceBootstrapPayload }) {
+export function InboxPage({ unreadCount }: { unreadCount?: number }) {
   const mut = usePmMutations();
   const [onlyUnread, setOnlyUnread] = useState(false);
-  const items = onlyUnread ? data.notifications.filter(n => !n.isRead) : data.notifications;
+  const [page, setPage] = useState(1);
+  const query = useInboxNotifications(page, onlyUnread);
+  const items = query.data?.notifications ?? [];
+  const marking = mut.markNotifRead.isPending || mut.markAllNotifsRead.isPending;
+
+  function changeFilter(unread: boolean) {
+    setOnlyUnread(unread);
+    setPage(1);
+  }
 
   return (
     <div className="page">
       <div className="ph">
         <div>
           <h1>Inbox</h1>
-          <p>{data.notifications.filter(n => !n.isRead).length} unread notifications</p>
+          <p aria-live="polite">
+            {unreadCount === undefined ? 'Workspace notifications' : `${unreadCount} unread ${unreadCount === 1 ? 'notification' : 'notifications'}`}
+          </p>
         </div>
         <div className="acts">
           <div className="seg">
-            <button type="button" className={!onlyUnread ? 'on' : ''} onClick={() => setOnlyUnread(false)}>
+            <button type="button" className={!onlyUnread ? 'on' : ''} aria-pressed={!onlyUnread} onClick={() => changeFilter(false)}>
               All
             </button>
-            <button type="button" className={onlyUnread ? 'on' : ''} onClick={() => setOnlyUnread(true)}>
+            <button type="button" className={onlyUnread ? 'on' : ''} aria-pressed={onlyUnread} onClick={() => changeFilter(true)}>
               Unread
             </button>
           </div>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => mut.markAllNotifsRead.mutate()}>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={marking || !unreadCount}
+            onClick={() => mut.markAllNotifsRead.mutate(undefined, { onSuccess: () => setPage(1) })}
+          >
             Mark all read
           </button>
         </div>
       </div>
 
       <section className="panel">
-        {items.length === 0 ? (
-          <EmptyState icon={<Inbox size={20} />} title="Inbox zero" text="Task assignments, comments, and invoice alerts will land here." />
+        {query.isPending ? (
+          <div className="panel-b muted" role="status">
+            Loading notifications…
+          </div>
+        ) : query.isError ? (
+          <div className="panel-b row wrap" role="alert">
+            Couldn't refresh notifications.{' '}
+            <button className="btn btn-secondary btn-sm" onClick={() => void query.refetch()}>
+              Retry
+            </button>
+          </div>
+        ) : items.length === 0 ? (
+          <EmptyState
+            icon={<Inbox size={20} />}
+            title={onlyUnread ? 'No unread notifications on this page' : 'No notifications on this page'}
+            text={page === 1 ? 'Workspace alerts will appear here.' : 'Use Previous to see earlier pages.'}
+          />
         ) : (
           items.map(n => (
-            <div
-              key={n.id}
-              className="mini"
-              style={{ opacity: n.isRead ? 0.65 : 1, padding: '12px 16px' }}
-              onClick={() => !n.isRead && mut.markNotifRead.mutate(n.id)}
-              role="button"
-              tabIndex={0}
-            >
-              <Bell size={15} />
-              <div className="col grow" style={{ gap: 2 }}>
+            <div key={n.id} className="mini inbox-notification">
+              <div className="col record-summary" style={{ gap: 2 }}>
                 <strong style={{ fontWeight: n.isRead ? 500 : 600 }}>{n.title}</strong>
                 {n.body && (
                   <span className="muted" style={{ fontSize: 12.5 }}>
@@ -296,14 +317,37 @@ export function InboxPage({ data }: { data: WorkspaceBootstrapPayload }) {
                   </span>
                 )}
               </div>
-              {!n.isRead && <span className="badge">Unread</span>}
-              <span className="faint" style={{ fontSize: 12 }}>
-                {formatRelativeTime(n.createdAt)}
-              </span>
+              <div className="record-actions">
+                <time className="faint" style={{ fontSize: 12 }} dateTime={n.createdAt}>
+                  {formatRelativeTime(n.createdAt)}
+                </time>
+                {!n.isRead && (
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    type="button"
+                    disabled={marking}
+                    aria-label={`Mark read: ${n.title}`}
+                    onClick={() => mut.markNotifRead.mutate(n.id)}
+                  >
+                    Mark read
+                  </button>
+                )}
+              </div>
             </div>
           ))
         )}
       </section>
+      {(page > 1 || query.data?.hasMore) && (
+        <nav className="row inbox-pagination" aria-label="Inbox pages">
+          <button type="button" className="btn btn-secondary btn-sm" disabled={page === 1 || query.isPending || marking} onClick={() => setPage(p => p - 1)}>
+            Previous
+          </button>
+          <span className="muted">Page {page}</span>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={!query.data?.hasMore || marking} onClick={() => setPage(p => p + 1)}>
+            Next
+          </button>
+        </nav>
+      )}
     </div>
   );
 }
@@ -312,14 +356,18 @@ export function MyTasksPage({
   data,
   onOpenTask,
   onOpenModal,
+  filters,
+  onFiltersChange,
 }: {
   data: WorkspaceBootstrapPayload;
   onOpenTask: (id: string) => void;
   onOpenModal: (m: ActiveModal) => void;
+  filters: TaskFiltersValue;
+  onFiltersChange: (value: TaskFiltersValue) => void;
 }) {
   const { session } = useAuth();
   const [view, setView] = useState<'list' | 'table'>('list');
-  const myTasks = data.tasks.filter(t => !t.isArchived && t.assigneeId === session?.user.id);
+  const myTasks = filterTasks(data.tasks, { ...filters, assignee: session?.user.id ?? '' }, data.workspace.timezone);
 
   return (
     <div className="page flush">
@@ -345,8 +393,9 @@ export function MyTasksPage({
         </div>
       </div>
 
+      <TaskFilters data={data} value={filters} onChange={onFiltersChange} onlyMine />
       {myTasks.length === 0 ? (
-        <EmptyState icon={<CheckCircle2 size={20} />} title="No tasks assigned to you" text="Create a task or assign one from any project board." />
+        <EmptyState icon={<CheckCircle2 size={20} />} title="No matching tasks" text="Clear filters or assign a task to yourself." />
       ) : view === 'list' ? (
         <ListView tasks={myTasks} data={data} onOpenTask={onOpenTask} />
       ) : (
@@ -360,15 +409,16 @@ export function AllTasksPage({
   data,
   onOpenTask,
   onOpenModal,
+  filters,
+  onFiltersChange,
 }: {
   data: WorkspaceBootstrapPayload;
   onOpenTask: (id: string) => void;
   onOpenModal: (m: ActiveModal) => void;
+  filters: TaskFiltersValue;
+  onFiltersChange: (value: TaskFiltersValue) => void;
 }) {
-  const [q, setQ] = useState('');
-  const tasks = data.tasks.filter(
-    t => !t.isArchived && (!q || t.title.toLowerCase().includes(q.toLowerCase()) || t.key.toLowerCase().includes(q.toLowerCase())),
-  );
+  const tasks = filterTasks(data.tasks, filters, data.workspace.timezone);
 
   return (
     <div className="page flush">
@@ -381,13 +431,13 @@ export function AllTasksPage({
             </p>
           </div>
           <div className="acts">
-            <input className="input" style={{ width: 220 }} placeholder="Filter tasks…" value={q} onChange={e => setQ(e.target.value)} />
             <button type="button" className="btn btn-primary btn-sm" onClick={() => onOpenModal({ type: 'newTask' })}>
               <Plus size={13} /> New task
             </button>
           </div>
         </div>
       </div>
+      <TaskFilters data={data} value={filters} onChange={onFiltersChange} />
       {tasks.length === 0 ? (
         <EmptyState icon={<ListChecks size={20} />} title="No matching tasks" text="Try clearing your search or creating a new task." />
       ) : (
@@ -738,10 +788,8 @@ export function ActivityPage({ data }: { data: WorkspaceBootstrapPayload }) {
                     <span className="badge" style={{ marginLeft: 4 }}>
                       {a.entityType}
                     </span>{' '}
-                    {typeof a.metadata.key === 'string' && <code>{a.metadata.key}</code>}{' '}
-                    {typeof a.metadata.title === 'string' && a.metadata.title}{' '}
-                    {typeof a.metadata.name === 'string' && a.metadata.name}{' '}
-                    {typeof a.metadata.customerName === 'string' && `(${a.metadata.customerName})`}
+                    {typeof a.metadata.key === 'string' && <code>{a.metadata.key}</code>} {typeof a.metadata.title === 'string' && a.metadata.title}{' '}
+                    {typeof a.metadata.name === 'string' && a.metadata.name} {typeof a.metadata.customerName === 'string' && `(${a.metadata.customerName})`}
                   </span>
                   <span className="badge">{a.actorType}</span>
                   <span className="faint" style={{ fontSize: 12, whiteSpace: 'nowrap' }} title={new Date(a.createdAt).toLocaleString()}>
@@ -1184,7 +1232,8 @@ export function SettingsPage({
                 ) : totpSecret ? (
                   <form onSubmit={confirmTotp} className="col" style={{ gap: 12, maxWidth: 460 }}>
                     <p style={{ margin: 0, fontSize: 13, color: 'var(--text-2)' }}>
-                      Scan this QR code in your authenticator app (Google Authenticator, 1Password, Authy) or enter the Base32 key manually, then enter the 6-digit code to activate:
+                      Scan this QR code in your authenticator app (Google Authenticator, 1Password, Authy) or enter the Base32 key manually, then enter the
+                      6-digit code to activate:
                     </p>
                     {totpUri && (
                       <div
@@ -1199,9 +1248,7 @@ export function SettingsPage({
                         <QRCodeSVG value={totpUri} size={160} level="M" />
                       </div>
                     )}
-                    <code style={{ padding: 10, borderRadius: 6, background: 'var(--surface-2)', userSelect: 'all', fontSize: 12.5 }}>
-                      {totpSecret}
-                    </code>
+                    <code style={{ padding: 10, borderRadius: 6, background: 'var(--surface-2)', userSelect: 'all', fontSize: 12.5 }}>{totpSecret}</code>
                     <div className="row" style={{ gap: 8 }}>
                       <input
                         className="input"

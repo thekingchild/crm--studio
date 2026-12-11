@@ -42,7 +42,16 @@ import {
   X,
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { APP_NAME, normalizeUserPreferences, PROJECT_STATUS_META, type UserAccentKey, type UserDensity, type UserThemeMode } from '@crm-studio/shared';
+import { useQuery } from '@tanstack/react-query';
+import {
+  APP_NAME,
+  normalizeUserPreferences,
+  PROJECT_STATUS_META,
+  type HelpdeskQueueCountsDto,
+  type UserAccentKey,
+  type UserDensity,
+  type UserThemeMode,
+} from '@crm-studio/shared';
 import { Avatar, DynamicIcon, projectColorHex, ToastProvider } from './components/ui.js';
 import { AuthProvider, useAuth } from './features/auth/AuthContext.js';
 import { AuthScreens } from './features/auth/AuthScreens.js';
@@ -62,8 +71,11 @@ import {
 } from './features/pm/Pages.js';
 import type { ProjectTab } from './features/pm/ProjectViews.js';
 import { TaskDrawer } from './features/pm/TaskDrawer.js';
-import { useWorkspaceBootstrap } from './features/pm/useWorkspace.js';
+import { EMPTY_TASK_FILTERS, TaskFilters, filterTasks } from './features/pm/TaskFilters.js';
+import { useUnreadNotificationCount, useWorkspaceBootstrap } from './features/pm/useWorkspace.js';
+import { apiFetch } from './lib/api.js';
 import { useWorkspaceCustomCode } from './lib/customCode.js';
+import { queryKeys } from './lib/queryKeys.js';
 import { useRealtimeSync } from './lib/realtime.js';
 import { buildWorkspacePath, parseWorkspacePath, type RouteState } from './lib/router.js';
 
@@ -146,11 +158,20 @@ function WorkspaceShell({
   const { session, logout, can } = useAuth();
   useWorkspaceCustomCode('workspace', Boolean(session));
   const bootQuery = useWorkspaceBootstrap(Boolean(session));
+  const unreadQuery = useUnreadNotificationCount();
   const realtime = useRealtimeSync(Boolean(session));
+  const { data: helpdeskCounts } = useQuery({
+    queryKey: queryKeys.helpdesk.queueCounts(session?.workspace.id ?? ''),
+    queryFn: () => apiFetch<HelpdeskQueueCountsDto>('/api/v1/tickets/queue-counts'),
+    enabled: Boolean(session) && can('tickets:read'),
+    refetchInterval: realtime.connected ? false : 60_000,
+  });
+  const activeTicketCount = helpdeskCounts?.active ?? 0;
   const [nav, setNav] = useState<RouteState>(() => parseWorkspacePath(window.location.pathname, window.location.search));
   const [collapsed, setCollapsed] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
+  const [taskFilters, setTaskFilters] = useState(EMPTY_TASK_FILTERS);
   const [drawerTaskId, setDrawerTaskId] = useState<string | null>(() => new URLSearchParams(window.location.search).get('task'));
   const [modal, setModal] = useState<ActiveModal>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -176,9 +197,7 @@ function WorkspaceShell({
   const go = useCallback((route: string, params: Record<string, string> = {}) => {
     setNav({ route, params });
     setMobileNav(false);
-    if (params.task) {
-      setDrawerTaskId(params.task);
-    }
+    setDrawerTaskId(params.task ?? null);
     const targetUrl = buildWorkspacePath(route, params);
     const currentUrl = `${window.location.pathname}${window.location.search}`;
     if (targetUrl !== currentUrl) {
@@ -189,6 +208,21 @@ function WorkspaceShell({
     }
   }, []);
 
+  const openTask = useCallback((task: string) => {
+    const current = parseWorkspacePath(window.location.pathname, window.location.search);
+    const params = { ...current.params, task };
+    setDrawerTaskId(task);
+    const target = buildWorkspacePath(current.route, params);
+    if (target !== window.location.pathname + window.location.search) window.history.pushState({ route: current.route, params }, '', target);
+  }, []);
+
+  const closeTask = useCallback(() => {
+    const current = parseWorkspacePath(window.location.pathname, window.location.search);
+    const { task: _task, ...params } = current.params;
+    setDrawerTaskId(null);
+    if (_task) window.history.replaceState({ route: current.route, params }, '', buildWorkspacePath(current.route, params));
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -196,7 +230,7 @@ function WorkspaceShell({
         setPaletteOpen(v => !v);
       } else if (e.key === 'Escape') {
         setPaletteOpen(false);
-        setDrawerTaskId(null);
+        closeTask();
         setModal(null);
         setMobileNav(false);
         const openScrim = document.querySelector<HTMLElement>('.modal-wrap > .scrim');
@@ -205,14 +239,15 @@ function WorkspaceShell({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [closeTask]);
 
   if (!session) return null;
 
   const data = bootQuery.data;
   const activeProjects = (data?.projects ?? []).filter(p => !p.isArchived);
   const activeTasks = (data?.tasks ?? []).filter(t => !t.isArchived);
-  const unreadCount = (data?.notifications ?? []).filter(n => !n.isRead).length;
+  const visibleTasks = filterTasks(data?.tasks ?? [], taskFilters, data?.workspace.timezone ?? 'UTC');
+  const unreadCount = unreadQuery.data?.unreadCount ?? 0;
   const myOpenCount = activeTasks.filter(t => t.assigneeId === session.user.id && t.status !== 'done').length;
   const archivedCount = (data?.projects.filter(p => p.isArchived).length ?? 0) + (data?.tasks.filter(t => t.isArchived).length ?? 0);
 
@@ -323,9 +358,20 @@ function WorkspaceShell({
                 </button>
               )}
               {can('tickets:read') && (
-                <button type="button" className={`sitem ${nav.route === 'helpdesk' ? 'on' : ''}`} onClick={() => go('helpdesk')}>
+                <button
+                  type="button"
+                  className={`sitem ${nav.route === 'helpdesk' ? 'on' : ''}`}
+                  onClick={() => go('helpdesk')}
+                  aria-label={helpdeskCounts ? `Helpdesk, ${activeTicketCount} active ${activeTicketCount === 1 ? 'ticket' : 'tickets'}` : 'Helpdesk'}
+                  aria-current={nav.route === 'helpdesk' ? 'page' : undefined}
+                >
                   <LifeBuoy size={16} />
                   <span className="trunc">Helpdesk</span>
+                  {activeTicketCount > 0 && (
+                    <span aria-hidden="true" className="ct dotc helpdesk-count">
+                      {activeTicketCount > 99 ? '99+' : activeTicketCount}
+                    </span>
+                  )}
                 </button>
               )}
               {can('tickets:read') && (
@@ -559,7 +605,13 @@ function WorkspaceShell({
             />
             {realtime.connected ? 'Live' : 'Sync'}
           </span>
-          <button type="button" className="ibtn" onClick={() => go('inbox')} aria-label="Notifications" style={{ position: 'relative' }}>
+          <button
+            type="button"
+            className="ibtn"
+            onClick={() => go('inbox')}
+            aria-label={unreadCount ? `Notifications (${unreadCount} unread)` : 'Notifications'}
+            style={{ position: 'relative' }}
+          >
             <Bell size={16} />
             {unreadCount > 0 && (
               <span
@@ -596,7 +648,7 @@ function WorkspaceShell({
             </div>
           ) : (
             <Suspense fallback={<PageLoader />}>
-              {nav.route === 'home' && <StaffDashboardPage data={data} onNavigate={go} onOpenTask={setDrawerTaskId} onOpenModal={setModal} />}
+              {nav.route === 'home' && <StaffDashboardPage data={data} onNavigate={go} onOpenTask={openTask} onOpenModal={setModal} />}
               {nav.route === 'profile' && (
                 <UserProfilePage
                   initialSection={nav.params.section}
@@ -604,10 +656,14 @@ function WorkspaceShell({
                   onApplyAppearance={onApplyAppearance}
                 />
               )}
-              {nav.route === 'inbox' && <InboxPage data={data} />}
-              {nav.route === 'mytasks' && <MyTasksPage data={data} onOpenTask={setDrawerTaskId} onOpenModal={setModal} />}
+              {nav.route === 'inbox' && <InboxPage unreadCount={unreadQuery.data?.unreadCount} />}
+              {nav.route === 'mytasks' && (
+                <MyTasksPage data={data} onOpenTask={openTask} onOpenModal={setModal} filters={taskFilters} onFiltersChange={setTaskFilters} />
+              )}
               {nav.route === 'projects' && <ProjectsPage data={data} onNavigate={go} onOpenModal={setModal} />}
-              {nav.route === 'tasks' && <AllTasksPage data={data} onOpenTask={setDrawerTaskId} onOpenModal={setModal} />}
+              {nav.route === 'tasks' && (
+                <AllTasksPage data={data} onOpenTask={openTask} onOpenModal={setModal} filters={taskFilters} onFiltersChange={setTaskFilters} />
+              )}
               {nav.route === 'calendar' && (
                 <div className="page flush">
                   <div className="ph">
@@ -616,7 +672,8 @@ function WorkspaceShell({
                       <p>All scheduled tasks across active projects</p>
                     </div>
                   </div>
-                  <CalendarView tasks={activeTasks} onOpenTask={setDrawerTaskId} />
+                  <TaskFilters data={data} value={taskFilters} onChange={setTaskFilters} />
+                  <CalendarView tasks={visibleTasks} onOpenTask={openTask} />
                 </div>
               )}
               {nav.route === 'timeline' && (
@@ -627,16 +684,27 @@ function WorkspaceShell({
                       <p>Gantt schedule across active projects</p>
                     </div>
                   </div>
-                  <TimelineView tasks={activeTasks} onOpenTask={setDrawerTaskId} />
+                  <TaskFilters data={data} value={taskFilters} onChange={setTaskFilters} />
+                  <TimelineView
+                    tasks={visibleTasks}
+                    relatedTasks={data.tasks}
+                    milestones={data.projects
+                      .filter(project => !project.isArchived && (!taskFilters.project || project.id === taskFilters.project))
+                      .flatMap(project => project.milestones)}
+                    timezone={data.workspace.timezone}
+                    onOpenTask={openTask}
+                  />
                 </div>
               )}
               {nav.route === 'project' && currentProject && (
                 <ProjectDetailPage
+                  key={currentProject.id}
                   project={currentProject}
                   tab={(nav.params.tab as ProjectTab) || 'board'}
                   data={data}
+                  initialTimeEntryId={nav.params.timeEntry}
                   onSelectTab={tab => go('project', { id: currentProject.id, tab })}
-                  onOpenTask={setDrawerTaskId}
+                  onOpenTask={openTask}
                   onOpenModal={setModal}
                 />
               )}
@@ -661,19 +729,20 @@ function WorkspaceShell({
               {nav.route === 'leads' && (
                 <LeadsPage
                   defaultCurrency={data.workspace.defaultCurrency}
+                  initialLeadId={nav.params.id}
                   onOpenCustomer={id => go('customer', { id })}
                   onOpenProject={id => go('project', { id, tab: 'board' })}
                 />
               )}
               {nav.route === 'campaigns' && <CampaignsPage initialTab={nav.params.tab} />}
-              {nav.route === 'expenses' && <ExpensesPage data={data} />}
-              {nav.route === 'proposals' && <ProposalsPage data={data} onNavigate={go} />}
+              {nav.route === 'expenses' && <ExpensesPage data={data} initialExpenseId={nav.params.id} />}
+              {nav.route === 'proposals' && <ProposalsPage data={data} initialProposalId={nav.params.id} onNavigate={go} />}
               {nav.route === 'contracts' && <ContractsPage data={data} />}
-              {nav.route === 'estimates' && <EstimatesPage data={data} onOpenInvoices={() => go('invoices')} />}
-              {nav.route === 'invoices' && <InvoicesPage data={data} initialInvoiceId={nav.params.id} />}
-              {nav.route === 'payments' && <PaymentsPage data={data} />}
-              {nav.route === 'helpdesk' && <HelpdeskPage data={data} initialTab="tickets" onOpenTask={setDrawerTaskId} />}
-              {nav.route === 'kb' && <HelpdeskPage data={data} initialTab="kb" onOpenTask={setDrawerTaskId} />}
+              {nav.route === 'estimates' && <EstimatesPage data={data} initialEstimateId={nav.params.id} onOpenInvoices={() => go('invoices')} />}
+              {nav.route === 'invoices' && <InvoicesPage data={data} initialInvoiceId={nav.params.id} initialRecurringId={nav.params.recurring} />}
+              {nav.route === 'payments' && <PaymentsPage data={data} initialPaymentId={nav.params.id} />}
+              {nav.route === 'helpdesk' && <HelpdeskPage data={data} initialTab="tickets" onOpenTask={openTask} queueCounts={helpdeskCounts} />}
+              {nav.route === 'kb' && <HelpdeskPage data={data} initialTab="kb" onOpenTask={openTask} />}
               {nav.route === 'reports' && <ReportsPage />}
             </Suspense>
           )}
@@ -703,17 +772,10 @@ function WorkspaceShell({
         </nav>
       </main>
 
-      {data && <TaskDrawer task={drawerTask} data={data} onClose={() => setDrawerTaskId(null)} />}
+      {data && <TaskDrawer task={drawerTask} data={data} onClose={closeTask} />}
       {data && <Modals modal={modal} data={data} onClose={() => setModal(null)} />}
       {data && (
-        <CommandPalette
-          open={paletteOpen}
-          data={data}
-          onClose={() => setPaletteOpen(false)}
-          onNavigate={go}
-          onOpenTask={setDrawerTaskId}
-          onOpenModal={setModal}
-        />
+        <CommandPalette open={paletteOpen} data={data} onClose={() => setPaletteOpen(false)} onNavigate={go} onOpenTask={openTask} onOpenModal={setModal} />
       )}
     </div>
   );

@@ -1,0 +1,1 @@
+ALTER TABLE "contacts" ADD COLUMN "whatsapp_verified" boolean DEFAULT false NOT NULL;

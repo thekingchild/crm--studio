@@ -85,7 +85,10 @@ const jsonUploadSchema = z.object({
   taskId: z.string().uuid().nullable().optional(),
 });
 
-async function extractUploadFromRequest(c: Context, maxMb: number): Promise<{
+async function extractUploadFromRequest(
+  c: Context,
+  maxMb: number,
+): Promise<{
   name: string;
   mimeType: string;
   bytes: Uint8Array;

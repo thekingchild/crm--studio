@@ -35,7 +35,15 @@ function statusBadgeClass(status: string): string {
   return '';
 }
 
-export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstrapPayload; onOpenInvoices?: () => void }) {
+export function EstimatesPage({
+  data,
+  onOpenInvoices,
+  initialEstimateId,
+}: {
+  data: WorkspaceBootstrapPayload;
+  onOpenInvoices?: () => void;
+  initialEstimateId?: string;
+}) {
   const { toast } = useToast();
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [customerFilter, setCustomerFilter] = useState<string>('');
@@ -44,7 +52,7 @@ export function EstimatesPage({ data, onOpenInvoices }: { data: WorkspaceBootstr
   const [searchText, setSearchText] = useState('');
   const [sortOption, setSortOption] = useState('issueDate:desc');
   const [page, setPage] = useState(1);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialEstimateId ?? null);
   const [previewEst, setPreviewEst] = useState<EstimateDto | null>(null);
   const [sendModalEst, setSendModalEst] = useState<EstimateDto | null>(null);
   const [editingEstimate, setEditingEstimate] = useState<EstimateDto | null>(null);

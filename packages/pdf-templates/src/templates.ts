@@ -769,8 +769,7 @@ export function renderBillingDocumentHtml(input: PdfDocumentRenderInput): string
   const qrSvg = input.publicUrl ? renderQrCodeSvg(input.publicUrl, compact ? 60 : 74, '#0f172a') : '';
   const logoHtml = renderLogoHtml(input.workspace.logoUrl, input.workspace.name, input.templateKey);
 
-  const primaryAmountLabel =
-    input.documentKind === 'INVOICE' ? 'Balance Due' : input.documentKind === 'CREDIT NOTE' ? 'Remaining Credit' : 'Estimate Total';
+  const primaryAmountLabel = input.documentKind === 'INVOICE' ? 'Balance Due' : input.documentKind === 'CREDIT NOTE' ? 'Remaining Credit' : 'Estimate Total';
   const primaryAmountValue =
     input.documentKind === 'INVOICE'
       ? formatMoney(input.balanceDueMinor ?? input.totalMinor, input.currency)

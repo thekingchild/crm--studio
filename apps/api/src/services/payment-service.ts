@@ -450,7 +450,6 @@ export class PaymentService {
       skipPdfRegeneration?: boolean;
     },
   ): Promise<{ payment: PaymentDto; invoice: InvoiceDto; alreadySettled: boolean }> {
-
     const invoice = await this.billingStore.getInvoice(workspaceId, payment.invoiceId);
     if (!invoice) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
     const customer = await this.crmStore.getCustomerById(workspaceId, payment.customerId);
@@ -1181,12 +1180,7 @@ export class PaymentService {
     return { payment: settled.payment, invoice: settled.invoice };
   }
 
-  async recordLumpSumPayment(
-    workspaceId: string,
-    actorId: string,
-    input: RecordLumpSumPaymentInput,
-    appUrl: string,
-  ): Promise<LumpSumPaymentResultDto> {
+  async recordLumpSumPayment(workspaceId: string, actorId: string, input: RecordLumpSumPaymentInput, appUrl: string): Promise<LumpSumPaymentResultDto> {
     const customer = await this.crmStore.getCustomerById(workspaceId, input.customerId);
     if (!customer) throw new PaymentError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
 

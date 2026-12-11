@@ -10,6 +10,7 @@ import {
   eq,
   gte,
   inArray,
+  ne,
   sql,
   type DbClient,
 } from '@crm-studio/db';
@@ -82,6 +83,34 @@ export interface CreateCampaignRecipientSeed {
   errorMessage?: string | null;
 }
 
+type CampaignPatch = Partial<{
+  name: string;
+  subject: string;
+  previewText: string;
+  senderProfileId: string | null;
+  templateId: string | null;
+  bodyHtml: string;
+  bodyText: string;
+  layoutStyle: CampaignLayoutStyle;
+  audience: CampaignAudienceFilterDto;
+  trackOpens: boolean;
+  trackClicks: boolean;
+  status: CampaignStatus;
+  scheduledAt: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  pausedAt: string | null;
+  totalRecipients: number;
+  sentCount: number;
+  failedCount: number;
+  skippedCount: number;
+}>;
+
+interface CampaignUpdateOptions {
+  expected?: Pick<EmailCampaignDto, 'status' | 'updatedAt'>;
+  recipientSeeds?: CreateCampaignRecipientSeed[];
+}
+
 export interface CampaignStore {
   // Sender profiles
   listSenderProfiles(workspaceId: string): Promise<CampaignSenderProfileDto[]>;
@@ -145,32 +174,7 @@ export interface CampaignStore {
       trackClicks: boolean;
     },
   ): Promise<EmailCampaignDto>;
-  updateCampaign(
-    workspaceId: string,
-    campaignId: string,
-    patch: Partial<{
-      name: string;
-      subject: string;
-      previewText: string;
-      senderProfileId: string | null;
-      templateId: string | null;
-      bodyHtml: string;
-      bodyText: string;
-      layoutStyle: CampaignLayoutStyle;
-      audience: CampaignAudienceFilterDto;
-      trackOpens: boolean;
-      trackClicks: boolean;
-      status: CampaignStatus;
-      scheduledAt: string | null;
-      startedAt: string | null;
-      completedAt: string | null;
-      pausedAt: string | null;
-      totalRecipients: number;
-      sentCount: number;
-      failedCount: number;
-      skippedCount: number;
-    }>,
-  ): Promise<EmailCampaignDto | null>;
+  updateCampaign(workspaceId: string, campaignId: string, patch: CampaignPatch, options?: CampaignUpdateOptions): Promise<EmailCampaignDto | null>;
   deleteCampaign(workspaceId: string, campaignId: string): Promise<boolean>;
 
   // Recipients & tracking
@@ -198,6 +202,7 @@ export interface CampaignStore {
   // Suppression / Unsubscribes
   listUnsubscribes(workspaceId: string): Promise<CampaignUnsubscribeDto[]>;
   getSuppressedEmailSet(workspaceId: string): Promise<Set<string>>;
+  isEmailSuppressed(workspaceId: string, email: string): Promise<boolean>;
   addUnsubscribe(workspaceId: string, input: { email: string; reason: string; source: string; campaignId?: string | null }): Promise<CampaignUnsubscribeDto>;
   removeUnsubscribe(workspaceId: string, id: string): Promise<boolean>;
 }
@@ -317,7 +322,7 @@ export class MemoryCampaignStore implements CampaignStore {
     let sentToday = 0;
     let sentLastHour = 0;
     for (const r of this.recipients) {
-      if (r.workspaceId !== workspaceId || r.status !== 'sent' || !r.sentAt) continue;
+      if (r.workspaceId !== workspaceId || !r.sentAt) continue;
       if (r.sentAt.slice(0, 10) >= todayStart) sentToday += 1;
       if (Date.parse(r.sentAt) >= hourAgoMs) sentLastHour += 1;
     }
@@ -549,40 +554,17 @@ export class MemoryCampaignStore implements CampaignStore {
     return this.hydrateCampaign(row);
   }
 
-  async updateCampaign(
-    workspaceId: string,
-    campaignId: string,
-    patch: Partial<{
-      name: string;
-      subject: string;
-      previewText: string;
-      senderProfileId: string | null;
-      templateId: string | null;
-      bodyHtml: string;
-      bodyText: string;
-      layoutStyle: CampaignLayoutStyle;
-      audience: CampaignAudienceFilterDto;
-      trackOpens: boolean;
-      trackClicks: boolean;
-      status: CampaignStatus;
-      scheduledAt: string | null;
-      startedAt: string | null;
-      completedAt: string | null;
-      pausedAt: string | null;
-      totalRecipients: number;
-      sentCount: number;
-      failedCount: number;
-      skippedCount: number;
-    }>,
-  ): Promise<EmailCampaignDto | null> {
+  async updateCampaign(workspaceId: string, campaignId: string, patch: CampaignPatch, options?: CampaignUpdateOptions): Promise<EmailCampaignDto | null> {
     const row = this.campaigns.find(c => c.workspaceId === workspaceId && c.id === campaignId);
-    if (!row) return null;
-    Object.assign(row, patch, { updatedAt: new Date().toISOString() });
+    if (!row || (options?.expected && (row.status !== options.expected.status || row.updatedAt !== options.expected.updatedAt))) return null;
+    const changedAt = Math.max(Date.now(), Date.parse(row.updatedAt) + 1);
+    Object.assign(row, patch, { updatedAt: new Date(changedAt).toISOString() });
+    if (options?.recipientSeeds) await this.replacePendingCampaignRecipients(workspaceId, campaignId, options.recipientSeeds);
     return this.hydrateCampaign(row);
   }
 
   async deleteCampaign(workspaceId: string, campaignId: string): Promise<boolean> {
-    const idx = this.campaigns.findIndex(c => c.workspaceId === workspaceId && c.id === campaignId);
+    const idx = this.campaigns.findIndex(c => c.workspaceId === workspaceId && c.id === campaignId && c.status !== 'sending');
     if (idx === -1) return false;
     this.campaigns.splice(idx, 1);
     this.recipients = this.recipients.filter(r => !(r.workspaceId === workspaceId && r.campaignId === campaignId));
@@ -712,6 +694,10 @@ export class MemoryCampaignStore implements CampaignStore {
 
   async getSuppressedEmailSet(workspaceId: string): Promise<Set<string>> {
     return new Set(this.unsubscribes.filter(u => u.workspaceId === workspaceId).map(u => u.email.toLowerCase()));
+  }
+
+  async isEmailSuppressed(workspaceId: string, email: string): Promise<boolean> {
+    return this.unsubscribes.some(row => row.workspaceId === workspaceId && row.email === email);
   }
 
   async addUnsubscribe(
@@ -897,12 +883,12 @@ export class DrizzleCampaignStore implements CampaignStore {
     const rows = await this.db
       .select({ sentAt: campaignRecipients.sentAt })
       .from(campaignRecipients)
-      .where(and(eq(campaignRecipients.workspaceId, workspaceId), eq(campaignRecipients.status, 'sent'), gte(campaignRecipients.sentAt, startOfTodayUtc)));
+      .where(and(eq(campaignRecipients.workspaceId, workspaceId), gte(campaignRecipients.sentAt, new Date(Math.min(+startOfTodayUtc, +oneHourAgo)))));
     let sentToday = 0;
     let sentLastHour = 0;
     for (const r of rows) {
       if (!r.sentAt) continue;
-      sentToday += 1;
+      if (r.sentAt >= startOfTodayUtc) sentToday += 1;
       if (r.sentAt >= oneHourAgo) sentLastHour += 1;
     }
     return { sentToday, sentLastHour };
@@ -1161,7 +1147,7 @@ export class DrizzleCampaignStore implements CampaignStore {
           await this.db
             .select({ name: campaignSenderProfiles.name, fromEmail: campaignSenderProfiles.fromEmail })
             .from(campaignSenderProfiles)
-            .where(eq(campaignSenderProfiles.id, row.senderProfileId))
+            .where(and(eq(campaignSenderProfiles.id, row.senderProfileId), eq(campaignSenderProfiles.workspaceId, workspaceId)))
             .limit(1)
         )[0]
       : null;
@@ -1208,32 +1194,19 @@ export class DrizzleCampaignStore implements CampaignStore {
     return (await this.getCampaign(workspaceId, created.id)) ?? this.toCampaignDto(created);
   }
 
-  async updateCampaign(
-    workspaceId: string,
-    campaignId: string,
-    patch: Partial<{
-      name: string;
-      subject: string;
-      previewText: string;
-      senderProfileId: string | null;
-      templateId: string | null;
-      bodyHtml: string;
-      bodyText: string;
-      layoutStyle: CampaignLayoutStyle;
-      audience: CampaignAudienceFilterDto;
-      trackOpens: boolean;
-      trackClicks: boolean;
-      status: CampaignStatus;
-      scheduledAt: string | null;
-      startedAt: string | null;
-      completedAt: string | null;
-      pausedAt: string | null;
-      totalRecipients: number;
-      sentCount: number;
-      failedCount: number;
-      skippedCount: number;
-    }>,
-  ): Promise<EmailCampaignDto | null> {
+  async updateCampaign(workspaceId: string, campaignId: string, patch: CampaignPatch, options?: CampaignUpdateOptions): Promise<EmailCampaignDto | null> {
+    if (options?.recipientSeeds) {
+      const { expected, recipientSeeds } = options;
+      return this.db.transaction(async tx => {
+        const store = new DrizzleCampaignStore(tx);
+        const updated = await store.updateCampaign(workspaceId, campaignId, patch, { expected });
+        if (!updated) return null;
+        await store.replacePendingCampaignRecipients(workspaceId, campaignId, recipientSeeds);
+        return updated;
+      });
+    }
+    const expected = options?.expected;
+    const changedAt = expected ? Math.max(Date.now(), Date.parse(expected.updatedAt) + 1) : Date.now();
     const [updated] = await this.db
       .update(emailCampaigns)
       .set({
@@ -1257,18 +1230,26 @@ export class DrizzleCampaignStore implements CampaignStore {
         ...(patch.sentCount !== undefined ? { sentCount: patch.sentCount } : {}),
         ...(patch.failedCount !== undefined ? { failedCount: patch.failedCount } : {}),
         ...(patch.skippedCount !== undefined ? { skippedCount: patch.skippedCount } : {}),
-        updatedAt: new Date(),
+        updatedAt: new Date(changedAt),
       })
-      .where(and(eq(emailCampaigns.workspaceId, workspaceId), eq(emailCampaigns.id, campaignId)))
+      .where(
+        and(
+          eq(emailCampaigns.workspaceId, workspaceId),
+          eq(emailCampaigns.id, campaignId),
+          expected && eq(emailCampaigns.status, expected.status),
+          expected && sql`date_trunc('milliseconds', ${emailCampaigns.updatedAt}) = ${expected.updatedAt}::timestamptz`,
+        ),
+      )
       .returning();
     if (!updated) return null;
-    return this.getCampaign(workspaceId, updated.id);
+    const sender = updated.senderProfileId ? await this.getSenderProfile(workspaceId, updated.senderProfileId) : null;
+    return this.toCampaignDto(updated, sender?.dto);
   }
 
   async deleteCampaign(workspaceId: string, campaignId: string): Promise<boolean> {
     const deleted = await this.db
       .delete(emailCampaigns)
-      .where(and(eq(emailCampaigns.workspaceId, workspaceId), eq(emailCampaigns.id, campaignId)))
+      .where(and(eq(emailCampaigns.workspaceId, workspaceId), eq(emailCampaigns.id, campaignId), ne(emailCampaigns.status, 'sending')))
       .returning({ id: emailCampaigns.id });
     return deleted.length > 0;
   }
@@ -1437,6 +1418,15 @@ export class DrizzleCampaignStore implements CampaignStore {
       .from(campaignUnsubscribes)
       .where(eq(campaignUnsubscribes.workspaceId, workspaceId));
     return new Set(rows.map(r => r.email.toLowerCase()));
+  }
+
+  async isEmailSuppressed(workspaceId: string, email: string): Promise<boolean> {
+    const [match] = await this.db
+      .select({ id: campaignUnsubscribes.id })
+      .from(campaignUnsubscribes)
+      .where(and(eq(campaignUnsubscribes.workspaceId, workspaceId), eq(campaignUnsubscribes.email, email)))
+      .limit(1);
+    return Boolean(match);
   }
 
   async addUnsubscribe(

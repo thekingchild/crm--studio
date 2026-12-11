@@ -274,13 +274,14 @@ export interface BillingStore {
     workspaceId: string,
     scheduleId: string,
     patch: Partial<CreateRecurringInvoiceInput> & { status?: RecurringStatus },
+    includeAutoSend?: boolean,
   ): Promise<RecurringInvoiceDto | null>;
   deleteRecurringInvoice(workspaceId: string, scheduleId: string): Promise<boolean>;
   listInvoicesByRecurringSchedule(
     workspaceId: string,
     scheduleId: string,
   ): Promise<{ schedule: RecurringInvoiceDto; invoices: InvoiceDto[]; totalBilledMinor: number; totalCollectedMinor: number } | null>;
-  runDueRecurringInvoices(workspaceId?: string, asOfDate?: string): Promise<{ generated: InvoiceDto[] }>;
+  runDueRecurringInvoices(workspaceId?: string, asOfDate?: string, includeAutoSend?: boolean): Promise<{ generated: InvoiceDto[] }>;
   checkOverdueInvoices(workspaceId?: string, asOfDate?: string): Promise<{ flagged: InvoiceDto[]; reminders: BillingReminderDto[] }>;
   listReminders(workspaceId: string, invoiceId?: string): Promise<BillingReminderDto[]>;
   listUnbilledItemsForCustomer(workspaceId: string, customerId: string, projectId?: string): Promise<UnbilledItemsPayload>;
@@ -312,12 +313,7 @@ export interface BillingStore {
   listCreditNotes(workspaceId: string, filters?: { customerId?: string; status?: string }): Promise<CreditNoteDto[]>;
   getCreditNote(workspaceId: string, creditNoteId: string): Promise<CreditNoteDto | null>;
   createCreditNote(workspaceId: string, actorId: string | null, input: CreateCreditNoteInput): Promise<CreditNoteDto>;
-  updateCreditNote(
-    workspaceId: string,
-    creditNoteId: string,
-    actorId: string | null,
-    input: UpdateCreditNoteInput,
-  ): Promise<CreditNoteDto | null>;
+  updateCreditNote(workspaceId: string, creditNoteId: string, actorId: string | null, input: UpdateCreditNoteInput): Promise<CreditNoteDto | null>;
   voidCreditNote(workspaceId: string, creditNoteId: string, actorId: string | null): Promise<CreditNoteDto | null>;
   applyCreditNoteToInvoice(
     workspaceId: string,

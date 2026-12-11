@@ -40,11 +40,14 @@ export const queryKeys = {
   helpdesk: {
     all: ['helpdesk'] as const,
     tickets: ['helpdesk', 'tickets'] as const,
+    queueCounts: (workspaceId: string) => ['helpdesk', 'queue-counts', workspaceId] as const,
     staffTickets: ['staff-tickets'] as const,
     kb: ['kb'] as const,
   },
   notifications: {
     all: ['notifications'] as const,
+    unreadCount: (userId: string) => ['notifications', 'unread-count', userId] as const,
+    inbox: (userId: string, page: number, onlyUnread: boolean) => ['notifications', 'inbox', userId, page, onlyUnread] as const,
   },
   files: {
     all: ['files'] as const,

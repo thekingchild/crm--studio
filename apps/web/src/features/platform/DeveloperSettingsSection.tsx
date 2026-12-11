@@ -480,9 +480,7 @@ export function DeveloperSettingsSection() {
                             className="link"
                             style={{ fontSize: 11 }}
                             onClick={() =>
-                              setWhEvents(prev =>
-                                allIn ? prev.filter(e => !grp.events.includes(e)) : Array.from(new Set([...prev, ...grp.events])),
-                              )
+                              setWhEvents(prev => (allIn ? prev.filter(e => !grp.events.includes(e)) : Array.from(new Set([...prev, ...grp.events]))))
                             }
                           >
                             {allIn ? 'Clear' : 'All'}

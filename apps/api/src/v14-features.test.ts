@@ -386,9 +386,15 @@ describe('CRM Studio v1.4.0 Supplementary Features & Security Suite', () => {
       }),
     });
     expect(audRes.status).toBe(200);
-    const { preview: aud } = (await audRes.json()) as { preview: { deliverableCount: number; optedOutCount: number } };
+    const { preview: aud } = (await audRes.json()) as { preview: { deliverableCount: number; optedOutCount: number; reviewToken: string } };
     expect(aud.deliverableCount).toBe(2); // alpha@client.test + jane@client.test
     expect(aud.optedOutCount).toBe(1);
+    const manualPreview = await app.request('/api/v1/campaigns/audience/preview', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ source: 'manual', manualEmails: ['OPTOUT@client.test', 'jane@client.test', 'JANE@client.test'] }),
+    });
+    expect(await manualPreview.json()).toMatchObject({ preview: { deliverableCount: 1, optedOutCount: 1 } });
 
     // Create & send campaign
     const campRes = await app.request('/api/v1/campaigns', {
@@ -407,12 +413,32 @@ describe('CRM Studio v1.4.0 Supplementary Features & Security Suite', () => {
     expect(campRes.status).toBe(201);
     const { campaign } = (await campRes.json()) as { campaign: { id: string } };
 
-    const sendRes = await app.request(`/api/v1/campaigns/${campaign.id}/send`, {
+    const pastSchedule = await app.request(`/api/v1/campaigns/${campaign.id}/schedule`, {
       method: 'POST',
-      headers: { cookie },
+      headers,
+      body: JSON.stringify({ scheduledAt: '2000-01-01T00:00:00.000Z', reviewToken: aud.reviewToken }),
     });
-    expect(sendRes.status).toBe(200);
-    const sentBody = (await sendRes.json()) as { campaign: { status: string; sentCount: number } };
+    expect(pastSchedule.status).toBe(400);
+    expect(await pastSchedule.json()).toMatchObject({ code: 'SCHEDULE_IN_PAST' });
+
+    const blockedSend = await app.request(`/api/v1/campaigns/${campaign.id}/send`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ reviewToken: '0'.repeat(64) }),
+    });
+    expect(blockedSend.status).toBe(409);
+    expect(await blockedSend.json()).toMatchObject({ code: 'AUDIENCE_CHANGED' });
+    expect(smtp.sent).toHaveLength(0);
+
+    const send = () =>
+      app.request(`/api/v1/campaigns/${campaign.id}/send`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ reviewToken: aud.reviewToken }),
+      });
+    const concurrentResponses = await Promise.all([send(), send()]);
+    expect(concurrentResponses.map(response => response.status).sort()).toEqual([200, 409]);
+    const sentBody = (await concurrentResponses.find(response => response.ok)!.json()) as { campaign: { status: string; sentCount: number } };
     expect(sentBody.campaign.status).toBe('sent');
     expect(sentBody.campaign.sentCount).toBe(2);
     expect(smtp.sent.length).toBe(2);

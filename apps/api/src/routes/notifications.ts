@@ -1,4 +1,6 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Hono, type Context } from 'hono';
+import { z } from 'zod';
 import {
   dispatchDocumentNotificationSchema,
   NOTIFICATION_CHANNELS,
@@ -10,6 +12,7 @@ import {
   upsertEmailProviderConfigSchema,
   upsertNotificationTemplateSchema,
   upsertWhatsappConfigSchema,
+  whatsappMappingPreviewSchema,
   type NotificationChannel,
   type NotificationDeliveryStatus,
   type NotificationEventType,
@@ -17,8 +20,10 @@ import {
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import { NotificationError, type NotificationService } from '../services/notification-service.js';
+import { WhatsAppTemplateError } from '../services/whatsapp-template.js';
 
 function handleNotifError(c: Context, err: unknown) {
+  if (err instanceof WhatsAppTemplateError) return c.json({ error: err.message, code: 'WHATSAPP_TEMPLATE_INVALID' }, 400);
   if (err instanceof NotificationError) {
     return c.json({ error: err.message, code: err.code }, err.status as 400 | 401 | 403 | 404 | 409);
   }
@@ -53,6 +58,37 @@ export function createNotificationWebhookRoutes(notificationService: Notificatio
   return router;
 }
 
+export function createInternalNotificationRoutes(notificationService: NotificationService, encryptionKey: string) {
+  const router = new Hono();
+  const sendJob = z.object({ workspaceId: z.uuid(), logId: z.uuid() });
+  router.post('/internal/notifications/whatsapp/send', async c => {
+    const timestamp = c.req.header('x-crm-worker-ts') ?? '';
+    const signature = c.req.header('x-crm-worker-sig') ?? '';
+    if (!/^\d{13}$/.test(timestamp) || Math.abs(Date.now() - Number(timestamp)) > 5 * 60_000 || !/^[a-f0-9]{64}$/.test(signature)) {
+      return c.json({ error: 'Invalid worker signature.' }, 401);
+    }
+    const body = await c.req.text();
+    const expected = createHmac('sha256', encryptionKey).update(`whatsapp-delivery:${timestamp}:${body}`).digest();
+    if (!timingSafeEqual(expected, Buffer.from(signature, 'hex'))) return c.json({ error: 'Invalid worker signature.' }, 401);
+    let payload: unknown;
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      return c.json({ error: 'Invalid WhatsApp delivery job.' }, 400);
+    }
+    const parsed = sendJob.safeParse(payload);
+    if (!parsed.success) return c.json({ error: 'Invalid WhatsApp delivery job.' }, 400);
+    try {
+      const { workspaceId, logId } = parsed.data;
+      const { status, providerMessageId } = await notificationService.executeWhatsappDelivery(workspaceId, logId);
+      return c.json({ status, providerMessageId });
+    } catch (err) {
+      return handleNotifError(c, err);
+    }
+  });
+  return router;
+}
+
 export function createNotificationRoutes(authService: AuthService, notificationService: NotificationService) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
@@ -83,8 +119,55 @@ export function createNotificationRoutes(authService: AuthService, notificationS
     const parsed = upsertWhatsappConfigSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid WhatsApp config' }, 400);
     const { workspace } = c.get('auth');
-    const config = await notificationService.saveWhatsappConfig(workspace.id, parsed.data);
-    return c.json({ config });
+    try {
+      const config = await notificationService.saveWhatsappConfig(workspace.id, parsed.data);
+      return c.json({ config });
+    } catch (err) {
+      return handleNotifError(c, err);
+    }
+  });
+
+  router.post('/notifications/whatsapp-config/check', requirePermission('workspace:manage'), async c => {
+    const { workspace } = c.get('auth');
+    try {
+      return c.json({ check: await notificationService.checkWhatsappConnection(workspace.id) });
+    } catch (err) {
+      return handleNotifError(c, err);
+    }
+  });
+
+  router.get('/notifications/whatsapp-templates', requirePermission('workspace:manage'), async c => {
+    const after = c.req.query('after');
+    if (after && after.length > 2048) return c.json({ error: 'Invalid pagination cursor.' }, 400);
+    try {
+      const { workspace } = c.get('auth');
+      return c.json(await notificationService.listWhatsappCatalog(workspace.id, after));
+    } catch (err) {
+      return handleNotifError(c, err);
+    }
+  });
+
+  router.post('/notifications/whatsapp-templates/preview', requirePermission('workspace:manage'), async c => {
+    const parsed = whatsappMappingPreviewSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid WhatsApp template mapping.' }, 400);
+    try {
+      const { workspace } = c.get('auth');
+      return c.json({ preview: await notificationService.previewWhatsappMapping(workspace.id, parsed.data.eventType, parsed.data.mapping) });
+    } catch (err) {
+      return handleNotifError(c, err);
+    }
+  });
+
+  router.post('/notifications/whatsapp-templates/test', requirePermission('workspace:manage'), async c => {
+    const parsed = whatsappMappingPreviewSchema.required({ recipient: true }).safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid WhatsApp test request.' }, 400);
+    try {
+      const { workspace } = c.get('auth');
+      const { eventType, mapping, recipient } = parsed.data;
+      return c.json({ log: await notificationService.sendWhatsappMappingTest(workspace.id, eventType, mapping, recipient) }, 201);
+    } catch (err) {
+      return handleNotifError(c, err);
+    }
   });
 
   // ---- Notification Anti-Spam Policy, Reminder Cadence & WhatsApp Cost Caps ----
@@ -119,8 +202,12 @@ export function createNotificationRoutes(authService: AuthService, notificationS
     const parsed = upsertNotificationTemplateSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid template payload' }, 400);
     const { workspace } = c.get('auth');
-    const template = await notificationService.upsertTemplate(workspace.id, parsed.data);
-    return c.json({ template });
+    try {
+      const template = await notificationService.upsertTemplate(workspace.id, parsed.data);
+      return c.json({ template });
+    } catch (err) {
+      return handleNotifError(c, err);
+    }
   });
 
   router.post('/notifications/templates/preview', async c => {
@@ -146,11 +233,7 @@ export function createNotificationRoutes(authService: AuthService, notificationS
     ) {
       return c.json({ error: 'Valid eventType and channel (or all: true) are required' }, 400);
     }
-    const template = await notificationService.resetTemplate(
-      workspace.id,
-      body.eventType as NotificationEventType,
-      body.channel as NotificationChannel,
-    );
+    const template = await notificationService.resetTemplate(workspace.id, body.eventType as NotificationEventType, body.channel as NotificationChannel);
     if (!template) return c.json({ error: 'Default template not found for this event/channel' }, 404);
     return c.json({ template });
   });

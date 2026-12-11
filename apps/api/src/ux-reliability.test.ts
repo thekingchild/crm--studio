@@ -5,6 +5,7 @@ import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { parseCsvText } from './routes/data-transfer.js';
 import { MemoryAuthStore } from './services/auth-store.js';
+import { MemoryPmStore } from './services/pm-store.js';
 import { inferRealtimeChannel, RealtimeEventBus, type RealtimeWorkspaceEvent } from './services/realtime-bus.js';
 
 function extractCookie(res: Response): string {
@@ -32,6 +33,40 @@ async function initWorkspace(app: ReturnType<typeof createApp>) {
 }
 
 describe('Tier 2 — Pagination, Global Search, CSV Transfer & Real-Time SSE', () => {
+  it('counts every unread notification and pages the authenticated recipient’s inbox', async () => {
+    const pmStore = new MemoryPmStore();
+    const app = createApp({ env: loadEnv({ NODE_ENV: 'test' }), authStore: new MemoryAuthStore(), pmStore });
+    const { cookie, session } = await initWorkspace(app);
+    const workspaceId = session.workspace.id;
+    const recipientId = session.user.id;
+    for (let index = 0; index < 52; index++) {
+      await pmStore.createNotification({ workspaceId, recipientId, kind: 'invoice', title: `Fixture ${index}` });
+    }
+    await pmStore.createNotification({ workspaceId, recipientId: 'another-recipient', kind: 'invoice', title: 'Other user' });
+    const headers = { cookie };
+    const fetchInbox = async (page: number, unread: boolean) => {
+      const response = await app.request(`/api/v1/notifications/inbox?page=${page}&unread=${unread}`, { headers });
+      expect(response.status).toBe(200);
+      return (await response.json()) as { notifications: Array<{ id: string; isRead: boolean; recipientId: string }>; hasMore: boolean };
+    };
+    const count = async () => (await app.request('/api/v1/notifications/unread-count', { headers })).json();
+    expect(await count()).toEqual({ unreadCount: 52 });
+    const first = await fetchInbox(1, true);
+    const last = await fetchInbox(3, true);
+    expect(first).toMatchObject({ hasMore: true });
+    expect(first.notifications).toHaveLength(25);
+    expect(last).toMatchObject({ hasMore: false });
+    expect(last.notifications).toHaveLength(2);
+    expect(last.notifications.every(item => item.recipientId === recipientId && !item.isRead)).toBe(true);
+    expect((await app.request(`/api/v1/notifications/${last.notifications[0]!.id}/read`, { method: 'POST', headers })).status).toBe(200);
+    expect(await count()).toEqual({ unreadCount: 51 });
+    expect((await app.request('/api/v1/notifications/read-all', { method: 'POST', headers })).status).toBe(200);
+    expect(await count()).toEqual({ unreadCount: 0 });
+    expect((await fetchInbox(1, true)).notifications).toHaveLength(0);
+    expect((await fetchInbox(3, false)).notifications.every(item => item.isRead)).toBe(true);
+    expect(await pmStore.countUnreadNotifications(workspaceId, 'another-recipient')).toBe(1);
+  });
+
   it('supports server-side pagination, search, and sorting across customers and invoices', async () => {
     const env = loadEnv({ NODE_ENV: 'test' });
     const app = createApp({ env, authStore: new MemoryAuthStore() });

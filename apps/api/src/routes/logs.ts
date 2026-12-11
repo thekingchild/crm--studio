@@ -1,29 +1,19 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
-import {
-  LOG_RETENTION_CATEGORIES,
-  runLogPruneSchema,
-  updateLogRetentionPolicySchema,
-  type LogRetentionCategory,
-} from '@crm-studio/shared';
+import { LOG_RETENTION_CATEGORIES, runLogPruneSchema, updateLogRetentionPolicySchema, type LogRetentionCategory } from '@crm-studio/shared';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { LogRetentionService } from '../services/log-retention-service.js';
 import type { PlatformStore } from '../services/platform-store.js';
 
-export function createLogManagementRoutes(
-  authService: AuthService,
-  logService: LogRetentionService,
-  platformStore?: PlatformStore,
-) {
+export function createLogManagementRoutes(authService: AuthService, logService: LogRetentionService, platformStore?: PlatformStore) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
 
   // Paginated, searchable, filterable Activity & Audit Logs for staff
   router.get('/logs/activity', async c => {
     const { workspace, user } = c.get('auth');
-    const canViewSecurityAudit =
-      user.role.permissions.includes('workspace:manage') || user.role.permissions.includes('api_keys:manage');
+    const canViewSecurityAudit = user.role.permissions.includes('workspace:manage') || user.role.permissions.includes('api_keys:manage');
     const page = Math.max(1, Number(c.req.query('page') || 1) || 1);
     const pageSize = Math.min(200, Math.max(10, Number(c.req.query('pageSize') || 50) || 50));
     const result = await logService.listActivityLogs(workspace.id, {

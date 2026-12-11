@@ -522,11 +522,7 @@ export class AuthService {
     const held = new Set<string>(caller.role.permissions);
     const disallowed = targetPermissions.filter(p => !held.has(p));
     if (disallowed.length > 0) {
-      throw new AuthError(
-        403,
-        'PRIVILEGE_ESCALATION_DENIED',
-        `Cannot grant or manage permissions you do not hold: ${disallowed.slice(0, 5).join(', ')}.`,
-      );
+      throw new AuthError(403, 'PRIVILEGE_ESCALATION_DENIED', `Cannot grant or manage permissions you do not hold: ${disallowed.slice(0, 5).join(', ')}.`);
     }
   }
 
@@ -729,11 +725,7 @@ export class AuthService {
 
     if (assigned.length > 0) {
       if (!reassignRoleId) {
-        throw new AuthError(
-          409,
-          'ROLE_IN_USE',
-          `This role is currently assigned to ${assigned.length} member(s). Select a replacement role before deleting.`,
-        );
+        throw new AuthError(409, 'ROLE_IN_USE', `This role is currently assigned to ${assigned.length} member(s). Select a replacement role before deleting.`);
       }
       if (reassignRoleId === role.id) {
         throw new AuthError(400, 'INVALID_REASSIGN_ROLE', 'Replacement role must be different from the role being deleted.');
@@ -790,7 +782,11 @@ export class AuthService {
       });
     } else {
       if (!options.allowSignup) {
-        throw new AuthError(403, 'GOOGLE_SIGNUP_DISABLED', 'No CRM staff account matches this Google email. Ask an admin to invite you or enable Google signup.');
+        throw new AuthError(
+          403,
+          'GOOGLE_SIGNUP_DISABLED',
+          'No CRM staff account matches this Google email. Ask an admin to invite you or enable Google signup.',
+        );
       }
       const allowedDomains = (options.allowedDomains ?? []).map(d => d.toLowerCase().trim()).filter(Boolean);
       if (allowedDomains.length > 0) {

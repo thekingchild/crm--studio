@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   PmCommentDto,
+  PmNotificationDto,
   PmProjectDto,
   PmSubtaskDto,
   PmTaskDto,
@@ -13,6 +14,8 @@ import type {
 } from '@crm-studio/shared';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
+import { queryKeys } from '../../lib/queryKeys.js';
+import { useAuth } from '../auth/AuthContext.js';
 
 export const BOOTSTRAP_KEY = ['workspace-bootstrap'] as const;
 
@@ -29,6 +32,29 @@ export function useTaskComments(taskId: string | null) {
     queryKey: ['task-comments', taskId],
     queryFn: () => apiFetch<{ comments: PmCommentDto[] }>(`/api/v1/tasks/${taskId}/comments`),
     enabled: Boolean(taskId),
+  });
+}
+
+export function useUnreadNotificationCount() {
+  const { session } = useAuth();
+  const userId = session?.user.id ?? '';
+  return useQuery({
+    queryKey: queryKeys.notifications.unreadCount(userId),
+    queryFn: ({ signal }) => apiFetch<{ unreadCount: number }>('/api/v1/notifications/unread-count', { signal }),
+    enabled: Boolean(userId),
+    refetchInterval: 30_000,
+  });
+}
+
+export function useInboxNotifications(page: number, onlyUnread: boolean) {
+  const { session } = useAuth();
+  const userId = session?.user.id ?? '';
+  return useQuery({
+    queryKey: queryKeys.notifications.inbox(userId, page, onlyUnread),
+    queryFn: ({ signal }) =>
+      apiFetch<{ notifications: PmNotificationDto[]; hasMore: boolean }>(`/api/v1/notifications/inbox?page=${page}&unread=${onlyUnread}`, { signal }),
+    enabled: Boolean(userId),
+    refetchInterval: 30_000,
   });
 }
 
@@ -90,6 +116,16 @@ export function usePmMutations() {
       apiFetch<{ task: PmTaskDto }>(`/api/v1/tasks/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
     onSuccess: () => {
       void invalidate();
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+
+  const setTaskDependencies = useMutation({
+    mutationFn: ({ id, dependsOnTaskIds }: { id: string; dependsOnTaskIds: string[] }) =>
+      apiFetch(`/api/v1/tasks/${id}/dependencies`, { method: 'PUT', body: JSON.stringify({ dependsOnTaskIds }) }),
+    onSuccess: async () => {
+      await invalidate();
+      toast('Task dependencies saved');
     },
     onError: (err: Error) => toast(err.message),
   });
@@ -161,15 +197,17 @@ export function usePmMutations() {
 
   const markNotifRead = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/notifications/${id}/read`, { method: 'POST' }),
-    onSuccess: () => void invalidate(),
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.notifications.all }),
+    onError: (err: Error) => toast(err.message),
   });
 
   const markAllNotifsRead = useMutation({
     mutationFn: () => apiFetch('/api/v1/notifications/read-all', { method: 'POST' }),
-    onSuccess: () => {
-      void invalidate();
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: queryKeys.notifications.all });
       toast('All notifications marked read');
     },
+    onError: (err: Error) => toast(err.message),
   });
 
   return {
@@ -177,6 +215,7 @@ export function usePmMutations() {
     updateProject,
     createTask,
     updateTask,
+    setTaskDependencies,
     deleteTask,
     createSubtask,
     updateSubtask,

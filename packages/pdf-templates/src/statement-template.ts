@@ -55,14 +55,7 @@ export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInp
     st.entries.length > 0
       ? st.entries
           .map(e => {
-            const kindLabel =
-              e.kind === 'invoice'
-                ? 'Invoice'
-                : e.kind === 'payment'
-                  ? 'Payment'
-                  : e.kind === 'credit_note'
-                    ? 'Credit Note'
-                    : 'Credit Refund';
+            const kindLabel = e.kind === 'invoice' ? 'Invoice' : e.kind === 'payment' ? 'Payment' : e.kind === 'credit_note' ? 'Credit Note' : 'Credit Refund';
             const kindBg =
               e.kind === 'invoice'
                 ? '#eef2ff;color:#3730a3'

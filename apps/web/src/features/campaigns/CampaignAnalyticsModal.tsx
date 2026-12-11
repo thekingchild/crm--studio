@@ -19,7 +19,10 @@ export function CampaignAnalyticsModal({ campaignId, onClose }: { campaignId: st
   const detailQuery = useQuery({
     queryKey: ['campaigns', 'detail', campaignId],
     queryFn: () => apiFetch<CampaignDetailResponse>(`/api/v1/campaigns/${campaignId}`),
-    refetchInterval: q => (q.state.data?.campaign.status === 'sending' ? 3000 : false),
+    refetchInterval: q => {
+      const status = q.state.data?.campaign.status;
+      return status === 'sending' ? 3000 : status === 'scheduled' ? 8000 : false;
+    },
   });
 
   const detail = detailQuery.data;

@@ -1,4 +1,4 @@
-FROM node:22-alpine AS base
+FROM node:22-alpine3.25 AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
 RUN corepack enable && corepack prepare pnpm@10.32.1 --activate
@@ -20,12 +20,17 @@ COPY apps/api ./apps/api
 RUN pnpm --filter @crm-studio/api... build
 RUN pnpm --filter @crm-studio/api deploy --prod --legacy /prod/api
 
-FROM node:22-alpine AS runner
+FROM alpine:3.25 AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 
+RUN apk add --no-cache ca-certificates libstdc++ \
+  && addgroup -S -g 1000 node \
+  && adduser -S -D -u 1000 -G node node \
+  && mkdir -p /app/uploads \
+  && chown node:node /app/uploads
+COPY --from=base /usr/local/bin/node /usr/local/bin/node
 COPY --from=builder --chown=node:node /prod/api ./
-RUN mkdir -p /app/uploads && chown -R node:node /app/uploads
 
 USER node
 EXPOSE 4000

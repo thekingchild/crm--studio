@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { MemoryAuthStore } from './services/auth-store.js';
+import { EmailTransportRegistry, type EmailSendRequest } from './services/email-providers.js';
 
 function cookieOf(res: Response): string {
   return (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
@@ -14,6 +15,7 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
   it('executes full Phase 5.1, 5.2, and 5.3 workflows end-to-end with strict portal isolation & permissions', async () => {
     const tmpStorage = await fs.mkdtemp(path.join(os.tmpdir(), 'crm-studio-p5-test-'));
     const renderedHtmlDocs: string[] = [];
+    const capturedEmails: EmailSendRequest[] = [];
 
     const env = loadEnv({
       NODE_ENV: 'test',
@@ -26,6 +28,15 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
     const app = createApp({
       env,
       authStore: new MemoryAuthStore(),
+      emailTransports: new EmailTransportRegistry({
+        resend: {
+          provider: 'resend',
+          async send(_config, request) {
+            capturedEmails.push(request);
+            return { provider: 'resend', messageId: `fixture-email-${capturedEmails.length}` };
+          },
+        },
+      }),
       pdfRenderer: async ({ html }) => {
         renderedHtmlDocs.push(html);
         return new Uint8Array(Buffer.from('%PDF-1.4\n%Phase5MockPDF\n%%EOF'));
@@ -47,6 +58,18 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
     });
     expect(setupRes.status).toBe(201);
     const staffCookie = cookieOf(setupRes);
+    const configureEmail = await app.request('/api/v1/notifications/email-config', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie: staffCookie },
+      body: JSON.stringify({
+        provider: 'resend',
+        enabled: true,
+        fromName: 'Fixture Studio',
+        fromEmail: 'sender@fixture.test',
+        apiKey: 'fixture-not-a-real-key',
+      }),
+    });
+    expect(configureEmail.status).toBe(200);
 
     // Create Customer A & Customer B (to verify strict portal tenant isolation)
     const custARes = await app.request('/api/v1/customers', {
@@ -107,7 +130,7 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
         templateId: tplList.templates[0]!.id,
         title: 'Core Banking Portal Redesign',
         currency: 'NGN',
-        status: 'sent',
+        status: 'draft',
         blocks: [
           {
             id: 'b_cov',
@@ -174,6 +197,12 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
     const prop = ((await createPropRes.json()) as { proposal: { id: string; proposalNumber: string; publicToken: string; totalMinor: number } }).proposal;
     expect(prop.proposalNumber).toContain('PROP-');
     expect(prop.totalMinor).toBe(100_000_000); // Optional item initially unchecked
+    const proposalSend = await app.request(`/api/v1/proposals/${prop.id}/send`, { method: 'POST', headers: { cookie: staffCookie } });
+    expect(proposalSend.status).toBe(200);
+    expect(await proposalSend.json()).toMatchObject({
+      proposal: { status: 'sent' },
+      deliveries: [{ channel: 'email', status: 'sent', providerMessageId: 'fixture-email-1' }],
+    });
 
     // Public view resolves merge fields & tracks view count
     const pubPropRes = await app.request(`/api/v1/public/proposal/${prop.publicToken}`);
@@ -261,7 +290,7 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
         currency: 'NGN',
         bodyHtml: '<p>Services by {{workspace.name}} for {{customer.company_name}} valued at {{contract.value}}.</p>',
         terms: '30-day written renewal notice.',
-        status: 'sent',
+        status: 'draft',
       }),
     });
     expect(createCtrRes.status).toBe(201);
@@ -269,6 +298,13 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
     expect(ctr.resolvedBodyHtml).toContain('Kora Digital Agency');
     expect(ctr.resolvedBodyHtml).toContain('Paybridge Africa Ltd');
     expect(ctr.documentHash).toHaveLength(64);
+    const contractSend = await app.request(`/api/v1/contracts/${ctr.id}/send`, { method: 'POST', headers: { cookie: staffCookie } });
+    expect(contractSend.status).toBe(200);
+    expect(await contractSend.json()).toMatchObject({
+      contract: { status: 'sent' },
+      deliveries: [{ channel: 'email', status: 'sent', providerMessageId: 'fixture-email-2' }],
+    });
+    expect(capturedEmails).toHaveLength(2);
 
     // Public signing with drawn signature
     const signRes = await app.request(`/api/v1/public/contract/${ctr.publicToken}/sign`, {

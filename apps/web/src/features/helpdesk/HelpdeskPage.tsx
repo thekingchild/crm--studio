@@ -29,6 +29,7 @@ import {
   type ContactDto,
   type CustomerDto,
   type EmailPipingConfigDto,
+  type HelpdeskQueueCountsDto,
   type HelpdeskTicketDto,
   type KbArticleDto,
   type KbArticleStatus,
@@ -51,6 +52,22 @@ import { queryKeys } from '../../lib/queryKeys.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { DepartmentsSettingsPanel } from './DepartmentsSettingsPanel.js';
 import { HelpdeskSlaPanel } from './HelpdeskSlaPanel.js';
+
+const TICKET_VIEWS = [
+  { id: '', label: 'All tickets' },
+  { id: 'mine', label: 'Mine' },
+  { id: 'unassigned', label: 'Unassigned' },
+  { id: 'needs_reply', label: 'Needs reply' },
+  { id: 'sla_at_risk', label: 'SLA at risk' },
+] as const;
+
+const TICKET_STATUS_LABELS: Record<PortalTicketStatus, string> = {
+  open: 'Open',
+  in_progress: 'In progress',
+  answered: 'Waiting on customer',
+  on_hold: 'On hold',
+  closed: 'Closed',
+};
 
 function htmlToPlainText(html: string): string {
   return html
@@ -88,15 +105,18 @@ export function HelpdeskPage({
   data,
   initialTab = 'tickets',
   onOpenTask,
+  queueCounts,
 }: {
   data: WorkspaceBootstrapPayload;
   initialTab?: 'tickets' | 'sla' | 'kb' | 'departments' | 'canned' | 'piping';
   onOpenTask?: (taskId: string) => void;
+  queueCounts?: HelpdeskQueueCountsDto;
 }) {
   const { can, session, setSession } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [tab, setTab] = useState<'tickets' | 'sla' | 'kb' | 'departments' | 'canned' | 'piping'>(initialTab);
+  const [tab, setTab] = useState<'tickets' | 'sla' | 'kb' | 'departments' | 'canned' | 'piping' | 'trash'>(initialTab);
+  const canDeleteTickets = can('tickets:delete');
 
   useEffect(() => {
     setTab(initialTab);
@@ -107,19 +127,27 @@ export function HelpdeskPage({
   const [priorityFilter, setPriorityFilter] = useState('');
   const [deptFilter, setDeptFilter] = useState('');
   const [search, setSearch] = useState('');
+  const [ticketView, setTicketView] = useState<(typeof TICKET_VIEWS)[number]['id']>('');
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [showNewTicket, setShowNewTicket] = useState(false);
 
   const ticketsQuery = useQuery({
-    queryKey: ['helpdesk', 'tickets', statusFilter, priorityFilter, deptFilter, search],
+    queryKey: [...queryKeys.helpdesk.tickets, ticketView, statusFilter, priorityFilter, deptFilter, search],
     queryFn: () => {
       const qs = new URLSearchParams();
       if (statusFilter) qs.set('status', statusFilter);
       if (priorityFilter) qs.set('priority', priorityFilter);
       if (deptFilter) qs.set('departmentId', deptFilter);
       if (search.trim()) qs.set('q', search.trim());
+      if (ticketView) qs.set('view', ticketView);
       return apiFetch<{ tickets: HelpdeskTicketDto[] }>(`/api/v1/tickets${qs.toString() ? `?${qs}` : ''}`);
     },
+  });
+
+  const trashQuery = useQuery({
+    queryKey: ['helpdesk', 'trash'],
+    queryFn: () => apiFetch<{ tickets: Pick<HelpdeskTicketDto, 'id' | 'ticketNumber' | 'subject' | 'customerName' | 'deletedAt'>[] }>('/api/v1/tickets/trash'),
+    enabled: canDeleteTickets && tab === 'trash',
   });
 
   const deptsQuery = useQuery({
@@ -163,8 +191,17 @@ export function HelpdeskPage({
   // Reply state (HTML rich text + agent signature)
   const agentSigHtml = session?.user.prefs?.helpdeskSignatureHtml ?? '';
   const agentSigDefault = session?.user.prefs?.helpdeskSignatureAutoInsert ?? true;
-  const [replyHtml, setReplyHtml] = useState('');
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [isInternalNote, setIsInternalNote] = useState(false);
+  const draftKey = activeTicket ? `${activeTicket.id}:${isInternalNote}` : '';
+  const replyHtml = replyDrafts[draftKey] ?? '';
+  function setReplyHtml(value: string | ((current: string) => string)) {
+    if (!draftKey) return;
+    setReplyDrafts(drafts => ({
+      ...drafts,
+      [draftKey]: typeof value === 'function' ? value(drafts[draftKey] ?? '') : value,
+    }));
+  }
   const [includeSignature, setIncludeSignature] = useState(Boolean(agentSigHtml && agentSigDefault));
   const [showSigModal, setShowSigModal] = useState(false);
   const [sigDraftHtml, setSigDraftHtml] = useState(agentSigHtml);
@@ -259,7 +296,7 @@ export function HelpdeskPage({
   const createTicketMut = useMutation({
     mutationFn: (body: Record<string, unknown>) => apiFetch<{ ticket: HelpdeskTicketDto }>('/api/v1/tickets', { method: 'POST', body: JSON.stringify(body) }),
     onSuccess: res => {
-      void qc.invalidateQueries({ queryKey: ['helpdesk', 'tickets'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.helpdesk.all });
       setSelectedTicketId(res.ticket.id);
       setShowNewTicket(false);
       setNtSubject('');
@@ -273,8 +310,18 @@ export function HelpdeskPage({
     mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
       apiFetch<{ ticket: HelpdeskTicketDto }>(`/api/v1/tickets/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['helpdesk', 'tickets'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.helpdesk.all });
       toast('Ticket updated');
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+
+  const trashTicketMut = useMutation({
+    mutationFn: ({ id, restore }: { id: string; restore?: boolean }) =>
+      apiFetch(`/api/v1/tickets/${id}${restore ? '/restore' : ''}`, { method: restore ? 'POST' : 'DELETE' }),
+    onSuccess: (_result, { restore }) => {
+      void qc.invalidateQueries({ queryKey: queryKeys.helpdesk.all });
+      toast(restore ? 'Ticket restored' : 'Ticket moved to Trash');
     },
     onError: (err: Error) => toast(err.message),
   });
@@ -285,10 +332,15 @@ export function HelpdeskPage({
         method: 'POST',
         body: JSON.stringify({ body, bodyHtml, isInternal, includeSignature: includeSig }),
       }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['helpdesk', 'tickets'] });
-      setReplyHtml('');
-      toast(isInternalNote ? 'Internal note added' : 'Reply sent to customer');
+    onSuccess: (_result, { id, isInternal, bodyHtml }) => {
+      void qc.invalidateQueries({ queryKey: queryKeys.helpdesk.all });
+      const sentDraftKey = `${id}:${isInternal}`;
+      setReplyDrafts(drafts => {
+        if (drafts[sentDraftKey] !== bodyHtml) return drafts;
+        const { [sentDraftKey]: _sentDraft, ...remainingDrafts } = drafts;
+        return remainingDrafts;
+      });
+      toast(isInternal ? 'Internal note added' : 'Customer reply saved');
     },
     onError: (err: Error) => toast(err.message),
   });
@@ -455,8 +507,7 @@ export function HelpdeskPage({
     <div className="page">
       <div className="ph">
         <div>
-          <h1>Helpdesk &amp; Knowledge Base</h1>
-          <p>Support tickets with SLA timers, internal notes, canned replies, email piping, task linking, and self-service KB.</p>
+          <h1>Helpdesk</h1>
         </div>
         <div className="row" style={{ gap: 8 }}>
           {can('tickets:write') && (departments.some(d => d.imapEnabled && d.imapHost) || (pipeCfg?.enabled && pipeCfg?.imapHost)) && (
@@ -505,27 +556,58 @@ export function HelpdeskPage({
         <button type="button" className={`tab ${tab === 'piping' ? 'on' : ''}`} onClick={() => setTab('piping')}>
           <Mail size={14} /> Email Piping
         </button>
+        {canDeleteTickets && (
+          <button type="button" className={`tab ${tab === 'trash' ? 'on' : ''}`} onClick={() => setTab('trash')}>
+            <Trash2 size={14} /> Trash
+          </button>
+        )}
       </div>
 
       {tab === 'tickets' && (
         <div className="col" style={{ gap: 12 }}>
+          {queueCounts && (
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }} aria-label="Workspace ticket counts">
+              <span className="badge blue">{queueCounts.active} active</span>
+              <span className="badge">{queueCounts.waitingOnCustomer} waiting on customer</span>
+            </div>
+          )}
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }} role="group" aria-label="Ticket views">
+            {TICKET_VIEWS.map(view => (
+              <button
+                key={view.id}
+                type="button"
+                className={`btn btn-sm ${ticketView === view.id ? 'btn-primary' : 'btn-secondary'}`}
+                aria-pressed={ticketView === view.id}
+                onClick={() => setTicketView(view.id)}
+              >
+                {view.label}
+              </button>
+            ))}
+          </div>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <input
               className="input grow"
               style={{ maxWidth: 280 }}
               placeholder="Search ticket #, subject, client, or email…"
+              aria-label="Search tickets"
               value={search}
               onChange={e => setSearch(e.target.value)}
             />
-            <select className="input" style={{ width: 150 }} value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+            <select className="input" style={{ width: 175 }} aria-label="Filter by status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
               <option value="">All statuses</option>
               {PORTAL_TICKET_STATUSES.map(s => (
                 <option key={s} value={s}>
-                  {s.replace('_', ' ')}
+                  {TICKET_STATUS_LABELS[s]}
                 </option>
               ))}
             </select>
-            <select className="input" style={{ width: 140 }} value={priorityFilter} onChange={e => setPriorityFilter(e.target.value)}>
+            <select
+              className="input"
+              style={{ width: 140 }}
+              aria-label="Filter by priority"
+              value={priorityFilter}
+              onChange={e => setPriorityFilter(e.target.value)}
+            >
               <option value="">All priorities</option>
               {PORTAL_TICKET_PRIORITIES.map(p => (
                 <option key={p} value={p}>
@@ -533,7 +615,7 @@ export function HelpdeskPage({
                 </option>
               ))}
             </select>
-            <select className="input" style={{ width: 170 }} value={deptFilter} onChange={e => setDeptFilter(e.target.value)}>
+            <select className="input" style={{ width: 170 }} aria-label="Filter by department" value={deptFilter} onChange={e => setDeptFilter(e.target.value)}>
               <option value="">All departments</option>
               {departments.map(d => (
                 <option key={d.id} value={d.id}>
@@ -543,16 +625,29 @@ export function HelpdeskPage({
             </select>
           </div>
 
-          {tickets.length === 0 ? (
+          {ticketsQuery.isPending ? (
+            <p role="status">Loading tickets…</p>
+          ) : ticketsQuery.isError ? (
+            <div role="alert" className="row">
+              <span>Tickets could not be loaded.</span>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => void ticketsQuery.refetch()}>
+                Retry
+              </button>
+            </div>
+          ) : tickets.length === 0 ? (
             <section className="panel">
               <EmptyState
                 icon={<LifeBuoy size={20} />}
-                title="No support tickets"
-                text="Create a ticket or let clients submit tickets via Portal or Email Piping."
+                title={ticketView || statusFilter || priorityFilter || deptFilter || search.trim() ? 'No matching tickets' : 'No support tickets'}
+                text={
+                  ticketView || statusFilter || priorityFilter || deptFilter || search.trim()
+                    ? 'Choose a different view or change your filters.'
+                    : 'Create a ticket or receive requests through the portal or email.'
+                }
               />
             </section>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 360px) 1fr', gap: 14, alignItems: 'start' }}>
+            <div className="helpdesk-ticket-layout">
               <div className="panel" style={{ maxHeight: 680, overflowY: 'auto' }}>
                 {tickets.map(t => {
                   const selected = activeTicket?.id === t.id;
@@ -561,6 +656,7 @@ export function HelpdeskPage({
                       key={t.id}
                       type="button"
                       className="mini"
+                      aria-pressed={selected}
                       style={{
                         width: '100%',
                         textAlign: 'left',
@@ -577,7 +673,7 @@ export function HelpdeskPage({
                         <div className="row" style={{ gap: 6 }}>
                           <code style={{ fontSize: 11 }}>{t.ticketNumber}</code>
                           <span className={`badge ${t.priority === 'urgent' ? 'red' : t.priority === 'high' ? 'amber' : ''}`}>{t.priority}</span>
-                          <span className="badge">{t.status.replace('_', ' ')}</span>
+                          <span className="badge">{TICKET_STATUS_LABELS[t.status]}</span>
                         </div>
                         <strong style={{ fontSize: 13 }}>{t.subject}</strong>
                         <span className="faint" style={{ fontSize: 11.5 }}>
@@ -611,6 +707,20 @@ export function HelpdeskPage({
                     <span className="sp" />
                     {slaBadge(activeTicket.sla.firstResponseStatus, activeTicket.sla.firstResponseRemainingMinutes, 'First Resp')}
                     {slaBadge(activeTicket.sla.resolutionStatus, activeTicket.sla.resolutionRemainingMinutes, 'Resolution')}
+                    {canDeleteTickets && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={trashTicketMut.isPending}
+                        onClick={() => {
+                          if (window.confirm(`Move ${activeTicket.ticketNumber} to Trash? It can be restored from Helpdesk → Trash.`)) {
+                            trashTicketMut.mutate({ id: activeTicket.id });
+                          }
+                        }}
+                      >
+                        <Trash2 size={13} /> Move to Trash
+                      </button>
+                    )}
                   </div>
 
                   <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginBottom: 14, paddingBottom: 12, borderBottom: '1px solid var(--border)' }}>
@@ -619,14 +729,15 @@ export function HelpdeskPage({
                     </span>
                     <select
                       className="input"
-                      style={{ width: 135 }}
+                      style={{ width: 175 }}
+                      aria-label="Ticket status"
                       value={activeTicket.status}
                       disabled={!can('tickets:write')}
                       onChange={e => updateTicketMut.mutate({ id: activeTicket.id, body: { status: e.target.value as PortalTicketStatus } })}
                     >
                       {PORTAL_TICKET_STATUSES.map(s => (
                         <option key={s} value={s}>
-                          {s.replace('_', ' ')}
+                          {TICKET_STATUS_LABELS[s]}
                         </option>
                       ))}
                     </select>
@@ -793,19 +904,35 @@ export function HelpdeskPage({
                             </option>
                           ))}
                         </select>
-                        <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
-                          <input type="checkbox" checked={isInternalNote} onChange={e => setIsInternalNote(e.target.checked)} />
-                          <Lock size={12} /> Internal Note
-                        </label>
+                        <div className="row" style={{ gap: 4 }} role="group" aria-label="Message visibility">
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${isInternalNote ? 'btn-ghost' : 'btn-secondary'}`}
+                            aria-pressed={!isInternalNote}
+                            onClick={() => setIsInternalNote(false)}
+                          >
+                            <Mail size={12} /> Reply to customer
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${isInternalNote ? 'btn-secondary' : 'btn-ghost'}`}
+                            aria-pressed={isInternalNote}
+                            onClick={() => setIsInternalNote(true)}
+                          >
+                            <Lock size={12} /> Internal note
+                          </button>
+                        </div>
                         {!isInternalNote && (
                           <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
                             <input type="checkbox" checked={includeSignature} disabled={!agentSigHtml} onChange={e => setIncludeSignature(e.target.checked)} />
                             <PenTool size={12} /> Include signature
                           </label>
                         )}
-                        <button type="button" className="btn btn-ghost btn-sm" style={{ fontSize: 11.5 }} onClick={() => setShowSigModal(true)}>
-                          {agentSigHtml ? 'Edit signature' : 'Set up signature'}
-                        </button>
+                        {!isInternalNote && (
+                          <button type="button" className="btn btn-ghost btn-sm" style={{ fontSize: 11.5 }} onClick={() => setShowSigModal(true)}>
+                            {agentSigHtml ? 'Edit signature' : 'Set up signature'}
+                          </button>
+                        )}
                       </div>
                       <RichTextEditor
                         value={replyHtml}
@@ -843,6 +970,40 @@ export function HelpdeskPage({
             </div>
           )}
         </div>
+      )}
+
+      {tab === 'trash' && canDeleteTickets && (
+        <section className="panel">
+          <div className="panel-h">
+            <h2>Deleted tickets</h2>
+          </div>
+          {trashQuery.isPending && <p role="status">Loading Trash…</p>}
+          {trashQuery.isError && <p role="alert">Deleted tickets could not be loaded.</p>}
+          {trashQuery.data?.tickets.length === 0 && (
+            <EmptyState icon={<Trash2 size={20} />} title="Trash is empty" text="Deleted tickets appear here so they can be restored." />
+          )}
+          {trashQuery.data?.tickets.map(ticket => (
+            <div key={ticket.id} className="mini row" style={{ padding: '12px 14px', gap: 10 }}>
+              <code>{ticket.ticketNumber}</code>
+              <div className="col grow">
+                <strong>{ticket.subject}</strong>
+                <span className="muted">
+                  {ticket.customerName}
+                  {ticket.deletedAt && ` · Removed ${new Date(ticket.deletedAt).toLocaleString()}`}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={trashTicketMut.isPending}
+                aria-label={`Restore ${ticket.ticketNumber}`}
+                onClick={() => trashTicketMut.mutate({ id: ticket.id, restore: true })}
+              >
+                Restore
+              </button>
+            </div>
+          ))}
+        </section>
       )}
 
       {tab === 'kb' && (
@@ -1141,6 +1302,18 @@ export function HelpdeskPage({
               </label>
             </div>
           </div>
+          {pipeCfg?.enabled && pipeCfg.imapHost && (
+            <div className="col" style={{ gap: 4 }}>
+              <span className="muted">
+                {pipeCfg.lastPolledAt ? `Last mailbox check: ${new Date(pipeCfg.lastPolledAt).toLocaleString()}` : 'Waiting for the first mailbox check'}
+              </span>
+              {pipeCfg.lastPollError && (
+                <span role="status" style={{ color: 'var(--red)' }}>
+                  {pipeCfg.lastPollError}
+                </span>
+              )}
+            </div>
+          )}
           {pipeImapStatus && <div style={{ fontSize: 12.5, color: pipeImapStatus.ok ? 'var(--green)' : 'var(--red)' }}>{pipeImapStatus.message}</div>}
           {can('workspace:manage') && (
             <div className="row" style={{ gap: 8 }}>

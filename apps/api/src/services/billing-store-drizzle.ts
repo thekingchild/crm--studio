@@ -1428,7 +1428,9 @@ export class DrizzleBillingStore implements BillingStore {
     workspaceId: string,
     scheduleId: string,
     patch: Partial<CreateRecurringInvoiceInput> & { status?: RecurringStatus },
+    includeAutoSend = true,
   ): Promise<RecurringInvoiceDto | null> {
+    if (!includeAutoSend && patch.autoSend) throw new BillingError(403, 'FORBIDDEN', 'Automatic delivery requires the invoice send permission.');
     const [r] = await this.db
       .update(recurringInvoices)
       .set({
@@ -1454,7 +1456,13 @@ export class DrizzleBillingStore implements BillingStore {
         ...(patch.items !== undefined ? { itemsJson: patch.items } : {}),
         updatedAt: new Date(),
       })
-      .where(and(eq(recurringInvoices.id, scheduleId), eq(recurringInvoices.workspaceId, workspaceId)))
+      .where(
+        and(
+          eq(recurringInvoices.id, scheduleId),
+          eq(recurringInvoices.workspaceId, workspaceId),
+          includeAutoSend ? undefined : eq(recurringInvoices.autoSend, false),
+        ),
+      )
       .returning();
     if (!r) return null;
     const cust = await this.crmStore.getCustomerById(workspaceId, r.customerId);
@@ -1558,10 +1566,11 @@ export class DrizzleBillingStore implements BillingStore {
     return { timeEntries: unbilledTime, expenses: unbilledExp };
   }
 
-  async runDueRecurringInvoices(workspaceId?: string, asOfDate?: string): Promise<{ generated: InvoiceDto[] }> {
+  async runDueRecurringInvoices(workspaceId?: string, asOfDate?: string, includeAutoSend = true): Promise<{ generated: InvoiceDto[] }> {
     const today = asOfDate || todayIso();
     const conds = [eq(recurringInvoices.status, 'active'), lte(recurringInvoices.nextRunDate, today)];
     if (workspaceId) conds.push(eq(recurringInvoices.workspaceId, workspaceId));
+    if (!includeAutoSend) conds.push(eq(recurringInvoices.autoSend, false));
 
     const dueRows = await this.db
       .select()
@@ -1569,50 +1578,70 @@ export class DrizzleBillingStore implements BillingStore {
       .where(and(...conds));
     const generated: InvoiceDto[] = [];
 
-    for (const rec of dueRows) {
-      const issueDate = rec.nextRunDate;
-      const dueDate = addDaysIso(issueDate, rec.dueDays);
-      const freq = rec.frequency as RecurringFrequency;
-      const expandedItems = (rec.itemsJson ?? []).map(item => ({
-        ...item,
-        name: expandRecurringPlaceholders(item.name, issueDate, freq, rec.intervalCount),
-        description: expandRecurringPlaceholders(item.description ?? '', issueDate, freq, rec.intervalCount),
-      }));
-      const inv = await this.createInvoice(rec.workspaceId, null, {
-        customerId: rec.customerId,
-        projectId: rec.projectId,
-        issueDate,
-        dueDate,
-        currency: rec.currency,
-        discountType: rec.discountType as DiscountType,
-        discountValue: rec.discountValue,
-        discountTiming: rec.discountTiming as DiscountTiming,
-        adjustmentMinor: rec.adjustmentMinor,
-        notes: expandRecurringPlaceholders(rec.notes || '', issueDate, freq, rec.intervalCount),
-        terms: expandRecurringPlaceholders(rec.terms || '', issueDate, freq, rec.intervalCount),
-        templateKey: rec.templateKey as PdfTemplateKey,
-        items: expandedItems,
-        status: rec.autoSend ? 'sent' : 'draft',
-        recurringScheduleId: rec.id,
+    // The worker uses the same row lock so a manual scan cannot duplicate a scheduled occurrence.
+    for (const candidate of dueRows) {
+      const invoice = await this.db.transaction(async tx => {
+        const [rec] = await tx
+          .select()
+          .from(recurringInvoices)
+          .where(
+            and(
+              eq(recurringInvoices.id, candidate.id),
+              eq(recurringInvoices.workspaceId, candidate.workspaceId),
+              eq(recurringInvoices.status, 'active'),
+              eq(recurringInvoices.nextRunDate, candidate.nextRunDate),
+              includeAutoSend ? undefined : eq(recurringInvoices.autoSend, false),
+            ),
+          )
+          .for('update', { skipLocked: true });
+        if (!rec || (rec.endDate && rec.nextRunDate > rec.endDate) || (rec.maxOccurrences !== null && rec.occurrencesGenerated >= rec.maxOccurrences))
+          return null;
+        const store = new DrizzleBillingStore(tx, this.crmStore, this.pmStore);
+        const issueDate = rec.nextRunDate;
+        const dueDate = addDaysIso(issueDate, rec.dueDays);
+        const freq = rec.frequency as RecurringFrequency;
+        const expandedItems = (rec.itemsJson ?? []).map(item => ({
+          ...item,
+          name: expandRecurringPlaceholders(item.name, issueDate, freq, rec.intervalCount),
+          description: expandRecurringPlaceholders(item.description ?? '', issueDate, freq, rec.intervalCount),
+        }));
+        const inv = await store.createInvoice(rec.workspaceId, null, {
+          customerId: rec.customerId,
+          projectId: rec.projectId,
+          issueDate,
+          dueDate,
+          currency: rec.currency,
+          discountType: rec.discountType as DiscountType,
+          discountValue: rec.discountValue,
+          discountTiming: rec.discountTiming as DiscountTiming,
+          adjustmentMinor: rec.adjustmentMinor,
+          notes: expandRecurringPlaceholders(rec.notes || '', issueDate, freq, rec.intervalCount),
+          terms: expandRecurringPlaceholders(rec.terms || '', issueDate, freq, rec.intervalCount),
+          templateKey: rec.templateKey as PdfTemplateKey,
+          items: expandedItems,
+          status: rec.autoSend ? 'sent' : 'draft',
+          recurringScheduleId: rec.id,
+        });
+
+        const nextCount = rec.occurrencesGenerated + 1;
+        const nextDate = advanceRecurringDate(rec.nextRunDate, rec.frequency as RecurringFrequency, rec.intervalCount);
+        const completed = (rec.maxOccurrences !== null && nextCount >= rec.maxOccurrences) || (rec.endDate !== null && nextDate > rec.endDate);
+
+        await tx
+          .update(recurringInvoices)
+          .set({
+            occurrencesGenerated: nextCount,
+            lastGeneratedInvoiceId: inv.id,
+            lastRunAt: new Date(),
+            nextRunDate: nextDate,
+            status: completed ? 'completed' : 'active',
+            updatedAt: new Date(),
+          })
+          .where(eq(recurringInvoices.id, rec.id));
+
+        return inv;
       });
-
-      const nextCount = rec.occurrencesGenerated + 1;
-      const nextDate = advanceRecurringDate(rec.nextRunDate, rec.frequency as RecurringFrequency, rec.intervalCount);
-      const completed = (rec.maxOccurrences !== null && nextCount >= rec.maxOccurrences) || (rec.endDate !== null && nextDate > rec.endDate);
-
-      await this.db
-        .update(recurringInvoices)
-        .set({
-          occurrencesGenerated: nextCount,
-          lastGeneratedInvoiceId: inv.id,
-          lastRunAt: new Date(),
-          nextRunDate: nextDate,
-          status: completed ? 'completed' : 'active',
-          updatedAt: new Date(),
-        })
-        .where(eq(recurringInvoices.id, rec.id));
-
-      generated.push(inv);
+      if (invoice) generated.push(invoice);
     }
 
     return { generated };

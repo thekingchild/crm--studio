@@ -1,20 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  CheckCircle2,
-  Download,
-  Edit3,
-  FileCheck2,
-  FileSpreadsheet,
-  Paperclip,
-  Plus,
-  Receipt,
-  Repeat,
-  Send,
-  Trash2,
-  Upload,
-  X,
-  XCircle,
-} from 'lucide-react';
+import { CheckCircle2, Download, Edit3, FileCheck2, FileSpreadsheet, Paperclip, Plus, Receipt, Repeat, Send, Trash2, Upload, X, XCircle } from 'lucide-react';
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   computeExpenseTax,
@@ -104,7 +89,7 @@ function makeEmptyForm(defaultCurrency: string): ExpenseFormState {
   };
 }
 
-export function ExpensesPage({ data }: { data: WorkspaceBootstrapPayload }) {
+export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootstrapPayload; initialExpenseId?: string }) {
   const { can } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -117,6 +102,7 @@ export function ExpensesPage({ data }: { data: WorkspaceBootstrapPayload }) {
   const [statusFilter, setStatusFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [billableOnly, setBillableOnly] = useState(false);
+  const [sourceExpenseId, setSourceExpenseId] = useState(initialExpenseId);
 
   // Create / Edit modal state
   const [showForm, setShowForm] = useState(false);
@@ -157,9 +143,10 @@ export function ExpensesPage({ data }: { data: WorkspaceBootstrapPayload }) {
   const projMap = useMemo(() => new Map(data.projects.map(p => [p.id, `${p.key} · ${p.name}`])), [data.projects]);
 
   const filtered = useMemo(() => {
+    const records = sourceExpenseId ? expenses.filter(expense => expense.id === sourceExpenseId) : expenses;
     const q = search.trim().toLowerCase();
-    if (!q) return expenses;
-    return expenses.filter(
+    if (!q) return records;
+    return records.filter(
       e =>
         e.title.toLowerCase().includes(q) ||
         (e.vendor ?? '').toLowerCase().includes(q) ||
@@ -167,7 +154,7 @@ export function ExpensesPage({ data }: { data: WorkspaceBootstrapPayload }) {
         (e.notes ?? '').toLowerCase().includes(q) ||
         (e.customerId ? (custMap.get(e.customerId) ?? '').toLowerCase().includes(q) : false),
     );
-  }, [expenses, search, custMap]);
+  }, [expenses, search, custMap, sourceExpenseId]);
 
   // Live KPI metrics
   const kpis = useMemo(() => {
@@ -346,7 +333,21 @@ export function ExpensesPage({ data }: { data: WorkspaceBootstrapPayload }) {
   }
 
   function exportCsv() {
-    const header = ['Date', 'Title', 'Vendor', 'Category', 'Customer', 'Status', 'Payment Mode', 'Currency', 'Total', 'Tax', 'Billable', 'Reimbursable', 'Reference'];
+    const header = [
+      'Date',
+      'Title',
+      'Vendor',
+      'Category',
+      'Customer',
+      'Status',
+      'Payment Mode',
+      'Currency',
+      'Total',
+      'Tax',
+      'Billable',
+      'Reimbursable',
+      'Reference',
+    ];
     const rows = filtered.map(e => [
       e.expenseDate,
       e.title,
@@ -412,32 +413,61 @@ export function ExpensesPage({ data }: { data: WorkspaceBootstrapPayload }) {
         </div>
       </div>
 
+      {sourceExpenseId && (
+        <div className="row" style={{ gap: 10 }}>
+          <strong>Expense from report</strong>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSourceExpenseId(undefined)}>
+            Show all expenses
+          </button>
+        </div>
+      )}
+
       {/* KPI Strip */}
       <div className="kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, marginBottom: 14 }}>
         <div className="panel" style={{ padding: 14 }}>
-          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>Total Recorded Spend</div>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>
+            Total Recorded Spend
+          </div>
           <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(kpis.totalMinor, defaultCurrency)}</div>
-          <div className="faint" style={{ fontSize: 11.5 }}>{expenses.length} entries</div>
+          <div className="faint" style={{ fontSize: 11.5 }}>
+            {expenses.length} entries
+          </div>
         </div>
         <div className="panel" style={{ padding: 14 }}>
-          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>Billable Unbilled</div>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>
+            Billable Unbilled
+          </div>
           <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--accent)' }}>{formatMoney(kpis.unbilledMinor, defaultCurrency)}</div>
-          <div className="faint" style={{ fontSize: 11.5 }}>Ready to invoice</div>
+          <div className="faint" style={{ fontSize: 11.5 }}>
+            Ready to invoice
+          </div>
         </div>
         <div className="panel" style={{ padding: 14 }}>
-          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>Pending Approval</div>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>
+            Pending Approval
+          </div>
           <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--amber)' }}>{formatMoney(kpis.pendingMinor, defaultCurrency)}</div>
-          <div className="faint" style={{ fontSize: 11.5 }}>{kpis.pendingCount} awaiting review</div>
+          <div className="faint" style={{ fontSize: 11.5 }}>
+            {kpis.pendingCount} awaiting review
+          </div>
         </div>
         <div className="panel" style={{ padding: 14 }}>
-          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>Reimbursable Due</div>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>
+            Reimbursable Due
+          </div>
           <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(kpis.reimbursableMinor, defaultCurrency)}</div>
-          <div className="faint" style={{ fontSize: 11.5 }}>Staff out-of-pocket</div>
+          <div className="faint" style={{ fontSize: 11.5 }}>
+            Staff out-of-pocket
+          </div>
         </div>
         <div className="panel" style={{ padding: 14 }}>
-          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>Reclaimable Tax</div>
+          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>
+            Reclaimable Tax
+          </div>
           <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>{formatMoney(kpis.taxMinor, defaultCurrency)}</div>
-          <div className="faint" style={{ fontSize: 11.5 }}>Input VAT / GST</div>
+          <div className="faint" style={{ fontSize: 11.5 }}>
+            Input VAT / GST
+          </div>
         </div>
       </div>
 
@@ -536,32 +566,32 @@ export function ExpensesPage({ data }: { data: WorkspaceBootstrapPayload }) {
                   value={form.taxRatePct}
                   onChange={e => setForm(p => ({ ...p, taxRatePct: e.target.value }))}
                 />
-                <input
-                  className="input grow"
-                  placeholder="VAT / GST"
-                  value={form.taxName}
-                  onChange={e => setForm(p => ({ ...p, taxName: e.target.value }))}
-                />
+                <input className="input grow" placeholder="VAT / GST" value={form.taxName} onChange={e => setForm(p => ({ ...p, taxName: e.target.value }))} />
               </div>
             </div>
             <div className="field">
               <label className="label">Expense Date *</label>
-              <DatePicker
-                required
-                value={form.expenseDate}
-                onChange={v => setForm(p => ({ ...p, expenseDate: v }))}
-              />
+              <DatePicker required value={form.expenseDate} onChange={v => setForm(p => ({ ...p, expenseDate: v }))} />
             </div>
           </div>
 
-          <div className="row" style={{ gap: 16, flexWrap: 'wrap', marginTop: 8, padding: '8px 12px', background: 'var(--surface-2)', borderRadius: 8, fontSize: 12.5 }}>
+          <div
+            className="row"
+            style={{ gap: 16, flexWrap: 'wrap', marginTop: 8, padding: '8px 12px', background: 'var(--surface-2)', borderRadius: 8, fontSize: 12.5 }}
+          >
             <label className="row" style={{ gap: 6 }}>
               <input type="checkbox" checked={form.taxInclusive} onChange={e => setForm(p => ({ ...p, taxInclusive: e.target.checked }))} />
               Amount includes tax
             </label>
-            <span className="muted">Net: <strong>{formatMoney(formPreview.netMinor, form.currency)}</strong></span>
-            <span className="muted">Tax: <strong>{formatMoney(formPreview.taxAmountMinor, form.currency)}</strong></span>
-            <span>Total: <strong>{formatMoney(formPreview.totalMinor, form.currency)}</strong></span>
+            <span className="muted">
+              Net: <strong>{formatMoney(formPreview.netMinor, form.currency)}</strong>
+            </span>
+            <span className="muted">
+              Tax: <strong>{formatMoney(formPreview.taxAmountMinor, form.currency)}</strong>
+            </span>
+            <span>
+              Total: <strong>{formatMoney(formPreview.totalMinor, form.currency)}</strong>
+            </span>
             {form.isBillable && Number(form.markupPct) > 0 && (
               <span style={{ color: 'var(--accent)' }}>
                 Client Billable (+{form.markupPct}%): <strong>{formatMoney(formPreview.billableTotalMinor, form.currency)}</strong>
@@ -657,7 +687,9 @@ export function ExpensesPage({ data }: { data: WorkspaceBootstrapPayload }) {
             </label>
             {form.isBillable && (
               <div className="row" style={{ gap: 6 }}>
-                <span className="faint" style={{ fontSize: 12 }}>Markup %:</span>
+                <span className="faint" style={{ fontSize: 12 }}>
+                  Markup %:
+                </span>
                 <input
                   type="number"
                   step="0.5"
@@ -677,12 +709,7 @@ export function ExpensesPage({ data }: { data: WorkspaceBootstrapPayload }) {
             <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
               <Upload size={13} />
               <span>{pendingReceiptFile ? `Receipt: ${pendingReceiptFile.name}` : 'Attach Receipt (PDF/PNG/JPG)'}</span>
-              <input
-                type="file"
-                accept="image/*,.pdf"
-                style={{ display: 'none' }}
-                onChange={e => setPendingReceiptFile(e.target.files?.[0] ?? null)}
-              />
+              <input type="file" accept="image/*,.pdf" style={{ display: 'none' }} onChange={e => setPendingReceiptFile(e.target.files?.[0] ?? null)} />
             </label>
           </div>
 
@@ -697,11 +724,7 @@ export function ExpensesPage({ data }: { data: WorkspaceBootstrapPayload }) {
             />
           </div>
 
-          <CustomFieldsInputs
-            entityType="expense"
-            values={form.customFields}
-            onChange={cf => setForm(p => ({ ...p, customFields: cf }))}
-          />
+          <CustomFieldsInputs entityType="expense" values={form.customFields} onChange={cf => setForm(p => ({ ...p, customFields: cf }))} />
 
           <div className="row" style={{ marginTop: 14 }}>
             <span className="sp" />
@@ -814,9 +837,7 @@ export function ExpensesPage({ data }: { data: WorkspaceBootstrapPayload }) {
                             .filter(Boolean)
                             .join(' · ')}
                         </span>
-                        {exp.rejectionReason && (
-                          <span style={{ fontSize: 11.5, color: 'var(--red)' }}>Rejected: {exp.rejectionReason}</span>
-                        )}
+                        {exp.rejectionReason && <span style={{ fontSize: 11.5, color: 'var(--red)' }}>Rejected: {exp.rejectionReason}</span>}
                         <CustomFieldsDisplay entityType="expense" values={exp.customFields} />
                       </div>
                     </td>

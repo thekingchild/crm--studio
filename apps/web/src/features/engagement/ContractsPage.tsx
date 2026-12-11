@@ -175,10 +175,14 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
       valueMinor: toMinorUnits(Number(valueMajor) || 0, currency),
       bodyHtml,
       terms,
-      ...(sendNow ? { status: 'sent' } : {}),
     };
     if (editing === 'new') {
-      mut.createContract.mutate(payload, { onSuccess: () => setEditing(null) });
+      mut.createContract.mutate(payload, {
+        onSuccess: ({ contract }) => {
+          if (sendNow) mut.sendContract.mutate(contract.id);
+          setEditing(null);
+        },
+      });
     } else if (editing) {
       mut.updateContract.mutate(
         { id: editing.id, body: payload },
@@ -240,12 +244,24 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
             <button type="button" className="btn btn-secondary" onClick={() => setEditing(null)}>
               Back
             </button>
-            <button type="button" className="btn btn-secondary" onClick={() => handleSave(false)}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={mut.createContract.isPending || mut.updateContract.isPending}
+              onClick={() => handleSave(false)}
+            >
               Save draft
             </button>
-            <button type="button" className="btn btn-primary" onClick={() => handleSave(true)}>
-              <Send size={14} /> Save &amp; Send for Signature
-            </button>
+            {can('contracts:send') && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={mut.createContract.isPending || mut.updateContract.isPending}
+                onClick={() => handleSave(true)}
+              >
+                <Send size={14} /> Save &amp; Send for Signature
+              </button>
+            )}
           </div>
         </div>
 
@@ -374,9 +390,16 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
 
       {tab === 'contracts' ? (
         <>
-          <div className="row" style={{ gap: 8, marginBottom: 14 }}>
-            <input className="input" style={{ width: 240 }} placeholder="Search contracts…" value={search} onChange={e => setSearch(e.target.value)} />
-            <select className="input" style={{ width: 170 }} value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+          <div className="record-labels" style={{ marginBottom: 14 }}>
+            <input
+              className="input"
+              style={{ width: 240 }}
+              aria-label="Search contracts"
+              placeholder="Search contracts…"
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+            />
+            <select className="input" style={{ width: 170 }} aria-label="Contract status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
               <option value="">All statuses</option>
               {(['draft', 'sent', 'viewed', 'signed', 'active', 'expiring_soon', 'expired', 'terminated'] as const).map(s => (
                 <option key={s} value={s}>
@@ -386,11 +409,22 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
             </select>
           </div>
 
-          {contracts.length === 0 ? (
+          {contractsQuery.isPending ? (
+            <div className="panel panel-b muted" role="status">
+              Loading contracts…
+            </div>
+          ) : contractsQuery.isError ? (
+            <div className="panel panel-b record-labels" role="alert">
+              Couldn't load contracts.{' '}
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => void contractsQuery.refetch()}>
+                Retry
+              </button>
+            </div>
+          ) : contracts.length === 0 ? (
             <section className="panel">
               <EmptyState
                 icon={<FileSignature size={20} />}
-                title="No contracts yet"
+                title={search.trim() || statusFilter ? 'No matching contracts' : 'No contracts yet'}
                 text="Create a contract from a template, send the public signing link, and generate an auditable SHA-256 signature certificate PDF."
                 action={
                   can('contracts:write') && (
@@ -403,9 +437,9 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
             </section>
           ) : (
             <div className="panel" style={{ overflowX: 'auto' }}>
-              <table className="perm-t" style={{ minWidth: 960 }}>
+              <table className="perm-t responsive-record-table" role="table" style={{ minWidth: 960 }}>
                 <thead>
-                  <tr>
+                  <tr role="row">
                     <th style={{ textAlign: 'left', paddingLeft: 14 }}>Contract</th>
                     <th style={{ textAlign: 'left' }}>Customer</th>
                     <th style={{ textAlign: 'left' }}>Status</th>
@@ -415,22 +449,28 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
                     <th style={{ textAlign: 'right', paddingRight: 14 }}>Actions</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody role="rowgroup">
                   {contracts.map(c => (
-                    <tr key={c.id}>
-                      <td style={{ paddingLeft: 14 }}>
+                    <tr role="row" key={c.id}>
+                      <td className="record-table-title" role="cell" style={{ paddingLeft: 14 }}>
                         <div style={{ fontWeight: 600 }}>{c.title}</div>
                         <div className="muted" style={{ fontSize: 11.5, fontFamily: 'var(--mono)' }}>
                           {c.contractNumber} · {c.contractType}
                         </div>
                       </td>
-                      <td>{c.customerName}</td>
-                      <td>{contractStatusBadge(c.status)}</td>
-                      <td style={{ fontSize: 12.5 }}>
+                      <td data-label="Customer" role="cell">
+                        {c.customerName}
+                      </td>
+                      <td data-label="Status" role="cell">
+                        {contractStatusBadge(c.status)}
+                      </td>
+                      <td data-label="Term" role="cell" style={{ fontSize: 12.5 }}>
                         {c.startDate} → {c.endDate || 'Open'}
                       </td>
-                      <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(c.valueMinor, c.currency)}</td>
-                      <td style={{ fontSize: 12 }}>
+                      <td data-label="Value" role="cell" style={{ textAlign: 'right', fontWeight: 600 }}>
+                        {formatMoney(c.valueMinor, c.currency)}
+                      </td>
+                      <td data-label="Signature" role="cell" style={{ fontSize: 12 }}>
                         {c.signedAt ? (
                           <span className="row" style={{ gap: 4, color: 'var(--green)' }}>
                             <ShieldCheck size={13} /> {c.signedByName}
@@ -439,15 +479,20 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
                           <span className="muted">Pending</span>
                         )}
                       </td>
-                      <td style={{ textAlign: 'right', paddingRight: 14 }}>
+                      <td className="record-table-actions" role="cell" style={{ textAlign: 'right', paddingRight: 14 }}>
                         <div className="row" style={{ gap: 4, justifyContent: 'flex-end' }}>
                           {!c.signedAt && can('contracts:write') && (
                             <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditContract(c)}>
                               Edit
                             </button>
                           )}
-                          {c.status === 'draft' && can('contracts:write') && (
-                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => mut.sendContract.mutate(c.id)}>
+                          {c.status === 'draft' && can('contracts:send') && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              disabled={mut.sendContract.isPending}
+                              onClick={() => mut.sendContract.mutate(c.id)}
+                            >
                               <Send size={12} /> Send
                             </button>
                           )}
@@ -497,7 +542,7 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
           )}
         </>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 14 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 300px), 1fr))', gap: 14 }}>
           {templates.map(tpl => (
             <section key={tpl.id} className="panel col" style={{ padding: 16, gap: 10 }}>
               <div className="row">

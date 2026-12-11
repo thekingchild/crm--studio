@@ -1,0 +1,1 @@
+ALTER TABLE "notification_templates" ADD COLUMN "whatsapp_mapping" jsonb;

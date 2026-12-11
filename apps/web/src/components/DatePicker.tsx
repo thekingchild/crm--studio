@@ -19,20 +19,7 @@ export interface DatePickerProps {
   'aria-label'?: string;
 }
 
-const MONTH_NAMES = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-];
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
@@ -243,13 +230,7 @@ export function DatePicker({
         >
           {/* Card Header */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-            <button
-              type="button"
-              className="ibtn ibtn-xs"
-              onClick={() => stepMonth(-1)}
-              aria-label="Previous month"
-              style={{ width: 28, height: 28 }}
-            >
+            <button type="button" className="ibtn ibtn-xs" onClick={() => stepMonth(-1)} aria-label="Previous month" style={{ width: 28, height: 28 }}>
               <ChevronLeft size={14} />
             </button>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -280,13 +261,7 @@ export function DatePicker({
                 ))}
               </select>
             </div>
-            <button
-              type="button"
-              className="ibtn ibtn-xs"
-              onClick={() => stepMonth(1)}
-              aria-label="Next month"
-              style={{ width: 28, height: 28 }}
-            >
+            <button type="button" className="ibtn ibtn-xs" onClick={() => stepMonth(1)} aria-label="Next month" style={{ width: 28, height: 28 }}>
               <ChevronRight size={14} />
             </button>
           </div>

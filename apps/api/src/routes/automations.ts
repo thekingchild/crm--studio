@@ -187,7 +187,7 @@ export function createPublicCustomCodeRoutes(authStore: AuthStore, authService?:
       const token = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'), c.req.header('x-api-key'));
       const session = token
         ? token.startsWith('crm_live_')
-          ? (await authService.resolveApiKeySession(token))?.session ?? null
+          ? ((await authService.resolveApiKeySession(token))?.session ?? null)
           : await authService.resolveSession(token)
         : null;
       if (!session) {

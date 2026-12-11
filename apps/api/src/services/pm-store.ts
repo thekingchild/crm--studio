@@ -15,6 +15,7 @@ import {
   sql,
   subtasks,
   taskComments,
+  taskDependencies,
   tasks,
   teamMembers,
   teams,
@@ -25,6 +26,7 @@ import {
 import type {
   PmActivityDto,
   PmCommentDto,
+  PmNotificationDto,
   PmProjectDto,
   PmSubtaskDto,
   PmTaskDto,
@@ -130,6 +132,7 @@ export interface PmStore {
     }>,
   ): Promise<PmTaskDto | null>;
   deleteTask(workspaceId: string, taskId: string): Promise<boolean>;
+  setTaskDependencies(workspaceId: string, taskId: string, dependencies: string[]): Promise<boolean>;
 
   createSubtask(
     workspaceId: string,
@@ -150,6 +153,8 @@ export interface PmStore {
   deleteTeam(workspaceId: string, teamId: string): Promise<boolean>;
 
   markNotificationRead(workspaceId: string, userId: string, notificationId: string): Promise<boolean>;
+  countUnreadNotifications(workspaceId: string, userId: string): Promise<number>;
+  listInboxNotifications(workspaceId: string, userId: string, onlyUnread: boolean, offset: number, limit: number): Promise<PmNotificationDto[]>;
   markAllNotificationsRead(workspaceId: string, userId: string): Promise<void>;
   createNotification(input: {
     workspaceId: string;
@@ -161,6 +166,43 @@ export interface PmStore {
     entityType?: string | null;
     entityId?: string | null;
   }): Promise<void>;
+}
+
+export class TaskDependencyError extends Error {}
+
+type TaskDependency = { taskId: string; dependsOnTaskId: string };
+
+function validateTaskDependencies(taskId: string, next: string[], taskIds: Set<string>, links: TaskDependency[]) {
+  if (next.some(id => !taskIds.has(id))) throw new TaskDependencyError('Select dependencies from the same workspace.');
+  const adjacency = new Map<string, string[]>();
+  for (const link of links) {
+    const dependencies = adjacency.get(link.taskId) ?? [];
+    dependencies.push(link.dependsOnTaskId);
+    adjacency.set(link.taskId, dependencies);
+  }
+  const pending = [...next];
+  const visited = new Set<string>();
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (id === taskId) throw new TaskDependencyError('A task cannot depend on itself, directly or through another task.');
+    if (visited.has(id)) continue;
+    visited.add(id);
+    for (const dependency of adjacency.get(id) ?? []) pending.push(dependency);
+  }
+}
+
+function toNotificationDto(n: typeof notifications.$inferSelect): PmNotificationDto {
+  return {
+    id: n.id,
+    recipientId: n.recipientId,
+    type: n.type,
+    title: n.title,
+    body: n.body,
+    entityType: n.entityType,
+    entityId: n.entityId,
+    isRead: n.isRead,
+    createdAt: n.createdAt.toISOString(),
+  };
 }
 
 function slugify(input: string): string {
@@ -180,40 +222,28 @@ export class DrizzlePmStore implements PmStore {
   constructor(private readonly db: DbClient) {}
 
   async getBootstrap(workspaceId: string, userId: string): Promise<WorkspaceBootstrapPayload> {
-    const [
-      [ws],
-      memberRows,
-      roleRows,
-      teamRows,
-      projectRows,
-      milestoneRows,
-      taskRows,
-      subtaskRows,
-      commentRows,
-      fileRows,
-      activityRows,
-      notifRows,
-    ] = await Promise.all([
-      this.db.select().from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1),
-      this.db.select().from(users).where(eq(users.workspaceId, workspaceId)).orderBy(asc(users.name)),
-      this.db.select().from(roles).where(eq(roles.workspaceId, workspaceId)),
-      this.db.select().from(teams).where(eq(teams.workspaceId, workspaceId)).orderBy(asc(teams.name)),
-      this.db.select().from(projects).where(eq(projects.workspaceId, workspaceId)).orderBy(asc(projects.sortOrder), asc(projects.createdAt)),
-      this.db.select().from(projectMilestones).where(eq(projectMilestones.workspaceId, workspaceId)).orderBy(asc(projectMilestones.sortOrder)),
-      this.db.select().from(tasks).where(eq(tasks.workspaceId, workspaceId)).orderBy(asc(tasks.sortOrder), desc(tasks.createdAt)),
-      this.db.select().from(subtasks).where(eq(subtasks.workspaceId, workspaceId)).orderBy(asc(subtasks.sortOrder)),
-      this.db.select().from(taskComments).where(eq(taskComments.workspaceId, workspaceId)),
-      this.db.select().from(files).where(eq(files.workspaceId, workspaceId)).orderBy(desc(files.createdAt)),
-      this.db.select().from(activityLogs).where(eq(activityLogs.workspaceId, workspaceId)).orderBy(desc(activityLogs.createdAt)).limit(60),
-      isUuid(userId)
-        ? this.db
-            .select()
-            .from(notifications)
-            .where(and(eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, userId)))
-            .orderBy(desc(notifications.createdAt))
-            .limit(50)
-        : Promise.resolve([]),
-    ]);
+    const [[ws], memberRows, roleRows, teamRows, projectRows, milestoneRows, taskRows, subtaskRows, commentRows, fileRows, activityRows, notifRows] =
+      await Promise.all([
+        this.db.select().from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1),
+        this.db.select().from(users).where(eq(users.workspaceId, workspaceId)).orderBy(asc(users.name)),
+        this.db.select().from(roles).where(eq(roles.workspaceId, workspaceId)),
+        this.db.select().from(teams).where(eq(teams.workspaceId, workspaceId)).orderBy(asc(teams.name)),
+        this.db.select().from(projects).where(eq(projects.workspaceId, workspaceId)).orderBy(asc(projects.sortOrder), asc(projects.createdAt)),
+        this.db.select().from(projectMilestones).where(eq(projectMilestones.workspaceId, workspaceId)).orderBy(asc(projectMilestones.sortOrder)),
+        this.db.select().from(tasks).where(eq(tasks.workspaceId, workspaceId)).orderBy(asc(tasks.sortOrder), desc(tasks.createdAt)),
+        this.db.select().from(subtasks).where(eq(subtasks.workspaceId, workspaceId)).orderBy(asc(subtasks.sortOrder)),
+        this.db.select().from(taskComments).where(eq(taskComments.workspaceId, workspaceId)),
+        this.db.select().from(files).where(eq(files.workspaceId, workspaceId)).orderBy(desc(files.createdAt)),
+        this.db.select().from(activityLogs).where(eq(activityLogs.workspaceId, workspaceId)).orderBy(desc(activityLogs.createdAt)).limit(60),
+        isUuid(userId)
+          ? this.db
+              .select()
+              .from(notifications)
+              .where(and(eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, userId)))
+              .orderBy(desc(notifications.createdAt))
+              .limit(50)
+          : Promise.resolve([]),
+      ]);
 
     if (!ws) throw new Error('Workspace not found');
 
@@ -224,6 +254,20 @@ export class DrizzlePmStore implements PmStore {
       teamIds.length > 0 ? this.db.select().from(teamMembers).where(inArray(teamMembers.teamId, teamIds)) : Promise.resolve([]),
       projectIds.length > 0 ? this.db.select().from(projectMembers).where(inArray(projectMembers.projectId, projectIds)) : Promise.resolve([]),
     ]);
+
+    const taskIds = taskRows.map(task => task.id);
+    const dependencyRows = taskIds.length
+      ? await this.db
+          .select()
+          .from(taskDependencies)
+          .where(and(inArray(taskDependencies.taskId, taskIds), inArray(taskDependencies.dependsOnTaskId, taskIds)))
+      : [];
+    const dependenciesByTask = new Map<string, string[]>();
+    for (const dependency of dependencyRows) {
+      const ids = dependenciesByTask.get(dependency.taskId) ?? [];
+      ids.push(dependency.dependsOnTaskId);
+      dependenciesByTask.set(dependency.taskId, ids);
+    }
 
     const roleMap = new Map(roleRows.map(r => [r.id, r]));
     const commentCountByTask = new Map<string, number>();
@@ -331,6 +375,7 @@ export class DrizzlePmStore implements PmStore {
         updatedAt: t.updatedAt.toISOString(),
         subtasks: subtasksByTask.get(t.id) ?? [],
         commentCount: commentCountByTask.get(t.id) ?? 0,
+        dependsOnTaskIds: dependenciesByTask.get(t.id) ?? [],
       })),
       files: fileRows.map(f => ({
         id: f.id,
@@ -353,17 +398,7 @@ export class DrizzlePmStore implements PmStore {
         metadataJson: a.metadataJson,
         createdAt: a.createdAt.toISOString(),
       })),
-      notifications: notifRows.map(n => ({
-        id: n.id,
-        recipientId: n.recipientId,
-        type: n.type,
-        title: n.title,
-        body: n.body,
-        entityType: n.entityType,
-        entityId: n.entityId,
-        isRead: n.isRead,
-        createdAt: n.createdAt.toISOString(),
-      })),
+      notifications: notifRows.map(toNotificationDto),
     };
   }
 
@@ -685,11 +720,14 @@ export class DrizzlePmStore implements PmStore {
     }>,
   ): Promise<PmTaskDto | null> {
     const completedAtPatch = patch.status !== undefined ? { completedAt: patch.status === 'done' ? new Date() : null } : {};
+    const destinationProject = patch.projectId
+      ? sql`exists (select 1 from ${projects} where ${projects.id} = ${patch.projectId} and ${projects.workspaceId} = ${workspaceId})`
+      : undefined;
 
     const [t] = await this.db
       .update(tasks)
       .set({ ...patch, ...completedAtPatch, updatedAt: new Date() })
-      .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)))
+      .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId), destinationProject))
       .returning();
     if (!t) return null;
 
@@ -739,6 +777,25 @@ export class DrizzlePmStore implements PmStore {
       })),
       commentCount: comments.length,
     };
+  }
+
+  async setTaskDependencies(workspaceId: string, taskId: string, dependencies: string[]): Promise<boolean> {
+    return this.db.transaction(async tx => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'pm-dependencies:' + workspaceId}, 0))`);
+      const rows = await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.workspaceId, workspaceId));
+      const ids = rows.map(task => task.id);
+      if (!ids.includes(taskId)) return false;
+      const links = await tx
+        .select()
+        .from(taskDependencies)
+        .where(and(inArray(taskDependencies.taskId, ids), inArray(taskDependencies.dependsOnTaskId, ids)));
+      validateTaskDependencies(taskId, dependencies, new Set(ids), links);
+      await tx.delete(taskDependencies).where(eq(taskDependencies.taskId, taskId));
+      if (dependencies.length) {
+        await tx.insert(taskDependencies).values(dependencies.map(dependsOnTaskId => ({ taskId, dependsOnTaskId })));
+      }
+      return true;
+    });
   }
 
   async deleteTask(workspaceId: string, taskId: string): Promise<boolean> {
@@ -892,10 +949,29 @@ export class DrizzlePmStore implements PmStore {
     return deleted.length > 0;
   }
 
+  async countUnreadNotifications(workspaceId: string, userId: string): Promise<number> {
+    const [row] = await this.db
+      .select({ unread: sql<number>`count(*)::integer` })
+      .from(notifications)
+      .where(and(eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, userId), eq(notifications.isRead, false)));
+    return row?.unread ?? 0;
+  }
+
+  async listInboxNotifications(workspaceId: string, userId: string, onlyUnread: boolean, offset: number, limit: number): Promise<PmNotificationDto[]> {
+    const rows = await this.db
+      .select()
+      .from(notifications)
+      .where(and(eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, userId), onlyUnread ? eq(notifications.isRead, false) : undefined))
+      .orderBy(desc(notifications.createdAt), desc(notifications.id))
+      .offset(offset)
+      .limit(limit);
+    return rows.map(toNotificationDto);
+  }
+
   async markNotificationRead(workspaceId: string, userId: string, notificationId: string): Promise<boolean> {
     const updated = await this.db
       .update(notifications)
-      .set({ isRead: true, readAt: new Date() })
+      .set({ isRead: true, readAt: sql`coalesce(${notifications.readAt}, now())` })
       .where(and(eq(notifications.id, notificationId), eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, userId)))
       .returning({ id: notifications.id });
     return updated.length > 0;
@@ -905,7 +981,7 @@ export class DrizzlePmStore implements PmStore {
     await this.db
       .update(notifications)
       .set({ isRead: true, readAt: new Date() })
-      .where(and(eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, userId)));
+      .where(and(eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, userId), eq(notifications.isRead, false)));
   }
 
   async createNotification(input: {
@@ -1206,6 +1282,7 @@ export class MemoryPmStore implements PmStore {
   ): Promise<PmTaskDto | null> {
     const t = this.tasksList.find(x => x.id === taskId && x.workspaceId === workspaceId);
     if (!t) return null;
+    if (patch.projectId && !this.projectsList.some(project => project.id === patch.projectId && project.workspaceId === workspaceId)) return null;
     Object.assign(t, patch, {
       updatedAt: new Date().toISOString(),
       ...(patch.status !== undefined ? { completedAt: patch.status === 'done' ? new Date().toISOString() : null } : {}),
@@ -1226,9 +1303,27 @@ export class MemoryPmStore implements PmStore {
     return dto;
   }
 
+  async setTaskDependencies(workspaceId: string, taskId: string, dependencies: string[]): Promise<boolean> {
+    const workspaceTasks = this.tasksList.filter(task => task.workspaceId === workspaceId);
+    const task = workspaceTasks.find(entry => entry.id === taskId);
+    if (!task) return false;
+    validateTaskDependencies(
+      taskId,
+      dependencies,
+      new Set(workspaceTasks.map(entry => entry.id)),
+      workspaceTasks.flatMap(entry => (entry.dependsOnTaskIds ?? []).map(dependsOnTaskId => ({ taskId: entry.id, dependsOnTaskId }))),
+    );
+    task.dependsOnTaskIds = dependencies;
+    return true;
+  }
+
   async deleteTask(workspaceId: string, taskId: string): Promise<boolean> {
     const before = this.tasksList.length;
     this.tasksList = this.tasksList.filter(t => !(t.id === taskId && t.workspaceId === workspaceId));
+    for (const task of this.tasksList) {
+      if (task.workspaceId === workspaceId && task.dependsOnTaskIds?.includes(taskId))
+        task.dependsOnTaskIds = task.dependsOnTaskIds.filter(id => id !== taskId);
+    }
     return this.tasksList.length < before;
   }
 
@@ -1319,6 +1414,18 @@ export class MemoryPmStore implements PmStore {
     const before = this.teamsList.length;
     this.teamsList = this.teamsList.filter(t => !(t.id === teamId && t.workspaceId === workspaceId));
     return this.teamsList.length < before;
+  }
+
+  async countUnreadNotifications(workspaceId: string, userId: string): Promise<number> {
+    return this.notifsList.filter(n => n.workspaceId === workspaceId && n.recipientId === userId && !n.isRead).length;
+  }
+
+  async listInboxNotifications(workspaceId: string, userId: string, onlyUnread: boolean, offset: number, limit: number): Promise<PmNotificationDto[]> {
+    return this.notifsList
+      .filter(n => n.workspaceId === workspaceId && n.recipientId === userId && (!onlyUnread || !n.isRead))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+      .slice(offset, offset + limit)
+      .map(({ workspaceId: _workspaceId, ...dto }) => dto);
   }
 
   async markNotificationRead(workspaceId: string, userId: string, notificationId: string): Promise<boolean> {

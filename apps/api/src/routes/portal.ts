@@ -25,6 +25,7 @@ import type { PlatformStore } from '../services/platform-store.js';
 import type { PdfService } from '../services/pdf-service.js';
 import type { PmStore } from '../services/pm-store.js';
 import { PORTAL_SESSION_COOKIE_NAME, type PortalService } from '../services/portal-service.js';
+import type { RealtimeEventBus } from '../services/realtime-bus.js';
 import { SecurityAccessError, type SecurityAccessService } from '../services/security-access-service.js';
 import type { StatementService } from '../services/statement-service.js';
 
@@ -234,6 +235,7 @@ export function createPortalRoutes(
   platformStore?: PlatformStore,
   statementService?: StatementService,
   pdfService?: PdfService,
+  realtimeBus?: RealtimeEventBus,
 ) {
   const router = new Hono();
 
@@ -462,7 +464,9 @@ export function createPortalRoutes(
     const parsed = createPortalTicketSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid ticket payload' }, 400);
     try {
-      const ticket = await portalService.createTicket(c.get('portal'), parsed.data);
+      const portal = c.get('portal');
+      const ticket = await portalService.createTicket(portal, parsed.data);
+      realtimeBus?.publish({ workspaceId: portal.workspace.id, channel: 'helpdesk', action: 'portal_ticket_created', actorId: null, path: '/api/v1/tickets' });
       return c.json({ ticket }, 201);
     } catch (err) {
       return handlePortalError(c, err);
@@ -473,7 +477,9 @@ export function createPortalRoutes(
     const parsed = createPortalTicketReplySchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid reply' }, 400);
     try {
-      const reply = await portalService.replyTicket(c.get('portal'), c.req.param('id'), parsed.data.body, parsed.data.bodyHtml);
+      const portal = c.get('portal');
+      const reply = await portalService.replyTicket(portal, c.req.param('id'), parsed.data.body, parsed.data.bodyHtml);
+      realtimeBus?.publish({ workspaceId: portal.workspace.id, channel: 'helpdesk', action: 'portal_ticket_replied', actorId: null, path: '/api/v1/tickets' });
       return c.json({ reply }, 201);
     } catch (err) {
       return handlePortalError(c, err);

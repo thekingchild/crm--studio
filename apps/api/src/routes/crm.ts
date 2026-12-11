@@ -204,6 +204,9 @@ export function createCrmRoutes(
     try {
       const { workspace } = c.get('auth');
       const body = createContactSchema.parse(await c.req.json());
+      if (body.whatsappVerified && !/^\+[1-9]\d{6,14}$/.test(body.whatsappPhone)) {
+        return c.json({ error: 'Confirm an international WhatsApp number before enabling ticket acknowledgments.' }, 400);
+      }
       const contact = await crmStore.createContact(workspace.id, c.req.param('id'), body);
       if (!contact) return c.json({ error: 'Customer not found' }, 404);
       await webhookDispatcher?.emit(workspace.id, 'contact.created', {
@@ -225,6 +228,9 @@ export function createCrmRoutes(
     try {
       const { workspace } = c.get('auth');
       const body = updateContactSchema.parse(await c.req.json());
+      if (body.whatsappVerified && !/^\+[1-9]\d{6,14}$/.test(body.whatsappPhone ?? '')) {
+        return c.json({ error: 'Confirm an international WhatsApp number before enabling ticket acknowledgments.' }, 400);
+      }
       const contact = await crmStore.updateContact(workspace.id, c.req.param('id'), body);
       if (!contact) return c.json({ error: 'Contact not found' }, 404);
       await webhookDispatcher?.emit(workspace.id, 'contact.updated', {

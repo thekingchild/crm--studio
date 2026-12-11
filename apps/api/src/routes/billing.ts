@@ -156,7 +156,7 @@ export function createPublicBillingRoutes(
         payload.payments = payments;
       }
     }
-    return c.json(payload);
+    return c.json({ ...payload, invoice: { ...payload.invoice, internalNotes: '' } });
   });
 
   // Branded Public Estimate JSON
@@ -164,7 +164,7 @@ export function createPublicBillingRoutes(
     const track = c.req.query('track') !== '0';
     const payload = await billingStore.getPublicEstimate(c.req.param('token'), env.APP_URL, track);
     if (!payload) return c.json({ error: 'Estimate not found' }, 404);
-    return c.json(payload);
+    return c.json({ ...payload, estimate: { ...payload.estimate, internalNotes: '' } });
   });
 
   // Client Accept Estimate (with optional add-on toggles, e-signature, IP/UA audit, optional auto-convert)
@@ -204,7 +204,11 @@ export function createPublicBillingRoutes(
           }
         }
       }
-      return c.json(result);
+      return c.json({
+        ...result,
+        estimate: { ...result.estimate, internalNotes: '' },
+        convertedInvoice: result.convertedInvoice ? { ...result.convertedInvoice, internalNotes: '' } : null,
+      });
     } catch (err) {
       return handleBillingError(c, err);
     }
@@ -227,7 +231,7 @@ export function createPublicBillingRoutes(
           });
         }
       }
-      return c.json({ estimate });
+      return c.json({ estimate: { ...estimate, internalNotes: '' } });
     } catch (err) {
       return handleBillingError(c, err);
     }
@@ -707,7 +711,23 @@ export function createBillingRoutes(
         invoiceNumber: i => i.invoiceNumber,
       },
     });
-    return c.json({ invoices: items, meta });
+    const summary = new Map<string, { outstanding: number; paid: number; overdue: number; drafts: number; overdueCount: number; draftCount: number }>();
+    for (const invoice of all) {
+      if (invoice.status === 'void') continue;
+      const totals = summary.get(invoice.currency) ?? { outstanding: 0, paid: 0, overdue: 0, drafts: 0, overdueCount: 0, draftCount: 0 };
+      totals.outstanding += invoice.balanceDueMinor;
+      totals.paid += invoice.amountPaidMinor;
+      if (invoice.status === 'overdue') {
+        totals.overdue += invoice.balanceDueMinor;
+        totals.overdueCount++;
+      }
+      if (invoice.status === 'draft') {
+        totals.drafts += invoice.totalMinor;
+        totals.draftCount++;
+      }
+      summary.set(invoice.currency, totals);
+    }
+    return c.json({ invoices: items, meta, summary: Object.fromEntries(summary) });
   });
 
   router.get('/invoices/:id', requirePermission('invoices:read'), async c => {
@@ -913,6 +933,9 @@ export function createBillingRoutes(
     try {
       const { user, workspace } = c.get('auth');
       const body = createRecurringInvoiceSchema.parse(await c.req.json());
+      if (body.autoSend && user.role.key !== 'owner' && !hasPermission(user.role.permissions, 'invoices:send')) {
+        return c.json({ error: 'Automatic delivery requires the invoice send permission.', code: 'FORBIDDEN' }, 403);
+      }
       const schedule = await billingStore.createRecurringInvoice(workspace.id, user.id, body);
       return c.json({ schedule }, 201);
     } catch (err) {
@@ -922,9 +945,10 @@ export function createBillingRoutes(
 
   router.patch('/billing/recurring/:id', requirePermission('invoices:write'), async c => {
     try {
-      const { workspace } = c.get('auth');
+      const { user, workspace } = c.get('auth');
       const body = updateRecurringInvoiceSchema.parse(await c.req.json());
-      const schedule = await billingStore.updateRecurringInvoice(workspace.id, c.req.param('id'), body);
+      const canSend = user.role.key === 'owner' || hasPermission(user.role.permissions, 'invoices:send');
+      const schedule = await billingStore.updateRecurringInvoice(workspace.id, c.req.param('id'), body, canSend);
       if (!schedule) return c.json({ error: 'Recurring schedule not found' }, 404);
       return c.json({ schedule });
     } catch (err) {
@@ -959,10 +983,15 @@ export function createBillingRoutes(
 
   router.post('/billing/recurring/run-due', requirePermission('invoices:write'), async c => {
     try {
-      const { workspace } = c.get('auth');
-      const body = (await c.req.json().catch(() => ({}))) as { asOfDate?: string };
-      const res = await billingStore.runDueRecurringInvoices(workspace.id, body.asOfDate);
-      return c.json(res);
+      const { user, workspace } = c.get('auth');
+      const body = z.object({ asOfDate: z.iso.date().optional() }).parse(await c.req.json().catch(() => ({})));
+      const canSend = user.role.key === 'owner' || hasPermission(user.role.permissions, 'invoices:send');
+      const res = await billingStore.runDueRecurringInvoices(workspace.id, body.asOfDate, canSend);
+      const results = await Promise.allSettled(
+        res.generated.filter(invoice => invoice.status === 'sent').map(invoice => notificationService?.notifyInvoice(workspace.id, invoice.id)),
+      );
+      const notificationErrors = results.filter(result => result.status === 'rejected').length;
+      return c.json({ ...res, notificationErrors });
     } catch (err) {
       return handleBillingError(c, err);
     }
@@ -1204,7 +1233,17 @@ export function createBillingRoutes(
         totalMinor: cn => cn.totalMinor,
       },
     });
-    return c.json({ creditNotes: items, meta });
+    const summary = new Map<string, { issued: number; available: number; applied: number; refunded: number }>();
+    for (const note of all) {
+      if (note.status === 'void') continue;
+      const totals = summary.get(note.currency) ?? { issued: 0, available: 0, applied: 0, refunded: 0 };
+      totals.issued += note.totalMinor;
+      totals.available += note.remainingMinor;
+      totals.applied += note.creditsAppliedMinor;
+      totals.refunded += note.refundedMinor;
+      summary.set(note.currency, totals);
+    }
+    return c.json({ creditNotes: items, meta, summary: Object.fromEntries(summary) });
   });
 
   router.get('/credit-notes/:id', requirePermission('credit_notes:read'), async c => {
@@ -1287,7 +1326,7 @@ export function createBillingRoutes(
     }
   });
 
-  router.post('/credit-notes/:id/apply', requirePermission('credit_notes:write'), async c => {
+  router.post('/credit-notes/:id/apply', requirePermission('credit_notes:apply'), async c => {
     try {
       const { user, workspace } = c.get('auth');
       const body = applyCreditNoteSchema.parse(await c.req.json());
@@ -1308,7 +1347,7 @@ export function createBillingRoutes(
     }
   });
 
-  router.post('/credit-notes/:id/refund', requirePermission('credit_notes:write'), async c => {
+  router.post('/credit-notes/:id/refund', requirePermission('credit_notes:apply'), async c => {
     try {
       const { user, workspace } = c.get('auth');
       const body = refundCreditNoteSchema.parse(await c.req.json());

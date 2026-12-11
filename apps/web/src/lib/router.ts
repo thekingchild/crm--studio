@@ -32,7 +32,7 @@ const STATIC_ROUTE_TO_PATH: Record<string, string> = {
 
 const PATH_TO_STATIC_ROUTE: Record<string, string> = Object.fromEntries(Object.entries(STATIC_ROUTE_TO_PATH).map(([route, p]) => [p, route]));
 
-const VALID_PROJECT_TABS = new Set(['overview', 'board', 'list', 'timeline', 'calendar', 'files', 'financials']);
+const VALID_PROJECT_TABS = new Set(['overview', 'board', 'list', 'table', 'activity', 'timeline', 'calendar', 'files', 'financials', 'timesheets']);
 
 /**
  * Parses a browser pathname + search string into CRM Studio's internal RouteState.

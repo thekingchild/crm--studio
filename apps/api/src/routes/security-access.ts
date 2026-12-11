@@ -77,18 +77,13 @@ export function createPublicAuthAccessRoutes(securityService: SecurityAccessServ
       const redirectUri = `${env.APP_URL.replace(/\/+$/, '')}/api/v1/auth/google/callback`;
       const { authorizationUrl, state, codeVerifier } = await securityService.startGoogleOAuth({ audience, mode, redirectUri });
 
-      setCookie(
-        c,
-        GOOGLE_OAUTH_COOKIE,
-        Buffer.from(JSON.stringify({ state, codeVerifier, audience, mode }), 'utf8').toString('base64url'),
-        {
-          httpOnly: true,
-          sameSite: 'Lax',
-          secure: isProd,
-          path: '/',
-          maxAge: 600,
-        },
-      );
+      setCookie(c, GOOGLE_OAUTH_COOKIE, Buffer.from(JSON.stringify({ state, codeVerifier, audience, mode }), 'utf8').toString('base64url'), {
+        httpOnly: true,
+        sameSite: 'Lax',
+        secure: isProd,
+        path: '/',
+        maxAge: 600,
+      });
 
       if (c.req.query('json') === '1') {
         return c.json({ authorizationUrl, state });
@@ -240,20 +235,16 @@ export function createSecurityAdminRoutes(authService: AuthService, securityServ
     return c.json({ registrations });
   });
 
-  router.post(
-    '/client-registrations/:id/review',
-    requireAnyPermission('client_registrations:manage', 'customers:write', 'workspace:manage'),
-    async c => {
-      try {
-        const { workspace, user } = c.get('auth');
-        const body = reviewClientRegistrationSchema.parse(await c.req.json());
-        const registration = await securityService.reviewClientRegistration(workspace.id, c.req.param('id'), user.id, body);
-        return c.json({ registration });
-      } catch (err) {
-        return handleSecError(c, err);
-      }
-    },
-  );
+  router.post('/client-registrations/:id/review', requireAnyPermission('client_registrations:manage', 'customers:write', 'workspace:manage'), async c => {
+    try {
+      const { workspace, user } = c.get('auth');
+      const body = reviewClientRegistrationSchema.parse(await c.req.json());
+      const registration = await securityService.reviewClientRegistration(workspace.id, c.req.param('id'), user.id, body);
+      return c.json({ registration });
+    } catch (err) {
+      return handleSecError(c, err);
+    }
+  });
 
   return router;
 }

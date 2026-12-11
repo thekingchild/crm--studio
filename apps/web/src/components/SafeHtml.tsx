@@ -32,15 +32,7 @@ export function sanitizeClientHtml(html: string): string {
   });
 }
 
-export function SafeHtml({
-  html,
-  className,
-  style,
-}: {
-  html: string;
-  className?: string;
-  style?: CSSProperties;
-}) {
+export function SafeHtml({ html, className, style }: { html: string; className?: string; style?: CSSProperties }) {
   const clean = useMemo(() => sanitizeClientHtml(html), [html]);
   return <div className={className} style={style} dangerouslySetInnerHTML={{ __html: clean }} />;
 }

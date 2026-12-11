@@ -84,10 +84,19 @@ function invStatusBadge(status: string): string {
   return '';
 }
 
-export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootstrapPayload; initialInvoiceId?: string }) {
+export function InvoicesPage({
+  data,
+  initialInvoiceId,
+  initialRecurringId,
+}: {
+  data: WorkspaceBootstrapPayload;
+  initialInvoiceId?: string;
+  initialRecurringId?: string;
+}) {
   const { can } = useAuth();
   const { toast } = useToast();
-  const [tab, setTab] = useState<'invoices' | 'recurring' | 'credits' | 'catalog'>('invoices');
+  const [tab, setTab] = useState<'invoices' | 'recurring' | 'credits' | 'catalog'>(initialRecurringId ? 'recurring' : 'invoices');
+  const [recurringFilter, setRecurringFilter] = useState(initialRecurringId);
   const [statusFilter, setStatusFilter] = useState('');
   const [customerFilter, setCustomerFilter] = useState('');
   const [currencyFilter, setCurrencyFilter] = useState('');
@@ -158,6 +167,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
     page: cnPage,
     pageSize: 25,
   });
+  const allCreditsQuery = useCreditNotes({ pageSize: 1 });
   const customersQuery = useCustomers();
   const taxesQuery = useTaxRates();
   const catalogQuery = useCatalogItems();
@@ -176,6 +186,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
   );
   const allInvoices = allInvoicesQuery.data?.invoices ?? [];
   const schedules = recurringQuery.data?.schedules ?? [];
+  const visibleSchedules = recurringFilter ? schedules.filter(schedule => schedule.id === recurringFilter) : schedules;
   const creditNotes = creditNotesQuery.data?.creditNotes ?? [];
   const customers = customersQuery.data?.customers ?? [];
   const taxes = taxesQuery.data?.taxes ?? [];
@@ -613,48 +624,48 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
     toast('Public link copied to clipboard');
   }
 
-  const totalOutstanding = allInvoices.filter(i => i.status !== 'void').reduce((s, i) => s + i.balanceDueMinor, 0);
-  const totalCollectedMinor = allInvoices.filter(i => i.status !== 'void').reduce((s, i) => s + i.amountPaidMinor, 0);
-  const overdueInvoices = allInvoices.filter(i => i.status === 'overdue');
-  const overdueCount = overdueInvoices.length;
-  const overdueMinor = overdueInvoices.reduce((s, i) => s + i.balanceDueMinor, 0);
-  const draftInvoices = allInvoices.filter(i => i.status === 'draft');
-  const draftMinor = draftInvoices.reduce((s, i) => s + i.totalMinor, 0);
+  const invoiceSummary = Object.entries(allInvoicesQuery.data?.summary ?? {});
+  const creditSummary = Object.entries(allCreditsQuery.data?.summary ?? {});
+  const overdueCount = invoiceSummary.reduce((total, [, value]) => total + value.overdueCount, 0);
+  const draftCount = invoiceSummary.reduce((total, [, value]) => total + value.draftCount, 0);
+
+  function formatTotals(amounts: Array<[string, number]>): string {
+    return amounts.length
+      ? amounts
+          .sort(([left], [right]) => left.localeCompare(right))
+          .map(([currency, minor]) => formatMoney(minor, currency))
+          .join(' · ')
+      : formatMoney(0, data.workspace.defaultCurrency);
+  }
+
+  function scheduleTotal(schedule: RecurringInvoiceDto): number {
+    return computeDocumentTotals({
+      items: (schedule.items ?? []).map(item => ({
+        ...item,
+        taxes: (item.taxRateIds ?? []).flatMap(id => {
+          const tax = taxes.find(rate => rate.id === id);
+          return tax
+            ? [{ id, name: tax.name, rateBps: tax.rateBps, isCompound: tax.taxType === 'compound', isWithholding: tax.taxType === 'withholding' }]
+            : [];
+        }),
+      })),
+      discountType: schedule.discountType,
+      discountValue: schedule.discountValue,
+      discountTiming: schedule.discountTiming,
+      adjustmentMinor: schedule.adjustmentMinor,
+    }).totalMinor;
+  }
 
   const activeSchedules = schedules.filter(s => s.status === 'active');
   const recIn7d = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
   const dueNext7dCount = activeSchedules.filter(s => s.nextRunDate <= recIn7d).length;
-  const estMrrMinor = activeSchedules.reduce((sum, sc) => {
-    const subtotal = computeDocumentTotals({
-      items: (sc.items ?? []).map(it => ({
-        quantity: it.quantity,
-        unitPriceMinor: it.unitPriceMinor,
-        discountBps: it.discountBps ?? 0,
-        taxes: [],
-      })),
-      discountType: sc.discountType,
-      discountValue: sc.discountValue,
-      discountTiming: sc.discountTiming,
-      adjustmentMinor: sc.adjustmentMinor,
-    }).totalMinor;
-    const step = Math.max(1, sc.intervalCount || 1);
-    const mult =
-      sc.frequency === 'weekly'
-        ? 4.333 / step
-        : sc.frequency === 'biweekly'
-          ? 2.166 / step
-          : sc.frequency === 'monthly'
-            ? 1 / step
-            : sc.frequency === 'quarterly'
-              ? 1 / (3 * step)
-              : 1 / (12 * step);
-    return sum + Math.round(subtotal * mult);
-  }, 0);
+  const monthlyFrequency = { weekly: 52 / 12, biweekly: 26 / 12, monthly: 1, quarterly: 1 / 3, yearly: 1 / 12 };
+  const recurringMonthlyTotals = new Map<string, number>();
+  for (const schedule of activeSchedules) {
+    const monthly = Math.round((scheduleTotal(schedule) * monthlyFrequency[schedule.frequency]) / schedule.intervalCount);
+    recurringMonthlyTotals.set(schedule.currency, (recurringMonthlyTotals.get(schedule.currency) ?? 0) + monthly);
+  }
 
-  const openCreditMinor = creditNotes.filter(c => c.status !== 'void').reduce((s, c) => s + c.remainingMinor, 0);
-  const issuedCreditMinor = creditNotes.filter(c => c.status !== 'void').reduce((s, c) => s + c.totalMinor, 0);
-  const appliedCreditMinor = creditNotes.filter(c => c.status !== 'void').reduce((s, c) => s + c.creditsAppliedMinor, 0);
-  const refundedCreditMinor = creditNotes.filter(c => c.status !== 'void').reduce((s, c) => s + c.refundedMinor, 0);
   const upcomingDatesPreview = useMemo(
     () =>
       computeUpcomingRunDates(recNextRun, recFreq, Math.max(1, Number(recIntervalCount) || 1), {
@@ -701,7 +712,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
           )}
           {tab === 'recurring' && (
             <>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => mut.runDueRecurring.mutate()}>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={mut.runDueRecurring.isPending} onClick={() => mut.runDueRecurring.mutate()}>
                 <RefreshCw size={13} /> Run Due Now
               </button>
               <button type="button" className="btn btn-primary" onClick={openNewRecurringModal}>
@@ -726,7 +737,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
 
       {/* Tab-Contextual Summary KPIs */}
       {tab === 'recurring' ? (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginBottom: 16 }}>
+        <div className="billing-overview-grid">
           <div className="panel" style={{ padding: 14 }}>
             <div className="faint" style={{ fontSize: 12 }}>
               Active Schedules
@@ -737,7 +748,9 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
             <div className="faint" style={{ fontSize: 12 }}>
               Est. Monthly Recurring (MRR)
             </div>
-            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>{formatMoney(estMrrMinor, data.workspace.defaultCurrency)}</div>
+            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>
+              {taxesQuery.isSuccess ? formatTotals([...recurringMonthlyTotals]) : '—'}
+            </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
             <div className="faint" style={{ fontSize: 12 }}>
@@ -753,19 +766,21 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
           </div>
         </div>
       ) : tab === 'credits' ? (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginBottom: 16 }}>
+        <div className="billing-overview-grid">
           <div className="panel" style={{ padding: 14 }}>
             <div className="faint" style={{ fontSize: 12 }}>
               Total Credits Issued
             </div>
-            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(issuedCreditMinor, data.workspace.defaultCurrency)}</div>
+            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+              {allCreditsQuery.isSuccess ? formatTotals(creditSummary.map(([currency, totals]) => [currency, totals.issued])) : '—'}
+            </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
             <div className="faint" style={{ fontSize: 12 }}>
               Available Customer Credit
             </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--accent)' }}>
-              {formatMoney(openCreditMinor, data.workspace.defaultCurrency)}
+              {allCreditsQuery.isSuccess ? formatTotals(creditSummary.map(([currency, totals]) => [currency, totals.available])) : '—'}
             </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
@@ -773,30 +788,34 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
               Applied to Invoices
             </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>
-              {formatMoney(appliedCreditMinor, data.workspace.defaultCurrency)}
+              {allCreditsQuery.isSuccess ? formatTotals(creditSummary.map(([currency, totals]) => [currency, totals.applied])) : '—'}
             </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
             <div className="faint" style={{ fontSize: 12 }}>
               Cash Refunded
             </div>
-            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(refundedCreditMinor, data.workspace.defaultCurrency)}</div>
+            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+              {allCreditsQuery.isSuccess ? formatTotals(creditSummary.map(([currency, totals]) => [currency, totals.refunded])) : '—'}
+            </div>
           </div>
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginBottom: 16 }}>
+        <div className="billing-overview-grid">
           <div className="panel" style={{ padding: 14 }}>
             <div className="faint" style={{ fontSize: 12 }}>
               Outstanding AR
             </div>
-            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(totalOutstanding, data.workspace.defaultCurrency)}</div>
+            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+              {allInvoicesQuery.isSuccess ? formatTotals(invoiceSummary.map(([currency, totals]) => [currency, totals.outstanding])) : '—'}
+            </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
             <div className="faint" style={{ fontSize: 12 }}>
               Overdue ({overdueCount})
             </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: overdueCount > 0 ? 'var(--red)' : 'inherit' }}>
-              {formatMoney(overdueMinor, data.workspace.defaultCurrency)}
+              {allInvoicesQuery.isSuccess ? formatTotals(invoiceSummary.map(([currency, totals]) => [currency, totals.overdue])) : '—'}
             </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
@@ -804,27 +823,29 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
               Collected (Paid)
             </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>
-              {formatMoney(totalCollectedMinor, data.workspace.defaultCurrency)}
+              {allInvoicesQuery.isSuccess ? formatTotals(invoiceSummary.map(([currency, totals]) => [currency, totals.paid])) : '—'}
             </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
             <div className="faint" style={{ fontSize: 12 }}>
-              Drafts ({draftInvoices.length})
+              Drafts ({draftCount})
             </div>
-            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(draftMinor, data.workspace.defaultCurrency)}</div>
+            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+              {allInvoicesQuery.isSuccess ? formatTotals(invoiceSummary.map(([currency, totals]) => [currency, totals.drafts])) : '—'}
+            </div>
           </div>
         </div>
       )}
 
       <div className="tabs" style={{ marginBottom: 14 }}>
         <button type="button" className={`tab ${tab === 'invoices' ? 'on' : ''}`} onClick={() => setTab('invoices')}>
-          <Receipt size={14} /> Invoices ({allInvoices.length})
+          <Receipt size={14} /> Invoices ({allInvoicesQuery.data?.meta?.total ?? allInvoices.length})
         </button>
         <button type="button" className={`tab ${tab === 'recurring' ? 'on' : ''}`} onClick={() => setTab('recurring')}>
           <RefreshCw size={14} /> Recurring ({schedules.length})
         </button>
         <button type="button" className={`tab ${tab === 'credits' ? 'on' : ''}`} onClick={() => setTab('credits')}>
-          <CreditCard size={14} /> Credit Notes ({creditNotes.length})
+          <CreditCard size={14} /> Credit Notes ({allCreditsQuery.data?.meta?.total ?? creditNotes.length})
         </button>
         <button type="button" className={`tab ${tab === 'catalog' ? 'on' : ''}`} onClick={() => setTab('catalog')}>
           <Layers size={14} /> Products & Services ({catalog.length})
@@ -1011,7 +1032,18 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
           )}
 
           <section className="panel">
-            {invoices.length === 0 ? (
+            {invoicesQuery.isPending ? (
+              <div className="panel-b muted" role="status">
+                Loading invoices…
+              </div>
+            ) : invoicesQuery.isError ? (
+              <div className="panel-b record-labels" role="alert">
+                Couldn't load invoices.{' '}
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => void invoicesQuery.refetch()}>
+                  Retry
+                </button>
+              </div>
+            ) : invoices.length === 0 ? (
               <EmptyState
                 icon={<Receipt size={20} />}
                 title="No invoices found"
@@ -1019,9 +1051,9 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
               />
             ) : (
               <div style={{ overflowX: 'auto' }}>
-                <table className="perm-t" style={{ minWidth: 860 }}>
+                <table className="perm-t responsive-record-table" role="table" style={{ minWidth: 860 }}>
                   <thead>
-                    <tr>
+                    <tr role="row">
                       <th style={{ width: 34, paddingLeft: 12 }}>
                         <input
                           type="checkbox"
@@ -1039,10 +1071,10 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                       <th style={{ textAlign: 'right', paddingRight: 14 }}>Actions</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody role="rowgroup">
                     {invoices.map(inv => (
-                      <tr key={inv.id} style={{ cursor: 'pointer' }} onClick={() => setSelectedInvoiceId(inv.id)}>
-                        <td style={{ paddingLeft: 12 }} onClick={e => e.stopPropagation()}>
+                      <tr role="row" key={inv.id} style={{ cursor: 'pointer' }} onClick={() => setSelectedInvoiceId(inv.id)}>
+                        <td data-label="Selection" role="cell" style={{ paddingLeft: 12 }} onClick={e => e.stopPropagation()}>
                           <input
                             type="checkbox"
                             aria-label={`Select ${inv.invoiceNumber}`}
@@ -1050,19 +1082,25 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                             onChange={e => setSelectedInvIds(prev => (e.target.checked ? [...prev, inv.id] : prev.filter(id => id !== inv.id)))}
                           />
                         </td>
-                        <td style={{ textAlign: 'left' }}>
+                        <td className="record-table-title" role="cell" style={{ textAlign: 'left' }}>
                           <strong style={{ fontFamily: 'var(--font-mono)' }}>{inv.invoiceNumber}</strong>
                         </td>
-                        <td style={{ textAlign: 'left' }}>{inv.customerName || 'Customer'}</td>
-                        <td style={{ textAlign: 'left' }}>
+                        <td data-label="Customer" role="cell" style={{ textAlign: 'left' }}>
+                          {inv.customerName || 'Customer'}
+                        </td>
+                        <td data-label="Status" role="cell" style={{ textAlign: 'left' }}>
                           <span className={`badge ${invStatusBadge(inv.status)}`}>{inv.status.replace('_', ' ')}</span>
                         </td>
-                        <td style={{ textAlign: 'left' }} className="muted">
+                        <td data-label="Due date" role="cell" style={{ textAlign: 'left' }} className="muted">
                           {inv.dueDate}
                         </td>
-                        <td style={{ textAlign: 'right' }}>{formatMoney(inv.totalMinor, inv.currency)}</td>
-                        <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(inv.balanceDueMinor, inv.currency)}</td>
-                        <td style={{ textAlign: 'right', paddingRight: 14 }} onClick={e => e.stopPropagation()}>
+                        <td data-label="Total" role="cell" style={{ textAlign: 'right' }}>
+                          {formatMoney(inv.totalMinor, inv.currency)}
+                        </td>
+                        <td data-label="Balance due" role="cell" style={{ textAlign: 'right', fontWeight: 600 }}>
+                          {formatMoney(inv.balanceDueMinor, inv.currency)}
+                        </td>
+                        <td className="record-table-actions" role="cell" style={{ textAlign: 'right', paddingRight: 14 }} onClick={e => e.stopPropagation()}>
                           <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
                             <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedInvoiceId(inv.id)}>
                               <Eye size={12} /> View
@@ -1147,34 +1185,42 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
 
       {tab === 'recurring' && (
         <section className="panel">
-          {schedules.length === 0 ? (
+          {recurringFilter && (
+            <div className="panel-h">
+              <h2>Recurring schedule from report</h2>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setRecurringFilter(undefined)}>
+                Show all schedules
+              </button>
+            </div>
+          )}
+          {recurringQuery.isPending ? (
+            <div className="panel-b muted" role="status">
+              Loading recurring schedules…
+            </div>
+          ) : recurringQuery.isError ? (
+            <div className="panel-b record-labels" role="alert">
+              Couldn't load recurring schedules.{' '}
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => void recurringQuery.refetch()}>
+                Retry
+              </button>
+            </div>
+          ) : visibleSchedules.length === 0 ? (
             <EmptyState
               icon={<RefreshCw size={20} />}
               title="No recurring billing schedules"
               text="Automate retainers and subscriptions — BullMQ generates numbered invoices on schedule."
             />
           ) : (
-            schedules.map(sc => {
-              const perRunTotal = computeDocumentTotals({
-                items: (sc.items ?? []).map(it => ({
-                  quantity: it.quantity,
-                  unitPriceMinor: it.unitPriceMinor,
-                  discountBps: it.discountBps ?? 0,
-                  taxes: [],
-                })),
-                discountType: sc.discountType,
-                discountValue: sc.discountValue,
-                discountTiming: sc.discountTiming,
-                adjustmentMinor: sc.adjustmentMinor,
-              }).totalMinor;
+            visibleSchedules.map(sc => {
+              const perRunTotal = scheduleTotal(sc);
               return (
-                <div key={sc.id} className="mini" style={{ padding: '12px 14px', gap: 10, flexWrap: 'wrap' }}>
-                  <div className="col grow" style={{ gap: 3 }}>
-                    <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <div key={sc.id} className="mini responsive-record">
+                  <div className="col record-summary" style={{ gap: 3 }}>
+                    <div className="record-labels">
                       <strong>{sc.title}</strong>
                       <span className={`badge ${sc.status === 'active' ? 'green' : sc.status === 'paused' ? 'amber' : ''}`}>{sc.status}</span>
                       {sc.autoSend && <span className="badge">Auto-send</span>}
-                      <span style={{ fontSize: 12.5, fontWeight: 600 }}>{formatMoney(perRunTotal, sc.currency)} / cycle</span>
+                      <span style={{ fontSize: 12.5, fontWeight: 600 }}>{taxesQuery.isSuccess ? formatMoney(perRunTotal, sc.currency) : '—'} / cycle</span>
                     </div>
                     <span className="faint" style={{ fontSize: 12 }}>
                       {sc.customerName} · Every {sc.intervalCount} {sc.frequency} · Next run: <strong>{sc.nextRunDate}</strong> · Net {sc.dueDays}d · Generated:{' '}
@@ -1183,7 +1229,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                       {sc.endDate ? ` · Ends ${sc.endDate}` : ''}
                     </span>
                   </div>
-                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                  <div className="record-actions">
                     <button type="button" className="btn btn-secondary btn-sm" onClick={() => setHistoryRecurringId(sc.id)}>
                       <History size={12} /> History ({sc.occurrencesGenerated})
                     </button>
@@ -1194,6 +1240,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
+                        disabled={mut.updateRecurring.isPending}
                         onClick={() => mut.updateRecurring.mutate({ id: sc.id, body: { status: sc.status === 'active' ? 'paused' : 'active' } })}
                       >
                         {sc.status === 'active' ? (
@@ -1207,7 +1254,15 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                         )}
                       </button>
                     )}
-                    <button type="button" className="ibtn ibtn-xs" onClick={() => mut.deleteRecurring.mutate(sc.id)} title="Delete schedule">
+                    <button
+                      type="button"
+                      className="ibtn ibtn-xs"
+                      disabled={mut.deleteRecurring.isPending}
+                      onClick={() => {
+                        if (window.confirm('Delete this recurring schedule? Previously generated invoices will be kept.')) mut.deleteRecurring.mutate(sc.id);
+                      }}
+                      title="Delete schedule"
+                    >
                       <Trash2 size={13} />
                     </button>
                   </div>
@@ -1263,7 +1318,18 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
           </div>
 
           <section className="panel">
-            {creditNotes.length === 0 ? (
+            {creditNotesQuery.isPending ? (
+              <div className="panel-b muted" role="status">
+                Loading credit notes…
+              </div>
+            ) : creditNotesQuery.isError ? (
+              <div className="panel-b record-labels" role="alert">
+                Couldn't load credit notes.{' '}
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => void creditNotesQuery.refetch()}>
+                  Retry
+                </button>
+              </div>
+            ) : creditNotes.length === 0 ? (
               <EmptyState
                 icon={<CreditCard size={20} />}
                 title="No credit notes issued"
@@ -1271,9 +1337,9 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
               />
             ) : (
               <div style={{ overflowX: 'auto' }}>
-                <table className="perm-t" style={{ minWidth: 800 }}>
+                <table className="perm-t responsive-record-table" role="table" style={{ minWidth: 800 }}>
                   <thead>
-                    <tr>
+                    <tr role="row">
                       <th style={{ textAlign: 'left', paddingLeft: 14 }}>Credit Note #</th>
                       <th style={{ textAlign: 'left' }}>Customer</th>
                       <th style={{ textAlign: 'left' }}>Status</th>
@@ -1283,18 +1349,22 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                       <th style={{ textAlign: 'right', paddingRight: 14 }}>Actions</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody role="rowgroup">
                     {creditNotes.map(cn => (
-                      <tr key={cn.id}>
-                        <td style={{ textAlign: 'left', paddingLeft: 14 }}>
+                      <tr role="row" key={cn.id}>
+                        <td className="record-table-title" role="cell" style={{ textAlign: 'left', paddingLeft: 14 }}>
                           <strong style={{ fontFamily: 'var(--font-mono)' }}>{cn.creditNoteNumber}</strong>
                         </td>
-                        <td style={{ textAlign: 'left' }}>{cn.customerName}</td>
-                        <td style={{ textAlign: 'left' }}>
+                        <td data-label="Customer" role="cell" style={{ textAlign: 'left' }}>
+                          {cn.customerName}
+                        </td>
+                        <td data-label="Status" role="cell" style={{ textAlign: 'left' }}>
                           <span className={`badge ${invStatusBadge(cn.status)}`}>{cn.status.replace('_', ' ')}</span>
                         </td>
-                        <td style={{ textAlign: 'right' }}>{formatMoney(cn.totalMinor, cn.currency)}</td>
-                        <td style={{ textAlign: 'right' }} className="muted">
+                        <td data-label="Total" role="cell" style={{ textAlign: 'right' }}>
+                          {formatMoney(cn.totalMinor, cn.currency)}
+                        </td>
+                        <td data-label="Applied / refunded" role="cell" style={{ textAlign: 'right' }} className="muted">
                           <div>{formatMoney(cn.creditsAppliedMinor + cn.refundedMinor, cn.currency)}</div>
                           {cn.totalMinor > 0 && (
                             <div
@@ -1318,8 +1388,10 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                             </div>
                           )}
                         </td>
-                        <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(cn.remainingMinor, cn.currency)}</td>
-                        <td style={{ textAlign: 'right', paddingRight: 14 }}>
+                        <td data-label="Remaining" role="cell" style={{ textAlign: 'right', fontWeight: 600 }}>
+                          {formatMoney(cn.remainingMinor, cn.currency)}
+                        </td>
+                        <td className="record-table-actions" role="cell" style={{ textAlign: 'right', paddingRight: 14 }}>
                           <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
                             <a href={`/p/credit-note/${cn.publicToken}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
                               <Eye size={12} /> View
@@ -1468,7 +1540,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                 <h2 style={{ fontFamily: 'var(--font-mono)' }}>{detailQuery.data.invoice.invoiceNumber}</h2>
                 <span className={`badge ${invStatusBadge(detailQuery.data.invoice.status)}`}>{detailQuery.data.invoice.status.replace('_', ' ')}</span>
               </div>
-              <button type="button" className="ibtn ibtn-sm" onClick={() => setSelectedInvoiceId(null)}>
+              <button type="button" className="ibtn ibtn-sm" aria-label="Close invoice details" onClick={() => setSelectedInvoiceId(null)}>
                 <X size={15} />
               </button>
             </div>
@@ -2308,7 +2380,7 @@ export function InvoicesPage({ data, initialInvoiceId }: { data: WorkspaceBootst
                   </p>
                 )}
               </div>
-              <button type="button" className="ibtn ibtn-sm" onClick={() => setHistoryRecurringId(null)}>
+              <button type="button" className="ibtn ibtn-sm" aria-label="Close recurring invoice history" onClick={() => setHistoryRecurringId(null)}>
                 <X size={15} />
               </button>
             </div>

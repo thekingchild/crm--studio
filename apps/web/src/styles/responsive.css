@@ -358,3 +358,287 @@
   animation: none;
   opacity: 0.85;
 }
+.helpdesk-ticket-layout {
+  display: grid;
+  grid-template-columns: minmax(240px, 360px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 800px) {
+  .helpdesk-ticket-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* CRM and billing record details share a row layout that stacks when space is limited. */
+.mini.responsive-record,
+.mini.inbox-notification {
+  padding: 12px 14px;
+  cursor: default;
+}
+
+.record-summary {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.record-labels,
+.record-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.record-actions {
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+.inbox-pagination {
+  margin-top: 12px;
+  justify-content: flex-end;
+}
+
+.billing-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+@media (max-width: 700px) {
+  .mini.responsive-record,
+  .mini.inbox-notification {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .responsive-record .record-actions,
+  .inbox-notification .record-actions {
+    justify-content: flex-start;
+  }
+
+  .billing-overview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    overflow-wrap: anywhere;
+  }
+
+  .perm-t.responsive-record-table {
+    display: block;
+    min-width: 0 !important;
+  }
+
+  .responsive-record-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .responsive-record-table:focus-within thead:has(:focus-visible),
+  .responsive-record-table thead:has(input) {
+    position: static;
+    display: block;
+    width: auto;
+    height: auto;
+    clip-path: none;
+  }
+
+  .responsive-record-table thead:has(input) th:not(:first-child) {
+    display: none;
+  }
+
+  .responsive-record-table thead:has(input) th:first-child::after {
+    content: ' Select this page';
+    white-space: nowrap;
+  }
+
+  .responsive-record-table tbody {
+    display: block;
+  }
+
+  .responsive-record-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--divider);
+  }
+
+  .responsive-record-table tbody td {
+    display: block;
+    min-width: 0;
+    padding: 0 !important;
+    border: 0;
+    text-align: left !important;
+    overflow-wrap: anywhere;
+  }
+
+  .responsive-record-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+    font-weight: 400;
+  }
+
+  .responsive-record-table .record-table-title,
+  .responsive-record-table .record-table-actions {
+    grid-column: 1 / -1;
+  }
+
+  .responsive-record-table .record-table-actions .row {
+    flex-wrap: wrap;
+    justify-content: flex-start !important;
+  }
+}
+
+.task-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 var(--gutter) 12px;
+}
+
+.task-filters .input {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 142px;
+}
+
+.project-task-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.project-timeline {
+  margin: 0 var(--gutter) 24px;
+  min-width: 0;
+}
+
+.timeline-toolbar {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.timeline-toolbar .input {
+  width: auto;
+  max-width: 100%;
+}
+
+.timeline-scroll {
+  overflow-x: auto;
+}
+
+.timeline-row {
+  display: grid;
+  grid-template-columns: minmax(11rem, 24%) minmax(360px, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-width: 550px;
+  padding: 9px 14px;
+  border-block-start: 1px solid var(--divider);
+}
+
+.timeline-title {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.timeline-title .link {
+  text-align: start;
+}
+
+.timeline-title small {
+  color: var(--text-2);
+}
+
+.timeline-track {
+  display: grid;
+  grid-template-columns: repeat(var(--timeline-days), minmax(0, 1fr));
+  text-align: center;
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.timeline-today-label {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.timeline-plot {
+  position: relative;
+  height: 22px;
+  background: var(--surface-2);
+  border-radius: 4px;
+}
+
+.timeline-bar,
+.timeline-milestone,
+.timeline-today {
+  position: absolute;
+}
+
+.timeline-bar,
+.timeline-milestone {
+  inset-block: 4px;
+  border-radius: 4px;
+  background: var(--accent);
+}
+
+.timeline-bar.conflict {
+  background: var(--amber);
+}
+
+.timeline-milestone {
+  background: var(--violet);
+}
+
+.timeline-milestone.done {
+  background: var(--green);
+}
+
+.timeline-today {
+  z-index: 1;
+  inset-block: -4px;
+  width: 2px;
+  background: var(--accent);
+  opacity: 0.8;
+}
+
+.timeline-extra {
+  border-block-start: 1px solid var(--divider);
+}
+
+.timeline-extra summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.timeline-extra > div {
+  margin-top: 8px;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+@media (max-width: 700px) {
+  .timeline-toolbar .record-labels {
+    justify-content: flex-start;
+  }
+
+  .timeline-extra > div {
+    flex-wrap: wrap;
+  }
+}

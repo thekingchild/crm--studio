@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { REALTIME_REDIS_CHANNEL_PREFIX } from '@crm-studio/shared';
 import { Redis } from 'ioredis';
 
 export type RealtimeChannel = 'pm' | 'crm' | 'billing' | 'payments' | 'engagement' | 'helpdesk' | 'notifications' | 'files';
@@ -17,7 +18,6 @@ export interface RealtimeWorkspaceEvent {
 
 type Listener = (event: RealtimeWorkspaceEvent) => void;
 
-export const REALTIME_REDIS_CHANNEL_PREFIX = 'crm:realtime:';
 const RING_BUFFER_SIZE = 100;
 
 export interface RealtimeEventBusOptions {

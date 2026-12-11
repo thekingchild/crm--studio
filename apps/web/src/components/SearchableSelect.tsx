@@ -67,11 +67,7 @@ export function SearchableSelect({
   const selectedOption = useMemo(() => options.find(o => o.value === value) ?? null, [options, value]);
 
   const filtered = useMemo(() => {
-    const terms = query
-      .trim()
-      .toLowerCase()
-      .split(/\s+/)
-      .filter(Boolean);
+    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const matches = options.filter(opt => {
       if (terms.length === 0) return true;
       const hay = `${opt.label} ${opt.subtitle ?? ''} ${opt.badge ?? ''} ${opt.keywords ?? ''}`.toLowerCase();
@@ -191,9 +187,7 @@ export function SearchableSelect({
           {selectedOption ? (
             <>
               <span style={{ fontWeight: 500 }}>{selectedOption.label}</span>
-              {selectedOption.subtitle && (
-                <span style={{ color: 'var(--text-3)', fontSize: 11.5, marginLeft: 6 }}>· {selectedOption.subtitle}</span>
-              )}
+              {selectedOption.subtitle && <span style={{ color: 'var(--text-3)', fontSize: 11.5, marginLeft: 6 }}>· {selectedOption.subtitle}</span>}
             </>
           ) : (
             placeholder

@@ -6,6 +6,7 @@ import type {
   ContractTemplateDto,
   EstimateDto,
   InvoiceDto,
+  NotificationDeliveryLogDto,
   PortalTicketDto,
   ProjectDiscussionDto,
   ProposalDto,
@@ -14,6 +15,15 @@ import type {
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { queryKeys } from '../../lib/queryKeys.js';
+
+function documentSendFeedback(document: string, deliveries: NotificationDeliveryLogDto[]): string {
+  if (!deliveries.length) return `${document} link is ready. No notification was attempted.`;
+  const outcomes = deliveries.map(({ channel, status }) => {
+    const label = channel === 'whatsapp' ? 'WhatsApp' : 'Email';
+    return `${label} ${status === 'sent' ? 'accepted by provider' : status.replaceAll('_', ' ')}`;
+  });
+  return `${document} · ${outcomes.join(' · ')}`;
+}
 
 export function useProposals(filters?: { customerId?: string; status?: string }) {
   const qs = new URLSearchParams();
@@ -129,10 +139,11 @@ export function useEngagementMutations() {
   });
 
   const sendProposal = useMutation({
-    mutationFn: (id: string) => apiFetch<{ proposal: ProposalDto }>(`/api/v1/proposals/${id}/send`, { method: 'POST' }),
-    onSuccess: () => {
+    mutationFn: (id: string) =>
+      apiFetch<{ proposal: ProposalDto; deliveries: NotificationDeliveryLogDto[] }>(`/api/v1/proposals/${id}/send`, { method: 'POST' }),
+    onSuccess: ({ deliveries }) => {
       invalidateProposals();
-      toast('Proposal marked as sent');
+      toast(documentSendFeedback('Proposal', deliveries));
     },
     onError: (e: Error) => toast(e.message),
   });
@@ -203,10 +214,11 @@ export function useEngagementMutations() {
   });
 
   const sendContract = useMutation({
-    mutationFn: (id: string) => apiFetch<{ contract: ContractDto }>(`/api/v1/contracts/${id}/send`, { method: 'POST' }),
-    onSuccess: () => {
+    mutationFn: (id: string) =>
+      apiFetch<{ contract: ContractDto; deliveries: NotificationDeliveryLogDto[] }>(`/api/v1/contracts/${id}/send`, { method: 'POST' }),
+    onSuccess: ({ deliveries }) => {
       invalidateContracts();
-      toast('Contract sent for signature');
+      toast(documentSendFeedback('Contract', deliveries));
     },
     onError: (e: Error) => toast(e.message),
   });

@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart3, Copy, FileText, Mail, Megaphone, MousePointerClick, Pause, Play, Plus, Send, Settings, ShieldOff, Trash2 } from 'lucide-react';
+import { BarChart3, Copy, FileText, Mail, Megaphone, MousePointerClick, Pause, Play, Plus, Send, Settings, ShieldOff, Trash2, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import {
+  CAMPAIGN_STATUSES,
   type CampaignOverviewStatsDto,
   type CampaignSenderProfileDto,
   type CampaignTemplateDto,
@@ -58,6 +59,7 @@ export function CampaignsPage({ initialTab }: { initialTab?: string }) {
       if (search.trim()) qs.set('search', search.trim());
       return apiFetch<{ campaigns: EmailCampaignDto[] }>(`/api/v1/campaigns?${qs.toString()}`);
     },
+    refetchInterval: query => (query.state.data?.campaigns.some(campaign => campaign.status === 'sending' || campaign.status === 'scheduled') ? 6000 : false),
   });
 
   const sendersQuery = useQuery({
@@ -86,11 +88,11 @@ export function CampaignsPage({ initialTab }: { initialTab?: string }) {
   });
 
   const lifecycleMut = useMutation({
-    mutationFn: ({ id, action }: { id: string; action: 'pause' | 'resume' | 'cancel' | 'send' }) =>
-      apiFetch(`/api/v1/campaigns/${id}/${action}`, { method: 'POST' }),
-    onSuccess: (_, vars) => {
+    mutationFn: ({ id, action }: { id: string; action: 'pause' | 'resume' | 'cancel' }) =>
+      apiFetch<{ campaign: EmailCampaignDto }>(`/api/v1/campaigns/${id}/${action}`, { method: 'POST' }),
+    onSuccess: ({ campaign }, { action }) => {
       void qc.invalidateQueries({ queryKey: ['campaigns'] });
-      toast(`Campaign ${vars.action} complete`);
+      toast(action === 'pause' && campaign.status === 'sending' ? 'Pausing after the current delivery' : `Campaign ${campaign.status}`);
     },
     onError: (err: Error) => toast(err.message),
   });
@@ -141,7 +143,7 @@ export function CampaignsPage({ initialTab }: { initialTab?: string }) {
       <div className="ph" style={{ flexWrap: 'wrap', gap: 12 }}>
         <div>
           <h1>Email Campaigns</h1>
-          <p>Segmented CRM outreach, clean Tally-style layouts, dedicated sending setup, and open/click analytics.</p>
+          <p>Create campaigns, review recipients, and track deliveries.</p>
         </div>
         <div className="acts">
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => setTab('senders')}>
@@ -230,7 +232,7 @@ export function CampaignsPage({ initialTab }: { initialTab?: string }) {
               value={search}
               onChange={e => setSearch(e.target.value)}
             />
-            {(['', 'draft', 'scheduled', 'sending', 'paused', 'sent'] as const).map(st => (
+            {(['', ...CAMPAIGN_STATUSES] as const).map(st => (
               <button
                 key={st || 'all'}
                 type="button"
@@ -307,10 +309,10 @@ export function CampaignsPage({ initialTab }: { initialTab?: string }) {
                           )}
                         </td>
                         <td style={{ textAlign: 'left' }}>
-                          <span className={`badge ${statusBadge(c.status)}`}>{c.status}</span>
+                          <span className={`badge ${statusBadge(c.status)}`}>{c.status === 'sending' && c.pausedAt ? 'pausing' : c.status}</span>
                           {c.status === 'scheduled' && c.scheduledAt && (
                             <div className="faint" style={{ fontSize: 11, marginTop: 2 }}>
-                              {c.scheduledAt.slice(0, 16).replace('T', ' ')}
+                              {new Date(c.scheduledAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
                             </div>
                           )}
                         </td>
@@ -337,7 +339,7 @@ export function CampaignsPage({ initialTab }: { initialTab?: string }) {
                             <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAnalyticsCampaignId(c.id)} title="Analytics">
                               <BarChart3 size={12} /> Stats
                             </button>
-                            {canWrite && ['draft', 'paused', 'scheduled'].includes(c.status) && (
+                            {canWrite && !c.startedAt && ['draft', 'paused', 'scheduled'].includes(c.status) && (
                               <button
                                 type="button"
                                 className="btn btn-secondary btn-sm"
@@ -350,14 +352,39 @@ export function CampaignsPage({ initialTab }: { initialTab?: string }) {
                                 Edit
                               </button>
                             )}
-                            {canSend && c.status === 'sending' && (
-                              <button type="button" className="btn btn-secondary btn-sm" onClick={() => lifecycleMut.mutate({ id: c.id, action: 'pause' })}>
-                                <Pause size={12} />
+                            {canSend && (c.status === 'scheduled' || (c.status === 'sending' && !c.pausedAt)) && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                aria-label={`Pause ${c.name}`}
+                                disabled={lifecycleMut.isPending}
+                                onClick={() => lifecycleMut.mutate({ id: c.id, action: 'pause' })}
+                              >
+                                <Pause size={12} /> Pause
                               </button>
                             )}
                             {canSend && c.status === 'paused' && (
-                              <button type="button" className="btn btn-primary btn-sm" onClick={() => lifecycleMut.mutate({ id: c.id, action: 'resume' })}>
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                disabled={lifecycleMut.isPending}
+                                onClick={() => lifecycleMut.mutate({ id: c.id, action: 'resume' })}
+                              >
                                 <Play size={12} /> Resume
+                              </button>
+                            )}
+                            {canSend && ['sending', 'scheduled', 'paused'].includes(c.status) && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                aria-label={`Cancel ${c.name}`}
+                                disabled={lifecycleMut.isPending}
+                                onClick={() => {
+                                  if (window.confirm(`Cancel "${c.name}" and stop any pending deliveries?`))
+                                    lifecycleMut.mutate({ id: c.id, action: 'cancel' });
+                                }}
+                              >
+                                <X size={12} /> Cancel
                               </button>
                             )}
                             {canWrite && (
@@ -365,8 +392,16 @@ export function CampaignsPage({ initialTab }: { initialTab?: string }) {
                                 <Copy size={12} />
                               </button>
                             )}
-                            {canDelete && (
-                              <button type="button" className="btn btn-ghost btn-sm" style={{ color: 'var(--red)' }} onClick={() => deleteMut.mutate(c.id)}>
+                            {canDelete && c.status !== 'sending' && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                style={{ color: 'var(--red)' }}
+                                aria-label={`Delete ${c.name}`}
+                                onClick={() => {
+                                  if (window.confirm(`Permanently delete "${c.name}" and its delivery history?`)) deleteMut.mutate(c.id);
+                                }}
+                              >
                                 <Trash2 size={12} />
                               </button>
                             )}

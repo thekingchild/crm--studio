@@ -1,19 +1,5 @@
 import { QRCodeSVG } from 'qrcode.react';
-import {
-  Bell,
-  Check,
-  KeyRound,
-  LayoutGrid,
-  Monitor,
-  Moon,
-  Palette,
-  Save,
-  Shield,
-  ShieldCheck,
-  Sliders,
-  Sun,
-  User as UserIcon,
-} from 'lucide-react';
+import { Bell, Check, KeyRound, LayoutGrid, Monitor, Moon, Palette, Save, Shield, ShieldCheck, Sliders, Sun, User as UserIcon } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   DEFAULT_USER_PREFERENCES,
@@ -89,12 +75,7 @@ export function UserProfilePage({
 }: {
   initialSection?: string;
   onSectionChange?: (section: ProfileSectionKey) => void;
-  onApplyAppearance?: (patch: {
-    theme?: UserThemeMode;
-    accent?: UserAccentKey;
-    density?: UserDensity;
-    sidebarDensity?: UserDensity;
-  }) => void;
+  onApplyAppearance?: (patch: { theme?: UserThemeMode; accent?: UserAccentKey; density?: UserDensity; sidebarDensity?: UserDensity }) => void;
 }) {
   const { session, setSession, refresh } = useAuth();
   const { toast } = useToast();
@@ -431,11 +412,7 @@ export function UserProfilePage({
 
                 <div className="field">
                   <label className="label">Timezone</label>
-                  <select
-                    className="input"
-                    value={COMMON_TIMEZONES.includes(timezone) ? timezone : 'UTC'}
-                    onChange={e => setTimezone(e.target.value)}
-                  >
+                  <select className="input" value={COMMON_TIMEZONES.includes(timezone) ? timezone : 'UTC'} onChange={e => setTimezone(e.target.value)}>
                     {COMMON_TIMEZONES.map(tz => (
                       <option key={tz} value={tz}>
                         {tz}
@@ -481,16 +458,14 @@ export function UserProfilePage({
                   </span>
                   <RichTextEditor value={helpdeskSignatureHtml} onChange={setHelpdeskSignatureHtml} minHeight={110} />
                   <label className="row" style={{ gap: 8, fontSize: 12.5, marginTop: 8, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={helpdeskSignatureAutoInsert}
-                      onChange={e => setHelpdeskSignatureAutoInsert(e.target.checked)}
-                    />
+                    <input type="checkbox" checked={helpdeskSignatureAutoInsert} onChange={e => setHelpdeskSignatureAutoInsert(e.target.checked)} />
                     Automatically include signature on public ticket replies
                   </label>
                   {helpdeskSignatureHtml && (
                     <div className="panel" style={{ padding: 10, background: 'var(--surface-2)', marginTop: 8 }}>
-                      <div className="faint" style={{ fontSize: 11, marginBottom: 4 }}>Signature preview</div>
+                      <div className="faint" style={{ fontSize: 11, marginBottom: 4 }}>
+                        Signature preview
+                      </div>
                       <SafeHtml html={helpdeskSignatureHtml} style={{ fontSize: 12.5 }} />
                     </div>
                   )}
@@ -661,11 +636,7 @@ export function UserProfilePage({
                   </div>
                   <div className="field">
                     <label className="label">Date format</label>
-                    <select
-                      className="input"
-                      value={prefs.dateFormat}
-                      onChange={e => setPrefs(p => ({ ...p, dateFormat: e.target.value as UserDateFormat }))}
-                    >
+                    <select className="input" value={prefs.dateFormat} onChange={e => setPrefs(p => ({ ...p, dateFormat: e.target.value as UserDateFormat }))}>
                       {USER_DATE_FORMATS.map(fmt => (
                         <option key={fmt} value={fmt}>
                           {fmt}
@@ -706,11 +677,7 @@ export function UserProfilePage({
                       ['showActivity', 'Workspace Activity Feed', 'Real-time team and CRM timeline updates'],
                     ] as const
                   ).map(([key, label, desc]) => (
-                    <label
-                      key={key}
-                      className="panel row"
-                      style={{ padding: '10px 12px', gap: 10, cursor: 'pointer', alignItems: 'flex-start' }}
-                    >
+                    <label key={key} className="panel row" style={{ padding: '10px 12px', gap: 10, cursor: 'pointer', alignItems: 'flex-start' }}>
                       <input
                         type="checkbox"
                         checked={prefs.dashboardWidgets[key]}

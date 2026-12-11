@@ -19,6 +19,11 @@ export const CAMPAIGN_AUDIENCE_SOURCES = ['customers', 'leads', 'customers_and_l
 export type CampaignAudienceSource = (typeof CAMPAIGN_AUDIENCE_SOURCES)[number];
 
 export const CAMPAIGN_MERGE_VARIABLES = ['first_name', 'name', 'company', 'email', 'workspace_name', 'unsubscribe_url'] as const;
+export const MAX_MANUAL_CAMPAIGN_EMAILS = 500;
+
+export function hasCampaignContent(html: string, text = ''): boolean {
+  return Boolean(text.trim() || html.replace(/<[^>]+>|&nbsp;|&#160;|&#xA0;/gi, '').trim() || /<img\s+[^>]*\bsrc\s*=/i.test(html));
+}
 
 export const campaignAudienceSchema = z.object({
   source: z.enum(CAMPAIGN_AUDIENCE_SOURCES).default('customers'),
@@ -30,7 +35,7 @@ export const campaignAudienceSchema = z.object({
   onlyEmailOptIn: z.boolean().default(true),
   leadStageIds: z.array(z.string().uuid()).default([]),
   leadStatuses: z.array(z.enum(['open', 'won', 'lost'])).default(['open']),
-  manualEmails: z.array(z.string().trim().email('Invalid manual recipient email')).max(500).default([]),
+  manualEmails: z.array(z.string().trim().email('Invalid manual recipient email')).max(MAX_MANUAL_CAMPAIGN_EMAILS).default([]),
 });
 export type CampaignAudienceFilterDto = z.infer<typeof campaignAudienceSchema>;
 
@@ -172,7 +177,14 @@ export const createCampaignSchema = z.object({
 });
 export const updateCampaignSchema = partialSchema(createCampaignSchema);
 
-export const scheduleCampaignSchema = z.object({
+export const dispatchCampaignSchema = z.object({
+  reviewToken: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+});
+
+export const scheduleCampaignSchema = dispatchCampaignSchema.extend({
   scheduledAt: z.string().datetime('Valid ISO-8601 datetime required'),
 });
 
@@ -186,6 +198,13 @@ export const previewCampaignSchema = z.object({
   bodyHtml: z.string().max(150_000).optional(),
   layoutStyle: z.enum(CAMPAIGN_LAYOUT_STYLES).optional(),
   senderProfileId: z.string().uuid().nullable().optional(),
+  sampleRecipient: z
+    .object({
+      name: z.string().max(220),
+      companyName: z.string().max(220),
+      email: z.string().trim().email(),
+    })
+    .optional(),
 });
 
 export const addUnsubscribeSchema = z.object({
@@ -272,6 +291,7 @@ export interface CampaignAudiencePreviewDto {
   suppressedCount: number;
   optedOutCount: number;
   deliverableCount: number;
+  reviewToken: string;
   sample: CampaignAudienceRecipientPreview[];
 }
 

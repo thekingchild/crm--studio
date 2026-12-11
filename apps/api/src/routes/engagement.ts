@@ -157,7 +157,7 @@ export function createEngagementRoutes(
     return c.json({ ok: true });
   });
 
-  router.post('/proposals/:id/send', requirePermission('proposals:write'), async c => {
+  router.post('/proposals/:id/send', requirePermission('proposals:send'), async c => {
     const auth = c.get('auth');
     const proposal = await store.sendProposal(auth.workspace.id, c.req.param('id'), auth.user.id);
     if (!proposal) return c.json({ error: 'Proposal not found' }, 404);
@@ -341,7 +341,7 @@ export function createEngagementRoutes(
     return c.json({ ok: true });
   });
 
-  router.post('/contracts/:id/send', requirePermission('contracts:write'), async c => {
+  router.post('/contracts/:id/send', requirePermission('contracts:send'), async c => {
     const auth = c.get('auth');
     const contract = await store.sendContract(auth.workspace.id, c.req.param('id'), auth.user.id);
     if (!contract) return c.json({ error: 'Contract not found' }, 404);

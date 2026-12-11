@@ -13,7 +13,7 @@ export interface RealtimeUpdateEvent {
 }
 
 const CHANNEL_QUERY_PREFIXES: Record<RealtimeUpdateEvent['channel'], ReadonlyArray<readonly string[]>> = {
-  pm: [queryKeys.workspace.bootstrap, queryKeys.workspace.taskComments()],
+  pm: [queryKeys.workspace.bootstrap, queryKeys.workspace.taskComments(), queryKeys.notifications.all],
   crm: [
     queryKeys.crm.customers,
     queryKeys.crm.customer360(),
@@ -22,15 +22,10 @@ const CHANNEL_QUERY_PREFIXES: Record<RealtimeUpdateEvent['channel'], ReadonlyArr
     queryKeys.crm.timeEntries,
     queryKeys.crm.projectFinancials,
   ],
-  billing: [queryKeys.billing.all, queryKeys.crm.customer360(), queryKeys.crm.projectFinancials, queryKeys.reports.all],
-  payments: [queryKeys.payments.all, queryKeys.billing.all, queryKeys.crm.customer360(), queryKeys.reports.all],
-  engagement: [
-    queryKeys.engagement.proposals,
-    queryKeys.engagement.contracts,
-    queryKeys.engagement.projectDiscussions,
-    queryKeys.crm.customer360(),
-  ],
-  helpdesk: [queryKeys.helpdesk.all, queryKeys.helpdesk.staffTickets, queryKeys.helpdesk.kb],
+  billing: [queryKeys.billing.all, queryKeys.crm.customer360(), queryKeys.crm.projectFinancials, queryKeys.reports.all, queryKeys.notifications.all],
+  payments: [queryKeys.payments.all, queryKeys.billing.all, queryKeys.crm.customer360(), queryKeys.reports.all, queryKeys.notifications.all],
+  engagement: [queryKeys.engagement.proposals, queryKeys.engagement.contracts, queryKeys.engagement.projectDiscussions, queryKeys.crm.customer360()],
+  helpdesk: [queryKeys.helpdesk.all, queryKeys.helpdesk.staffTickets, queryKeys.helpdesk.kb, queryKeys.notifications.all],
   notifications: [queryKeys.workspace.bootstrap, queryKeys.notifications.all],
   files: [queryKeys.files.all, queryKeys.workspace.bootstrap],
 };
@@ -59,6 +54,8 @@ export function useRealtimeSync(enabled: boolean): { connected: boolean; lastEve
       // On reconnect after a drop, refresh active queries so missed events are reconciled
       if (hasConnectedOnce) {
         void qc.invalidateQueries({ queryKey: queryKeys.workspace.bootstrap });
+        void qc.invalidateQueries({ queryKey: queryKeys.helpdesk.all });
+        void qc.invalidateQueries({ queryKey: queryKeys.notifications.all });
       }
       hasConnectedOnce = true;
     };

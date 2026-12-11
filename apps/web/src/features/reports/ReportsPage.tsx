@@ -1,29 +1,42 @@
 import { useQuery } from '@tanstack/react-query';
 import { BarChart3, Clock, Download, Eye, FileDown, FolderKanban, Percent, Receipt, TrendingUp, Wallet } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   formatMoney,
+  REPORT_LEDGER_METRICS,
+  REPORT_SOURCE_PERMISSIONS,
   type ArAgingReportDto,
   type IncomeVsExpensesReportDto,
   type ProjectProfitabilityReportDto,
   type RevenueMrrReportDto,
   type SalesPipelineReportDto,
   type TaxSummaryReportDto,
+  type ReportType,
   type TimesheetUtilizationReportDto,
 } from '@crm-studio/shared';
 import { DatePicker } from '../../components/DatePicker.js';
 import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { apiFetch } from '../../lib/api.js';
+import { useAuth } from '../auth/AuthContext.js';
+import { ReportLedgerModal, type ReportLedgerSelection } from './ReportLedgerModal.js';
 
 type ReportTab = 'revenue-mrr' | 'ar-aging' | 'tax-summary' | 'income-expenses' | 'project-profitability' | 'timesheet-utilization' | 'sales-pipeline';
 
-function KpiCard({ label, value, hint }: { label: string; value: string; hint?: string }) {
+function KpiCard({ label, value, hint, onOpen }: { label: string; value: string; hint?: ReactNode; onOpen?: () => void }) {
   return (
     <div className="panel" style={{ padding: 14 }}>
       <div className="faint" style={{ fontSize: 11.5, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
         {label}
       </div>
-      <div style={{ fontSize: 21, fontWeight: 700, marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>{value}</div>
+      <div style={{ fontSize: 21, fontWeight: 700, marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>
+        {onOpen ? (
+          <button type="button" className="report-source-link" aria-label={`View source records for ${label} (${value})`} onClick={onOpen}>
+            {value}
+          </button>
+        ) : (
+          value
+        )}
+      </div>
       {hint && (
         <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
           {hint}
@@ -34,6 +47,7 @@ function KpiCard({ label, value, hint }: { label: string; value: string; hint?: 
 }
 
 export function ReportsPage() {
+  const { can } = useAuth();
   const today = new Date().toISOString().slice(0, 10);
   const yearStart = `${today.slice(0, 4)}-01-01`;
 
@@ -42,6 +56,7 @@ export function ReportsPage() {
   const [to, setTo] = useState(today);
   const [asOfDate, setAsOfDate] = useState(today);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [ledgerSelection, setLedgerSelection] = useState<ReportLedgerSelection | null>(null);
 
   const qs = tab === 'ar-aging' ? `asOfDate=${encodeURIComponent(asOfDate)}` : `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
 
@@ -84,13 +99,31 @@ export function ReportsPage() {
   const csvHref = `/api/v1/reports/${tab}/export.csv?${qs}`;
   const htmlHref = `/api/v1/reports/${tab}/export.html?${qs}`;
   const pdfHref = `/api/v1/reports/${tab}/export.pdf?${qs}`;
+  const reportType = tab.replaceAll('-', '_') as ReportType;
+
+  function openFigure(metric: string, label: string, group?: string) {
+    const definition = REPORT_LEDGER_METRICS[reportType][metric];
+    if (!definition?.sources.every(source => can(REPORT_SOURCE_PERMISSIONS[source]))) return undefined;
+    return () => setLedgerSelection({ metric, label, group });
+  }
+
+  function figure(label: string, value: string, metric: string, group?: string) {
+    const open = openFigure(metric, label, group);
+    return open ? (
+      <button type="button" className="report-source-link" onClick={open} aria-label={`View source records for ${label} (${value})`}>
+        {value}
+      </button>
+    ) : (
+      value
+    );
+  }
 
   return (
     <div className="page">
       <div className="ph">
         <div>
           <h1>Reports &amp; Analytics</h1>
-          <p>Live ledger-reconciled Financial, CRM, and Productivity dashboards with CSV &amp; PDF exports.</p>
+          <p>Open a report figure to see the records and amounts behind it.</p>
         </div>
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
           {tab === 'ar-aging' ? (
@@ -145,20 +178,28 @@ export function ReportsPage() {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
                   <KpiCard
                     label="Net Collected"
+                    onOpen={openFigure('collected', 'Net Collected')}
                     value={formatMoney(r.totals.netCollectedMinor, r.currency)}
-                    hint={`Refunds: ${formatMoney(r.totals.refundedMinor, r.currency)}`}
+                    hint={<>Refunds {figure('Refunds', formatMoney(r.totals.refundedMinor, r.currency), 'refunds')}</>}
                   />
                   <KpiCard
                     label="Total Invoiced"
+                    onOpen={openFigure('invoiced', 'Total Invoiced')}
                     value={formatMoney(r.totals.invoicedMinor, r.currency)}
                     hint={`${r.totals.invoicesIssuedCount} issued invoices`}
                   />
                   <KpiCard
                     label="Active MRR"
+                    onOpen={openFigure('mrr', 'Active MRR')}
                     value={formatMoney(r.totals.mrrMinor, r.currency)}
                     hint={`${r.totals.activeRecurringCount} recurring schedules`}
                   />
-                  <KpiCard label="Projected ARR" value={formatMoney(r.totals.arrMinor, r.currency)} hint="Annualized recurring run-rate" />
+                  <KpiCard
+                    label="Projected ARR"
+                    onOpen={openFigure('arr', 'Projected ARR')}
+                    value={formatMoney(r.totals.arrMinor, r.currency)}
+                    hint="Annualized recurring run-rate"
+                  />
                 </div>
 
                 <div className="panel" style={{ padding: 16 }}>
@@ -172,8 +213,12 @@ export function ReportsPage() {
                           <div className="row" style={{ fontSize: 12.5 }}>
                             <strong>{m.month}</strong>
                             <span className="sp" />
-                            <span className="muted">Invoiced: {formatMoney(m.invoicedMinor, r.currency)}</span>
-                            <span style={{ marginLeft: 12, fontWeight: 600 }}>Collected: {formatMoney(m.netCollectedMinor, r.currency)}</span>
+                            <span className="muted">
+                              Invoiced: {figure(`Invoiced in ${m.month}`, formatMoney(m.invoicedMinor, r.currency), 'invoiced', `month:${m.month}`)}
+                            </span>
+                            <span style={{ marginLeft: 12, fontWeight: 600 }}>
+                              Collected: {figure(`Net collected in ${m.month}`, formatMoney(m.netCollectedMinor, r.currency), 'collected', `month:${m.month}`)}
+                            </span>
                           </div>
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                             <div style={{ height: 7, borderRadius: 4, background: 'var(--surface-2)', overflow: 'hidden' }}>
@@ -214,7 +259,9 @@ export function ReportsPage() {
                             {rec.frequency} (×{rec.intervalCount})
                           </td>
                           <td style={{ textAlign: 'right' }}>{formatMoney(rec.cycleAmountMinor, rec.currency)}</td>
-                          <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>{formatMoney(rec.mrrMinor, rec.currency)}</td>
+                          <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>
+                            {figure(`MRR for ${rec.title}`, formatMoney(rec.reportMrrMinor, r.currency), 'mrr', `schedule:${rec.id}`)}
+                          </td>
                         </tr>
                       ))}
                       {r.recurringBreakdown.length === 0 && (
@@ -240,12 +287,32 @@ export function ReportsPage() {
             return (
               <>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12 }}>
-                  <KpiCard label="Total Open AR" value={formatMoney(r.totals.totalOutstandingMinor, r.currency)} />
-                  <KpiCard label="Current" value={formatMoney(r.totals.currentMinor, r.currency)} />
-                  <KpiCard label="1–30 Days" value={formatMoney(r.totals.days1To30Minor, r.currency)} />
-                  <KpiCard label="31–60 Days" value={formatMoney(r.totals.days31To60Minor, r.currency)} />
-                  <KpiCard label="61–90 Days" value={formatMoney(r.totals.days61To90Minor, r.currency)} />
-                  <KpiCard label="90+ Days" value={formatMoney(r.totals.days90PlusMinor, r.currency)} />
+                  <KpiCard
+                    label="Total Open AR"
+                    onOpen={openFigure('balance', 'Total Open AR')}
+                    value={formatMoney(r.totals.totalOutstandingMinor, r.currency)}
+                  />
+                  <KpiCard label="Current" onOpen={openFigure('balance', 'Current', 'bucket:current')} value={formatMoney(r.totals.currentMinor, r.currency)} />
+                  <KpiCard
+                    label="1–30 Days"
+                    onOpen={openFigure('balance', '1–30 Days', 'bucket:1_30')}
+                    value={formatMoney(r.totals.days1To30Minor, r.currency)}
+                  />
+                  <KpiCard
+                    label="31–60 Days"
+                    onOpen={openFigure('balance', '31–60 Days', 'bucket:31_60')}
+                    value={formatMoney(r.totals.days31To60Minor, r.currency)}
+                  />
+                  <KpiCard
+                    label="61–90 Days"
+                    onOpen={openFigure('balance', '61–90 Days', 'bucket:61_90')}
+                    value={formatMoney(r.totals.days61To90Minor, r.currency)}
+                  />
+                  <KpiCard
+                    label="90+ Days"
+                    onOpen={openFigure('balance', '90+ Days', 'bucket:90_plus')}
+                    value={formatMoney(r.totals.days90PlusMinor, r.currency)}
+                  />
                 </div>
 
                 <div className="panel" style={{ overflowX: 'auto' }}>
@@ -270,12 +337,54 @@ export function ReportsPage() {
                           <td style={{ paddingLeft: 14, fontWeight: 500 }}>
                             {c.customerName} <span className="faint">({c.invoiceCount})</span>
                           </td>
-                          <td style={{ textAlign: 'right' }}>{formatMoney(c.currentMinor, r.currency)}</td>
-                          <td style={{ textAlign: 'right' }}>{formatMoney(c.days1To30Minor, r.currency)}</td>
-                          <td style={{ textAlign: 'right' }}>{formatMoney(c.days31To60Minor, r.currency)}</td>
-                          <td style={{ textAlign: 'right' }}>{formatMoney(c.days61To90Minor, r.currency)}</td>
-                          <td style={{ textAlign: 'right' }}>{formatMoney(c.days90PlusMinor, r.currency)}</td>
-                          <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>{formatMoney(c.totalOutstandingMinor, r.currency)}</td>
+                          <td style={{ textAlign: 'right' }}>
+                            {figure(
+                              `Current invoices for ${c.customerName}`,
+                              formatMoney(c.currentMinor, r.currency),
+                              'balance',
+                              `customer:${c.customerId}:current`,
+                            )}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {figure(
+                              `Invoices 1–30 days past due for ${c.customerName}`,
+                              formatMoney(c.days1To30Minor, r.currency),
+                              'balance',
+                              `customer:${c.customerId}:1_30`,
+                            )}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {figure(
+                              `Invoices 31–60 days past due for ${c.customerName}`,
+                              formatMoney(c.days31To60Minor, r.currency),
+                              'balance',
+                              `customer:${c.customerId}:31_60`,
+                            )}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {figure(
+                              `Invoices 61–90 days past due for ${c.customerName}`,
+                              formatMoney(c.days61To90Minor, r.currency),
+                              'balance',
+                              `customer:${c.customerId}:61_90`,
+                            )}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {figure(
+                              `Invoices over 90 days past due for ${c.customerName}`,
+                              formatMoney(c.days90PlusMinor, r.currency),
+                              'balance',
+                              `customer:${c.customerId}:90_plus`,
+                            )}
+                          </td>
+                          <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>
+                            {figure(
+                              `Outstanding invoices for ${c.customerName}`,
+                              formatMoney(c.totalOutstandingMinor, r.currency),
+                              'balance',
+                              `customer:${c.customerId}`,
+                            )}
+                          </td>
                         </tr>
                       ))}
                       {r.byCustomer.length === 0 && (
@@ -301,10 +410,27 @@ export function ReportsPage() {
             return (
               <>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
-                  <KpiCard label="Taxable Sales" value={formatMoney(r.totals.taxableSalesMinor, r.currency)} hint={`${r.totals.invoiceCount} invoices`} />
-                  <KpiCard label="Standard / VAT Tax" value={formatMoney(r.totals.standardTaxMinor, r.currency)} />
-                  <KpiCard label="Withholding Tax (WHT)" value={formatMoney(r.totals.withholdingTaxMinor, r.currency)} />
-                  <KpiCard label="Net Tax Liability" value={formatMoney(r.totals.netTaxMinor, r.currency)} />
+                  <KpiCard
+                    label="Taxable Sales"
+                    onOpen={openFigure('taxable', 'Taxable Sales')}
+                    value={formatMoney(r.totals.taxableSalesMinor, r.currency)}
+                    hint={`${r.totals.invoiceCount} invoices`}
+                  />
+                  <KpiCard
+                    label="Standard / VAT Tax"
+                    onOpen={openFigure('vat', 'Standard / VAT Tax')}
+                    value={formatMoney(r.totals.standardTaxMinor, r.currency)}
+                  />
+                  <KpiCard
+                    label="Withholding Tax (WHT)"
+                    onOpen={openFigure('withholding', 'Withholding Tax (WHT)')}
+                    value={formatMoney(r.totals.withholdingTaxMinor, r.currency)}
+                  />
+                  <KpiCard
+                    label="Net Tax Liability"
+                    onOpen={openFigure('liability', 'Net Tax Liability')}
+                    value={formatMoney(r.totals.netTaxMinor, r.currency)}
+                  />
                 </div>
                 <div className="panel" style={{ overflowX: 'auto' }}>
                   <table className="perm-t" style={{ minWidth: 640 }}>
@@ -327,8 +453,12 @@ export function ReportsPage() {
                             <span className="badge">{t.taxType}</span>
                           </td>
                           <td style={{ textAlign: 'right' }}>{(t.rateBps / 100).toFixed(2)}%</td>
-                          <td style={{ textAlign: 'right' }}>{formatMoney(t.taxableMinor, r.currency)}</td>
-                          <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>{formatMoney(t.taxAmountMinor, r.currency)}</td>
+                          <td style={{ textAlign: 'right' }}>
+                            {figure(`Taxable base for ${t.name}`, formatMoney(t.taxableMinor, r.currency), 'rate_base', `rate:${t.taxRateId}`)}
+                          </td>
+                          <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>
+                            {figure(`Tax amount for ${t.name}`, formatMoney(t.taxAmountMinor, r.currency), 'rate', `rate:${t.taxRateId}`)}
+                          </td>
                         </tr>
                       ))}
                       {r.byTaxRate.length === 0 && (
@@ -354,14 +484,19 @@ export function ReportsPage() {
             return (
               <>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
-                  <KpiCard label="Collected Income" value={formatMoney(r.totals.incomeMinor, r.currency)} />
+                  <KpiCard label="Collected Income" onOpen={openFigure('income', 'Collected Income')} value={formatMoney(r.totals.incomeMinor, r.currency)} />
                   <KpiCard
                     label="Total Expenses"
+                    onOpen={openFigure('expenses', 'Total Expenses')}
                     value={formatMoney(r.totals.expensesMinor, r.currency)}
-                    hint={`Billable: ${formatMoney(r.totals.billableExpensesMinor, r.currency)}`}
+                    hint={<>Billable {figure('Billable expenses', formatMoney(r.totals.billableExpensesMinor, r.currency), 'billable_expenses')}</>}
                   />
-                  <KpiCard label="Net Profit (P&L)" value={formatMoney(r.totals.netProfitMinor, r.currency)} />
-                  <KpiCard label="Profit Margin" value={`${r.totals.profitMarginPct}%`} />
+                  <KpiCard
+                    label="Net Profit (P&L)"
+                    onOpen={openFigure('profit', 'Net Profit (P&L)')}
+                    value={formatMoney(r.totals.netProfitMinor, r.currency)}
+                  />
+                  <KpiCard label="Profit Margin" onOpen={openFigure('margin', 'Profit Margin')} value={`${r.totals.profitMarginPct}%`} />
                 </div>
                 <div className="grid2" style={{ gap: 14, alignItems: 'start' }}>
                   <div className="panel" style={{ overflowX: 'auto' }}>
@@ -381,9 +516,15 @@ export function ReportsPage() {
                         {r.monthlySeries.map(m => (
                           <tr key={m.month}>
                             <td style={{ paddingLeft: 14, fontWeight: 500 }}>{m.month}</td>
-                            <td style={{ textAlign: 'right' }}>{formatMoney(m.incomeMinor, r.currency)}</td>
-                            <td style={{ textAlign: 'right' }}>{formatMoney(m.expensesMinor, r.currency)}</td>
-                            <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>{formatMoney(m.netProfitMinor, r.currency)}</td>
+                            <td style={{ textAlign: 'right' }}>
+                              {figure(`Income in ${m.month}`, formatMoney(m.incomeMinor, r.currency), 'income', `month:${m.month}`)}
+                            </td>
+                            <td style={{ textAlign: 'right' }}>
+                              {figure(`Expenses in ${m.month}`, formatMoney(m.expensesMinor, r.currency), 'expenses', `month:${m.month}`)}
+                            </td>
+                            <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>
+                              {figure(`Net profit in ${m.month}`, formatMoney(m.netProfitMinor, r.currency), 'profit', `month:${m.month}`)}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -407,7 +548,14 @@ export function ReportsPage() {
                           <tr key={c.categoryName}>
                             <td style={{ paddingLeft: 14 }}>{c.categoryName}</td>
                             <td style={{ textAlign: 'right' }}>{c.count}</td>
-                            <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>{formatMoney(c.totalMinor, r.currency)}</td>
+                            <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>
+                              {figure(
+                                `Expenses in ${c.categoryName}`,
+                                formatMoney(c.totalMinor, r.currency),
+                                'expenses',
+                                `category:${c.categoryId || 'uncategorized'}`,
+                              )}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -427,13 +575,22 @@ export function ReportsPage() {
             return (
               <>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
-                  <KpiCard label="Project Invoiced" value={formatMoney(r.totals.invoicedMinor, r.currency)} />
-                  <KpiCard label="Collected" value={formatMoney(r.totals.collectedMinor, r.currency)} />
-                  <KpiCard label="Project Expenses" value={formatMoney(r.totals.expensesMinor, r.currency)} />
+                  <KpiCard
+                    label="Project Invoiced"
+                    onOpen={openFigure('invoiced', 'Project Invoiced')}
+                    value={formatMoney(r.totals.invoicedMinor, r.currency)}
+                  />
+                  <KpiCard label="Collected" onOpen={openFigure('collected', 'Collected')} value={formatMoney(r.totals.collectedMinor, r.currency)} />
+                  <KpiCard
+                    label="Project Expenses"
+                    onOpen={openFigure('expenses', 'Project Expenses')}
+                    value={formatMoney(r.totals.expensesMinor, r.currency)}
+                  />
                   <KpiCard
                     label="Total Logged Hours"
+                    onOpen={openFigure('hours', 'Total Logged Hours')}
                     value={`${r.totals.totalHours}h`}
-                    hint={`Labor value: ${formatMoney(r.totals.laborValueMinor, r.currency)}`}
+                    hint={<>Labor value {figure('Labor value', formatMoney(r.totals.laborValueMinor, r.currency), 'labor')}</>}
                   />
                 </div>
                 <div className="panel" style={{ overflowX: 'auto' }}>
@@ -457,12 +614,24 @@ export function ReportsPage() {
                             <code>{p.projectKey}</code> {p.projectName}
                           </td>
                           <td>{p.customerName}</td>
-                          <td style={{ textAlign: 'right' }}>{formatMoney(p.invoicedMinor, r.currency)}</td>
-                          <td style={{ textAlign: 'right' }}>{formatMoney(p.collectedMinor, r.currency)}</td>
-                          <td style={{ textAlign: 'right' }}>{p.billableHours}h</td>
-                          <td style={{ textAlign: 'right' }}>{formatMoney(p.expensesMinor, r.currency)}</td>
-                          <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(p.netProfitMinor, r.currency)}</td>
-                          <td style={{ textAlign: 'right', paddingRight: 14 }}>{p.marginPct}%</td>
+                          <td style={{ textAlign: 'right' }}>
+                            {figure(`Invoiced for ${p.projectName}`, formatMoney(p.invoicedMinor, r.currency), 'invoiced', `project:${p.projectId}`)}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {figure(`Collected for ${p.projectName}`, formatMoney(p.collectedMinor, r.currency), 'collected', `project:${p.projectId}`)}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {figure(`Billable hours for ${p.projectName}`, `${p.billableHours}h`, 'billable_hours', `project:${p.projectId}`)}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {figure(`Expenses for ${p.projectName}`, formatMoney(p.expensesMinor, r.currency), 'expenses', `project:${p.projectId}`)}
+                          </td>
+                          <td style={{ textAlign: 'right', fontWeight: 600 }}>
+                            {figure(`Net profit for ${p.projectName}`, formatMoney(p.netProfitMinor, r.currency), 'profit', `project:${p.projectId}`)}
+                          </td>
+                          <td style={{ textAlign: 'right', paddingRight: 14 }}>
+                            {figure(`Margin for ${p.projectName}`, `${p.marginPct}%`, 'margin', `project:${p.projectId}`)}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -481,10 +650,19 @@ export function ReportsPage() {
             return (
               <>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
-                  <KpiCard label="Total Hours" value={`${r.totals.totalHours}h`} />
-                  <KpiCard label="Billable Hours" value={`${r.totals.billableHours}h`} hint={`Unbilled: ${r.totals.unbilledHours}h`} />
-                  <KpiCard label="Team Utilization" value={`${r.totals.utilizationPct}%`} />
-                  <KpiCard label="Billable Value" value={formatMoney(r.totals.billableValueMinor, r.currency)} />
+                  <KpiCard label="Total Hours" onOpen={openFigure('hours', 'Total Hours')} value={`${r.totals.totalHours}h`} />
+                  <KpiCard
+                    label="Billable Hours"
+                    onOpen={openFigure('billable_hours', 'Billable Hours')}
+                    value={`${r.totals.billableHours}h`}
+                    hint={<>Unbilled {figure('Unbilled hours', `${r.totals.unbilledHours}h`, 'unbilled_hours')}</>}
+                  />
+                  <KpiCard label="Team Utilization" onOpen={openFigure('utilization', 'Team Utilization')} value={`${r.totals.utilizationPct}%`} />
+                  <KpiCard
+                    label="Billable Value"
+                    onOpen={openFigure('billable_value', 'Billable Value')}
+                    value={formatMoney(r.totals.billableValueMinor, r.currency)}
+                  />
                 </div>
                 <div className="panel" style={{ overflowX: 'auto' }}>
                   <table className="perm-t" style={{ minWidth: 680 }}>
@@ -504,11 +682,24 @@ export function ReportsPage() {
                           <td style={{ paddingLeft: 14, fontWeight: 500 }}>
                             {m.memberName} {m.memberTitle && <span className="faint">· {m.memberTitle}</span>}
                           </td>
-                          <td style={{ textAlign: 'right' }}>{m.totalHours}h</td>
-                          <td style={{ textAlign: 'right' }}>{m.billableHours}h</td>
-                          <td style={{ textAlign: 'right' }}>{m.nonBillableHours}h</td>
-                          <td style={{ textAlign: 'right', fontWeight: 600 }}>{m.utilizationPct}%</td>
-                          <td style={{ textAlign: 'right', paddingRight: 14 }}>{formatMoney(m.billableValueMinor, r.currency)}</td>
+                          <td style={{ textAlign: 'right' }}>{figure(`Hours for ${m.memberName}`, `${m.totalHours}h`, 'hours', `member:${m.userId}`)}</td>
+                          <td style={{ textAlign: 'right' }}>
+                            {figure(`Billable hours for ${m.memberName}`, `${m.billableHours}h`, 'billable_hours', `member:${m.userId}`)}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            {figure(`Non-billable hours for ${m.memberName}`, `${m.nonBillableHours}h`, 'non_billable_hours', `member:${m.userId}`)}
+                          </td>
+                          <td style={{ textAlign: 'right', fontWeight: 600 }}>
+                            {figure(`Utilization for ${m.memberName}`, `${m.utilizationPct}%`, 'utilization', `member:${m.userId}`)}
+                          </td>
+                          <td style={{ textAlign: 'right', paddingRight: 14 }}>
+                            {figure(
+                              `Billable value for ${m.memberName}`,
+                              formatMoney(m.billableValueMinor, r.currency),
+                              'billable_value',
+                              `member:${m.userId}`,
+                            )}
+                          </td>
                         </tr>
                       ))}
                       {r.byMember.length === 0 && (
@@ -534,17 +725,30 @@ export function ReportsPage() {
             return (
               <>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
-                  <KpiCard label="Total Leads" value={String(r.totals.totalLeads)} hint={`Won: ${r.totals.wonLeads} · Converted: ${r.totals.convertedLeads}`} />
-                  <KpiCard label="Conversion Rate" value={`${r.totals.conversionRatePct}%`} />
+                  <KpiCard
+                    label="Total Leads"
+                    onOpen={openFigure('leads', 'Total Leads')}
+                    value={String(r.totals.totalLeads)}
+                    hint={`Won: ${r.totals.wonLeads} · Converted: ${r.totals.convertedLeads}`}
+                  />
+                  <KpiCard label="Conversion Rate" onOpen={openFigure('conversion', 'Conversion Rate')} value={`${r.totals.conversionRatePct}%`} />
                   <KpiCard
                     label="Pipeline Value"
+                    onOpen={openFigure('pipeline', 'Pipeline Value')}
                     value={formatMoney(r.totals.totalPipelineValueMinor, r.currency)}
-                    hint={`Weighted: ${formatMoney(r.totals.weightedPipelineValueMinor, r.currency)}`}
+                    hint={<>Weighted {figure('Weighted pipeline value', formatMoney(r.totals.weightedPipelineValueMinor, r.currency), 'weighted')}</>}
                   />
                   <KpiCard
-                    label="Proposals & Estimates"
-                    value={`${r.totals.proposalsAccepted}/${r.totals.proposalsSent} · ${r.totals.estimatesAccepted}/${r.totals.estimatesSent}`}
-                    hint="Accepted / Sent"
+                    label="Proposals sent"
+                    value={String(r.totals.proposalsSent)}
+                    onOpen={openFigure('proposals', 'Proposals sent')}
+                    hint={<>Accepted {figure('Accepted proposals', String(r.totals.proposalsAccepted), 'proposals', 'accepted')}</>}
+                  />
+                  <KpiCard
+                    label="Estimates sent"
+                    value={String(r.totals.estimatesSent)}
+                    onOpen={openFigure('estimates', 'Estimates sent')}
+                    hint={<>Accepted {figure('Accepted estimates', String(r.totals.estimatesAccepted), 'estimates', 'accepted')}</>}
                   />
                 </div>
                 <div className="grid2" style={{ gap: 14, alignItems: 'start' }}>
@@ -567,9 +771,13 @@ export function ReportsPage() {
                             <td style={{ paddingLeft: 14, fontWeight: 500 }}>
                               {s.stageName} ({s.probability}%)
                             </td>
-                            <td style={{ textAlign: 'right' }}>{s.leadCount}</td>
-                            <td style={{ textAlign: 'right' }}>{formatMoney(s.valueMinor, r.currency)}</td>
-                            <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>{formatMoney(s.weightedValueMinor, r.currency)}</td>
+                            <td style={{ textAlign: 'right' }}>{figure(`Leads in ${s.stageName}`, String(s.leadCount), 'leads', `stage:${s.stageId}`)}</td>
+                            <td style={{ textAlign: 'right' }}>
+                              {figure(`Value in ${s.stageName}`, formatMoney(s.valueMinor, r.currency), 'pipeline', `stage:${s.stageId}`)}
+                            </td>
+                            <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>
+                              {figure(`Weighted value in ${s.stageName}`, formatMoney(s.weightedValueMinor, r.currency), 'weighted', `stage:${s.stageId}`)}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -592,9 +800,15 @@ export function ReportsPage() {
                         {r.bySource.map(s => (
                           <tr key={s.sourceName}>
                             <td style={{ paddingLeft: 14, fontWeight: 500 }}>{s.sourceName}</td>
-                            <td style={{ textAlign: 'right' }}>{s.leadCount}</td>
-                            <td style={{ textAlign: 'right' }}>{s.conversionRatePct}%</td>
-                            <td style={{ textAlign: 'right', paddingRight: 14 }}>{formatMoney(s.valueMinor, r.currency)}</td>
+                            <td style={{ textAlign: 'right' }}>
+                              {figure(`Leads from ${s.sourceName}`, String(s.leadCount), 'leads', `source:${s.sourceName}`)}
+                            </td>
+                            <td style={{ textAlign: 'right' }}>
+                              {figure(`Conversion for ${s.sourceName}`, `${s.conversionRatePct}%`, 'conversion', `source:${s.sourceName}`)}
+                            </td>
+                            <td style={{ textAlign: 'right', paddingRight: 14 }}>
+                              {figure(`Value from ${s.sourceName}`, formatMoney(s.valueMinor, r.currency), 'pipeline', `source:${s.sourceName}`)}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -607,6 +821,15 @@ export function ReportsPage() {
         </div>
       )}
 
+      {ledgerSelection && (
+        <ReportLedgerModal
+          report={tab}
+          filters={qs}
+          selection={ledgerSelection}
+          onClose={() => setLedgerSelection(null)}
+          canReadInvoices={can('invoices:read')}
+        />
+      )}
       <DocumentPreviewModal
         open={previewOpen}
         title={`Report Preview — ${tab.replaceAll('-', ' ').toUpperCase()}`}

@@ -1,4 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { EMAIL_TICKET_CREATED_EVENT_PREFIX } from '@crm-studio/shared';
 import type { WebhookDeliveryDto, WebhookEventType } from '@crm-studio/shared';
 import { assertSafeOutboundUrl } from '../lib/ssrf.js';
 import type { PlatformStore, WebhookEndpointWithSecret } from './platform-store.js';
@@ -96,6 +97,9 @@ export class WebhookDispatcher {
   async retryDelivery(workspaceId: string, deliveryId: string): Promise<WebhookDeliveryDto | null> {
     const delivery = await this.store.getWebhookDelivery(workspaceId, deliveryId);
     if (!delivery) return null;
+    if (delivery.eventId.startsWith(EMAIL_TICKET_CREATED_EVENT_PREFIX)) {
+      return this.store.rescheduleExhaustedWebhookDelivery(workspaceId, deliveryId);
+    }
     const ep = await this.store.getWebhookEndpointWithSecret(workspaceId, delivery.endpointId);
     if (!ep) return null;
 

@@ -218,10 +218,7 @@ export class PdfService {
     return renderCustomerStatementHtml(input);
   }
 
-  async renderCustomerStatementPdf(
-    input: PdfCustomerStatementRenderInput,
-    filenameBase: string,
-  ): Promise<{ bytes: Uint8Array; filename: string }> {
+  async renderCustomerStatementPdf(input: PdfCustomerStatementRenderInput, filenameBase: string): Promise<{ bytes: Uint8Array; filename: string }> {
     const resolvedLogo = await this.resolveLogoForPdf(input.workspace.logoUrl);
     const html = this.renderCustomerStatementHtml({
       ...input,

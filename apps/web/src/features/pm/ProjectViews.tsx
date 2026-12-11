@@ -49,6 +49,8 @@ import { ProjectFilesTab } from './ProjectFilesTab.js';
 import { useEngagementMutations, useProjectDiscussions } from '../engagement/useEngagement.js';
 import type { ActiveModal } from './Modals.js';
 import { usePmMutations } from './useWorkspace.js';
+import { EMPTY_TASK_FILTERS, TaskFilters, filterTasks } from './TaskFilters.js';
+import { TimelineView } from './ProjectTimeline.js';
 
 export const PROJECT_TABS = [
   ['overview', 'Overview', LayoutDashboard],
@@ -394,88 +396,13 @@ export function CalendarView({ tasks, onOpenTask }: { tasks: PmTaskDto[]; onOpen
   );
 }
 
-export function TimelineView({ tasks, onOpenTask }: { tasks: PmTaskDto[]; onOpenTask: (id: string) => void }) {
-  const dated = tasks.filter(t => t.startDate || t.dueDate);
-  const startBase = new Date();
-  startBase.setUTCDate(startBase.getUTCDate() - 7);
-  const totalDays = 35;
-
-  function offsetPct(isoDate: string | null, fallbackDays: number): number {
-    if (!isoDate) return Math.max(0, Math.min(95, (fallbackDays / totalDays) * 100));
-    const diff = (new Date(isoDate + 'T00:00:00Z').getTime() - startBase.getTime()) / 86_400_000;
-    return Math.max(0, Math.min(95, (diff / totalDays) * 100));
-  }
-
-  return (
-    <div style={{ padding: '0 var(--gutter) 28px' }}>
-      <div className="panel">
-        <div className="panel-h">
-          <h2>5-Week Timeline</h2>
-          <span className="faint">{dated.length} scheduled tasks</span>
-        </div>
-        {dated.length === 0 ? (
-          <EmptyState icon={<ChartGantt size={20} />} title="No scheduled tasks" text="Add start or due dates to tasks to plot them on the timeline." />
-        ) : (
-          <div className="col">
-            {dated.map(t => {
-              const left = offsetPct(t.startDate ?? t.dueDate, 7);
-              const right = offsetPct(t.dueDate ?? t.startDate, 12);
-              const width = Math.max(8, right - left + 4);
-              return (
-                <div
-                  key={t.id}
-                  onClick={() => onOpenTask(t.id)}
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '240px 1fr',
-                    alignItems: 'center',
-                    padding: '10px 14px',
-                    borderBottom: '1px solid var(--divider)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <div className="row trunc" style={{ gap: 8, paddingRight: 12 }}>
-                    <StatusIcon status={t.status} size={13} />
-                    <span className="trunc" style={{ fontSize: 13 }}>
-                      {t.title}
-                    </span>
-                  </div>
-                  <div style={{ position: 'relative', height: 22, background: 'var(--surface-2)', borderRadius: 6 }}>
-                    <div
-                      style={{
-                        position: 'absolute',
-                        left: `${left}%`,
-                        width: `${Math.min(width, 100 - left)}%`,
-                        top: 2,
-                        bottom: 2,
-                        borderRadius: 4,
-                        background: 'var(--accent)',
-                        color: 'var(--on-accent)',
-                        fontSize: 11,
-                        padding: '0 6px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        overflow: 'hidden',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {t.key}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
+export { TimelineView } from './ProjectTimeline.js';
 
 export function ProjectDetailPage({
   project,
   tab,
   data,
+  initialTimeEntryId,
   onSelectTab,
   onOpenTask,
   onOpenModal,
@@ -483,6 +410,7 @@ export function ProjectDetailPage({
   project: PmProjectDto;
   tab: ProjectTab;
   data: WorkspaceBootstrapPayload;
+  initialTimeEntryId?: string;
   onSelectTab: (tab: ProjectTab) => void;
   onOpenTask: (id: string) => void;
   onOpenModal: (modal: ActiveModal) => void;
@@ -491,10 +419,19 @@ export function ProjectDetailPage({
   const engMut = useEngagementMutations();
   const discussionsQuery = useProjectDiscussions(project.id, tab === 'overview' && Boolean(project.customerId));
   const [discBody, setDiscBody] = useState('');
+  const [taskFilters, setTaskFilters] = useState(EMPTY_TASK_FILTERS);
+  const [selectedMilestoneId, setSelectedMilestoneId] = useState<string>();
+  const selectedMilestone = project.milestones.find(milestone => milestone.id === selectedMilestoneId);
   const portalVis = normalizeProjectPortalVisibility(project.portalVisibility);
   const memberMap = new Map(data.members.map(m => [m.id, m]));
   const projectTasks = data.tasks.filter(t => t.projectId === project.id && !t.isArchived);
   const doneCount = projectTasks.filter(t => t.status === 'done').length;
+  const visibleTasks = filterTasks(data.tasks, { ...taskFilters, project: project.id }, data.workspace.timezone);
+  const summaryFilters = [
+    { label: 'Overdue tasks', filter: { due: 'overdue' } },
+    { label: 'Blocked tasks', filter: { status: 'blocked' } },
+    { label: 'Due in 7 days', filter: { due: 'upcoming' } },
+  ];
   const pct = projectTasks.length ? Math.round((doneCount / projectTasks.length) * 100) : 0;
   const projectActivity = data.activity.filter(a => a.projectId === project.id);
 
@@ -561,6 +498,10 @@ export function ProjectDetailPage({
       </div>
 
       <div className="pbody" style={{ paddingTop: 14 }}>
+        {['board', 'list', 'table', 'calendar', 'timeline'].includes(tab) && (
+          <TaskFilters data={data} value={taskFilters} onChange={setTaskFilters} fixedProject />
+        )}
+
         {tab === 'overview' && (
           <div className="page" style={{ paddingTop: 8 }}>
             <div className="grid2">
@@ -578,6 +519,32 @@ export function ProjectDetailPage({
                         <ProgressBar value={pct} />
                       </div>
                       <strong>{pct}%</strong>
+                    </div>
+                    <div className="project-task-summary">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setTaskFilters({ ...EMPTY_TASK_FILTERS, status: 'done' });
+                          onSelectTab('list');
+                        }}
+                      >
+                        {doneCount}/{projectTasks.length} completed
+                      </button>
+                      {summaryFilters.map(({ label, filter }) => (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          key={label}
+                          onClick={() => {
+                            setTaskFilters({ ...EMPTY_TASK_FILTERS, ...filter });
+                            onSelectTab('list');
+                          }}
+                        >
+                          {filterTasks(data.tasks, { ...EMPTY_TASK_FILTERS, ...filter, project: project.id }, data.workspace.timezone).length}{' '}
+                          {label.toLowerCase()}
+                        </button>
+                      ))}
                     </div>
                     <div className="row" style={{ gap: 10 }}>
                       <span className="badge">Key: {project.key}</span>
@@ -598,7 +565,20 @@ export function ProjectDetailPage({
                     ) : (
                       project.milestones.map(ms => (
                         <div key={ms.id} className="row" style={{ gap: 10 }}>
-                          <strong>{ms.name}</strong>
+                          {ms.dueDate ? (
+                            <button
+                              type="button"
+                              className="link"
+                              onClick={() => {
+                                setSelectedMilestoneId(ms.id);
+                                onSelectTab('timeline');
+                              }}
+                            >
+                              {ms.name}
+                            </button>
+                          ) : (
+                            <span>{ms.name}</span>
+                          )}
                           <span className="sp" />
                           <DueBadge dueDate={ms.dueDate} done={Boolean(ms.completedAt)} />
                         </div>
@@ -700,7 +680,7 @@ export function ProjectDetailPage({
         )}
 
         {tab === 'board' &&
-          (projectTasks.length === 0 ? (
+          (visibleTasks.length === 0 ? (
             <EmptyState
               icon={<FolderKanban size={20} />}
               title="No tasks yet"
@@ -712,20 +692,30 @@ export function ProjectDetailPage({
               }
             />
           ) : (
-            <BoardView tasks={projectTasks} data={data} projectId={project.id} onOpenTask={onOpenTask} onOpenModal={onOpenModal} />
+            <BoardView tasks={visibleTasks} data={data} projectId={project.id} onOpenTask={onOpenTask} onOpenModal={onOpenModal} />
           ))}
 
         {tab === 'list' &&
-          (projectTasks.length === 0 ? (
-            <EmptyState icon={<List size={20} />} title="No tasks in this project" text="Add a task to track work here." />
+          (visibleTasks.length === 0 ? (
+            <EmptyState icon={<List size={20} />} title="No matching tasks" text="Clear filters or add a task to this project." />
           ) : (
-            <ListView tasks={projectTasks} data={data} onOpenTask={onOpenTask} />
+            <ListView tasks={visibleTasks} data={data} onOpenTask={onOpenTask} />
           ))}
 
-        {tab === 'table' && <TableView tasks={projectTasks} data={data} onOpenTask={onOpenTask} />}
-        {tab === 'calendar' && <CalendarView tasks={projectTasks} onOpenTask={onOpenTask} />}
-        {tab === 'timeline' && <TimelineView tasks={projectTasks} onOpenTask={onOpenTask} />}
-        {tab === 'timesheets' && <ProjectTimesheetsTab project={project} data={data} />}
+        {tab === 'table' && <TableView tasks={visibleTasks} data={data} onOpenTask={onOpenTask} />}
+        {tab === 'calendar' && <CalendarView tasks={visibleTasks} onOpenTask={onOpenTask} />}
+        {tab === 'timeline' && (
+          <TimelineView
+            key={`${project.id}:${selectedMilestoneId ?? ''}`}
+            tasks={visibleTasks}
+            relatedTasks={data.tasks}
+            milestones={project.milestones}
+            timezone={data.workspace.timezone}
+            selectedMilestone={selectedMilestone}
+            onOpenTask={onOpenTask}
+          />
+        )}
+        {tab === 'timesheets' && <ProjectTimesheetsTab project={project} data={data} initialEntryId={initialTimeEntryId} />}
         {tab === 'financials' && <ProjectFinancialsTab project={project} data={data} />}
 
         {tab === 'files' && <ProjectFilesTab projectId={project.id} />}

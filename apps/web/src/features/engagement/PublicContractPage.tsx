@@ -212,7 +212,11 @@ export function PublicContractPage({ token }: { token: string }) {
               <div>
                 {logoSrc && (
                   <div style={{ marginBottom: 10 }}>
-                    <img src={logoSrc} alt={workspace.name} style={{ maxHeight: 48, maxWidth: 190, width: 'auto', height: 'auto', objectFit: 'contain', display: 'block' }} />
+                    <img
+                      src={logoSrc}
+                      alt={workspace.name}
+                      style={{ maxHeight: 48, maxWidth: 190, width: 'auto', height: 'auto', objectFit: 'contain', display: 'block' }}
+                    />
                   </div>
                 )}
                 <div className="muted" style={{ fontSize: 11.5, textTransform: 'uppercase', letterSpacing: '0.06em' }}>

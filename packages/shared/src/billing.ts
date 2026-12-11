@@ -436,11 +436,7 @@ export interface BillingReminderDto {
 export const ESTIMATE_DEPOSIT_TYPES = ['none', 'percent', 'fixed'] as const;
 export type EstimateDepositType = (typeof ESTIMATE_DEPOSIT_TYPES)[number];
 
-export function computeEstimateDepositMinor(
-  totalMinor: number,
-  depositType: EstimateDepositType = 'none',
-  depositValue = 0,
-): number {
+export function computeEstimateDepositMinor(totalMinor: number, depositType: EstimateDepositType = 'none', depositValue = 0): number {
   const safeTotal = Math.max(0, Math.round(totalMinor));
   const val = Math.max(0, Math.round(depositValue || 0));
   if (depositType === 'percent') {
@@ -566,9 +562,7 @@ export const createCreditNoteSchema = z.object({
   status: z.enum(['draft', 'open']).optional().default('open'),
 });
 
-export const updateCreditNoteSchema = partialSchema(
-  createCreditNoteSchema.omit({ customerId: true, sourceInvoiceId: true }),
-);
+export const updateCreditNoteSchema = partialSchema(createCreditNoteSchema.omit({ customerId: true, sourceInvoiceId: true }));
 
 export const applyCreditNoteSchema = z.object({
   invoiceId: z.string().uuid(),
@@ -739,20 +733,7 @@ export const RECURRING_PLACEHOLDER_TOKENS: Array<{ token: string; label: string;
   { token: '{{billing_period}}', label: 'Billing period', example: 'December 2026' },
 ];
 
-const MONTH_NAMES = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-];
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 const MONTH_SHORT_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -799,12 +780,7 @@ export function computeUpcomingRunDates(
   return dates;
 }
 
-export function expandRecurringPlaceholders(
-  text: string,
-  runDateIso: string,
-  frequency: RecurringFrequency,
-  intervalCount = 1,
-): string {
+export function expandRecurringPlaceholders(text: string, runDateIso: string, frequency: RecurringFrequency, intervalCount = 1): string {
   if (!text || !text.includes('{{')) return text;
   const clean = runDateIso.slice(0, 10);
   const parts = clean.split('-').map(Number);

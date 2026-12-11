@@ -1,11 +1,13 @@
 import type { PdfCustomerStatementRenderInput } from '@crm-studio/pdf-templates';
 import {
+  COUNTED_WHATSAPP_STATUSES,
   DEFAULT_NOTIFICATION_TEMPLATES,
   formatMoney,
   getSampleNotificationVariables,
   renderBrandedEmailHtml,
   renderNotificationTemplate,
   resolveEmailLogoUrl,
+  WHATSAPP_EVENT_FIELDS,
   type CustomerStatementDto,
   type EmailProviderConfigDto,
   type EmailProviderType,
@@ -16,6 +18,9 @@ import {
   type NotificationPolicyDto,
   type NotificationTemplateDto,
   type NotificationUsageStatsDto,
+  type SendTestNotificationInput,
+  type WhatsappTemplateMapping,
+  type WhatsappConnectionCheckDto,
   type WhatsappConfigDto,
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
@@ -23,13 +28,21 @@ import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import { escapeHtmlText, sanitizeHtml } from '../lib/sanitize.js';
 import type { BillingStore } from './billing-store.js';
 import type { CrmStore } from './crm-store.js';
-import { EmailTransportRegistry, type DecryptedEmailConfig, type EmailAttachment } from './email-providers.js';
+import { EmailTransportRegistry, type DecryptedEmailConfig, type EmailAttachment, type EmailSendResult } from './email-providers.js';
 import type { EngagementStore } from './engagement-store.js';
 import type { PaymentService } from './payment-service.js';
 import type { PdfService } from './pdf-service.js';
 import type { PmStore } from './pm-store.js';
-import type { NotificationStore, StoredEmailConfig, StoredWhatsappConfig } from './notification-store.js';
-import { MetaWhatsAppProvider, type DecryptedWhatsappConfig, type WhatsAppProviderAdapter } from './whatsapp-provider.js';
+import type { NotificationStore, StoredEmailConfig, StoredWhatsappConfig, UpdateDeliveryLogInput } from './notification-store.js';
+import {
+  MetaWhatsAppProvider,
+  normalizeWhatsAppPhone,
+  WhatsAppSendError,
+  type DecryptedWhatsappConfig,
+  type WhatsAppProviderAdapter,
+  type WhatsAppSendResult,
+} from './whatsapp-provider.js';
+import { buildWhatsAppTemplate, validateWhatsAppMapping, WhatsAppTemplateError, type WhatsAppMergeValues } from './whatsapp-template.js';
 
 export class NotificationError extends Error {
   constructor(
@@ -75,12 +88,33 @@ export interface DispatchEventInput {
   inReplyTo?: string;
   htmlVariableOverrides?: Record<string, string>;
   bypassThrottle?: boolean;
+  whatsappTest?: boolean;
+  whatsappTestTemplate?: SendTestNotificationInput['whatsappTemplate'];
+  whatsappTestMapping?: WhatsappTemplateMapping;
 }
 
 const CRITICAL_BYPASS_EVENTS = new Set<NotificationEventType>(['auth.password_reset', 'auth.staff_invite', 'portal.magic_link']);
 const AUTOMATED_REMINDER_EVENTS = new Set<NotificationEventType>(['invoice.upcoming', 'invoice.overdue', 'contract.renewal_alert']);
 const DOCUMENT_SEND_EVENTS = new Set<NotificationEventType>(['invoice.sent', 'estimate.sent', 'proposal.sent', 'credit_note.sent', 'contract.sent']);
 const COUNTED_SEND_STATUSES: NotificationDeliveryStatus[] = ['queued', 'sent', 'delivered', 'read'];
+const WHATSAPP_LINK_EXAMPLES: Partial<Record<NotificationEventType, string>> = {
+  'invoice.sent': '/p/invoice/crm-studio-preview',
+  'invoice.upcoming': '/p/invoice/crm-studio-preview',
+  'invoice.overdue': '/p/invoice/crm-studio-preview',
+  'estimate.sent': '/p/estimate/crm-studio-preview',
+  'proposal.sent': '/p/proposal/crm-studio-preview',
+  'credit_note.sent': '/p/credit-note/crm-studio-preview',
+  'contract.sent': '/p/contract/crm-studio-preview',
+  'payment.receipt': '/api/v1/public/invoice/crm-studio-preview/payments/00000000-0000-4000-8000-000000000000/receipt/pdf',
+  'ticket.created': '/portal',
+};
+
+function validateWhatsappEventFields(eventType: NotificationEventType, mapping: WhatsappTemplateMapping) {
+  const allowed = WHATSAPP_EVENT_FIELDS[eventType];
+  if (allowed && Object.values(mapping.fields).some(field => !allowed.includes(field))) {
+    throw new WhatsAppTemplateError('Choose fields that are available for this CRM event.');
+  }
+}
 
 function isWithinQuietHours(policy: NotificationPolicyDto, now = new Date()): boolean {
   if (!policy.quietHoursEnabled) return false;
@@ -191,7 +225,7 @@ export class NotificationService {
         wabaId: '',
         apiVersion: 'v21.0',
         defaultLanguage: 'en_US',
-        sendPdfDocuments: true,
+        sendPdfDocuments: false,
         hasAccessToken: false,
         accessTokenMasked: '',
         hasWebhookVerifyToken: false,
@@ -273,6 +307,12 @@ export class NotificationService {
     return this.toWhatsappDto(await this.store.getWhatsappConfig(workspaceId));
   }
 
+  async checkWhatsappConnection(workspaceId: string): Promise<WhatsappConnectionCheckDto> {
+    const config = await this.getDecryptedWhatsappConfig(workspaceId);
+    if (!config) throw new NotificationError(400, 'WHATSAPP_CONFIG_MISSING', 'Save your WhatsApp connection settings first.');
+    return this.whatsappProvider.checkConnection(config);
+  }
+
   async saveWhatsappConfig(
     workspaceId: string,
     input: {
@@ -288,13 +328,16 @@ export class NotificationService {
     },
   ): Promise<WhatsappConfigDto> {
     const existing = await this.store.getWhatsappConfig(workspaceId);
+    if (input.enabled && (!input.phoneNumberId || !(input.accessToken || this.decryptSafe(existing?.accessTokenEnc ?? null)))) {
+      throw new NotificationError(400, 'WHATSAPP_CONFIG_INCOMPLETE', 'Add a Phone Number ID and access token before enabling WhatsApp.');
+    }
     const saved = await this.store.upsertWhatsappConfig(workspaceId, {
       enabled: input.enabled,
       phoneNumberId: input.phoneNumberId,
       wabaId: input.wabaId,
       apiVersion: input.apiVersion ?? 'v21.0',
       defaultLanguage: input.defaultLanguage ?? 'en_US',
-      sendPdfDocuments: input.sendPdfDocuments ?? true,
+      sendPdfDocuments: input.sendPdfDocuments ?? existing?.sendPdfDocuments ?? false,
       accessTokenEnc: input.accessToken ? encryptSecret(input.accessToken, this.env.ENCRYPTION_KEY) : (existing?.accessTokenEnc ?? null),
       webhookVerifyTokenEnc: input.webhookVerifyToken
         ? encryptSecret(input.webhookVerifyToken, this.env.ENCRYPTION_KEY)
@@ -308,9 +351,78 @@ export class NotificationService {
     return this.store.listTemplates(workspaceId);
   }
 
+  async listWhatsappCatalog(workspaceId: string, after?: string) {
+    const config = await this.getDecryptedWhatsappConfig(workspaceId);
+    if (!config) throw new NotificationError(400, 'WHATSAPP_CONFIG_MISSING', 'Save your WhatsApp connection settings first.');
+    return this.whatsappProvider.listTemplates(config, { after });
+  }
+
+  private async getMappedWhatsappTemplate(config: DecryptedWhatsappConfig, mapping: WhatsappTemplateMapping) {
+    let after: string | undefined;
+    const seen = new Set<string>();
+    do {
+      const page = await this.whatsappProvider.listTemplates(config, { name: mapping.name, after });
+      const template = page.templates.find(row => row.id === mapping.templateId && row.name === mapping.name && row.language === mapping.language);
+      if (template) return template;
+      after = page.next ?? undefined;
+      if (after && seen.has(after)) break;
+      if (after) seen.add(after);
+    } while (after && seen.size < 10);
+    throw new WhatsAppTemplateError('The selected template and language are unavailable on the connected Meta account.');
+  }
+
+  async previewWhatsappMapping(workspaceId: string, eventType: NotificationEventType, mapping: WhatsappTemplateMapping, requireApproved = false) {
+    const config = await this.getDecryptedWhatsappConfig(workspaceId);
+    if (!config) throw new NotificationError(400, 'WHATSAPP_CONFIG_MISSING', 'Save your WhatsApp connection settings first.');
+    validateWhatsappEventFields(eventType, mapping);
+    const template = await this.getMappedWhatsappTemplate(config, mapping);
+    const variables = await this.getWhatsappMappingSamples(workspaceId, eventType);
+    return buildWhatsAppTemplate(template, mapping, variables, true, requireApproved).preview;
+  }
+
+  private async getWhatsappMappingSamples(workspaceId: string, eventType: NotificationEventType): Promise<WhatsAppMergeValues> {
+    const pathname = WHATSAPP_LINK_EXAMPLES[eventType];
+    return {
+      ...getSampleNotificationVariables(await this.getWorkspaceName(workspaceId)),
+      contact_name: 'CRM Studio test recipient',
+      customer_name: 'CRM Studio sample customer',
+      document_number: 'TEST-0001',
+      amount_formatted: '₦0.00',
+      balance_due_formatted: '₦0.00',
+      ...(pathname ? { public_url: `https://studio.example.com${pathname}` } : {}),
+    };
+  }
+
   async upsertTemplate(workspaceId: string, data: Omit<NotificationTemplateDto, 'id' | 'updatedAt'>): Promise<NotificationTemplateDto> {
+    let mapping = data.whatsappMapping;
+    if (data.channel === 'whatsapp') {
+      const existing = await this.store.getTemplate(workspaceId, data.eventType, data.channel);
+      if (mapping === undefined) mapping = existing?.whatsappMapping ?? null;
+      if (data.isActive && existing?.whatsappMapping && !mapping) {
+        throw new WhatsAppTemplateError('Pause this notification before removing its Meta template mapping.');
+      }
+      if (data.isActive && data.eventType === 'ticket.created' && !mapping) {
+        throw new WhatsAppTemplateError('Choose an approved Meta template before activating WhatsApp ticket acknowledgments.');
+      }
+      if (mapping && (data.whatsappMapping !== undefined || data.isActive)) {
+        const config = await this.getDecryptedWhatsappConfig(workspaceId);
+        if (!config) throw new NotificationError(400, 'WHATSAPP_CONFIG_MISSING', 'Save your WhatsApp connection settings first.');
+        const template = await this.getMappedWhatsappTemplate(config, mapping);
+        validateWhatsappEventFields(data.eventType, mapping);
+        validateWhatsAppMapping(template, mapping, data.isActive);
+        const pathname = WHATSAPP_LINK_EXAMPLES[data.eventType];
+        if (data.isActive && pathname) {
+          const sample = await this.getWhatsappMappingSamples(workspaceId, data.eventType);
+          buildWhatsAppTemplate(template, mapping, { ...sample, public_url: new URL(pathname, this.env.APP_URL).href });
+        }
+      }
+    } else {
+      mapping = null;
+    }
     return this.store.upsertTemplate(workspaceId, {
       ...data,
+      whatsappMapping: mapping,
+      ...(mapping ? { whatsappTemplateName: mapping.name, whatsappLanguage: mapping.language } : {}),
       bodyHtml: data.bodyHtml ? sanitizeHtml(data.bodyHtml) : data.bodyHtml,
     });
   }
@@ -320,14 +432,15 @@ export class NotificationService {
     if (!seed) return null;
     return this.store.upsertTemplate(workspaceId, {
       ...seed,
-      isActive: true,
+      isActive: seed.isActive ?? true,
+      whatsappMapping: null,
     });
   }
 
   async resetAllTemplates(workspaceId: string): Promise<NotificationTemplateDto[]> {
     const out: NotificationTemplateDto[] = [];
     for (const seed of DEFAULT_NOTIFICATION_TEMPLATES) {
-      out.push(await this.store.upsertTemplate(workspaceId, { ...seed, isActive: true }));
+      out.push(await this.store.upsertTemplate(workspaceId, { ...seed, isActive: seed.isActive ?? true, whatsappMapping: null }));
     }
     return out;
   }
@@ -425,10 +538,20 @@ export class NotificationService {
       publicUrl?: string | null;
       customerId?: string | null;
       contactId?: string | null;
+      enforcePolicy?: boolean;
     },
   ): Promise<NotificationDeliveryLogDto> {
     const emailCfg = await this.getDecryptedEmailConfig(workspaceId);
     const providerName = emailCfg?.provider ?? 'smtp';
+    const guard = input.enforcePolicy
+      ? await this.evaluatePolicyGuard(
+          workspaceId,
+          'email',
+          input.to.trim(),
+          { workspaceId, eventType: input.eventType, channels: ['email'], variables: {} },
+          await this.store.getNotificationPolicy(workspaceId),
+        )
+      : { blocked: false as const };
     const safeInnerHtml = sanitizeHtml(input.html);
     const wrappedHtml = await this.wrapBrandedEmail(workspaceId, {
       eventType: input.eventType,
@@ -448,7 +571,7 @@ export class NotificationService {
       recipient: input.to.trim(),
       subject: input.subject,
       bodyPreview: input.text.slice(0, 260),
-      status: 'queued',
+      status: guard.blocked ? guard.status : 'queued',
       attachmentName: null,
       publicUrl: input.publicUrl ?? null,
       payloadJson: {
@@ -460,6 +583,9 @@ export class NotificationService {
       metadataJson: { eventType: input.eventType, transactional: true },
     });
 
+    if (guard.blocked) {
+      return (await this.store.updateDeliveryLog(workspaceId, created.dto.id, { status: guard.status, errorMessage: guard.reason }))?.dto ?? created.dto;
+    }
     if (this.deps.queueDispatcher) {
       try {
         await this.deps.queueDispatcher.enqueue('email', 'email:send', {
@@ -537,8 +663,8 @@ export class NotificationService {
       this.store.getNotificationPolicy(workspaceId),
       this.store.countDeliveryLogs(workspaceId, { channel: 'email', statuses: COUNTED_SEND_STATUSES, since: oneHourAgo }),
       this.store.countDeliveryLogs(workspaceId, { channel: 'email', statuses: COUNTED_SEND_STATUSES, since: startOfDay }),
-      this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses: COUNTED_SEND_STATUSES, since: startOfDay }),
-      this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses: COUNTED_SEND_STATUSES, since: startOfMonth }),
+      this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses: COUNTED_WHATSAPP_STATUSES, since: startOfDay }),
+      this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses: COUNTED_WHATSAPP_STATUSES, since: startOfMonth }),
       this.store.countDeliveryLogs(workspaceId, { statuses: ['throttled', 'skipped'], since: last24h }),
       this.store.countDeliveryLogs(workspaceId, { statuses: ['throttled', 'skipped'], since: startOfMonth }),
     ]);
@@ -547,6 +673,8 @@ export class NotificationService {
       emailSentToday,
       whatsappSentToday,
       whatsappSentThisMonth,
+      whatsappDailyResetAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString(),
+      whatsappMonthlyResetAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString(),
       throttledLast24h,
       throttledThisMonth,
       policy,
@@ -559,8 +687,9 @@ export class NotificationService {
     recipient: string,
     input: DispatchEventInput,
     policy: NotificationPolicyDto,
+    reservation?: { store: NotificationStore; units: number },
   ): Promise<{ blocked: false } | { blocked: true; status: 'throttled' | 'skipped'; reason: string }> {
-    if (input.bypassThrottle || CRITICAL_BYPASS_EVENTS.has(input.eventType)) {
+    if (!reservation && (input.bypassThrottle || CRITICAL_BYPASS_EVENTS.has(input.eventType))) {
       return { blocked: false };
     }
 
@@ -594,34 +723,37 @@ export class NotificationService {
       }
       const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
       const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+      const store = reservation?.store ?? this.store;
+      const units = reservation?.units ?? 1;
+      const statuses = reservation ? COUNTED_WHATSAPP_STATUSES.filter(status => status !== 'queued') : COUNTED_WHATSAPP_STATUSES;
       const [wsMonth, wsDay, recDay, recWeek] = await Promise.all([
-        this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses: COUNTED_SEND_STATUSES, since: startOfMonth }),
-        this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses: COUNTED_SEND_STATUSES, since: startOfDay }),
-        this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', recipient, statuses: COUNTED_SEND_STATUSES, since: startOfDay }),
-        this.store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', recipient, statuses: COUNTED_SEND_STATUSES, since: sevenDaysAgo }),
+        store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses, since: startOfMonth }),
+        store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', statuses, since: startOfDay }),
+        store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', recipient, statuses, since: startOfDay }),
+        store.countDeliveryLogs(workspaceId, { channel: 'whatsapp', recipient, statuses, since: sevenDaysAgo }),
       ]);
-      if (wsMonth >= policy.whatsappMaxPerWorkspacePerMonth) {
+      if (wsMonth + units > policy.whatsappMaxPerWorkspacePerMonth) {
         return {
           blocked: true,
           status: 'throttled',
-          reason: `Workspace monthly WhatsApp API cap reached (${wsMonth}/${policy.whatsappMaxPerWorkspacePerMonth}).`,
+          reason: `Monthly WhatsApp send limit reached (${wsMonth}/${policy.whatsappMaxPerWorkspacePerMonth}). Resets at 00:00 UTC on the first day of the month.`,
         };
       }
-      if (wsDay >= policy.whatsappMaxPerWorkspacePerDay) {
+      if (wsDay + units > policy.whatsappMaxPerWorkspacePerDay) {
         return {
           blocked: true,
           status: 'throttled',
-          reason: `Workspace daily WhatsApp cap reached (${wsDay}/${policy.whatsappMaxPerWorkspacePerDay}).`,
+          reason: `Daily WhatsApp send limit reached (${wsDay}/${policy.whatsappMaxPerWorkspacePerDay}). Resets at 00:00 UTC.`,
         };
       }
-      if (recDay >= policy.whatsappMaxPerRecipientPerDay) {
+      if (recDay + units > policy.whatsappMaxPerRecipientPerDay) {
         return {
           blocked: true,
           status: 'throttled',
           reason: `Recipient daily WhatsApp limit reached (${recDay}/${policy.whatsappMaxPerRecipientPerDay}) to prevent spam.`,
         };
       }
-      if (recWeek >= policy.whatsappMaxPerRecipientPerWeek) {
+      if (recWeek + units > policy.whatsappMaxPerRecipientPerWeek) {
         return {
           blocked: true,
           status: 'throttled',
@@ -630,12 +762,12 @@ export class NotificationService {
       }
       if (policy.whatsappCooldownMinutesSameEvent > 0) {
         const cooldownSince = new Date(now.getTime() - policy.whatsappCooldownMinutesSameEvent * 60_000);
-        const recentSame = await this.store.countDeliveryLogs(workspaceId, {
+        const recentSame = await store.countDeliveryLogs(workspaceId, {
           channel: 'whatsapp',
           recipient,
           eventType: input.eventType,
           ...(input.documentId ? { documentId: input.documentId } : {}),
-          statuses: COUNTED_SEND_STATUSES,
+          statuses,
           since: cooldownSince,
         });
         if (recentSame > 0) {
@@ -690,11 +822,11 @@ export class NotificationService {
 
     if (DOCUMENT_SEND_EVENTS.has(input.eventType) && input.documentId && policy.documentSendCooldownMinutes > 0) {
       const docSince = new Date(now.getTime() - policy.documentSendCooldownMinutes * 60_000);
-      const recentDoc = await this.store.countDeliveryLogs(workspaceId, {
+      const recentDoc = await (reservation?.store ?? this.store).countDeliveryLogs(workspaceId, {
         channel,
         recipient,
         documentId: input.documentId,
-        statuses: COUNTED_SEND_STATUSES,
+        statuses: reservation ? COUNTED_WHATSAPP_STATUSES.filter(status => status !== 'queued') : COUNTED_SEND_STATUSES,
         since: docSince,
       });
       if (recentDoc > 0) {
@@ -752,7 +884,7 @@ export class NotificationService {
 
     for (const channel of input.channels) {
       const template = await this.store.getTemplate(input.workspaceId, input.eventType, channel);
-      if (template && !template.isActive) continue;
+      if (template && !template.isActive && !(channel === 'whatsapp' && (input.whatsappTestTemplate || input.whatsappTestMapping))) continue;
 
       if (channel === 'email') {
         const to = input.recipientEmail?.trim();
@@ -854,7 +986,7 @@ export class NotificationService {
       }
 
       if (channel === 'whatsapp') {
-        const toPhone = input.recipientPhone?.trim();
+        const toPhone = normalizeWhatsAppPhone(input.recipientPhone ?? '');
         if (!toPhone) continue;
 
         const waCfg = await this.getDecryptedWhatsappConfig(input.workspaceId);
@@ -888,14 +1020,25 @@ export class NotificationService {
           continue;
         }
 
-        const shouldAttach = (input.attachPdf ?? template?.attachPdf ?? false) && Boolean(waCfg?.sendPdfDocuments ?? true);
+        const shouldAttach = (input.attachPdf ?? template?.attachPdf ?? false) && Boolean(waCfg?.sendPdfDocuments);
         const attachment = shouldAttach ? input.attachment : null;
 
-        const bodyParams = [
-          String(input.variables.contact_name || input.variables.customer_name || 'Customer'),
-          String(input.variables.document_number || input.variables.receipt_number || input.variables.ticket_number || ''),
-          String(input.variables.amount_formatted || input.variables.balance_due_formatted || input.variables.document_title || ''),
-        ].filter(Boolean);
+        const testTemplate = input.whatsappTestTemplate;
+        const mapping = input.whatsappTestMapping ?? (testTemplate ? null : template?.whatsappMapping);
+        const templateName = mapping?.name ?? testTemplate?.name ?? template?.whatsappTemplateName ?? '';
+        const mappedVariables = mapping
+          ? {
+              ...Object.fromEntries(Object.values(mapping.fields).map(field => [field, input.variables[field]])),
+              public_url: input.documentType === 'payment_receipt' ? (input.pdfLinkUrl ?? input.variables.public_url) : input.variables.public_url,
+            }
+          : undefined;
+        const bodyParams =
+          testTemplate?.bodyParameters ??
+          [
+            String(input.variables.contact_name || input.variables.customer_name || 'Customer'),
+            String(input.variables.document_number || input.variables.receipt_number || input.variables.ticket_number || ''),
+            String(input.variables.amount_formatted || input.variables.balance_due_formatted || input.variables.document_title || ''),
+          ].filter(Boolean);
 
         const created = await this.store.createDeliveryLog({
           workspaceId: input.workspaceId,
@@ -907,26 +1050,31 @@ export class NotificationService {
           documentType: input.documentType ?? null,
           documentId: input.documentId ?? null,
           recipient: toPhone,
-          subject: template?.whatsappTemplateName || input.eventType,
+          subject: templateName || input.eventType,
           bodyPreview: finalText.slice(0, 260),
           status: 'queued',
           attachmentName: attachment?.filename ?? null,
           publicUrl: input.publicUrl ?? null,
           payloadJson: {
             toPhone,
-            templateName: template?.whatsappTemplateName || '',
-            languageCode: template?.whatsappLanguage || waCfg?.defaultLanguage || 'en_US',
+            templateName,
+            languageCode: mapping?.language || testTemplate?.language || template?.whatsappLanguage || waCfg?.defaultLanguage || 'en_US',
             ctaLabel: template?.whatsappCtaLabel || 'View Document',
-            ctaUrl: input.publicUrl ?? undefined,
+            ctaUrl: testTemplate ? undefined : (input.publicUrl ?? undefined),
+            ctaSuffix: testTemplate?.buttonSuffix,
             bodyParams,
             fallbackText: finalText,
+            whatsappMapping: mapping,
+            whatsappVariables: mappedVariables,
+            whatsappSample: Boolean(input.whatsappTestMapping),
             pdfLinkUrl: input.pdfLinkUrl ?? undefined,
             attachmentFilename: attachment?.filename ?? null,
             attachmentBase64: attachment ? Buffer.from(attachment.content).toString('base64') : null,
           },
           metadataJson: {
             eventType: input.eventType,
-            whatsappTemplateName: template?.whatsappTemplateName || '',
+            whatsappTemplateName: templateName,
+            ...(input.whatsappTest || testTemplate || input.whatsappTestMapping ? { test: true } : {}),
           },
         });
 
@@ -950,23 +1098,55 @@ export class NotificationService {
     return results;
   }
 
-  async executeEmailDelivery(workspaceId: string, logId: string, preloadedCfg?: DecryptedEmailConfig | null): Promise<NotificationDeliveryLogDto> {
+  async executeEmailDelivery(
+    workspaceId: string,
+    logId: string,
+    preloadedCfg?: DecryptedEmailConfig | null,
+    retry = false,
+  ): Promise<NotificationDeliveryLogDto> {
     const rec = await this.store.getDeliveryLog(workspaceId, logId);
-    if (!rec) throw new NotificationError(404, 'LOG_NOT_FOUND', 'Delivery log not found');
+    if (!rec || rec.dto.channel !== 'email') throw new NotificationError(404, 'LOG_NOT_FOUND', 'Email delivery log not found');
+    const log = rec.dto;
+    const expected = { status: log.status, attempts: log.attempts };
+    if (log.status === 'sending' && Date.now() - Date.parse(log.updatedAt) > 120_000) {
+      const updated = await this.store.updateDeliveryLog(
+        workspaceId,
+        logId,
+        {
+          status: 'uncertain',
+          errorMessage: 'The previous send ended without a recorded result. Check the provider before sending again.',
+        },
+        expected,
+      );
+      return updated?.dto ?? log;
+    }
+    if (retry && (log.status !== 'failed' || log.providerMessageId || log.attempts >= log.maxAttempts)) {
+      throw new NotificationError(409, 'EMAIL_RETRY_UNAVAILABLE', 'Only failed email deliveries with attempts remaining can be retried.');
+    }
+    if (!retry && log.status !== 'queued') return log;
 
     const cfg = preloadedCfg === undefined ? await this.getDecryptedEmailConfig(workspaceId) : preloadedCfg;
-    const attempts = rec.dto.attempts + 1;
+    const attempts = log.attempts + 1;
+    const claimed = await this.store.updateDeliveryLog(workspaceId, logId, { status: 'sending', attempts, failedAt: null, errorMessage: null }, expected);
+    if (!claimed) return (await this.store.getDeliveryLog(workspaceId, logId))?.dto ?? log;
+    const sending = { status: 'sending' as const, attempts };
 
     if (!cfg || !cfg.enabled) {
-      const updated = await this.store.updateDeliveryLog(workspaceId, logId, {
-        status: 'failed',
-        attempts,
-        errorMessage: 'Email provider is not enabled or configured in Settings → Email & WhatsApp',
-        failedAt: new Date(),
-      });
-      return updated!.dto;
+      const updated = await this.store.updateDeliveryLog(
+        workspaceId,
+        logId,
+        {
+          status: 'failed',
+          attempts,
+          errorMessage: 'Email provider is not enabled or configured in Settings → Email & WhatsApp',
+          failedAt: new Date(),
+        },
+        sending,
+      );
+      return updated?.dto ?? claimed.dto;
     }
 
+    let delivery: EmailSendResult;
     try {
       const transport = this.emailTransports.get(cfg.provider);
       const payload = rec.payload as {
@@ -994,7 +1174,7 @@ export class NotificationService {
             ]
           : [];
 
-      const res = await transport.send(cfg, {
+      delivery = await transport.send(cfg, {
         fromName: payload.fromNameOverride || cfg.fromName,
         fromEmail: cfg.fromEmail,
         replyTo: payload.replyToOverride || cfg.replyTo || undefined,
@@ -1008,68 +1188,156 @@ export class NotificationService {
         text: payload.text,
         attachments,
       });
-
-      const updated = await this.store.updateDeliveryLog(workspaceId, logId, {
-        status: 'sent',
-        provider: res.provider,
-        providerMessageId: res.messageId,
-        attempts,
-        errorMessage: null,
-        sentAt: new Date(),
-      });
-      return updated!.dto;
     } catch (err) {
-      const updated = await this.store.updateDeliveryLog(workspaceId, logId, {
-        status: 'failed',
-        attempts,
-        errorMessage: err instanceof Error ? err.message : String(err),
-        failedAt: new Date(),
-      });
-      return updated!.dto;
+      const updated = await this.store.updateDeliveryLog(
+        workspaceId,
+        logId,
+        {
+          status: 'failed',
+          errorMessage: err instanceof Error ? err.message : String(err),
+          failedAt: new Date(),
+        },
+        sending,
+      );
+      return updated?.dto ?? claimed.dto;
     }
+    const updated = await this.store.updateDeliveryLog(
+      workspaceId,
+      logId,
+      {
+        status: 'sent',
+        provider: delivery.provider,
+        providerMessageId: delivery.messageId,
+        sentAt: new Date(),
+      },
+      sending,
+    );
+    return updated?.dto ?? claimed.dto;
   }
 
-  async executeWhatsappDelivery(workspaceId: string, logId: string, preloadedCfg?: DecryptedWhatsappConfig | null): Promise<NotificationDeliveryLogDto> {
+  async executeWhatsappDelivery(
+    workspaceId: string,
+    logId: string,
+    preloadedCfg?: DecryptedWhatsappConfig | null,
+    retry = false,
+  ): Promise<NotificationDeliveryLogDto> {
     const rec = await this.store.getDeliveryLog(workspaceId, logId);
-    if (!rec) throw new NotificationError(404, 'LOG_NOT_FOUND', 'Delivery log not found');
-
-    const cfg = preloadedCfg === undefined ? await this.getDecryptedWhatsappConfig(workspaceId) : preloadedCfg;
-    const attempts = rec.dto.attempts + 1;
-
-    if (!cfg || !cfg.enabled) {
-      const updated = await this.store.updateDeliveryLog(workspaceId, logId, {
-        status: 'failed',
-        attempts,
-        errorMessage: 'Meta WhatsApp Cloud API is not enabled or configured in Settings → Email & WhatsApp',
-        failedAt: new Date(),
-      });
-      return updated!.dto;
+    if (!rec || rec.dto.channel !== 'whatsapp') throw new NotificationError(404, 'LOG_NOT_FOUND', 'WhatsApp delivery log not found.');
+    const log = rec.dto;
+    const expected = { status: log.status, attempts: log.attempts };
+    if (retry && (log.status !== 'failed' || log.providerMessageId || log.attempts >= log.maxAttempts)) {
+      throw new NotificationError(409, 'WHATSAPP_RETRY_UNAVAILABLE', 'This WhatsApp message cannot be retried safely from the delivery log.');
+    }
+    if (!retry && log.status !== 'queued') {
+      if (log.status === 'sending' && Date.now() - Date.parse(log.updatedAt) > 120_000) {
+        const updated = await this.store.updateDeliveryLog(
+          workspaceId,
+          logId,
+          {
+            status: 'uncertain',
+            errorMessage: 'The previous send ended without a recorded result. Check for delivery before sending again.',
+          },
+          expected,
+        );
+        return updated?.dto ?? log;
+      }
+      return log;
     }
 
+    const policy = await this.store.getNotificationPolicy(workspaceId);
+    const cfg = preloadedCfg === undefined ? await this.getDecryptedWhatsappConfig(workspaceId) : preloadedCfg;
+    const needsVerifiedTicketAddress = log.eventType === 'ticket.created' && log.metadata.test !== true;
+    const customer =
+      (policy.respectContactOptIn || needsVerifiedTicketAddress) && log.contactId && log.customerId
+        ? await this.deps.crmStore?.getCustomer360(workspaceId, log.customerId)
+        : null;
+    const contact = customer?.contacts.find(contact => contact.id === log.contactId);
+    const optedOut = contact && !contact.whatsappOptIn;
+    const unverifiedTicketAddress =
+      needsVerifiedTicketAddress && (!contact?.whatsappVerified || normalizeWhatsAppPhone(contact.whatsappPhone) !== normalizeWhatsAppPhone(log.recipient));
+    const policyReason = unverifiedTicketAddress
+      ? 'The ticket contact no longer has this confirmed WhatsApp number.'
+      : optedOut
+        ? 'This contact has opted out of WhatsApp notifications.'
+        : !policy.whatsappEnabled || !policy.whatsappAllowedEventTypes.includes(log.eventType)
+          ? 'WhatsApp or this event is disabled in Notification Limits.'
+          : null;
+    if (policyReason) {
+      const updated = await this.store.updateDeliveryLog(workspaceId, logId, { status: 'skipped', errorMessage: policyReason }, expected);
+      return updated?.dto ?? log;
+    }
+
+    const attempts = log.attempts + 1;
+    const wantsDocument = Boolean(cfg?.sendPdfDocuments && rec.payload.attachmentFilename && (rec.payload.attachmentBase64 || rec.payload.pdfLinkUrl));
+    const reservation = await this.store.withWhatsappSendLock(workspaceId, async store => {
+      const input: DispatchEventInput = { workspaceId, eventType: log.eventType, channels: ['whatsapp'], documentId: log.documentId, variables: {} };
+      const recipient = normalizeWhatsAppPhone(log.recipient);
+      const guard = await this.evaluatePolicyGuard(workspaceId, 'whatsapp', recipient, input, policy, { store, units: 1 });
+      if (guard.blocked) {
+        if (retry) throw new NotificationError(409, 'WHATSAPP_RETRY_BLOCKED', guard.reason);
+        const blocked = await store.updateDeliveryLog(workspaceId, logId, { status: guard.status, errorMessage: guard.reason }, expected);
+        return { claimed: null, log: blocked?.dto, allowDocument: false };
+      }
+      const allowDocument = wantsDocument && !(await this.evaluatePolicyGuard(workspaceId, 'whatsapp', recipient, input, policy, { store, units: 2 })).blocked;
+      const claimed = await store.updateDeliveryLog(
+        workspaceId,
+        logId,
+        {
+          status: 'sending',
+          attempts,
+          errorMessage: null,
+          failedAt: null,
+          metadataJson: { whatsappUnits: allowDocument ? 2 : 1, whatsappReservedAt: new Date().toISOString() },
+        },
+        expected,
+      );
+      return { claimed, log: undefined, allowDocument };
+    });
+    const { claimed, allowDocument } = reservation;
+    if (!claimed) return reservation.log ?? (await this.store.getDeliveryLog(workspaceId, logId))?.dto ?? log;
+
+    let res: WhatsAppSendResult;
+    let mappedBody: string | undefined;
     try {
+      if (!cfg?.enabled) throw new WhatsAppSendError('Enable and configure Meta WhatsApp Cloud API in Settings → Email, WhatsApp & Limits.', 'failed');
       const payload = rec.payload as {
         toPhone: string;
         templateName: string;
         languageCode: string;
         ctaLabel?: string;
         ctaUrl?: string;
+        ctaSuffix?: string;
         bodyParams: string[];
         fallbackText: string;
         pdfLinkUrl?: string;
         attachmentFilename?: string | null;
         attachmentBase64?: string | null;
+        whatsappMapping?: WhatsappTemplateMapping | null;
+        whatsappVariables?: WhatsAppMergeValues;
+        whatsappSample?: boolean;
       };
+      const current = payload.whatsappVariables && !payload.whatsappSample ? await this.store.getTemplate(workspaceId, log.eventType, 'whatsapp') : null;
+      if (current && !current.isActive) throw new WhatsAppTemplateError('This WhatsApp notification has been paused in CRM Studio.');
+      const mapping = payload.whatsappMapping ?? current?.whatsappMapping;
+      const values = payload.whatsappVariables ?? {};
+      if (mapping && Object.values(mapping.fields).includes('workspace_name') && !values.workspace_name) {
+        values.workspace_name = await this.getWorkspaceName(workspaceId);
+      }
+      const resolved = mapping ? buildWhatsAppTemplate(await this.getMappedWhatsappTemplate(cfg, mapping), mapping, values, payload.whatsappSample) : undefined;
+      mappedBody = resolved?.preview.body;
 
-      const res = await this.whatsappProvider.send(cfg, {
-        toPhone: payload.toPhone,
-        templateName: payload.templateName,
-        languageCode: payload.languageCode || cfg.defaultLanguage,
+      res = await this.whatsappProvider.send(cfg, {
+        toPhone: payload.toPhone || log.recipient,
+        templateName: mapping?.name ?? payload.templateName,
+        languageCode: mapping?.language || payload.languageCode || cfg.defaultLanguage,
+        templateComponents: resolved?.components,
         bodyParams: payload.bodyParams ?? [],
         ctaUrl: payload.ctaUrl,
+        ctaSuffix: payload.ctaSuffix,
         ctaLabel: payload.ctaLabel,
-        fallbackText: payload.fallbackText,
+        fallbackText: payload.fallbackText || log.bodyPreview,
         document:
-          payload.attachmentFilename && (payload.attachmentBase64 || payload.pdfLinkUrl)
+          allowDocument && payload.attachmentFilename && (payload.attachmentBase64 || payload.pdfLinkUrl)
             ? {
                 filename: payload.attachmentFilename,
                 caption: `${payload.ctaLabel || 'Document'} — ${payload.attachmentFilename}`,
@@ -1078,41 +1346,61 @@ export class NotificationService {
               }
             : undefined,
       });
-
-      const updated = await this.store.updateDeliveryLog(workspaceId, logId, {
-        status: 'sent',
+    } catch (err) {
+      const status = err instanceof WhatsAppSendError ? err.status : err instanceof WhatsAppTemplateError ? 'failed' : 'uncertain';
+      const updated = await this.store.updateDeliveryLog(
+        workspaceId,
+        logId,
+        {
+          status,
+          errorMessage:
+            err instanceof WhatsAppSendError || err instanceof WhatsAppTemplateError
+              ? err.message
+              : 'The send ended unexpectedly. Check for delivery before sending again.',
+          failedAt: status === 'failed' ? new Date() : null,
+        },
+        { status: 'sending', attempts },
+      );
+      return updated?.dto ?? claimed.dto;
+    }
+    const status = res.status ?? 'sent';
+    const updated = await this.store.updateDeliveryLog(
+      workspaceId,
+      logId,
+      {
+        status,
         provider: 'meta_whatsapp',
         providerMessageId: res.messageId,
-        attempts,
-        errorMessage: null,
-        sentAt: new Date(),
-        metadataJson: res.documentMessageId ? { documentMessageId: res.documentMessageId } : undefined,
-      });
-      return updated!.dto;
-    } catch (err) {
-      const updated = await this.store.updateDeliveryLog(workspaceId, logId, {
-        status: 'failed',
-        attempts,
-        errorMessage: err instanceof Error ? err.message : String(err),
-        failedAt: new Date(),
-      });
-      return updated!.dto;
-    }
+        sentAt: status === 'sent' ? new Date() : null,
+        ...(mappedBody ? { bodyPreview: mappedBody.slice(0, 260) } : {}),
+        metadataJson: log.attachmentName
+          ? {
+              documentStatus: res.documentStatus ?? (res.documentMessageId ? 'sent' : 'skipped'),
+              documentMessageId: res.documentMessageId,
+              documentError:
+                res.documentError ?? (wantsDocument && !allowDocument ? 'The message link was sent. The separate PDF would exceed the send limit.' : undefined),
+              whatsappUnits: res.documentMessageId || res.documentStatus === 'uncertain' ? 2 : 1,
+            }
+          : undefined,
+      },
+      { status: 'sending', attempts },
+    );
+    return updated?.dto ?? claimed.dto;
   }
 
   async retryDelivery(workspaceId: string, logId: string): Promise<NotificationDeliveryLogDto> {
     const rec = await this.store.getDeliveryLog(workspaceId, logId);
     if (!rec) throw new NotificationError(404, 'LOG_NOT_FOUND', 'Delivery log not found');
     if (rec.dto.channel === 'email') {
-      return this.executeEmailDelivery(workspaceId, logId);
+      return this.executeEmailDelivery(workspaceId, logId, undefined, true);
     }
-    return this.executeWhatsappDelivery(workspaceId, logId);
+    return this.executeWhatsappDelivery(workspaceId, logId, undefined, true);
   }
 
-  async sendTestNotification(
-    workspaceId: string,
-    input: { channel: NotificationChannel; recipient: string; eventType: NotificationEventType },
-  ): Promise<NotificationDeliveryLogDto> {
+  async sendTestNotification(workspaceId: string, input: SendTestNotificationInput): Promise<NotificationDeliveryLogDto> {
+    if (input.channel === 'whatsapp' && !/^\+[1-9]\d{6,14}$/.test(input.recipient.trim())) {
+      throw new NotificationError(400, 'WHATSAPP_TEST_RECIPIENT_INVALID', 'Use an international WhatsApp number such as +2348012345678.');
+    }
     const boot = this.deps.pmStore ? await this.deps.pmStore.getBootstrap(workspaceId, '').catch(() => null) : null;
     const vars = getSampleNotificationVariables(boot?.workspace.name || this.env.APP_NAME);
     const logs = await this.dispatch({
@@ -1121,13 +1409,31 @@ export class NotificationService {
       channels: [input.channel],
       recipientEmail: input.channel === 'email' ? input.recipient : undefined,
       recipientPhone: input.channel === 'whatsapp' ? input.recipient : undefined,
-      publicUrl: vars.public_url,
+      publicUrl: input.whatsappTemplate ? undefined : vars.public_url,
       variables: vars,
       attachPdf: false,
-      bypassThrottle: true,
+      bypassThrottle: input.channel === 'email',
+      whatsappTest: input.channel === 'whatsapp',
+      whatsappTestTemplate: input.channel === 'whatsapp' ? input.whatsappTemplate : undefined,
     });
     if (!logs[0]) throw new NotificationError(400, 'DISPATCH_SKIPPED', 'Notification template is disabled or recipient is invalid');
     return logs[0];
+  }
+
+  async sendWhatsappMappingTest(workspaceId: string, eventType: NotificationEventType, mapping: WhatsappTemplateMapping, recipient: string) {
+    await this.previewWhatsappMapping(workspaceId, eventType, mapping, true);
+    const samples = await this.getWhatsappMappingSamples(workspaceId, eventType);
+    const [log] = await this.dispatch({
+      workspaceId,
+      eventType,
+      channels: ['whatsapp'],
+      recipientPhone: recipient,
+      variables: samples,
+      attachPdf: false,
+      whatsappTestMapping: mapping,
+    });
+    if (!log) throw new NotificationError(400, 'DISPATCH_SKIPPED', 'The WhatsApp test could not be queued.');
+    return log;
   }
 
   // ---- Meta WhatsApp Cloud API Webhooks ----
@@ -1155,45 +1461,45 @@ export class NotificationService {
     const events = this.whatsappProvider.parseStatusWebhook(parsed);
     const updatedIds: string[] = [];
 
-    // Verify signature BEFORE processing events, matching the payload's phone_number_id when available
-    const allConfigs = await this.store.listAllWhatsappConfigs();
-    const payloadPhoneNumberIds = new Set<string>();
-    const entries = (parsed as { entry?: Array<{ changes?: Array<{ value?: { metadata?: { phone_number_id?: string } } }> }> })?.entry ?? [];
-    for (const entry of entries) {
-      for (const ch of entry?.changes ?? []) {
-        const pid = ch?.value?.metadata?.phone_number_id;
-        if (pid) payloadPhoneNumberIds.add(pid);
-      }
-    }
-
-    const matchingConfigs = payloadPhoneNumberIds.size > 0 ? allConfigs.filter(c => payloadPhoneNumberIds.has(c.phoneNumberId)) : allConfigs;
-    const secretsToCheck = (matchingConfigs.length > 0 ? matchingConfigs : allConfigs).map(c => this.decryptSafe(c.appSecretEnc)).filter(Boolean);
-
-    if (secretsToCheck.length > 0) {
-      const valid = secretsToCheck.some(sec => this.whatsappProvider.verifyWebhookSignature(rawBody, signatureHeader, sec));
-      if (!valid) {
-        throw new NotificationError(401, 'INVALID_SIGNATURE', 'Invalid Meta WhatsApp webhook signature');
-      }
-    } else if (this.env.NODE_ENV === 'production') {
-      throw new NotificationError(401, 'WEBHOOK_SECRET_MISSING', 'WhatsApp webhook app secret is not configured');
+    const configs = await this.store.listAllWhatsappConfigs();
+    const authorizedConfigs = configs.filter(config => {
+      const secret = this.decryptSafe(config.appSecretEnc);
+      return secret && this.whatsappProvider.verifyWebhookSignature(rawBody, signatureHeader, secret);
+    });
+    if (!authorizedConfigs.length) {
+      throw new NotificationError(401, 'INVALID_SIGNATURE', 'WhatsApp receipts require a valid Meta signature and configured app secret.');
     }
 
     for (const evt of events) {
       const log = await this.store.findDeliveryLogByProviderMessageId(evt.providerMessageId);
-      if (!log) continue;
+      if (!log || log.dto.channel !== 'whatsapp') continue;
+      if (!authorizedConfigs.some(config => config.workspaceId === log.workspaceId && (!evt.phoneNumberId || config.phoneNumberId === evt.phoneNumberId)))
+        continue;
+
       const ts = new Date(evt.timestampIso);
-      const patch: Record<string, unknown> = { status: evt.status };
-      if (evt.status === 'sent') patch.sentAt = ts;
-      if (evt.status === 'delivered') patch.deliveredAt = ts;
-      if (evt.status === 'read') patch.readAt = ts;
-      if (evt.status === 'failed') {
-        patch.failedAt = ts;
-        patch.errorMessage = evt.errorMessage || 'WhatsApp delivery failed';
+      const isDocument = log.dto.metadata.documentMessageId === evt.providerMessageId;
+      const previousStatus = isDocument ? log.dto.metadata.documentStatus : log.dto.status;
+      if (previousStatus === 'read' || (previousStatus === 'delivered' && evt.status !== 'read') || (previousStatus === 'failed' && evt.status === 'sent'))
+        continue;
+
+      const patch: UpdateDeliveryLogInput = {};
+      if (isDocument) {
+        patch.metadataJson = { documentStatus: evt.status, documentError: evt.status === 'failed' ? (evt.errorMessage ?? 'PDF delivery failed.') : null };
+      } else {
+        patch.status = evt.status;
+        if (evt.status === 'sent') patch.sentAt = ts;
+        if (evt.status === 'delivered') patch.deliveredAt = ts;
+        if (evt.status === 'read') patch.readAt = ts;
+        if (evt.status === 'failed') {
+          patch.failedAt = ts;
+          patch.errorMessage = evt.errorMessage || 'WhatsApp delivery failed';
+        } else {
+          patch.errorMessage = null;
+          patch.failedAt = null;
+        }
       }
-      const updated = await this.store.updateDeliveryLog(log.workspaceId, log.dto.id, patch);
-      if (updated) {
-        updatedIds.push(updated.dto.id);
-      }
+      const updated = await this.store.updateDeliveryLog(log.workspaceId, log.dto.id, patch, { status: log.dto.status, attempts: log.dto.attempts });
+      if (updated) updatedIds.push(updated.dto.id);
     }
 
     return { processed: events.length, updatedIds };
@@ -1311,6 +1617,7 @@ export class NotificationService {
         document_title: `Invoice ${invoice.invoiceNumber}`,
         amount_formatted: formatMoney(invoice.totalMinor, invoice.currency),
         balance_due_formatted: formatMoney(invoice.balanceDueMinor, invoice.currency),
+        issue_date: invoice.issueDate,
         due_date: invoice.dueDate,
         public_url: publicUrl,
         days_overdue: opts?.daysOverdue ?? 0,
@@ -1644,6 +1951,7 @@ export class NotificationService {
         contact_name: payment.payerName || recipient.contactName,
         document_number: invoice.invoiceNumber,
         receipt_number: payment.receiptNumber || payment.reference,
+        payment_date: payment.paymentDate,
         amount_formatted: formatMoney(payment.amountMinor, payment.currency),
         balance_due_formatted: formatMoney(invoice.balanceDueMinor, invoice.currency),
         public_url: publicUrl,
@@ -1749,15 +2057,27 @@ export class NotificationService {
   ): Promise<NotificationDeliveryLogDto[]> {
     const channels = await this.resolveActiveChannels(workspaceId);
     if (channels.length === 0) return [];
-    const [recipient, workspaceName] = await Promise.all([this.resolveCustomerRecipients(workspaceId, info.customerId), this.getWorkspaceName(workspaceId)]);
+    const [recipient, workspaceName, whatsappTemplate, customer] = await Promise.all([
+      this.resolveCustomerRecipients(workspaceId, info.customerId),
+      this.getWorkspaceName(workspaceId),
+      eventType === 'ticket.created' && channels.includes('whatsapp') ? this.store.getTemplate(workspaceId, eventType, 'whatsapp') : null,
+      eventType === 'ticket.created' && channels.includes('whatsapp') ? this.deps.crmStore?.getCustomer360(workspaceId, info.customerId) : null,
+    ]);
+    const contactId = info.contactId ?? recipient.contactId;
+    const ticketContact = customer?.contacts.find(contact => contact.id === contactId);
+    const whatsappPhone =
+      whatsappTemplate?.isActive && whatsappTemplate.whatsappMapping && ticketContact?.whatsappOptIn && ticketContact.whatsappVerified
+        ? ticketContact.whatsappPhone
+        : '';
     const publicUrl = `${this.env.APP_URL.replace(/\/$/, '')}/portal`;
     return this.dispatch({
       workspaceId,
       eventType,
-      channels: channels.filter(c => c === 'email'),
+      channels: channels.filter(c => c === 'email' || Boolean(whatsappPhone)),
       customerId: info.customerId,
-      contactId: info.contactId ?? recipient.contactId,
+      contactId,
       recipientEmail: recipient.email,
+      recipientPhone: whatsappPhone,
       documentType: 'ticket',
       documentId: info.ticketId,
       publicUrl,
@@ -1769,7 +2089,7 @@ export class NotificationService {
       variables: {
         workspace_name: workspaceName,
         customer_name: recipient.customerName,
-        contact_name: recipient.contactName,
+        contact_name: ticketContact ? `${ticketContact.firstName} ${ticketContact.lastName}`.trim() : recipient.contactName,
         ticket_number: info.ticketNumber,
         ticket_subject: info.ticketSubject,
         reply_body: info.replyBody ?? '',

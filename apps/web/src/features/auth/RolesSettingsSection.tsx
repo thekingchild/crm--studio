@@ -1,13 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, Plus, Save, Search, Shield, ShieldAlert, Trash2, Users } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import {
-  CUSTOM_ROLE_PRESETS,
-  PERMISSION_CATALOG,
-  type Permission,
-  type PermissionCatalogEntry,
-  type RoleDto,
-} from '@crm-studio/shared';
+import { CUSTOM_ROLE_PRESETS, PERMISSION_CATALOG, type Permission, type PermissionCatalogEntry, type RoleDto } from '@crm-studio/shared';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { BOOTSTRAP_KEY } from '../pm/useWorkspace.js';
@@ -65,7 +59,13 @@ export function RolesSettingsSection() {
     const q = search.trim().toLowerCase();
     const map = new Map<string, PermissionCatalogEntry[]>();
     for (const item of catalog) {
-      if (q && !item.label.toLowerCase().includes(q) && !item.key.toLowerCase().includes(q) && !item.group.toLowerCase().includes(q) && !item.description.toLowerCase().includes(q)) {
+      if (
+        q &&
+        !item.label.toLowerCase().includes(q) &&
+        !item.key.toLowerCase().includes(q) &&
+        !item.group.toLowerCase().includes(q) &&
+        !item.description.toLowerCase().includes(q)
+      ) {
         continue;
       }
       const list = map.get(item.group) ?? [];
@@ -310,12 +310,7 @@ export function RolesSettingsSection() {
               <div className="grow">
                 <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                   {!selectedRole.isSystem && canManageRoles ? (
-                    <input
-                      className="input"
-                      style={{ maxWidth: 260, fontWeight: 600 }}
-                      value={editName}
-                      onChange={e => setEditName(e.target.value)}
-                    />
+                    <input className="input" style={{ maxWidth: 260, fontWeight: 600 }} value={editName} onChange={e => setEditName(e.target.value)} />
                   ) : (
                     <h3 style={{ margin: 0, fontSize: 16 }}>{selectedRole.name}</h3>
                   )}
@@ -358,7 +353,8 @@ export function RolesSettingsSection() {
                       className="btn btn-secondary btn-sm"
                       onClick={() => {
                         setDeletingRole(selectedRole);
-                        const fallback = roles.find(r => r.key === 'member' && r.id !== selectedRole.id) ?? roles.find(r => r.key !== 'owner' && r.id !== selectedRole.id);
+                        const fallback =
+                          roles.find(r => r.key === 'member' && r.id !== selectedRole.id) ?? roles.find(r => r.key !== 'owner' && r.id !== selectedRole.id);
                         setReassignRoleId(fallback?.id ?? '');
                       }}
                     >
@@ -373,10 +369,7 @@ export function RolesSettingsSection() {
             </div>
 
             {deletingRole && deletingRole.id === selectedRole.id && (
-              <div
-                className="panel"
-                style={{ padding: 12, marginBottom: 14, borderColor: 'var(--red)', background: 'rgba(178,60,48,0.06)' }}
-              >
+              <div className="panel" style={{ padding: 12, marginBottom: 14, borderColor: 'var(--red)', background: 'rgba(178,60,48,0.06)' }}>
                 <div className="col" style={{ gap: 8 }}>
                   <strong style={{ color: 'var(--red)', fontSize: 13 }}>Delete custom role &ldquo;{deletingRole.name}&rdquo;?</strong>
                   {(deletingRole.memberCount ?? 0) > 0 && (
@@ -447,12 +440,7 @@ export function RolesSettingsSection() {
                       </span>
                       <span className="sp" />
                       {canManageRoles && selectedRole.key !== 'owner' && (
-                        <button
-                          type="button"
-                          className="link"
-                          style={{ fontSize: 11.5 }}
-                          onClick={() => toggleGroup(entries, !allSelected)}
-                        >
+                        <button type="button" className="link" style={{ fontSize: 11.5 }} onClick={() => toggleGroup(entries, !allSelected)}>
                           {allSelected ? 'Clear group' : 'Select all'}
                         </button>
                       )}
@@ -473,13 +461,7 @@ export function RolesSettingsSection() {
                               cursor: disabled ? 'default' : 'pointer',
                             }}
                           >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              disabled={disabled}
-                              onChange={() => togglePerm(entry.key)}
-                              style={{ marginTop: 2 }}
-                            />
+                            <input type="checkbox" checked={checked} disabled={disabled} onChange={() => togglePerm(entry.key)} style={{ marginTop: 2 }} />
                             <div style={{ minWidth: 0 }}>
                               <div className="row" style={{ gap: 5 }}>
                                 <span style={{ fontSize: 12.5, fontWeight: 500 }}>{entry.label}</span>

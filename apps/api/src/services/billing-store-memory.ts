@@ -73,6 +73,7 @@ export class MemoryBillingStore implements BillingStore {
   private currencies: Array<Scoped<WorkspaceCurrencyDto>> = [];
   private catalog: Array<Scoped<CatalogItemDto>> = [];
   private invoicesList: Array<Scoped<InvoiceDto>> = [];
+  private readonly recurringInFlight = new Set<string>();
   private recurringList: Array<Scoped<RecurringInvoiceDto>> = [];
   private estimatesList: Array<Scoped<EstimateDto>> = [];
   private creditNotesList: Array<Scoped<CreditNoteDto>> = [];
@@ -798,13 +799,16 @@ export class MemoryBillingStore implements BillingStore {
     workspaceId: string,
     scheduleId: string,
     patch: Partial<CreateRecurringInvoiceInput> & { status?: RecurringStatus },
+    includeAutoSend = true,
   ): Promise<RecurringInvoiceDto | null> {
+    if (!includeAutoSend && patch.autoSend) throw new BillingError(403, 'FORBIDDEN', 'Automatic delivery requires the invoice send permission.');
     const found = this.recurringList.find(r => r.id === scheduleId && r.workspaceId === workspaceId);
-    if (!found) return null;
+    if (!found || (!includeAutoSend && found.autoSend)) return null;
     if (patch.customerId && patch.customerId !== found.customerId) {
       const cust = await this.crmStore.getCustomerById(workspaceId, patch.customerId);
       if (cust) found.customerName = cust.companyName;
     }
+    if (!includeAutoSend && found.autoSend) return null;
     Object.assign(found, {
       ...patch,
       ...(patch.currency ? { currency: patch.currency.toUpperCase() } : {}),
@@ -882,52 +886,58 @@ export class MemoryBillingStore implements BillingStore {
     return { timeEntries: unbilledTime, expenses: unbilledExp };
   }
 
-  async runDueRecurringInvoices(workspaceId?: string, asOfDate?: string): Promise<{ generated: InvoiceDto[] }> {
+  async runDueRecurringInvoices(workspaceId?: string, asOfDate?: string, includeAutoSend = true): Promise<{ generated: InvoiceDto[] }> {
     const today = asOfDate || todayIso();
     const generated: InvoiceDto[] = [];
 
     for (const rec of this.recurringList) {
       if (workspaceId && rec.workspaceId !== workspaceId) continue;
-      if (rec.status !== 'active') continue;
-      if (rec.nextRunDate > today) continue;
+      if (rec.status !== 'active' || (!includeAutoSend && rec.autoSend)) continue;
+      if (rec.nextRunDate > today || this.recurringInFlight.has(rec.id)) continue;
+      if ((rec.endDate && rec.nextRunDate > rec.endDate) || (rec.maxOccurrences !== null && rec.occurrencesGenerated >= rec.maxOccurrences)) continue;
 
-      const issueDate = rec.nextRunDate;
-      const dueDate = addDaysIso(issueDate, rec.dueDays);
-      const freq = rec.frequency as RecurringFrequency;
-      const expandedItems = rec.items.map(item => ({
-        ...item,
-        name: expandRecurringPlaceholders(item.name, issueDate, freq, rec.intervalCount),
-        description: expandRecurringPlaceholders(item.description ?? '', issueDate, freq, rec.intervalCount),
-      }));
-      const inv = await this.createInvoice(rec.workspaceId, null, {
-        customerId: rec.customerId,
-        projectId: rec.projectId,
-        issueDate,
-        dueDate,
-        currency: rec.currency,
-        discountType: rec.discountType,
-        discountValue: rec.discountValue,
-        discountTiming: rec.discountTiming,
-        adjustmentMinor: rec.adjustmentMinor,
-        notes: expandRecurringPlaceholders(rec.notes || '', issueDate, freq, rec.intervalCount),
-        terms: expandRecurringPlaceholders(rec.terms || '', issueDate, freq, rec.intervalCount),
-        templateKey: rec.templateKey,
-        items: expandedItems,
-        status: rec.autoSend ? 'sent' : 'draft',
-        recurringScheduleId: rec.id,
-      });
+      this.recurringInFlight.add(rec.id);
+      try {
+        const issueDate = rec.nextRunDate;
+        const dueDate = addDaysIso(issueDate, rec.dueDays);
+        const freq = rec.frequency as RecurringFrequency;
+        const expandedItems = rec.items.map(item => ({
+          ...item,
+          name: expandRecurringPlaceholders(item.name, issueDate, freq, rec.intervalCount),
+          description: expandRecurringPlaceholders(item.description ?? '', issueDate, freq, rec.intervalCount),
+        }));
+        const inv = await this.createInvoice(rec.workspaceId, null, {
+          customerId: rec.customerId,
+          projectId: rec.projectId,
+          issueDate,
+          dueDate,
+          currency: rec.currency,
+          discountType: rec.discountType,
+          discountValue: rec.discountValue,
+          discountTiming: rec.discountTiming,
+          adjustmentMinor: rec.adjustmentMinor,
+          notes: expandRecurringPlaceholders(rec.notes || '', issueDate, freq, rec.intervalCount),
+          terms: expandRecurringPlaceholders(rec.terms || '', issueDate, freq, rec.intervalCount),
+          templateKey: rec.templateKey,
+          items: expandedItems,
+          status: rec.autoSend ? 'sent' : 'draft',
+          recurringScheduleId: rec.id,
+        });
 
-      rec.occurrencesGenerated += 1;
-      rec.lastGeneratedInvoiceId = inv.id;
-      rec.lastRunAt = new Date().toISOString();
-      const nextDate = advanceRecurringDate(rec.nextRunDate, rec.frequency, rec.intervalCount);
-      rec.nextRunDate = nextDate;
+        rec.occurrencesGenerated += 1;
+        rec.lastGeneratedInvoiceId = inv.id;
+        rec.lastRunAt = new Date().toISOString();
+        const nextDate = advanceRecurringDate(rec.nextRunDate, rec.frequency, rec.intervalCount);
+        rec.nextRunDate = nextDate;
 
-      if ((rec.maxOccurrences && rec.occurrencesGenerated >= rec.maxOccurrences) || (rec.endDate && nextDate > rec.endDate)) {
-        rec.status = 'completed';
+        if ((rec.maxOccurrences && rec.occurrencesGenerated >= rec.maxOccurrences) || (rec.endDate && nextDate > rec.endDate)) {
+          rec.status = 'completed';
+        }
+
+        generated.push(inv);
+      } finally {
+        this.recurringInFlight.delete(rec.id);
       }
-
-      generated.push(inv);
     }
 
     return { generated };
@@ -1497,12 +1507,7 @@ export class MemoryBillingStore implements BillingStore {
     return this.attachCreditNoteRelations(cn, customer.companyName);
   }
 
-  async updateCreditNote(
-    workspaceId: string,
-    creditNoteId: string,
-    _actorId: string | null,
-    input: UpdateCreditNoteInput,
-  ): Promise<CreditNoteDto | null> {
+  async updateCreditNote(workspaceId: string, creditNoteId: string, _actorId: string | null, input: UpdateCreditNoteInput): Promise<CreditNoteDto | null> {
     const cn = this.creditNotesList.find(c => c.id === creditNoteId && c.workspaceId === workspaceId);
     if (!cn) return null;
     if (cn.creditsAppliedMinor > 0 || cn.refundedMinor > 0 || cn.status === 'void' || cn.status === 'closed') {
@@ -1510,7 +1515,8 @@ export class MemoryBillingStore implements BillingStore {
     }
     const taxes = await this.ensureTaxDefaults(workspaceId);
     const currency = (input.currency || cn.currency).toUpperCase();
-    const exchangeRateMicros = input.exchangeRateMicros ?? (currency === cn.currency ? cn.exchangeRateMicros : await this.getExchangeRate(workspaceId, currency));
+    const exchangeRateMicros =
+      input.exchangeRateMicros ?? (currency === cn.currency ? cn.exchangeRateMicros : await this.getExchangeRate(workspaceId, currency));
     const rawItems: DocumentLineItemInput[] =
       input.items ??
       cn.items.map(it => ({

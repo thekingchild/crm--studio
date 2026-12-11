@@ -37,6 +37,7 @@ function createMockDb(seed: Record<string, unknown[]>) {
   const tables = new Map<unknown, unknown[]>();
   const inserted = new Map<unknown, unknown[]>();
   const updated = new Map<unknown, unknown[]>();
+  let insertedId = 0;
 
   const register = (table: unknown, name: string) => {
     tables.set(table, [...(seed[name] ?? [])]);
@@ -71,6 +72,7 @@ function createMockDb(seed: Record<string, unknown[]>) {
         const chain = {
           where: () => chain,
           orderBy: () => chain,
+          for: () => chain,
           limit: (n: number) => Promise.resolve(rows.slice(0, n)),
           then: (resolve: (v: unknown[]) => unknown) => Promise.resolve(rows).then(resolve),
         };
@@ -80,7 +82,7 @@ function createMockDb(seed: Record<string, unknown[]>) {
     insert: (table: unknown) => ({
       values: (vals: unknown) => {
         const arr = Array.isArray(vals) ? vals : [vals];
-        const stamped = arr.map((v, i) => ({ id: `gen_${Date.now()}_${i}`, ...(v as Record<string, unknown>) }));
+        const stamped = arr.map(v => ({ id: `gen_${++insertedId}`, ...(v as Record<string, unknown>) }));
         (inserted.get(table) ?? []).push(...stamped);
         (tables.get(table) ?? []).push(...stamped);
         return {
@@ -93,10 +95,14 @@ function createMockDb(seed: Record<string, unknown[]>) {
       set: (patch: unknown) => ({
         where: () => {
           (updated.get(table) ?? []).push(patch);
-          return Promise.resolve([]);
+          const rows = table === notificationDeliveryLogs ? (tables.get(table) ?? []) : [];
+          for (const row of rows) Object.assign(row as object, patch);
+          return Object.assign(Promise.resolve(rows), { returning: async () => rows });
         },
       }),
     }),
+    execute: async () => [],
+    transaction: async (run: (connection: DbClient) => Promise<unknown>) => run(db),
   } as unknown as DbClient;
 
   return { db, inserted, updated };
@@ -314,6 +320,10 @@ describe('CRM Studio Background Worker Execution', () => {
       customers: [{ id: 'cust-1', workspaceId: 'ws-1', companyName: 'Acme', email: 'billing@acme.test' }],
       contacts: [{ id: 'ct-1', workspaceId: 'ws-1', customerId: 'cust-1', email: 'ada@acme.test' }],
       ticketDepartments: [{ id: 'dept-1', workspaceId: 'ws-1', name: 'Technical Support' }],
+      webhookEndpoints: [
+        { id: 'ticket-hook', workspaceId: 'ws-1', isActive: true, events: ['ticket.created'] },
+        { id: 'unrelated-hook', workspaceId: 'ws-1', isActive: true, events: ['invoice.sent'] },
+      ],
     });
 
     const seenUids: string[] = [];
@@ -382,6 +392,18 @@ describe('CRM Studio Background Worker Execution', () => {
     expect((inserted.get(portalTicketReplies) ?? []).length).toBe(1);
     expect(((inserted.get(portalTickets) ?? [])[0] as { ticketNumber: string }).ticketNumber).toBe('TKT-00002');
     expect(((inserted.get(portalTickets) ?? [])[1] as { ticketNumber: string; emailFrom: string }).emailFrom).toBe('brandnew.prospect@gmail.com');
+    const deliveries = inserted.get(webhookDeliveries);
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries?.[0]).toMatchObject({
+      endpointId: 'ticket-hook',
+      eventType: 'ticket.created',
+      eventId: expect.stringMatching(/^evt_email_ticket_created_/),
+      payloadJson: { event: 'ticket.created', data: { source: 'email', ticketNumber: 'TKT-00002' } },
+    });
+    expect((deliveries?.[0] as { eventId: string }).eventId).not.toBe((deliveries?.[1] as { eventId: string }).eventId);
+    const replay = await processImapPipingJob(db, 'test-key', () => fakeClient);
+    expect(replay).toMatchObject({ ticketsCreated: 0, repliesAdded: 0, errors: [] });
+    expect(deliveries).toHaveLength(2);
   });
 
   it('delivers SMTP via nodemailer sender, blocks webhook SSRF & retries non-2xx, and refuses no-op Perfex migration jobs', async () => {
@@ -392,6 +414,8 @@ describe('CRM Studio Background Worker Execution', () => {
         {
           id: 'log-smtp-1',
           workspaceId: 'ws-1',
+          channel: 'email',
+          status: 'queued',
           recipient: 'client@acme.test',
           subject: 'Invoice Ready',
           bodyPreview: 'Your invoice is ready',
@@ -421,6 +445,10 @@ describe('CRM Studio Background Worker Execution', () => {
     });
     expect(smtpRes.status).toBe('sent');
     expect(smtpRes.providerMessageId).toBe('<smtp-real-123@example.com>');
+    const replay = await processEmailNotificationJob(emailDb, { workspaceId: 'ws-1', logId: 'log-smtp-1' }, 'test-key', fetch, async () => {
+      throw new Error('Previously accepted email must not be sent again');
+    });
+    expect(replay).toEqual(smtpRes);
     expect(smtpCalls).toEqual([{ host: 'smtp.example.com', to: 'client@acme.test', subject: 'Invoice Ready' }]);
 
     // 2. Outgoing webhook blocks private SSRF target and throws on HTTP 500 for BullMQ retry

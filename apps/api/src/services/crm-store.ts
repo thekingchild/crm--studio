@@ -23,6 +23,7 @@ import {
   webToLeadForms,
   workspaces,
   type DbClient,
+  sql,
 } from '@crm-studio/db';
 import {
   computeExpenseTax,
@@ -68,11 +69,14 @@ export interface PipelineBootstrapPayload {
   forms: WebToLeadFormDto[];
 }
 
+type CampaignContact = Pick<ContactDto, 'id' | 'customerId' | 'firstName' | 'lastName' | 'email' | 'emailOptIn'>;
+
 export interface CrmStore {
   listCustomerGroups(workspaceId: string): Promise<CustomerGroupDto[]>;
   createCustomerGroup(workspaceId: string, input: { name: string; color: string; description: string }): Promise<CustomerGroupDto>;
 
   listCustomers(workspaceId: string): Promise<CustomerDto[]>;
+  listCampaignContacts(workspaceId: string): Promise<CampaignContact[]>;
   findCustomersByEmail(workspaceId: string, emailQuery: string): Promise<CustomerDto[]>;
   getCustomer360(workspaceId: string, customerId: string): Promise<Customer360Payload | null>;
   createCustomer(workspaceId: string, actorId: string, input: Partial<CustomerDto> & { companyName: string }): Promise<CustomerDto>;
@@ -404,6 +408,20 @@ export class DrizzleCrmStore implements CrmStore {
     return { id: r.id, name: r.name, color: r.color, description: r.description };
   }
 
+  async listCampaignContacts(workspaceId: string): Promise<CampaignContact[]> {
+    return this.db
+      .select({
+        id: contacts.id,
+        customerId: contacts.customerId,
+        firstName: contacts.firstName,
+        lastName: contacts.lastName,
+        email: contacts.email,
+        emailOptIn: contacts.emailOptIn,
+      })
+      .from(contacts)
+      .where(eq(contacts.workspaceId, workspaceId));
+  }
+
   async listCustomers(workspaceId: string): Promise<CustomerDto[]> {
     const [custRows, contactRows, projRows] = await Promise.all([
       this.db.select().from(customers).where(eq(customers.workspaceId, workspaceId)).orderBy(desc(customers.createdAt)),
@@ -562,6 +580,7 @@ export class DrizzleCrmStore implements CrmStore {
         hasPortalPassword: Boolean(c.portalPasswordHash),
         emailOptIn: c.emailOptIn,
         whatsappOptIn: c.whatsappOptIn,
+        whatsappVerified: c.whatsappVerified,
         createdAt: c.createdAt.toISOString(),
       })),
       vaultItems: vaultRows.map(v => ({
@@ -745,6 +764,7 @@ export class DrizzleCrmStore implements CrmStore {
       hasPortalPassword: Boolean(c.portalPasswordHash),
       emailOptIn: c.emailOptIn,
       whatsappOptIn: c.whatsappOptIn,
+      whatsappVerified: c.whatsappVerified,
       createdAt: c.createdAt.toISOString(),
     };
   }
@@ -769,6 +789,11 @@ export class DrizzleCrmStore implements CrmStore {
       .update(contacts)
       .set({
         ...safePatch,
+        ...(safePatch.whatsappPhone !== undefined && safePatch.whatsappVerified !== true
+          ? {
+              whatsappVerified: sql`case when ${contacts.whatsappPhone} is distinct from ${safePatch.whatsappPhone} then false else ${contacts.whatsappVerified} end`,
+            }
+          : {}),
         ...(portalPermissions !== undefined ? { portalPermissionsJson: portalPermissions } : {}),
         updatedAt: new Date(),
       })
@@ -790,6 +815,7 @@ export class DrizzleCrmStore implements CrmStore {
       hasPortalPassword: Boolean(c.portalPasswordHash),
       emailOptIn: c.emailOptIn,
       whatsappOptIn: c.whatsappOptIn,
+      whatsappVerified: c.whatsappVerified,
       createdAt: c.createdAt.toISOString(),
     };
   }
@@ -830,6 +856,7 @@ export class DrizzleCrmStore implements CrmStore {
         hasPortalPassword: Boolean(c.portalPasswordHash),
         emailOptIn: c.emailOptIn,
         whatsappOptIn: c.whatsappOptIn,
+        whatsappVerified: c.whatsappVerified,
         createdAt: c.createdAt.toISOString(),
       },
     };
@@ -857,6 +884,7 @@ export class DrizzleCrmStore implements CrmStore {
         hasPortalPassword: Boolean(c.portalPasswordHash),
         emailOptIn: c.emailOptIn,
         whatsappOptIn: c.whatsappOptIn,
+        whatsappVerified: c.whatsappVerified,
         createdAt: c.createdAt.toISOString(),
       },
     };
@@ -893,6 +921,7 @@ export class DrizzleCrmStore implements CrmStore {
       hasPortalPassword: Boolean(c.portalPasswordHash),
       emailOptIn: c.emailOptIn,
       whatsappOptIn: c.whatsappOptIn,
+      whatsappVerified: c.whatsappVerified,
       createdAt: c.createdAt.toISOString(),
     };
   }
@@ -1219,7 +1248,7 @@ export class DrizzleCrmStore implements CrmStore {
       .from(leadStages)
       .where(and(eq(leadStages.id, input.stageId), eq(leadStages.workspaceId, workspaceId)))
       .limit(1);
-    if (!stage) return null;
+    if (!stage || (input.pipelineId && input.pipelineId !== stage.pipelineId)) return null;
 
     const status: LeadStatus = stage.isWon ? 'won' : stage.isLost ? 'lost' : 'open';
     const [l] = await this.db
@@ -1270,9 +1299,16 @@ export class DrizzleCrmStore implements CrmStore {
 
   async updateLead(workspaceId: string, leadId: string, patch: Partial<LeadDto>): Promise<LeadDto | null> {
     let derivedStatus = patch.status;
-    if (patch.stageId && !derivedStatus) {
-      const [st] = await this.db.select().from(leadStages).where(eq(leadStages.id, patch.stageId)).limit(1);
-      if (st) derivedStatus = st.isWon ? 'won' : st.isLost ? 'lost' : 'open';
+    let pipelineId: string | undefined;
+    if (patch.stageId) {
+      const [stage] = await this.db
+        .select()
+        .from(leadStages)
+        .where(and(eq(leadStages.id, patch.stageId), eq(leadStages.workspaceId, workspaceId)))
+        .limit(1);
+      if (!stage) return null;
+      pipelineId = stage.pipelineId;
+      derivedStatus ??= stage.isWon ? 'won' : stage.isLost ? 'lost' : 'open';
     }
 
     const [l] = await this.db
@@ -1294,7 +1330,7 @@ export class DrizzleCrmStore implements CrmStore {
         ...(patch.sortOrder !== undefined ? { sortOrder: patch.sortOrder } : {}),
         updatedAt: new Date(),
       })
-      .where(and(eq(leads.id, leadId), eq(leads.workspaceId, workspaceId)))
+      .where(and(eq(leads.id, leadId), eq(leads.workspaceId, workspaceId), pipelineId ? eq(leads.pipelineId, pipelineId) : undefined))
       .returning();
     if (!l) return null;
     return {
@@ -2025,6 +2061,12 @@ export class MemoryCrmStore implements CrmStore {
     return dto;
   }
 
+  async listCampaignContacts(workspaceId: string): Promise<CampaignContact[]> {
+    return this.contactsList
+      .filter(contact => contact.workspaceId === workspaceId)
+      .map(({ id, customerId, firstName, lastName, email, emailOptIn }) => ({ id, customerId, firstName, lastName, email, emailOptIn }));
+  }
+
   async listCustomers(workspaceId: string) {
     const boot = await this.pmStore.getBootstrap(workspaceId, '');
     return this.custs
@@ -2153,6 +2195,9 @@ export class MemoryCrmStore implements CrmStore {
     if (!c) return null;
     if (patch.isPrimary) {
       for (const ct of this.contactsList) if (ct.customerId === c.customerId) ct.isPrimary = false;
+    }
+    if (patch.whatsappPhone !== undefined && patch.whatsappPhone !== c.whatsappPhone && patch.whatsappVerified !== true) {
+      c.whatsappVerified = false;
     }
     Object.assign(c, patch);
     if (patch.email) c.email = patch.email.trim().toLowerCase();
@@ -2369,7 +2414,7 @@ export class MemoryCrmStore implements CrmStore {
     },
   ) {
     const st = this.stages.find(s => s.id === input.stageId && s.workspaceId === workspaceId);
-    if (!st) return null;
+    if (!st || (input.pipelineId && input.pipelineId !== st.pipelineId)) return null;
     const l = {
       id: randomUUID(),
       workspaceId,
@@ -2401,10 +2446,11 @@ export class MemoryCrmStore implements CrmStore {
   async updateLead(workspaceId: string, leadId: string, patch: Partial<LeadDto>) {
     const l = this.leadsList.find(x => x.id === leadId && x.workspaceId === workspaceId);
     if (!l) return null;
+    const stage = patch.stageId ? this.stages.find(s => s.id === patch.stageId && s.workspaceId === workspaceId && s.pipelineId === l.pipelineId) : undefined;
+    if (patch.stageId && !stage) return null;
     Object.assign(l, patch);
-    if (patch.stageId && !patch.status) {
-      const st = this.stages.find(s => s.id === patch.stageId);
-      if (st) l.status = st.isWon ? 'won' : st.isLost ? 'lost' : 'open';
+    if (stage && !patch.status) {
+      l.status = stage.isWon ? 'won' : stage.isLost ? 'lost' : 'open';
     }
     const { workspaceId: _w, ...dto } = l;
     return dto;

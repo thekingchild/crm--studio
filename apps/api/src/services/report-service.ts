@@ -3,16 +3,23 @@ import {
   computeDocumentTotals,
   convertMinorUnits,
   formatMoney,
+  REPORT_LEDGER_METRICS,
   toCsv,
   type ArAgingReportDto,
   type IncomeVsExpensesReportDto,
+  type ExpenseDto,
+  type InvoiceDto,
+  type PaymentDto,
   type ProjectProfitabilityReportDto,
   type ReportDateRange,
+  type ReportLedgerDto,
+  type ReportLedgerRow,
   type ReportType,
   type RevenueMrrReportDto,
   type SalesPipelineReportDto,
   type TaxSummaryReportDto,
   type TimesheetUtilizationReportDto,
+  type TimeEntryDto,
 } from '@crm-studio/shared';
 import type { BillingStore } from './billing-store.js';
 import type { CrmStore } from './crm-store.js';
@@ -47,6 +54,88 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+type ReportFilters = { from?: string; to?: string; asOfDate?: string };
+type SourceRow = Omit<ReportLedgerRow, 'contribution'>;
+type ConvertToReportCurrency = (amount: number, currency?: string | null) => number;
+
+class LedgerCapture {
+  readonly rows: ReportLedgerRow[] = [];
+  totalOverride?: number;
+
+  constructor(
+    readonly metric: string,
+    readonly group?: string,
+  ) {}
+
+  add(row: SourceRow, values: Record<string, number | undefined>, groups: readonly string[] = []) {
+    const contribution = values[this.metric];
+    if (contribution === undefined || (this.group && !groups.includes(this.group))) return;
+    this.rows.push({ ...row, contribution });
+  }
+
+  setTotal(metric: string, amount: number, group?: string) {
+    if (metric === this.metric && this.group === group) this.totalOverride = amount;
+  }
+}
+
+function invoiceSource(invoice: InvoiceDto, originalMinor = invoice.totalMinor): SourceRow {
+  return {
+    kind: 'invoice',
+    id: invoice.id,
+    label: invoice.invoiceNumber,
+    date: invoice.issueDate,
+    status: invoice.status,
+    context: invoice.customerName,
+    originalCurrency: invoice.currency,
+    originalMinor,
+  };
+}
+
+function paymentSource(payment: PaymentDto): SourceRow {
+  return {
+    kind: 'payment',
+    id: payment.id,
+    label: payment.receiptNumber || payment.reference,
+    date: payment.paymentDate,
+    status: payment.status,
+    context: payment.invoiceNumber,
+    invoiceId: payment.invoiceId,
+    originalMinor: payment.amountMinor,
+    originalCurrency: payment.currency,
+    refundedMinor: payment.refundedMinor,
+  };
+}
+
+function expenseSource(expense: ExpenseDto): SourceRow {
+  return {
+    kind: 'expense',
+    id: expense.id,
+    label: expense.title,
+    date: expense.expenseDate,
+    status: expense.status,
+    context: expense.vendor,
+    originalMinor: expense.amountMinor,
+    originalCurrency: expense.currency,
+  };
+}
+
+function timeSource(entry: TimeEntryDto): SourceRow {
+  return {
+    kind: 'time',
+    id: entry.id,
+    label: entry.description || 'Time entry',
+    date: entry.startedAt.slice(0, 10),
+    projectId: entry.projectId,
+    status: entry.isBillable ? 'Billable' : 'Non-billable',
+  };
+}
+
+function paymentAmounts(payment: PaymentDto, convert: ConvertToReportCurrency) {
+  const gross = convert(payment.amountMinor, payment.currency);
+  const refunded = convert(payment.refundedMinor, payment.currency);
+  return { gross, refunded, net: gross - refunded };
+}
+
 export class ReportService {
   constructor(
     private readonly billingStore: BillingStore,
@@ -56,11 +145,51 @@ export class ReportService {
     private readonly engagementStore: EngagementStore,
   ) {}
 
+  async getReportLedger(
+    workspaceId: string,
+    type: ReportType,
+    metric: string,
+    group: string | undefined,
+    page: number,
+    opts: ReportFilters,
+  ): Promise<ReportLedgerDto> {
+    const capture = new LedgerCapture(metric, group);
+    const report = await (() => {
+      switch (type) {
+        case 'revenue_mrr':
+          return this.getRevenueMrrReport(workspaceId, opts, capture);
+        case 'ar_aging':
+          return this.getArAgingReport(workspaceId, opts, capture);
+        case 'tax_summary':
+          return this.getTaxSummaryReport(workspaceId, opts, capture);
+        case 'income_expenses':
+          return this.getIncomeVsExpensesReport(workspaceId, opts, capture);
+        case 'project_profitability':
+          return this.getProjectProfitabilityReport(workspaceId, opts, capture);
+        case 'timesheet_utilization':
+          return this.getTimesheetUtilizationReport(workspaceId, opts, capture);
+        case 'sales_pipeline':
+          return this.getSalesPipelineReport(workspaceId, opts, capture);
+      }
+    })();
+    const { unit } = REPORT_LEDGER_METRICS[type][metric]!;
+    const rows = capture.rows.sort((a, b) => b.date.localeCompare(a.date) || a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+    const pageSize = 50;
+    return {
+      currency: report.currency,
+      ...('range' in report ? { range: report.range } : { asOfDate: report.asOfDate }),
+      unit,
+      rowUnit: unit === 'percent' ? (type === 'sales_pipeline' ? 'count' : type === 'timesheet_utilization' ? 'minutes' : 'money') : unit,
+      total: capture.totalOverride ?? rows.reduce((sum, row) => sum + row.contribution, 0),
+      rowCount: rows.length,
+      page,
+      pageSize,
+      rows: rows.slice((page - 1) * pageSize, page * pageSize),
+    };
+  }
+
   private async getWorkspaceInfo(workspaceId: string) {
-    const [boot, currencies] = await Promise.all([
-      this.pmStore.getBootstrap(workspaceId, ''),
-      this.billingStore.listCurrencies(workspaceId).catch(() => []),
-    ]);
+    const [boot, currencies] = await Promise.all([this.pmStore.getBootstrap(workspaceId, ''), this.billingStore.listCurrencies(workspaceId).catch(() => [])]);
     const currency = (boot.workspace.defaultCurrency || 'NGN').toUpperCase();
     const rateMap = new Map<string, number>();
     for (const c of currencies) {
@@ -85,7 +214,7 @@ export class ReportService {
     };
   }
 
-  async getRevenueMrrReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<RevenueMrrReportDto> {
+  async getRevenueMrrReport(workspaceId: string, opts?: ReportFilters, ledger?: LedgerCapture): Promise<RevenueMrrReportDto> {
     const range = defaultRange(opts?.from, opts?.to);
     const [{ currency, toBaseMinor }, invoices, payments, recurring, taxRates, customers] = await Promise.all([
       this.getWorkspaceInfo(workspaceId),
@@ -117,7 +246,9 @@ export class ReportService {
       const amt = toBaseMinor(inv.totalMinor, inv.currency);
       invoicedMinor += amt;
       invoicesIssuedCount += 1;
-      touchMonth(inv.issueDate.slice(0, 7)).invoicedMinor += amt;
+      const month = inv.issueDate.slice(0, 7);
+      touchMonth(month).invoicedMinor += amt;
+      ledger?.add(invoiceSource(inv), { invoiced: amt }, [`month:${month}`]);
     }
 
     let collectedMinor = 0;
@@ -125,13 +256,14 @@ export class ReportService {
     for (const p of payments) {
       if (!['succeeded', 'refunded', 'partially_refunded'].includes(p.status)) continue;
       if (!inRange(p.paymentDate, range)) continue;
-      const paid = toBaseMinor(p.amountMinor, p.currency);
-      const ref = toBaseMinor(p.refundedMinor, p.currency);
-      collectedMinor += paid;
-      refundedMinor += ref;
-      const m = touchMonth(p.paymentDate.slice(0, 7));
-      m.collectedMinor += paid;
-      m.refundedMinor += ref;
+      const { gross, refunded, net } = paymentAmounts(p, toBaseMinor);
+      const month = p.paymentDate.slice(0, 7);
+      collectedMinor += gross;
+      refundedMinor += refunded;
+      const m = touchMonth(month);
+      m.collectedMinor += gross;
+      m.refundedMinor += refunded;
+      ledger?.add(paymentSource(p), { collected: net, refunds: p.refundedMinor > 0 ? refunded : undefined }, [`month:${month}`]);
     }
 
     const recurringBreakdown: RevenueMrrReportDto['recurringBreakdown'] = [];
@@ -162,7 +294,22 @@ export class ReportService {
       });
       const cycleAmountMinor = calc.totalMinor;
       const itemMrr = normalizeToMrrMinor(cycleAmountMinor, rec.frequency, rec.intervalCount);
-      mrrMinor += toBaseMinor(itemMrr, rec.currency);
+      const reportMrr = toBaseMinor(itemMrr, rec.currency);
+      mrrMinor += reportMrr;
+      ledger?.add(
+        {
+          kind: 'recurring',
+          id: rec.id,
+          label: rec.title,
+          date: rec.nextRunDate,
+          status: rec.status,
+          context: rec.customerName || custMap.get(rec.customerId),
+          originalMinor: cycleAmountMinor,
+          originalCurrency: rec.currency,
+        },
+        { mrr: reportMrr, arr: reportMrr * 12 },
+        [`schedule:${rec.id}`],
+      );
       recurringBreakdown.push({
         id: rec.id,
         title: rec.title,
@@ -171,6 +318,7 @@ export class ReportService {
         intervalCount: rec.intervalCount,
         cycleAmountMinor,
         mrrMinor: itemMrr,
+        reportMrrMinor: reportMrr,
         currency: rec.currency,
         nextRunDate: rec.nextRunDate,
       });
@@ -204,7 +352,7 @@ export class ReportService {
     };
   }
 
-  async getArAgingReport(workspaceId: string, opts?: { asOfDate?: string }): Promise<ArAgingReportDto> {
+  async getArAgingReport(workspaceId: string, opts?: ReportFilters, ledger?: LedgerCapture): Promise<ArAgingReportDto> {
     const asOfDate = opts?.asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(opts.asOfDate) ? opts.asOfDate : new Date().toISOString().slice(0, 10);
     const asOfMs = Date.parse(`${asOfDate}T00:00:00Z`);
 
@@ -248,6 +396,11 @@ export class ReportService {
         daysPastDue <= 0 ? 'current' : daysPastDue <= 30 ? '1_30' : daysPastDue <= 60 ? '31_60' : daysPastDue <= 90 ? '61_90' : '90_plus';
 
       const bal = toBaseMinor(inv.balanceDueMinor, inv.currency);
+      ledger?.add(invoiceSource(inv, inv.balanceDueMinor), { balance: bal }, [
+        `bucket:${bucket}`,
+        `customer:${inv.customerId}`,
+        `customer:${inv.customerId}:${bucket}`,
+      ]);
       totals.totalOutstandingMinor += bal;
       if (bucket === 'current') totals.currentMinor += bal;
       else if (bucket === '1_30') totals.days1To30Minor += bal;
@@ -307,7 +460,7 @@ export class ReportService {
     };
   }
 
-  async getTaxSummaryReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<TaxSummaryReportDto> {
+  async getTaxSummaryReport(workspaceId: string, opts?: ReportFilters, ledger?: LedgerCapture): Promise<TaxSummaryReportDto> {
     const range = defaultRange(opts?.from, opts?.to);
     const [{ currency, toBaseMinor }, invoices, taxRates] = await Promise.all([
       this.getWorkspaceInfo(workspaceId),
@@ -341,6 +494,7 @@ export class ReportService {
       invoiceCount += 1;
       const invTaxable = toBaseMinor(inv.subtotalMinor - inv.discountMinor, inv.currency);
       taxableSalesMinor += invTaxable;
+      ledger?.add(invoiceSource(inv, inv.subtotalMinor - inv.discountMinor), { taxable: invTaxable });
 
       for (const entry of inv.taxBreakdown) {
         const entryAmt = toBaseMinor(entry.amountMinor, inv.currency);
@@ -370,6 +524,17 @@ export class ReportService {
         agg.taxableMinor += invTaxable;
         agg.taxAmountMinor += entryAmt;
         agg.invoiceIds.add(inv.id);
+        ledger?.add(
+          invoiceSource(inv, entry.amountMinor),
+          {
+            vat: entry.isWithholding ? undefined : entryAmt,
+            withholding: entry.isWithholding ? Math.abs(entryAmt) : undefined,
+            liability: entry.isWithholding ? -Math.abs(entryAmt) : entryAmt,
+            rate: entryAmt,
+          },
+          [`rate:${key}`],
+        );
+        ledger?.add(invoiceSource(inv, inv.subtotalMinor - inv.discountMinor), { rate_base: invTaxable }, [`rate:${key}`]);
 
         if (entry.isWithholding) {
           withholdingTaxMinor += Math.abs(entryAmt);
@@ -406,7 +571,7 @@ export class ReportService {
     };
   }
 
-  async getIncomeVsExpensesReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<IncomeVsExpensesReportDto> {
+  async getIncomeVsExpensesReport(workspaceId: string, opts?: ReportFilters, ledger?: LedgerCapture): Promise<IncomeVsExpensesReportDto> {
     const range = defaultRange(opts?.from, opts?.to);
     const [{ currency, toBaseMinor }, payments, expenses, categories] = await Promise.all([
       this.getWorkspaceInfo(workspaceId),
@@ -430,9 +595,11 @@ export class ReportService {
     for (const p of payments) {
       if (!['succeeded', 'refunded', 'partially_refunded'].includes(p.status)) continue;
       if (!inRange(p.paymentDate, range)) continue;
-      const net = toBaseMinor(p.amountMinor - p.refundedMinor, p.currency);
+      const { net } = paymentAmounts(p, toBaseMinor);
+      const month = p.paymentDate.slice(0, 7);
       incomeMinor += net;
-      touch(p.paymentDate.slice(0, 7)).incomeMinor += net;
+      touch(month).incomeMinor += net;
+      ledger?.add(paymentSource(p), { income: net, profit: net, margin: net }, [`month:${month}`]);
     }
 
     let expensesMinor = 0;
@@ -449,6 +616,16 @@ export class ReportService {
       touch(e.expenseDate.slice(0, 7)).expensesMinor += expAmt;
 
       const key = e.categoryId || 'uncategorized';
+      ledger?.add(
+        expenseSource(e),
+        {
+          expenses: expAmt,
+          billable_expenses: e.isBillable ? expAmt : undefined,
+          profit: -expAmt,
+          margin: -expAmt,
+        },
+        [`month:${e.expenseDate.slice(0, 7)}`, `category:${key}`],
+      );
       let catAgg = byCat.get(key);
       if (!catAgg) {
         catAgg = {
@@ -465,6 +642,7 @@ export class ReportService {
 
     const netProfitMinor = incomeMinor - expensesMinor;
     const profitMarginPct = incomeMinor > 0 ? round2((netProfitMinor / incomeMinor) * 100) : 0;
+    ledger?.setTotal('margin', profitMarginPct);
 
     return {
       range,
@@ -489,7 +667,7 @@ export class ReportService {
     };
   }
 
-  async getProjectProfitabilityReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<ProjectProfitabilityReportDto> {
+  async getProjectProfitabilityReport(workspaceId: string, opts?: ReportFilters, ledger?: LedgerCapture): Promise<ProjectProfitabilityReportDto> {
     const range = defaultRange(opts?.from, opts?.to);
     const [{ currency, boot, toBaseMinor }, invoices, payments, timeEntries, expenses, customers] = await Promise.all([
       this.getWorkspaceInfo(workspaceId),
@@ -509,6 +687,7 @@ export class ReportService {
     let totalLabor = 0;
     let totalExpenses = 0;
     let totalHours = 0;
+    let totalProfit = 0;
 
     for (const proj of boot.projects) {
       const projInvoices = invoices.filter(i => i.projectId === proj.id && i.status !== 'draft' && i.status !== 'void' && inRange(i.issueDate, range));
@@ -518,14 +697,24 @@ export class ReportService {
         p =>
           ['succeeded', 'refunded', 'partially_refunded'].includes(p.status) && invoiceProjectMap.get(p.invoiceId) === proj.id && inRange(p.paymentDate, range),
       );
-      const collectedMinor = projPayments.reduce((s, p) => s + toBaseMinor(p.amountMinor - p.refundedMinor, p.currency), 0);
+      const collectedMinor = projPayments.reduce((s, p) => s + paymentAmounts(p, toBaseMinor).net, 0);
 
       const projTime = timeEntries.filter(t => t.projectId === proj.id && inRange(t.startedAt, range));
       const billableMins = projTime.filter(t => t.isBillable).reduce((s, t) => s + t.durationMinutes, 0);
       const nonBillableMins = projTime.filter(t => !t.isBillable).reduce((s, t) => s + t.durationMinutes, 0);
       const laborValueMinor = projTime.reduce((s, t) => {
         const rate = t.hourlyRateMinor ?? proj.hourlyRateMinor ?? 0;
-        return s + Math.round((t.durationMinutes / 60) * rate);
+        const labor = Math.round((t.durationMinutes / 60) * rate);
+        ledger?.add(
+          timeSource(t),
+          {
+            hours: t.durationMinutes,
+            billable_hours: t.isBillable ? t.durationMinutes : undefined,
+            labor,
+          },
+          [`project:${proj.id}`],
+        );
+        return s + labor;
       }, 0);
 
       const projExp = expenses.filter(e => e.projectId === proj.id && inRange(e.expenseDate, range));
@@ -535,10 +724,30 @@ export class ReportService {
       const netProfitMinor = revenueBasis - expensesMinor;
       const marginPct = revenueBasis > 0 ? round2((netProfitMinor / revenueBasis) * 100) : 0;
 
+      if (ledger) {
+        const group = `project:${proj.id}`;
+        for (const invoice of projInvoices) {
+          const amount = toBaseMinor(invoice.totalMinor, invoice.currency);
+          const revenue = collectedMinor > 0 ? undefined : amount;
+          ledger.add(invoiceSource(invoice), { invoiced: amount, profit: revenue, margin: revenue }, [group]);
+        }
+        for (const payment of projPayments) {
+          const { net } = paymentAmounts(payment, toBaseMinor);
+          const revenue = collectedMinor > 0 ? net : undefined;
+          ledger.add(paymentSource(payment), { collected: net, profit: revenue, margin: revenue }, [group]);
+        }
+        for (const expense of projExp) {
+          const amount = toBaseMinor(expense.amountMinor, expense.currency);
+          ledger.add(expenseSource(expense), { expenses: amount, profit: -amount, margin: -amount }, [group]);
+        }
+        ledger.setTotal('margin', marginPct, group);
+      }
+
       totalInvoiced += invoicedMinor;
       totalCollected += collectedMinor;
       totalLabor += laborValueMinor;
       totalExpenses += expensesMinor;
+      totalProfit += netProfitMinor;
       totalHours += (billableMins + nonBillableMins) / 60;
 
       rows.push({
@@ -559,6 +768,8 @@ export class ReportService {
     }
 
     rows.sort((a, b) => b.netProfitMinor - a.netProfitMinor);
+    const totalRevenue = rows.reduce((sum, row) => sum + (row.collectedMinor > 0 ? row.collectedMinor : row.invoicedMinor), 0);
+    ledger?.setTotal('margin', totalRevenue > 0 ? round2((totalProfit / totalRevenue) * 100) : 0);
 
     return {
       range,
@@ -568,14 +779,14 @@ export class ReportService {
         collectedMinor: totalCollected,
         laborValueMinor: totalLabor,
         expensesMinor: totalExpenses,
-        netProfitMinor: (totalCollected > 0 ? totalCollected : totalInvoiced) - totalExpenses,
+        netProfitMinor: totalProfit,
         totalHours: round2(totalHours),
       },
       projects: rows,
     };
   }
 
-  async getTimesheetUtilizationReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<TimesheetUtilizationReportDto> {
+  async getTimesheetUtilizationReport(workspaceId: string, opts?: ReportFilters, ledger?: LedgerCapture): Promise<TimesheetUtilizationReportDto> {
     const range = defaultRange(opts?.from, opts?.to);
     const [{ currency, boot }, timeEntries] = await Promise.all([this.getWorkspaceInfo(workspaceId), this.crmStore.listTimeEntries(workspaceId)]);
 
@@ -611,19 +822,35 @@ export class ReportService {
         };
         agg.set(entry.userId, row);
       }
+      let value: number | undefined;
       if (entry.isBillable) {
         row.billableMins += entry.durationMinutes;
         const rate = entry.hourlyRateMinor ?? projectRateMap.get(entry.projectId) ?? 0;
-        row.billableValueMinor += Math.round((entry.durationMinutes / 60) * rate);
+        value = Math.round((entry.durationMinutes / 60) * rate);
+        row.billableValueMinor += value;
         if (!entry.billedInvoiceId) row.unbilledMins += entry.durationMinutes;
       } else {
         row.nonBillableMins += entry.durationMinutes;
       }
+      ledger?.add(
+        timeSource(entry),
+        {
+          hours: entry.durationMinutes,
+          billable_hours: entry.isBillable ? entry.durationMinutes : undefined,
+          non_billable_hours: entry.isBillable ? undefined : entry.durationMinutes,
+          unbilled_hours: entry.isBillable && !entry.billedInvoiceId ? entry.durationMinutes : undefined,
+          billable_value: value,
+          utilization: entry.durationMinutes,
+        },
+        [`member:${entry.userId}`],
+      );
     }
 
     const byMember = [...agg.values()]
       .map(r => {
         const totalMins = r.billableMins + r.nonBillableMins;
+        const utilizationPct = totalMins > 0 ? round2((r.billableMins / totalMins) * 100) : 0;
+        ledger?.setTotal('utilization', utilizationPct, `member:${r.userId}`);
         return {
           userId: r.userId,
           memberName: r.memberName,
@@ -631,37 +858,44 @@ export class ReportService {
           totalHours: round2(totalMins / 60),
           billableHours: round2(r.billableMins / 60),
           nonBillableHours: round2(r.nonBillableMins / 60),
-          utilizationPct: totalMins > 0 ? round2((r.billableMins / totalMins) * 100) : 0,
+          utilizationPct,
           billableValueMinor: r.billableValueMinor,
           unbilledHours: round2(r.unbilledMins / 60),
         };
       })
       .sort((a, b) => b.totalHours - a.totalHours);
 
-    const totalHours = round2(byMember.reduce((s, m) => s + m.totalHours, 0));
-    const billableHours = round2(byMember.reduce((s, m) => s + m.billableHours, 0));
-    const nonBillableHours = round2(byMember.reduce((s, m) => s + m.nonBillableHours, 0));
+    const totals = [...agg.values()].reduce(
+      (sum, row) => ({
+        billable: sum.billable + row.billableMins,
+        nonBillable: sum.nonBillable + row.nonBillableMins,
+        unbilled: sum.unbilled + row.unbilledMins,
+      }),
+      { billable: 0, nonBillable: 0, unbilled: 0 },
+    );
+    const totalMinutes = totals.billable + totals.nonBillable;
+    const utilizationPct = totalMinutes > 0 ? round2((totals.billable / totalMinutes) * 100) : 0;
+    ledger?.setTotal('utilization', utilizationPct);
     const billableValueMinor = byMember.reduce((s, m) => s + m.billableValueMinor, 0);
-    const unbilledHours = round2(byMember.reduce((s, m) => s + m.unbilledHours, 0));
 
     return {
       range,
       currency,
       totals: {
-        totalHours,
-        billableHours,
-        nonBillableHours,
-        utilizationPct: totalHours > 0 ? round2((billableHours / totalHours) * 100) : 0,
+        totalHours: round2(totalMinutes / 60),
+        billableHours: round2(totals.billable / 60),
+        nonBillableHours: round2(totals.nonBillable / 60),
+        utilizationPct,
         billableValueMinor,
-        unbilledHours,
+        unbilledHours: round2(totals.unbilled / 60),
       },
       byMember,
     };
   }
 
-  async getSalesPipelineReport(workspaceId: string, opts?: { from?: string; to?: string }): Promise<SalesPipelineReportDto> {
+  async getSalesPipelineReport(workspaceId: string, opts?: ReportFilters, ledger?: LedgerCapture): Promise<SalesPipelineReportDto> {
     const range = defaultRange(opts?.from, opts?.to);
-    const [{ currency }, pipeline, proposals, estimates] = await Promise.all([
+    const [{ currency, toBaseMinor }, pipeline, proposals, estimates] = await Promise.all([
       this.getWorkspaceInfo(workspaceId),
       this.crmStore.getPipelineBootstrap(workspaceId),
       this.engagementStore.listProposals(workspaceId),
@@ -693,13 +927,14 @@ export class ReportService {
     for (const lead of scopedLeads) {
       const stage = stageMap.get(lead.stageId);
       const prob = stage?.probability ?? 20;
-      const weighted = Math.round((lead.valueMinor * prob) / 100);
+      const leadValue = toBaseMinor(lead.valueMinor, lead.currency);
+      const weighted = Math.round((leadValue * prob) / 100);
 
-      totalPipelineValueMinor += lead.valueMinor;
+      totalPipelineValueMinor += leadValue;
       weightedPipelineValueMinor += weighted;
       if (lead.status === 'won') {
         wonLeads += 1;
-        wonValueMinor += lead.valueMinor;
+        wonValueMinor += leadValue;
       } else if (lead.status === 'lost') {
         lostLeads += 1;
       } else {
@@ -710,11 +945,25 @@ export class ReportService {
       const sRow = stageAgg.get(lead.stageId);
       if (sRow) {
         sRow.leadCount += 1;
-        sRow.valueMinor += lead.valueMinor;
+        sRow.valueMinor += leadValue;
         sRow.weightedValueMinor += weighted;
       }
 
       const srcName = lead.sourceId ? sourceMap.get(lead.sourceId) || 'Other' : 'Direct / Unknown';
+      ledger?.add(
+        {
+          kind: 'lead',
+          id: lead.id,
+          label: lead.name,
+          context: lead.company,
+          date: lead.createdAt,
+          status: lead.convertedCustomerId ? 'converted' : lead.status,
+          originalMinor: lead.valueMinor,
+          originalCurrency: lead.currency,
+        },
+        { leads: 1, pipeline: leadValue, weighted, conversion: 1 },
+        [`stage:${lead.stageId}`, `source:${srcName}`],
+      );
       let srcRow = sourceAgg.get(srcName);
       if (!srcRow) {
         srcRow = { sourceName: srcName, leadCount: 0, wonCount: 0, valueMinor: 0 };
@@ -722,7 +971,7 @@ export class ReportService {
       }
       srcRow.leadCount += 1;
       if (lead.status === 'won' || lead.convertedCustomerId) srcRow.wonCount += 1;
-      srcRow.valueMinor += lead.valueMinor;
+      srcRow.valueMinor += leadValue;
     }
 
     const proposalsInPeriod = proposals.filter(p => inRange(p.issueDate, range) && p.status !== 'draft');
@@ -730,6 +979,28 @@ export class ReportService {
 
     const totalLeads = scopedLeads.length;
     const conversionRatePct = totalLeads > 0 ? round2((Math.max(wonLeads, convertedLeads) / totalLeads) * 100) : 0;
+    ledger?.setTotal('conversion', conversionRatePct);
+    for (const source of sourceAgg.values()) {
+      ledger?.setTotal('conversion', source.leadCount ? round2((source.wonCount / source.leadCount) * 100) : 0, `source:${source.sourceName}`);
+    }
+    if (ledger) {
+      for (const p of proposalsInPeriod) {
+        const accepted = p.status === 'accepted' || p.status === 'converted';
+        ledger.add(
+          { kind: 'proposal', id: p.id, label: p.proposalNumber, date: p.issueDate, status: p.status },
+          { proposals: 1 },
+          accepted ? ['accepted'] : [],
+        );
+      }
+      for (const e of estimatesInPeriod) {
+        const accepted = e.status === 'accepted' || e.status === 'invoiced';
+        ledger.add(
+          { kind: 'estimate', id: e.id, label: e.estimateNumber, date: e.issueDate, status: e.status },
+          { estimates: 1 },
+          accepted ? ['accepted'] : [],
+        );
+      }
+    }
     const averageDealMinor = totalLeads > 0 ? Math.round(totalPipelineValueMinor / totalLeads) : 0;
 
     return {

@@ -374,12 +374,23 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
         </select>
       </div>
 
-      {customers.length === 0 ? (
+      {customersQuery.isPending ? (
+        <div className="panel panel-b muted" role="status">
+          Loading customers…
+        </div>
+      ) : customersQuery.isError ? (
+        <div className="panel panel-b row wrap" role="alert">
+          Couldn't load customers.{' '}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void customersQuery.refetch()}>
+            Retry
+          </button>
+        </div>
+      ) : customers.length === 0 ? (
         <section className="panel">
           <EmptyState
             icon={<Building2 size={20} />}
-            title="No customers yet"
-            text="Add your first client company or convert a lead from the Sales Pipeline."
+            title={q.trim() || statusFilter ? 'No matching customers' : 'No customers yet'}
+            text={q.trim() || statusFilter ? 'Try a different search or status.' : 'Add a client company or convert a lead from the Sales Pipeline.'}
             action={
               can('customers:write') && (
                 <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowNew(true)}>
@@ -391,9 +402,9 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
         </section>
       ) : (
         <div className="panel" style={{ overflowX: 'auto' }}>
-          <table className="perm-t" style={{ minWidth: 820 }}>
+          <table className="perm-t responsive-record-table" role="table" style={{ minWidth: 820 }}>
             <thead>
-              <tr>
+              <tr role="row">
                 <th style={{ paddingLeft: 14, textAlign: 'left' }}>Customer</th>
                 <th style={{ textAlign: 'left' }}>Code</th>
                 <th style={{ textAlign: 'left' }}>Email & WhatsApp</th>
@@ -405,10 +416,10 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
                 <th style={{ textAlign: 'right', paddingRight: 14 }}>Actions</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {customers.map(c => (
-                <tr key={c.id} style={{ cursor: 'pointer' }} onClick={() => onSelectCustomer(c.id)}>
-                  <td style={{ paddingLeft: 14, textAlign: 'left' }}>
+                <tr role="row" key={c.id} style={{ cursor: 'pointer' }} onClick={() => onSelectCustomer(c.id)}>
+                  <td className="record-table-title" role="cell" style={{ paddingLeft: 14, textAlign: 'left' }}>
                     <div className="col">
                       <strong style={{ fontWeight: 500 }}>{c.companyName}</strong>
                       <span className="faint" style={{ fontSize: 11.5 }}>
@@ -417,36 +428,42 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
                       </span>
                     </div>
                   </td>
-                  <td style={{ textAlign: 'left' }}>
+                  <td data-label="Code" role="cell" style={{ textAlign: 'left' }}>
                     <code>{c.code}</code>
                   </td>
-                  <td style={{ textAlign: 'left' }}>
+                  <td data-label="Contact" role="cell" style={{ textAlign: 'left' }}>
                     <div className="col" style={{ fontSize: 12.5 }}>
                       <span>{c.email || c.contactEmails?.[0] || '—'}</span>
-                      {c.contactEmails && c.contactEmails.length > 0 && (
+                      {c.contactEmails?.some(email => email !== (c.email || c.contactEmails?.[0])) && (
                         <span className="faint" style={{ fontSize: 11.5 }}>
-                          {c.contactEmails.slice(0, 2).join(', ')}
-                          {c.contactEmails.length > 2 ? ` +${c.contactEmails.length - 2}` : ''}
+                          {c.contactEmails
+                            .filter(email => email !== (c.email || c.contactEmails?.[0]))
+                            .slice(0, 2)
+                            .join(', ')}
                         </span>
                       )}
                       {c.whatsappPhone && <span className="faint">{c.whatsappPhone}</span>}
                     </div>
                   </td>
-                  <td style={{ textAlign: 'left' }}>
+                  <td data-label="Currency" role="cell" style={{ textAlign: 'left' }}>
                     <span className="badge">{c.currency}</span>
                   </td>
-                  <td style={{ textAlign: 'left', fontSize: 12.5 }} className="muted">
+                  <td data-label="Joined" role="cell" style={{ textAlign: 'left', fontSize: 12.5 }} className="muted">
                     {c.joinedDate || c.createdAt.slice(0, 10)}
                   </td>
-                  <td className="num">{c.contactCount}</td>
-                  <td className="num">{c.projectCount}</td>
-                  <td style={{ textAlign: 'left' }}>
+                  <td data-label="Contacts" role="cell" className="num">
+                    {c.contactCount}
+                  </td>
+                  <td data-label="Projects" role="cell" className="num">
+                    {c.projectCount}
+                  </td>
+                  <td data-label="Status" role="cell" style={{ textAlign: 'left' }}>
                     <span className={`badge ${c.status === 'active' ? 'green' : 'gray'}`}>
                       <span className="dot" />
                       {c.status}
                     </span>
                   </td>
-                  <td style={{ textAlign: 'right', paddingRight: 14 }} onClick={e => e.stopPropagation()}>
+                  <td className="record-table-actions" role="cell" style={{ textAlign: 'right', paddingRight: 14 }} onClick={e => e.stopPropagation()}>
                     <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
                       <button type="button" className="btn btn-secondary btn-sm" onClick={() => onSelectCustomer(c.id)}>
                         <Eye size={12} /> View
@@ -607,6 +624,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
   const [ecEmail, setEcEmail] = useState('');
   const [ecPhone, setEcPhone] = useState('');
   const [ecWa, setEcWa] = useState('');
+  const [ecWaConfirmed, setEcWaConfirmed] = useState(false);
   const [ecTitle, setEcTitle] = useState('');
   const [ecPrimary, setEcPrimary] = useState(false);
 
@@ -622,6 +640,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
   const [cLast, setCLast] = useState('');
   const [cEmail, setCEmail] = useState('');
   const [cWa, setCWa] = useState('');
+  const [cWaConfirmed, setCWaConfirmed] = useState(false);
   const [cTitle, setCTitle] = useState('');
   const [cPrimary, setCPrimary] = useState(false);
 
@@ -635,7 +654,18 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
   if (detailQuery.isLoading || !detailQuery.data) {
     return (
       <div className="page">
-        <span className="muted">Loading Customer 360° profile…</span>
+        {detailQuery.isError ? (
+          <div className="panel panel-b row wrap" role="alert">
+            Couldn't load the customer profile.{' '}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void detailQuery.refetch()}>
+              Retry
+            </button>
+          </div>
+        ) : (
+          <span className="muted" role="status">
+            Loading Customer 360° profile…
+          </span>
+        )}
       </div>
     );
   }
@@ -653,6 +683,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
           lastName: cLast.trim(),
           email: cEmail.trim(),
           whatsappPhone: cWa.trim(),
+          whatsappVerified: cWaConfirmed,
           title: cTitle.trim(),
           isPrimary: cPrimary,
         },
@@ -663,6 +694,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
           setCLast('');
           setCEmail('');
           setCWa('');
+          setCWaConfirmed(false);
           setCTitle('');
           setCPrimary(false);
         },
@@ -866,26 +898,72 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
 
       {tab === 'contacts' && (
         <div className="stack">
-          <form onSubmit={addContact} className="panel" style={{ padding: 14 }}>
-            <div className="grid2" style={{ gap: 10, marginBottom: 10 }}>
-              <input className="input" placeholder="First name *" value={cFirst} onChange={e => setCFirst(e.target.value)} required />
-              <input className="input" placeholder="Last name" value={cLast} onChange={e => setCLast(e.target.value)} />
-              <input type="email" className="input" placeholder="Email *" value={cEmail} onChange={e => setCEmail(e.target.value)} required />
-              <input className="input" placeholder="Role / Title" value={cTitle} onChange={e => setCTitle(e.target.value)} />
-              <div>
-                <InternationalPhoneInput value={cWa} onChange={setCWa} placeholder="WhatsApp number" whatsappHint />
+          {can('customers:write') && (
+            <form onSubmit={addContact} className="panel" style={{ padding: 14 }}>
+              <div className="grid2" style={{ gap: 10, marginBottom: 10 }}>
+                <input
+                  className="input"
+                  aria-label="First name"
+                  autoComplete="given-name"
+                  placeholder="First name *"
+                  value={cFirst}
+                  onChange={e => setCFirst(e.target.value)}
+                  required
+                />
+                <input
+                  className="input"
+                  aria-label="Last name"
+                  autoComplete="family-name"
+                  placeholder="Last name"
+                  value={cLast}
+                  onChange={e => setCLast(e.target.value)}
+                />
+                <input
+                  type="email"
+                  className="input"
+                  aria-label="Email"
+                  autoComplete="email"
+                  placeholder="Email *"
+                  value={cEmail}
+                  onChange={e => setCEmail(e.target.value)}
+                  required
+                />
+                <input
+                  className="input"
+                  aria-label="Role or title"
+                  autoComplete="organization-title"
+                  placeholder="Role / Title"
+                  value={cTitle}
+                  onChange={e => setCTitle(e.target.value)}
+                />
+                <div>
+                  <InternationalPhoneInput
+                    value={cWa}
+                    onChange={value => {
+                      setCWa(value);
+                      setCWaConfirmed(false);
+                    }}
+                    placeholder="WhatsApp number"
+                    whatsappHint
+                  />
+                  {cWa && (
+                    <label className="row" style={{ marginTop: 6, fontSize: 12 }}>
+                      <input type="checkbox" checked={cWaConfirmed} onChange={e => setCWaConfirmed(e.target.checked)} /> Confirmed number and consent for
+                      WhatsApp ticket updates
+                    </label>
+                  )}
+                </div>
+                <div className="record-actions">
+                  <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
+                    <input type="checkbox" checked={cPrimary} onChange={e => setCPrimary(e.target.checked)} /> Primary contact
+                  </label>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={mut.createContact.isPending}>
+                    <Plus size={13} /> Add Contact
+                  </button>
+                </div>
               </div>
-              <div className="row" style={{ gap: 12, alignItems: 'center' }}>
-                <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
-                  <input type="checkbox" checked={cPrimary} onChange={e => setCPrimary(e.target.checked)} /> Primary contact
-                </label>
-                <span className="sp" />
-                <button type="submit" className="btn btn-primary btn-sm">
-                  <Plus size={13} /> Add Contact
-                </button>
-              </div>
-            </div>
-          </form>
+            </form>
+          )}
 
           <div className="panel">
             {contacts.length === 0 ? (
@@ -896,9 +974,9 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
               />
             ) : (
               contacts.map(ct => (
-                <div key={ct.id} className="mini" style={{ padding: '10px 14px' }}>
-                  <div className="col grow">
-                    <div className="row" style={{ gap: 6 }}>
+                <div key={ct.id} className="mini responsive-record">
+                  <div className="col record-summary">
+                    <div className="record-labels">
                       <strong>
                         {ct.firstName} {ct.lastName}
                       </strong>
@@ -908,66 +986,78 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                         </span>
                       )}
                       {ct.title && <span className="faint">{ct.title}</span>}
+                      {ct.portalEnabled && <span className="badge green">Portal Active</span>}
                     </div>
-                    <span className="faint" style={{ fontSize: 12 }}>
-                      {ct.email} {ct.whatsappPhone ? `· WA: ${ct.whatsappPhone}` : ''}
-                    </span>
+                    <div className="record-labels faint" style={{ fontSize: 12 }}>
+                      <a className="link" href={`mailto:${ct.email}`}>
+                        {ct.email}
+                      </a>
+                      {ct.whatsappPhone && <span>WhatsApp {ct.whatsappPhone}</span>}
+                    </div>
                   </div>
-                  {ct.portalEnabled && <span className="badge green">Portal Active</span>}
-                  {ct.portalEnabled && can('customers:impersonate') && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      disabled={impBusy}
-                      onClick={() => {
-                        setImpContactId(ct.id);
-                        setImpReason('');
-                        setShowImpersonateModal(true);
-                      }}
-                      title="Impersonate this contact in the Client Portal (audited)"
-                    >
-                      <LogIn size={12} /> Impersonate
-                    </button>
-                  )}
-                  {can('customers:write') && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        setEditContact(ct);
-                        setEcFirst(ct.firstName);
-                        setEcLast(ct.lastName);
-                        setEcEmail(ct.email);
-                        setEcPhone(ct.phone);
-                        setEcWa(ct.whatsappPhone);
-                        setEcTitle(ct.title);
-                        setEcPrimary(ct.isPrimary);
-                      }}
-                    >
-                      <Pencil size={12} /> Edit
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      setPortalContact(ct);
-                      setPEnabled(ct.portalEnabled);
-                      setPPassword('');
-                      setPPerms(normalizePortalPermissions(ct.portalPermissions));
-                      setGeneratedMagicUrl(null);
-                    }}
-                  >
-                    <Shield size={12} /> Portal Access
-                  </button>
-                  <button
-                    type="button"
-                    className="ibtn ibtn-xs"
-                    onClick={() => mut.deleteContact.mutate({ id: ct.id, customerId })}
-                    aria-label="Delete contact"
-                  >
-                    <Trash2 size={14} />
-                  </button>
+                  <div className="record-actions">
+                    {ct.portalEnabled && can('customers:impersonate') && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={impBusy}
+                        onClick={() => {
+                          setImpContactId(ct.id);
+                          setImpReason('');
+                          setShowImpersonateModal(true);
+                        }}
+                        title="Impersonate this contact in the Client Portal (audited)"
+                      >
+                        <LogIn size={12} /> Impersonate
+                      </button>
+                    )}
+                    {can('customers:write') && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            setEditContact(ct);
+                            setEcFirst(ct.firstName);
+                            setEcLast(ct.lastName);
+                            setEcEmail(ct.email);
+                            setEcPhone(ct.phone);
+                            setEcWa(ct.whatsappPhone);
+                            setEcWaConfirmed(ct.whatsappVerified === true);
+                            setEcTitle(ct.title);
+                            setEcPrimary(ct.isPrimary);
+                          }}
+                        >
+                          <Pencil size={12} /> Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            setPortalContact(ct);
+                            setPEnabled(ct.portalEnabled);
+                            setPPassword('');
+                            setPPerms(normalizePortalPermissions(ct.portalPermissions));
+                            setGeneratedMagicUrl(null);
+                          }}
+                        >
+                          <Shield size={12} /> Portal Access
+                        </button>
+                        <button
+                          type="button"
+                          className="ibtn ibtn-xs"
+                          disabled={mut.deleteContact.isPending}
+                          onClick={() => {
+                            if (window.confirm(`Delete ${ct.firstName} ${ct.lastName} from this customer?`))
+                              mut.deleteContact.mutate({ id: ct.id, customerId });
+                          }}
+                          aria-label="Delete contact"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               ))
             )}
@@ -1432,7 +1522,9 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
                     lastName: ecLast.trim(),
                     email: ecEmail.trim(),
                     phone: ecPhone.trim(),
-                    whatsappPhone: ecWa.trim() || ecPhone.trim(),
+                    whatsappPhone: ecWa.trim(),
+                    whatsappVerified: ecWaConfirmed,
+                    ...(ecWaConfirmed && !editContact.whatsappVerified ? { whatsappOptIn: true } : {}),
                     title: ecTitle.trim(),
                     isPrimary: ecPrimary,
                   },
@@ -1443,7 +1535,7 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
           >
             <div className="modal-h">
               <h2>Edit Contact</h2>
-              <button type="button" className="ibtn ibtn-sm" onClick={() => setEditContact(null)}>
+              <button type="button" className="ibtn ibtn-sm" aria-label="Close contact editor" onClick={() => setEditContact(null)}>
                 <X size={15} />
               </button>
             </div>
@@ -1474,7 +1566,20 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
               </div>
               <div className="field">
                 <label className="label">WhatsApp Number (E.164)</label>
-                <InternationalPhoneInput value={ecWa} onChange={setEcWa} whatsappHint />
+                <InternationalPhoneInput
+                  value={ecWa}
+                  onChange={value => {
+                    setEcWa(value);
+                    setEcWaConfirmed(false);
+                  }}
+                  whatsappHint
+                />
+                {ecWa && (
+                  <label className="row" style={{ fontSize: 12 }}>
+                    <input type="checkbox" checked={ecWaConfirmed} onChange={e => setEcWaConfirmed(e.target.checked)} /> Confirmed number and consent for
+                    WhatsApp ticket updates
+                  </label>
+                )}
               </div>
               <label className="row" style={{ gap: 8, fontSize: 13 }}>
                 <input type="checkbox" checked={ecPrimary} onChange={e => setEcPrimary(e.target.checked)} /> Primary contact

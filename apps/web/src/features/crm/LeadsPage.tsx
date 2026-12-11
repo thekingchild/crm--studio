@@ -6,24 +6,32 @@ import { EmptyState, useToast } from '../../components/ui.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useCrmMutations, useLeadsPipeline } from './useCrm.js';
 
+function formatLeadValue(leads: LeadDto[], defaultCurrency: string): string {
+  const totals = new Map<string, number>();
+  for (const lead of leads) totals.set(lead.currency, (totals.get(lead.currency) ?? 0) + lead.valueMinor);
+  return [...totals].map(([currency, minor]) => `${formatMoney(minor, currency)} ${currency}`).join(' · ') || formatMoney(0, defaultCurrency);
+}
+
 export function LeadsPage({
   defaultCurrency,
   onOpenCustomer,
   onOpenProject,
+  initialLeadId,
 }: {
   defaultCurrency: string;
   onOpenCustomer: (id: string) => void;
   onOpenProject: (id: string) => void;
+  initialLeadId?: string;
 }) {
   const { can } = useAuth();
   const { toast } = useToast();
   const pipeQuery = useLeadsPipeline();
   const mut = useCrmMutations();
 
-  const [view, setView] = useState<'kanban' | 'table'>('kanban');
+  const [view, setView] = useState<'kanban' | 'table'>(() => (window.matchMedia('(max-width: 700px)').matches ? 'table' : 'kanban'));
   const [dragLeadId, setDragLeadId] = useState<string | null>(null);
   const [overStageId, setOverStageId] = useState<string | null>(null);
-  const [selectedLead, setSelectedLead] = useState<LeadDto | null>(null);
+  const [selectedLeadId, setSelectedLead] = useState<string | null>(initialLeadId ?? null);
   const [showNewLead, setShowNewLead] = useState(false);
   const [showWebForms, setShowWebForms] = useState(false);
 
@@ -49,14 +57,28 @@ export function LeadsPage({
   if (pipeQuery.isLoading || !pipeQuery.data) {
     return (
       <div className="page">
-        <span className="muted">Loading sales pipeline…</span>
+        {pipeQuery.isError ? (
+          <div className="panel panel-b record-labels" role="alert">
+            Couldn't load the sales pipeline.{' '}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void pipeQuery.refetch()}>
+              Retry
+            </button>
+          </div>
+        ) : (
+          <span className="muted" role="status">
+            Loading sales pipeline…
+          </span>
+        )}
       </div>
     );
   }
 
   const { pipeline, stages, sources, leads, forms } = pipeQuery.data;
   const activeStageId = lStageId || stages[0]?.id || '';
-  const totalPipelineMinor = leads.filter(l => l.status === 'open').reduce((acc, l) => acc + l.valueMinor, 0);
+  const openPipelineValue = formatLeadValue(
+    leads.filter(l => l.status === 'open'),
+    defaultCurrency,
+  );
 
   function onDropStage(e: DragEvent, targetStageId: string) {
     e.preventDefault();
@@ -65,7 +87,7 @@ export function LeadsPage({
     setOverStageId(null);
     if (!id) return;
     const lead = leads.find(x => x.id === id);
-    if (lead && lead.stageId !== targetStageId) {
+    if (can('leads:write') && !mut.updateLead.isPending && lead && lead.stageId !== targetStageId) {
       mut.updateLead.mutate({ id, patch: { stageId: targetStageId } });
     }
   }
@@ -121,7 +143,7 @@ export function LeadsPage({
     );
   }
 
-  const liveSelected = selectedLead ? (leads.find(l => l.id === selectedLead.id) ?? selectedLead) : null;
+  const liveSelected = leads.find(lead => lead.id === selectedLeadId);
 
   return (
     <div className="page flush">
@@ -129,7 +151,7 @@ export function LeadsPage({
         <div>
           <h1>{pipeline.name}</h1>
           <p>
-            {leads.length} leads · Open pipeline value: <strong>{formatMoney(totalPipelineMinor, defaultCurrency)}</strong>
+            {leads.length} leads · Open pipeline value: <strong>{openPipelineValue}</strong>
           </p>
         </div>
         <div className="acts">
@@ -159,7 +181,6 @@ export function LeadsPage({
           <div className="board">
             {stages.map(stage => {
               const stageLeads = leads.filter(l => l.stageId === stage.id);
-              const stageTotal = stageLeads.reduce((sum, l) => sum + l.valueMinor, 0);
               return (
                 <section
                   key={stage.id}
@@ -179,14 +200,14 @@ export function LeadsPage({
                     <span className="faint" style={{ fontSize: 11 }}>
                       {stage.probability}%
                     </span>
-                    <div style={{ width: '100%', fontSize: 11.5, color: 'var(--text-3)', marginTop: 2 }}>{formatMoney(stageTotal, defaultCurrency)}</div>
+                    <div style={{ width: '100%', fontSize: 11.5, color: 'var(--text-3)', marginTop: 2 }}>{formatLeadValue(stageLeads, defaultCurrency)}</div>
                   </div>
                   <div className="bcol-b">
                     {stageLeads.map(lead => (
                       <article
                         key={lead.id}
                         className="card"
-                        draggable
+                        draggable={can('leads:write') && !mut.updateLead.isPending}
                         onDragStart={e => {
                           setDragLeadId(lead.id);
                           e.dataTransfer.setData('text/plain', lead.id);
@@ -196,12 +217,14 @@ export function LeadsPage({
                           setOverStageId(null);
                         }}
                         onClick={() => {
-                          setSelectedLead(lead);
+                          setSelectedLead(lead.id);
                           setConvertProjName(`${lead.company || lead.name} Onboarding`);
                         }}
                       >
                         <div className="row" style={{ marginBottom: 4 }}>
-                          <strong style={{ fontSize: 13.5 }}>{lead.name}</strong>
+                          <button type="button" className="link" style={{ fontSize: 13.5, fontWeight: 600 }}>
+                            {lead.name}
+                          </button>
                           <span className="sp" />
                           {lead.convertedCustomerId && <CheckCircle2 size={13} style={{ color: 'var(--green)' }} />}
                         </div>
@@ -235,9 +258,9 @@ export function LeadsPage({
             </section>
           ) : (
             <div className="panel" style={{ overflowX: 'auto' }}>
-              <table className="perm-t" style={{ minWidth: 740 }}>
+              <table className="perm-t responsive-record-table" role="table" style={{ minWidth: 740 }}>
                 <thead>
-                  <tr>
+                  <tr role="row">
                     <th style={{ paddingLeft: 14, textAlign: 'left' }}>Lead</th>
                     <th style={{ textAlign: 'left' }}>Company</th>
                     <th style={{ textAlign: 'left' }}>Stage</th>
@@ -245,16 +268,31 @@ export function LeadsPage({
                     <th style={{ textAlign: 'left' }}>Status</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody role="rowgroup">
                   {leads.map(l => (
-                    <tr key={l.id} style={{ cursor: 'pointer' }} onClick={() => setSelectedLead(l)}>
-                      <td style={{ paddingLeft: 14, textAlign: 'left', fontWeight: 500 }}>{l.name}</td>
-                      <td style={{ textAlign: 'left' }} className="muted">
+                    <tr role="row" key={l.id} style={{ cursor: 'pointer' }} onClick={() => setSelectedLead(l.id)}>
+                      <td className="record-table-title" role="cell" style={{ paddingLeft: 14, textAlign: 'left', fontWeight: 500 }}>
+                        <button
+                          type="button"
+                          className="link"
+                          onClick={() => {
+                            setSelectedLead(l.id);
+                            setConvertProjName(`${l.company || l.name} Onboarding`);
+                          }}
+                        >
+                          {l.name}
+                        </button>
+                      </td>
+                      <td data-label="Company" role="cell" style={{ textAlign: 'left' }} className="muted">
                         {l.company || '—'}
                       </td>
-                      <td style={{ textAlign: 'left' }}>{stages.find(s => s.id === l.stageId)?.name ?? '—'}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 500 }}>{formatMoney(l.valueMinor, l.currency)}</td>
-                      <td style={{ textAlign: 'left' }}>
+                      <td data-label="Stage" role="cell" style={{ textAlign: 'left' }}>
+                        {stages.find(s => s.id === l.stageId)?.name ?? '—'}
+                      </td>
+                      <td data-label="Deal value" role="cell" style={{ textAlign: 'right', fontWeight: 500 }}>
+                        {formatMoney(l.valueMinor, l.currency)}
+                      </td>
+                      <td data-label="Status" role="cell" style={{ textAlign: 'left' }}>
                         <span className={`badge ${l.status === 'won' ? 'green' : l.status === 'lost' ? 'gray' : ''}`}>{l.status}</span>
                       </td>
                     </tr>
@@ -288,9 +326,13 @@ export function LeadsPage({
 
               <div className="grid2" style={{ gap: 10 }}>
                 <div className="field">
-                  <label className="label">Pipeline stage</label>
+                  <label className="label" htmlFor="lead-pipeline-stage">
+                    Pipeline stage
+                  </label>
                   <select
                     className="input"
+                    id="lead-pipeline-stage"
+                    disabled={!can('leads:write') || mut.updateLead.isPending}
                     value={liveSelected.stageId}
                     onChange={e => mut.updateLead.mutate({ id: liveSelected.id, patch: { stageId: e.target.value } })}
                   >

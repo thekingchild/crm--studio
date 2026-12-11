@@ -1,6 +1,8 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   DEFAULT_CAMPAIGN_AUDIENCE,
+  hasCampaignContent,
   renderBrandedEmailHtml,
   renderCampaignTokens,
   resolveEmailLogoUrl,
@@ -120,10 +122,10 @@ export class CampaignService {
     workspaceId: string,
     sender: StoredCampaignSenderSecrets | null,
   ): Promise<{ emailCfg: DecryptedEmailConfig; senderDto: CampaignSenderProfileDto | null }> {
+    if (sender && !sender.dto.isActive) {
+      throw new CampaignError(400, 'SENDER_INACTIVE', `Sender profile "${sender.dto.name}" is disabled`);
+    }
     if (sender && sender.dto.transportMode === 'dedicated') {
-      if (!sender.dto.isActive) {
-        throw new CampaignError(400, 'SENDER_INACTIVE', `Sender profile "${sender.dto.name}" is disabled`);
-      }
       await this.assertSafeSmtpIfNeeded(sender.dto.provider, sender.dto.transportMode, sender.dto.smtpHost);
       return {
         senderDto: sender.dto,
@@ -148,11 +150,11 @@ export class CampaignService {
 
     // Fallback or workspace_default: pull workspace email_provider_configs
     const wsCfg = this.deps.notificationStore ? await this.deps.notificationStore.getEmailConfig(workspaceId) : null;
-    if (!wsCfg) {
-      throw new CampaignError(400, 'EMAIL_NOT_CONFIGURED', 'No dedicated campaign sender or workspace email provider is configured.');
+    if (!wsCfg?.enabled) {
+      throw new CampaignError(400, 'EMAIL_NOT_CONFIGURED', 'Select an active dedicated sender or enable the workspace email provider.');
     }
     const provider = wsCfg.provider as EmailProviderType;
-    if (provider === 'smtp' && wsCfg.smtpHost) {
+    if (provider === 'smtp') {
       await this.assertSafeSmtpIfNeeded('smtp', 'dedicated', wsCfg.smtpHost);
     }
     return {
@@ -481,14 +483,39 @@ export class CampaignService {
 
   // ---- Audience Segmentation ----
 
+  private async campaignSender(workspaceId: string, senderProfileId: string | null): Promise<StoredCampaignSenderSecrets | null> {
+    if (!senderProfileId) return this.store.getDefaultSenderProfile(workspaceId);
+    const sender = await this.store.getSenderProfile(workspaceId, senderProfileId);
+    if (!sender) throw new CampaignError(400, 'SENDER_NOT_FOUND', 'Select a sender profile from this workspace.');
+    return sender;
+  }
+
+  private audienceReviewToken(workspaceId: string, recipients: ReadonlyArray<{ email: string }>): string {
+    const emails = recipients.map(recipient => recipient.email).sort();
+    return createHmac('sha256', this.env.ENCRYPTION_KEY)
+      .update(JSON.stringify([workspaceId, emails]))
+      .digest('hex');
+  }
+
+  private checkAudienceReview(workspaceId: string, recipients: ReadonlyArray<{ email: string }>, token?: string) {
+    if (token && token !== this.audienceReviewToken(workspaceId, recipients)) {
+      throw new CampaignError(409, 'AUDIENCE_CHANGED', 'The eligible audience changed. Refresh the audience and review it before dispatching.');
+    }
+  }
+
+  private requireContent(html: string, text = '') {
+    if (!hasCampaignContent(html, text)) throw new CampaignError(400, 'EMPTY_CONTENT', 'Write a message or add an image before saving or sending.');
+  }
+
   private async resolveAudience(workspaceId: string, filter: CampaignAudienceFilterDto): Promise<ResolvedAudienceResult> {
-    const [customers, pipeline, suppressedSet] = await Promise.all([
+    const usesCustomers = filter.source === 'customers' || filter.source === 'customers_and_leads';
+    const [customers, pipeline, suppressedSet, contacts] = await Promise.all([
       filter.source === 'customers' || filter.source === 'customers_and_leads' ? this.deps.crmStore.listCustomers(workspaceId) : Promise.resolve([]),
-      filter.source === 'leads' || filter.source === 'customers_and_leads'
-        ? this.deps.crmStore.getPipelineBootstrap(workspaceId).catch(() => null)
-        : Promise.resolve(null),
+      filter.source === 'leads' || filter.source === 'customers_and_leads' ? this.deps.crmStore.getPipelineBootstrap(workspaceId) : Promise.resolve(null),
       this.store.getSuppressedEmailSet(workspaceId),
+      filter.onlyEmailOptIn || (usesCustomers && filter.includeContacts) ? this.deps.crmStore.listCampaignContacts(workspaceId) : Promise.resolve([]),
     ]);
+    const optedOutEmails = new Set(contacts.filter(contact => !contact.emailOptIn).map(contact => contact.email.trim().toLowerCase()));
 
     const seen = new Set<string>();
     const seeds: ResolvedAudienceResult['seeds'] = [];
@@ -502,14 +529,13 @@ export class CampaignService {
       customerId?: string | null;
       contactId?: string | null;
       leadId?: string | null;
-      emailOptIn?: boolean;
       source: 'customer' | 'contact' | 'lead' | 'manual';
     }) => {
       const email = cand.email.trim().toLowerCase();
-      if (!email || !email.includes('@')) return;
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return;
       if (seen.has(email)) return;
       seen.add(email);
-      if (filter.onlyEmailOptIn && cand.emailOptIn === false) {
+      if (filter.onlyEmailOptIn && optedOutEmails.has(email)) {
         optedOutCount += 1;
         return;
       }
@@ -539,10 +565,12 @@ export class CampaignService {
         return true;
       });
 
-      const details = filter.includeContacts
-        ? await Promise.all(matchedCusts.map(c => this.deps.crmStore.getCustomer360(workspaceId, c.id).catch(() => null)))
-        : [];
-      const contactsByCust = new Map(details.filter((d): d is NonNullable<typeof d> => Boolean(d)).map(d => [d.customer.id, d.contacts]));
+      const contactsByCust = new Map<string, typeof contacts>();
+      for (const contact of contacts) {
+        const group = contactsByCust.get(contact.customerId);
+        if (group) group.push(contact);
+        else contactsByCust.set(contact.customerId, [contact]);
+      }
 
       for (const cust of matchedCusts) {
         const custContacts = contactsByCust.get(cust.id) ?? [];
@@ -554,7 +582,6 @@ export class CampaignService {
               companyName: cust.companyName,
               customerId: cust.id,
               contactId: ct.id,
-              emailOptIn: ct.emailOptIn,
               source: 'contact',
             });
           }
@@ -614,6 +641,7 @@ export class CampaignService {
       suppressedCount: resolved.suppressedCount,
       optedOutCount: resolved.optedOutCount,
       deliverableCount,
+      reviewToken: this.audienceReviewToken(workspaceId, resolved.seeds),
       sample,
     };
   }
@@ -663,18 +691,19 @@ export class CampaignService {
       trackClicks: boolean;
     },
   ): Promise<EmailCampaignDto> {
-    let senderId = input.senderProfileId ?? null;
-    if (!senderId) {
-      const def = await this.store.getDefaultSenderProfile(workspaceId);
-      senderId = def?.dto.id ?? null;
+    const sender = await this.campaignSender(workspaceId, input.senderProfileId ?? null);
+    if (input.templateId && !(await this.store.getTemplate(workspaceId, input.templateId))) {
+      throw new CampaignError(400, 'TEMPLATE_NOT_FOUND', 'Select a template from this workspace.');
     }
+    const bodyHtml = sanitizeHtml(input.bodyHtml);
+    this.requireContent(bodyHtml, input.bodyText);
     return this.store.createCampaign(workspaceId, actorId, {
       name: input.name,
       subject: input.subject,
       previewText: input.previewText,
-      senderProfileId: senderId,
+      senderProfileId: sender?.dto.id ?? null,
       templateId: input.templateId ?? null,
-      bodyHtml: sanitizeHtml(input.bodyHtml),
+      bodyHtml,
       bodyText: input.bodyText,
       layoutStyle: input.layoutStyle,
       audience: input.audience ?? DEFAULT_CAMPAIGN_AUDIENCE,
@@ -686,25 +715,44 @@ export class CampaignService {
   async updateCampaign(workspaceId: string, campaignId: string, patch: Record<string, unknown>): Promise<EmailCampaignDto | null> {
     const existing = await this.store.getCampaign(workspaceId, campaignId);
     if (!existing) return null;
-    if (!['draft', 'paused', 'scheduled'].includes(existing.status)) {
+    if (existing.startedAt || !['draft', 'paused', 'scheduled'].includes(existing.status)) {
       throw new CampaignError(409, 'CAMPAIGN_LOCKED', `Campaign in "${existing.status}" status cannot be edited`);
     }
-    return this.store.updateCampaign(workspaceId, campaignId, {
-      ...(patch.name !== undefined ? { name: String(patch.name) } : {}),
-      ...(patch.subject !== undefined ? { subject: String(patch.subject) } : {}),
-      ...(patch.previewText !== undefined ? { previewText: String(patch.previewText) } : {}),
-      ...(patch.senderProfileId !== undefined ? { senderProfileId: patch.senderProfileId as string | null } : {}),
-      ...(patch.templateId !== undefined ? { templateId: patch.templateId as string | null } : {}),
-      ...(patch.bodyHtml !== undefined ? { bodyHtml: sanitizeHtml(String(patch.bodyHtml)) } : {}),
-      ...(patch.bodyText !== undefined ? { bodyText: String(patch.bodyText) } : {}),
-      ...(patch.layoutStyle !== undefined ? { layoutStyle: patch.layoutStyle as CampaignLayoutStyle } : {}),
-      ...(patch.audience !== undefined ? { audience: patch.audience as CampaignAudienceFilterDto } : {}),
-      ...(patch.trackOpens !== undefined ? { trackOpens: Boolean(patch.trackOpens) } : {}),
-      ...(patch.trackClicks !== undefined ? { trackClicks: Boolean(patch.trackClicks) } : {}),
-    });
+    if (typeof patch.senderProfileId === 'string') await this.campaignSender(workspaceId, patch.senderProfileId);
+    if (typeof patch.templateId === 'string' && !(await this.store.getTemplate(workspaceId, patch.templateId))) {
+      throw new CampaignError(400, 'TEMPLATE_NOT_FOUND', 'Select a template from this workspace.');
+    }
+    const bodyHtml = patch.bodyHtml === undefined ? existing.bodyHtml : sanitizeHtml(String(patch.bodyHtml));
+    if (patch.bodyHtml !== undefined || patch.bodyText !== undefined) this.requireContent(bodyHtml, String(patch.bodyText ?? existing.bodyText));
+    const clearSchedule = existing.status === 'scheduled' || existing.status === 'paused';
+    const updated = await this.store.updateCampaign(
+      workspaceId,
+      campaignId,
+      {
+        ...(patch.name !== undefined ? { name: String(patch.name) } : {}),
+        ...(patch.subject !== undefined ? { subject: String(patch.subject) } : {}),
+        ...(patch.previewText !== undefined ? { previewText: String(patch.previewText) } : {}),
+        ...(patch.senderProfileId !== undefined ? { senderProfileId: patch.senderProfileId as string | null } : {}),
+        ...(patch.templateId !== undefined ? { templateId: patch.templateId as string | null } : {}),
+        ...(patch.bodyHtml !== undefined ? { bodyHtml } : {}),
+        ...(patch.bodyText !== undefined ? { bodyText: String(patch.bodyText) } : {}),
+        ...(patch.layoutStyle !== undefined ? { layoutStyle: patch.layoutStyle as CampaignLayoutStyle } : {}),
+        ...(patch.audience !== undefined ? { audience: patch.audience as CampaignAudienceFilterDto } : {}),
+        ...(patch.trackOpens !== undefined ? { trackOpens: Boolean(patch.trackOpens) } : {}),
+        ...(patch.trackClicks !== undefined ? { trackClicks: Boolean(patch.trackClicks) } : {}),
+        ...(clearSchedule ? { status: 'draft', scheduledAt: null, pausedAt: null, totalRecipients: 0 } : {}),
+      },
+      { expected: existing, ...(clearSchedule ? { recipientSeeds: [] } : {}) },
+    );
+    if (!updated) throw new CampaignError(409, 'CAMPAIGN_CHANGED', 'The campaign changed. Reopen it to edit the latest draft.');
+    return updated;
   }
 
-  deleteCampaign(workspaceId: string, campaignId: string): Promise<boolean> {
+  async deleteCampaign(workspaceId: string, campaignId: string): Promise<boolean> {
+    const campaign = await this.store.getCampaign(workspaceId, campaignId);
+    if (campaign?.status === 'sending') {
+      throw new CampaignError(409, 'CAMPAIGN_LOCKED', 'Pause or cancel the campaign before deleting it.');
+    }
     return this.store.deleteCampaign(workspaceId, campaignId);
   }
 
@@ -804,11 +852,18 @@ export class CampaignService {
   async previewCampaign(
     workspaceId: string,
     campaignId: string | null,
-    overrides?: { subject?: string; previewText?: string; bodyHtml?: string; layoutStyle?: CampaignLayoutStyle; senderProfileId?: string | null },
+    overrides?: {
+      subject?: string;
+      previewText?: string;
+      bodyHtml?: string;
+      layoutStyle?: CampaignLayoutStyle;
+      senderProfileId?: string | null;
+      sampleRecipient?: { name: string; companyName: string; email: string };
+    },
   ): Promise<{ subject: string; html: string }> {
     const existing = campaignId ? await this.store.getCampaign(workspaceId, campaignId) : null;
-    const senderId = overrides?.senderProfileId ?? existing?.senderProfileId ?? null;
-    const sender = senderId ? await this.store.getSenderProfile(workspaceId, senderId) : await this.store.getDefaultSenderProfile(workspaceId);
+    const senderId = overrides?.senderProfileId !== undefined ? overrides.senderProfileId : (existing?.senderProfileId ?? null);
+    const sender = await this.campaignSender(workspaceId, senderId);
     const branding = await this.getWorkspaceBranding(workspaceId);
     const rendered = this.renderCampaignEmailForRecipient({
       workspaceName: branding.workspaceName,
@@ -821,7 +876,7 @@ export class CampaignService {
       bodyHtml: overrides?.bodyHtml || existing?.bodyHtml || '<p>Hi {{first_name}},</p>',
       bodyText: existing?.bodyText ?? '',
       layoutStyle: overrides?.layoutStyle ?? existing?.layoutStyle ?? 'simple',
-      recipient: { name: 'Femi Adeyemi', companyName: 'Meridian Ltd', email: 'femi@meridian.example' },
+      recipient: overrides?.sampleRecipient ?? { name: 'Sample Recipient', companyName: 'Example Company', email: 'recipient@example.test' },
       trackOpens: false,
       trackClicks: false,
     });
@@ -831,9 +886,8 @@ export class CampaignService {
   async sendTestEmail(workspaceId: string, campaignId: string, toEmail: string): Promise<{ ok: boolean; messageId?: string; error?: string }> {
     const campaign = await this.store.getCampaign(workspaceId, campaignId);
     if (!campaign) throw new CampaignError(404, 'CAMPAIGN_NOT_FOUND', 'Campaign not found');
-    const sender = campaign.senderProfileId
-      ? await this.store.getSenderProfile(workspaceId, campaign.senderProfileId)
-      : await this.store.getDefaultSenderProfile(workspaceId);
+    this.requireContent(campaign.bodyHtml, campaign.bodyText);
+    const sender = await this.campaignSender(workspaceId, campaign.senderProfileId);
     const { emailCfg, senderDto } = await this.resolveEmailConfigForSender(workspaceId, sender);
     const branding = await this.getWorkspaceBranding(workspaceId);
     const rendered = this.renderCampaignEmailForRecipient({
@@ -863,26 +917,41 @@ export class CampaignService {
     return { ok: true, messageId: res.messageId };
   }
 
-  async scheduleCampaign(workspaceId: string, campaignId: string, scheduledAt: string): Promise<EmailCampaignDto> {
+  async dispatchReadiness(workspaceId: string, senderId: string | null) {
+    const sender = await this.campaignSender(workspaceId, senderId);
+    const { emailCfg } = await this.resolveEmailConfigForSender(workspaceId, sender);
+    return { fromName: emailCfg.fromName, fromEmail: emailCfg.fromEmail, replyTo: emailCfg.replyTo };
+  }
+
+  async scheduleCampaign(workspaceId: string, campaignId: string, scheduledAt: string, reviewToken?: string): Promise<EmailCampaignDto> {
     const campaign = await this.store.getCampaign(workspaceId, campaignId);
     if (!campaign) throw new CampaignError(404, 'CAMPAIGN_NOT_FOUND', 'Campaign not found');
-    if (!['draft', 'paused', 'scheduled'].includes(campaign.status)) {
+    if (campaign.startedAt || !['draft', 'paused', 'scheduled'].includes(campaign.status)) {
       throw new CampaignError(409, 'CAMPAIGN_LOCKED', `Cannot schedule campaign in "${campaign.status}" status`);
     }
-    const sender = campaign.senderProfileId
-      ? await this.store.getSenderProfile(workspaceId, campaign.senderProfileId)
-      : await this.store.getDefaultSenderProfile(workspaceId);
-    await this.resolveEmailConfigForSender(workspaceId, sender);
-    const preview = await this.previewAudience(workspaceId, campaign.audience);
-    if (preview.deliverableCount === 0) {
-      throw new CampaignError(400, 'EMPTY_AUDIENCE', 'No deliverable recipients matched the selected audience segment');
+    if (!Number.isFinite(Date.parse(scheduledAt)) || Date.parse(scheduledAt) <= Date.now()) {
+      throw new CampaignError(400, 'SCHEDULE_IN_PAST', 'Choose a time in the future.');
     }
-    const updated = await this.store.updateCampaign(workspaceId, campaignId, {
-      status: 'scheduled',
-      scheduledAt,
-      totalRecipients: preview.deliverableCount,
-    });
-    return updated!;
+    this.requireContent(campaign.bodyHtml, campaign.bodyText);
+    const sender = await this.campaignSender(workspaceId, campaign.senderProfileId);
+    await this.resolveEmailConfigForSender(workspaceId, sender);
+    const { seeds } = await this.resolveAudience(workspaceId, campaign.audience);
+    this.checkAudienceReview(workspaceId, seeds, reviewToken);
+    if (!seeds.length) throw new CampaignError(400, 'EMPTY_AUDIENCE', 'No eligible recipients matched the selected audience.');
+    const updated = await this.store.updateCampaign(
+      workspaceId,
+      campaignId,
+      {
+        status: 'scheduled',
+        senderProfileId: sender?.dto.id ?? null,
+        scheduledAt,
+        pausedAt: null,
+        totalRecipients: seeds.length,
+      },
+      { expected: campaign, recipientSeeds: seeds },
+    );
+    if (!updated) throw new CampaignError(409, 'CAMPAIGN_CHANGED', 'The campaign changed. Reopen it before scheduling.');
+    return updated;
   }
 
   async pauseCampaign(workspaceId: string, campaignId: string): Promise<EmailCampaignDto> {
@@ -891,7 +960,18 @@ export class CampaignService {
     if (!['sending', 'scheduled'].includes(campaign.status)) {
       throw new CampaignError(409, 'INVALID_TRANSITION', `Cannot pause campaign in "${campaign.status}" status`);
     }
-    return (await this.store.updateCampaign(workspaceId, campaignId, { status: 'paused', pausedAt: new Date().toISOString() }))!;
+    // While an attempt is in flight, keep the dispatch claim until the sending loop acknowledges the pause.
+    const updated = await this.store.updateCampaign(
+      workspaceId,
+      campaignId,
+      {
+        status: campaign.status === 'scheduled' ? 'paused' : 'sending',
+        pausedAt: new Date().toISOString(),
+      },
+      { expected: campaign },
+    );
+    if (!updated) throw new CampaignError(409, 'CAMPAIGN_CHANGED', 'The campaign changed before it could be paused.');
+    return updated;
   }
 
   async cancelCampaign(workspaceId: string, campaignId: string): Promise<EmailCampaignDto> {
@@ -900,75 +980,89 @@ export class CampaignService {
     if (!['scheduled', 'paused', 'sending'].includes(campaign.status)) {
       throw new CampaignError(409, 'INVALID_TRANSITION', `Cannot cancel campaign in "${campaign.status}" status`);
     }
-    return (await this.store.updateCampaign(workspaceId, campaignId, { status: 'cancelled' }))!;
+    const updated = await this.store.updateCampaign(workspaceId, campaignId, { status: 'cancelled' }, { expected: campaign });
+    if (!updated) throw new CampaignError(409, 'CAMPAIGN_CHANGED', 'The campaign changed before it could be cancelled.');
+    return updated;
   }
 
-  async sendCampaignNow(workspaceId: string, campaignId: string): Promise<EmailCampaignDto> {
+  async sendCampaignNow(
+    workspaceId: string,
+    campaignId: string,
+    opts: { reviewToken?: string; dueAt?: string; resumeOnly?: boolean } = {},
+  ): Promise<EmailCampaignDto> {
     const campaign = await this.store.getCampaign(workspaceId, campaignId);
     if (!campaign) throw new CampaignError(404, 'CAMPAIGN_NOT_FOUND', 'Campaign not found');
-    if (!['draft', 'scheduled', 'paused'].includes(campaign.status)) {
-      throw new CampaignError(409, 'INVALID_TRANSITION', `Campaign in "${campaign.status}" status cannot be sent`);
-    }
+    const allowed = opts.dueAt
+      ? campaign.status === 'scheduled' && campaign.scheduledAt && campaign.scheduledAt <= opts.dueAt
+      : opts.resumeOnly
+        ? campaign.status === 'paused'
+        : ['draft', 'scheduled', 'paused'].includes(campaign.status);
+    if (!allowed) throw new CampaignError(409, 'INVALID_TRANSITION', `Campaign in "${campaign.status}" status cannot be dispatched now.`);
+    this.requireContent(campaign.bodyHtml, campaign.bodyText);
 
-    const sender = campaign.senderProfileId
-      ? await this.store.getSenderProfile(workspaceId, campaign.senderProfileId)
-      : await this.store.getDefaultSenderProfile(workspaceId);
-    const { emailCfg, senderDto } = await this.resolveEmailConfigForSender(workspaceId, sender);
-    const branding = await this.getWorkspaceBranding(workspaceId);
+    const recipients = await this.store.listCampaignRecipients(workspaceId, campaignId);
+    // Scheduled or resumed campaigns keep their approved snapshot. Older scheduled campaigns without one resolve it once.
+    const seeds =
+      campaign.status === 'draft' || (!campaign.startedAt && recipients.length === 0)
+        ? (await this.resolveAudience(workspaceId, campaign.audience)).seeds
+        : undefined;
+    this.checkAudienceReview(workspaceId, seeds ?? recipients, opts.reviewToken);
+    if ((seeds?.length ?? recipients.length) === 0) throw new CampaignError(400, 'EMPTY_AUDIENCE', 'No eligible recipients matched the selected audience.');
 
-    // Snapshot recipients if none exist yet (or refresh pending recipients when starting fresh from draft/scheduled)
-    let recipients = await this.store.listCampaignRecipients(workspaceId, campaignId);
-    if (recipients.length === 0 || campaign.status === 'draft' || campaign.status === 'scheduled') {
-      const audience = await this.resolveAudience(workspaceId, campaign.audience);
-      if (audience.seeds.length === 0) {
-        throw new CampaignError(400, 'EMPTY_AUDIENCE', 'No deliverable recipients matched the selected audience segment');
-      }
-      recipients = await this.store.replacePendingCampaignRecipients(workspaceId, campaignId, audience.seeds);
-    }
+    const sender = await this.campaignSender(workspaceId, campaign.senderProfileId);
+    const [{ emailCfg, senderDto }, branding, volumes, contacts] = await Promise.all([
+      this.resolveEmailConfigForSender(workspaceId, sender),
+      this.getWorkspaceBranding(workspaceId),
+      this.store.getWorkspaceSentVolumes(workspaceId),
+      campaign.audience.onlyEmailOptIn ? this.deps.crmStore.listCampaignContacts(workspaceId) : Promise.resolve([]),
+    ]);
+    const optedOut = new Set(contacts.filter(contact => !contact.emailOptIn).map(contact => contact.email.trim().toLowerCase()));
+    const claimed = await this.store.updateCampaign(
+      workspaceId,
+      campaignId,
+      {
+        status: 'sending',
+        senderProfileId: sender?.dto.id ?? null,
+        startedAt: campaign.startedAt ?? new Date().toISOString(),
+        pausedAt: null,
+        totalRecipients: seeds?.length ?? recipients.length,
+      },
+      { expected: campaign, recipientSeeds: seeds },
+    );
+    if (!claimed) throw new CampaignError(409, 'CAMPAIGN_CHANGED', 'The campaign was already started or edited. Refresh its status.');
 
-    const suppressedSet = await this.store.getSuppressedEmailSet(workspaceId);
-    await this.store.updateCampaign(workspaceId, campaignId, {
-      status: 'sending',
-      startedAt: campaign.startedAt ?? new Date().toISOString(),
-      pausedAt: null,
-      totalRecipients: recipients.length,
-    });
-
-    let sentCount = recipients.filter(r => r.status === 'sent').length;
-    let failedCount = recipients.filter(r => r.status === 'failed').length;
-    let skippedCount = recipients.filter(r => r.status === 'skipped' || r.status === 'unsubscribed').length;
-
-    const volumes = await this.store.getWorkspaceSentVolumes(workspaceId);
+    const pending = (seeds ? await this.store.listCampaignRecipients(workspaceId, campaignId) : recipients).filter(recipient => recipient.status === 'pending');
     let sentToday = volumes.sentToday;
     let sentThisHour = volumes.sentLastHour;
     const dailyLimit = senderDto?.dailyLimit ?? 0;
     const hourlyLimit = senderDto?.hourlyLimit ?? 0;
-
+    const throttleMs = senderDto?.throttleMs ?? 0;
     const transport = this.emailTransports.get(emailCfg.provider);
-    const pending = recipients.filter(r => r.status === 'pending');
+    const started = Date.now();
+    let nextDispatchAt = new Date(started + 60_000);
 
-    for (const rec of pending) {
+    for (const [index, recipient] of pending.entries()) {
+      if (index >= (senderDto?.batchSize ?? 50) || Date.now() - started >= 35_000) break;
       const latest = await this.store.getCampaign(workspaceId, campaignId);
-      if (!latest || latest.status === 'paused' || latest.status === 'cancelled') {
+      if (!latest || latest.status !== 'sending' || latest.pausedAt) break;
+
+      const suppressed = await this.store.isEmailSuppressed(workspaceId, recipient.email);
+      if (suppressed || optedOut.has(recipient.email)) {
+        await this.store.updateRecipientDelivery(workspaceId, recipient.id, {
+          status: 'skipped',
+          errorMessage: suppressed ? 'Recipient is on the suppression list' : 'Contact opted out of email',
+        });
+        continue;
+      }
+
+      const now = new Date();
+      if (dailyLimit > 0 && sentToday >= dailyLimit) {
+        nextDispatchAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
         break;
       }
-
-      if (suppressedSet.has(rec.email.toLowerCase())) {
-        await this.store.updateRecipientDelivery(workspaceId, rec.id, {
-          status: 'skipped',
-          errorMessage: 'Recipient is on suppression list',
-        });
-        skippedCount += 1;
-        continue;
-      }
-
-      if ((dailyLimit > 0 && sentToday >= dailyLimit) || (hourlyLimit > 0 && sentThisHour >= hourlyLimit)) {
-        await this.store.updateRecipientDelivery(workspaceId, rec.id, {
-          status: 'skipped',
-          errorMessage: 'Sender rate limit reached for current window',
-        });
-        skippedCount += 1;
-        continue;
+      if (hourlyLimit > 0 && sentThisHour >= hourlyLimit) {
+        nextDispatchAt = new Date(now.getTime() + 60 * 60_000);
+        break;
       }
 
       const rendered = this.renderCampaignEmailForRecipient({
@@ -982,8 +1076,8 @@ export class CampaignService {
         bodyHtml: campaign.bodyHtml,
         bodyText: campaign.bodyText,
         layoutStyle: campaign.layoutStyle,
-        recipient: { name: rec.name, companyName: rec.companyName, email: rec.email },
-        trackingToken: rec.trackingToken,
+        recipient: { name: recipient.name, companyName: recipient.companyName, email: recipient.email },
+        trackingToken: recipient.trackingToken,
         trackOpens: campaign.trackOpens,
         trackClicks: campaign.trackClicks,
       });
@@ -993,57 +1087,70 @@ export class CampaignService {
           fromName: emailCfg.fromName,
           fromEmail: emailCfg.fromEmail,
           replyTo: emailCfg.replyTo || undefined,
-          to: rec.email,
+          to: recipient.email,
           subject: rendered.subject,
           html: rendered.html,
           text: rendered.text,
           headers: rendered.unsubscribeUrl
-            ? {
-                'List-Unsubscribe': `<${rendered.unsubscribeUrl}>`,
-                'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-              }
+            ? { 'List-Unsubscribe': `<${rendered.unsubscribeUrl}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' }
             : undefined,
         });
-        await this.store.updateRecipientDelivery(workspaceId, rec.id, {
+        await this.store.updateRecipientDelivery(workspaceId, recipient.id, {
           status: 'sent',
           providerMessageId: result.messageId,
           sentAt: new Date().toISOString(),
           errorMessage: null,
         });
-        sentCount += 1;
         sentToday += 1;
         sentThisHour += 1;
-      } catch (err) {
-        await this.store.updateRecipientDelivery(workspaceId, rec.id, {
+      } catch (error) {
+        await this.store.updateRecipientDelivery(workspaceId, recipient.id, {
           status: 'failed',
-          errorMessage: err instanceof Error ? err.message : 'Delivery error',
+          errorMessage: error instanceof Error ? error.message : 'Delivery error',
         });
-        failedCount += 1;
       }
+      if (throttleMs && index + 1 < pending.length && index + 1 < (senderDto?.batchSize ?? 50)) await delay(throttleMs);
     }
 
-    const postState = await this.store.getCampaign(workspaceId, campaignId);
-    const finalStatus =
-      postState?.status === 'paused' || postState?.status === 'cancelled' ? postState.status : sentCount === 0 && failedCount > 0 ? 'failed' : 'sent';
-
-    return (await this.store.updateCampaign(workspaceId, campaignId, {
-      status: finalStatus,
-      ...(finalStatus === 'sent' || finalStatus === 'failed' ? { completedAt: new Date().toISOString() } : {}),
-      sentCount,
-      failedCount,
-      skippedCount,
-    }))!;
+    const results = await this.store.listCampaignRecipients(workspaceId, campaignId);
+    const sentCount = results.filter(recipient => recipient.sentAt || recipient.status === 'sent').length;
+    const failedCount = results.filter(recipient => recipient.status === 'failed').length;
+    const skippedCount = results.filter(recipient => !recipient.sentAt && ['skipped', 'unsubscribed'].includes(recipient.status)).length;
+    const hasPending = results.some(recipient => recipient.status === 'pending');
+    // Re-read on conflict so a pause or cancellation during the final provider call takes precedence.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const latest = await this.store.getCampaign(workspaceId, campaignId);
+      if (!latest) throw new CampaignError(404, 'CAMPAIGN_NOT_FOUND', 'Campaign not found');
+      const status = latest.status === 'cancelled' ? 'cancelled' : latest.pausedAt ? 'paused' : hasPending ? 'scheduled' : sentCount > 0 ? 'sent' : 'failed';
+      const finished = await this.store.updateCampaign(
+        workspaceId,
+        campaignId,
+        {
+          status,
+          sentCount,
+          failedCount,
+          skippedCount,
+          scheduledAt: status === 'scheduled' ? nextDispatchAt.toISOString() : campaign.scheduledAt,
+          ...(status === 'sent' || status === 'failed' ? { completedAt: new Date().toISOString() } : {}),
+        },
+        { expected: latest },
+      );
+      if (finished) return finished;
+    }
+    throw new CampaignError(409, 'CAMPAIGN_CHANGED', 'The campaign status changed. Refresh to see the result.');
   }
 
   async dispatchDueScheduledCampaigns(): Promise<{ checked: number; dispatched: number; errors: string[] }> {
-    const due = await this.store.listDueScheduledCampaigns(new Date().toISOString());
+    const dueAt = new Date().toISOString();
+    const due = await this.store.listDueScheduledCampaigns(dueAt);
     let dispatched = 0;
     const errors: string[] = [];
     for (const item of due) {
       try {
-        await this.sendCampaignNow(item.workspaceId, item.campaignId);
+        await this.sendCampaignNow(item.workspaceId, item.campaignId, { dueAt });
         dispatched += 1;
       } catch (err) {
+        if (err instanceof CampaignError && ['INVALID_TRANSITION', 'CAMPAIGN_CHANGED'].includes(err.code)) continue;
         errors.push(`${item.campaignId}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }

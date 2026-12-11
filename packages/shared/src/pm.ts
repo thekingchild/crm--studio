@@ -108,8 +108,8 @@ export const createTaskSchema = z.object({
   status: z.enum(TASK_STATUSES).optional().default('todo'),
   priority: z.enum(TASK_PRIORITIES).optional().default('none'),
   assigneeId: z.string().uuid().nullable().optional(),
-  startDate: z.string().nullable().optional(),
-  dueDate: z.string().nullable().optional(),
+  startDate: z.iso.date().nullable().optional(),
+  dueDate: z.iso.date().nullable().optional(),
   labels: z.array(z.string()).optional().default([]),
 });
 
@@ -120,8 +120,8 @@ export const updateTaskSchema = z.object({
   status: z.enum(TASK_STATUSES).optional(),
   priority: z.enum(TASK_PRIORITIES).optional(),
   assigneeId: z.string().uuid().nullable().optional(),
-  startDate: z.string().nullable().optional(),
-  dueDate: z.string().nullable().optional(),
+  startDate: z.iso.date().nullable().optional(),
+  dueDate: z.iso.date().nullable().optional(),
   labels: z.array(z.string()).optional(),
   isFavorite: z.boolean().optional(),
   isArchived: z.boolean().optional(),
@@ -198,6 +198,7 @@ export interface PmTaskDto {
   updatedAt: string;
   subtasks: PmSubtaskDto[];
   commentCount: number;
+  dependsOnTaskIds?: string[];
 }
 
 export interface PmMilestoneDto {

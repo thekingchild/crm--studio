@@ -193,7 +193,7 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'tasks', table: tasks, scope: 'workspace_id' },
   { name: 'subtasks', table: subtasks, scope: 'workspace_id' },
   { name: 'task_comments', table: taskComments, scope: 'workspace_id' },
-  { name: 'task_dependencies', table: taskDependencies, scope: 'workspace_id' },
+  { name: 'task_dependencies', table: taskDependencies, scope: 'task_id' },
   { name: 'saved_views', table: savedViews, scope: 'workspace_id' },
   { name: 'files', table: files, scope: 'workspace_id' },
   { name: 'leads', table: leads, scope: 'workspace_id' },

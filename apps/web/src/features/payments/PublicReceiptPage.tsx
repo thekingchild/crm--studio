@@ -161,7 +161,11 @@ export function PublicReceiptPage({ invoiceToken, paymentId }: { invoiceToken: s
               <div>
                 {logoSrc && (
                   <div style={{ marginBottom: 10 }}>
-                    <img src={logoSrc} alt={workspace.name} style={{ maxHeight: 52, maxWidth: 200, width: 'auto', height: 'auto', objectFit: 'contain', display: 'block' }} />
+                    <img
+                      src={logoSrc}
+                      alt={workspace.name}
+                      style={{ maxHeight: 52, maxWidth: 200, width: 'auto', height: 'auto', objectFit: 'contain', display: 'block' }}
+                    />
                   </div>
                 )}
                 <div style={{ fontSize: 19, fontWeight: 700, letterSpacing: '-0.02em' }}>{workspace.name}</div>
@@ -179,9 +183,7 @@ export function PublicReceiptPage({ invoiceToken, paymentId }: { invoiceToken: s
 
               <div className="pub-receipt-head-right" style={{ textAlign: 'right' }}>
                 <div style={{ fontSize: 22, fontWeight: 800, color: accent, letterSpacing: '-0.02em' }}>PAYMENT RECEIPT</div>
-                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 14, fontWeight: 600, marginTop: 2 }}>
-                  {payment.receiptNumber || payment.reference}
-                </div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 14, fontWeight: 600, marginTop: 2 }}>{payment.receiptNumber || payment.reference}</div>
                 <div style={{ marginTop: 8 }}>
                   <span
                     className={`badge ${payment.status === 'succeeded' ? 'green' : payment.status === 'pending_verification' ? 'amber' : 'red'}`}
@@ -205,7 +207,10 @@ export function PublicReceiptPage({ invoiceToken, paymentId }: { invoiceToken: s
               }}
             >
               <div>
-                <div className="row" style={{ gap: 6, color: 'var(--green)', fontSize: 11, textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.07em' }}>
+                <div
+                  className="row"
+                  style={{ gap: 6, color: 'var(--green)', fontSize: 11, textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.07em' }}
+                >
                   <CheckCircle2 size={14} /> Amount Received
                 </div>
                 <div style={{ fontSize: 28, fontWeight: 800, marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>

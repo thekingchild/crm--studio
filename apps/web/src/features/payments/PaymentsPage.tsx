@@ -1,5 +1,6 @@
 import { CheckCircle2, CreditCard, Download, ExternalLink, Eye, FileCheck2, Layers, Plus, Printer, RotateCcw, X, XCircle } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   formatMoney,
   fromMinorUnits,
@@ -14,6 +15,7 @@ import { DatePicker } from '../../components/DatePicker.js';
 import { PaginationBar } from '../../components/PaginationBar.js';
 import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState } from '../../components/ui.js';
+import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useInvoices } from '../billing/useBilling.js';
 import { useCustomers } from '../crm/useCrm.js';
@@ -651,7 +653,7 @@ export function PaymentDetailModal({
   );
 }
 
-export function PaymentsPage({ data }: { data: WorkspaceBootstrapPayload }) {
+export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootstrapPayload; initialPaymentId?: string }) {
   const { can } = useAuth();
   const canWrite = can('payments:write');
   const [statusFilter, setStatusFilter] = useState('');
@@ -661,7 +663,7 @@ export function PaymentsPage({ data }: { data: WorkspaceBootstrapPayload }) {
   const [pageSize, setPageSize] = useState(25);
   const [showManual, setShowManual] = useState(false);
   const [showLumpSum, setShowLumpSum] = useState(false);
-  const [viewTarget, setViewTarget] = useState<PaymentDto | null>(null);
+  const [viewTargetId, setViewTarget] = useState<string | null>(initialPaymentId ?? null);
   const [rejectTarget, setRejectTarget] = useState<PaymentDto | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [refundTarget, setRefundTarget] = useState<PaymentDto | null>(null);
@@ -682,6 +684,13 @@ export function PaymentsPage({ data }: { data: WorkspaceBootstrapPayload }) {
   const mut = usePaymentMutations();
 
   const allPayments = allPaymentsQuery.data?.payments ?? [];
+  const listedPayment = allPayments.find(payment => payment.id === viewTargetId);
+  const paymentDetail = useQuery({
+    queryKey: ['payments', 'detail', viewTargetId],
+    queryFn: () => apiFetch<{ payment: PaymentDto }>(`/api/v1/payments/${encodeURIComponent(viewTargetId!)}`),
+    enabled: Boolean(viewTargetId) && !listedPayment,
+  });
+  const viewTarget = listedPayment ?? paymentDetail.data?.payment ?? null;
   const payments = filteredQuery.data?.payments ?? [];
   const invoices = invoicesQuery.data?.invoices ?? [];
 
@@ -887,7 +896,7 @@ export function PaymentsPage({ data }: { data: WorkspaceBootstrapPayload }) {
                       </td>
                       <td style={{ textAlign: 'right', paddingRight: 14 }}>
                         <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
-                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setViewTarget(p)} title="View payment & receipt">
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setViewTarget(p.id)} title="View payment & receipt">
                             <Eye size={12} /> View
                           </button>
                           {p.proofFileUrl && (
@@ -976,6 +985,7 @@ export function PaymentsPage({ data }: { data: WorkspaceBootstrapPayload }) {
       {showManual && <ManualPaymentModal invoices={invoices} onClose={() => setShowManual(false)} />}
       {showLumpSum && <LumpSumPaymentModal invoices={invoices} onClose={() => setShowLumpSum(false)} />}
 
+      {viewTargetId && !viewTarget && paymentDetail.isError && <p role="alert">{paymentDetail.error.message}</p>}
       {viewTarget && (
         <PaymentDetailModal
           payment={viewTarget}

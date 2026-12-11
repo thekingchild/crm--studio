@@ -24,7 +24,7 @@ import { createHelpdeskRoutes, createHelpdeskWebhookRoutes, createPublicKbRoutes
 import { createInternalLogRetentionRoutes, createLogManagementRoutes } from './routes/logs.js';
 import { createMemberRoutes } from './routes/members.js';
 import { createMigrationRoutes, type MigrationQueueDispatcher } from './routes/migrations.js';
-import { createNotificationRoutes, createNotificationWebhookRoutes } from './routes/notifications.js';
+import { createInternalNotificationRoutes, createNotificationRoutes, createNotificationWebhookRoutes } from './routes/notifications.js';
 import { createOpenApiRoutes } from './routes/openapi.js';
 import { createPaymentRoutes, createPaymentWebhookRoutes, createPublicPaymentRoutes } from './routes/payments.js';
 import { createPlatformRoutes } from './routes/platform.js';
@@ -507,7 +507,7 @@ export function createApp(deps: AppDependencies) {
 
   // Specific webhook paths mounted BEFORE wildcard /:provider payment webhooks
   app.route('/api/v1/webhooks', createNotificationWebhookRoutes(notificationService));
-  app.route('/api/v1/webhooks', createHelpdeskWebhookRoutes(helpdeskStore, notificationService));
+  app.route('/api/v1/webhooks', createHelpdeskWebhookRoutes(helpdeskStore, notificationService, webhookDispatcher, realtimeBus));
   app.route('/api/v1/webhooks', createPaymentWebhookRoutes(paymentService, deps.env));
   app.route('/api/v1/public', createPublicCrmRoutes(crmStore, securityService, webhookDispatcher));
   app.route('/api/v1/public', createPublicCustomCodeRoutes(authStore, authService, portalService, deps.env));
@@ -517,11 +517,12 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/public', createPublicPaymentRoutes(paymentService, pdfService, deps.env, webhookDispatcher));
   app.route('/api/v1/public', createPublicFileRoutes(billingStore, fileStore, storageService, deps.env));
   app.route('/api/v1/public', createPublicCampaignRoutes(campaignService));
-  app.route('/api/v1/portal', createPortalRoutes(portalService, deps.env, securityService, platformStore, statementService, pdfService));
+  app.route('/api/v1/portal', createPortalRoutes(portalService, deps.env, securityService, platformStore, statementService, pdfService, realtimeBus));
   app.route('/api/v1/auth', createPublicAuthAccessRoutes(securityService, deps.env));
   app.route('/api/v1/auth', createFreshInstallRestoreRoutes(authService, backupService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalLogRetentionRoutes(logRetentionService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalCampaignRoutes(campaignService, deps.env.ENCRYPTION_KEY));
+  app.route('/api/v1/auth', createInternalNotificationRoutes(notificationService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createAuthRoutes(authService, deps.env, notificationService, securityService));
   app.route('/api/v1', createBackupRoutes(authService, backupService));
   app.route('/api/v1', createLogManagementRoutes(authService, logRetentionService, platformStore));

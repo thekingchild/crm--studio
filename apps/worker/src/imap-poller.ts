@@ -11,13 +11,23 @@ import {
   documentNumberingConfigs,
   emailPipingConfigs,
   eq,
+  sql,
   portalTicketReplies,
   portalTickets,
   ticketDepartments,
+  webhookDeliveries,
+  webhookEndpoints,
   workspaces,
   type DbClient,
 } from '@crm-studio/db';
-import { formatDocumentNumber, getResetPeriodKey, shouldResetCounter, type NumberingMode, type NumberingResetCycle } from '@crm-studio/shared';
+import {
+  EMAIL_TICKET_CREATED_EVENT_PREFIX,
+  formatDocumentNumber,
+  getResetPeriodKey,
+  shouldResetCounter,
+  type NumberingMode,
+  type NumberingResetCycle,
+} from '@crm-studio/shared';
 
 export interface ImapMessage {
   uid: string;
@@ -350,6 +360,7 @@ export class ImapFlowClient implements ImapClient {
       messages.push({
         uid: String(msg.uid),
         ...parsed,
+        messageId: parsed.messageId ?? `<crm-imap-${createHash('sha256').update(msg.source).digest('hex')}@local.invalid>`,
       });
     }
     return messages;
@@ -385,6 +396,7 @@ export interface ImapPollResult {
   ticketsCreated: number;
   repliesAdded: number;
   unmatchedSkipped: number;
+  checkedWorkspaceIds: string[];
   errors: string[];
 }
 
@@ -434,6 +446,7 @@ export async function processImapPipingJob(
     folder: string;
     deleteAfterImport: boolean;
     deptRecordId?: string;
+    pipingConfigId?: string;
   };
 
   const rawTargets: ImapTarget[] = [
@@ -472,6 +485,7 @@ export async function processImapPipingJob(
         passwordEnc: c.imapPasswordEnc,
         folder: 'INBOX',
         deleteAfterImport: false,
+        pipingConfigId: c.id,
       })),
   ];
 
@@ -491,229 +505,303 @@ export async function processImapPipingJob(
   let repliesAdded = 0;
   let unmatchedSkipped = 0;
   const errors: string[] = [];
+  const checkedWorkspaceIds = new Set<string>();
 
   for (const target of targets) {
     workspacesChecked += 1;
+    checkedWorkspaceIds.add(target.workspaceId);
 
-    const password = decryptSecret(target.passwordEnc, encryptionKey);
-    const client = clientFactory({
-      host: target.host,
-      port: target.port,
-      secure: target.secure,
-      user: target.user,
-      password,
-      folder: target.folder,
-    });
-
+    let client: ImapClient | undefined;
+    let lastPollError: string | null = null;
     try {
+      client = clientFactory({
+        host: target.host,
+        port: target.port,
+        secure: target.secure,
+        user: target.user,
+        password: decryptSecret(target.passwordEnc, encryptionKey),
+        folder: target.folder,
+      });
       await client.connect();
       const unseen = await client.listUnseen();
-      if (target.deptRecordId) {
-        await db.update(ticketDepartments).set({ lastPolledAt: new Date(), lastPollError: null }).where(eq(ticketDepartments.id, target.deptRecordId));
-      }
-      if (unseen.length === 0) {
-        await client.logout();
-        continue;
-      }
+      if (unseen.length === 0) continue;
 
-      const [existingTickets, existingReplies, wsContacts, wsCustomers, wsDepts, wsRows] = await Promise.all([
-        db.select().from(portalTickets).where(eq(portalTickets.workspaceId, target.workspaceId)).orderBy(desc(portalTickets.createdAt)),
-        db
-          .select({ id: portalTicketReplies.id, ticketId: portalTicketReplies.ticketId, emailMessageId: portalTicketReplies.emailMessageId })
-          .from(portalTicketReplies)
-          .where(eq(portalTicketReplies.workspaceId, target.workspaceId)),
-        db.select().from(contacts).where(eq(contacts.workspaceId, target.workspaceId)),
-        db.select().from(customers).where(eq(customers.workspaceId, target.workspaceId)),
-        db.select().from(ticketDepartments).where(eq(ticketDepartments.workspaceId, target.workspaceId)),
-        db.select().from(workspaces).where(eq(workspaces.id, target.workspaceId)),
-      ]);
+      const batch = await db.transaction(async db => {
+        // Manual and scheduled polls can see the same unread messages. Lock before looking for prior imports.
+        await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'helpdesk-imap:' + target.workspaceId}, 0))`);
+        const acknowledgements: Array<{ uid: string; remove: boolean }> = [];
+        let importedCount = 0;
+        let createdCount = 0;
+        let replyCount = 0;
+        let skipped = 0;
+        const [existingTickets, existingReplies, wsContacts, wsCustomers, wsDepts, wsRows, subscriptions] = await Promise.all([
+          db.select().from(portalTickets).where(eq(portalTickets.workspaceId, target.workspaceId)).orderBy(desc(portalTickets.createdAt)),
+          db
+            .select({ id: portalTicketReplies.id, ticketId: portalTicketReplies.ticketId, emailMessageId: portalTicketReplies.emailMessageId })
+            .from(portalTicketReplies)
+            .where(eq(portalTicketReplies.workspaceId, target.workspaceId)),
+          db.select().from(contacts).where(eq(contacts.workspaceId, target.workspaceId)),
+          db.select().from(customers).where(eq(customers.workspaceId, target.workspaceId)),
+          db.select().from(ticketDepartments).where(eq(ticketDepartments.workspaceId, target.workspaceId)),
+          db.select().from(workspaces).where(eq(workspaces.id, target.workspaceId)),
+          db
+            .select({ id: webhookEndpoints.id, events: webhookEndpoints.events })
+            .from(webhookEndpoints)
+            .where(and(eq(webhookEndpoints.workspaceId, target.workspaceId), eq(webhookEndpoints.isActive, true))),
+        ]);
 
-      const wsCurrency = wsRows[0]?.defaultCurrency || 'NGN';
-      const importedMessageIds = new Set<string>();
-      for (const t of existingTickets) {
-        if (t.emailMessageId) importedMessageIds.add(t.emailMessageId);
-      }
-      for (const r of existingReplies) {
-        if (r.emailMessageId) importedMessageIds.add(r.emailMessageId);
-      }
-
-      const ownAddresses = new Set<string>([target.user.trim().toLowerCase()]);
-      for (const d of wsDepts) {
-        if (d.email) ownAddresses.add(d.email.trim().toLowerCase());
-        if (d.replyToEmail) ownAddresses.add(d.replyToEmail.trim().toLowerCase());
-        if (d.imapUser) ownAddresses.add(d.imapUser.trim().toLowerCase());
-      }
-
-      const fallbackDept = wsDepts.find(d => d.id === target.departmentId) ?? wsDepts.find(d => d.isDefault && d.isActive) ?? wsDepts[0] ?? null;
-      let maxSeq = existingTickets.reduce((max, t) => {
-        const m = t.ticketNumber.match(/(\d+)$/);
-        return Math.max(max, m ? parseInt(m[1]!, 10) : 0);
-      }, 0);
-
-      for (const msg of unseen) {
-        // Deduplicate already-imported emails by Message-ID
-        if (msg.messageId && importedMessageIds.has(msg.messageId)) {
-          await client.markSeen(msg.uid);
-          continue;
+        const endpoints = subscriptions.filter(endpoint => endpoint.events.length === 0 || endpoint.events.includes('ticket.created'));
+        const wsCurrency = wsRows[0]?.defaultCurrency || 'NGN';
+        const importedMessageIds = new Set<string>();
+        for (const t of existingTickets) {
+          if (t.emailMessageId) importedMessageIds.add(t.emailMessageId);
+        }
+        for (const r of existingReplies) {
+          if (r.emailMessageId) importedMessageIds.add(r.emailMessageId);
         }
 
-        // Prevent self-loops and bounce/auto-responder storms
-        if (isAutomatedOrSelfEmail(msg.fromEmail, msg.autoSubmitted, ownAddresses)) {
-          unmatchedSkipped += 1;
-          await client.markSeen(msg.uid);
-          messagesProcessed += 1;
-          continue;
+        const ownAddresses = new Set<string>([target.user.trim().toLowerCase()]);
+        for (const d of wsDepts) {
+          if (d.email) ownAddresses.add(d.email.trim().toLowerCase());
+          if (d.replyToEmail) ownAddresses.add(d.replyToEmail.trim().toLowerCase());
+          if (d.imapUser) ownAddresses.add(d.imapUser.trim().toLowerCase());
         }
 
-        const sanitizedHtml = msg.bodyHtml ? sanitizeInboundEmailHtml(msg.bodyHtml) : null;
-        const body = (msg.bodyText || (sanitizedHtml ? stripHtml(sanitizedHtml) : '') || '(Empty email body)').slice(0, 30_000);
-        const subjectTkt = extractTicketNumber(msg.subject);
-        let matched = subjectTkt ? existingTickets.find(t => t.ticketNumber.toUpperCase() === subjectTkt) : undefined;
-        if (!matched && msg.inReplyTo) {
-          matched = existingTickets.find(t => t.emailMessageId && t.emailMessageId === msg.inReplyTo);
-          if (!matched) {
-            const replyHit = existingReplies.find(r => r.emailMessageId && r.emailMessageId === msg.inReplyTo);
-            if (replyHit) matched = existingTickets.find(t => t.id === replyHit.ticketId);
+        const fallbackDept = wsDepts.find(d => d.id === target.departmentId) ?? wsDepts.find(d => d.isDefault && d.isActive) ?? wsDepts[0] ?? null;
+        let maxSeq = existingTickets.reduce((max, t) => {
+          const m = t.ticketNumber.match(/(\d+)$/);
+          return Math.max(max, m ? parseInt(m[1]!, 10) : 0);
+        }, 0);
+
+        for (const msg of unseen) {
+          const messageId =
+            msg.messageId ??
+            `<crm-imap-${createHash('sha256')
+              .update(JSON.stringify([target.host, target.user, target.folder, msg.uid, msg.fromEmail, msg.subject, msg.bodyText, msg.bodyHtml]))
+              .digest('hex')}@local.invalid>`;
+          // Deduplicate already-imported emails by Message-ID
+          if (importedMessageIds.has(messageId)) {
+            acknowledgements.push({ uid: msg.uid, remove: false });
+            continue;
           }
-        }
-        if (!matched && msg.references && msg.references.length > 0) {
-          const refSet = new Set(msg.references);
-          matched = existingTickets.find(t => t.emailMessageId && refSet.has(t.emailMessageId));
-          if (!matched) {
-            const replyHit = existingReplies.find(r => r.emailMessageId && refSet.has(r.emailMessageId));
-            if (replyHit) matched = existingTickets.find(t => t.id === replyHit.ticketId);
+
+          // Prevent self-loops and bounce/auto-responder storms
+          if (isAutomatedOrSelfEmail(msg.fromEmail, msg.autoSubmitted, ownAddresses)) {
+            skipped += 1;
+            acknowledgements.push({ uid: msg.uid, remove: false });
+            importedCount += 1;
+            continue;
           }
-        }
 
-        const lowerFrom = msg.fromEmail.trim().toLowerCase();
-        const matchedContact = wsContacts.find(c => (c.email || '').trim().toLowerCase() === lowerFrom);
-        let matchedCustomer =
-          (matchedContact ? wsCustomers.find(c => c.id === matchedContact.customerId) : undefined) ??
-          wsCustomers.find(c => (c.email || '').trim().toLowerCase() === lowerFrom) ??
-          null;
-
-        // Auto-create an individual customer record for new external senders (consistent with webhook email piping)
-        if (!matched && !matchedCustomer) {
-          const derivedName = (msg.fromName || lowerFrom.split('@')[0] || 'Email Support Customer').trim().slice(0, 140);
-          const [autoCustomer] = await db
-            .insert(customers)
-            .values({
-              workspaceId: target.workspaceId,
-              type: 'individual',
-              companyName: derivedName,
-              email: lowerFrom,
-              currency: wsCurrency,
-              status: 'active',
-              notes: 'Auto-created from inbound support email (IMAP).',
-            })
-            .returning();
-          if (autoCustomer) {
-            matchedCustomer = autoCustomer;
-            wsCustomers.push(autoCustomer);
+          const sanitizedHtml = msg.bodyHtml ? sanitizeInboundEmailHtml(msg.bodyHtml) : null;
+          const body = (msg.bodyText || (sanitizedHtml ? stripHtml(sanitizedHtml) : '') || '(Empty email body)').slice(0, 30_000);
+          const subjectTkt = extractTicketNumber(msg.subject);
+          let matched = subjectTkt ? existingTickets.find(t => t.ticketNumber.toUpperCase() === subjectTkt) : undefined;
+          if (!matched && msg.inReplyTo) {
+            matched = existingTickets.find(t => t.emailMessageId && t.emailMessageId === msg.inReplyTo);
+            if (!matched) {
+              const replyHit = existingReplies.find(r => r.emailMessageId && r.emailMessageId === msg.inReplyTo);
+              if (replyHit) matched = existingTickets.find(t => t.id === replyHit.ticketId);
+            }
           }
-        }
+          if (!matched && msg.references && msg.references.length > 0) {
+            const refSet = new Set(msg.references);
+            matched = existingTickets.find(t => t.emailMessageId && refSet.has(t.emailMessageId));
+            if (!matched) {
+              const replyHit = existingReplies.find(r => r.emailMessageId && refSet.has(r.emailMessageId));
+              if (replyHit) matched = existingTickets.find(t => t.id === replyHit.ticketId);
+            }
+          }
 
-        if (matched) {
-          await db.insert(portalTicketReplies).values({
-            workspaceId: target.workspaceId,
-            ticketId: matched.id,
-            authorType: 'client',
-            authorContactId: matchedContact?.id ?? matched.contactId ?? null,
-            authorName: msg.fromName || msg.fromEmail,
-            body,
-            bodyHtml: sanitizedHtml,
-            emailMessageId: msg.messageId,
-            isInternal: false,
-            source: 'email',
-          });
-          if (msg.messageId) importedMessageIds.add(msg.messageId);
-          await db
-            .update(portalTickets)
-            .set({
-              status: matched.status === 'answered' || matched.status === 'closed' ? 'open' : matched.status,
-              updatedAt: new Date(),
-            })
-            .where(and(eq(portalTickets.workspaceId, target.workspaceId), eq(portalTickets.id, matched.id)));
-          repliesAdded += 1;
-        } else if (matchedCustomer) {
-          const routedDept =
-            (target.deptRecordId ? wsDepts.find(d => d.id === target.deptRecordId) : undefined) ??
-            (msg.toEmail
-              ? wsDepts.find(
-                  d =>
-                    d.isActive &&
-                    ((d.email && d.email.trim().toLowerCase() === msg.toEmail) || (d.replyToEmail && d.replyToEmail.trim().toLowerCase() === msg.toEmail)),
-                )
-              : undefined) ??
-            fallbackDept;
-          const rawClientCode = matchedCustomer.code?.trim() || matchedCustomer.companyName || '';
-          const clientCode = rawClientCode
-            ? rawClientCode
-                .replace(/[^A-Za-z0-9]/g, '')
-                .toUpperCase()
-                .slice(0, 4)
-            : undefined;
-          const ticketNumber = await allocateWorkerTicketNumber(db, target.workspaceId, clientCode, existingTickets, () => {
-            maxSeq += 1;
-            return `TKT-${String(maxSeq).padStart(5, '0')}`;
-          });
-          const nowMs = Date.now();
-          const frMins = routedDept?.slaFirstResponseMinutes ?? 240;
-          const resMins = routedDept?.slaResolutionMinutes ?? 2880;
-          const [created] = await db
-            .insert(portalTickets)
-            .values({
-              workspaceId: target.workspaceId,
-              customerId: matchedCustomer.id,
-              contactId: matchedContact?.id ?? null,
-              departmentId: routedDept?.id ?? null,
-              assignedToId: routedDept?.autoAssignMode === 'specific' ? (routedDept.defaultAssigneeId ?? null) : null,
-              ticketNumber,
-              subject: msg.subject.slice(0, 200),
-              department: routedDept?.name ?? 'General Support',
-              priority: (routedDept?.defaultPriority || 'medium') as 'low' | 'medium' | 'high' | 'urgent',
-              status: 'open',
-              source: 'email',
-              emailMessageId: msg.messageId,
-              emailReferences: msg.references?.length ? msg.references.join(' ') : null,
-              emailFrom: msg.fromEmail,
-              emailTo: msg.toEmail || null,
-              slaFirstResponseDueAt: new Date(nowMs + frMins * 60_000),
-              slaResolutionDueAt: new Date(nowMs + resMins * 60_000),
-              description: body,
-              descriptionHtml: sanitizedHtml,
-            })
-            .returning();
-          if (created) {
+          const lowerFrom = msg.fromEmail.trim().toLowerCase();
+          const matchedContact = wsContacts.find(c => (c.email || '').trim().toLowerCase() === lowerFrom);
+          let matchedCustomer =
+            (matchedContact ? wsCustomers.find(c => c.id === matchedContact.customerId) : undefined) ??
+            wsCustomers.find(c => (c.email || '').trim().toLowerCase() === lowerFrom) ??
+            null;
+
+          if (matched && matched.customerId !== matchedCustomer?.id && matched.emailFrom?.toLowerCase() !== lowerFrom) matched = undefined;
+          if (matched?.deletedAt) {
+            acknowledgements.push({ uid: msg.uid, remove: false });
+            importedCount += 1;
+            skipped += 1;
+            continue;
+          }
+
+          // Auto-create an individual customer record for new external senders (consistent with webhook email piping)
+          if (!matched && !matchedCustomer) {
+            const derivedName = (msg.fromName || lowerFrom.split('@')[0] || 'Email Support Customer').trim().slice(0, 140);
+            const [autoCustomer] = await db
+              .insert(customers)
+              .values({
+                workspaceId: target.workspaceId,
+                type: 'individual',
+                companyName: derivedName,
+                email: lowerFrom,
+                currency: wsCurrency,
+                status: 'active',
+                notes: 'Auto-created from inbound support email (IMAP).',
+              })
+              .returning();
+            if (autoCustomer) {
+              matchedCustomer = autoCustomer;
+              wsCustomers.push(autoCustomer);
+            }
+          }
+
+          if (matched) {
+            const [reply] = await db
+              .insert(portalTicketReplies)
+              .values({
+                workspaceId: target.workspaceId,
+                ticketId: matched.id,
+                authorType: 'client',
+                authorContactId: matchedContact?.id ?? matched.contactId ?? null,
+                authorName: msg.fromName || msg.fromEmail,
+                body,
+                bodyHtml: sanitizedHtml,
+                emailMessageId: messageId,
+                isInternal: false,
+                source: 'email',
+              })
+              .returning({ id: portalTicketReplies.id, ticketId: portalTicketReplies.ticketId, emailMessageId: portalTicketReplies.emailMessageId });
+            if (reply) existingReplies.push(reply);
+            importedMessageIds.add(messageId);
+            await db
+              .update(portalTickets)
+              .set({
+                status: matched.status === 'answered' || matched.status === 'closed' ? 'open' : matched.status,
+                updatedAt: new Date(),
+              })
+              .where(and(eq(portalTickets.workspaceId, target.workspaceId), eq(portalTickets.id, matched.id)));
+            replyCount += 1;
+          } else if (matchedCustomer) {
+            const routedDept =
+              (target.deptRecordId ? wsDepts.find(d => d.id === target.deptRecordId) : undefined) ??
+              (msg.toEmail
+                ? wsDepts.find(
+                    d =>
+                      d.isActive &&
+                      ((d.email && d.email.trim().toLowerCase() === msg.toEmail) || (d.replyToEmail && d.replyToEmail.trim().toLowerCase() === msg.toEmail)),
+                  )
+                : undefined) ??
+              fallbackDept;
+            const rawClientCode = matchedCustomer.code?.trim() || matchedCustomer.companyName || '';
+            const clientCode = rawClientCode
+              ? rawClientCode
+                  .replace(/[^A-Za-z0-9]/g, '')
+                  .toUpperCase()
+                  .slice(0, 4)
+              : undefined;
+            const ticketNumber = await allocateWorkerTicketNumber(db, target.workspaceId, clientCode, existingTickets, () => {
+              maxSeq += 1;
+              return `TKT-${String(maxSeq).padStart(5, '0')}`;
+            });
+            const nowMs = Date.now();
+            const frMins = routedDept?.slaFirstResponseMinutes ?? 240;
+            const resMins = routedDept?.slaResolutionMinutes ?? 2880;
+            const [created] = await db
+              .insert(portalTickets)
+              .values({
+                workspaceId: target.workspaceId,
+                customerId: matchedCustomer.id,
+                contactId: matchedContact?.id ?? null,
+                departmentId: routedDept?.id ?? null,
+                assignedToId: routedDept?.autoAssignMode === 'specific' ? (routedDept.defaultAssigneeId ?? null) : null,
+                ticketNumber,
+                subject: msg.subject.slice(0, 200),
+                department: routedDept?.name ?? 'General Support',
+                priority: (routedDept?.defaultPriority || 'medium') as 'low' | 'medium' | 'high' | 'urgent',
+                status: 'open',
+                source: 'email',
+                emailMessageId: messageId,
+                emailReferences: msg.references?.length ? msg.references.join(' ') : null,
+                emailFrom: msg.fromEmail,
+                emailTo: msg.toEmail || null,
+                slaFirstResponseDueAt: new Date(nowMs + frMins * 60_000),
+                slaResolutionDueAt: new Date(nowMs + resMins * 60_000),
+                description: body,
+                descriptionHtml: sanitizedHtml,
+              })
+              .returning();
+            if (!created) throw new Error('Ticket could not be recorded');
             existingTickets.unshift(created);
-            if (msg.messageId) importedMessageIds.add(msg.messageId);
+            importedMessageIds.add(messageId);
+            createdCount += 1;
+            if (endpoints.length > 0) {
+              const eventId = EMAIL_TICKET_CREATED_EVENT_PREFIX + created.id.replaceAll('-', '');
+              const payloadJson = {
+                id: eventId,
+                event: 'ticket.created',
+                workspaceId: target.workspaceId,
+                createdAt: new Date(nowMs).toISOString(),
+                data: {
+                  ticketId: created.id,
+                  ticketNumber: created.ticketNumber,
+                  subject: created.subject,
+                  customerId: created.customerId,
+                  customerName: matchedCustomer.companyName,
+                  department: created.department,
+                  priority: created.priority,
+                  status: created.status,
+                  source: created.source,
+                  slaTierName: 'Standard',
+                  slaCoverage: 'none',
+                },
+              };
+              await db.insert(webhookDeliveries).values(
+                endpoints.map(endpoint => ({
+                  workspaceId: target.workspaceId,
+                  endpointId: endpoint.id,
+                  eventType: 'ticket.created',
+                  eventId,
+                  payloadJson,
+                  signature: '',
+                  nextRetryAt: new Date(nowMs),
+                })),
+              );
+            }
+          } else {
+            skipped += 1;
           }
-          ticketsCreated += 1;
-        } else {
-          unmatchedSkipped += 1;
-        }
 
-        await client.markSeen(msg.uid);
-        if (target.deleteAfterImport && client.deleteMessage) {
-          await client.deleteMessage(msg.uid).catch(() => undefined);
+          acknowledgements.push({ uid: msg.uid, remove: target.deleteAfterImport });
+          importedCount += 1;
         }
-        messagesProcessed += 1;
+        return { acknowledgements, importedCount, createdCount, replyCount, skipped };
+      });
+
+      messagesProcessed += batch.importedCount;
+      ticketsCreated += batch.createdCount;
+      repliesAdded += batch.replyCount;
+      unmatchedSkipped += batch.skipped;
+
+      // Acknowledge mail only after the ticket and its outgoing webhook are safely stored.
+      for (const { uid, remove } of batch.acknowledgements) {
+        await client.markSeen(uid);
+        if (remove && client.deleteMessage) await client.deleteMessage(uid).catch(() => undefined);
       }
-
-      await client.logout();
-    } catch (err) {
-      const errMsg = `${target.sourceLabel} IMAP poll failed: ${err instanceof Error ? err.message : String(err)}`;
-      errors.push(errMsg);
+    } catch (error) {
+      lastPollError = `${target.sourceLabel} IMAP poll failed: ${error instanceof Error ? error.message : String(error)}`;
+      errors.push(lastPollError);
+    } finally {
+      await client?.logout().catch(() => undefined);
+      const health = { lastPolledAt: new Date(), lastPollError: lastPollError?.slice(0, 400) ?? null };
       if (target.deptRecordId) {
         await db
           .update(ticketDepartments)
-          .set({ lastPolledAt: new Date(), lastPollError: errMsg.slice(0, 400) })
+          .set(health)
           .where(eq(ticketDepartments.id, target.deptRecordId))
           .catch(() => undefined);
+      } else if (target.pipingConfigId) {
+        await db
+          .update(emailPipingConfigs)
+          .set(health)
+          .where(eq(emailPipingConfigs.id, target.pipingConfigId))
+          .catch(() => undefined);
       }
-      await client.logout().catch(() => undefined);
     }
   }
 
-  return { workspacesChecked, messagesProcessed, ticketsCreated, repliesAdded, unmatchedSkipped, errors };
+  return { workspacesChecked, messagesProcessed, ticketsCreated, repliesAdded, unmatchedSkipped, checkedWorkspaceIds: [...checkedWorkspaceIds], errors };
 }

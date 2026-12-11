@@ -106,8 +106,8 @@ export function CustomCodeSettingsSection() {
           <div className="col" style={{ gap: 2, fontSize: 12.5 }}>
             <strong>Security &amp; Administration Notice</strong>
             <span className="muted">
-              Custom JavaScript executes directly in users&apos; browsers. Only paste trusted, audited snippets (such as analytics or live chat
-              widgets). JavaScript execution is disabled per scope by default until explicitly enabled below.
+              Custom JavaScript executes directly in users&apos; browsers. Only paste trusted, audited snippets (such as analytics or live chat widgets).
+              JavaScript execution is disabled per scope by default until explicitly enabled below.
             </span>
           </div>
         </div>
@@ -124,12 +124,7 @@ export function CustomCodeSettingsSection() {
               </span>
             </div>
             <label className="row" style={{ gap: 8, fontWeight: 600, fontSize: 13 }}>
-              <input
-                type="checkbox"
-                checked={form.enabled}
-                disabled={!canManage}
-                onChange={e => setForm(p => ({ ...p, enabled: e.target.checked }))}
-              />
+              <input type="checkbox" checked={form.enabled} disabled={!canManage} onChange={e => setForm(p => ({ ...p, enabled: e.target.checked }))} />
               {form.enabled ? 'Enabled' : 'Disabled'}
             </label>
           </div>
@@ -151,7 +146,9 @@ export function CustomCodeSettingsSection() {
           <div className="col" style={{ gap: 14 }}>
             <div>
               <strong style={{ fontSize: 14 }}>{activeMeta.title}</strong>
-              <div className="faint" style={{ fontSize: 12 }}>{activeMeta.subtitle}</div>
+              <div className="faint" style={{ fontSize: 12 }}>
+                {activeMeta.subtitle}
+              </div>
             </div>
 
             <div className="field">
@@ -159,11 +156,7 @@ export function CustomCodeSettingsSection() {
                 <label className="label">Custom CSS ({form[cssKey].length.toLocaleString()} / 50,000 chars)</label>
                 <span className="sp" />
                 {canManage && form[cssKey] && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => setForm(p => ({ ...p, [cssKey]: '' }))}
-                  >
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setForm(p => ({ ...p, [cssKey]: '' }))}>
                     <RotateCcw size={12} /> Clear CSS
                   </button>
                 )}

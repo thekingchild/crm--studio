@@ -57,9 +57,7 @@ export class StatementService {
     const currency = (CURRENCY_RE.test(requestedCurrency) ? requestedCurrency : customer.currency || availableCurrencies[0] || 'NGN').toUpperCase();
 
     const invs = allInvoices.filter(i => i.status !== 'void' && i.currency.toUpperCase() === currency);
-    const pays = allPayments.filter(
-      p => ['succeeded', 'partially_refunded', 'refunded'].includes(p.status) && p.currency.toUpperCase() === currency,
-    );
+    const pays = allPayments.filter(p => ['succeeded', 'partially_refunded', 'refunded'].includes(p.status) && p.currency.toUpperCase() === currency);
     const cns = allCreditNotes.filter(c => c.status !== 'void' && c.currency.toUpperCase() === currency);
 
     // Collect ledger events: invoices (debit), payments (credit, net of refunds or separate refund? We track gross payment credit minus refunded if refunded, or track net settled amount; plus credit notes as credits and credit refunds as debits).
@@ -180,8 +178,7 @@ export class StatementService {
       });
     }
 
-    const closingBalanceMinor =
-      entries.length > 0 ? entries[entries.length - 1]!.runningBalanceMinor : openingBalanceMinor;
+    const closingBalanceMinor = entries.length > 0 ? entries[entries.length - 1]!.runningBalanceMinor : openingBalanceMinor;
 
     // 5-bucket AR aging on open invoices as of toDate
     const aging = {

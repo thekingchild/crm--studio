@@ -92,6 +92,34 @@
       "when": 1796911266125,
       "tag": "0012_high_ultimates",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796948184527,
+      "tag": "0013_fantastic_bloodstrike",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796970680091,
+      "tag": "0014_shallow_umar",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1796972216459,
+      "tag": "0015_vengeful_victor_mancha",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796977690311,
+      "tag": "0016_last_jackpot",
+      "breakpoints": true
     }
   ]
 }

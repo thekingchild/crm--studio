@@ -15,16 +15,7 @@ export interface DocumentPreviewModalProps {
   onClose: () => void;
 }
 
-export function DocumentPreviewModal({
-  open,
-  title,
-  subtitle,
-  htmlUrl,
-  postBody,
-  pdfUrl,
-  pdfFilename = 'document.pdf',
-  onClose,
-}: DocumentPreviewModalProps) {
+export function DocumentPreviewModal({ open, title, subtitle, htmlUrl, postBody, pdfUrl, pdfFilename = 'document.pdf', onClose }: DocumentPreviewModalProps) {
   const [html, setHtml] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);

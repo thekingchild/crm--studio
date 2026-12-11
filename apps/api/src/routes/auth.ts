@@ -32,12 +32,7 @@ function handleRouteError(c: Context, err: unknown) {
   return c.json({ error: 'Internal server error', code: 'INTERNAL_ERROR' }, 500);
 }
 
-export function createAuthRoutes(
-  authService: AuthService,
-  env: Env,
-  notificationService?: NotificationService,
-  securityService?: SecurityAccessService,
-) {
+export function createAuthRoutes(authService: AuthService, env: Env, notificationService?: NotificationService, securityService?: SecurityAccessService) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
   const isProd = env.NODE_ENV === 'production';
