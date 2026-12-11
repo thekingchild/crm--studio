@@ -117,6 +117,7 @@ export interface CreateEstimateInput {
 
 export interface CreateCreditNoteInput {
   customerId: string;
+  fundingAccount?: 'cash' | 'bank';
   sourceInvoiceId?: string | null;
   issueDate?: string;
   currency?: string;

@@ -44,78 +44,74 @@ export const PERFEX_CORE_TABLES = [
 
 export type PerfexLogicalTable = (typeof PERFEX_CORE_TABLES)[number];
 
+const MAX_SQL_BYTES = 64 * 1024 * 1024;
+const MAX_SQL_COLUMNS = 256;
+const MAX_SQL_ROWS = 250_000;
+const MAX_SQL_CELLS = 5_000_000;
+const MAX_SQL_STATEMENTS = 50_000;
+const MAX_SQL_COMMENT_FRAGMENTS = 10_000;
+
 /**
  * Unescapes MySQL single-quoted string literals safely.
  */
 function unescapeMysqlString(raw: string): string {
-  let out = '';
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i]!;
-    if (ch === '\\' && i + 1 < raw.length) {
-      const next = raw[++i]!;
-      if (next === 'n') out += '\n';
-      else if (next === 'r') out += '\r';
-      else if (next === 't') out += '\t';
-      else if (next === '0') out += '\0';
-      else out += next;
-    } else if (ch === "'" && raw[i + 1] === "'") {
-      out += "'";
-      i += 1;
-    } else {
-      out += ch;
-    }
-  }
-  return out;
+  return raw.replace(/\\([\s\S])|''/g, (_match, escaped?: string) => {
+    if (escaped === 'n') return '\n';
+    if (escaped === 'r') return '\r';
+    if (escaped === 't') return '\t';
+    if (escaped === '0') return '\0';
+    return escaped ?? "'";
+  });
 }
 
 /**
  * Splits a SQL VALUES clause "(a, b), (c, d)" into an array of row value arrays.
  */
-function parseSqlValueTuples(valuesText: string): Array<Array<string | number | null>> {
-  const rows: Array<Array<string | number | null>> = [];
+function* parseSqlValueTuples(valuesText: string, columnCount: number) {
   let i = 0;
   const len = valuesText.length;
 
   while (i < len) {
-    // Advance to '('
-    while (i < len && valuesText[i] !== '(') i++;
+    while (i < len && /\s/.test(valuesText[i]!)) i++;
     if (i >= len) break;
+    if (valuesText[i] !== '(') throw new Error('Expected a row in the Perfex SQL VALUES clause.');
     i++; // consume '('
 
     const tuple: Array<string | number | null> = [];
+    let closed = false;
     while (i < len) {
       // Skip whitespace
       while (i < len && /\s/.test(valuesText[i]!)) i++;
       if (i >= len) break;
       if (valuesText[i] === ')') {
         i++;
+        closed = true;
         break;
       }
+      if (tuple.length === columnCount) throw new Error('A Perfex SQL row has more values than its declared columns.');
 
       if (valuesText[i] === "'") {
         // Quoted string literal
         i++; // skip opening quote
-        let raw = '';
+        const start = i;
         while (i < len) {
           const ch = valuesText[i]!;
           if (ch === '\\' && i + 1 < len) {
-            raw += ch + valuesText[i + 1]!;
             i += 2;
             continue;
           }
           if (ch === "'") {
             if (valuesText[i + 1] === "'") {
-              raw += "''";
               i += 2;
               continue;
             }
-            i++; // closing quote
             break;
           }
-          raw += ch;
           i++;
         }
-        tuple.push(unescapeMysqlString(raw));
+        if (i === len) throw new Error('Unclosed string in a Perfex SQL row.');
+        tuple.push(unescapeMysqlString(valuesText.slice(start, i)));
+        i++; // closing quote
       } else {
         // Unquoted token (number, NULL, boolean)
         const start = i;
@@ -136,55 +132,73 @@ function parseSqlValueTuples(valuesText: string): Array<Array<string | number | 
         i++;
       } else if (valuesText[i] === ')') {
         i++;
+        closed = true;
         break;
+      } else {
+        throw new Error('Expected a comma or closing parenthesis in a Perfex SQL row.');
       }
     }
 
-    if (tuple.length > 0) rows.push(tuple);
+    if (!closed || tuple.length !== columnCount) throw new Error('A Perfex SQL row does not match its declared columns.');
+    yield tuple;
+    while (i < len && /\s/.test(valuesText[i]!)) i++;
+    if (i === len) break;
+    if (valuesText[i++] !== ',') throw new Error('Expected a comma between Perfex SQL rows.');
   }
-
-  return rows;
 }
 
 /**
  * Splits a SQL dump into statements respecting quoted string literals and comments.
  */
-function splitSqlStatements(sql: string): string[] {
-  const statements: string[] = [];
-  let current = '';
+function* splitSqlStatements(sql: string) {
+  const fragments: string[] = [];
+  let start = 0;
   let inSingle = false;
   let inDouble = false;
   let escaped = false;
   let inLineComment = false;
   let inBlockComment = false;
+  let count = 0;
+
+  function keepText(end: number) {
+    if (end > start) fragments.push(sql.slice(start, end));
+    if (fragments.length > MAX_SQL_COMMENT_FRAGMENTS) throw new Error('A Perfex SQL statement exceeds the comment limit.');
+  }
 
   for (let i = 0; i < sql.length; i++) {
     const ch = sql[i]!;
     const next = sql[i + 1] ?? '';
 
     if (inLineComment) {
-      if (ch === '\n') inLineComment = false;
+      if (ch === '\n') {
+        inLineComment = false;
+        start = i;
+      }
       continue;
     }
     if (inBlockComment) {
       if (ch === '*' && next === '/') {
         inBlockComment = false;
         i++;
+        start = i + 1;
       }
       continue;
     }
 
     if (!inSingle && !inDouble) {
       if (ch === '-' && next === '-') {
+        keepText(i);
         inLineComment = true;
         i++;
         continue;
       }
       if (ch === '#') {
+        keepText(i);
         inLineComment = true;
         continue;
       }
       if (ch === '/' && next === '*') {
+        keepText(i);
         inBlockComment = true;
         i++;
         continue;
@@ -193,63 +207,59 @@ function splitSqlStatements(sql: string): string[] {
 
     if (inSingle || inDouble) {
       if (escaped) {
-        current += ch;
         escaped = false;
         continue;
       }
       if (ch === '\\') {
-        current += ch;
         escaped = true;
         continue;
       }
       if (inSingle && ch === "'") {
         if (next === "'") {
-          current += "''";
           i++;
           continue;
         }
         inSingle = false;
-        current += ch;
         continue;
       }
       if (inDouble && ch === '"') {
         if (next === '"') {
-          current += '""';
           i++;
           continue;
         }
         inDouble = false;
-        current += ch;
         continue;
       }
-      current += ch;
       continue;
     }
 
     if (ch === "'") {
       inSingle = true;
-      current += ch;
       continue;
     }
     if (ch === '"') {
       inDouble = true;
-      current += ch;
       continue;
     }
 
     if (ch === ';') {
-      const trimmed = current.trim();
-      if (trimmed) statements.push(trimmed);
-      current = '';
-      continue;
+      keepText(i);
+      const statement = fragments.join('').trim();
+      fragments.length = 0;
+      start = i + 1;
+      if (statement) {
+        if (++count > MAX_SQL_STATEMENTS) throw new Error('The Perfex SQL export exceeds the statement limit.');
+        yield statement;
+      }
     }
-
-    current += ch;
   }
 
-  const tail = current.trim();
-  if (tail) statements.push(tail);
-  return statements;
+  if (!inLineComment && !inBlockComment) keepText(sql.length);
+  const tail = fragments.join('').trim();
+  if (tail) {
+    if (++count > MAX_SQL_STATEMENTS) throw new Error('The Perfex SQL export exceeds the statement limit.');
+    yield tail;
+  }
 }
 
 /**
@@ -272,10 +282,13 @@ function detectTablePrefix(rawTableNames: string[], explicitPrefix?: string): st
  * Parses a PerfexCRM MySQL `.sql` dump into a structured `PerfexDataset`.
  */
 export function parsePerfexSqlDump(sqlContent: string, explicitPrefix?: string): PerfexDataset {
+  if (Buffer.byteLength(sqlContent) > MAX_SQL_BYTES) throw new Error('The Perfex SQL export exceeds the 64 MiB import limit.');
   const statements = splitSqlStatements(sqlContent);
   const rawTables = new Map<string, PerfexRow[]>();
   const tableColumns = new Map<string, string[]>();
   const warnings: string[] = [];
+  let rowsRead = 0;
+  let cellsRead = 0;
 
   for (const stmt of statements) {
     // Capture CREATE TABLE column order (for INSERT statements without explicit column list)
@@ -289,6 +302,7 @@ export function parsePerfexSqlDump(sqlContent: string, explicitPrefix?: string):
         if (!trimmed || /^(PRIMARY|KEY|UNIQUE|CONSTRAINT|INDEX|FULLTEXT|\))/i.test(trimmed)) continue;
         const colMatch = trimmed.match(/^`?([a-zA-Z0-9_]+)`?\s+/);
         if (colMatch) cols.push(colMatch[1]!.toLowerCase());
+        if (cols.length > MAX_SQL_COLUMNS) throw new Error('A Perfex SQL table exceeds the column limit.');
       }
       if (cols.length > 0) tableColumns.set(tableName, cols);
       continue;
@@ -301,19 +315,24 @@ export function parsePerfexSqlDump(sqlContent: string, explicitPrefix?: string):
     const colListRaw = insertMatch[2];
     const valuesRaw = insertMatch[3]!;
 
-    const cols = colListRaw ? colListRaw.split(',').map(c => c.trim().replace(/^`|`$/g, '').toLowerCase()) : (tableColumns.get(rawTableName) ?? []);
+    const cols = colListRaw
+      ? colListRaw.split(',', MAX_SQL_COLUMNS + 1).map(c => c.trim().replace(/^`|`$/g, '').toLowerCase())
+      : (tableColumns.get(rawTableName) ?? []);
+    if (cols.length > MAX_SQL_COLUMNS) throw new Error('A Perfex SQL table exceeds the column limit.');
 
     if (cols.length === 0) {
       warnings.push(`Skipped INSERT into "${rawTableName}" because column definitions were not provided.`);
       continue;
     }
 
-    const tuples = parseSqlValueTuples(valuesRaw);
     const list = rawTables.get(rawTableName) ?? [];
-    for (const tuple of tuples) {
-      const row: PerfexRow = {};
+    for (const tuple of parseSqlValueTuples(valuesRaw, cols.length)) {
+      rowsRead++;
+      cellsRead += cols.length;
+      if (rowsRead > MAX_SQL_ROWS || cellsRead > MAX_SQL_CELLS) throw new Error('The Perfex SQL export exceeds the row or value limit.');
+      const row: PerfexRow = Object.create(null) as PerfexRow;
       for (let i = 0; i < cols.length; i++) {
-        row[cols[i]!] = tuple[i] ?? null;
+        row[cols[i]!] = tuple[i]!;
       }
       list.push(row);
     }
@@ -321,7 +340,7 @@ export function parsePerfexSqlDump(sqlContent: string, explicitPrefix?: string):
   }
 
   const prefix = detectTablePrefix([...rawTables.keys()], explicitPrefix);
-  const tables: Record<string, PerfexRow[]> = {};
+  const tables = Object.create(null) as Record<string, PerfexRow[]>;
 
   for (const [rawName, rows] of rawTables.entries()) {
     const logical = prefix && rawName.startsWith(prefix.toLowerCase()) ? rawName.slice(prefix.length) : rawName;

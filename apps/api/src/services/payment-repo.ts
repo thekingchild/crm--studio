@@ -235,6 +235,18 @@ export class MemoryPaymentRepository implements PaymentRepository {
   private activities: PaymentActivityEntry[] = [];
   private notificationsList: PaymentNotificationEntry[] = [];
 
+  capturePaymentBatchState() {
+    return { paymentsList: this.paymentsList, activities: this.activities, notificationsList: this.notificationsList };
+  }
+
+  cloneForPaymentBatch() {
+    return Object.assign(new MemoryPaymentRepository(), this, structuredClone(this.capturePaymentBatchState()));
+  }
+
+  commitPaymentBatch(staged: MemoryPaymentRepository) {
+    Object.assign(this, staged.capturePaymentBatchState());
+  }
+
   async getGatewayRows(workspaceId: string): Promise<StoredGatewayConfig[]> {
     return Array.from(this.gateways.values()).filter(g => g.workspaceId === workspaceId);
   }

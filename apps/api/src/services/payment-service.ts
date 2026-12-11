@@ -68,6 +68,8 @@ type RefundIntent = PaymentRefundDto & {
   noTransfer?: { recordedAt: string; actorId: string; processorCaseReference: string };
 };
 
+export type PaymentBatchTransaction = (work: (service: PaymentService) => Promise<LumpSumPaymentResultDto>) => Promise<LumpSumPaymentResultDto>;
+
 function refundIntents(payment: StoredPayment): Record<string, RefundIntent> {
   const history = payment.metadata.refundIntents;
   return history && typeof history === 'object' && !Array.isArray(history) ? (history as Record<string, RefundIntent>) : {};
@@ -186,6 +188,7 @@ export class PaymentService {
     private readonly gateways: PaymentGatewayRegistry = new PaymentGatewayRegistry(),
     private readonly pdfService?: PdfService,
     storageService?: StorageService,
+    private readonly runPaymentBatch?: PaymentBatchTransaction,
   ) {
     this.storage = storageService ?? createStorageService(env);
     this.billingStore.setOfflineMethodsProvider((workspaceId, currency) => this.repo.listOfflineMethods(workspaceId, { currency, activeOnly: true }));
@@ -1198,6 +1201,9 @@ export class PaymentService {
         status: handled ? 'processed' : 'failed',
         payload: verifiedEvent.rawPayload,
       });
+      if (!handled && payment && verifiedEvent.refundId && verifiedEvent.eventType === 'refund.processed') {
+        throw new PaymentError(503, 'REFUND_CONFIRMATION_PENDING', 'The refund could not be confirmed yet. Retry after processor verification.');
+      }
       return { handled, duplicate: false, eventType: verifiedEvent.rawEventType, paymentId: payment?.id, invoiceId: payment?.invoiceId, refundNotification };
     }
 
@@ -1464,9 +1470,17 @@ export class PaymentService {
     if (!payment) throw new PaymentError(404, 'PAYMENT_NOT_FOUND', 'Payment not found');
     const intent = requestId ? refundIntents(payment)[requestId] : unresolvedRefund(payment);
     const provider = payment.provider;
-    if (!intent || (provider !== 'paystack' && provider !== 'flutterwave')) {
+    if (provider !== 'paystack' && provider !== 'flutterwave') {
       throw new PaymentError(409, 'REFUND_NOT_PENDING', 'No gateway refund is awaiting reconciliation');
     }
+    if (!intent && providerRefundId && !requestId) {
+      const recorded = Object.values(refundIntents(payment)).find(item => item.providerRefundId === providerRefundId && item.status === 'processed');
+      if (recorded) return this.refundResult(workspaceId, payment, recorded);
+      const external = await this.reconcileExternalRefund(payment, provider, providerRefundId);
+      if (external) return external;
+      throw new PaymentError(409, 'REFUND_CONFIRMATION_PENDING', 'The processor has not confirmed a matching completed refund.');
+    }
+    if (!intent) throw new PaymentError(409, 'REFUND_NOT_PENDING', 'No gateway refund is awaiting reconciliation');
     if (intent.providerRefundId && providerRefundId && intent.providerRefundId !== providerRefundId) {
       throw new PaymentError(400, 'REFUND_ID_REQUIRED', 'Provide the matching refund ID from the payment provider');
     }
@@ -1763,7 +1777,24 @@ export class PaymentService {
     return { payment: settled.payment, invoice: settled.invoice };
   }
 
-  async recordLumpSumPayment(workspaceId: string, actorId: string, input: RecordLumpSumPaymentInput, appUrl: string): Promise<LumpSumPaymentResultDto> {
+  async recordLumpSumPayment(
+    workspaceId: string,
+    actorId: string,
+    input: RecordLumpSumPaymentInput,
+    appUrl: string,
+    canIssueCredit: boolean,
+  ): Promise<LumpSumPaymentResultDto> {
+    if (!this.runPaymentBatch) throw new PaymentError(503, 'PAYMENT_BATCH_UNAVAILABLE', 'Transactional batch payment storage is unavailable.');
+    return this.runPaymentBatch(service => service.settleLumpSumPayment(workspaceId, actorId, input, appUrl, canIssueCredit));
+  }
+
+  private async settleLumpSumPayment(
+    workspaceId: string,
+    actorId: string,
+    input: RecordLumpSumPaymentInput,
+    appUrl: string,
+    canIssueCredit: boolean,
+  ): Promise<LumpSumPaymentResultDto> {
     const customer = await this.crmStore.getCustomerById(workspaceId, input.customerId);
     if (!customer) throw new PaymentError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
 
@@ -1781,7 +1812,7 @@ export class PaymentService {
     } else if (input.autoAllocateFifo) {
       let remaining = input.totalAmountMinor;
       const openSorted = customerInvoices
-        .filter(inv => inv.status !== 'void' && inv.balanceDueMinor > 0 && inv.currency.toUpperCase() === currency)
+        .filter(inv => !['draft', 'void', 'cancelled'].includes(inv.status) && inv.balanceDueMinor > 0 && inv.currency.toUpperCase() === currency)
         .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.createdAt.localeCompare(b.createdAt));
       for (const inv of openSorted) {
         if (remaining <= 0) break;
@@ -1796,7 +1827,9 @@ export class PaymentService {
     for (const alloc of targetAllocations) {
       const inv = invoiceMap.get(alloc.invoiceId);
       if (!inv) throw new PaymentError(404, 'INVOICE_NOT_FOUND', `Invoice ${alloc.invoiceId} not found for this customer`);
-      if (inv.status === 'void') throw new PaymentError(400, 'INVOICE_VOID', `Cannot pay void invoice ${inv.invoiceNumber}`);
+      if (['draft', 'void', 'cancelled'].includes(inv.status)) {
+        throw new PaymentError(400, 'INVOICE_NOT_PAYABLE', `Invoice ${inv.invoiceNumber} is not open for payment.`);
+      }
       if (inv.currency.toUpperCase() !== currency) {
         throw new PaymentError(400, 'CURRENCY_MISMATCH', `Invoice ${inv.invoiceNumber} is billed in ${inv.currency}, expected ${currency}`);
       }
@@ -1820,6 +1853,9 @@ export class PaymentService {
         'UNALLOCATED_EXCESS',
         `Total amount exceeds allocated invoices by ${formatMoney(excessMinor, currency)}. Enable overpayment credit or allocate the remaining amount.`,
       );
+    }
+    if (excessMinor > 0 && !canIssueCredit) {
+      throw new PaymentError(403, 'CREDIT_NOTE_PERMISSION_REQUIRED', 'credit_notes:write is required to issue credit for an overpayment.');
     }
 
     const batchId = `LUMP-${randomBytes(4).toString('hex').toUpperCase()}`;
@@ -1845,6 +1881,7 @@ export class PaymentService {
           payerName: input.payerName || customer.companyName,
           payerEmail: input.payerEmail || customer.email,
           notes: combinedNotes,
+          skipPdfRegeneration: true,
         },
         appUrl,
       );
@@ -1856,6 +1893,7 @@ export class PaymentService {
       excessMinor > 0
         ? await this.billingStore.createCreditNote(workspaceId, actorId, {
             customerId: input.customerId,
+            fundingAccount: input.method === 'cash' ? 'cash' : 'bank',
             currency,
             issueDate: input.paymentDate || todayIso(),
             reason: `Overpayment credit from lump-sum payment ${baseRef}`,

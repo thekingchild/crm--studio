@@ -1,13 +1,15 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
+import { gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { AuthService } from './services/auth-service.js';
 import { MemoryAuthStore } from './services/auth-store.js';
-import { BackupService } from './services/backup-service.js';
+import { BackupService, type BackupArchivePayload } from './services/backup-service.js';
 import { EmailTransportRegistry, type EmailSendRequest } from './services/email-providers.js';
 import { LocalStorageService, type StorageService } from './services/storage-service.js';
 
@@ -74,6 +76,16 @@ describe('Supplementary delivery and recovery', () => {
     const archive = await backup.getRunArchive(workspaceId, first.id);
     expect(archive?.run.storageKey).toContain('targets/s3/');
     expect(backup.validateArchive(archive!.bytes, 'portable test passphrase').valid).toBe(true);
+    const decoded = JSON.parse(gunzipSync(archive!.bytes).toString('utf8')) as BackupArchivePayload;
+    expect(decoded.manifest.checksumVersion).toBe(2);
+    const changedManifest = { ...decoded, manifest: { ...decoded.manifest, includeFiles: false } };
+    expect(backup.validateArchive(Buffer.from(JSON.stringify(changedManifest)), 'portable test passphrase').valid).toBe(false);
+    const legacy = structuredClone(decoded);
+    delete legacy.manifest.checksumVersion;
+    legacy.manifest.checksumSha256 = createHash('sha256')
+      .update(JSON.stringify({ tables: legacy.tables, files: legacy.files }))
+      .digest('hex');
+    expect(backup.validateArchive(Buffer.from(JSON.stringify(legacy)), 'portable test passphrase').valid).toBe(true);
     expect(await backup.getRunArchive('other-workspace', first.id)).toBeNull();
     await backup.restoreArchive(archive!.bytes, { targetWorkspaceId: workspaceId, migrationPassphrase: 'portable test passphrase' });
     canDelete = false;

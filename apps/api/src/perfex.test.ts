@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { MigrationJobDto } from '@crm-studio/shared';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
-import { generateSamplePerfexSql } from './services/perfex-parser.js';
+import { generateSamplePerfexSql, parsePerfexSqlDump } from './services/perfex-parser.js';
 
 /**
  * Builds a minimal valid uncompressed (method 0) ZIP buffer in memory for testing uploads/ extraction.
@@ -58,6 +58,16 @@ function buildStoredZip(files: Array<{ name: string; content: Buffer }>): Buffer
 }
 
 describe('Phase 7.1 — PerfexCRM Migration Engine (Dry-Run, 19-Table Import, Idempotent Resume & Financial Parity)', () => {
+  it('validates row width and preserves quoted content in a regular import', () => {
+    const result = parsePerfexSqlDump("INSERT INTO tblclients (userid, company) VALUES (1, 'Baker''s CRM; -- retained'), (2, NULL);");
+    expect(result.tables.clients).toEqual([
+      { userid: 1, company: "Baker's CRM; -- retained" },
+      { userid: 2, company: null },
+    ]);
+    expect(() => parsePerfexSqlDump('INSERT INTO tblclients (userid, company) VALUES (1);')).toThrow('does not match its declared columns');
+    expect(() => parsePerfexSqlDump('INSERT INTO tblclients (userid) VALUES (1, 2);')).toThrow('more values than its declared columns');
+  });
+
   it('imports a full 19-table PerfexCRM SQL dump + uploads ZIP with 100% financial balance parity, fast-forwards counters, and resumes idempotently', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'crm-perfex-test-'));
     try {

@@ -89,6 +89,26 @@ export class MemoryBillingStore implements BillingStore {
     private readonly pmStore: PmStore,
   ) {}
 
+  capturePaymentBatchState() {
+    return {
+      numbering: this.numbering,
+      issuedNumbers: this.issuedNumbers,
+      branding: this.branding,
+      taxes: this.taxes,
+      currencies: this.currencies,
+      invoicesList: this.invoicesList,
+      creditNotesList: this.creditNotesList,
+    };
+  }
+
+  cloneForPaymentBatch() {
+    return Object.assign(new MemoryBillingStore(this.crmStore, this.pmStore), this, structuredClone(this.capturePaymentBatchState()));
+  }
+
+  commitPaymentBatch(staged: MemoryBillingStore) {
+    Object.assign(this, staged.capturePaymentBatchState());
+  }
+
   setOfflineMethodsProvider(fn: (workspaceId: string, currency: string) => Promise<OfflinePaymentMethodDto[]>): void {
     this.offlineMethodsProvider = fn;
   }
@@ -1507,6 +1527,7 @@ export class MemoryBillingStore implements BillingStore {
       customerId: customer.id,
       customerName: customer.companyName,
       sourceInvoiceId: input.sourceInvoiceId ?? null,
+      fundingAccount: input.fundingAccount ?? null,
       creditNoteNumber,
       publicToken: generateOpaqueToken(24),
       status: input.status ?? 'open',
@@ -1546,6 +1567,7 @@ export class MemoryBillingStore implements BillingStore {
   async updateCreditNote(workspaceId: string, creditNoteId: string, _actorId: string | null, input: UpdateCreditNoteInput): Promise<CreditNoteDto | null> {
     const cn = this.creditNotesList.find(c => c.id === creditNoteId && c.workspaceId === workspaceId);
     if (!cn) return null;
+    if (cn.fundingAccount) throw new BillingError(409, 'FUNDED_CREDIT_FIXED', 'A credit funded by a payment can only be allocated or refunded.');
     if (cn.creditsAppliedMinor > 0 || cn.refundedMinor > 0 || cn.status === 'void' || cn.status === 'closed') {
       throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot edit a credit note that is void, closed, or already has allocations/refunds');
     }
@@ -1616,6 +1638,7 @@ export class MemoryBillingStore implements BillingStore {
   async voidCreditNote(workspaceId: string, creditNoteId: string, _actorId: string | null): Promise<CreditNoteDto | null> {
     const found = this.creditNotesList.find(c => c.id === creditNoteId && c.workspaceId === workspaceId);
     if (!found) return null;
+    if (found.fundingAccount) throw new BillingError(409, 'FUNDED_CREDIT_FIXED', 'A credit funded by a payment can only be allocated or refunded.');
     if (found.creditsAppliedMinor > 0 || found.refundedMinor > 0) {
       throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot void a credit note that has allocations or refunds');
     }

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createAccountingRoutes, createInternalAccountingRoutes } from './routes/accounting.js';
 import { AccountingService } from './services/accounting-service.js';
 import { DrizzleAccountingStore, MemoryAccountingStore } from './services/accounting-store.js';
@@ -57,7 +58,7 @@ import { NotificationService, type NotificationQueueDispatcher } from './service
 import { DrizzleNotificationStore, MemoryNotificationStore, type NotificationStore } from './services/notification-store.js';
 import { PaymentGatewayRegistry } from './services/payment-gateways.js';
 import { DrizzlePaymentRepository, MemoryPaymentRepository, type PaymentRepository } from './services/payment-repo.js';
-import { PaymentService } from './services/payment-service.js';
+import { PaymentError, PaymentService, type PaymentBatchTransaction } from './services/payment-service.js';
 import { PdfService, type PdfRendererFn } from './services/pdf-service.js';
 import {
   DrizzleMigrationRepository,
@@ -358,7 +359,37 @@ export function createApp(deps: AppDependencies) {
   const pdfService = deps.pdfService ?? new PdfService(deps.env, deps.pdfRenderer, storageService);
   const paymentRepo = deps.paymentRepo ?? (deps.db ? new DrizzlePaymentRepository(deps.db) : new MemoryPaymentRepository());
   const paymentGateways = deps.paymentGateways ?? new PaymentGatewayRegistry();
-  const paymentService = deps.paymentService ?? new PaymentService(paymentRepo, billingStore, crmStore, deps.env, paymentGateways, pdfService, storageService);
+  const makePaymentService = (repo: PaymentRepository, billing: BillingStore, crm = crmStore) =>
+    new PaymentService(repo, billing, crm, deps.env, paymentGateways, undefined, storageService);
+  let runPaymentBatch: PaymentBatchTransaction | undefined;
+  if (deps.db && paymentRepo instanceof DrizzlePaymentRepository && billingStore instanceof DrizzleBillingStore) {
+    const db = deps.db;
+    runPaymentBatch = work =>
+      db.transaction(tx => {
+        const batchPm = new DrizzlePmStore(tx);
+        const batchCrm = new DrizzleCrmStore(tx, batchPm, deps.env.ENCRYPTION_KEY);
+        return work(makePaymentService(new DrizzlePaymentRepository(tx), new DrizzleBillingStore(tx, batchCrm, batchPm), batchCrm));
+      });
+  } else if (paymentRepo instanceof MemoryPaymentRepository && billingStore instanceof MemoryBillingStore) {
+    runPaymentBatch = async work => {
+      const originalBilling = structuredClone(billingStore.capturePaymentBatchState());
+      const originalPayments = structuredClone(paymentRepo.capturePaymentBatchState());
+      const stagedBilling = billingStore.cloneForPaymentBatch();
+      const stagedPayments = paymentRepo.cloneForPaymentBatch();
+      const result = await work(makePaymentService(stagedPayments, stagedBilling));
+      if (
+        !isDeepStrictEqual(originalBilling, billingStore.capturePaymentBatchState()) ||
+        !isDeepStrictEqual(originalPayments, paymentRepo.capturePaymentBatchState())
+      ) {
+        throw new PaymentError(409, 'PAYMENT_BATCH_CONFLICT', 'Payment or invoice state changed during the batch. Refresh and retry.');
+      }
+      billingStore.commitPaymentBatch(stagedBilling);
+      paymentRepo.commitPaymentBatch(stagedPayments);
+      return result;
+    };
+  }
+  const paymentService =
+    deps.paymentService ?? new PaymentService(paymentRepo, billingStore, crmStore, deps.env, paymentGateways, pdfService, storageService, runPaymentBatch);
   const engagementStore =
     deps.engagementStore ??
     (deps.db ? new DrizzleEngagementStore(deps.db, billingStore, crmStore, pmStore) : new MemoryEngagementStore(billingStore, crmStore, pmStore));

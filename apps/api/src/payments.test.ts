@@ -23,6 +23,7 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
     let flutterwaveReference: string | undefined;
     let flutterwaveRefundStatus = 'completed';
     let refundResponseUnavailable = false;
+    let externalRefundStatus = 'pending';
     const gatewayCalls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
 
     const mockFetch: FetchLike = async (input, init) => {
@@ -91,6 +92,12 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
         return Response.json({
           status: true,
           data: { id: 55101, transaction: refundCapture, currency: 'NGN', amount: 2_000_000, status: 'processed', refunded_at: '2024-11-01T23:52:00+01:00' },
+        });
+      }
+      if (url === 'https://api.paystack.co/refund/55102' && method === 'GET') {
+        return Response.json({
+          status: true,
+          data: { id: 55102, transaction: refundCapture, currency: 'NGN', amount: 10_000, status: externalRefundStatus },
         });
       }
       if (url.startsWith('https://api.paystack.co/refund?') && method === 'GET') {
@@ -552,6 +559,25 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
       });
       expect(gatewayCalls.filter(call => call.url === 'https://api.paystack.co/refund')).toHaveLength(2);
       refundResponseUnavailable = false;
+      const reconcileExternal = () =>
+        app.request(refundUrl + '/reconcile', {
+          method: 'POST',
+          headers: refundHeaders,
+          body: JSON.stringify({ providerRefundId: '55102' }),
+        });
+      expect((await reconcileExternal()).status).toBe(409);
+      externalRefundStatus = 'processed';
+      const external = await reconcileExternal();
+      expect(external.status).toBe(200);
+      expect(await external.json()).toMatchObject({
+        refund: { status: 'processed', providerRefundId: '55102' },
+        refundApplied: true,
+        payment: { refundedMinor: 2_010_000 },
+      });
+      expect(await (await reconcileExternal()).json()).toMatchObject({
+        refundApplied: false,
+        payment: { refundedMinor: 2_010_000 },
+      });
 
       // -----------------------------------------------------------------------
       // 4.3 Flutterwave End-to-End: Multi-currency USD Checkout + Verified Webhook + Refund

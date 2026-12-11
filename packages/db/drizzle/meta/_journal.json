@@ -183,6 +183,13 @@
       "when": 1797024488009,
       "tag": "0025_confirm_payment_gateway_credentials",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797032703217,
+      "tag": "0026_funded_customer_credit",
+      "breakpoints": true
     }
   ]
 }

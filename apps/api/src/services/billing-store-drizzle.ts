@@ -2324,6 +2324,7 @@ export class DrizzleBillingStore implements BillingStore {
       customerName: nameMap.get(r.customerId),
       sourceInvoiceId: r.sourceInvoiceId,
       creditNoteNumber: r.creditNoteNumber,
+      fundingAccount: r.fundingAccount,
       publicToken: r.publicToken,
       status: r.status as CreditNoteStatus,
       issueDate: r.issueDate,
@@ -2431,6 +2432,7 @@ export class DrizzleBillingStore implements BillingStore {
         workspaceId,
         customerId: customer.id,
         sourceInvoiceId: input.sourceInvoiceId ?? null,
+        fundingAccount: input.fundingAccount,
         creditNoteNumber,
         publicToken: generateOpaqueToken(24),
         status: input.status ?? 'open',
@@ -2478,6 +2480,7 @@ export class DrizzleBillingStore implements BillingStore {
   async updateCreditNote(workspaceId: string, creditNoteId: string, _actorId: string | null, input: UpdateCreditNoteInput): Promise<CreditNoteDto | null> {
     const existing = await this.getCreditNote(workspaceId, creditNoteId);
     if (!existing) return null;
+    if (existing.fundingAccount) throw new BillingError(409, 'FUNDED_CREDIT_FIXED', 'A credit funded by a payment can only be allocated or refunded.');
     if (existing.creditsAppliedMinor > 0 || existing.refundedMinor > 0 || existing.status === 'void' || existing.status === 'closed') {
       throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot edit a credit note that is void, closed, or already has allocations/refunds');
     }
@@ -2560,6 +2563,7 @@ export class DrizzleBillingStore implements BillingStore {
   async voidCreditNote(workspaceId: string, creditNoteId: string, _actorId: string | null): Promise<CreditNoteDto | null> {
     const existing = await this.getCreditNote(workspaceId, creditNoteId);
     if (!existing) return null;
+    if (existing.fundingAccount) throw new BillingError(409, 'FUNDED_CREDIT_FIXED', 'A credit funded by a payment can only be allocated or refunded.');
     if (existing.creditsAppliedMinor > 0 || existing.refundedMinor > 0) {
       throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot void a credit note with allocations or refunds');
     }

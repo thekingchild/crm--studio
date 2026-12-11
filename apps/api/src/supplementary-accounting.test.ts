@@ -18,6 +18,9 @@ import {
   workspaces,
 } from '@crm-studio/db';
 import { describe, expect, it } from 'vitest';
+import { createApp } from './app.js';
+import { loadEnv } from './config/env.js';
+import { hashPassword } from './lib/crypto.js';
 import { AuthService } from './services/auth-service.js';
 import { DrizzleAuthStore } from './services/auth-store.js';
 import { BackupService } from './services/backup-service.js';
@@ -31,6 +34,81 @@ import { DrizzleAccountingStore, MemoryAccountingStore } from './services/accoun
 import { DrizzleMigrationRepository } from './services/perfex-migration-service.js';
 
 describe('Supplementary accounting', () => {
+  it.skipIf(!process.env.SUPPLEMENT_TEST_DATABASE_URL)('rolls back a failed receipt batch and posts funded credit as a cash receipt', async () => {
+    const { db, queryClient } = createDb(process.env.SUPPLEMENT_TEST_DATABASE_URL!);
+    const workspaceId = randomUUID();
+    const store = new DrizzleAuthStore(db);
+    const env = loadEnv({ NODE_ENV: 'test' });
+    const auth = new AuthService(store, env.ENCRYPTION_KEY);
+    try {
+      await db.insert(workspaces).values({ id: workspaceId, name: 'Batch posting fixture', slug: workspaceId, defaultCurrency: 'NGN' });
+      const role = await store.createRole({
+        workspaceId,
+        key: 'owner',
+        name: 'Owner',
+        description: 'Finance fixture',
+        permissions: [],
+        isSystem: true,
+      });
+      const email = `${workspaceId}@example.test`;
+      const password = 'Batch-Payment-Fixture42!';
+      await store.createUser({ workspaceId, roleId: role.id, name: 'Batch Tester', email, passwordHash: await hashPassword(password) });
+      const { sessionToken } = await auth.login({ email, password });
+      const [customer] = await db.insert(customers).values({ workspaceId, companyName: 'Batch posting customer' }).returning();
+      const allocatedInvoices = await db
+        .insert(invoices)
+        .values(
+          ['BATCH-A', 'BATCH-B'].map(invoiceNumber => ({
+            workspaceId,
+            customerId: customer!.id,
+            publicToken: randomUUID(),
+            invoiceNumber,
+            status: 'sent',
+            currency: 'CHF',
+            exchangeRateMicros: 2_000_000,
+            issueDate: '2026-12-01',
+            dueDate: '2026-12-31',
+            totalMinor: 100,
+            balanceDueMinor: 100,
+          })),
+        )
+        .returning();
+      const app = createApp({ db, env, authStore: store });
+      const recordBatch = () =>
+        app.request('/api/v1/payments/lump-sum', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${sessionToken}` },
+          body: JSON.stringify({
+            customerId: customer!.id,
+            method: 'cash',
+            currency: 'CHF',
+            paymentDate: '2026-12-12',
+            totalAmountMinor: 220,
+            allocations: allocatedInvoices.map(invoice => ({ invoiceId: invoice.id, amountMinor: 100 })),
+          }),
+        });
+      const rejected = await recordBatch();
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toMatchObject({ code: 'EXCHANGE_RATE_REQUIRED' });
+      expect(await db.select().from(payments).where(eq(payments.workspaceId, workspaceId))).toHaveLength(0);
+      expect((await db.select().from(invoices).where(eq(invoices.workspaceId, workspaceId))).map(invoice => invoice.balanceDueMinor)).toEqual([100, 100]);
+
+      await db.insert(workspaceCurrencies).values({ workspaceId, code: 'CHF', name: 'Swiss Franc', symbol: 'CHF', exchangeRateMicros: 2_000_000 });
+      const settled = await recordBatch();
+      expect(settled.status, await settled.clone().text()).toBe(201);
+      expect(await settled.json()).toMatchObject({
+        payments: [{ status: 'succeeded' }, { status: 'succeeded' }],
+        overpaymentCreditNote: { totalMinor: 20, fundingAccount: 'cash' },
+      });
+      const [credit] = await db.select().from(creditNotes).where(eq(creditNotes.workspaceId, workspaceId));
+      const [event] = await db.select().from(accountingEvents).where(eq(accountingEvents.sourceId, credit!.id));
+      expect(event?.effects).toContainEqual({ account: 'cash', amount: '20' });
+      expect(event?.effects.some(effect => effect.account === 'return')).toBe(false);
+    } finally {
+      await queryClient.end();
+    }
+  });
+
   it.skipIf(!process.env.SUPPLEMENT_TEST_DATABASE_URL)('clears foreign-currency obligations across rounded installments and later rate changes', async () => {
     const { db, queryClient } = createDb(process.env.SUPPLEMENT_TEST_DATABASE_URL!);
     const workspace = { id: randomUUID(), defaultCurrency: 'NGN' };

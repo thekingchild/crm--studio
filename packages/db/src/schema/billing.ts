@@ -285,6 +285,7 @@ export const creditNotes = pgTable(
       .notNull()
       .references(() => customers.id, { onDelete: 'restrict' }),
     sourceInvoiceId: uuid('source_invoice_id').references(() => invoices.id, { onDelete: 'set null' }),
+    fundingAccount: text('funding_account').$type<'cash' | 'bank'>(),
     creditNoteNumber: text('credit_note_number').notNull(),
     publicToken: text('public_token').notNull().unique(),
     status: text('status').default('open').notNull(), // draft | open | partially_applied | closed | void

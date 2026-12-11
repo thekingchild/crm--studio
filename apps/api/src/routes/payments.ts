@@ -6,6 +6,7 @@ import {
   PAYMENT_PROVIDERS,
   approveOfflinePaymentSchema,
   createOfflinePaymentMethodSchema,
+  hasPermission,
   initializeOnlinePaymentSchema,
   recordLumpSumPaymentSchema,
   recordManualPaymentSchema,
@@ -32,7 +33,7 @@ import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handlePaymentError(c: Context, err: unknown) {
   if (err instanceof PaymentError || err instanceof PaymentGatewayError || err instanceof BillingError) {
-    return c.json({ error: err.message, code: err.code }, err.status as 400 | 401 | 404 | 409 | 429 | 500 | 502);
+    return c.json({ error: err.message, code: err.code }, err.status as 400 | 401 | 403 | 404 | 409 | 429 | 500 | 502 | 503);
   }
   if (err instanceof z.ZodError) {
     return c.json({ error: err.issues[0]?.message ?? 'Validation failed', code: 'VALIDATION_ERROR' }, 400);
@@ -386,50 +387,60 @@ export function createPaymentRoutes(
     try {
       const { user, workspace } = c.get('auth');
       const body = recordLumpSumPaymentSchema.parse(await c.req.json());
-      const res = await paymentService.recordLumpSumPayment(workspace.id, user.id, body, env.APP_URL);
+      const canIssueCredit = user.role.key === 'owner' || hasPermission(user.role.permissions, 'credit_notes:write');
+      const res = await paymentService.recordLumpSumPayment(workspace.id, user.id, body, env.APP_URL, canIssueCredit);
+      const deliveryFailed = () => console.warn('[crm-studio/payments] Post-settlement delivery failed for batch', res.batchId);
       for (let i = 0; i < res.payments.length; i++) {
         const pay = res.payments[i]!;
         const inv = res.invoices[i];
         if (notificationService && pay.status === 'succeeded') {
-          await notificationService.notifyPaymentReceipt(workspace.id, pay.id);
+          await notificationService.notifyPaymentReceipt(workspace.id, pay.id).catch(deliveryFailed);
         }
         if (webhookDispatcher && pay.status === 'succeeded') {
-          await webhookDispatcher.emit(workspace.id, 'payment.succeeded', {
-            paymentId: pay.id,
-            receiptNumber: pay.receiptNumber,
-            invoiceId: pay.invoiceId,
-            invoiceNumber: inv?.invoiceNumber,
-            customerId: pay.customerId,
-            amountMinor: pay.amountMinor,
-            currency: pay.currency,
-            batchId: res.batchId,
-          });
+          await webhookDispatcher
+            .emit(workspace.id, 'payment.succeeded', {
+              paymentId: pay.id,
+              receiptNumber: pay.receiptNumber,
+              invoiceId: pay.invoiceId,
+              invoiceNumber: inv?.invoiceNumber,
+              customerId: pay.customerId,
+              amountMinor: pay.amountMinor,
+              currency: pay.currency,
+              batchId: res.batchId,
+            })
+            .catch(deliveryFailed);
           if (inv?.status === 'paid') {
-            await webhookDispatcher.emit(workspace.id, 'invoice.paid', {
-              invoiceId: inv.id,
-              invoiceNumber: inv.invoiceNumber,
-              totalMinor: inv.totalMinor,
-              currency: inv.currency,
-            });
+            await webhookDispatcher
+              .emit(workspace.id, 'invoice.paid', {
+                invoiceId: inv.id,
+                invoiceNumber: inv.invoiceNumber,
+                totalMinor: inv.totalMinor,
+                currency: inv.currency,
+              })
+              .catch(deliveryFailed);
           } else if (inv?.status === 'partially_paid') {
-            await webhookDispatcher.emit(workspace.id, 'invoice.partially_paid', {
-              invoiceId: inv.id,
-              invoiceNumber: inv.invoiceNumber,
-              amountPaidMinor: inv.amountPaidMinor,
-              balanceDueMinor: inv.balanceDueMinor,
-              currency: inv.currency,
-            });
+            await webhookDispatcher
+              .emit(workspace.id, 'invoice.partially_paid', {
+                invoiceId: inv.id,
+                invoiceNumber: inv.invoiceNumber,
+                amountPaidMinor: inv.amountPaidMinor,
+                balanceDueMinor: inv.balanceDueMinor,
+                currency: inv.currency,
+              })
+              .catch(deliveryFailed);
           }
         }
       }
       if (webhookDispatcher && res.overpaymentCreditNote) {
-        await webhookDispatcher.emit(workspace.id, 'credit_note.created', {
-          creditNoteId: res.overpaymentCreditNote.id,
-          creditNoteNumber: res.overpaymentCreditNote.creditNoteNumber,
-          customerId: res.overpaymentCreditNote.customerId,
-          totalMinor: res.overpaymentCreditNote.totalMinor,
-          currency: res.overpaymentCreditNote.currency,
-        });
+        await webhookDispatcher
+          .emit(workspace.id, 'credit_note.created', {
+            creditNoteId: res.overpaymentCreditNote.id,
+            creditNoteNumber: res.overpaymentCreditNote.creditNoteNumber,
+            customerId: res.overpaymentCreditNote.customerId,
+            totalMinor: res.overpaymentCreditNote.totalMinor,
+            currency: res.overpaymentCreditNote.currency,
+          })
+          .catch(deliveryFailed);
       }
       return c.json(res, 201);
     } catch (err) {

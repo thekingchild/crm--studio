@@ -100,7 +100,7 @@ import type {
   BackupSettingsDto,
   BackupValidationResultDto,
 } from '@crm-studio/shared';
-import { MAX_PORTABLE_BACKUP_FILE_MIB, perfexImportLockKey } from '@crm-studio/shared';
+import { APP_VERSION, MAX_PORTABLE_BACKUP_FILE_MIB, perfexImportLockKey } from '@crm-studio/shared';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import type { AuthService } from './auth-service.js';
 import { WORKSPACE_INITIALIZATION_LOCK, type AuthStore } from './auth-store.js';
@@ -395,8 +395,13 @@ function transformArchiveWorkspaceSettings(
   return clone;
 }
 
-function computeArchiveChecksum(tables: Record<string, Array<Record<string, unknown>>>, filesArr: BackupArchiveFileEntry[]): string {
-  const payload = JSON.stringify({ tables, files: filesArr });
+function computeArchiveChecksum(archive: BackupArchivePayload): string {
+  const { checksumSha256: _checksum, ...manifest } = archive.manifest;
+  const payload = JSON.stringify({
+    ...(manifest.checksumVersion === 2 ? { manifest } : {}),
+    tables: archive.tables,
+    files: archive.files,
+  });
   return createHash('sha256').update(payload, 'utf8').digest('hex');
 }
 
@@ -468,6 +473,9 @@ function parseArchiveBytes(rawBytes: Uint8Array): BackupArchivePayload {
   const parsed = JSON.parse(jsonText) as BackupArchivePayload;
   if (!parsed || typeof parsed !== 'object' || !parsed.manifest || parsed.manifest.format !== 'crm-studio-backup/v1') {
     throw new Error('Invalid backup archive format. Expected CRM Studio backup v1 (.crmbackup.json.gz or .json).');
+  }
+  if (parsed.manifest.checksumVersion !== undefined && parsed.manifest.checksumVersion !== 2) {
+    throw new Error('Unsupported backup checksum version.');
   }
   if (!parsed.tables || typeof parsed.tables !== 'object') {
     throw new Error('Backup archive is missing table data.');
@@ -972,11 +980,11 @@ export class BackupService {
       }
 
       const totalRows = Object.values(tableCounts).reduce((sum, n) => sum + n, 0);
-      const checksumSha256 = computeArchiveChecksum(tablesData, fileEntries);
       const now = new Date();
       const manifest: BackupArchiveManifest = {
         format: 'crm-studio-backup/v1',
-        appVersion: '1.0.0',
+        checksumVersion: 2,
+        appVersion: APP_VERSION,
         createdAt: now.toISOString(),
         sourceWorkspaceId: ws.id,
         sourceWorkspaceName: ws.name,
@@ -987,7 +995,7 @@ export class BackupService {
         tableCounts,
         totalRows,
         filesCount: fileEntries.length,
-        checksumSha256,
+        checksumSha256: '',
       };
 
       const archivePayload: BackupArchivePayload = {
@@ -995,6 +1003,8 @@ export class BackupService {
         tables: tablesData,
         files: fileEntries,
       };
+      const checksumSha256 = computeArchiveChecksum(archivePayload);
+      manifest.checksumSha256 = checksumSha256;
 
       const jsonArchive = Buffer.from(JSON.stringify(archivePayload), 'utf8');
       if (jsonArchive.byteLength > MAX_BACKUP_DECOMPRESSED_BYTES) throw new Error('Backup exceeds the uncompressed restore limit (150 MB).');
@@ -1097,15 +1107,17 @@ export class BackupService {
         const bytes = await service.getObject(key);
         if (!bytes) return false;
         const archive = parseArchiveBytes(bytes);
-        const checksum = computeArchiveChecksum(archive.tables, archive.files);
+        const checksum = computeArchiveChecksum(archive);
         if (checksum !== run.checksumSha256 || checksum !== archive.manifest.checksumSha256) return false;
+        const sourceId = archive.tables.workspaces?.[0]?.id;
+        if (typeof sourceId !== 'string' || archive.tables.workspaces?.length !== 1 || sourceId !== archive.manifest.sourceWorkspaceId) return false;
         if (!requireFiles) return true;
-        const referenced = listArchiveObjects(archive.tables, archive.manifest.sourceWorkspaceId);
+        const referenced = listArchiveObjects(archive.tables, sourceId);
         const included = new Set(
           archive.files.filter(file => Buffer.from(file.contentBase64, 'base64').byteLength === file.sizeBytes).map(file => file.storageKey),
         );
         return (
-          archive.manifest.includeFiles &&
+          run.includeFiles &&
           archive.files.length === included.size &&
           included.size === referenced.size &&
           [...referenced.keys()].every(key => included.has(key))
@@ -1144,9 +1156,11 @@ export class BackupService {
 
   validateArchive(rawBytes: Uint8Array, migrationPassphrase?: string): BackupValidationResultDto {
     const archive = parseArchiveBytes(rawBytes);
-    const actualChecksum = computeArchiveChecksum(archive.tables, archive.files);
-    const checksumMatched = actualChecksum === archive.manifest.checksumSha256;
-    const requiresPassphrase = archive.manifest.secretsMode === 'passphrase_aes256gcm';
+    const actualChecksum = computeArchiveChecksum(archive);
+    const sourceMatches = archive.tables.workspaces?.length === 1 && archive.tables.workspaces[0]?.id === archive.manifest.sourceWorkspaceId;
+    const checksumMatched = actualChecksum === archive.manifest.checksumSha256 && sourceMatches;
+    const sample = this.findFirstPortableSecret(archive.tables);
+    const requiresPassphrase = Boolean(sample) || archive.manifest.secretsMode === 'passphrase_aes256gcm';
     const warnings: string[] = [];
 
     if (!checksumMatched) {
@@ -1155,7 +1169,6 @@ export class BackupService {
 
     let passphraseValid: boolean | null = null;
     if (requiresPassphrase) {
-      const sample = this.findFirstPortableSecret(archive.tables);
       if (!sample) {
         passphraseValid = true;
       } else if (!migrationPassphrase?.trim()) {
@@ -1201,6 +1214,9 @@ export class BackupService {
     if (typeof g === 'string' && g.startsWith(PORTABLE_PREFIX)) return g;
     const t = (sec?.turnstile as Record<string, unknown> | undefined)?.secretKeyEnc;
     if (typeof t === 'string' && t.startsWith(PORTABLE_PREFIX)) return t;
+    const backup = (wsRow?.settingsJson as Record<string, unknown> | undefined)?.backup as Record<string, unknown> | undefined;
+    const migration = backup?.migrationPassphraseEnc;
+    if (typeof migration === 'string' && migration.startsWith(PORTABLE_PREFIX)) return migration;
     return null;
   }
 

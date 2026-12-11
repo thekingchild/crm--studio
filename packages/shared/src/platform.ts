@@ -172,6 +172,7 @@ export interface BackupRunDto {
 
 export interface BackupArchiveManifest {
   format: 'crm-studio-backup/v1';
+  checksumVersion?: 2;
   appVersion: string;
   createdAt: string;
   sourceWorkspaceId: string;

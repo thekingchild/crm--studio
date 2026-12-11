@@ -141,6 +141,37 @@ describe('Phase 7.2 — REST API v1, Scoped API Keys, Idempotency, Rate Limit, O
     expect(afterRevoke.status).toBe(401);
   });
 
+  it('keeps staff account settings and sessions behind interactive authentication', async () => {
+    const app = createApp({ env: loadEnv({ NODE_ENV: 'test' }) });
+    const { cookie } = await setupWorkspace(app);
+    const keyResponse = await app.request('/api/v1/api-keys', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ name: 'Scoped profile fixture', scopes: ['customers:read'], rateLimitPerMin: 100 }),
+    });
+    expect(keyResponse.status).toBe(201);
+    const { plainTextKey } = (await keyResponse.json()) as { plainTextKey: string };
+    const headers = { authorization: `Bearer ${plainTextKey}` };
+
+    expect((await app.request('/api/v1/auth/me', { headers })).status).toBe(200);
+    for (const [method, path] of [
+      ['GET', '/profile'],
+      ['PATCH', '/profile'],
+      ['POST', '/change-password'],
+      ['GET', '/sessions'],
+      ['DELETE', '/sessions/self'],
+      ['POST', '/sessions/revoke-others'],
+      ['POST', '/2fa/setup'],
+      ['POST', '/2fa/confirm'],
+      ['POST', '/2fa/disable'],
+    ]) {
+      const response = await app.request(`/api/v1/auth${path}`, { method, headers });
+      expect(response.status, `${method} ${path}`).toBe(403);
+      expect(await response.json()).toMatchObject({ code: 'STAFF_SESSION_REQUIRED' });
+    }
+    expect((await app.request('/api/v1/auth/profile', { headers: { cookie } })).status).toBe(200);
+  });
+
   it('delivers signed HMAC-SHA256 outgoing webhooks, verifies signatures, and supports delivery retries', async () => {
     const received: Array<{ url: string; event: string; timestamp: string; signature: string; body: string }> = [];
     let shouldFailNext = false;

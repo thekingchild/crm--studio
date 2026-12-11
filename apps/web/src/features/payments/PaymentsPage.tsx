@@ -438,6 +438,7 @@ export function PaymentDetailModal({
   const [providerRefundId, setProviderRefundId] = useState('');
   const [processorCaseReference, setProcessorCaseReference] = useState('');
   const openRefund = payment.unresolvedRefund;
+  const processorPayment = payment.provider === 'paystack' || payment.provider === 'flutterwave';
   const hasReceipt = Boolean(payment.receiptNumber && ['succeeded', 'partially_refunded', 'refunded'].includes(payment.status));
   const refundable = Math.max(0, payment.amountMinor - payment.refundedMinor);
 
@@ -707,6 +708,28 @@ export function PaymentDetailModal({
               )}
             </>
           )}
+          {!openRefund &&
+            canWrite &&
+            processorPayment &&
+            ['succeeded', 'partially_refunded'].includes(payment.status) &&
+            refundable > 0 &&
+            onReconcileRefund && (
+              <details>
+                <summary>Reconcile a processor refund</summary>
+                <label>
+                  Processor refund ID
+                  <input className="input" inputMode="numeric" value={providerRefundId} onChange={event => setProviderRefundId(event.target.value)} />
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={reconcilingRefund || !/^\d+$/.test(providerRefundId.trim())}
+                  onClick={() => onReconcileRefund(payment, providerRefundId.trim())}
+                >
+                  Check Refund Status
+                </button>
+              </details>
+            )}
           {!openRefund && canWrite && ['succeeded', 'partially_refunded'].includes(payment.status) && refundable > 0 && onRefund && (
             <button type="button" className="btn btn-secondary" onClick={() => onRefund(payment)}>
               <RotateCcw size={14} /> Issue Refund
