@@ -297,7 +297,7 @@ export function parsePerfexSqlDump(sqlContent: string, explicitPrefix?: string):
       const tableName = createMatch[1]!.toLowerCase();
       const body = createMatch[2]!;
       const cols: string[] = [];
-      for (const line of body.split('\n')) {
+      for (const [line] of body.matchAll(/[^\n]+/g)) {
         const trimmed = line.trim();
         if (!trimmed || /^(PRIMARY|KEY|UNIQUE|CONSTRAINT|INDEX|FULLTEXT|\))/i.test(trimmed)) continue;
         const colMatch = trimmed.match(/^`?([a-zA-Z0-9_]+)`?\s+/);
@@ -308,7 +308,7 @@ export function parsePerfexSqlDump(sqlContent: string, explicitPrefix?: string):
       continue;
     }
 
-    const insertMatch = stmt.match(/^(?:INSERT|REPLACE)\s+(?:IGNORE\s+)?INTO\s+(?:`[^`]+`\.)?`?([a-zA-Z0-9_]+)`?\s*(?:\(([^)]+)\))?\s*VALUES\s*([\s\S]+)$/i);
+    const insertMatch = stmt.match(/^(?:INSERT|REPLACE)\s+(?:IGNORE\s+)?INTO\s+(?:`[^`]+`\.)?`?([a-zA-Z0-9_]+)`?\s*(?:\(([^)]+)\)\s*)?VALUES\s*([\s\S]+)$/i);
     if (!insertMatch) continue;
 
     const rawTableName = insertMatch[1]!.toLowerCase();

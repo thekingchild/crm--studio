@@ -129,8 +129,8 @@ function fallbackRefundRequestId(workspaceId: string, paymentId: string, amountM
 }
 
 function processedRefundIds(payment: StoredPayment): string[] {
-  if (Array.isArray(payment.metadata.processedRefundIds)) return payment.metadata.processedRefundIds.filter((id): id is string => typeof id === 'string');
-  return typeof payment.metadata.gatewayRefundId === 'string' ? [payment.metadata.gatewayRefundId] : [];
+  const ids = Array.isArray(payment.metadata.processedRefundIds) ? payment.metadata.processedRefundIds : [];
+  return [...new Set([...ids, payment.metadata.gatewayRefundId].filter((id): id is string => typeof id === 'string'))];
 }
 
 function refundMetadata(payment: StoredPayment, intent: RefundIntent) {
@@ -1149,6 +1149,7 @@ export class PaymentService {
         ? await this.repo.findPaymentByProviderTxId(provider, verifiedEvent.providerTransactionId, matchedWorkspaceId)
         : null;
       let handled = false;
+      let retryableCompletion = false;
       let refundNotification: { workspaceId: string; payment: PaymentDto } | undefined;
       if (
         payment &&
@@ -1157,6 +1158,7 @@ export class PaymentService {
         (!verifiedEvent.reference || verifiedEvent.reference === payment.reference) &&
         (!verifiedEvent.currency || verifiedEvent.currency === payment.currency)
       ) {
+        retryableCompletion = verifiedEvent.eventType === 'refund.processed';
         const current = Object.values(refundIntents(payment)).find(
           intent =>
             (intent.providerRefundId === verifiedEvent.refundId || verifiedEvent.refundReference === intent.requestId) &&
@@ -1201,7 +1203,7 @@ export class PaymentService {
         status: handled ? 'processed' : 'failed',
         payload: verifiedEvent.rawPayload,
       });
-      if (!handled && payment && verifiedEvent.refundId && verifiedEvent.eventType === 'refund.processed') {
+      if (!handled && retryableCompletion) {
         throw new PaymentError(503, 'REFUND_CONFIRMATION_PENDING', 'The refund could not be confirmed yet. Retry after processor verification.');
       }
       return { handled, duplicate: false, eventType: verifiedEvent.rawEventType, paymentId: payment?.id, invoiceId: payment?.invoiceId, refundNotification };
@@ -1247,6 +1249,7 @@ export class PaymentService {
 
   private async reconcileExternalRefund(payment: StoredPayment, provider: PaymentProvider, refundId: string) {
     if (!payment.providerTransactionId || !['succeeded', 'partially_refunded'].includes(payment.status)) return null;
+    if (processedRefundIds(payment).includes(refundId)) return null;
     const config = await this.repo.getGatewayRow(payment.workspaceId, provider);
     const adapter = this.gateways.get(provider);
     if (!config?.secretKeyEnc || !adapter.lookupRefund) return null;
@@ -1476,6 +1479,9 @@ export class PaymentService {
     if (!intent && providerRefundId && !requestId) {
       const recorded = Object.values(refundIntents(payment)).find(item => item.providerRefundId === providerRefundId && item.status === 'processed');
       if (recorded) return this.refundResult(workspaceId, payment, recorded);
+      if (processedRefundIds(payment).includes(providerRefundId)) {
+        throw new PaymentError(409, 'REFUND_ALREADY_RECORDED', 'This refund was already recorded for the payment.');
+      }
       const external = await this.reconcileExternalRefund(payment, provider, providerRefundId);
       if (external) return external;
       throw new PaymentError(409, 'REFUND_CONFIRMATION_PENDING', 'The processor has not confirmed a matching completed refund.');

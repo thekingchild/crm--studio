@@ -147,7 +147,7 @@ describe('Phase 7.2 — REST API v1, Scoped API Keys, Idempotency, Rate Limit, O
     const keyResponse = await app.request('/api/v1/api-keys', {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie },
-      body: JSON.stringify({ name: 'Scoped profile fixture', scopes: ['customers:read'], rateLimitPerMin: 100 }),
+      body: JSON.stringify({ name: 'Scoped profile fixture', scopes: ['customers:read', 'payments:write'], rateLimitPerMin: 100 }),
     });
     expect(keyResponse.status).toBe(201);
     const { plainTextKey } = (await keyResponse.json()) as { plainTextKey: string };
@@ -170,6 +170,16 @@ describe('Phase 7.2 — REST API v1, Scoped API Keys, Idempotency, Rate Limit, O
       expect(await response.json()).toMatchObject({ code: 'STAFF_SESSION_REQUIRED' });
     }
     expect((await app.request('/api/v1/auth/profile', { headers: { cookie } })).status).toBe(200);
+    for (const [action, requiredPermission] of [
+      ['approve', 'payments:approve'],
+      ['reject', 'payments:approve'],
+      ['refund', 'payments:refund'],
+      ['refund/reconcile', 'payments:refund'],
+    ]) {
+      const response = await app.request(`/api/v1/payments/00000000-0000-4000-8000-000000000001/${action}`, { method: 'POST', headers });
+      expect(response.status, action).toBe(403);
+      expect(await response.json()).toMatchObject({ requiredPermission });
+    }
   });
 
   it('delivers signed HMAC-SHA256 outgoing webhooks, verifies signatures, and supports delivery retries', async () => {

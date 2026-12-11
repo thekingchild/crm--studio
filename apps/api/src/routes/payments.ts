@@ -455,7 +455,7 @@ export function createPaymentRoutes(
     return c.json({ payment });
   });
 
-  router.post('/payments/:id/approve', requirePermission('payments:write'), async c => {
+  router.post('/payments/:id/approve', requirePermission('payments:approve'), async c => {
     try {
       const { user, workspace } = c.get('auth');
       const body = approveOfflinePaymentSchema.parse(await c.req.json().catch(() => ({})));
@@ -506,7 +506,7 @@ export function createPaymentRoutes(
     }
   });
 
-  router.post('/payments/:id/reject', requirePermission('payments:write'), async c => {
+  router.post('/payments/:id/reject', requirePermission('payments:approve'), async c => {
     try {
       const { user, workspace } = c.get('auth');
       const body = rejectOfflinePaymentSchema.parse(await c.req.json());
@@ -524,7 +524,7 @@ export function createPaymentRoutes(
     }
   });
 
-  router.post('/payments/:id/refund', requirePermission('payments:write'), async c => {
+  router.post('/payments/:id/refund', requirePermission('payments:refund'), async c => {
     try {
       const { user, workspace } = c.get('auth');
       const body = refundPaymentSchema.parse(await c.req.json().catch(() => ({})));
@@ -544,7 +544,7 @@ export function createPaymentRoutes(
     }
   });
 
-  router.post('/payments/:id/refund/reconcile', requirePermission('payments:write'), async c => {
+  router.post('/payments/:id/refund/reconcile', requirePermission('payments:refund'), async c => {
     try {
       const { workspace } = c.get('auth');
       const body = reconcilePaymentRefundSchema.parse(await c.req.json().catch(() => ({})));
@@ -564,7 +564,7 @@ export function createPaymentRoutes(
     }
   });
 
-  router.post('/payments/:id/refund/no-transfer', requirePermission('payments:write'), async c => {
+  router.post('/payments/:id/refund/no-transfer', requirePermission('payments:refund'), async c => {
     const { user, workspace } = c.get('auth');
     if (c.get('actorType') !== 'user' || user.role.key !== 'owner') {
       return c.json({ error: 'Only the workspace owner can record a processor no-transfer decision.', code: 'FORBIDDEN' }, 403);

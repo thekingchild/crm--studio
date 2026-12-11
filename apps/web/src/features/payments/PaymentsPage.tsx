@@ -154,9 +154,11 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
 }
 
 export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { invoices: InvoiceDto[]; defaultCustomerId?: string; onClose: () => void }) {
+  const { can } = useAuth();
+  const canIssueCredit = can('credit_notes:write');
   const customersQuery = useCustomers();
   const customers = customersQuery.data?.customers ?? [];
-  const payable = invoices.filter(i => i.status !== 'void' && i.balanceDueMinor > 0);
+  const payable = invoices.filter(i => !['draft', 'void', 'cancelled'].includes(i.status) && i.balanceDueMinor > 0);
   const initialCustomerId = defaultCustomerId || payable[0]?.customerId || customers[0]?.id || '';
 
   const [customerId, setCustomerId] = useState(initialCustomerId);
@@ -180,7 +182,7 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
   const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
-  const [createCreditForOverpayment, setCreateCreditForOverpayment] = useState(true);
+  const [createCreditForOverpayment, setCreateCreditForOverpayment] = useState(canIssueCredit);
   const [allocMajors, setAllocMajors] = useState<Record<string, string>>({});
 
   function handleCustomerChange(nextId: string) {
@@ -383,10 +385,14 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
                 Allocated amounts exceed total payment received. Reduce one or more allocations.
               </div>
             )}
-            <label className="row" style={{ gap: 6, marginTop: 8, cursor: 'pointer' }}>
-              <input type="checkbox" checked={createCreditForOverpayment} onChange={e => setCreateCreditForOverpayment(e.target.checked)} />
-              <span>Auto-create open Credit Note for unallocated excess ({formatMoney(excessMinor, activeCurrency)})</span>
-            </label>
+            {canIssueCredit ? (
+              <label className="row" style={{ gap: 6, marginTop: 8, cursor: 'pointer' }}>
+                <input type="checkbox" checked={createCreditForOverpayment} onChange={e => setCreateCreditForOverpayment(e.target.checked)} />
+                <span>Issue a funded credit note for the unallocated amount ({formatMoney(excessMinor, activeCurrency)})</span>
+              </label>
+            ) : excessMinor > 0 ? (
+              <p className="muted">Allocate the full amount or ask a staff member with credit note permission to record the overpayment.</p>
+            ) : null}
           </div>
 
           <div className="field">
@@ -413,7 +419,8 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
 
 export function PaymentDetailModal({
   payment,
-  canWrite,
+  canApprove,
+  canRefund,
   onClose,
   onApprove,
   onReject,
@@ -423,7 +430,8 @@ export function PaymentDetailModal({
   reconcilingRefund,
 }: {
   payment: PaymentDto;
-  canWrite: boolean;
+  canApprove: boolean;
+  canRefund: boolean;
   onClose: () => void;
   onApprove?: (p: PaymentDto) => void;
   onReject?: (p: PaymentDto) => void;
@@ -653,12 +661,12 @@ export function PaymentDetailModal({
         </div>
 
         <div className="modal-f">
-          {payment.status === 'pending_verification' && canWrite && onApprove && (
+          {payment.status === 'pending_verification' && canApprove && onApprove && (
             <button type="button" className="btn btn-primary" onClick={() => onApprove(payment)}>
               <CheckCircle2 size={14} /> Approve &amp; Issue Receipt
             </button>
           )}
-          {payment.status === 'pending_verification' && canWrite && onReject && (
+          {payment.status === 'pending_verification' && canApprove && onReject && (
             <button type="button" className="btn btn-secondary" onClick={() => onReject(payment)}>
               <XCircle size={14} /> Reject Proof
             </button>
@@ -667,7 +675,7 @@ export function PaymentDetailModal({
           {openRefund && (
             <>
               <span className="muted">Refund awaiting confirmation ({formatMoney(openRefund.amountMinor, payment.currency)})</span>
-              {canWrite && onReconcileRefund && (
+              {canRefund && onReconcileRefund && (
                 <>
                   {!openRefund.providerRefundId && (
                     <input
@@ -709,7 +717,7 @@ export function PaymentDetailModal({
             </>
           )}
           {!openRefund &&
-            canWrite &&
+            canRefund &&
             processorPayment &&
             ['succeeded', 'partially_refunded'].includes(payment.status) &&
             refundable > 0 &&
@@ -730,7 +738,7 @@ export function PaymentDetailModal({
                 </button>
               </details>
             )}
-          {!openRefund && canWrite && ['succeeded', 'partially_refunded'].includes(payment.status) && refundable > 0 && onRefund && (
+          {!openRefund && canRefund && ['succeeded', 'partially_refunded'].includes(payment.status) && refundable > 0 && onRefund && (
             <button type="button" className="btn btn-secondary" onClick={() => onRefund(payment)}>
               <RotateCcw size={14} /> Issue Refund
             </button>
@@ -748,6 +756,8 @@ export function PaymentDetailModal({
 export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootstrapPayload; initialPaymentId?: string }) {
   const { can, session } = useAuth();
   const canWrite = can('payments:write');
+  const canApprove = can('payments:approve');
+  const canRefund = can('payments:refund');
   const [statusFilter, setStatusFilter] = useState('');
   const [searchText, setSearchText] = useState('');
   const [sortOption, setSortOption] = useState('paymentDate:desc');
@@ -997,7 +1007,7 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
                               <FileCheck2 size={12} /> Proof
                             </a>
                           )}
-                          {p.status === 'pending_verification' && canWrite && (
+                          {p.status === 'pending_verification' && canApprove && (
                             <>
                               <button
                                 type="button"
@@ -1041,7 +1051,7 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
                               </a>
                             </>
                           )}
-                          {canWrite && !p.unresolvedRefund && ['succeeded', 'partially_refunded'].includes(p.status) && refundable > 0 && (
+                          {canRefund && !p.unresolvedRefund && ['succeeded', 'partially_refunded'].includes(p.status) && refundable > 0 && (
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm"
@@ -1083,7 +1093,8 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
       {viewTarget && (
         <PaymentDetailModal
           payment={viewTarget}
-          canWrite={canWrite}
+          canApprove={canApprove}
+          canRefund={canRefund}
           onClose={() => setViewTarget(null)}
           onApprove={p => {
             mut.approvePayment.mutate({ id: p.id }, { onSuccess: () => setViewTarget(null) });

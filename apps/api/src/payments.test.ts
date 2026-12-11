@@ -578,6 +578,18 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
         refundApplied: false,
         payment: { refundedMinor: 2_010_000 },
       });
+      const reconciledPayment = await paymentRepo.getPayment(setupBody.workspace.id, pskFinalData.payment.id);
+      await paymentRepo.updatePayment(setupBody.workspace.id, pskFinalData.payment.id, {
+        metadata: { ...reconciledPayment!.metadata, gatewayRefundId: '55109' },
+      });
+      const oldRefund = await app.request(refundUrl + '/reconcile', {
+        method: 'POST',
+        headers: refundHeaders,
+        body: JSON.stringify({ providerRefundId: '55109' }),
+      });
+      expect(oldRefund.status).toBe(409);
+      expect(await oldRefund.json()).toMatchObject({ code: 'REFUND_ALREADY_RECORDED' });
+      expect(gatewayCalls.some(call => call.url === 'https://api.paystack.co/refund/55109')).toBe(false);
 
       // -----------------------------------------------------------------------
       // 4.3 Flutterwave End-to-End: Multi-currency USD Checkout + Verified Webhook + Refund
