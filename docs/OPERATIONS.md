@@ -4,6 +4,17 @@ This runbook covers production installation, upgrades, automated/manual backups,
 
 ---
 
+## Upgrading to v1.6.0
+
+1. Verify a PostgreSQL backup and a portable workspace archive before upgrading. Safeguard the current `ENCRYPTION_KEY` and any migration passphrase.
+2. Upgrade the API, web, and worker together. Apply pending PostgreSQL migrations through `0025`, then check `/health/ready` and confirm `/api/v1/meta` reports `1.6.0`.
+3. Reconcile opening balances and review accounting permissions before posting new financial activity. Confirm gateway credentials and WhatsApp mappings before enabling delivery. See the [accounting cutover](#accounting-cutover-and-perfex-imports).
+4. Confirm invoice email subjects and PDF attachments with a test recipient. Confirm that each approved WhatsApp document button opens the intended document for an opted-in contact.
+
+Hosted S3 staging remains unverified. Follow the [backup procedures](#3-backup-strategies) to test your destination, restore into a disposable installation, and verify retention before relying on hosted backups.
+
+Flutterwave refund initiation and reconciliation passed with processor-response fixtures. The sandbox rejected real test refund calls. If a refund is pending or its response is uncertain, reconcile it against the processor before submitting another request.
+
 ## Upgrading to v1.5.0
 
 1. Create and verify a database backup. Keep the current `ENCRYPTION_KEY` and include uploaded files and encrypted secrets in a portable backup if you plan to move servers.

@@ -3,6 +3,27 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] — 2026-12-12
+
+### Added
+
+- Double-entry accounting with a numbered Chart of Accounts tree, General Ledger, journals, and scoped MCP tools. Invoices, payments, credit notes, approved expenses, and reimbursements post to the ledger.
+- Expense approval and reimbursement permissions, plus a Perfex CRM import workflow with reconciliation and retry checks.
+- S3-compatible backup storage with archive verification, catalog restore, and scheduled retention.
+- WhatsApp event mappings for proposal, contract, and estimate templates, including a separate mapping for each dynamic button. Delivery requires recorded contact consent.
+
+### Fixed
+
+- The invoice send dialog opens with the rendered email template subject. Email attachments include the invoice PDF when enabled.
+- Gateway settlement applies the invoice principal separately from customer and merchant fees. Refunds update the invoice and ledger after verified processor completion.
+
+### Staging limitations
+
+- S3 backup, restore, and retention passed against a local S3-compatible service. Hosted bucket behavior remains unverified. Run the destination probe and a restore drill against your chosen provider before relying on remote backups.
+- Flutterwave payment capture passed in sandbox. The sandbox rejected refund requests, so refund initiation and reconciliation were verified with processor-response fixtures. Live Flutterwave refund behavior remains unverified.
+
+See [Upgrade and Recovery](docs/OPERATIONS.md#upgrading-to-v160) before updating.
+
 ## [1.5.0] — 2026-12-11
 
 ### Added
