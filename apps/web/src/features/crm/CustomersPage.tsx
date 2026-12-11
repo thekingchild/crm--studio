@@ -1616,7 +1616,8 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
       {viewPayment && (
         <PaymentDetailModal
           payment={viewPayment}
-          canWrite={can('payments:write')}
+          canApprove={can('payments:approve')}
+          canRefund={can('payments:refund')}
           onClose={() => setViewPayment(null)}
           onApprove={p => {
             payMut.approvePayment.mutate({ id: p.id }, { onSuccess: () => setViewPayment(null) });
