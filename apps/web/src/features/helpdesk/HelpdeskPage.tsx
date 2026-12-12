@@ -50,6 +50,7 @@ import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { queryKeys } from '../../lib/queryKeys.js';
 import { useAuth } from '../auth/AuthContext.js';
+import { ConversationInbox } from './ConversationInbox.js';
 import { DepartmentsSettingsPanel } from './DepartmentsSettingsPanel.js';
 import { HelpdeskSlaPanel } from './HelpdeskSlaPanel.js';
 
@@ -115,7 +116,7 @@ export function HelpdeskPage({
   const { can, session, setSession } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [tab, setTab] = useState<'tickets' | 'sla' | 'kb' | 'departments' | 'canned' | 'piping' | 'trash'>(initialTab);
+  const [tab, setTab] = useState<'tickets' | 'sla' | 'kb' | 'departments' | 'canned' | 'piping' | 'trash' | 'inbox'>(initialTab);
   const canDeleteTickets = can('tickets:delete');
 
   useEffect(() => {
@@ -541,6 +542,10 @@ export function HelpdeskPage({
         <button type="button" className={`tab ${tab === 'tickets' ? 'on' : ''}`} onClick={() => setTab('tickets')}>
           <LifeBuoy size={14} /> Tickets ({tickets.length})
         </button>
+        <button type="button" className={`tab ${tab === 'inbox' ? 'on' : ''}`} onClick={() => setTab('inbox')}>
+          <MessageSquare size={14} />
+          Shared inbox
+        </button>
         <button type="button" className={`tab ${tab === 'sla' ? 'on' : ''}`} onClick={() => setTab('sla')}>
           <ShieldCheck size={14} /> SLA Tiers, Contracts &amp; Numbering
         </button>
@@ -563,6 +568,20 @@ export function HelpdeskPage({
         )}
       </div>
 
+      {tab === 'inbox' && (
+        <ConversationInbox
+          data={data}
+          openTicket={id => {
+            setSearch('');
+            setStatusFilter('');
+            setPriorityFilter('');
+            setDeptFilter('');
+            setTicketView('');
+            setSelectedTicketId(id);
+            setTab('tickets');
+          }}
+        />
+      )}
       {tab === 'tickets' && (
         <div className="col" style={{ gap: 12 }}>
           {queueCounts && (

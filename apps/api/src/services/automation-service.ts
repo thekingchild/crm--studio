@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { and, automationRules, automationRuns, desc, eq, type AutomationRuleRecord, type AutomationRunRecord, type DbClient } from '@crm-studio/db';
+import { and, automationRules, automationRuns, sql, desc, eq, type AutomationRuleRecord, type AutomationRunRecord, type DbClient } from '@crm-studio/db';
 import {
   AUTOMATION_PRESETS,
+  type Workflow,
+  type WorkflowChange,
+  type SimulationResult,
+  workflowSchema,
   evaluateAutomationConditions,
   evaluateAutomationConditionsDetailed,
   getSamplePayloadForTrigger,
@@ -33,17 +37,63 @@ export interface CreateAutomationRuleInput {
 
 export type UpdateAutomationRuleInput = Partial<CreateAutomationRuleInput>;
 
+export class WorkflowConflict extends Error {}
+
+function transition(current: AutomationRuleDto, change: WorkflowChange | UpdateAutomationRuleInput): AutomationRuleDto {
+  const next = structuredClone(current);
+  next.updatedAt = new Date().toISOString();
+  next.revision++;
+  let publish: Workflow;
+  if ('action' in change) {
+    if (change.revision !== current.revision) throw new WorkflowConflict('Workflow changed. Reload before editing.');
+    switch (change.action) {
+      case 'draft':
+        next.draft = structuredClone(change.workflow);
+        if (!current.version) Object.assign(next, next.draft);
+        return next;
+      case 'discard':
+        if (!current.version) throw new WorkflowConflict('Delete this unpublished workflow to discard it.');
+        next.draft = null;
+        return next;
+      case 'publish':
+        if (!current.draft) throw new WorkflowConflict('Save a draft before publishing.');
+        publish = current.draft;
+        if (!current.version) next.isActive = true;
+        next.draft = null;
+        break;
+      case 'rollback': {
+        const prior = current.history.find(entry => entry.version === change.version);
+        if (!prior) throw new WorkflowConflict('Version unavailable.');
+        publish = prior.workflow;
+        break;
+      }
+    }
+  } else {
+    if (!current.version) throw new WorkflowConflict('Publish the draft first.');
+    const { isActive, ...definition } = change;
+    if (isActive !== undefined) next.isActive = isActive;
+    if (!Object.keys(definition).length) return next;
+    publish = workflowSchema.parse({ ...current, ...definition });
+  }
+  if (current.version) next.history.push({ version: current.version, publishedAt: current.publishedAt!, workflow: workflowSchema.parse(current) });
+  Object.assign(next, structuredClone(publish));
+  next.publishedAt = next.updatedAt;
+  next.version++;
+  return next;
+}
+
 export interface AutomationStore {
   listRules(workspaceId: string, trigger?: AutomationTrigger): Promise<AutomationRuleDto[]>;
   getRule(workspaceId: string, id: string): Promise<AutomationRuleDto | null>;
-  createRule(workspaceId: string, data: CreateAutomationRuleInput): Promise<AutomationRuleDto>;
-  updateRule(workspaceId: string, id: string, patch: UpdateAutomationRuleInput): Promise<AutomationRuleDto | null>;
+  createRule(workspaceId: string, data: CreateAutomationRuleInput, draftOnly?: boolean): Promise<AutomationRuleDto>;
+  updateRule(workspaceId: string, id: string, patch: UpdateAutomationRuleInput | WorkflowChange): Promise<AutomationRuleDto | null>;
   deleteRule(workspaceId: string, id: string): Promise<boolean>;
   recordRun(
     workspaceId: string,
     input: {
       ruleId: string;
       ruleName: string;
+      ruleVersion: number;
       trigger: AutomationTrigger;
       status: 'succeeded' | 'failed' | 'skipped';
       actionsExecuted: number;
@@ -58,6 +108,11 @@ function mapRuleRow(r: AutomationRuleRecord): AutomationRuleDto {
   return {
     id: r.id,
     name: r.name,
+    version: r.version,
+    revision: r.revision,
+    draft: r.draftJson,
+    history: r.historyJson,
+    publishedAt: r.version ? (r.publishedAt ?? r.updatedAt).toISOString() : null,
     description: r.description,
     trigger: r.trigger as AutomationTrigger,
     conditionLogic: (r.conditionLogic === 'any' ? 'any' : 'all') as AutomationConditionLogic,
@@ -77,6 +132,7 @@ function mapRunRow(r: AutomationRunRecord): AutomationRunDto {
     id: r.id,
     ruleId: r.ruleId,
     ruleName: r.ruleName,
+    ruleVersion: r.ruleVersion,
     trigger: r.trigger as AutomationTrigger,
     status: r.status as 'succeeded' | 'failed' | 'skipped',
     actionsExecuted: r.actionsExecuted,
@@ -92,16 +148,16 @@ export class MemoryAutomationStore implements AutomationStore {
 
   async listRules(workspaceId: string, trigger?: AutomationTrigger): Promise<AutomationRuleDto[]> {
     const list = this.rules.get(workspaceId) ?? [];
-    return list.filter(r => (!trigger ? true : r.trigger === trigger)).map(r => ({ ...r }));
+    return list.filter(r => (!trigger ? true : r.trigger === trigger)).map(r => structuredClone(r));
   }
 
   async getRule(workspaceId: string, id: string): Promise<AutomationRuleDto | null> {
     const list = this.rules.get(workspaceId) ?? [];
     const found = list.find(r => r.id === id);
-    return found ? { ...found } : null;
+    return found ? structuredClone(found) : null;
   }
 
-  async createRule(workspaceId: string, data: CreateAutomationRuleInput): Promise<AutomationRuleDto> {
+  async createRule(workspaceId: string, data: CreateAutomationRuleInput, draftOnly = false): Promise<AutomationRuleDto> {
     const list = this.rules.get(workspaceId) ?? [];
     const now = new Date().toISOString();
     const created: AutomationRuleDto = {
@@ -112,31 +168,29 @@ export class MemoryAutomationStore implements AutomationStore {
       conditionLogic: data.conditionLogic ?? 'all',
       conditions: [...(data.conditions ?? [])],
       actions: [...data.actions],
-      isActive: data.isActive ?? true,
+      isActive: draftOnly ? false : (data.isActive ?? true),
+      version: draftOnly ? 0 : 1,
+      revision: 0,
+      draft: draftOnly ? workflowSchema.parse(data) : null,
+      history: [],
+      publishedAt: draftOnly ? null : now,
       runCount: 0,
       lastRunAt: null,
       lastError: null,
       createdAt: now,
       updatedAt: now,
     };
-    list.unshift(created);
+    list.unshift(structuredClone(created));
     this.rules.set(workspaceId, list);
     return { ...created };
   }
 
-  async updateRule(workspaceId: string, id: string, patch: UpdateAutomationRuleInput): Promise<AutomationRuleDto | null> {
+  async updateRule(workspaceId: string, id: string, patch: UpdateAutomationRuleInput | WorkflowChange): Promise<AutomationRuleDto | null> {
     const list = this.rules.get(workspaceId) ?? [];
-    const item = list.find(r => r.id === id);
-    if (!item) return null;
-    if (patch.name !== undefined) item.name = patch.name;
-    if (patch.description !== undefined) item.description = patch.description;
-    if (patch.trigger !== undefined) item.trigger = patch.trigger;
-    if (patch.conditionLogic !== undefined) item.conditionLogic = patch.conditionLogic;
-    if (patch.conditions !== undefined) item.conditions = [...patch.conditions];
-    if (patch.actions !== undefined) item.actions = [...patch.actions];
-    if (patch.isActive !== undefined) item.isActive = patch.isActive;
-    item.updatedAt = new Date().toISOString();
-    return { ...item };
+    const index = list.findIndex(r => r.id === id);
+    if (index < 0) return null;
+    list[index] = transition(list[index]!, patch);
+    return structuredClone(list[index]!);
   }
 
   async deleteRule(workspaceId: string, id: string): Promise<boolean> {
@@ -152,6 +206,7 @@ export class MemoryAutomationStore implements AutomationStore {
     input: {
       ruleId: string;
       ruleName: string;
+      ruleVersion: number;
       trigger: AutomationTrigger;
       status: 'succeeded' | 'failed' | 'skipped';
       actionsExecuted: number;
@@ -164,6 +219,7 @@ export class MemoryAutomationStore implements AutomationStore {
       id: randomUUID(),
       ruleId: input.ruleId,
       ruleName: input.ruleName,
+      ruleVersion: input.ruleVersion,
       trigger: input.trigger,
       status: input.status,
       actionsExecuted: input.actionsExecuted,
@@ -215,7 +271,7 @@ export class DrizzleAutomationStore implements AutomationStore {
     return row ? mapRuleRow(row) : null;
   }
 
-  async createRule(workspaceId: string, data: CreateAutomationRuleInput): Promise<AutomationRuleDto> {
+  async createRule(workspaceId: string, data: CreateAutomationRuleInput, draftOnly = false): Promise<AutomationRuleDto> {
     const [row] = await this.db
       .insert(automationRules)
       .values({
@@ -226,27 +282,40 @@ export class DrizzleAutomationStore implements AutomationStore {
         conditionLogic: data.conditionLogic ?? 'all',
         conditionsJson: data.conditions ?? [],
         actionsJson: data.actions,
-        isActive: data.isActive ?? true,
+        isActive: draftOnly ? false : (data.isActive ?? true),
+        version: draftOnly ? 0 : 1,
+        draftJson: draftOnly ? workflowSchema.parse(data) : null,
+        publishedAt: draftOnly ? null : new Date(),
       })
       .returning();
     return mapRuleRow(row!);
   }
 
-  async updateRule(workspaceId: string, id: string, patch: UpdateAutomationRuleInput): Promise<AutomationRuleDto | null> {
-    const setObj: Record<string, unknown> = { updatedAt: new Date() };
-    if (patch.name !== undefined) setObj.name = patch.name;
-    if (patch.description !== undefined) setObj.description = patch.description;
-    if (patch.trigger !== undefined) setObj.trigger = patch.trigger;
-    if (patch.conditionLogic !== undefined) setObj.conditionLogic = patch.conditionLogic;
-    if (patch.conditions !== undefined) setObj.conditionsJson = patch.conditions;
-    if (patch.actions !== undefined) setObj.actionsJson = patch.actions;
-    if (patch.isActive !== undefined) setObj.isActive = patch.isActive;
+  async updateRule(workspaceId: string, id: string, patch: UpdateAutomationRuleInput | WorkflowChange): Promise<AutomationRuleDto | null> {
+    const current = await this.getRule(workspaceId, id);
+    if (!current) return null;
+    const next = transition(current, patch);
     const [row] = await this.db
       .update(automationRules)
-      .set(setObj)
-      .where(and(eq(automationRules.workspaceId, workspaceId), eq(automationRules.id, id)))
+      .set({
+        name: next.name,
+        description: next.description,
+        trigger: next.trigger,
+        conditionLogic: next.conditionLogic,
+        conditionsJson: next.conditions,
+        actionsJson: next.actions,
+        isActive: next.isActive,
+        version: next.version,
+        revision: next.revision,
+        draftJson: next.draft,
+        historyJson: next.history,
+        publishedAt: next.publishedAt ? new Date(next.publishedAt) : null,
+        updatedAt: new Date(next.updatedAt),
+      })
+      .where(and(eq(automationRules.workspaceId, workspaceId), eq(automationRules.id, id), eq(automationRules.revision, current.revision)))
       .returning();
-    return row ? mapRuleRow(row) : null;
+    if (!row) throw new WorkflowConflict('Workflow changed. Reload before editing.');
+    return mapRuleRow(row);
   }
 
   async deleteRule(workspaceId: string, id: string): Promise<boolean> {
@@ -262,6 +331,7 @@ export class DrizzleAutomationStore implements AutomationStore {
     input: {
       ruleId: string;
       ruleName: string;
+      ruleVersion: number;
       trigger: AutomationTrigger;
       status: 'succeeded' | 'failed' | 'skipped';
       actionsExecuted: number;
@@ -276,6 +346,7 @@ export class DrizzleAutomationStore implements AutomationStore {
         workspaceId,
         ruleId: input.ruleId,
         ruleName: input.ruleName,
+        ruleVersion: input.ruleVersion,
         trigger: input.trigger,
         status: input.status,
         actionsExecuted: input.actionsExecuted,
@@ -285,21 +356,14 @@ export class DrizzleAutomationStore implements AutomationStore {
       })
       .returning();
 
-    const [existingRule] = await this.db
-      .select({ id: automationRules.id, runCount: automationRules.runCount })
-      .from(automationRules)
-      .where(eq(automationRules.id, input.ruleId))
-      .limit(1);
-    if (existingRule) {
-      await this.db
-        .update(automationRules)
-        .set({
-          runCount: input.status !== 'skipped' ? existingRule.runCount + 1 : existingRule.runCount,
-          lastRunAt: now,
-          lastError: input.errorMessage ?? null,
-        })
-        .where(eq(automationRules.id, existingRule.id));
-    }
+    await this.db
+      .update(automationRules)
+      .set({
+        runCount: sql`${automationRules.runCount} + ${input.status === 'skipped' ? 0 : 1}`,
+        lastRunAt: now,
+        lastError: input.errorMessage ?? null,
+      })
+      .where(and(eq(automationRules.workspaceId, workspaceId), eq(automationRules.id, input.ruleId)));
     return mapRunRow(row!);
   }
 
@@ -358,11 +422,11 @@ export class AutomationService {
     return this.store.getRule(workspaceId, id);
   }
 
-  createRule(workspaceId: string, data: CreateAutomationRuleInput) {
-    return this.store.createRule(workspaceId, data);
+  createRule(workspaceId: string, data: CreateAutomationRuleInput, draftOnly = false) {
+    return this.store.createRule(workspaceId, data, draftOnly);
   }
 
-  updateRule(workspaceId: string, id: string, patch: UpdateAutomationRuleInput) {
+  updateRule(workspaceId: string, id: string, patch: UpdateAutomationRuleInput | WorkflowChange) {
     return this.store.updateRule(workspaceId, id, patch);
   }
 
@@ -376,7 +440,7 @@ export class AutomationService {
 
   async dispatch(workspaceId: string, trigger: string, rawPayload: Record<string, unknown>): Promise<AutomationRunDto[]> {
     const rules = await this.store.listRules(workspaceId, trigger as AutomationTrigger);
-    const active = rules.filter(r => r.isActive);
+    const active = rules.filter(r => r.version && r.isActive);
     if (active.length === 0) return [];
     const payload = normalizePayloadTokens(rawPayload);
     const results: AutomationRunDto[] = [];
@@ -393,7 +457,7 @@ export class AutomationService {
     opts?: { evaluateConditions?: boolean },
   ): Promise<{ run: AutomationRunDto; conditionEvaluation: { matched: boolean; results: ConditionEvaluationDetail[] } } | null> {
     const rule = await this.store.getRule(workspaceId, ruleId);
-    if (!rule) return null;
+    if (!rule?.version) return null;
     const payload = normalizePayloadTokens({
       customerName: 'Acme Corp',
       ticketNumber: 'TKT-2026-0001',
@@ -426,6 +490,7 @@ export class AutomationService {
       return this.store.recordRun(workspaceId, {
         ruleId: rule.id,
         ruleName: rule.name,
+        ruleVersion: rule.version,
         trigger: rule.trigger,
         status: 'skipped',
         actionsExecuted: 0,
@@ -436,12 +501,14 @@ export class AutomationService {
     let executed = 0;
     try {
       for (const action of rule.actions) {
-        await this.executeAction(workspaceId, rule, action, payload);
+        const plan = await this.prepareAction(workspaceId, rule, action, payload);
+        await plan.execute?.();
         executed += 1;
       }
       return this.store.recordRun(workspaceId, {
         ruleId: rule.id,
         ruleName: rule.name,
+        ruleVersion: rule.version,
         trigger: rule.trigger,
         status: 'succeeded',
         actionsExecuted: executed,
@@ -451,6 +518,7 @@ export class AutomationService {
       return this.store.recordRun(workspaceId, {
         ruleId: rule.id,
         ruleName: rule.name,
+        ruleVersion: rule.version,
         trigger: rule.trigger,
         status: 'failed',
         actionsExecuted: executed,
@@ -460,115 +528,159 @@ export class AutomationService {
     }
   }
 
-  private async executeAction(workspaceId: string, rule: AutomationRuleDto, action: AutomationAction, payload: Record<string, unknown>): Promise<void> {
-    const cfg = action.config ?? {};
+  async simulate(workspaceId: string, workflow: Workflow, sample: Record<string, unknown>): Promise<SimulationResult> {
+    const payload = normalizePayloadTokens(sample);
+    const evaluation = evaluateAutomationConditionsDetailed(workflow.conditions, payload, workflow.conditionLogic);
+    const actions: SimulationResult['actions'] = [];
+    for (const action of workflow.actions) {
+      const plan = await this.prepareAction(workspaceId, workflow, action, payload);
+      if (action.type === 'trigger_webhook' && this.deps.webhookDispatcher) {
+        plan.recipients = await this.deps.webhookDispatcher.previewRecipients(workspaceId, plan.preview.eventType as WebhookEventType);
+        if (!plan.recipients.length) plan.skip = 'No active webhook subscribers';
+      }
+      const { recipients, preview, skip } = plan;
+      actions.push({ type: action.type, recipients, preview, skip: evaluation.matched ? skip : 'Conditions did not match' });
+    }
+    return { ...evaluation, actions };
+  }
 
+  // Only the live executor invokes these closures. Preview data never contains executable functions.
+  private async prepareAction(
+    workspaceId: string,
+    rule: Workflow & { id?: string },
+    action: AutomationAction,
+    payload: Record<string, unknown>,
+  ): Promise<{
+    recipients: string[];
+    preview: Record<string, unknown>;
+    skip?: string;
+    execute?: () => Promise<unknown>;
+  }> {
+    const cfg = action.config ?? {};
+    const render = (value: unknown) => interpolateTemplate(String(value), payload);
+    const { pmStore, notificationService, helpdeskStore, webhookDispatcher } = this.deps;
     switch (action.type) {
       case 'notify_staff': {
-        const boot = await this.deps.pmStore.getBootstrap(workspaceId, '').catch(() => null);
-        if (!boot) return;
-        const roleKeys = Array.isArray(cfg.roleKeys) ? cfg.roleKeys.map(String) : ['owner', 'admin'];
-        const title = interpolateTemplate(String(cfg.title || `Automation: ${rule.name}`), payload);
-        const body = interpolateTemplate(String(cfg.body || `Triggered by ${rule.trigger}`), payload);
-        const recipients = boot.members.filter(m => m.status === 'active' && (roleKeys.length === 0 || roleKeys.includes(m.role.key)));
-        for (const member of recipients) {
-          await this.deps.pmStore.createNotification({
-            workspaceId,
-            recipientId: member.id,
-            kind: 'automation',
-            title,
-            body,
-            entityType: rule.trigger.split('.')[0] ?? 'automation',
-            entityId: typeof payload.id === 'string' ? payload.id : null,
-          });
-        }
-        return;
-      }
-
-      case 'send_email': {
-        if (!this.deps.notificationService) return;
-        const to = interpolateTemplate(String(cfg.to || payload.email || payload.contactEmail || ''), payload).trim();
-        if (!to || !to.includes('@')) return;
-        const subject = interpolateTemplate(String(cfg.subject || `Notification: ${rule.name}`), payload);
-        const body = interpolateTemplate(String(cfg.body || `Automated update for ${rule.trigger}.`), payload);
-        await this.deps.notificationService.sendTransactionalEmail(workspaceId, {
-          eventType: 'custom',
-          enforcePolicy: true,
-          to,
-          subject,
-          html: `<p style="margin:0 0 12px;">${body.replace(/\n/g, '<br />')}</p>`,
-          text: body,
-        });
-        return;
-      }
-
-      case 'send_whatsapp': {
-        if (!this.deps.notificationService) return;
-        const toPhone = interpolateTemplate(String(cfg.toPhone || payload.phone || ''), payload).trim();
-        if (!toPhone) return;
-        const message = interpolateTemplate(String(cfg.message || `${rule.name} triggered.`), payload);
-        await this.deps.notificationService.dispatch({
-          workspaceId,
-          eventType: 'custom',
-          channels: ['whatsapp'],
-          recipientPhone: toPhone,
-          customMessage: message,
-          variables: {
-            document_number: String(payload.invoiceNumber || payload.ticketNumber || ''),
-            document_title: rule.name,
-            public_url: String(payload.publicUrl || ''),
+        const boot = await pmStore.getBootstrap(workspaceId, '').catch(() => null);
+        const roles = Array.isArray(cfg.roleKeys) ? cfg.roleKeys.map(String) : ['owner', 'admin'];
+        const members = boot?.members.filter(m => m.status === 'active' && (!roles.length || roles.includes(m.role.key))) ?? [];
+        const title = render(cfg.title || `Automation: ${rule.name}`);
+        const body = render(cfg.body || `Triggered by ${rule.trigger}`);
+        return {
+          recipients: members.map(m => m.name + ' <' + m.email + '>'),
+          preview: { title, body },
+          skip: members.length ? undefined : 'No active recipients',
+          execute: async () => {
+            for (const member of members)
+              await pmStore.createNotification({
+                workspaceId,
+                recipientId: member.id,
+                kind: 'automation',
+                title,
+                body,
+                entityType: rule.trigger.split('.')[0] ?? 'automation',
+                entityId: typeof payload.id === 'string' ? payload.id : null,
+              });
           },
-        });
-        return;
+        };
       }
-
+      case 'send_email': {
+        const to = render(cfg.to || payload.email || payload.contactEmail || '').trim();
+        const subject = render(cfg.subject || `Notification: ${rule.name}`);
+        const body = render(cfg.body || `Automated update for ${rule.trigger}.`);
+        const skip = !to.includes('@') ? 'Missing recipient email' : !notificationService ? 'Email unavailable' : undefined;
+        return {
+          recipients: to ? [to] : [],
+          preview: { subject, body },
+          skip,
+          execute: skip
+            ? undefined
+            : () =>
+                notificationService!.sendTransactionalEmail(workspaceId, {
+                  eventType: 'custom',
+                  enforcePolicy: true,
+                  to,
+                  subject,
+                  html: `<p style="margin:0 0 12px;">${body.replace(/\n/g, '<br />')}</p>`,
+                  text: body,
+                }),
+        };
+      }
+      case 'send_whatsapp': {
+        const phone = render(cfg.toPhone || payload.phone || '').trim();
+        const message = render(cfg.message || `${rule.name} triggered.`);
+        const skip = !phone ? 'Missing recipient phone' : !notificationService ? 'WhatsApp unavailable' : undefined;
+        return {
+          recipients: phone ? [phone] : [],
+          preview: { message },
+          skip,
+          execute: skip
+            ? undefined
+            : () =>
+                notificationService!.dispatch({
+                  workspaceId,
+                  eventType: 'custom',
+                  channels: ['whatsapp'],
+                  recipientPhone: phone,
+                  customMessage: message,
+                  variables: {
+                    document_number: String(payload.invoiceNumber || payload.ticketNumber || ''),
+                    document_title: rule.name,
+                    public_url: String(payload.publicUrl || ''),
+                  },
+                }),
+        };
+      }
       case 'create_task': {
-        const boot = await this.deps.pmStore.getBootstrap(workspaceId, '').catch(() => null);
-        if (!boot) return;
-        const targetProjectId =
+        const boot = await pmStore.getBootstrap(workspaceId, '').catch(() => null);
+        const projectId =
           (typeof cfg.projectId === 'string' && cfg.projectId) ||
           (typeof payload.projectId === 'string' && payload.projectId) ||
-          boot.projects.find(p => !p.isArchived)?.id;
-        const actorId = boot.members[0]?.id;
-        if (!targetProjectId || !actorId) return;
-        const dueInDays = Number(cfg.dueInDays ?? 0);
-        const dueDate = Number.isFinite(dueInDays) && dueInDays > 0 ? new Date(Date.now() + dueInDays * 86_400_000).toISOString().slice(0, 10) : null;
-        await this.deps.pmStore.createTask(workspaceId, actorId, {
-          projectId: targetProjectId,
-          title: interpolateTemplate(String(cfg.title || `Follow-up: ${rule.name}`), payload),
-          description: interpolateTemplate(String(cfg.description || `Auto-created by automation "${rule.name}".`), payload),
-          status: 'todo',
+          boot?.projects.find(p => !p.isArchived)?.id;
+        const actorId = boot?.members[0]?.id;
+        const days = Number(cfg.dueInDays ?? 0);
+        const assigneeId = typeof cfg.assigneeId === 'string' && cfg.assigneeId ? cfg.assigneeId : null;
+        const task = {
+          title: render(cfg.title || `Follow-up: ${rule.name}`),
+          description: render(cfg.description || `Auto-created by automation "${rule.name}".`),
+          status: 'todo' as const,
           priority: (['low', 'medium', 'high', 'urgent'].includes(String(cfg.priority)) ? String(cfg.priority) : 'medium') as
             'low' | 'medium' | 'high' | 'urgent',
-          assigneeId: typeof cfg.assigneeId === 'string' && cfg.assigneeId ? cfg.assigneeId : null,
-          dueDate,
+          assigneeId,
+          dueDate: Number.isFinite(days) && days > 0 ? new Date(Date.now() + days * 86400000).toISOString().slice(0, 10) : null,
           labels: ['automation'],
-        });
-        return;
+        };
+        return {
+          recipients: assigneeId ? [boot?.members.find(m => m.id === assigneeId)?.name ?? assigneeId] : [],
+          preview: { projectId, ...task },
+          skip: projectId && actorId ? undefined : 'No project or actor',
+          execute: projectId && actorId ? () => pmStore.createTask(workspaceId, actorId, { projectId, ...task }) : undefined,
+        };
       }
-
       case 'update_ticket': {
-        if (!this.deps.helpdeskStore) return;
         const ticketId = String(payload.ticketId || payload.ticket_id || '');
-        if (!ticketId) return;
         const patch: { status?: PortalTicketStatus; priority?: PortalTicketPriority; assignedToId?: string | null } = {};
         if (typeof cfg.status === 'string' && cfg.status) patch.status = cfg.status as PortalTicketStatus;
         if (typeof cfg.priority === 'string' && cfg.priority) patch.priority = cfg.priority as PortalTicketPriority;
         if (typeof cfg.assignedToId === 'string' && cfg.assignedToId) patch.assignedToId = cfg.assignedToId;
-        await this.deps.helpdeskStore.updateTicket(workspaceId, ticketId, patch);
-        return;
+        return {
+          recipients: patch.assignedToId ? [patch.assignedToId] : [],
+          preview: { ticketId, ...patch },
+          skip: helpdeskStore && ticketId ? undefined : 'Missing ticket or helpdesk',
+          execute: helpdeskStore && ticketId ? () => helpdeskStore.updateTicket(workspaceId, ticketId, patch) : undefined,
+        };
       }
-
       case 'trigger_webhook': {
-        if (!this.deps.webhookDispatcher) return;
         const eventType = (typeof cfg.eventType === 'string' && cfg.eventType ? cfg.eventType : rule.trigger) as WebhookEventType;
-        await this.deps.webhookDispatcher.emit(workspaceId, eventType, {
-          __fromAutomation: true,
-          automationRuleId: rule.id,
-          automationRuleName: rule.name,
-          ...payload,
-        });
-        return;
+        return {
+          recipients: [],
+          preview: { eventType, payload },
+          skip: webhookDispatcher ? undefined : 'Webhooks unavailable',
+          execute: webhookDispatcher
+            ? () =>
+                webhookDispatcher.emit(workspaceId, eventType, { __fromAutomation: true, automationRuleId: rule.id, automationRuleName: rule.name, ...payload })
+            : undefined,
+        };
       }
     }
   }

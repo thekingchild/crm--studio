@@ -1,3 +1,5 @@
+import { createConversationRoutes } from './routes/conversations.js';
+import { Conversations, DrizzleConversationStore, MemoryConversationStore } from './services/conversations.js';
 import { Planning } from './services/planning.js';
 import { DrizzlePlanningStore, MemoryPlanningStore } from './services/planning-store.js';
 import { DrizzleTaxReviewStore, MemoryTaxReviewStore, TaxReviews } from './services/tax-review.js';
@@ -672,6 +674,13 @@ export function createApp(deps: AppDependencies) {
   app.route(
     '/api/v1',
     createHelpdeskRoutes(authService, helpdeskStore, notificationService, webhookDispatcher, onAutomationEvent, deps.helpdeskQueueDispatcher, crmStore),
+  );
+  app.route(
+    '/api/v1/conversations',
+    createConversationRoutes(
+      authService,
+      new Conversations(deps.db ? new DrizzleConversationStore(deps.db) : new MemoryConversationStore(), helpdeskStore, notificationStore, crmStore, pmStore),
+    ),
   );
   app.route('/api/v1', createAutomationRoutes(authService, automationService));
   app.route('/api/v1', createCustomCodeRoutes(authService, authStore, deps.env));

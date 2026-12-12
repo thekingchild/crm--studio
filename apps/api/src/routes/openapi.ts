@@ -457,6 +457,37 @@ export function buildOpenApiSpec(appUrl: string) {
         patch: { tags: ['Custom Fields'], summary: 'Update a custom field definition', responses: { '200': { description: 'Custom field updated' } } },
         delete: { tags: ['Custom Fields'], summary: 'Delete a custom field definition', responses: { '200': { description: 'Custom field deleted' } } },
       },
+      '/api/v1/conversations': {
+        get: {
+          tags: ['Helpdesk'],
+          summary: 'List shared conversations and staff-only notes',
+          responses: { '200': { description: 'Threads visible to the caller' } },
+        },
+      },
+      '/api/v1/conversations/{id}': {
+        patch: {
+          tags: ['Helpdesk'],
+          summary: 'Update assignment, contact, status or private note with the current revision',
+          responses: { '200': { description: 'New revision' }, '409': { description: 'Stale revision' } },
+        },
+      },
+      '/api/v1/automations/drafts': {
+        post: { tags: ['Automations'], summary: 'Save a new inactive workflow draft', responses: { '201': { description: 'Draft' } } },
+      },
+      '/api/v1/automations/{id}/versions': {
+        post: {
+          tags: ['Automations'],
+          summary: 'Save draft, discard, publish or roll back using the current revision',
+          responses: { '200': { description: 'Updated workflow' }, '409': { description: 'Stale or unavailable version' } },
+        },
+      },
+      '/api/v1/automations/simulate': {
+        post: {
+          tags: ['Automations'],
+          summary: 'Preview workflow conditions, recipients and actions using a samplePayload without executing',
+          responses: { '200': { description: 'Simulation results' } },
+        },
+      },
       '/api/v1/automations': {
         get: { tags: ['Automations'], summary: 'List workspace workflow automation rules', responses: { '200': { description: 'Automation rules' } } },
         post: { tags: ['Automations'], summary: 'Create an event-driven automation rule', responses: { '201': { description: 'Automation rule created' } } },
@@ -464,7 +495,7 @@ export function buildOpenApiSpec(appUrl: string) {
       '/api/v1/automations/{id}/test': {
         post: {
           tags: ['Automations'],
-          summary: 'Execute a manual test run of an automation rule',
+          summary: 'Execute a published rule with real side effects. Use simulate for previews',
           responses: { '200': { description: 'Automation run result' } },
         },
       },

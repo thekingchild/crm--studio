@@ -92,6 +92,7 @@ export interface PipelineBootstrapPayload {
   forms: WebToLeadFormDto[];
 }
 
+export type InboxContact = Pick<ContactDto, 'id' | 'customerId' | 'firstName' | 'lastName' | 'email' | 'phone' | 'whatsappPhone'>;
 type CampaignContact = Pick<ContactDto, 'id' | 'customerId' | 'firstName' | 'lastName' | 'email' | 'emailOptIn'>;
 
 const emptyPolicy: ExpensePolicy = { version: 0, bands: [] };
@@ -169,6 +170,7 @@ export interface CrmStore {
   createCustomerGroup(workspaceId: string, input: { name: string; color: string; description: string }): Promise<CustomerGroupDto>;
 
   listCustomers(workspaceId: string): Promise<CustomerDto[]>;
+  listInboxContacts(workspaceId: string): Promise<InboxContact[]>;
   listCampaignContacts(workspaceId: string): Promise<CampaignContact[]>;
   findCustomersByEmail(workspaceId: string, emailQuery: string): Promise<CustomerDto[]>;
   getCustomer360(workspaceId: string, customerId: string): Promise<Customer360Payload | null>;
@@ -641,6 +643,11 @@ export class DrizzleCrmStore implements CrmStore {
       .returning();
     if (!r) throw new Error('Failed to create customer group');
     return { id: r.id, name: r.name, color: r.color, description: r.description };
+  }
+
+  async listInboxContacts(workspaceId: string) {
+    const { id, customerId, firstName, lastName, email, phone, whatsappPhone } = contacts;
+    return this.db.select({ id, customerId, firstName, lastName, email, phone, whatsappPhone }).from(contacts).where(eq(contacts.workspaceId, workspaceId));
   }
 
   async listCampaignContacts(workspaceId: string): Promise<CampaignContact[]> {
@@ -2721,6 +2728,12 @@ export class MemoryCrmStore implements CrmStore {
     this.groups.push(g);
     const { workspaceId: _w, ...dto } = g;
     return dto;
+  }
+
+  async listInboxContacts(workspaceId: string) {
+    return this.contactsList
+      .filter(c => c.workspaceId === workspaceId)
+      .map(({ id, customerId, firstName, lastName, email, phone, whatsappPhone }) => ({ id, customerId, firstName, lastName, email, phone, whatsappPhone }));
   }
 
   async listCampaignContacts(workspaceId: string): Promise<CampaignContact[]> {

@@ -1,6 +1,6 @@
 # CRM Studio implementation roadmap
 
-Use this backlog to give a coding agent a bounded assignment. The six phases group **75 selectable tasks** around the 1.6.0 feature set. Version numbers are suggestions. A phase can ship in parts, and later phases can start as soon as their selected dependencies are met.
+Use this backlog to give a coding agent a bounded assignment. The six phases group **76 selectable tasks** around the 1.6.0 feature set. Version numbers are suggestions. A phase can ship in parts, and later phases can start as soon as their selected dependencies are met.
 
 **First batch** · See the [local results and handoff](phase-one-checks.md) for the five selected tasks. The batch started with [BAK01](01-reliability.md#bak01-explain-unavailable-backup-destinations). An administrator should be able to tell why S3 is grey, what to configure and whether a test has run. This improvement works with the current deployment settings. The credential editor, hosted recovery drill and gateway test can be scheduled separately.
 
@@ -8,13 +8,15 @@ Use this backlog to give a coding agent a bounded assignment. The six phases gro
 
 **Phase 3** · The [bank reconciliation guide](phase-three-checks.md) covers CSV and Wallet or Savings XLSX imports, reviewer decisions, permissions and recovery checks for FIN01 through FIN03. The [FIN04 guide](phase-three-checks.md#fin04--gateway-settlements) includes test reports and pending provider checks. The [FIN05 guide](phase-three-checks.md#fin05--expense-approvals) covers expense policies, delegation, escalation and resubmission. The [FIN06 guide](phase-three-checks.md#fin06--financial-approvals) covers discount, credit and refund review and execution. The [FIN07 guide](phase-three-checks.md#fin07--procurement-and-supplier-history) covers purchase orders, partial deliveries, bill review and supplier balances. The [FIN08 guide](phase-three-checks.md#fin08--nigeria-tax-review) covers Nigerian tax examples, independent approval, live posting, certificates and reversals. The [FIN09 guide](phase-three-checks.md#fin09--period-close-and-reopening) covers closing checks, saved balances, late adjustments and authorized reopening. The [FIN10 guide](phase-three-checks.md#fin10--foreign-exchange) explains settlement rates, gains and losses, rounding, revaluation and reversals. The [FIN11 guide](phase-three-checks.md#fin11--budgets-and-cash-forecast) covers monthly targets, allocation of posted activity and cash assumptions. The [FIN12 guide](phase-three-checks.md#fin12--fixed-assets) covers acquisition evidence, depreciation, disposal, reversal and reconciliation. The [FIN13 guide](phase-three-checks.md#fin13--payment-channel-mapping) covers bank and gateway mappings, receipt journals and settlement transfers.
 
+**Phase 4** · The [shared inbox and workflow guide](phase-four-checks.md) covers MSG01 and AUT01, including permissions, draft publishing, simulation and rollback.
+
 ## Choose an outcome
 
 | Phase | Open the task list                                                 | First useful result                                                       | Defer until needed                                             |
 | ----- | ------------------------------------------------------------------ | ------------------------------------------------------------------------- | -------------------------------------------------------------- |
 | 1     | [Reliability and administration](01-reliability.md) · 14           | Explain S3, diagnose failed backups, monitor health and exercise recovery | Workspace-managed keys, job controls, external provider trials |
 | 2     | [CRM and sales](02-sales.md) · 8                                   | Give staff a next action and a chronological customer history             | Multiple pipelines, scoring and forecasts                      |
-| 3     | [Finance and approvals](03-finance.md) · 12                        | Reconcile one bank account from CSV                                       | Extra formats, procurement, tax, FX, budgets and assets        |
+| 3     | [Finance and approvals](03-finance.md) · 13                        | Reconcile one bank account from CSV                                       | Extra formats, procurement, tax, FX, budgets and assets        |
 | 4     | [Conversations and automation](04-communications.md) · 8           | Assign conversations or simulate a workflow safely                        | Extra channels, branching, visual editing and approvals        |
 | 5     | [Reporting, access, portal and subscriptions](05-business.md) · 21 | Choose one track such as customer billing self-service                    | Enterprise identity, domains and automatic collections         |
 | 6     | [Usability, mobile and assisted work](06-productivity.md) · 12     | Protect drafts and improve keyboard and mobile use                        | Offline storage, push and AI                                   |

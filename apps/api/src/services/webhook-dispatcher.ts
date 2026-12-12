@@ -44,6 +44,11 @@ export class WebhookDispatcher {
     this.listeners.push(listener);
   }
 
+  async previewRecipients(workspaceId: string, eventType: WebhookEventType) {
+    const endpoints = await this.store.listWebhookEndpoints(workspaceId);
+    return endpoints.filter(e => e.isActive && (!e.events.length || e.events.includes(eventType))).map(e => e.name);
+  }
+
   async emit(workspaceId: string, eventType: WebhookEventType | string, data: Record<string, unknown>): Promise<WebhookDeliveryDto[]> {
     if (!data.__fromAutomation && this.listeners.length > 0) {
       for (const listener of this.listeners) {

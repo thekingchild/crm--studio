@@ -653,7 +653,9 @@ export function createHelpdeskRoutes(
     });
     if (!reply) return c.json({ error: 'Ticket not found' }, 404);
 
-    if (notificationService && !parsed.data.isInternal) {
+    // Private replies must never reach webhook subscribers or customer-facing automations.
+    if (parsed.data.isInternal) return c.json({ reply }, 201);
+    if (notificationService) {
       const ticket = await helpdeskStore.getTicket(workspace.id, c.req.param('id'));
       if (ticket) {
         const depts = await helpdeskStore.listDepartments(workspace.id);
@@ -675,7 +677,7 @@ export function createHelpdeskRoutes(
       }
     }
 
-    const ticketAfterReply = !parsed.data.isInternal ? await helpdeskStore.getTicket(workspace.id, c.req.param('id')) : null;
+    const ticketAfterReply = await helpdeskStore.getTicket(workspace.id, c.req.param('id'));
     await webhookDispatcher?.emit(workspace.id, 'ticket.replied', {
       ticketId: c.req.param('id'),
       ticketNumber: ticketAfterReply?.ticketNumber,

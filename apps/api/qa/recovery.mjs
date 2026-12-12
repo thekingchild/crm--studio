@@ -1,3 +1,7 @@
+import { DrizzleAutomationStore, AutomationService } from '../dist/services/automation-service.js';
+import { DrizzleConversationStore, Conversations } from '../dist/services/conversations.js';
+import { DrizzleHelpdeskStore } from '../dist/services/helpdesk-store.js';
+import { DrizzleNotificationStore } from '../dist/services/notification-store.js';
 import { Planning } from '../dist/services/planning.js';
 import { DrizzlePlanningStore } from '../dist/services/planning-store.js';
 import { createApp } from '../dist/app.js';
@@ -114,6 +118,16 @@ try {
   const source = services('source', key);
   const { session } = await source.auth.completeInitialSetup(owner);
   const workspaceId = session.workspace.id;
+  const legacyRule = randomUUID();
+  pg(
+    'psql',
+    '-U',
+    'postgres',
+    '-d',
+    'source',
+    '-c',
+    `insert into automation_rules(id,workspace_id,name,trigger,actions_json) values ('${legacyRule}','${workspaceId}','Legacy alert','ticket.created','[{"type":"notify_staff","config":{"title":"Ticket {{ticketNumber}}"}}]')`,
+  );
   await runMigrations(url('source'));
   await runMigrations(url('source'));
   await runMigrations(url('portable'));
@@ -636,6 +650,49 @@ try {
     reason: 'January signed',
     exceptionNote: 'Review unmatched transactions',
   });
+  function inboxFor(db) {
+    const pm = new DrizzlePmStore(db);
+    const contacts = new DrizzleCrmStore(db, pm, key);
+    return new Conversations(
+      new DrizzleConversationStore(db),
+      new DrizzleHelpdeskStore(db, env, contacts, pm, new DrizzleBillingStore(db, contacts, pm)),
+      new DrizzleNotificationStore(db),
+      contacts,
+      pm,
+    );
+  }
+  const automation = new AutomationService(new DrizzleAutomationStore(db), { pmStore: new DrizzlePmStore(db) });
+  const migrated = await automation.getRule(workspaceId, legacyRule);
+  assert.equal(migrated.version, 1);
+  const simulation = await automation.simulate(workspaceId, migrated, { ticketNumber: 'A1' });
+  assert.equal(simulation.actions[0].preview.title, 'Ticket A1');
+  assert.equal((await automation.listRuns(workspaceId)).length, 0);
+  const live = await automation.dispatch(workspaceId, 'ticket.created', { ticketNumber: 'A1' });
+  assert.equal(live[0].ruleVersion, 1);
+  assert.equal(live[0].status, 'succeeded');
+  const edited = await automation.updateRule(workspaceId, legacyRule, { name: 'Updated alert' });
+  const workflowDraft = { ...edited.history[0].workflow, name: 'Pending alert' };
+  const races = await Promise.allSettled(
+    [1, 2].map(() => automation.updateRule(workspaceId, legacyRule, { action: 'draft', revision: 1, workflow: workflowDraft })),
+  );
+  assert.equal(races.filter(r => r.status === 'fulfilled').length, 1);
+  await new DrizzleNotificationStore(db).createDeliveryLog({
+    workspaceId,
+    customerId: customer.id,
+    provider: 'fixture',
+    channel: 'email',
+    recipient: 'client@example.test',
+    subject: 'Review',
+    bodyPreview: 'Example',
+    eventType: 'invoice.sent',
+  });
+  const inbox = inboxFor(db);
+  const [thread] = await inbox.list(session);
+  const claims = await Promise.all(
+    [1, 2].map(() => inbox.change(session, thread.id, { revision: 0, note: { body: 'Internal review', mentions: [session.user.id] } })),
+  );
+  assert.equal(claims.filter(result => result.revision === 1).length, 1);
+  assert.equal(claims.filter(result => result.status === 409).length, 1);
   const settings = {
     enabled: false,
     destination: 'local',
@@ -675,6 +732,15 @@ try {
   );
 
   async function verify({ db, store, auth, secret, storage }) {
+    const [conversation] = await inboxFor(db).list(session);
+    assert.equal(conversation.id, thread.id);
+    assert.equal(conversation.messages.filter(m => m.body === 'Internal review').length, 1);
+    const versions = new DrizzleAutomationStore(db);
+    const restoredWorkflow = await versions.getRule(workspaceId, legacyRule);
+    assert.equal(restoredWorkflow.version, 2);
+    assert.deepEqual(restoredWorkflow.draft, workflowDraft);
+    assert.equal(restoredWorkflow.history[0].workflow.name, 'Legacy alert');
+    assert.equal((await versions.listRuns(workspaceId))[0].ruleVersion, 1);
     const restored = await store.getWorkspaceById(workspaceId);
     assert.equal(restored.name, owner.workspaceName);
     assert.equal(decryptSecret(restored.settingsJson.backup.migrationPassphraseEnc, secret), migrationPassphrase);
@@ -753,6 +819,10 @@ try {
   await verify(portable);
   await portable.backup.restoreArchive(Buffer.from(JSON.stringify(legacyArchive)), { targetWorkspaceId: workspaceId, migrationPassphrase });
   await verify(portable);
+  delete legacyArchive.tables.conversation_states;
+  for (const row of legacyArchive.tables.automation_rules)
+    for (const field of ['version', 'revision', 'draftJson', 'historyJson', 'publishedAt']) delete row[field];
+  for (const row of legacyArchive.tables.automation_runs) delete row.ruleVersion;
   delete legacyArchive.tables.accounting_settings[0].statementPresets;
   delete legacyArchive.tables.accounting_settings[0].channelMap;
   delete legacyArchive.tables.accounting_period_decisions;
@@ -772,6 +842,8 @@ try {
   for (const row of legacyArchive.tables.expenses) delete row.approval;
   legacyArchive.manifest.checksumSha256 = digest(JSON.stringify({ tables: legacyArchive.tables, files: legacyArchive.files }));
   await portable.backup.restoreArchive(Buffer.from(JSON.stringify(legacyArchive)), { targetWorkspaceId: workspaceId, migrationPassphrase });
+  assert.equal((await new DrizzleAutomationStore(portable.db).getRule(workspaceId, legacyRule)).version, 1);
+  assert.equal((await inboxFor(portable.db).list(session))[0].revision, 0);
   assert.deepEqual(await new BankStatementService(new DrizzleAccountingStore(portable.db)).list(workspaceId, 1), []);
   assert.deepEqual(await new BankStatementService(new DrizzleAccountingStore(portable.db)).presets(workspaceId), []);
   assert.deepEqual(await new DrizzleSettlementStore(portable.db).list(workspaceId, 1), []);

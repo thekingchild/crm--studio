@@ -1,5 +1,13 @@
 import { bigint, boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import type { AutomationAction, AutomationCondition, PerfexReconciliationReport, PerfexTableSummary } from '@crm-studio/shared';
+import type {
+  ConversationState,
+  PublishedWorkflow,
+  Workflow,
+  AutomationAction,
+  AutomationCondition,
+  PerfexReconciliationReport,
+  PerfexTableSummary,
+} from '@crm-studio/shared';
 import { users, workspaces } from './core.js';
 
 export const apiKeys = pgTable(
@@ -186,6 +194,20 @@ export const backupRuns = pgTable(
   table => [index('backup_runs_workspace_idx').on(table.workspaceId), index('backup_runs_created_idx').on(table.workspaceId, table.createdAt)],
 );
 
+export const conversationStates = pgTable(
+  'conversation_states',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    threadId: text('thread_id').notNull(),
+    revision: integer('revision').notNull(),
+    stateJson: jsonb('state_json').$type<ConversationState>().notNull(),
+  },
+  table => [uniqueIndex('conversation_states_thread_idx').on(table.workspaceId, table.threadId)],
+);
+
 export const automationRules = pgTable(
   'automation_rules',
   {
@@ -196,6 +218,11 @@ export const automationRules = pgTable(
     name: text('name').notNull(),
     description: text('description').default('').notNull(),
     trigger: text('trigger').notNull(),
+    version: integer('version').default(1).notNull(),
+    revision: integer('revision').default(0).notNull(),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
+    historyJson: jsonb('history_json').$type<PublishedWorkflow[]>().default([]).notNull(),
+    draftJson: jsonb('draft_json').$type<Workflow>(),
     conditionLogic: text('condition_logic').default('all').notNull(), // all | any
     conditionsJson: jsonb('conditions_json').$type<AutomationCondition[]>().default([]).notNull(),
     actionsJson: jsonb('actions_json').$type<AutomationAction[]>().default([]).notNull(),
@@ -219,6 +246,7 @@ export const automationRuns = pgTable(
     ruleId: uuid('rule_id')
       .notNull()
       .references(() => automationRules.id, { onDelete: 'cascade' }),
+    ruleVersion: integer('rule_version'),
     ruleName: text('rule_name').notNull(),
     trigger: text('trigger').notNull(),
     status: text('status').default('succeeded').notNull(), // succeeded | failed | skipped

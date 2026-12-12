@@ -8,6 +8,9 @@ import {
   AUTOMATION_TRIGGER_META,
   AUTOMATION_TRIGGERS,
   createAutomationRuleSchema,
+  workflowChangeSchema,
+  workflowSchema,
+  simulationSchema,
   normalizeWorkspaceCustomCode,
   updateAutomationRuleSchema,
   updateWorkspaceCustomCodeSchema,
@@ -17,7 +20,7 @@ import type { Env } from '../config/env.js';
 import { createRequireAuth, extractSessionToken, requirePermission, SESSION_COOKIE_NAME, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { AuthStore } from '../services/auth-store.js';
-import type { AutomationService } from '../services/automation-service.js';
+import { WorkflowConflict, type AutomationService } from '../services/automation-service.js';
 import { PORTAL_SESSION_COOKIE_NAME, type PortalService } from '../services/portal-service.js';
 
 export function createAutomationRoutes(authService: AuthService, automationService: AutomationService) {
@@ -63,11 +66,42 @@ export function createAutomationRoutes(authService: AuthService, automationServi
     return c.json({ rule }, 201);
   });
 
+  router.post('/automations/simulate', requirePermission('workspace:manage'), async c => {
+    const parsed = simulationSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid sample' }, 400);
+    return c.json(await automationService.simulate(c.get('auth').workspace.id, parsed.data.workflow, parsed.data.samplePayload));
+  });
+
+  router.post('/automations/drafts', requirePermission('workspace:manage'), async c => {
+    const parsed = workflowSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid draft' }, 400);
+    return c.json({ rule: await automationService.createRule(c.get('auth').workspace.id, parsed.data, true) }, 201);
+  });
+
+  router.post('/automations/:id/versions', requirePermission('workspace:manage'), async c => {
+    const parsed = workflowChangeSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid change' }, 400);
+    try {
+      const rule = await automationService.updateRule(c.get('auth').workspace.id, c.req.param('id'), parsed.data);
+      if (!rule) return c.json({ error: 'Automation rule not found' }, 404);
+      return c.json({ rule });
+    } catch (err) {
+      if (err instanceof WorkflowConflict) return c.json({ error: err.message }, 409);
+      throw err;
+    }
+  });
+
   router.patch('/automations/:id', requirePermission('workspace:manage'), async c => {
     const parsed = updateAutomationRuleSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid automation rule update' }, 400);
     const { workspace } = c.get('auth');
-    const rule = await automationService.updateRule(workspace.id, c.req.param('id'), parsed.data);
+    let rule;
+    try {
+      rule = await automationService.updateRule(workspace.id, c.req.param('id'), parsed.data);
+    } catch (err) {
+      if (err instanceof WorkflowConflict) return c.json({ error: err.message }, 409);
+      throw err;
+    }
     if (!rule) return c.json({ error: 'Automation rule not found' }, 404);
     return c.json({ rule });
   });

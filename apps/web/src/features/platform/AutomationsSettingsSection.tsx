@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, CheckCircle2, Edit3, History, Play, Plus, Sparkles, Trash2, X, XCircle, Zap } from 'lucide-react';
+import { Check, Edit3, History, Play, Plus, Sparkles, Trash2, X, Zap } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import {
   AUTOMATION_ACTION_TYPES,
@@ -17,7 +17,10 @@ import {
   type AutomationRuleDto,
   type AutomationRunDto,
   type AutomationTrigger,
-  type ConditionEvaluationDetail,
+  getSamplePayloadForTrigger,
+  type SimulationResult,
+  type Workflow,
+  type WorkflowChange,
 } from '@crm-studio/shared';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
@@ -43,12 +46,7 @@ export function AutomationsSettingsSection() {
   const [tab, setTab] = useState<'rules' | 'presets' | 'runs'>('rules');
   const [showBuilder, setShowBuilder] = useState(false);
   const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
-  const [lastTestEval, setLastTestEval] = useState<{
-    ruleName: string;
-    matched: boolean;
-    results: ConditionEvaluationDetail[];
-  } | null>(null);
-
+  const [revision, setRevision] = useState(0);
   // Builder state
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -89,8 +87,10 @@ export function AutomationsSettingsSection() {
     ]);
   };
 
-  const openEditRule = (rule: AutomationRuleDto) => {
-    setEditingRuleId(rule.id);
+  const openEditRule = (saved: AutomationRuleDto) => {
+    setEditingRuleId(saved.id);
+    setRevision(saved.revision);
+    const rule = saved.draft ?? saved;
     setName(rule.name);
     setDescription(rule.description);
     setTrigger(rule.trigger);
@@ -102,18 +102,13 @@ export function AutomationsSettingsSection() {
   };
 
   const saveMut = useMutation({
-    mutationFn: (payload: Record<string, unknown>) => {
-      if (editingRuleId) {
-        return apiFetch<{ rule: AutomationRuleDto }>(`/api/v1/automations/${editingRuleId}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        });
-      }
-      return apiFetch<{ rule: AutomationRuleDto }>('/api/v1/automations', { method: 'POST', body: JSON.stringify(payload) });
-    },
+    mutationFn: (workflow: Workflow) =>
+      editingRuleId
+        ? changeWorkflow(editingRuleId, { action: 'draft', revision, workflow })
+        : apiFetch('/api/v1/automations/drafts', { method: 'POST', body: JSON.stringify(workflow) }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['automations'] });
-      toast(editingRuleId ? 'Automation rule updated' : 'Automation rule created');
+      toast('Draft saved');
       setShowBuilder(false);
       resetBuilder();
       setTab('rules');
@@ -151,33 +146,28 @@ export function AutomationsSettingsSection() {
     onError: (err: Error) => toast(err.message),
   });
 
-  const testMut = useMutation({
-    mutationFn: ({ id, evaluateConditions }: { id: string; evaluateConditions: boolean }) =>
-      apiFetch<{ run: AutomationRunDto; conditionEvaluation?: { matched: boolean; results: ConditionEvaluationDetail[] } }>(`/api/v1/automations/${id}/test`, {
-        method: 'POST',
-        body: JSON.stringify({ evaluateConditions }),
-      }),
-    onSuccess: res => {
+  const versionMut = useMutation({
+    mutationFn: ({ id, change }: { id: string; change: WorkflowChange }) => changeWorkflow(id, change),
+    onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['automations'] });
-      if (res.conditionEvaluation && res.conditionEvaluation.results.length > 0) {
-        setLastTestEval({ ruleName: res.run.ruleName, ...res.conditionEvaluation });
-      }
-      toast(`Test run ${res.run.status} (${res.run.actionsExecuted} action${res.run.actionsExecuted === 1 ? '' : 's'} executed)`);
+      toast('Workflow updated');
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => {
+      void qc.invalidateQueries({ queryKey: ['automations'] });
+      toast(err.message);
+    },
   });
-
+  const workflow: Workflow = {
+    name: name.trim(),
+    description: description.trim(),
+    trigger,
+    conditionLogic,
+    conditions: conditions.filter(c => c.field.trim()),
+    actions,
+  };
   function handleSave(e: FormEvent) {
     e.preventDefault();
-    saveMut.mutate({
-      name: name.trim(),
-      description: description.trim(),
-      trigger,
-      conditionLogic,
-      conditions: conditions.filter(c => c.field.trim()),
-      actions,
-      ...(editingRuleId ? {} : { isActive: true }),
-    });
+    saveMut.mutate(workflow);
   }
 
   function installPreset(preset: (typeof AUTOMATION_PRESETS)[number]) {
@@ -253,7 +243,7 @@ export function AutomationsSettingsSection() {
 
       <div className="tabs">
         <button type="button" className={`tab ${tab === 'rules' ? 'on' : ''}`} onClick={() => setTab('rules')}>
-          <Zap size={14} /> Active Rules ({rules.length})
+          <Zap size={14} /> Workflows ({rules.length})
         </button>
         <button type="button" className={`tab ${tab === 'presets' ? 'on' : ''}`} onClick={() => setTab('presets')}>
           <Sparkles size={14} /> 1-Click Presets ({AUTOMATION_PRESETS.length})
@@ -263,31 +253,12 @@ export function AutomationsSettingsSection() {
         </button>
       </div>
 
-      {lastTestEval && (
-        <div className="panel" style={{ padding: 12, background: 'var(--surface-2)' }}>
-          <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-            <strong style={{ fontSize: 13 }}>
-              Condition Evaluation Preview — {lastTestEval.ruleName}{' '}
-              <span className={`badge ${lastTestEval.matched ? 'green' : 'amber'}`}>{lastTestEval.matched ? 'Matched' : 'Did not match'}</span>
-            </strong>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setLastTestEval(null)}>
-              <X size={13} />
-            </button>
-          </div>
-          <div className="col" style={{ gap: 4 }}>
-            {lastTestEval.results.map((r, i) => (
-              <div key={i} className="row" style={{ gap: 6, fontSize: 12 }}>
-                {r.passed ? <CheckCircle2 size={13} style={{ color: 'var(--green)' }} /> : <XCircle size={13} style={{ color: 'var(--red)' }} />}
-                <code>{r.field}</code>
-                <span>{AUTOMATION_CONDITION_OPERATOR_META[r.operator]?.label ?? r.operator}</span>
-                {r.expected && <strong>&quot;{r.expected}&quot;</strong>}
-                <span className="faint">(sample value: {r.actual === null ? 'empty' : String(r.actual)})</span>
-              </div>
-            ))}
-          </div>
-        </div>
+      {rulesQuery.isLoading && <p>Loading workflows…</p>}
+      {rulesQuery.error && (
+        <button className="btn btn-secondary" onClick={() => void rulesQuery.refetch()}>
+          Unable to load workflows. Retry
+        </button>
       )}
-
       {showBuilder && tab === 'rules' && (
         <form onSubmit={handleSave} className="panel" style={{ padding: 16 }}>
           <div className="row" style={{ marginBottom: 12 }}>
@@ -676,16 +647,20 @@ export function AutomationsSettingsSection() {
             ))}
           </div>
 
-          <div className="row" style={{ marginTop: 14 }}>
+          <Simulation key={(editingRuleId ?? 'new') + trigger} workflow={workflow} />
+          <div className="row" style={{ marginTop: 14, flexWrap: 'wrap' }}>
+            <small className="muted">Drafts stay inactive until published.</small>
             <span className="sp" />
             <button type="submit" className="btn btn-primary btn-sm" disabled={saveMut.isPending}>
-              <Check size={14} /> {editingRuleId ? 'Update Automation Rule' : 'Save Automation Rule'}
+              <Check size={14} /> Save draft
             </button>
           </div>
         </form>
       )}
 
       {tab === 'rules' &&
+        !rulesQuery.isLoading &&
+        !rulesQuery.error &&
         (rules.length === 0 ? (
           <EmptyState
             icon={<Zap size={22} />}
@@ -701,7 +676,10 @@ export function AutomationsSettingsSection() {
                     <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                       <strong>{r.name}</strong>
                       <span className="badge blue">{AUTOMATION_TRIGGER_META[r.trigger]?.label ?? r.trigger}</span>
-                      <span className={`badge ${r.isActive ? 'green' : ''}`}>{r.isActive ? 'Active' : 'Paused'}</span>
+                      <span className={`badge ${r.isActive ? 'green' : ''}`}>
+                        {r.version ? `v${r.version} · ${r.isActive ? 'Active' : 'Paused'}` : 'Unpublished'}
+                      </span>
+                      {r.draft && <span className="badge amber">Draft · {r.draft.name}</span>}
                       {r.conditions.length > 1 && <span className="badge">{r.conditionLogic === 'any' ? 'Match ANY' : 'Match ALL'}</span>}
                     </div>
                     {r.description && (
@@ -729,26 +707,80 @@ export function AutomationsSettingsSection() {
                   {canManage && (
                     <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                       <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditRule(r)}>
-                        <Edit3 size={12} /> Edit
+                        <Edit3 size={12} /> {r.draft ? 'Edit draft' : 'Edit'}
                       </button>
+                      {r.draft && (
+                        <button
+                          className="btn btn-primary btn-sm"
+                          disabled={versionMut.isPending || editingRuleId === r.id}
+                          onClick={() => versionMut.mutate({ id: r.id, change: { action: 'publish', revision: r.revision } })}
+                        >
+                          {r.version ? 'Publish draft' : 'Publish and enable'}
+                        </button>
+                      )}
+                      {r.draft && r.version > 0 && (
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          disabled={versionMut.isPending || editingRuleId === r.id}
+                          onClick={() => {
+                            if (window.confirm('Discard saved draft?')) versionMut.mutate({ id: r.id, change: { action: 'discard', revision: r.revision } });
+                          }}
+                        >
+                          Discard draft
+                        </button>
+                      )}
+                      {r.version > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={editingRuleId === r.id || toggleMut.isPending}
+                          onClick={() => toggleMut.mutate({ id: r.id, isActive: !r.isActive })}
+                        >
+                          {r.isActive ? 'Pause' : 'Enable'}
+                        </button>
+                      )}
                       <button
                         type="button"
-                        className="btn btn-secondary btn-sm"
-                        disabled={testMut.isPending}
-                        onClick={() => testMut.mutate({ id: r.id, evaluateConditions: r.conditions.length > 0 })}
-                        title="Test this rule against sample payload and evaluate its conditions"
+                        className="btn btn-ghost btn-sm"
+                        style={{ color: 'var(--red)' }}
+                        aria-label="Delete workflow"
+                        onClick={() => {
+                          if (window.confirm('Delete workflow and its history?')) deleteMut.mutate(r.id);
+                        }}
                       >
-                        <Play size={12} /> Test
-                      </button>
-                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => toggleMut.mutate({ id: r.id, isActive: !r.isActive })}>
-                        {r.isActive ? 'Pause' : 'Enable'}
-                      </button>
-                      <button type="button" className="btn btn-ghost btn-sm" style={{ color: 'var(--red)' }} onClick={() => deleteMut.mutate(r.id)}>
                         <Trash2 size={13} />
                       </button>
                     </div>
                   )}
                 </div>
+                <Simulation key={r.revision} workflow={r.draft ?? r} label={r.draft ? 'Simulate saved draft' : 'Simulate published version'} />
+                {r.history.length > 0 && (
+                  <details style={{ marginTop: 10 }}>
+                    <summary style={{ cursor: 'pointer' }}>Version history ({r.history.length} previous)</summary>
+                    {r.history
+                      .slice()
+                      .reverse()
+                      .map(item => (
+                        <div key={item.version} style={{ marginTop: 10 }}>
+                          <strong>
+                            v{item.version} · {item.workflow.name}
+                          </strong>{' '}
+                          · {new Date(item.publishedAt).toLocaleString()}
+                          <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(item.workflow, null, 2)}</pre>
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            disabled={versionMut.isPending || editingRuleId === r.id}
+                            onClick={() => {
+                              if (window.confirm(`Publish v${item.version} as a new version? Any draft will be kept.`))
+                                versionMut.mutate({ id: r.id, change: { action: 'rollback', revision: r.revision, version: item.version } });
+                            }}
+                          >
+                            Restore v{item.version}
+                          </button>
+                        </div>
+                      ))}
+                  </details>
+                )}
               </div>
             ))}
           </div>
@@ -788,7 +820,7 @@ export function AutomationsSettingsSection() {
 
       {tab === 'runs' &&
         (runs.length === 0 ? (
-          <EmptyState icon={<History size={22} />} title="No execution history yet" text="Run logs will appear here whenever automations fire or are tested." />
+          <EmptyState icon={<History size={22} />} title="No execution history yet" text="Run logs will appear here when published workflows run." />
         ) : (
           <div className="panel" style={{ overflowX: 'auto' }}>
             <table className="perm-t" style={{ minWidth: 680 }}>
@@ -807,7 +839,7 @@ export function AutomationsSettingsSection() {
                   <tr key={run.id}>
                     <td style={{ whiteSpace: 'nowrap', fontSize: 12 }}>{new Date(run.executedAt).toLocaleString()}</td>
                     <td>
-                      <strong>{run.ruleName}</strong>
+                      <strong>{run.ruleName}</strong> · {run.ruleVersion ? `v${run.ruleVersion}` : 'Legacy'}
                     </td>
                     <td>
                       <code>{run.trigger}</code>
@@ -826,5 +858,74 @@ export function AutomationsSettingsSection() {
           </div>
         ))}
     </div>
+  );
+}
+
+function changeWorkflow(id: string, change: WorkflowChange) {
+  return apiFetch('/api/v1/automations/' + id + '/versions', { method: 'POST', body: JSON.stringify(change) });
+}
+
+function Simulation({ workflow, label = 'Simulate unsaved changes' }: { workflow: Workflow; label?: string }) {
+  const [sample, setSample] = useState(() => JSON.stringify(getSamplePayloadForTrigger(workflow.trigger), null, 2));
+  const simulation = useMutation({
+    mutationFn: async (input: string) => {
+      let samplePayload: unknown;
+      try {
+        samplePayload = JSON.parse(sample);
+      } catch {
+        throw new Error('Enter a valid JSON object for the sample event.');
+      }
+      const result = await apiFetch<SimulationResult>('/api/v1/automations/simulate', { method: 'POST', body: JSON.stringify({ workflow, samplePayload }) });
+      return { input, result };
+    },
+  });
+  const input = JSON.stringify([workflow, sample]);
+  const result = simulation.data?.input === input ? simulation.data.result : null;
+  return (
+    <details style={{ marginTop: 12, overflowWrap: 'anywhere' }}>
+      <summary style={{ cursor: 'pointer', color: 'var(--accent)' }}>{label}</summary>
+      <div className="col" style={{ gap: 10, marginTop: 8, padding: 12, background: 'var(--surface-2)', borderRadius: 'var(--r)' }}>
+        <label>
+          Sample event (JSON)
+          <textarea
+            className="input"
+            rows={6}
+            style={{ fontFamily: 'var(--mono)', width: '100%', height: 'auto' }}
+            value={sample}
+            onChange={e => setSample(e.target.value)}
+          />
+        </label>
+        <div className="row" style={{ flexWrap: 'wrap' }}>
+          <button className="btn btn-secondary btn-sm" type="button" disabled={simulation.isPending} onClick={() => simulation.mutate(input)}>
+            <Play size={13} />
+            Run simulation
+          </button>
+          <small className="muted">No messages or changes will be made. Delivery policies apply during live runs.</small>
+        </div>
+        {simulation.error && <span role="alert">{simulation.error.message}</span>}
+        {result && (
+          <div role="status">
+            <strong>{result.matched ? 'Conditions matched' : 'Conditions did not match'}</strong> ·{' '}
+            {workflow.conditionLogic === 'all' ? 'All required' : 'Any required'}
+            {result.results.map((r, i) => (
+              <div key={i}>
+                {r.passed ? 'Passed' : 'Failed'} · {r.field} {AUTOMATION_CONDITION_OPERATOR_META[r.operator].label} {r.expected} · received{' '}
+                {JSON.stringify(r.actual)}
+              </div>
+            ))}
+            {result.actions.map((a, i) => (
+              <div key={i} style={{ marginTop: 10 }}>
+                <strong>
+                  {i + 1}. {ACTION_LABELS[a.type]}
+                </strong>{' '}
+                · {a.skip ? 'Skipped · ' + a.skip : 'Would run'}
+                {a.recipients.length > 0 && <div>Recipients · {a.recipients.join(', ')}</div>}
+                <pre style={{ whiteSpace: 'pre-wrap', marginBlock: 4 }}>{JSON.stringify(a.preview, null, 2)}</pre>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </details>
   );
 }

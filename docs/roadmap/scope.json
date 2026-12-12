@@ -1,5 +1,5 @@
 {
-  "include": ["FIN01", "FIN02", "FIN03", "FIN04", "FIN05", "FIN06", "FIN07", "FIN08", "FIN09", "FIN10", "FIN11", "FIN12", "FIN13"],
+  "include": ["MSG01", "AUT01"],
   "defer": {
     "BAK04": "Revisit if owners need to manage S3 credentials without deployment access.",
     "BAK06": "Select when a dedicated hosted test bucket is available.",
@@ -10,6 +10,8 @@
     "FIN04": "phase-three-checks.md · Native response imports, published examples and offline checks passed. Run check-settlement.mjs on redacted Paystack and Flutterwave sandbox captures and verify dashboard net and fee fields separately."
   },
   "done": {
+    "MSG01": "phase-four-checks.md · Verified team routing, contact review, private mentions, out-of-order receipts and concurrent assignment protection in API, Chrome and PostgreSQL checks.",
+    "AUT01": "phase-four-checks.md · Verified legacy migration, publication, rollback, pinned runs, read-only previews and draft recovery across API, Chrome and PostgreSQL checks.",
     "FIN01": "phase-three-checks.md · CSV staging, retry and rejection checks passed in API, Chrome and disposable PostgreSQL recovery.",
     "FIN02": "phase-three-checks.md · Split and grouped review, stale decisions, sign-off, trial balance and signed-history recovery passed.",
     "FIN03": "phase-three-checks.md · NGN Wallet and Savings XLSX, CSV equivalence, overlap warnings, workspace presets and recovery passed.",

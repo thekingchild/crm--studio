@@ -106,7 +106,43 @@ export interface DeliveryLogWithPayload {
   payload: Record<string, unknown>;
 }
 
+export type InboxLog = Pick<
+  NotificationDeliveryLogDto,
+  | 'id'
+  | 'customerId'
+  | 'contactId'
+  | 'channel'
+  | 'provider'
+  | 'eventType'
+  | 'documentType'
+  | 'documentId'
+  | 'recipient'
+  | 'subject'
+  | 'bodyPreview'
+  | 'status'
+  | 'providerMessageId'
+  | 'sentAt'
+  | 'deliveredAt'
+  | 'readAt'
+  | 'failedAt'
+  | 'createdAt'
+  | 'updatedAt'
+>;
+const inboxEvents: NotificationEventType[] = [
+  'ticket.created',
+  'ticket.replied',
+  'invoice.sent',
+  'invoice.upcoming',
+  'invoice.overdue',
+  'estimate.sent',
+  'proposal.sent',
+  'credit_note.sent',
+  'contract.sent',
+  'payment.receipt',
+  'custom',
+];
 export interface NotificationStore {
+  listInboxLogs(workspaceId: string): Promise<InboxLog[]>;
   lastEmailSentAt(workspaceId: string): Promise<string | null>;
   getEmailConfig(workspaceId: string): Promise<StoredEmailConfig | null>;
   upsertEmailConfig(workspaceId: string, data: Omit<StoredEmailConfig, 'id' | 'workspaceId' | 'updatedAt'>): Promise<StoredEmailConfig>;
@@ -426,6 +462,12 @@ export class MemoryNotificationStore implements NotificationStore {
     return null;
   }
 
+  async listInboxLogs(workspaceId: string) {
+    return [...this.logs.values()]
+      .filter(row => row.workspaceId === workspaceId && row.dto.customerId && inboxEvents.includes(row.dto.eventType))
+      .map(row => row.dto);
+  }
+
   async listDeliveryLogs(
     workspaceId: string,
     filter?: { customerId?: string; channel?: NotificationChannel; status?: NotificationDeliveryStatus; limit?: number | null },
@@ -695,6 +737,73 @@ export class DrizzleNotificationStore implements NotificationStore {
       )
       .limit(1);
     return row ? mapLogRow(row) : null;
+  }
+
+  async listInboxLogs(workspaceId: string): Promise<InboxLog[]> {
+    // Don't load provider payloads, attachments, public URLs or other delivery metadata.
+    const {
+      id,
+      customerId,
+      contactId,
+      channel,
+      provider,
+      eventType,
+      documentType,
+      documentId,
+      recipient,
+      subject,
+      bodyPreview,
+      status,
+      providerMessageId,
+      sentAt,
+      deliveredAt,
+      readAt,
+      failedAt,
+      createdAt,
+      updatedAt,
+    } = notificationDeliveryLogs;
+    const rows = await this.db
+      .select({
+        id,
+        customerId,
+        contactId,
+        channel,
+        provider,
+        eventType,
+        documentType,
+        documentId,
+        recipient,
+        subject,
+        bodyPreview,
+        status,
+        providerMessageId,
+        sentAt,
+        deliveredAt,
+        readAt,
+        failedAt,
+        createdAt,
+        updatedAt,
+      })
+      .from(notificationDeliveryLogs)
+      .where(
+        and(
+          eq(notificationDeliveryLogs.workspaceId, workspaceId),
+          sql`${notificationDeliveryLogs.customerId} is not null`,
+          inArray(notificationDeliveryLogs.eventType, inboxEvents),
+        ),
+      );
+    return rows.map(row => ({
+      ...row,
+      channel: row.channel as NotificationChannel,
+      eventType: row.eventType as NotificationEventType,
+      status: row.status as NotificationDeliveryStatus,
+      sentAt: row.sentAt?.toISOString() ?? null,
+      deliveredAt: row.deliveredAt?.toISOString() ?? null,
+      readAt: row.readAt?.toISOString() ?? null,
+      failedAt: row.failedAt?.toISOString() ?? null,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    }));
   }
 
   async listDeliveryLogs(

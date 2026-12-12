@@ -65,6 +65,7 @@ export const PERMISSIONS = [
   'contracts:write',
   'contracts:send',
   'contracts:delete',
+  'conversations:outbound',
   'tickets:read',
   'tickets:write',
   'tickets:delete',
@@ -269,6 +270,12 @@ export const PERMISSION_CATALOG: PermissionCatalogEntry[] = [
   { key: 'contracts:send', group: 'Proposals & Contracts', label: 'Send Contracts', description: 'Send contracts for electronic signature' },
   { key: 'contracts:delete', group: 'Proposals & Contracts', label: 'Delete Contracts', description: 'Remove draft contracts' },
   // Helpdesk & Reports
+  {
+    key: 'conversations:outbound',
+    group: 'Helpdesk & Reports',
+    label: 'View outbound conversations',
+    description: 'See customer email and WhatsApp delivery history in the shared inbox',
+  },
   { key: 'tickets:read', group: 'Helpdesk & Reports', label: 'View Support Tickets & KB', description: 'Access helpdesk tickets and knowledge base' },
   {
     key: 'tickets:write',

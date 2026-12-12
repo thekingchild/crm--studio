@@ -355,6 +355,48 @@ try {
   await button('View existing statement').waitFor();
   assert.equal(await button('Import statement').count(), 0);
 
+  step = 'shared inbox and private mentions';
+  await request(context, 'tickets', { customerId: customer.id, subject: 'Example conversation', description: 'Synthetic support question' });
+  await page.goto('/helpdesk');
+  await button('Shared inbox').focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('searchbox', { name: 'Search conversations' }).fill('Synthetic support');
+  await page.getByLabel('Inbox assignee').selectOption({ label: 'Example Owner' });
+  await page.getByLabel('Mention a teammate').selectOption({ label: 'Example Owner' });
+  await page.getByPlaceholder('Only staff can see this note').fill('Private review');
+  await button('Add private note').click();
+  await page.locator('.inbox-message.internal').getByText('Private review', { exact: true }).waitFor();
+  await page.getByLabel('Conversation queue').selectOption('mentions');
+  await button('Toggle theme').click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('.inbox-message.internal').getByText('@Example Owner').waitFor();
+  assert.ok(await page.locator('.inbox-thread').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await button('Toggle theme').click();
+  step = 'workflow drafts, safe simulation and rollback';
+  await page.goto('/settings/automations');
+  await button('New Automation Rule').click();
+  const ruleName = page.getByPlaceholder('e.g. Escalate Urgent Tickets to Admins');
+  await ruleName.fill('Demo workflow');
+  await page.getByText('Simulate unsaved changes', { exact: true }).click();
+  await button('Run simulation').click();
+  await page.getByText('Conditions matched', { exact: true }).waitFor();
+  assert.equal((await request(context, 'automations/runs')).runs.length, 0);
+  await button('Save draft').click();
+  await button('Publish and enable').click();
+  await page.getByText('v1 · Active', { exact: true }).waitFor();
+  await button('Edit').click();
+  await ruleName.fill('Edited workflow');
+  await button('Save draft').click();
+  await button('Publish draft').click();
+  await page.getByText('v2 · Active', { exact: true }).waitFor();
+  await page.getByText('Version history (1 previous)', { exact: true }).click();
+  page.once('dialog', dialog => dialog.accept());
+  await button('Restore v1').click();
+  await page.getByText('v3 · Active', { exact: true }).waitFor();
+  await button('Pause').click();
+  await page.getByText('v3 · Paused', { exact: true }).waitFor();
+
   step = 'two separate portal accounts';
   const other = await request(context, 'customers', { companyName: 'Sample Beta', currency: 'NGN' });
   for (const account of [customer, other.customer]) {

@@ -400,14 +400,33 @@ export const createAutomationRuleSchema = z.object({
 
 export const updateAutomationRuleSchema = partialSchema(createAutomationRuleSchema);
 
-export interface AutomationRuleDto {
+export const workflowSchema = createAutomationRuleSchema.omit({ isActive: true });
+export type Workflow = z.infer<typeof workflowSchema>;
+export const workflowChangeSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('draft'), revision: z.number().int().nonnegative(), workflow: workflowSchema }),
+  z.object({ action: z.literal('publish'), revision: z.number().int().nonnegative() }),
+  z.object({ action: z.literal('discard'), revision: z.number().int().nonnegative() }),
+  z.object({ action: z.literal('rollback'), revision: z.number().int().nonnegative(), version: z.number().int().positive() }),
+]);
+export type WorkflowChange = z.infer<typeof workflowChangeSchema>;
+export const simulationSchema = z.object({ workflow: workflowSchema, samplePayload: z.record(z.string(), z.unknown()) });
+export interface SimulationResult {
+  matched: boolean;
+  results: ConditionEvaluationDetail[];
+  actions: { type: AutomationActionType; recipients: string[]; preview: Record<string, unknown>; skip?: string }[];
+}
+export interface PublishedWorkflow {
+  version: number;
+  publishedAt: string;
+  workflow: Workflow;
+}
+export interface AutomationRuleDto extends Workflow {
   id: string;
-  name: string;
-  description: string;
-  trigger: AutomationTrigger;
-  conditionLogic: AutomationConditionLogic;
-  conditions: AutomationCondition[];
-  actions: AutomationAction[];
+  version: number;
+  revision: number;
+  publishedAt: string | null;
+  history: PublishedWorkflow[];
+  draft: Workflow | null;
   isActive: boolean;
   runCount: number;
   lastRunAt: string | null;
@@ -417,6 +436,7 @@ export interface AutomationRuleDto {
 }
 
 export interface AutomationRunDto {
+  ruleVersion: number | null;
   id: string;
   ruleId: string;
   ruleName: string;

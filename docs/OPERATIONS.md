@@ -303,3 +303,7 @@ Use `accounting:draft` for creating journals and reuse the same `requestId` afte
 ## Provision WhatsApp document templates
 
 Save the intended WhatsApp Business Account ID and a token with template management permission in **Settings → Email & WhatsApp**. Use **Submit default document templates** to request Meta review for the proposal, contract, and estimate defaults. This uses the public HTTPS `APP_URL` for dynamic document buttons. Check the returned status in the template catalog, select the approved template for each event, inspect the button mapping, and enable the event in Notification Limits. Test with a consenting recipient before enabling routine sends. [Meta template documentation](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview/)
+
+## Shared inbox and workflows
+
+Apply migration 0043 before serving the updated API. Review staff grants for `tickets:read`, `tickets:write`, `customers:read` and the new `conversations:outbound` permission. Verify that a private note stays out of the portal and that staff-only replies no longer trigger outgoing webhooks. Use **Settings → Automations** to simulate a sample event before publishing. The legacy test endpoint performs real actions. See the [Phase 4 guide](roadmap/phase-four-checks.md) for activation, verification, backups and rollback.
