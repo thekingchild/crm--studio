@@ -232,6 +232,12 @@ The API root is `/api/v1/accounting/statements`. Use `GET` to list statements by
 
 For an NGN workbook, supply `format` set to `xlsx`, the base64 content in `xlsx`, `accountId`, `currency` set to `NGN`, `sheet` set to `wallet` or `savings`, and `dateBasis` set to `value` or `transaction`. The workbook provides dates and balances. Use `GET /presets`, `POST /presets` with a name and mapping, and `DELETE /presets/:id` under the same API root to manage shared mappings. See the [supported format and verification checks](roadmap/phase-three-checks.md#fin03--wallet-and-savings-workbooks).
 
+### Review gateway settlements
+
+Apply migration 0031 after the bank statement migrations. Require `accounting:read`, `accounting:reconcile` and `payments:read` together. Open **Accounting → Settlements**. Follow the [test report guide](roadmap/phase-three-checks.md#fin04--gateway-settlements) for Paystack and Flutterwave. Both formats await verification against redacted sandbox captures. The reviewer works offline with an uploaded report. No gateway credentials or external calls are needed.
+
+Use `GET /api/v1/accounting/settlements?page=1` for history and `GET /api/v1/accounting/settlements/totals` for active report totals grouped by gateway and currency, including unresolved payouts. Under the settlements root send `provider` and `json` (a UTF-8 file as text) to `POST /preview`. For separate Paystack files use the list response in `json`, a numeric string in `payoutId` and all transaction responses as strings in `pages`. For Flutterwave use the first detail response in `json` and any remaining responses in `pages`. Send the same fields with the returned `fingerprint` to `POST` at the root. `GET /:id` rechecks links and bank candidates. `POST /:id/void` requires a nonempty `reason` before a corrected report can replace a saved payout. Keep backups private because processor references and financial amounts remain in normalized reports.
+
 ### Connect an accounting agent
 
 Give a reporting agent an API key scoped to `accounting:read`. Use `list_accounts` to find numbered accounts, `get_general_ledger` and `get_accounting_report` to report by period, and `get_transaction_journals` to reconcile a billing or expense record with its posted journals. Pair this scope with the applicable billing read scopes to look up the source records.

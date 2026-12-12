@@ -1,0 +1,31 @@
+{
+  "status": "success",
+  "data": {
+    "id": 502,
+    "status": "completed",
+    "currency": "USD",
+    "processed_date": "2026-01-12",
+    "disburse_ref": "PAYOUT-B",
+    "gross_amount": "15.50",
+    "app_fee": "0.30",
+    "merchant_fee": 0,
+    "stampduty_charge": "0.05",
+    "chargeback": 0,
+    "refund": 0,
+    "net_amount": "15.15",
+    "transaction_count": 1,
+    "transactions": [
+      {
+        "id": 73,
+        "tx_ref": "SALE-C",
+        "currency": "USD",
+        "status": "successful",
+        "charged_amount": "15.50",
+        "app_fee": "0.30",
+        "merchant_fee": 0,
+        "stampduty_charge": "0.05",
+        "settlement_amount": "15.15"
+      }
+    ]
+  }
+}

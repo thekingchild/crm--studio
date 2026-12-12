@@ -1,11 +1,13 @@
 {
-  "include": ["FIN01", "FIN02", "FIN03"],
+  "include": ["FIN01", "FIN02", "FIN03", "FIN04"],
   "defer": {
     "BAK04": "Revisit if owners need to manage S3 credentials without deployment access.",
     "BAK06": "Select when a dedicated hosted test bucket is available.",
     "PAY01": "Select when an eligible sandbox refund can be exercised."
   },
-  "blocked": {},
+  "blocked": {
+    "FIN04": "phase-three-checks.md · Native response imports, published examples and offline checks passed. Run check-settlement.mjs on redacted Paystack and Flutterwave sandbox captures and verify dashboard net and fee fields separately."
+  },
   "done": {
     "FIN01": "phase-three-checks.md · CSV staging, retry and rejection checks passed in API, Chrome and disposable PostgreSQL recovery.",
     "FIN02": "phase-three-checks.md · Split and grouped review, stale decisions, sign-off, trial balance and signed-history recovery passed.",

@@ -1,5 +1,8 @@
 // Standalone disposable drill. Never use runtime DATABASE_URL, secrets, queues or email transports.
 import assert from 'node:assert/strict';
+import { paystackReport, paystackPages, flutterwavePages } from './settlement-fixture.mjs';
+import { SettlementService } from '../dist/services/settlements.js';
+import { DrizzleSettlementStore } from '../dist/services/settlement-store.js';
 import { walletWorkbook } from './statement-fixture.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -278,6 +281,79 @@ try {
   const overlap = await statements.preview(workspaceId, { ...workbook, sheet: 'savings' });
   assert.equal(overlap.overlap.id, wallet.id);
   assert.equal(overlap.overlap.repeat, false);
+  const settlements = new SettlementService(new DrizzleSettlementStore(db), statements);
+  const payout = { provider: 'paystack', json: JSON.stringify(paystackReport()) };
+  const before = await settlements.preview(workspaceId, payout);
+  assert.ok(before.lines.every(row => row.issues.includes('No payment found')));
+  const savePayout = () => settlements.commit(workspaceId, session.user.id, { ...payout, fingerprint: before.fingerprint });
+  const [saved, duplicate] = await Promise.all([savePayout(), savePayout()]);
+  assert.equal(saved.id, duplicate.id);
+  assert.equal((await settlements.list(workspaceId, 1)).length, 1);
+  const other = paystackReport();
+  other.settlement.id = 600;
+  const repeated = await settlements.preview(workspaceId, { ...payout, json: JSON.stringify(other) });
+  assert.ok(repeated.lines.every(row => row.issues.some(issue => issue.includes('Duplicate'))));
+  for (const row of paystackReport().transactions) {
+    const amountMinor = row.requested_amount ?? row.amount;
+    const customerFeeMinor = row.amount - amountMinor;
+    const [bill] = await db
+      .insert(invoices)
+      .values({
+        workspaceId,
+        customerId: customer.id,
+        invoiceNumber: row.reference,
+        publicToken: randomUUID(),
+        status: 'sent',
+        currency: 'NGN',
+        issueDate: '2026-01-05',
+        dueDate: '2026-02-10',
+        totalMinor: amountMinor,
+        balanceDueMinor: amountMinor,
+      })
+      .returning();
+    const payment = await repo.createPayment({
+      workspaceId,
+      invoiceId: bill.id,
+      customerId: customer.id,
+      status: 'pending',
+      provider: 'paystack',
+      method: 'paystack',
+      currency: 'NGN',
+      amountMinor,
+      paymentDate: '2026-01-06',
+      reference: row.reference,
+    });
+    await repo.applyPaymentMutation(workspaceId, payment, {
+      status: 'succeeded',
+      feeMinor: row.fees - customerFeeMinor,
+      providerTransactionId: String(row.id),
+      metadata: { gatewayCapture: { chargedMinor: row.amount, customerFeeMinor } },
+    });
+  }
+  assert.equal((await accounting.processEvents(workspace)).posted, 4);
+  const linked = await settlements.detail(workspaceId, saved.id);
+  assert.ok(linked.lines.every(l => !l.issues.length && l.journals.length === 1));
+  assert.equal(linked.customerFeeMinor, 100);
+  assert.equal(linked.merchantFeeMinor, 400);
+  assert.equal(new Set(linked.lines.map(l => l.invoiceId)).size, 2);
+  assert.equal((await savePayout()).id, saved.id);
+  const native = paystackPages();
+  const retryPages = { provider: 'paystack', json: JSON.stringify(native.summary), payoutId: '501', pages: native.pages.map(page => JSON.stringify(page)) };
+  assert.equal((await settlements.commit(workspaceId, session.user.id, { ...retryPages, fingerprint: before.fingerprint })).id, saved.id);
+  const [firstPage, secondPage] = flutterwavePages();
+  const multiPage = { provider: 'flutterwave', json: JSON.stringify(firstPage), pages: [JSON.stringify(secondPage)] };
+  const detailPreview = await settlements.preview(workspaceId, multiPage);
+  const dueReport = await settlements.commit(workspaceId, session.user.id, { ...multiPage, fingerprint: detailPreview.fingerprint });
+  assert.equal(dueReport.dateBasis, 'due');
+  const totals = await settlements.totals(workspaceId);
+  assert.deepEqual(
+    totals.map(row => [row.provider, row.currency, row.payouts, row.netMinor]),
+    [
+      ['flutterwave', 'USD', 1, 3030],
+      ['paystack', 'NGN', 1, 25000],
+    ],
+  );
+  assert.equal((await repo.listPayments(workspaceId)).length, 3);
   const settings = {
     enabled: false,
     destination: 'local',
@@ -341,10 +417,18 @@ try {
     assert.equal(recovered.statement.status, 'signed');
     assert.deepEqual(recovered.history, signed.history);
     assert.equal(recovered.differenceMinor, 0);
-    assert.equal(journals.length, 2);
+    const restoredSettlements = new SettlementService(new DrizzleSettlementStore(db), restoredStatements);
+    assert.deepEqual(await restoredSettlements.totals(workspaceId), totals);
+    assert.equal((await restoredSettlements.list(workspaceId, 1)).find(row => row.id === dueReport.id).dateBasis, 'due');
+    const recoveredPayout = await restoredSettlements.detail(workspaceId, saved.id);
+    assert.deepEqual(recoveredPayout.lines, linked.lines);
+    assert.equal(recoveredPayout.differenceMinor, 0);
+    await restoredSettlements.void(workspaceId, dueReport.id, session.user.id, 'Test correction');
+    assert.deepEqual(await restoredSettlements.totals(workspaceId), totals.slice(1));
+    assert.equal(journals.length, 6);
     for (const field of ['debitMinor', 'creditMinor'])
       assert.equal(
-        journals[0].lines.reduce((sum, line) => sum + line[field], 0),
+        journals.find(j => j.sourceId === invoice.id).lines.reduce((sum, line) => sum + line[field], 0),
         25000,
       );
   }
@@ -353,10 +437,12 @@ try {
   await verify(portable);
   delete legacyArchive.tables.accounting_settings[0].statementPresets;
   delete legacyArchive.tables.bank_statements;
+  delete legacyArchive.tables.gateway_settlements;
   legacyArchive.manifest.checksumSha256 = digest(JSON.stringify({ tables: legacyArchive.tables, files: legacyArchive.files }));
   await portable.backup.restoreArchive(Buffer.from(JSON.stringify(legacyArchive)), { targetWorkspaceId: workspaceId, migrationPassphrase });
   assert.deepEqual(await new BankStatementService(new DrizzleAccountingStore(portable.db)).list(workspaceId, 1), []);
   assert.deepEqual(await new BankStatementService(new DrizzleAccountingStore(portable.db)).presets(workspaceId), []);
+  assert.deepEqual(await new DrizzleSettlementStore(portable.db).list(workspaceId, 1), []);
   pg('pg_dump', '-U', 'postgres', '-Fc', '-f', '/tmp/drill.dump', 'source');
   pg('pg_restore', '-l', '/tmp/drill.dump');
   pg('pg_restore', '-U', 'postgres', '--single-transaction', '-d', 'dump', '/tmp/drill.dump');

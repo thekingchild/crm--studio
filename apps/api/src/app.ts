@@ -3,6 +3,8 @@ import { MemorySalesStore, DrizzleSalesStore } from './services/sales-store.js';
 import { isDeepStrictEqual } from 'node:util';
 import { createAccountingRoutes, createInternalAccountingRoutes } from './routes/accounting.js';
 import { AccountingService } from './services/accounting-service.js';
+import { SettlementService } from './services/settlements.js';
+import { DrizzleSettlementStore, MemorySettlementStore } from './services/settlement-store.js';
 import { BankStatementService } from './services/bank-statements.js';
 import { DrizzleAccountingStore, MemoryAccountingStore } from './services/accounting-store.js';
 import { Hono, type Context } from 'hono';
@@ -652,7 +654,12 @@ export function createApp(deps: AppDependencies) {
   );
   app.route('/api/v1', createAutomationRoutes(authService, automationService));
   app.route('/api/v1', createCustomCodeRoutes(authService, authStore, deps.env));
-  app.route('/api/v1', createAccountingRoutes(authService, accountingService, platformStore, new BankStatementService(accountingStore)));
+  const bankStatements = new BankStatementService(accountingStore);
+  const settlements = new SettlementService(
+    deps.db ? new DrizzleSettlementStore(deps.db) : new MemorySettlementStore(paymentRepo, accountingStore),
+    bankStatements,
+  );
+  app.route('/api/v1', createAccountingRoutes(authService, accountingService, platformStore, bankStatements, settlements));
   app.route('/api/v1', createReportRoutes(authService, reportService, pdfService));
   app.route('/api/v1', createDashboardRoutes(authService, dashboardService));
   app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env, platformStore));

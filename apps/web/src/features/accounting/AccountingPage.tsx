@@ -14,6 +14,7 @@ import {
 } from '@crm-studio/shared';
 import { apiFetch } from '../../lib/api.js';
 import { useToast } from '../../components/ui.js';
+import { GatewaySettlements } from './GatewaySettlements.js';
 import { BankStatements } from './BankStatements.js';
 import './accounting.css';
 
@@ -857,6 +858,7 @@ function PostingQueue({ canRetry }: { canRetry: boolean }) {
 export function AccountingPage({ params, go, can }: { params: Record<string, string>; go: Navigate; can: (permission: Permission) => boolean }) {
   const [form, setForm] = useState<(Partial<AccountingAccountInput> & { id?: string; systemKey?: string | null }) | null>(null);
   const tab = params.tab || 'chart';
+  const canSettle = can('accounting:reconcile') && can('payments:read');
   const asOf = params.to || localDate();
   const chart = useQuery({
     queryKey: ['accounting', 'chart', asOf],
@@ -883,6 +885,7 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
             ['ledger', 'General Ledger'],
             ['journals', 'Journals'],
             ['reports', 'Financial Reports'],
+            ...(canSettle ? [['settlements', 'Settlements'] as const] : []),
             ...(can('accounting:reconcile') ? [['statements', 'Bank reconciliation'] as const] : []),
           ] as const
         ).map(([id, label]) => (
@@ -920,6 +923,8 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
           {tab === 'ledger' && <Ledger chart={chart.data} params={params} go={go} can={can} />}
           {tab === 'journals' && <Journals chart={chart.data} go={go} canDraft={can('accounting:draft')} />}
           {tab === 'reports' && <FinancialReports chart={chart.data} params={params} go={go} />}
+          {tab === 'settlements' &&
+            (canSettle ? <GatewaySettlements go={go} id={params.settlement} /> : <p role="alert">You need payment and bank reconciliation access.</p>)}
           {tab === 'statements' &&
             (can('accounting:reconcile') ? (
               <BankStatements accounts={chart.data.accounts} currency={chart.data.currency} />

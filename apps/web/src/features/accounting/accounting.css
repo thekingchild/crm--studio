@@ -158,3 +158,24 @@
 .statement-review .accounting-filters .field {
   width: auto;
 }
+
+.payout-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  gap: 1px;
+  overflow: hidden;
+  background: var(--border);
+  margin: 0;
+}
+.payout-totals div {
+  background: var(--surface-2);
+  padding: 12px;
+}
+.payout-totals dd {
+  margin: 4px 0 0;
+  font-size: 1.1rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}

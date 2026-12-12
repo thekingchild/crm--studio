@@ -1,5 +1,6 @@
+import { sql } from 'drizzle-orm';
 import { bigint, integer, date, index, jsonb, pgTable, text, boolean, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import type { AccountingLineDto, ReviewEvent, StatementLine, StatementSummary, StatementPreset } from '@crm-studio/shared';
+import type { SettlementReport, SettlementSummary, AccountingLineDto, ReviewEvent, StatementLine, StatementSummary, StatementPreset } from '@crm-studio/shared';
 import { workspaces } from './core.js';
 
 export const accountingAccounts = pgTable(
@@ -115,5 +116,34 @@ export const bankStatements = pgTable(
   table => [
     uniqueIndex('bank_statement_fingerprint_uidx').on(table.workspaceId, table.accountId, table.fingerprint),
     index('bank_statement_period_idx').on(table.workspaceId, table.accountId, table.from, table.to),
+  ],
+);
+
+export const gatewaySettlements = pgTable(
+  'gateway_settlements',
+  {
+    id: uuid('id').primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    provider: text('provider').notNull().$type<SettlementReport['provider']>(),
+    payoutId: text('payout_id').notNull(),
+    date: date('payout_date').notNull(),
+    currency: text('currency').notNull(),
+    netMinor: bigint('net_minor', { mode: 'number' }).notNull(),
+    importedAt: timestamp('imported_at', { withTimezone: true, mode: 'string' }).notNull(),
+    importedBy: uuid('imported_by').notNull(),
+    fingerprint: text('fingerprint').notNull(),
+    report: jsonb('report').notNull().$type<SettlementReport>(),
+    movementKeys: jsonb('movement_keys').notNull().$type<string[]>(),
+    voided: jsonb('voided').$type<SettlementSummary['voided']>(),
+  },
+  t => [
+    uniqueIndex('gateway_payout_uidx')
+      .on(t.workspaceId, t.provider, t.payoutId)
+      .where(sql`${t.voided} is null`),
+    uniqueIndex('gateway_report_uidx').on(t.workspaceId, t.fingerprint),
+    index('gateway_report_history_idx').on(t.workspaceId, t.importedAt),
+    index('gateway_movement_keys_idx').using('gin', t.movementKeys),
   ],
 );

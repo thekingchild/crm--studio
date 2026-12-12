@@ -1,0 +1,32 @@
+{
+  "settlement": {
+    "id": 501,
+    "status": "success",
+    "currency": "NGN",
+    "settlement_date": "2026-01-10T00:00:00.000Z",
+    "total_processed": 25500,
+    "total_fees": 500,
+    "total_amount": 25000,
+    "effective_amount": 25000,
+    "deductions": null
+  },
+  "transactions": [
+    {
+      "id": 71,
+      "reference": "SALE-A",
+      "amount": 10100,
+      "requested_amount": 10000,
+      "fees": 100,
+      "status": "success",
+      "currency": "NGN"
+    },
+    {
+      "id": 72,
+      "reference": "SALE-B",
+      "amount": 15400,
+      "fees": 400,
+      "status": "success",
+      "currency": "NGN"
+    }
+  ]
+}

@@ -218,6 +218,13 @@
       "when": 1797065124402,
       "tag": "0030_powerful_doomsday",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797066210865,
+      "tag": "0031_demonic_puppet_master",
+      "breakpoints": true
     }
   ]
 }

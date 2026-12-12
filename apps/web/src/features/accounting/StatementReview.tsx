@@ -91,10 +91,10 @@ function MatchForm({ data, line, decide }: { data: Reconciliation; line: Reviewe
   );
 }
 
-function ReviewPanel({ data, decide }: { data: Reconciliation; decide: Decide }) {
+function ReviewPanel({ data, decide, initialLine }: { data: Reconciliation; decide: Decide; initialLine?: string }) {
   const { statement, ledger, lines, history, matches } = data;
   const { currency, status } = statement;
-  const [selected, select] = useState('');
+  const [selected, select] = useState(initialLine ?? '');
   const line = lines.find(item => item.id === selected) ?? lines.find(item => item.remainingMinor || item.exception) ?? lines[0]!;
   const money = (value: number) => formatMoney(value, currency);
   const last = history.at(-1);
@@ -223,7 +223,17 @@ function ReviewPanel({ data, decide }: { data: Reconciliation; decide: Decide })
   );
 }
 
-export function StatementReview({ id, close }: { id: string; close: () => void }) {
+export function StatementReview({
+  id,
+  close,
+  initialLine,
+  closeLabel = 'All statements',
+}: {
+  id: string;
+  close: () => void;
+  initialLine?: string;
+  closeLabel?: string;
+}) {
   const client = useQueryClient();
   const key = ['accounting', 'statement', id];
   const url = '/api/v1/accounting/statements/' + id;
@@ -240,7 +250,7 @@ export function StatementReview({ id, close }: { id: string; close: () => void }
     <section className="accounting-editor col statement-review">
       <div className="accounting-actions">
         <button className="btn btn-secondary" disabled={save.isPending} onClick={close}>
-          All statements
+          {closeLabel}
         </button>
         <button
           className="btn btn-secondary"
@@ -258,7 +268,7 @@ export function StatementReview({ id, close }: { id: string; close: () => void }
       {(detail.error || save.error) && <p role="alert">{(detail.error ?? save.error)?.message}</p>}
       {detail.data && (
         <fieldset className="statement-fields" disabled={save.isPending || detail.isFetching}>
-          <ReviewPanel key={detail.data.statement.version} data={detail.data} decide={action => save.mutate(action)} />
+          <ReviewPanel initialLine={initialLine} key={detail.data.statement.version} data={detail.data} decide={action => save.mutate(action)} />
         </fieldset>
       )}
     </section>

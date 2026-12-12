@@ -2,8 +2,11 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { accountingEvents, and, isNull, workspaces, eq, type DbClient } from '@crm-studio/db';
 import { Hono } from 'hono';
 import { z } from 'zod';
+import type { SettlementService } from '../services/settlements.js';
 import type { BankStatementService } from '../services/bank-statements.js';
 import {
+  settlementInputSchema,
+  settlementCommitSchema,
   statementImportSchema,
   statementPresetSchema,
   statementCommitSchema,
@@ -29,7 +32,13 @@ function csvCell(value: string | number | null | undefined) {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
-export function createAccountingRoutes(authService: AuthService, accounting: AccountingService, platform: PlatformStore, statements: BankStatementService) {
+export function createAccountingRoutes(
+  authService: AuthService,
+  accounting: AccountingService,
+  platform: PlatformStore,
+  statements: BankStatementService,
+  settlements: SettlementService,
+) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('/accounting/*', createRequireAuth(authService));
 
@@ -47,6 +56,33 @@ export function createAccountingRoutes(authService: AuthService, accounting: Acc
   const post = requirePermission('accounting:post');
 
   const reconcile = requirePermission('accounting:reconcile');
+  const payments = requirePermission('payments:read');
+  router.get('/accounting/settlements', read, reconcile, payments, async c => {
+    const page = z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(100000)
+      .parse(c.req.query('page') ?? 1);
+    return c.json({ settlements: await settlements.list(c.get('auth').workspace.id, page) });
+  });
+  router.post('/accounting/settlements/preview', read, reconcile, payments, async c =>
+    c.json(await settlements.preview(c.get('auth').workspace.id, settlementInputSchema.parse(await c.req.json()))),
+  );
+  router.post('/accounting/settlements', read, reconcile, payments, async c => {
+    const { workspace, user } = c.get('auth');
+    return c.json(await settlements.commit(workspace.id, c.get('apiKey')?.id ?? user.id, settlementCommitSchema.parse(await c.req.json())));
+  });
+  router.get('/accounting/settlements/totals', read, reconcile, payments, async c => c.json({ totals: await settlements.totals(c.get('auth').workspace.id) }));
+  router.get('/accounting/settlements/:id', read, reconcile, payments, async c =>
+    c.json(await settlements.detail(c.get('auth').workspace.id, uuid.parse(c.req.param('id')))),
+  );
+  router.post('/accounting/settlements/:id/void', read, reconcile, payments, async c => {
+    const { workspace, user } = c.get('auth');
+    const { reason } = z.object({ reason: z.string().trim().min(1).max(500) }).parse(await c.req.json());
+    await settlements.void(workspace.id, uuid.parse(c.req.param('id')), c.get('apiKey')?.id ?? user.id, reason);
+    return c.json({ ok: true });
+  });
   router.get('/accounting/statements', read, reconcile, async c => {
     const page = z.coerce
       .number()

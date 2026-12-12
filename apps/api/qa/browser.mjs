@@ -1,5 +1,6 @@
 // Exercise the built application with a new in-memory API and synthetic identities per run.
 import assert from 'node:assert/strict';
+import { paystackReport, flutterwaveReport, paystackPages, flutterwavePages } from './settlement-fixture.mjs';
 import { walletWorkbook } from './statement-fixture.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -214,7 +215,7 @@ try {
     memo: 'QA-1',
     lines: [
       { accountId: bankAccount.id, debitMinor: 25000 },
-      { accountId: accounts.find(account => account.systemKey === 'cash').id, creditMinor: 25000 },
+      { accountId: accounts.find(account => account.systemKey === 'clearing').id, creditMinor: 25000 },
     ],
   });
   await request(context, 'accounting/journals/' + journal.id + '/post', {});
@@ -247,12 +248,65 @@ try {
   step = 'manual bank reconciliation';
   const fitsMobile = () => page.locator('.accounting-page').evaluate(el => el.scrollWidth <= el.clientWidth + 1);
   assert.ok(await fitsMobile(), 'Statement list should fit a mobile screen');
-  await button('Review').click();
+  step = 'payout preview, save, reload and bank suggestion';
+  await button('Settlements').click();
+  const uploadPayout = async report => {
+    await page.getByLabel('Settlement JSON').setInputFiles({ name: 'payout.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(report)) });
+    await button('Preview payout').press('Enter');
+  };
+  await button('Import payout').click();
+  const badReport = paystackReport();
+  badReport.settlement.effective_amount = 123;
+  await uploadPayout(badReport);
+  await page.getByText(/Calculated net differs/).waitFor();
+  assert.equal(await button('Save for review').count(), 0);
+  await uploadPayout(paystackReport());
+  await page.getByText('2 movements need review').waitFor();
+  assert.ok(await fitsMobile(), 'Payout preview should fit a mobile screen');
+  await button('Save for review').click();
+  const suggestion = page.getByRole('button', { name: /Review bank line/ });
+  await suggestion.waitFor();
+  await page.reload();
+  await suggestion.click();
+  step = 'confirm bank match from settlement';
   await button('Confirm match').click();
   await button('Sign off reconciliation').waitFor();
   assert.ok(await fitsMobile(), 'Review should fit a mobile screen');
   await button('Sign off reconciliation').click();
   await page.getByText(/Signed off by/).waitFor();
+  await button('Back to payout').click();
+  await button('Recheck links').click();
+  await page.getByText(/No available exact bank line/).waitFor();
+  await button('All payouts').click();
+  await page.getByText('Active payouts by currency').waitFor();
+  assert.ok(await fitsMobile(), 'Payout totals should fit a mobile screen');
+  await button('Import payout').click();
+  step = 'native Paystack response pages and duplicate recognition';
+  const file = (payload, i = 0) => ({ name: 'page-' + i + '.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(payload)) });
+  const native = paystackPages();
+  await page.getByRole('combobox', { name: 'Paystack files' }).selectOption('separate');
+  await page.getByLabel('Payout ID').fill('501');
+  await page.getByLabel('Settlement list JSON').setInputFiles(file(native.summary));
+  await page.getByLabel('Transaction pages', { exact: true }).setInputFiles(file(native.pages[0]));
+  await button('Preview payout').click();
+  await page.getByText(/Select every Paystack transactions page/).waitFor();
+  await page.getByLabel('Transaction pages', { exact: true }).setInputFiles(native.pages.reverse().map(file));
+  await button('Preview payout').click();
+  await button('Open saved payout').waitFor();
+  assert.ok(await fitsMobile(), 'Multi-file preview should fit a mobile screen');
+  step = 'Flutterwave detail pages and date warning';
+  await page.getByRole('combobox', { name: 'Gateway' }).selectOption('flutterwave');
+  await uploadPayout(flutterwaveReport());
+  await page.getByText('Flutterwave · 502').waitFor();
+  await page.getByLabel('Settlement JSON').setInputFiles(flutterwavePages().map(file));
+  await button('Preview payout').click();
+  await page.getByText(/provider supplied only a due date/).waitFor();
+  await button('Save for review').click();
+  await page.getByText(/Bank suggestions require a confirmed processing date/).waitFor();
+  await button('All payouts').click();
+  await page.getByText('Due 2026-01-12').waitFor();
+  await page.getByRole('row').filter({ hasText: 'Flutterwave' }).filter({ hasText: 'USD' }).first().waitFor();
+  await button('Bank reconciliation').click();
   await page.reload();
   await button('Review').click();
   await page.getByText(/Signed off by/).waitFor();
@@ -328,7 +382,8 @@ try {
   const { temporaryPassword } = await request(context, 'members/invite', { email, name: 'Example Staff', roleId: roles.find(r => r.key === 'member').id });
   const staff = await browser.newContext({ baseURL });
   await request(staff, 'auth/login', { email, password: temporaryPassword });
-  for (const path of ['backups', 'system/health', 'accounting/statements']) assert.equal((await staff.request.get('/api/v1/' + path)).status(), 403);
+  for (const path of ['backups', 'system/health', 'accounting/statements', 'accounting/settlements'])
+    assert.equal((await staff.request.get('/api/v1/' + path)).status(), 403);
   assert.equal((await staff.request.post('/api/v1/backups/run', { data: { retryLastRunAt: new Date().toISOString() } })).status(), 403);
   const staffPage = await staff.newPage();
   await staffPage.goto('/settings/backup');
