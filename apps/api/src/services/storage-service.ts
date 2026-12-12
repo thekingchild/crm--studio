@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
@@ -79,8 +80,8 @@ export class LocalStorageService implements StorageService {
       const target = this.resolveSafePath(key);
       await fs.unlink(target);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
     }
   }
 
@@ -115,6 +116,8 @@ export interface S3StorageConfig {
   secretAccessKey?: string;
   publicBaseUrl?: string;
   forcePathStyle?: boolean;
+  maxReadBytes?: number;
+  operationTimeoutMs?: number;
 }
 
 /**
@@ -148,6 +151,10 @@ export class S3StorageService implements StorageService {
       });
   }
 
+  private options() {
+    return this.cfg.operationTimeoutMs ? { abortSignal: AbortSignal.timeout(this.cfg.operationTimeoutMs) } : undefined;
+  }
+
   async putObject(key: string, bytes: Uint8Array, contentType = 'application/octet-stream'): Promise<StoredObjectMeta> {
     const cleanKey = sanitizeStorageKey(key);
     await this.client.send(
@@ -157,6 +164,7 @@ export class S3StorageService implements StorageService {
         Body: bytes,
         ContentType: contentType,
       }),
+      this.options(),
     );
     const publicUrl = this.cfg.publicBaseUrl ? `${this.cfg.publicBaseUrl.replace(/\/+$/, '')}/${cleanKey}` : null;
     return {
@@ -175,8 +183,19 @@ export class S3StorageService implements StorageService {
           Bucket: this.cfg.bucket,
           Key: cleanKey,
         }),
+        this.options(),
       );
       if (!res.Body) return null;
+      if (this.cfg.maxReadBytes) {
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        for await (const chunk of res.Body as AsyncIterable<Uint8Array>) {
+          size += chunk.byteLength;
+          if (size > this.cfg.maxReadBytes) throw new Error('Backup archive exceeds the download limit');
+          chunks.push(chunk);
+        }
+        return new Uint8Array(Buffer.concat(chunks, size));
+      }
       if (typeof res.Body.transformToByteArray === 'function') {
         return await res.Body.transformToByteArray();
       }
@@ -201,6 +220,7 @@ export class S3StorageService implements StorageService {
           Bucket: this.cfg.bucket,
           Key: cleanKey,
         }),
+        this.options(),
       );
       return true;
     } catch (err) {
@@ -264,4 +284,42 @@ export function createStorageService(env: Env): StorageService {
     });
   }
   return new LocalStorageService(env.STORAGE_LOCAL_DIR);
+}
+
+export function createBackupStorage(env: Env, defaultStorage: StorageService) {
+  const local = defaultStorage.driver === 'local' ? defaultStorage : new LocalStorageService(env.STORAGE_LOCAL_DIR);
+  if (!env.BACKUP_S3_BUCKET) return { local };
+  const endpoint = env.BACKUP_S3_ENDPOINT ? new URL(env.BACKUP_S3_ENDPOINT) : undefined;
+  if (
+    endpoint &&
+    ((endpoint.protocol !== 'https:' && !(env.BACKUP_S3_ALLOW_HTTP && endpoint.protocol === 'http:')) ||
+      endpoint.username ||
+      endpoint.password ||
+      endpoint.search ||
+      endpoint.hash ||
+      endpoint.pathname !== '/')
+  ) {
+    throw new Error('Invalid deployment backup S3 endpoint');
+  }
+  if (Boolean(env.BACKUP_S3_ACCESS_KEY_ID) !== Boolean(env.BACKUP_S3_SECRET_ACCESS_KEY)) {
+    throw new Error('Backup S3 access key and secret must be configured together');
+  }
+  return {
+    local,
+    s3: new S3StorageService({
+      bucket: env.BACKUP_S3_BUCKET,
+      endpoint: endpoint?.origin,
+      region: env.BACKUP_S3_REGION,
+      forcePathStyle: env.BACKUP_S3_FORCE_PATH_STYLE,
+      accessKeyId: env.BACKUP_S3_ACCESS_KEY_ID,
+      secretAccessKey: env.BACKUP_S3_SECRET_ACCESS_KEY,
+      maxReadBytes: 100 * 1024 * 1024,
+      operationTimeoutMs: 90_000,
+    }),
+    prefix: env.BACKUP_S3_PREFIX,
+    identity: createHash('sha256')
+      .update(JSON.stringify([endpoint?.origin ?? 'aws', env.BACKUP_S3_BUCKET, env.BACKUP_S3_PREFIX]))
+      .digest('hex')
+      .slice(0, 24),
+  };
 }

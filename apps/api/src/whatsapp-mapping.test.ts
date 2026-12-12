@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
+import { MemoryCrmStore } from './services/crm-store.js';
+import { MemoryPmStore } from './services/pm-store.js';
 import { EmailTransportRegistry } from './services/email-providers.js';
 import { NotificationService } from './services/notification-service.js';
 import { MemoryNotificationStore } from './services/notification-store.js';
@@ -37,6 +39,7 @@ describe('WhatsApp event template mapping', () => {
   it('loads the exact account template, renders a sample, saves the mapping, and sends the same fields through normal dispatch', async () => {
     let metaStatus = 'APPROVED';
     const sent: Record<string, unknown>[] = [];
+    const submitted = new Map<string, Record<string, unknown>>();
     const meta = vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(String(input));
       expect(url.origin).toBe('https://graph.facebook.com');
@@ -45,12 +48,21 @@ describe('WhatsApp event template mapping', () => {
         return Response.json({ messages: [{ id: 'wamid.mapping' }] });
       }
       expect(url.pathname).toBe('/v21.0/998877/message_templates');
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        const id = String(700000 + submitted.size);
+        submitted.set(String(body.name), { ...body, id, status: 'PENDING' });
+        return Response.json({ id, status: 'PENDING', category: body.category });
+      }
+      const known = submitted.get(url.searchParams.get('name') ?? '');
+      if (known) return Response.json({ data: [known] });
       return Response.json({ data: [{ ...sample, status: metaStatus }] });
     });
     const store = new MemoryNotificationStore();
     const env = loadEnv({ NODE_ENV: 'test', APP_URL: appUrl, ENCRYPTION_KEY: 'whatsapp-mapping-fixture-key-secret' });
-    const notification = new NotificationService(store, env, new EmailTransportRegistry(), new MetaWhatsAppProvider(meta));
-    const app = createApp({ env, notificationStore: store, notificationService: notification });
+    const crmStore = new MemoryCrmStore(new MemoryPmStore(), env.ENCRYPTION_KEY);
+    const notification = new NotificationService(store, env, new EmailTransportRegistry(), new MetaWhatsAppProvider(meta), { crmStore });
+    const app = createApp({ env, crmStore, notificationStore: store, notificationService: notification });
     const setup = await app.request('/api/v1/auth/setup', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -66,6 +78,26 @@ describe('WhatsApp event template mapping', () => {
     expect(setup.status).toBe(201);
     const { workspace } = (await setup.json()) as { workspace: { id: string } };
     const headers = { 'content-type': 'application/json', cookie: setup.headers.get('set-cookie')!.split(';')[0]! };
+    const createCustomer = await app.request('/api/v1/customers', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ companyName: 'Template test customer' }),
+    });
+    const { customer } = (await createCustomer.json()) as { customer: { id: string } };
+    for (const number of ['+15550101235', '+15550101236', '+15550101237', '+15550101238']) {
+      const contact = await app.request(`/api/v1/customers/${customer.id}/contacts`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          firstName: 'Example',
+          lastName: 'Client',
+          email: `${number.slice(1)}@example.test`,
+          whatsappPhone: number,
+          whatsappConsentRecorded: true,
+        }),
+      });
+      expect(contact.status).toBe(201);
+    }
     const savedConfig = await app.request('/api/v1/notifications/whatsapp-config', {
       method: 'PUT',
       headers,
@@ -75,6 +107,26 @@ describe('WhatsApp event template mapping', () => {
     expect((await app.request('/api/v1/notifications/whatsapp-templates')).status).toBe(401);
     const catalog = await app.request('/api/v1/notifications/whatsapp-templates', { headers });
     expect(await catalog.json()).toMatchObject({ templates: [{ name: sample.name, status: 'APPROVED' }], next: null });
+
+    const createDefaults = (wabaId: string) =>
+      app.request('/api/v1/notifications/whatsapp-templates/document-defaults', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ wabaId, confirm: true }),
+      });
+    expect((await createDefaults('111111')).status).toBe(400);
+    expect(await (await createDefaults('998877')).json()).toMatchObject({
+      results: ['crm_proposal_sent', 'crm_contract_sent', 'crm_estimate_sent'].map(name => ({ name, status: 'PENDING', existing: false })),
+    });
+    expect(submitted.get('crm_proposal_sent')).toMatchObject({
+      language: 'en_US',
+      category: 'UTILITY',
+      components: [{ type: 'BODY' }, { type: 'BUTTONS', buttons: [{ url: `${appUrl}/p/proposal/{{1}}` }] }],
+    });
+    expect(await (await createDefaults('998877')).json()).toMatchObject({
+      results: expect.arrayContaining([{ name: 'crm_proposal_sent', status: 'PENDING', existing: true }]),
+    });
+    expect(submitted.size).toBe(3);
 
     const eventType = 'invoice.sent';
     const preview = await app.request('/api/v1/notifications/whatsapp-templates/preview', {
@@ -99,9 +151,11 @@ describe('WhatsApp event template mapping', () => {
     expect((await saveTemplate({ ...mapping, fields: { 'body:contact': 'contact_name' } })).status).toBe(400);
     expect((await saveTemplate({ ...mapping, fields: { ...mapping.fields, 'body:deadline': 'reply_body' } })).status).toBe(400);
     expect((await saveTemplate({ ...mapping, templateId: '654321' })).status).toBe(400);
-    expect((await saveTemplate(mapping)).status).toBe(200);
+    expect((await saveTemplate({ ...mapping, buttons: { '0': { source: 'public_url', urlPrefix: `${appUrl}/p/invoice/` } } })).status).toBe(400);
+    const explicit = { ...mapping, buttons: { '1': { source: 'public_url', urlPrefix: `${appUrl}/p/invoice/` } } };
+    expect((await saveTemplate(explicit)).status).toBe(200);
     const stored = await store.getTemplate(workspace.id, eventType, 'whatsapp');
-    expect(stored?.whatsappMapping).toEqual(mapping);
+    expect(stored?.whatsappMapping).toEqual(explicit);
     expect((await store.getTemplate(workspace.id, 'ticket.created', 'whatsapp'))?.isActive).toBe(false);
 
     const test = await app.request('/api/v1/notifications/whatsapp-templates/test', {
@@ -131,12 +185,15 @@ describe('WhatsApp event template mapping', () => {
     const dispatch = (recipientPhone: string, publicUrl: string, dueDate?: string) =>
       notification.dispatch({
         workspaceId: workspace.id,
+        customerId: customer.id,
         eventType,
         channels: ['whatsapp'],
         recipientPhone,
         publicUrl,
         variables: { contact_name: 'Example Client', document_number: 'INV-2026-001', due_date: dueDate, public_url: publicUrl },
       });
+    const [withoutConsent] = await dispatch('+15550101240', `${appUrl}/p/invoice/customer-token`, '2026-12-31');
+    expect(withoutConsent).toMatchObject({ status: 'skipped', errorMessage: expect.stringContaining('consent') });
     const [send] = await dispatch('+15550101235', `${appUrl}/p/invoice/customer-token`, '2026-12-31');
     expect(send).toMatchObject({ status: 'sent', providerMessageId: 'wamid.mapping', bodyPreview: 'Hi Example Client, your invoice is due on 2026-12-31.' });
     expect(sent[1]).toMatchObject({

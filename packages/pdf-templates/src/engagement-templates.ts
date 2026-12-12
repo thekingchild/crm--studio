@@ -310,6 +310,7 @@ export function renderProposalHtml(input: PdfProposalRenderInput): string {
 
       if (block.type === 'image_gallery') {
         const imgs = block.images
+          .filter(img => isSafePdfImageSrc(img.url))
           .map(
             img => `<figure class="gal-item">
               <img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.caption)}" />

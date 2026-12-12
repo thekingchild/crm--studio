@@ -1,0 +1,1 @@
+ALTER TABLE "payment_gateway_configs" ADD COLUMN "owner_confirmed" boolean DEFAULT false NOT NULL;

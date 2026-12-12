@@ -29,6 +29,7 @@ import {
   type LogRetentionCategory,
   type LogRetentionPolicyDto,
 } from '@crm-studio/shared';
+import { PRIVATE_AUTH_EMAIL_EVENTS } from './notification-store.js';
 import type { PlatformStore } from './platform-store.js';
 
 export interface ActivityLogListItem {
@@ -740,7 +741,13 @@ export class DrizzleLogRetentionService implements LogRetentionService {
           recipient: notificationDeliveryLogs.recipient,
           subject: notificationDeliveryLogs.subject,
           status: notificationDeliveryLogs.status,
-          errorMessage: notificationDeliveryLogs.errorMessage,
+          errorMessage: sql<string | null>`case
+            when ${notificationDeliveryLogs.eventType} in (${sql.join(
+              [...PRIVATE_AUTH_EMAIL_EVENTS].map(event => sql`${event}`),
+              sql`, `,
+            )})
+              and ${notificationDeliveryLogs.errorMessage} is not null then 'Authentication email delivery failed.'
+            else ${notificationDeliveryLogs.errorMessage} end`,
           createdAt: notificationDeliveryLogs.createdAt,
         })
         .from(notificationDeliveryLogs)

@@ -65,12 +65,20 @@ export interface ParsedWhatsAppStatusEvent {
   errorMessage?: string;
 }
 
+export interface WhatsAppDocumentTemplateInput {
+  name: string;
+  language: string;
+  category: 'UTILITY';
+  components: Array<Record<string, unknown>>;
+}
+
 export interface WhatsAppProviderAdapter {
   checkConnection(config: DecryptedWhatsappConfig): Promise<WhatsappConnectionCheckDto>;
   listTemplates(
     config: DecryptedWhatsappConfig,
     options?: { after?: string; name?: string },
   ): Promise<{ templates: WhatsappCatalogTemplate[]; next: string | null }>;
+  createTemplate?(config: DecryptedWhatsappConfig, input: WhatsAppDocumentTemplateInput): Promise<{ id: string; status: string; category: string }>;
   send(config: DecryptedWhatsappConfig, req: WhatsAppSendRequest): Promise<WhatsAppSendResult>;
   verifyWebhookSignature(rawBody: string, signatureHeader: string | undefined, appSecret: string): boolean;
   parseStatusWebhook(payload: unknown): ParsedWhatsAppStatusEvent[];
@@ -110,6 +118,31 @@ export class MetaWhatsAppProvider implements WhatsAppProviderAdapter {
       templates: result.data.map(decodeWhatsAppTemplate).filter((row): row is WhatsappCatalogTemplate => row !== null),
       next: result.paging?.next ? (result.paging.cursors?.after ?? null) : null,
     };
+  }
+
+  async createTemplate(config: DecryptedWhatsappConfig, input: WhatsAppDocumentTemplateInput) {
+    if (!config.accessToken || !whatsappMetaIdPattern.test(config.wabaId) || !whatsappGraphVersionPattern.test(config.apiVersion)) {
+      throw new WhatsAppTemplateError('Save a valid WhatsApp Business Account ID, Graph API version, and access token first.');
+    }
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`https://graph.facebook.com/${config.apiVersion}/${config.wabaId}/message_templates`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${config.accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      throw new WhatsAppTemplateError('Meta did not confirm template creation. Refresh the catalog before retrying.');
+    }
+    const body = (await response.json().catch(() => null)) as { id?: string; status?: string; category?: string } | null;
+    if (!response.ok || !body?.id || !whatsappMetaIdPattern.test(body.id)) {
+      throw new WhatsAppTemplateError(
+        `Meta did not create the template (HTTP ${response.status}). Check template management permissions and WhatsApp Manager.`,
+      );
+    }
+    return { id: body.id, status: body.status ?? 'PENDING', category: body.category ?? 'UTILITY' };
   }
 
   async checkConnection(config: DecryptedWhatsappConfig): Promise<WhatsappConnectionCheckDto> {

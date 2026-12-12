@@ -1,3 +1,4 @@
+import { billableExpensePrice } from './billing-helpers.js';
 import { randomUUID } from 'node:crypto';
 import {
   DOCUMENT_TYPES,
@@ -88,6 +89,26 @@ export class MemoryBillingStore implements BillingStore {
     private readonly pmStore: PmStore,
   ) {}
 
+  capturePaymentBatchState() {
+    return {
+      numbering: this.numbering,
+      issuedNumbers: this.issuedNumbers,
+      branding: this.branding,
+      taxes: this.taxes,
+      currencies: this.currencies,
+      invoicesList: this.invoicesList,
+      creditNotesList: this.creditNotesList,
+    };
+  }
+
+  cloneForPaymentBatch() {
+    return Object.assign(new MemoryBillingStore(this.crmStore, this.pmStore), this, structuredClone(this.capturePaymentBatchState()));
+  }
+
+  commitPaymentBatch(staged: MemoryBillingStore) {
+    Object.assign(this, staged.capturePaymentBatchState());
+  }
+
   setOfflineMethodsProvider(fn: (workspaceId: string, currency: string) => Promise<OfflinePaymentMethodDto[]>): void {
     this.offlineMethodsProvider = fn;
   }
@@ -166,7 +187,8 @@ export class MemoryBillingStore implements BillingStore {
     if (explicitRate && explicitRate > 0) return explicitRate;
     const list = await this.ensureCurrencyDefaults(workspaceId);
     const match = list.find(c => c.code === currencyCode.toUpperCase());
-    return match?.exchangeRateMicros ?? 1_000_000;
+    if (!match || match.exchangeRateMicros <= 0) throw new BillingError(400, 'EXCHANGE_RATE_REQUIRED', 'Configure an exchange rate for this currency.');
+    return match.exchangeRateMicros;
   }
 
   private async resolveCustomerNameMap(workspaceId: string): Promise<Map<string, string>> {
@@ -527,14 +549,21 @@ export class MemoryBillingStore implements BillingStore {
     }
 
     if (input.importExpenseIds?.length) {
+      const ids = new Set(input.importExpenseIds);
+      const eligible = (await this.crmStore.listExpenses(workspaceId, { customerId: input.customerId })).filter(
+        exp =>
+          ids.has(exp.id) && exp.isBillable && !exp.billedInvoiceId && exp.currency === currency && (exp.status === 'approved' || exp.status === 'reimbursed'),
+      );
+      if (eligible.length !== ids.size)
+        throw new BillingError(409, 'INVALID_BILLABLE_EXPENSE', 'Choose approved, unbilled expenses for this customer and currency');
       const billedExpenses = await this.crmStore.markExpensesBilled(workspaceId, input.importExpenseIds, invoiceId);
       for (const exp of billedExpenses) {
         combinedItems.push({
           name: exp.title,
-          description: exp.notes || `Billable expense (${exp.expenseDate})`,
+          description: `Billable expense (${exp.expenseDate})`,
           quantity: 1,
           unit: 'expense',
-          unitPriceMinor: exp.amountMinor,
+          unitPriceMinor: billableExpensePrice(exp.amountMinor, exp.markupBps),
           discountBps: 0,
           taxRateIds: [],
           isOptional: false,
@@ -623,9 +652,18 @@ export class MemoryBillingStore implements BillingStore {
     if (!found) return null;
     if (found.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Voided invoices cannot be edited');
 
+    const version = found.pdfVersion;
     const taxes = await this.ensureTaxDefaults(workspaceId);
     const nextCurrency = patch.currency ? patch.currency.toUpperCase() : found.currency;
-    const nextRate = patch.exchangeRateMicros ?? (patch.currency ? await this.getExchangeRate(workspaceId, nextCurrency) : found.exchangeRateMicros);
+    const nextRate =
+      patch.exchangeRateMicros ?? (nextCurrency !== found.currency ? await this.getExchangeRate(workspaceId, nextCurrency) : found.exchangeRateMicros);
+
+    if (
+      found.status !== 'draft' &&
+      (nextCurrency !== found.currency || nextRate !== found.exchangeRateMicros || (patch.issueDate && patch.issueDate !== found.issueDate))
+    ) {
+      throw new BillingError(409, 'INVOICE_TERMS_POSTED', 'Currency, exchange rate and issue date are fixed after invoice issuance');
+    }
 
     const itemsInput: DocumentLineItemInput[] = patch.items
       ? patch.items
@@ -655,12 +693,30 @@ export class MemoryBillingStore implements BillingStore {
       idGenerator: () => randomUUID(),
     });
 
-    const balanceDueMinor = Math.max(0, totals.totalMinor - found.amountPaidMinor - found.creditsAppliedMinor);
+    if (found.pdfVersion !== version) throw new BillingError(409, 'INVOICE_CHANGED', 'Invoice changed during this operation. Refresh it and retry.');
+    const balanceDueMinor = totals.totalMinor - found.amountPaidMinor - found.creditsAppliedMinor;
+    if (balanceDueMinor < 0)
+      throw new BillingError(409, 'INVOICE_TOTAL_BELOW_SETTLEMENT', 'Invoice total cannot be less than its recorded payments and credits.');
+    const dueDate = patch.dueDate ?? found.dueDate;
+    const status =
+      found.status === 'draft'
+        ? 'draft'
+        : balanceDueMinor === 0
+          ? 'paid'
+          : found.amountPaidMinor > 0 || found.creditsAppliedMinor > 0
+            ? 'partially_paid'
+            : dueDate < todayIso()
+              ? 'overdue'
+              : found.status === 'viewed'
+                ? 'viewed'
+                : 'sent';
 
     Object.assign(found, {
       projectId: patch.projectId !== undefined ? patch.projectId : found.projectId,
       issueDate: patch.issueDate ?? found.issueDate,
-      dueDate: patch.dueDate ?? found.dueDate,
+      dueDate,
+      status,
+      paidAt: status === 'paid' ? (found.paidAt ?? new Date().toISOString()) : null,
       currency: nextCurrency,
       exchangeRateMicros: nextRate,
       discountType: patch.discountType ?? found.discountType,
@@ -869,7 +925,7 @@ export class MemoryBillingStore implements BillingStore {
       });
 
     const unbilledExp = custExpenses
-      .filter(exp => exp.isBillable && !exp.billedInvoiceId && exp.status !== 'rejected')
+      .filter(exp => exp.isBillable && !exp.billedInvoiceId && (exp.status === 'approved' || exp.status === 'reimbursed'))
       .map(exp => ({
         id: exp.id,
         projectId: exp.projectId,
@@ -878,7 +934,7 @@ export class MemoryBillingStore implements BillingStore {
         notes: exp.notes,
         expenseDate: exp.expenseDate,
         amountMinor: exp.amountMinor,
-        billableAmountMinor: exp.amountMinor,
+        billableAmountMinor: billableExpensePrice(exp.amountMinor, exp.markupBps),
         markupPct: Math.round((exp.markupBps ?? 0) / 100),
         currency: exp.currency || boot.workspace.defaultCurrency,
       }));
@@ -1471,6 +1527,7 @@ export class MemoryBillingStore implements BillingStore {
       customerId: customer.id,
       customerName: customer.companyName,
       sourceInvoiceId: input.sourceInvoiceId ?? null,
+      fundingAccount: input.fundingAccount ?? null,
       creditNoteNumber,
       publicToken: generateOpaqueToken(24),
       status: input.status ?? 'open',
@@ -1510,13 +1567,24 @@ export class MemoryBillingStore implements BillingStore {
   async updateCreditNote(workspaceId: string, creditNoteId: string, _actorId: string | null, input: UpdateCreditNoteInput): Promise<CreditNoteDto | null> {
     const cn = this.creditNotesList.find(c => c.id === creditNoteId && c.workspaceId === workspaceId);
     if (!cn) return null;
+    if (cn.fundingAccount) throw new BillingError(409, 'FUNDED_CREDIT_FIXED', 'A credit funded by a payment can only be allocated or refunded.');
     if (cn.creditsAppliedMinor > 0 || cn.refundedMinor > 0 || cn.status === 'void' || cn.status === 'closed') {
       throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot edit a credit note that is void, closed, or already has allocations/refunds');
     }
+    if (cn.status === 'open' && input.status === 'draft') {
+      throw new BillingError(409, 'CREDIT_NOTE_ALREADY_ISSUED', 'An issued credit note cannot return to draft.');
+    }
+    const version = cn.pdfVersion;
     const taxes = await this.ensureTaxDefaults(workspaceId);
     const currency = (input.currency || cn.currency).toUpperCase();
     const exchangeRateMicros =
       input.exchangeRateMicros ?? (currency === cn.currency ? cn.exchangeRateMicros : await this.getExchangeRate(workspaceId, currency));
+    if (
+      cn.status !== 'draft' &&
+      (currency !== cn.currency || exchangeRateMicros !== cn.exchangeRateMicros || (input.issueDate && input.issueDate !== cn.issueDate))
+    ) {
+      throw new BillingError(409, 'CREDIT_TERMS_POSTED', 'Currency, exchange rate and issue date are fixed after credit note issuance');
+    }
     const rawItems: DocumentLineItemInput[] =
       input.items ??
       cn.items.map(it => ({
@@ -1541,6 +1609,7 @@ export class MemoryBillingStore implements BillingStore {
       adjustmentMinor: input.adjustmentMinor ?? cn.adjustmentMinor,
       idGenerator: () => randomUUID(),
     });
+    if (cn.pdfVersion !== version) throw new BillingError(409, 'CREDIT_NOTE_CHANGED', 'Credit note changed during this operation. Refresh it and retry.');
     const now = new Date().toISOString();
     cn.issueDate = input.issueDate ?? cn.issueDate;
     cn.currency = currency;
@@ -1569,6 +1638,7 @@ export class MemoryBillingStore implements BillingStore {
   async voidCreditNote(workspaceId: string, creditNoteId: string, _actorId: string | null): Promise<CreditNoteDto | null> {
     const found = this.creditNotesList.find(c => c.id === creditNoteId && c.workspaceId === workspaceId);
     if (!found) return null;
+    if (found.fundingAccount) throw new BillingError(409, 'FUNDED_CREDIT_FIXED', 'A credit funded by a payment can only be allocated or refunded.');
     if (found.creditsAppliedMinor > 0 || found.refundedMinor > 0) {
       throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot void a credit note that has allocations or refunds');
     }
@@ -1583,17 +1653,17 @@ export class MemoryBillingStore implements BillingStore {
     workspaceId: string,
     creditNoteId: string,
     _actorId: string | null,
-    input: { invoiceId: string; amountMinor: number; notes?: string },
+    input: { invoiceId: string; amountMinor: number; notes?: string; historicalImport?: boolean },
   ): Promise<{ creditNote: CreditNoteDto; invoice: InvoiceDto; allocation: CreditAllocationDto }> {
     const cn = this.creditNotesList.find(c => c.id === creditNoteId && c.workspaceId === workspaceId);
     if (!cn) throw new BillingError(404, 'CREDIT_NOTE_NOT_FOUND', 'Credit note not found');
     const inv = this.invoicesList.find(i => i.id === input.invoiceId && i.workspaceId === workspaceId);
     if (!inv) throw new BillingError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
 
-    if (cn.status === 'void' || cn.status === 'closed') {
+    if (cn.status === 'void' || cn.status === 'closed' || (!input.historicalImport && cn.status === 'draft')) {
       throw new BillingError(400, 'CREDIT_NOTE_UNAVAILABLE', 'Credit note has no available credit');
     }
-    if (inv.status === 'void' || inv.status === 'paid') {
+    if (inv.status === 'void' || inv.status === 'paid' || (!input.historicalImport && inv.status === 'draft')) {
       throw new BillingError(400, 'INVOICE_NOT_PAYABLE', 'Cannot apply credit to a paid or void invoice');
     }
     if (cn.customerId !== inv.customerId) {
@@ -1601,6 +1671,9 @@ export class MemoryBillingStore implements BillingStore {
     }
     if (cn.currency !== inv.currency) {
       throw new BillingError(400, 'CURRENCY_MISMATCH', 'Credit note and invoice currencies must match');
+    }
+    if (!input.historicalImport && cn.exchangeRateMicros !== inv.exchangeRateMicros) {
+      throw new BillingError(409, 'EXCHANGE_RATE_MISMATCH', 'The invoice and credit note have different booked exchange rates');
     }
     if (input.amountMinor <= 0 || input.amountMinor > cn.remainingMinor) {
       throw new BillingError(400, 'EXCEEDS_CREDIT_BALANCE', 'Allocation exceeds credit note remaining balance');
@@ -1657,7 +1730,7 @@ export class MemoryBillingStore implements BillingStore {
   ): Promise<{ creditNote: CreditNoteDto; refund: CreditRefundDto }> {
     const cn = this.creditNotesList.find(c => c.id === creditNoteId && c.workspaceId === workspaceId);
     if (!cn) throw new BillingError(404, 'CREDIT_NOTE_NOT_FOUND', 'Credit note not found');
-    if (cn.status === 'void' || cn.status === 'closed') {
+    if (cn.status === 'void' || cn.status === 'closed' || cn.status === 'draft') {
       throw new BillingError(400, 'CREDIT_NOTE_UNAVAILABLE', 'Credit note cannot be refunded');
     }
     if (input.amountMinor <= 0 || input.amountMinor > cn.remainingMinor) {
@@ -2099,7 +2172,10 @@ export class MemoryBillingStore implements BillingStore {
     if (found.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Cannot apply payment to void invoice');
 
     const now = new Date().toISOString();
-    const nextPaid = Math.max(0, found.amountPaidMinor + deltaAmountPaidMinor);
+    const nextPaid = found.amountPaidMinor + deltaAmountPaidMinor;
+    if (!Number.isSafeInteger(nextPaid) || nextPaid < 0 || (deltaAmountPaidMinor > 0 && deltaAmountPaidMinor > found.balanceDueMinor)) {
+      throw new BillingError(409, 'INVOICE_PAYMENT_AMOUNT_INVALID', 'Payment is outside the current invoice balance.');
+    }
     const nextBalance = Math.max(0, found.totalMinor - nextPaid - found.creditsAppliedMinor);
 
     found.amountPaidMinor = nextPaid;

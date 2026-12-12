@@ -84,10 +84,13 @@ export function createStaffPortalManagementRoutes(
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
 
-  router.put('/contacts/:id/portal', requirePermission('customers:write'), async c => {
+  router.put('/contacts/:id/portal', requirePermission('customers:impersonate'), async c => {
     const parsed = updateContactPortalAccessSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid portal access settings' }, 400);
     const auth = c.get('auth');
+    if (c.get('actorType') !== 'user') {
+      return c.json({ error: 'Portal identity settings require an interactive staff session.', code: 'FORBIDDEN' }, 403);
+    }
     try {
       const contact = await portalService.configureContactPortalAccess(auth.workspace.id, c.req.param('id'), parsed.data);
       return c.json({ contact });
@@ -99,7 +102,7 @@ export function createStaffPortalManagementRoutes(
   router.post('/contacts/:id/portal/magic-link', requirePermission('customers:write'), async c => {
     const auth = c.get('auth');
     try {
-      const result = await portalService.generateMagicLinkForContact(auth.workspace.id, c.req.param('id'), env.APP_URL);
+      const result = await portalService.sendMagicLinkToContact(auth.workspace.id, c.req.param('id'), env.APP_URL);
       return c.json(result, 201);
     } catch (err) {
       return handlePortalError(c, err);

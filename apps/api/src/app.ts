@@ -1,11 +1,14 @@
+import { isDeepStrictEqual } from 'node:util';
+import { createAccountingRoutes, createInternalAccountingRoutes } from './routes/accounting.js';
+import { AccountingService } from './services/accounting-service.js';
+import { DrizzleAccountingStore, MemoryAccountingStore } from './services/accounting-store.js';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
-import { logger } from 'hono/logger';
 import { Redis } from 'ioredis';
 import { checkDbHealth, createDb, type DbClient } from '@crm-studio/db';
 import { checkGotenbergHealth } from '@crm-studio/pdf-templates';
-import { APP_DESCRIPTION, APP_NAME, APP_VERSION } from '@crm-studio/shared';
+import { APP_DESCRIPTION, APP_NAME, APP_VERSION, parseQueueRedisUrl } from '@crm-studio/shared';
 import type { Env } from './config/env.js';
 import { createStructuredRequestLogger } from './lib/logger.js';
 import { createIdempotencyMiddleware, createRateLimitMiddleware } from './middleware/platform.js';
@@ -23,7 +26,7 @@ import { createFileRoutes, createPublicFileRoutes } from './routes/files.js';
 import { createHelpdeskRoutes, createHelpdeskWebhookRoutes, createPublicKbRoutes } from './routes/helpdesk.js';
 import { createInternalLogRetentionRoutes, createLogManagementRoutes } from './routes/logs.js';
 import { createMemberRoutes } from './routes/members.js';
-import { createMigrationRoutes, type MigrationQueueDispatcher } from './routes/migrations.js';
+import { createInternalMigrationRoutes, createMigrationRoutes, type MigrationQueueDispatcher } from './routes/migrations.js';
 import { createInternalNotificationRoutes, createNotificationRoutes, createNotificationWebhookRoutes } from './routes/notifications.js';
 import { createOpenApiRoutes } from './routes/openapi.js';
 import { createPaymentRoutes, createPaymentWebhookRoutes, createPublicPaymentRoutes } from './routes/payments.js';
@@ -55,7 +58,7 @@ import { NotificationService, type NotificationQueueDispatcher } from './service
 import { DrizzleNotificationStore, MemoryNotificationStore, type NotificationStore } from './services/notification-store.js';
 import { PaymentGatewayRegistry } from './services/payment-gateways.js';
 import { DrizzlePaymentRepository, MemoryPaymentRepository, type PaymentRepository } from './services/payment-repo.js';
-import { PaymentService } from './services/payment-service.js';
+import { PaymentError, PaymentService, type PaymentBatchTransaction } from './services/payment-service.js';
 import { PdfService, type PdfRendererFn } from './services/pdf-service.js';
 import {
   DrizzleMigrationRepository,
@@ -71,7 +74,7 @@ import { createBullMqDispatchers, type HelpdeskQueueDispatcher } from './service
 import { RealtimeEventBus } from './services/realtime-bus.js';
 import { ReportService } from './services/report-service.js';
 import { SecurityAccessService, type GoogleCodeExchangerFn, type GoogleIdTokenVerifierFn } from './services/security-access-service.js';
-import { createStorageService, type StorageService } from './services/storage-service.js';
+import { createBackupStorage, createStorageService, type StorageService } from './services/storage-service.js';
 import { WebhookDispatcher, type WebhookQueueDispatcher } from './services/webhook-dispatcher.js';
 import { MetaWhatsAppProvider, type WhatsAppProviderAdapter } from './services/whatsapp-provider.js';
 
@@ -145,8 +148,10 @@ async function checkRedisHealth(redis: Redis | undefined): Promise<{ ok: boolean
 }
 
 export function createRuntimeDeps(env: Env): AppDependencies {
+  const redisOptions = parseQueueRedisUrl(env.REDIS_URL);
   const { db, queryClient } = createDb(env.DATABASE_URL);
-  const redis = new Redis(env.REDIS_URL, {
+  const redis = new Redis({
+    ...redisOptions,
     maxRetriesPerRequest: 1,
     connectTimeout: 2500,
     enableOfflineQueue: false,
@@ -183,9 +188,6 @@ export function createApp(deps: AppDependencies) {
 
   app.use('*', createStructuredRequestLogger('crm-studio/api'));
   app.use('*', createSecurityHeadersMiddleware(deps.env));
-  if (process.env.LOG_FORMAT !== 'json' && deps.env.NODE_ENV !== 'production') {
-    app.use('*', logger());
-  }
   app.use(
     '*',
     cors({
@@ -214,6 +216,7 @@ export function createApp(deps: AppDependencies) {
   });
   app.use('/api/v1/*', async (c, next) => {
     const p = c.req.path;
+    if (p === '/api/v1/auth/internal/perfex/run') return next();
     if (p.startsWith('/api/v1/migrations/') || p.startsWith('/api/v1/backups') || p.startsWith('/api/v1/auth/setup/restore')) {
       return largeTransferLimit(c, next);
     }
@@ -356,7 +359,37 @@ export function createApp(deps: AppDependencies) {
   const pdfService = deps.pdfService ?? new PdfService(deps.env, deps.pdfRenderer, storageService);
   const paymentRepo = deps.paymentRepo ?? (deps.db ? new DrizzlePaymentRepository(deps.db) : new MemoryPaymentRepository());
   const paymentGateways = deps.paymentGateways ?? new PaymentGatewayRegistry();
-  const paymentService = deps.paymentService ?? new PaymentService(paymentRepo, billingStore, crmStore, deps.env, paymentGateways, pdfService, storageService);
+  const makePaymentService = (repo: PaymentRepository, billing: BillingStore, crm = crmStore) =>
+    new PaymentService(repo, billing, crm, deps.env, paymentGateways, undefined, storageService);
+  let runPaymentBatch: PaymentBatchTransaction | undefined;
+  if (deps.db && paymentRepo instanceof DrizzlePaymentRepository && billingStore instanceof DrizzleBillingStore) {
+    const db = deps.db;
+    runPaymentBatch = work =>
+      db.transaction(tx => {
+        const batchPm = new DrizzlePmStore(tx);
+        const batchCrm = new DrizzleCrmStore(tx, batchPm, deps.env.ENCRYPTION_KEY);
+        return work(makePaymentService(new DrizzlePaymentRepository(tx), new DrizzleBillingStore(tx, batchCrm, batchPm), batchCrm));
+      });
+  } else if (paymentRepo instanceof MemoryPaymentRepository && billingStore instanceof MemoryBillingStore) {
+    runPaymentBatch = async work => {
+      const originalBilling = structuredClone(billingStore.capturePaymentBatchState());
+      const originalPayments = structuredClone(paymentRepo.capturePaymentBatchState());
+      const stagedBilling = billingStore.cloneForPaymentBatch();
+      const stagedPayments = paymentRepo.cloneForPaymentBatch();
+      const result = await work(makePaymentService(stagedPayments, stagedBilling));
+      if (
+        !isDeepStrictEqual(originalBilling, billingStore.capturePaymentBatchState()) ||
+        !isDeepStrictEqual(originalPayments, paymentRepo.capturePaymentBatchState())
+      ) {
+        throw new PaymentError(409, 'PAYMENT_BATCH_CONFLICT', 'Payment or invoice state changed during the batch. Refresh and retry.');
+      }
+      billingStore.commitPaymentBatch(stagedBilling);
+      paymentRepo.commitPaymentBatch(stagedPayments);
+      return result;
+    };
+  }
+  const paymentService =
+    deps.paymentService ?? new PaymentService(paymentRepo, billingStore, crmStore, deps.env, paymentGateways, pdfService, storageService, runPaymentBatch);
   const engagementStore =
     deps.engagementStore ??
     (deps.db ? new DrizzleEngagementStore(deps.db, billingStore, crmStore, pmStore) : new MemoryEngagementStore(billingStore, crmStore, pmStore));
@@ -402,11 +435,22 @@ export function createApp(deps: AppDependencies) {
   const onAutomationEvent = (workspaceId: string, trigger: string, payload: Record<string, unknown>) => {
     return automationService.dispatch(workspaceId, trigger, payload).then(() => undefined);
   };
+  const accountingService = new AccountingService(deps.db ? new DrizzleAccountingStore(deps.db) : new MemoryAccountingStore(), billingStore, crmStore);
   const reportService = deps.reportService ?? new ReportService(billingStore, paymentService, crmStore, pmStore, engagementStore);
   const realtimeBus = deps.realtimeBus ?? new RealtimeEventBus();
   const portalService =
     deps.portalService ?? new PortalService(engagementStore, crmStore, pmStore, billingStore, paymentService, helpdeskStore, notificationService);
-  const backupService = deps.backupService ?? new BackupService(deps.db, authStore, authService, storageService, deps.env.ENCRYPTION_KEY, webhookDispatcher);
+  const backupService =
+    deps.backupService ??
+    new BackupService(
+      deps.db,
+      authStore,
+      authService,
+      storageService,
+      deps.env.ENCRYPTION_KEY,
+      webhookDispatcher,
+      createBackupStorage(deps.env, storageService),
+    );
   const logRetentionService: LogRetentionService = deps.db ? new DrizzleLogRetentionService(deps.db) : new MemoryLogRetentionService(platformStore);
   const securityService =
     deps.securityService ??
@@ -461,6 +505,7 @@ export function createApp(deps: AppDependencies) {
   app.use('/api/v1/auth/2fa/confirm', authBruteForce);
   app.use('/api/v1/auth/2fa/disable', authBruteForce);
   app.use('/api/v1/auth/google/token', authBruteForce);
+  app.use('/api/v1/auth/google/totp', authBruteForce);
   app.use('/api/v1/portal/auth/login', authBruteForce);
   app.use('/api/v1/portal/auth/magic-link', authBruteForce);
   app.use('/api/v1/portal/auth/magic-link/verify', authBruteForce);
@@ -491,6 +536,7 @@ export function createApp(deps: AppDependencies) {
       engagementStore,
       notificationService,
       reportService,
+      accountingService,
       helpdeskStore,
       automationService,
       campaignService,
@@ -508,7 +554,7 @@ export function createApp(deps: AppDependencies) {
   // Specific webhook paths mounted BEFORE wildcard /:provider payment webhooks
   app.route('/api/v1/webhooks', createNotificationWebhookRoutes(notificationService));
   app.route('/api/v1/webhooks', createHelpdeskWebhookRoutes(helpdeskStore, notificationService, webhookDispatcher, realtimeBus));
-  app.route('/api/v1/webhooks', createPaymentWebhookRoutes(paymentService, deps.env));
+  app.route('/api/v1/webhooks', createPaymentWebhookRoutes(paymentService, deps.env, webhookDispatcher));
   app.route('/api/v1/public', createPublicCrmRoutes(crmStore, securityService, webhookDispatcher));
   app.route('/api/v1/public', createPublicCustomCodeRoutes(authStore, authService, portalService, deps.env));
   app.route('/api/v1/public', createPublicKbRoutes(helpdeskStore));
@@ -520,8 +566,10 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/portal', createPortalRoutes(portalService, deps.env, securityService, platformStore, statementService, pdfService, realtimeBus));
   app.route('/api/v1/auth', createPublicAuthAccessRoutes(securityService, deps.env));
   app.route('/api/v1/auth', createFreshInstallRestoreRoutes(authService, backupService, deps.env.ENCRYPTION_KEY));
+  app.route('/api/v1/auth', createInternalAccountingRoutes(deps.db, accountingService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalLogRetentionRoutes(logRetentionService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalCampaignRoutes(campaignService, deps.env.ENCRYPTION_KEY));
+  app.route('/api/v1/auth', createInternalMigrationRoutes(authService, migrationService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalNotificationRoutes(notificationService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createAuthRoutes(authService, deps.env, notificationService, securityService));
   app.route('/api/v1', createBackupRoutes(authService, backupService));
@@ -555,6 +603,7 @@ export function createApp(deps: AppDependencies) {
   );
   app.route('/api/v1', createAutomationRoutes(authService, automationService));
   app.route('/api/v1', createCustomCodeRoutes(authService, authStore, deps.env));
+  app.route('/api/v1', createAccountingRoutes(authService, accountingService, platformStore));
   app.route('/api/v1', createReportRoutes(authService, reportService, pdfService));
   app.route('/api/v1', createDashboardRoutes(authService, dashboardService));
   app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env, platformStore));

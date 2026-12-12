@@ -1,7 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EMAIL_TICKET_CREATED_EVENT_PREFIX } from '@crm-studio/shared';
 import type { WebhookDeliveryDto, WebhookEventType } from '@crm-studio/shared';
-import { assertSafeOutboundUrl } from '../lib/ssrf.js';
+import { assertSafeOutboundUrl, requestPublicUrl } from '../lib/ssrf.js';
 import type { PlatformStore, WebhookEndpointWithSecret } from './platform-store.js';
 
 export function signWebhookPayload(secret: string, timestamp: string, rawBody: string): string {
@@ -209,42 +209,39 @@ export class WebhookDispatcher {
     rawBody: string,
   ): Promise<{ ok: boolean; statusCode: number | null; responseBody: string; errorMessage: string | null }> {
     try {
-      // Enforce SSRF protection before every outbound request (DNS check enabled for real network calls)
-      await assertSafeOutboundUrl(url, {
-        requireHttps: this.requireHttps,
-        resolveDns: this.fetchImpl === fetch,
-      });
+      const headers = {
+        'Content-Type': 'application/json',
+        'User-Agent': 'CRM-Studio-Webhooks/1.0',
+        'X-CRM-Event': eventType,
+        'X-CRM-Delivery': eventId,
+        'X-CRM-Timestamp': timestamp,
+        'X-CRM-Signature-256': signature,
+      };
+      const response = await (async () => {
+        if (this.fetchImpl === fetch) {
+          const res = await requestPublicUrl(url, { method: 'POST', headers, body: rawBody, requireHttps: this.requireHttps, maxBytes: 1000, truncate: true });
+          return { status: res.status, text: res.bytes.toString('utf8') };
+        }
+        await assertSafeOutboundUrl(url, { requireHttps: this.requireHttps, resolveDns: false });
+        const res = await this.fetchImpl(url, { method: 'POST', redirect: 'manual', headers, body: rawBody, signal: AbortSignal.timeout(10_000) });
+        return { status: res.status, text: (await res.text().catch(() => '')).slice(0, 1000) };
+      })();
 
-      const res = await this.fetchImpl(url, {
-        method: 'POST',
-        redirect: 'manual',
-        headers: {
-          'Content-Type': 'application/json',
-          'User-Agent': 'CRM-Studio-Webhooks/1.0',
-          'X-CRM-Event': eventType,
-          'X-CRM-Delivery': eventId,
-          'X-CRM-Timestamp': timestamp,
-          'X-CRM-Signature-256': signature,
-        },
-        body: rawBody,
-        signal: AbortSignal.timeout(10_000),
-      });
-
-      if (res.status >= 300 && res.status < 400) {
+      if (response.status >= 300 && response.status < 400) {
         return {
           ok: false,
-          statusCode: res.status,
+          statusCode: response.status,
           responseBody: '',
-          errorMessage: `Webhook redirect blocked (HTTP ${res.status})`,
+          errorMessage: `Webhook redirect blocked (HTTP ${response.status})`,
         };
       }
 
-      const text = (await res.text().catch(() => '')).slice(0, 1000);
+      const ok = response.status >= 200 && response.status < 300;
       return {
-        ok: res.ok,
-        statusCode: res.status,
-        responseBody: text,
-        errorMessage: res.ok ? null : `HTTP ${res.status}`,
+        ok,
+        statusCode: response.status,
+        responseBody: response.text,
+        errorMessage: ok ? null : `HTTP ${response.status}`,
       };
     } catch (err) {
       return {

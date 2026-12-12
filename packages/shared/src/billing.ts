@@ -601,6 +601,7 @@ export interface CreditRefundDto {
 }
 
 export interface CreditNoteDto {
+  fundingAccount?: 'cash' | 'bank' | null;
   id: string;
   customerId: string;
   customerName?: string;

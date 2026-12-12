@@ -117,6 +117,7 @@ export interface CreateEstimateInput {
 
 export interface CreateCreditNoteInput {
   customerId: string;
+  fundingAccount?: 'cash' | 'bank';
   sourceInvoiceId?: string | null;
   issueDate?: string;
   currency?: string;
@@ -319,7 +320,7 @@ export interface BillingStore {
     workspaceId: string,
     creditNoteId: string,
     actorId: string | null,
-    input: { invoiceId: string; amountMinor: number; notes?: string },
+    input: { invoiceId: string; amountMinor: number; notes?: string; historicalImport?: boolean },
   ): Promise<{ creditNote: CreditNoteDto; invoice: InvoiceDto; allocation: CreditAllocationDto }>;
   refundCreditNote(
     workspaceId: string,

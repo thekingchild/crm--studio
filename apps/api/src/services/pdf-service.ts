@@ -1,5 +1,6 @@
 import {
   getPaperDimensions,
+  isSafePdfImageSrc,
   renderBillingDocumentHtml,
   renderContractCertificateHtml,
   renderContractHtml,
@@ -15,7 +16,9 @@ import {
   type PdfReportRenderInput,
 } from '@crm-studio/pdf-templates';
 import type { PaperSize, PdfTemplateKey } from '@crm-studio/shared';
+import { fileTypeFromBuffer } from 'file-type';
 import type { Env } from '../config/env.js';
+import { requestPublicUrl } from '../lib/ssrf.js';
 import type { DocumentRenderEnvelope } from './billing-store.js';
 import { createStorageService, type StorageService } from './storage-service.js';
 
@@ -73,15 +76,29 @@ export class PdfService {
   private async resolveLogoForPdf(logoUrl: string | null | undefined): Promise<string | null | undefined> {
     if (!logoUrl) return logoUrl;
     const match = logoUrl.match(/\/api\/v1\/public\/logos\/([a-zA-Z0-9-]+)\/([a-zA-Z0-9._-]+)$/);
-    if (!match?.[1] || !match?.[2]) return logoUrl;
+    if (!match?.[1] || !match?.[2]) return this.embedPdfImage(logoUrl);
     try {
       const bytes = await this.storage.getObject(`logos/${match[1]}/${match[2]}`);
-      if (!bytes) return logoUrl;
+      if (!bytes) return null;
       const ext = match[2].split('.').pop()?.toLowerCase() ?? 'png';
       const mime = ext === 'svg' ? 'image/svg+xml' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
       return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
     } catch {
-      return logoUrl;
+      return null;
+    }
+  }
+
+  private async embedPdfImage(url: string) {
+    if (!isSafePdfImageSrc(url)) return '';
+    if (url.startsWith('data:')) return url;
+    try {
+      const image = await requestPublicUrl(url, { requireHttps: true, maxBytes: 2_000_000 });
+      if (image.status !== 200) return '';
+      const detected = await fileTypeFromBuffer(image.bytes);
+      if (!detected || !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(detected.mime)) return '';
+      return `data:${detected.mime};base64,${image.bytes.toString('base64')}`;
+    } catch {
+      return '';
     }
   }
 
@@ -155,10 +172,35 @@ export class PdfService {
     const cacheKey = `proposal_${safeId}_v${envelope.pdfVersion}_${envelope.paperSize}.pdf`;
     const filename = `${envelope.proposalNumber.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`;
     return this.renderWithCache(cacheKey, filename, envelope.paperSize, async () => {
-      const resolvedLogo = await this.resolveLogoForPdf(envelope.renderInput.workspace.logoUrl);
+      const source = envelope.renderInput;
+      const images = new Map<string, Promise<string>>();
+      const embed = (url: string) => {
+        const previous = images.get(url);
+        if (previous) return previous;
+        if (images.size >= 8) return Promise.resolve('');
+        const pending = this.embedPdfImage(url);
+        images.set(url, pending);
+        return pending;
+      };
+      const [resolvedLogo, blocks] = await Promise.all([
+        this.resolveLogoForPdf(source.workspace.logoUrl),
+        Promise.all(
+          source.blocks.map(async block => {
+            if (block.type === 'image_gallery') {
+              const gallery = await Promise.all(block.images.map(async image => ({ ...image, url: await embed(image.url) })));
+              return { ...block, images: gallery.filter(image => image.url) };
+            }
+            if (block.type === 'cover' && block.coverImageUrl) {
+              return { ...block, coverImageUrl: await embed(block.coverImageUrl) };
+            }
+            return block;
+          }),
+        ),
+      ]);
       return renderProposalHtml({
-        ...envelope.renderInput,
-        workspace: { ...envelope.renderInput.workspace, logoUrl: resolvedLogo },
+        ...source,
+        blocks,
+        workspace: { ...source.workspace, logoUrl: resolvedLogo },
       });
     });
   }

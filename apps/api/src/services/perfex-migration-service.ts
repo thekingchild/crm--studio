@@ -1,11 +1,11 @@
-import { randomUUID } from 'node:crypto';
-import fs from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { and, desc, eq, migrationIdMaps, migrationJobs, type DbClient } from '@crm-studio/db';
+import { and, desc, eq, inArray, lt, migrationIdMaps, migrationJobs, ne, sql, type DbClient } from '@crm-studio/db';
 import {
   CURRENCY_META,
   computeDocumentTotals,
   formatMoney,
+  perfexImportLockKey,
   type DocumentType,
   type MigrationJobDto,
   type MigrationJobStatus,
@@ -19,24 +19,34 @@ import {
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { hashPassword } from '../lib/crypto.js';
-import type { AuthStore } from './auth-store.js';
+import { DrizzleAuthStore, type AuthStore } from './auth-store.js';
+import { DrizzleBillingStore } from './billing-store-drizzle.js';
 import type { BillingStore } from './billing-store.js';
-import type { CrmStore } from './crm-store.js';
+import { DrizzleCrmStore, type CrmStore } from './crm-store.js';
+import { DrizzleEngagementStore } from './engagement-store-drizzle.js';
 import type { EngagementStore } from './engagement-store.js';
-import type { HelpdeskStore } from './helpdesk-store.js';
-import type { PaymentService } from './payment-service.js';
+import { DrizzleHelpdeskStore, type HelpdeskStore } from './helpdesk-store.js';
+import { PaymentGatewayRegistry } from './payment-gateways.js';
+import { DrizzlePaymentRepository } from './payment-repo.js';
+import { PaymentService } from './payment-service.js';
 import { extractPerfexFromMysql, extractZipEntries, parsePerfexSqlDump, type PerfexDataset, type PerfexRow } from './perfex-parser.js';
-import type { PlatformStore } from './platform-store.js';
-import type { PmStore } from './pm-store.js';
+import { DrizzlePlatformStore, type PlatformStore } from './platform-store.js';
+import { DrizzlePmStore, type PmStore } from './pm-store.js';
+import { createStorageService } from './storage-service.js';
 import type { WebhookDispatcher } from './webhook-dispatcher.js';
 
+type ImportTransaction = Parameters<Parameters<DbClient['transaction']>[0]>[0];
+
 export interface MigrationRepository {
+  withImportTransaction?<T>(workspaceId: string, run: (db: ImportTransaction) => Promise<T>): Promise<T | null>;
+  claimImport(workspaceId: string, jobId: string): Promise<boolean>;
   listJobs(workspaceId: string): Promise<MigrationJobDto[]>;
   getJob(workspaceId: string, jobId: string): Promise<MigrationJobDto | null>;
   createJob(
     workspaceId: string,
     createdById: string | null,
     input: {
+      id?: string;
       sourceType: PerfexSourceType;
       dryRun: boolean;
       status: MigrationJobStatus;
@@ -62,10 +72,17 @@ export interface MigrationRepository {
       startedAt: Date | null;
       completedAt: Date | null;
     }>,
+    expectedStatus?: MigrationJobStatus,
   ): Promise<MigrationJobDto | null>;
   getMappedTargetId(workspaceId: string, sourceTable: string, sourceId: string): Promise<string | null>;
   listMappedSourceIds(workspaceId: string, sourceTable: string): Promise<Map<string, string>>;
   saveIdMap(workspaceId: string, jobId: string | null, sourceTable: string, sourceId: string, targetTable: string, targetId: string): Promise<void>;
+}
+
+class RolledBackImport extends Error {
+  constructor(readonly job: MigrationJobDto) {
+    super(job.errorMessage ?? 'The Perfex import did not complete.');
+  }
 }
 
 export class MemoryMigrationRepository implements MigrationRepository {
@@ -74,6 +91,19 @@ export class MemoryMigrationRepository implements MigrationRepository {
 
   private mapKey(workspaceId: string, sourceTable: string, sourceId: string): string {
     return `${workspaceId}:perfex:${sourceTable}:${sourceId}`;
+  }
+
+  async claimImport(workspaceId: string, jobId: string) {
+    const job = this.jobs.get(jobId);
+    if (
+      job?.workspaceId !== workspaceId ||
+      job.status !== 'pending' ||
+      [...this.jobs.values()].some(candidate => candidate.workspaceId === workspaceId && candidate.status === 'running' && !candidate.dryRun)
+    )
+      return false;
+    job.status = 'running';
+    job.startedAt = job.updatedAt = new Date().toISOString();
+    return true;
   }
 
   async listJobs(workspaceId: string): Promise<MigrationJobDto[]> {
@@ -87,8 +117,9 @@ export class MemoryMigrationRepository implements MigrationRepository {
 
   async createJob(workspaceId: string, createdById: string | null, input: Parameters<MigrationRepository['createJob']>[2]): Promise<MigrationJobDto> {
     const now = new Date().toISOString();
+    if (input.id && this.jobs.has(input.id)) throw new Error('The import job has already started.');
     const job: MigrationJobDto = {
-      id: randomUUID(),
+      id: input.id ?? randomUUID(),
       workspaceId,
       sourceType: input.sourceType,
       status: input.status,
@@ -108,9 +139,14 @@ export class MemoryMigrationRepository implements MigrationRepository {
     return job;
   }
 
-  async updateJob(workspaceId: string, jobId: string, patch: Parameters<MigrationRepository['updateJob']>[2]): Promise<MigrationJobDto | null> {
+  async updateJob(
+    workspaceId: string,
+    jobId: string,
+    patch: Parameters<MigrationRepository['updateJob']>[2],
+    expectedStatus?: MigrationJobStatus,
+  ): Promise<MigrationJobDto | null> {
     const job = this.jobs.get(jobId);
-    if (!job || job.workspaceId !== workspaceId) return null;
+    if (!job || job.workspaceId !== workspaceId || (expectedStatus && job.status !== expectedStatus)) return null;
     if (patch.status !== undefined) job.status = patch.status;
     if (patch.sourceSummary !== undefined) job.sourceSummary = patch.sourceSummary;
     if (patch.tables !== undefined) job.tables = patch.tables;
@@ -144,7 +180,22 @@ export class MemoryMigrationRepository implements MigrationRepository {
 }
 
 export class DrizzleMigrationRepository implements MigrationRepository {
-  constructor(private readonly db: DbClient) {}
+  constructor(
+    private readonly db: DbClient,
+    private readonly inImportTransaction = false,
+  ) {}
+
+  withImportTransaction<T>(workspaceId: string, run: (db: ImportTransaction) => Promise<T>): Promise<T | null> {
+    return this.db.transaction(async tx => {
+      const [lock] = await tx.execute<{ acquired: boolean }>(
+        sql`select pg_try_advisory_xact_lock(hashtextextended(${perfexImportLockKey(workspaceId)}, 0)) as acquired`,
+      );
+      if (!lock?.acquired) return null;
+      // The imported opening state is booked separately. The flag ends with this transaction.
+      await tx.execute(sql`select set_config('crm.accounting_skip_capture', 'on', true)`);
+      return run(tx);
+    });
+  }
 
   private toDto(row: typeof migrationJobs.$inferSelect): MigrationJobDto {
     return {
@@ -166,12 +217,50 @@ export class DrizzleMigrationRepository implements MigrationRepository {
     };
   }
 
+  async claimImport(workspaceId: string, jobId: string) {
+    if (!this.inImportTransaction) throw new Error('The Perfex import must hold the workspace import lock.');
+    const startedAt = new Date();
+    const scope = and(eq(migrationJobs.workspaceId, workspaceId), eq(migrationJobs.dryRun, false));
+    await this.db
+      .update(migrationJobs)
+      .set({ status: 'failed', completedAt: startedAt, updatedAt: startedAt, errorMessage: 'A prior import was interrupted.' })
+      .where(and(scope, eq(migrationJobs.status, 'running'), ne(migrationJobs.id, jobId)));
+    const [claimed] = await this.db
+      .update(migrationJobs)
+      .set({ status: 'running', startedAt, updatedAt: startedAt })
+      .where(and(scope, eq(migrationJobs.id, jobId), inArray(migrationJobs.status, ['pending', 'running'])))
+      .returning({ id: migrationJobs.id });
+    return Boolean(claimed);
+  }
+
+  private async expirePendingJobs(workspaceId: string, jobId?: string) {
+    const completedAt = new Date();
+    const expired = this.db
+      .select({ id: migrationJobs.id })
+      .from(migrationJobs)
+      .where(
+        and(
+          eq(migrationJobs.workspaceId, workspaceId),
+          eq(migrationJobs.status, 'pending'),
+          jobId ? eq(migrationJobs.id, jobId) : undefined,
+          lt(migrationJobs.updatedAt, new Date(completedAt.valueOf() - 24 * 60 * 60 * 1000)),
+        ),
+      )
+      .for('update', { skipLocked: true });
+    await this.db
+      .update(migrationJobs)
+      .set({ status: 'failed', completedAt, updatedAt: completedAt, errorMessage: 'Import delivery expired. Retry the import.' })
+      .where(and(eq(migrationJobs.workspaceId, workspaceId), eq(migrationJobs.status, 'pending'), inArray(migrationJobs.id, expired)));
+  }
+
   async listJobs(workspaceId: string): Promise<MigrationJobDto[]> {
+    await this.expirePendingJobs(workspaceId);
     const rows = await this.db.select().from(migrationJobs).where(eq(migrationJobs.workspaceId, workspaceId)).orderBy(desc(migrationJobs.createdAt));
     return rows.map(r => this.toDto(r));
   }
 
   async getJob(workspaceId: string, jobId: string): Promise<MigrationJobDto | null> {
+    if (!this.inImportTransaction) await this.expirePendingJobs(workspaceId, jobId);
     const [row] = await this.db
       .select()
       .from(migrationJobs)
@@ -184,6 +273,7 @@ export class DrizzleMigrationRepository implements MigrationRepository {
     const [row] = await this.db
       .insert(migrationJobs)
       .values({
+        id: input.id,
         workspaceId,
         createdById: createdById && /^[0-9a-f-]{36}$/i.test(createdById) ? createdById : null,
         sourceType: input.sourceType,
@@ -201,7 +291,12 @@ export class DrizzleMigrationRepository implements MigrationRepository {
     return this.toDto(row!);
   }
 
-  async updateJob(workspaceId: string, jobId: string, patch: Parameters<MigrationRepository['updateJob']>[2]): Promise<MigrationJobDto | null> {
+  async updateJob(
+    workspaceId: string,
+    jobId: string,
+    patch: Parameters<MigrationRepository['updateJob']>[2],
+    expectedStatus?: MigrationJobStatus,
+  ): Promise<MigrationJobDto | null> {
     const [row] = await this.db
       .update(migrationJobs)
       .set({
@@ -215,7 +310,9 @@ export class DrizzleMigrationRepository implements MigrationRepository {
         ...(patch.completedAt !== undefined ? { completedAt: patch.completedAt } : {}),
         updatedAt: new Date(),
       })
-      .where(and(eq(migrationJobs.workspaceId, workspaceId), eq(migrationJobs.id, jobId)))
+      .where(
+        and(eq(migrationJobs.workspaceId, workspaceId), eq(migrationJobs.id, jobId), expectedStatus ? eq(migrationJobs.status, expectedStatus) : undefined),
+      )
       .returning();
     return row ? this.toDto(row) : null;
   }
@@ -549,28 +646,114 @@ export class PerfexMigrationService {
    * Executes full idempotent PerfexCRM migration with verbatim legacy numbers,
    * counter fast-forward, uploads extraction, and automated Financial Reconciliation Report.
    */
-  async runMigration(workspaceId: string, actorId: string, input: PerfexMigrationInput): Promise<MigrationJobDto> {
-    const startedAt = new Date();
-    const dataset = await this.loadDataset(input);
-    const warnings = [...dataset.warnings];
-
-    const job = await this.deps.repo.createJob(workspaceId, actorId, {
-      sourceType: input.sourceType,
+  prepareImport(workspaceId: string, actorId: string, source: PerfexMigrationInput) {
+    return this.deps.repo.createJob(workspaceId, actorId, {
+      sourceType: source.sourceType,
       dryRun: false,
-      status: 'running',
+      status: 'pending',
       sourceSummary: {
-        tablePrefix: dataset.tablePrefix,
-        fileName: input.fileName ?? null,
-        uploadsZipName: input.uploadsZipName ?? null,
-        tablesDetected: Object.keys(dataset.tables).map(t => `${dataset.tablePrefix}${t}`),
-        totalSourceRows: Object.values(dataset.tables).reduce((s, r) => s + r.length, 0),
+        tablePrefix: source.tablePrefix ?? 'tbl',
+        fileName: source.fileName ?? null,
+        uploadsZipName: source.uploadsZipName ?? null,
+        tablesDetected: [],
+        totalSourceRows: 0,
         alreadyMappedRows: 0,
       },
       tables: [],
       reconciliation: null,
-      warnings,
-      startedAt,
+      warnings: [],
     });
+  }
+
+  failImport(workspaceId: string, jobId: string, errorMessage: string, expectedStatus?: MigrationJobStatus) {
+    return this.deps.repo.updateJob(workspaceId, jobId, { status: 'failed', errorMessage, completedAt: new Date() }, expectedStatus);
+  }
+
+  async runMigration(workspaceId: string, actorId: string, input: PerfexMigrationInput, jobId?: string): Promise<MigrationJobDto> {
+    const job = jobId ? await this.deps.repo.getJob(workspaceId, jobId) : await this.prepareImport(workspaceId, actorId, input);
+    if (!job || job.dryRun || job.createdById !== actorId) throw new Error('Import job does not match the authenticated request.');
+    if (job.status === 'completed' || job.status === 'failed') return job;
+
+    const importResult = this.deps.repo.withImportTransaction
+      ? await this.deps.repo.withImportTransaction(workspaceId, async tx => {
+          const lockedRepo = new DrizzleMigrationRepository(tx, true);
+          const current = await lockedRepo.getJob(workspaceId, job.id);
+          if (!current || current.createdById !== actorId || current.dryRun) throw new Error('Import job is unavailable.');
+          if (current.status === 'completed' || current.status === 'failed') return { job: current, completedNow: false };
+          try {
+            return await tx.transaction(async savepoint => {
+              const result = await this.forImportTransaction(savepoint).executeImport(workspaceId, actorId, input, current);
+              if (result.status === 'failed') throw new RolledBackImport(result);
+              return { job: result, completedNow: result.status === 'completed' };
+            });
+          } catch (error) {
+            if (!(error instanceof RolledBackImport)) throw error;
+            const failed = await lockedRepo.updateJob(workspaceId, job.id, {
+              status: 'failed',
+              sourceSummary: error.job.sourceSummary,
+              warnings: error.job.warnings,
+              errorMessage: error.message,
+              startedAt: error.job.startedAt ? new Date(error.job.startedAt) : new Date(),
+              completedAt: new Date(),
+            });
+            return { job: failed ?? error.job, completedNow: false };
+          }
+        })
+      : { job: await this.executeImport(workspaceId, actorId, input, job), completedNow: true };
+    if (!importResult) return (await this.deps.repo.getJob(workspaceId, job.id)) ?? job;
+    const result = importResult.job;
+    if (importResult.completedNow && result.status === 'completed' && result.reconciliation && this.deps.webhookDispatcher) {
+      await this.deps.webhookDispatcher
+        .emit(workspaceId, 'migration.completed', {
+          jobId: result.id,
+          sourceType: input.sourceType,
+          parityPassed: result.reconciliation.parityPassed,
+          totalDiscrepancyMinor: result.reconciliation.totalDiscrepancyMinor,
+        })
+        .catch(() => undefined);
+    }
+    return result;
+  }
+
+  private forImportTransaction(db: DbClient) {
+    const { env } = this.deps;
+    const pmStore = new DrizzlePmStore(db);
+    const crmStore = new DrizzleCrmStore(db, pmStore, env.ENCRYPTION_KEY);
+    const billingStore = new DrizzleBillingStore(db, crmStore, pmStore);
+    return new PerfexMigrationService({
+      env,
+      repo: new DrizzleMigrationRepository(db, true),
+      authStore: new DrizzleAuthStore(db),
+      pmStore,
+      crmStore,
+      billingStore,
+      paymentService: new PaymentService(new DrizzlePaymentRepository(db), billingStore, crmStore, env, new PaymentGatewayRegistry()),
+      engagementStore: new DrizzleEngagementStore(db, billingStore, crmStore, pmStore),
+      helpdeskStore: new DrizzleHelpdeskStore(db, env, crmStore, pmStore, billingStore),
+      platformStore: this.deps.platformStore ? new DrizzlePlatformStore(db, env.ENCRYPTION_KEY) : undefined,
+    });
+  }
+
+  private async executeImport(workspaceId: string, actorId: string, input: PerfexMigrationInput, job: MigrationJobDto): Promise<MigrationJobDto> {
+    if (!(await this.deps.repo.claimImport(workspaceId, job.id))) {
+      const current = await this.deps.repo.getJob(workspaceId, job.id);
+      if (!current) throw new Error('Import job is unavailable.');
+      if (current.status !== 'pending') return current;
+      return (await this.failImport(workspaceId, job.id, 'Another Perfex import is running. Retry after it finishes.'))!;
+    }
+    let dataset: PerfexDataset;
+    try {
+      dataset = await this.loadDataset(input);
+    } catch {
+      return (await this.failImport(workspaceId, job.id, 'Unable to read the Perfex source. Verify the export or connection with a dry run.'))!;
+    }
+    const warnings = [...dataset.warnings];
+    job.sourceSummary = {
+      ...job.sourceSummary,
+      tablePrefix: dataset.tablePrefix,
+      tablesDetected: Object.keys(dataset.tables).map(t => `${dataset.tablePrefix}${t}`),
+      totalSourceRows: Object.values(dataset.tables).reduce((sum, rows) => sum + rows.length, 0),
+    };
 
     const stats = new Map<string, PerfexTableSummary>();
     const recordStat = (logical: string, detected: number, imported: number, skipped: number) => {
@@ -773,7 +956,7 @@ export class PerfexMigrationService {
           portalEnabled: asNum(row.active, 1) === 1,
           portalPermissions: { projects: true, invoices: true, estimates: true, proposals: true, contracts: true, tickets: true },
           emailOptIn: true,
-          whatsappOptIn: false,
+          whatsappOptIn: true,
         });
         if (created) {
           contactMap.set(sid, created.id);
@@ -1018,6 +1201,8 @@ export class PerfexMigrationService {
           expenseDate: isoDateOnly(row.date),
           paymentMode: 'bank_transfer',
           reference: `PFX-EXP-${sid}`,
+          historicalImport: true,
+          status: 'approved',
           isBillable: asNum(row.billable) === 1,
           notes: asStr(row.note),
         });
@@ -1459,6 +1644,7 @@ export class PerfexMigrationService {
             invoiceId: invId,
             amountMinor: amtMinor,
             notes: `Migrated Perfex credit allocation #${sid}`,
+            historicalImport: true,
           });
           await this.deps.repo.saveIdMap(workspaceId, job.id, 'credits', sid, 'credit_allocations', `${cnId}:${invId}`);
           allocImported += 1;
@@ -1505,6 +1691,7 @@ export class PerfexMigrationService {
             reference: asStr(row.transactionid, `PFX-PAY-${sid}`),
             notes: asStr(row.note, 'Migrated from PerfexCRM'),
             skipPdfRegeneration: true,
+            historicalImportId: sid,
           },
           this.deps.env.APP_URL,
         );
@@ -1635,6 +1822,7 @@ export class PerfexMigrationService {
       let filesSkipped = 0;
       const zipEntries = input.uploadsZipBase64 ? await extractZipEntries(Buffer.from(input.uploadsZipBase64, 'base64')) : [];
       const zipByBasename = new Map(zipEntries.map(e => [path.basename(e.filename).toLowerCase(), e]));
+      const storage = createStorageService(this.deps.env);
 
       for (const row of fileRows) {
         const sid = asStr(row.id);
@@ -1644,13 +1832,13 @@ export class PerfexMigrationService {
         }
         const fileName = asStr(row.file_name, `perfex-file-${sid}`);
         const zipEntry = zipByBasename.get(path.basename(fileName).toLowerCase());
-        const storageDir = path.resolve(this.deps.env.STORAGE_LOCAL_DIR, 'perfex-imports', workspaceId);
-        if (zipEntry) {
-          await fs.mkdir(storageDir, { recursive: true });
-          const safeName = `${sid}_${path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-          await fs.writeFile(path.join(storageDir, safeName), zipEntry.data);
+        if (!zipEntry) {
+          filesSkipped += 1;
+          continue;
         }
-        await this.deps.repo.saveIdMap(workspaceId, job.id, 'files', sid, 'files', `perfex-imports/${workspaceId}/${fileName}`);
+        const sourceKey = createHash('sha256').update(sid).digest('hex');
+        const object = await storage.putObject(`workspaces/${workspaceId}/perfex-imports/${sourceKey}`, zipEntry.data);
+        await this.deps.repo.saveIdMap(workspaceId, job.id, 'files', sid, 'files', object.key);
         filesImported += 1;
       }
       recordStat('files', fileRows.length, filesImported, filesSkipped);
@@ -1681,6 +1869,7 @@ export class PerfexMigrationService {
 
       const completedJob = await this.deps.repo.updateJob(workspaceId, job.id, {
         status: 'completed',
+        sourceSummary: job.sourceSummary,
         tables: [...stats.values()],
         reconciliation,
         warnings,
@@ -1702,18 +1891,12 @@ export class PerfexMigrationService {
         },
       });
 
-      await this.deps.webhookDispatcher?.emit(workspaceId, 'migration.completed', {
-        jobId: job.id,
-        sourceType: input.sourceType,
-        parityPassed: reconciliation.parityPassed,
-        totalDiscrepancyMinor: reconciliation.totalDiscrepancyMinor,
-      });
-
       return completedJob ?? job;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const failed = await this.deps.repo.updateJob(workspaceId, job.id, {
         status: 'failed',
+        sourceSummary: job.sourceSummary,
         tables: [...stats.values()],
         warnings,
         errorMessage: msg,

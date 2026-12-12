@@ -3,13 +3,17 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { clientSelfRegisterSchema, reviewClientRegistrationSchema, updateSecuritySettingsSchema } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
+import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import { createRequireAuth, requireAnyPermission, SESSION_COOKIE_NAME, type AuthContextVariables } from '../middleware/auth.js';
 import { extractTrustedClientIp } from '../middleware/security.js';
 import { AuthError, type AuthService } from '../services/auth-service.js';
 import { PORTAL_SESSION_COOKIE_NAME } from '../services/portal-service.js';
-import { SecurityAccessError, type SecurityAccessService } from '../services/security-access-service.js';
+import { SecurityAccessError, type GoogleUserProfile, type SecurityAccessService } from '../services/security-access-service.js';
 
 const GOOGLE_OAUTH_COOKIE = 'crm_studio_google_oauth';
+const GOOGLE_TOTP_COOKIE = 'crm_studio_google_totp';
+const GOOGLE_TOTP_PATH = '/api/v1/auth/google/totp';
+type GoogleTotpChallenge = { purpose: string; profile: GoogleUserProfile; expiresAt: number };
 
 function getClientIp(c: Context): string | undefined {
   return extractTrustedClientIp(c);
@@ -57,6 +61,21 @@ export function createPublicAuthAccessRoutes(securityService: SecurityAccessServ
       path: '/',
       maxAge: 60 * 60 * 24 * 14,
     });
+  }
+
+  async function finishStaffGoogle(c: Context, profile: GoogleUserProfile, totpCode?: string) {
+    try {
+      return await securityService.completeGoogleStaffAuth(profile, { ipAddress: getClientIp(c), userAgent: c.req.header('user-agent') }, totpCode);
+    } catch (error) {
+      if (!(error instanceof AuthError) || error.code !== 'TOTP_REQUIRED') throw error;
+      setCookie(
+        c,
+        GOOGLE_TOTP_COOKIE,
+        encryptSecret(JSON.stringify({ purpose: 'google_totp', profile, expiresAt: Date.now() + 300_000 }), env.SESSION_SECRET),
+        { httpOnly: true, sameSite: 'Strict', secure: isProd, path: GOOGLE_TOTP_PATH, maxAge: 300 },
+      );
+      return null;
+    }
   }
 
   // Non-secret public auth, Turnstile siteKey, Google OAuth availability, and Client Registration config
@@ -131,7 +150,8 @@ export function createPublicAuthAccessRoutes(securityService: SecurityAccessServ
         return c.redirect(`${appBase}/portal?registered=pending`, 302);
       }
 
-      const staffRes = await securityService.completeGoogleStaffAuth(profile, meta);
+      const staffRes = await finishStaffGoogle(c, profile);
+      if (!staffRes) return c.redirect(`${appBase}/login?google_totp=1`, 302);
       writeStaffSessionCookie(c, staffRes.sessionToken, staffRes.expiresAt);
       return c.redirect(`${appBase}/`, 302);
     } catch (err) {
@@ -147,6 +167,10 @@ export function createPublicAuthAccessRoutes(securityService: SecurityAccessServ
         .object({
           idToken: z.string().min(10),
           audience: z.enum(['staff', 'portal']).default('staff'),
+          totpCode: z
+            .string()
+            .regex(/^\d{6}$/)
+            .optional(),
         })
         .parse(await c.req.json());
 
@@ -162,9 +186,33 @@ export function createPublicAuthAccessRoutes(securityService: SecurityAccessServ
         return c.json({ status: 'pending_approval', registration: res.registration, message: res.message }, 202);
       }
 
-      const staffRes = await securityService.completeGoogleStaffAuth(profile, meta);
+      const staffRes = await finishStaffGoogle(c, profile, body.totpCode);
+      if (!staffRes) return c.json({ status: 'totp_required', code: 'TOTP_REQUIRED' }, 202);
       writeStaffSessionCookie(c, staffRes.sessionToken, staffRes.expiresAt);
       return c.json({ status: 'authenticated', created: staffRes.created, session: staffRes.session });
+    } catch (err) {
+      return handleSecError(c, err);
+    }
+  });
+
+  router.post('/google/totp', async c => {
+    const pending = getCookie(c, GOOGLE_TOTP_COOKIE);
+    let challenge: GoogleTotpChallenge | null = null;
+    try {
+      if (pending) challenge = JSON.parse(decryptSecret(pending, env.SESSION_SECRET)) as GoogleTotpChallenge;
+    } catch {
+      // Invalid or expired challenges require a fresh Google sign-in.
+    }
+    if (!challenge || challenge.purpose !== 'google_totp' || !(challenge.expiresAt > Date.now())) {
+      return c.json({ error: 'Restart Google sign-in. The verification session expired.', code: 'GOOGLE_TOTP_EXPIRED' }, 401);
+    }
+    try {
+      const { totpCode } = z.object({ totpCode: z.string().regex(/^\d{6}$/) }).parse(await c.req.json());
+      const staffRes = await finishStaffGoogle(c, challenge.profile, totpCode);
+      if (!staffRes) return c.json({ error: 'Two-factor code required.', code: 'TOTP_REQUIRED' }, 401);
+      deleteCookie(c, GOOGLE_TOTP_COOKIE, { path: GOOGLE_TOTP_PATH });
+      writeStaffSessionCookie(c, staffRes.sessionToken, staffRes.expiresAt);
+      return c.json(staffRes.session);
     } catch (err) {
       return handleSecError(c, err);
     }
@@ -219,8 +267,11 @@ export function createSecurityAdminRoutes(authService: AuthService, securityServ
 
   router.put('/security/settings', requireAnyPermission('security:manage', 'workspace:manage'), async c => {
     try {
-      const { workspace } = c.get('auth');
+      const { workspace, user } = c.get('auth');
       const body = updateSecuritySettingsSchema.parse(await c.req.json());
+      if (body.googleAuth && (c.get('actorType') !== 'user' || user.role.key !== 'owner')) {
+        return c.json({ error: 'Only the workspace owner can change Google authentication settings.', code: 'FORBIDDEN' }, 403);
+      }
       const settings = await securityService.updateSecuritySettings(workspace.id, body, env.APP_URL);
       return c.json({ settings });
     } catch (err) {

@@ -14,6 +14,7 @@ import {
   expenses,
   inArray,
   isNull,
+  or,
   leadPipelines,
   leads,
   leadSources,
@@ -41,6 +42,8 @@ import {
   type ExpenseDto,
   type ExpenseRecurringFrequency,
   type ExpenseStatus,
+  type ExpenseVendorPaymentInput,
+  type ExpenseVendorPaymentDto,
   type LeadDto,
   type LeadSourceDto,
   type LeadStageDto,
@@ -71,6 +74,67 @@ export interface PipelineBootstrapPayload {
 
 type CampaignContact = Pick<ContactDto, 'id' | 'customerId' | 'firstName' | 'lastName' | 'email' | 'emailOptIn'>;
 
+export class ExpenseWorkflowError extends Error {
+  constructor(
+    public readonly status: 400 | 403 | 409,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function expenseDecision(expense: { status: string; userId: string | null; reimbursable: boolean }, actorId: string, to: ExpenseStatus, reason: string) {
+  const from = expense.status as ExpenseStatus;
+  if (from === to) return null;
+  if ((to === 'approved' || to === 'rejected') && expense.userId === actorId)
+    throw new ExpenseWorkflowError(403, 'A requester cannot decide their own expense');
+  if (to === 'rejected' && !reason.trim()) throw new ExpenseWorkflowError(400, 'A rejection reason is required');
+  const allowed =
+    (to === 'submitted' && (from === 'draft' || from === 'rejected')) ||
+    ((to === 'approved' || to === 'rejected') && from === 'submitted') ||
+    (to === 'reimbursed' && from === 'approved' && expense.reimbursable);
+  if (!allowed) throw new ExpenseWorkflowError(409, 'This expense status transition is not allowed');
+  return { from, to, actorId, at: new Date().toISOString(), reason: reason.trim() || undefined };
+}
+
+function validateVendorBill(expense: { paymentMode: string; vendor?: string; dueOn?: string | null; expenseDate: string; reimbursable?: boolean }) {
+  if (
+    expense.paymentMode === 'accounts_payable' &&
+    (!expense.vendor?.trim() || !expense.dueOn || expense.dueOn < expense.expenseDate || expense.reimbursable)
+  ) {
+    throw new ExpenseWorkflowError(400, 'Vendor bills require a supplier and a due date on or after the expense date, and cannot be staff reimbursable');
+  }
+}
+
+function recordVendorPayment(
+  expense: { status: string; paymentMode: string; amountMinor: number; expenseDate: string; vendorPayments?: ExpenseVendorPaymentDto[] },
+  actorId: string,
+  input: ExpenseVendorPaymentInput,
+) {
+  if (expense.status !== 'approved' || expense.paymentMode !== 'accounts_payable')
+    throw new ExpenseWorkflowError(409, 'Only approved vendor bills accept payments');
+  const history = expense.vendorPayments ?? [];
+  const existing = history.find(payment => payment.requestId === input.requestId);
+  if (existing) {
+    if (
+      existing.amountMinor !== input.amountMinor ||
+      existing.reference !== input.reference ||
+      existing.method !== input.method ||
+      existing.postingDate !== input.postingDate
+    ) {
+      throw new ExpenseWorkflowError(409, 'This payment request ID is already in use');
+    }
+    return history;
+  }
+  if (history.length >= 500) throw new ExpenseWorkflowError(409, 'This bill has reached its settlement limit');
+  if (input.postingDate < expense.expenseDate) throw new ExpenseWorkflowError(400, 'Payment date must be on or after the bill date');
+  const paid = history.reduce((sum, payment) => sum + payment.amountMinor, 0);
+  if (input.amountMinor > expense.amountMinor - paid) throw new ExpenseWorkflowError(409, 'Payment exceeds the outstanding bill balance');
+  return [...history, { ...input, actorId, recordedAt: new Date().toISOString() }];
+}
+
+export class PortalIdentityPermissionError extends Error {}
+
 export interface CrmStore {
   listCustomerGroups(workspaceId: string): Promise<CustomerGroupDto[]>;
   createCustomerGroup(workspaceId: string, input: { name: string; color: string; description: string }): Promise<CustomerGroupDto>;
@@ -84,7 +148,7 @@ export interface CrmStore {
   deleteCustomer(workspaceId: string, customerId: string): Promise<boolean>;
 
   createContact(workspaceId: string, customerId: string, input: Omit<ContactDto, 'id' | 'customerId' | 'createdAt'>): Promise<ContactDto | null>;
-  updateContact(workspaceId: string, contactId: string, patch: Partial<ContactDto>): Promise<ContactDto | null>;
+  updateContact(workspaceId: string, contactId: string, patch: Partial<ContactDto>, protectPortalIdentity?: boolean): Promise<ContactDto | null>;
   deleteContact(workspaceId: string, contactId: string): Promise<boolean>;
   getContactAuthRecord(workspaceId: string, contactId: string): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null>;
   findContactByEmailForPortal(email: string): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null>;
@@ -239,6 +303,7 @@ export interface CrmStore {
       taxInclusive?: boolean;
       currency: string;
       expenseDate: string;
+      dueOn?: string | null;
       paymentMode: string;
       reference: string;
       status?: ExpenseStatus;
@@ -247,6 +312,7 @@ export interface CrmStore {
       markupBps?: number;
       recurringFrequency?: ExpenseRecurringFrequency | null;
       receiptFileName?: string | null;
+      historicalImport?: boolean;
       customFields?: Record<string, unknown>;
     },
   ): Promise<ExpenseDto>;
@@ -267,6 +333,7 @@ export interface CrmStore {
       taxInclusive: boolean;
       currency: string;
       expenseDate: string;
+      dueOn?: string | null;
       paymentMode: string;
       reference: string;
       status: ExpenseStatus;
@@ -279,7 +346,14 @@ export interface CrmStore {
       customFields: Record<string, unknown>;
     }>,
   ): Promise<ExpenseDto | null>;
-  updateExpenseStatus(workspaceId: string, expenseId: string, actorId: string, status: ExpenseStatus, rejectionReason?: string): Promise<ExpenseDto | null>;
+  recordExpenseVendorPayment(workspaceId: string, expenseId: string, actorId: string, input: ExpenseVendorPaymentInput): Promise<ExpenseDto | null>;
+  updateExpenseStatus(
+    workspaceId: string,
+    expenseId: string,
+    actorId: string,
+    status: ExpenseStatus,
+    rejectionReason?: string,
+  ): Promise<{ expense: ExpenseDto; changed: boolean } | null>;
   attachExpenseReceipt(workspaceId: string, expenseId: string, receipt: { fileName: string; storageKey: string; mimeType: string }): Promise<ExpenseDto | null>;
   getExpenseReceiptMeta(workspaceId: string, expenseId: string): Promise<{ fileName: string; storageKey: string; mimeType: string } | null>;
   deleteExpense(workspaceId: string, expenseId: string): Promise<boolean>;
@@ -581,6 +655,8 @@ export class DrizzleCrmStore implements CrmStore {
         emailOptIn: c.emailOptIn,
         whatsappOptIn: c.whatsappOptIn,
         whatsappVerified: c.whatsappVerified,
+        whatsappConsentAt: c.whatsappConsentAt,
+        whatsappConsentSource: c.whatsappConsentSource,
         createdAt: c.createdAt.toISOString(),
       })),
       vaultItems: vaultRows.map(v => ({
@@ -765,17 +841,23 @@ export class DrizzleCrmStore implements CrmStore {
       emailOptIn: c.emailOptIn,
       whatsappOptIn: c.whatsappOptIn,
       whatsappVerified: c.whatsappVerified,
+      whatsappConsentAt: c.whatsappConsentAt,
+      whatsappConsentSource: c.whatsappConsentSource,
       createdAt: c.createdAt.toISOString(),
     };
   }
 
-  async updateContact(workspaceId: string, contactId: string, patch: Partial<ContactDto>): Promise<ContactDto | null> {
+  async updateContact(workspaceId: string, contactId: string, patch: Partial<ContactDto>, protectPortalIdentity = false): Promise<ContactDto | null> {
     const [existing] = await this.db
       .select()
       .from(contacts)
       .where(and(eq(contacts.id, contactId), eq(contacts.workspaceId, workspaceId)))
       .limit(1);
     if (!existing) return null;
+    const guardedEmail = protectPortalIdentity && patch.email !== undefined;
+    if (guardedEmail && patch.email !== existing.email && (existing.portalEnabled || existing.portalPasswordHash)) {
+      throw new PortalIdentityPermissionError();
+    }
 
     if (patch.isPrimary) {
       await this.db
@@ -789,6 +871,12 @@ export class DrizzleCrmStore implements CrmStore {
       .update(contacts)
       .set({
         ...safePatch,
+        ...(safePatch.whatsappPhone !== undefined && safePatch.whatsappConsentAt === undefined
+          ? {
+              whatsappConsentAt: sql`case when ${contacts.whatsappPhone} is distinct from ${safePatch.whatsappPhone} then null else ${contacts.whatsappConsentAt} end`,
+              whatsappConsentSource: sql`case when ${contacts.whatsappPhone} is distinct from ${safePatch.whatsappPhone} then null else ${contacts.whatsappConsentSource} end`,
+            }
+          : {}),
         ...(safePatch.whatsappPhone !== undefined && safePatch.whatsappVerified !== true
           ? {
               whatsappVerified: sql`case when ${contacts.whatsappPhone} is distinct from ${safePatch.whatsappPhone} then false else ${contacts.whatsappVerified} end`,
@@ -797,8 +885,15 @@ export class DrizzleCrmStore implements CrmStore {
         ...(portalPermissions !== undefined ? { portalPermissionsJson: portalPermissions } : {}),
         updatedAt: new Date(),
       })
-      .where(and(eq(contacts.id, contactId), eq(contacts.workspaceId, workspaceId)))
+      .where(
+        and(
+          eq(contacts.id, contactId),
+          eq(contacts.workspaceId, workspaceId),
+          guardedEmail ? or(eq(contacts.email, patch.email!), and(eq(contacts.portalEnabled, false), isNull(contacts.portalPasswordHash))) : undefined,
+        ),
+      )
       .returning();
+    if (!c && guardedEmail) throw new PortalIdentityPermissionError();
     if (!c) return null;
     return {
       id: c.id,
@@ -816,6 +911,8 @@ export class DrizzleCrmStore implements CrmStore {
       emailOptIn: c.emailOptIn,
       whatsappOptIn: c.whatsappOptIn,
       whatsappVerified: c.whatsappVerified,
+      whatsappConsentAt: c.whatsappConsentAt,
+      whatsappConsentSource: c.whatsappConsentSource,
       createdAt: c.createdAt.toISOString(),
     };
   }
@@ -857,6 +954,8 @@ export class DrizzleCrmStore implements CrmStore {
         emailOptIn: c.emailOptIn,
         whatsappOptIn: c.whatsappOptIn,
         whatsappVerified: c.whatsappVerified,
+        whatsappConsentAt: c.whatsappConsentAt,
+        whatsappConsentSource: c.whatsappConsentSource,
         createdAt: c.createdAt.toISOString(),
       },
     };
@@ -885,6 +984,8 @@ export class DrizzleCrmStore implements CrmStore {
         emailOptIn: c.emailOptIn,
         whatsappOptIn: c.whatsappOptIn,
         whatsappVerified: c.whatsappVerified,
+        whatsappConsentAt: c.whatsappConsentAt,
+        whatsappConsentSource: c.whatsappConsentSource,
         createdAt: c.createdAt.toISOString(),
       },
     };
@@ -922,6 +1023,8 @@ export class DrizzleCrmStore implements CrmStore {
       emailOptIn: c.emailOptIn,
       whatsappOptIn: c.whatsappOptIn,
       whatsappVerified: c.whatsappVerified,
+      whatsappConsentAt: c.whatsappConsentAt,
+      whatsappConsentSource: c.whatsappConsentSource,
       createdAt: c.createdAt.toISOString(),
     };
   }
@@ -1732,6 +1835,9 @@ export class DrizzleCrmStore implements CrmStore {
   private mapExpenseRow(e: typeof expenses.$inferSelect): ExpenseDto {
     return {
       id: e.id,
+      decisions: e.decisions,
+      dueOn: e.dueOn,
+      vendorPayments: e.vendorPayments,
       categoryId: e.categoryId,
       customerId: e.customerId,
       projectId: e.projectId,
@@ -1804,6 +1910,7 @@ export class DrizzleCrmStore implements CrmStore {
       taxInclusive?: boolean;
       currency: string;
       expenseDate: string;
+      dueOn?: string | null;
       paymentMode: string;
       reference: string;
       status?: ExpenseStatus;
@@ -1812,9 +1919,11 @@ export class DrizzleCrmStore implements CrmStore {
       markupBps?: number;
       recurringFrequency?: ExpenseRecurringFrequency | null;
       receiptFileName?: string | null;
+      historicalImport?: boolean;
       customFields?: Record<string, unknown>;
     },
   ): Promise<ExpenseDto> {
+    validateVendorBill(input);
     const taxCalc = computeExpenseTax(input.amountMinor, input.taxRateBps ?? 0, Boolean(input.taxInclusive));
     const [e] = await this.db
       .insert(expenses)
@@ -1835,9 +1944,11 @@ export class DrizzleCrmStore implements CrmStore {
         taxInclusive: Boolean(input.taxInclusive),
         currency: input.currency.toUpperCase(),
         expenseDate: input.expenseDate,
+        dueOn: input.paymentMode === 'accounts_payable' ? input.dueOn : null,
         paymentMode: input.paymentMode,
         reference: input.reference,
-        status: input.status ?? 'approved',
+        status: input.status ?? 'submitted',
+        historicalImport: Boolean(input.historicalImport),
         isBillable: input.isBillable,
         reimbursable: Boolean(input.reimbursable),
         markupBps: input.markupBps ?? 0,
@@ -1867,6 +1978,7 @@ export class DrizzleCrmStore implements CrmStore {
       taxInclusive: boolean;
       currency: string;
       expenseDate: string;
+      dueOn?: string | null;
       paymentMode: string;
       reference: string;
       status: ExpenseStatus;
@@ -1887,6 +1999,14 @@ export class DrizzleCrmStore implements CrmStore {
     if (!existing) return null;
 
     const { customFields, ...rest } = patch;
+    if (patch.status !== undefined) throw new ExpenseWorkflowError(400, 'Use the expense approval action to change status');
+    if (
+      (existing.status === 'approved' || existing.status === 'reimbursed') &&
+      (customFields !== undefined || Object.keys(rest).some(key => key !== 'billedInvoiceId'))
+    ) {
+      throw new ExpenseWorkflowError(409, 'Posted expenses cannot be edited');
+    }
+    validateVendorBill({ ...existing, ...patch });
     const nextAmount = patch.amountMinor ?? existing.amountMinor;
     const nextBps = patch.taxRateBps ?? existing.taxRateBps;
     const nextIncl = patch.taxInclusive ?? existing.taxInclusive;
@@ -1902,23 +2022,49 @@ export class DrizzleCrmStore implements CrmStore {
         ...(customFields !== undefined ? { customFieldsJson: customFields } : {}),
         updatedAt: new Date(),
       })
-      .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId)))
+      .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId), eq(expenses.status, existing.status)))
       .returning();
     return updated ? this.mapExpenseRow(updated) : null;
   }
 
-  async updateExpenseStatus(workspaceId: string, expenseId: string, actorId: string, status: ExpenseStatus, rejectionReason = ''): Promise<ExpenseDto | null> {
-    const [updated] = await this.db
-      .update(expenses)
-      .set({
-        status,
-        ...(status === 'approved' || status === 'reimbursed' ? { approvedById: actorId, approvedAt: new Date(), rejectionReason: '' } : {}),
-        ...(status === 'rejected' ? { rejectionReason } : {}),
-        updatedAt: new Date(),
-      })
-      .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId)))
-      .returning();
-    return updated ? this.mapExpenseRow(updated) : null;
+  async recordExpenseVendorPayment(workspaceId: string, expenseId: string, actorId: string, input: ExpenseVendorPaymentInput) {
+    const scope = and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId));
+    return this.db.transaction(async tx => {
+      const [expense] = await tx.select().from(expenses).where(scope).for('update').limit(1);
+      if (!expense) return null;
+      const vendorPayments = recordVendorPayment(expense, actorId, input);
+      if (vendorPayments === expense.vendorPayments) return this.mapExpenseRow(expense);
+      const [updated] = await tx.update(expenses).set({ vendorPayments, updatedAt: new Date() }).where(scope).returning();
+      return this.mapExpenseRow(updated!);
+    });
+  }
+
+  async updateExpenseStatus(
+    workspaceId: string,
+    expenseId: string,
+    actorId: string,
+    status: ExpenseStatus,
+    rejectionReason = '',
+  ): Promise<{ expense: ExpenseDto; changed: boolean } | null> {
+    const scope = and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId));
+    return this.db.transaction(async tx => {
+      const [current] = await tx.select().from(expenses).where(scope).for('update').limit(1);
+      if (!current) return null;
+      const decision = expenseDecision(current, actorId, status, rejectionReason);
+      if (!decision) return { expense: this.mapExpenseRow(current), changed: false };
+      const [updated] = await tx
+        .update(expenses)
+        .set({
+          status,
+          decisions: [...current.decisions, decision],
+          ...(status === 'approved' ? { approvedById: actorId, approvedAt: new Date() } : {}),
+          rejectionReason: status === 'rejected' ? rejectionReason.trim() : '',
+          updatedAt: new Date(),
+        })
+        .where(scope)
+        .returning();
+      return { expense: this.mapExpenseRow(updated!), changed: true };
+    });
   }
 
   async attachExpenseReceipt(
@@ -1954,11 +2100,15 @@ export class DrizzleCrmStore implements CrmStore {
   }
 
   async deleteExpense(workspaceId: string, expenseId: string): Promise<boolean> {
-    const del = await this.db
-      .delete(expenses)
-      .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId)))
-      .returning({ id: expenses.id });
-    return del.length > 0;
+    const scope = and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId));
+    return this.db.transaction(async tx => {
+      const [expense] = await tx.select({ status: expenses.status, billed: expenses.billedInvoiceId }).from(expenses).where(scope).for('update');
+      if (!expense) return false;
+      if (expense.status === 'approved' || expense.status === 'reimbursed' || expense.billed)
+        throw new ExpenseWorkflowError(409, 'Posted or billed expenses cannot be deleted');
+      await tx.delete(expenses).where(scope);
+      return true;
+    });
   }
 
   async getProjectFinancials(workspaceId: string, projectId: string): Promise<ProjectFinancialSummaryDto | null> {
@@ -2190,14 +2340,21 @@ export class MemoryCrmStore implements CrmStore {
     return dto;
   }
 
-  async updateContact(workspaceId: string, contactId: string, patch: Partial<ContactDto>) {
+  async updateContact(workspaceId: string, contactId: string, patch: Partial<ContactDto>, protectPortalIdentity = false) {
     const c = this.contactsList.find(x => x.id === contactId && x.workspaceId === workspaceId);
     if (!c) return null;
+    if (protectPortalIdentity && patch.email !== undefined && patch.email !== c.email && (c.portalEnabled || c.portalPasswordHash)) {
+      throw new PortalIdentityPermissionError();
+    }
     if (patch.isPrimary) {
       for (const ct of this.contactsList) if (ct.customerId === c.customerId) ct.isPrimary = false;
     }
     if (patch.whatsappPhone !== undefined && patch.whatsappPhone !== c.whatsappPhone && patch.whatsappVerified !== true) {
       c.whatsappVerified = false;
+    }
+    if (patch.whatsappPhone !== undefined && patch.whatsappPhone !== c.whatsappPhone && patch.whatsappConsentAt === undefined) {
+      c.whatsappConsentAt = null;
+      c.whatsappConsentSource = null;
     }
     Object.assign(c, patch);
     if (patch.email) c.email = patch.email.trim().toLowerCase();
@@ -2718,6 +2875,7 @@ export class MemoryCrmStore implements CrmStore {
       taxInclusive?: boolean;
       currency: string;
       expenseDate: string;
+      dueOn?: string | null;
       paymentMode: string;
       reference: string;
       status?: ExpenseStatus;
@@ -2726,9 +2884,11 @@ export class MemoryCrmStore implements CrmStore {
       markupBps?: number;
       recurringFrequency?: ExpenseRecurringFrequency | null;
       receiptFileName?: string | null;
+      historicalImport?: boolean;
       customFields?: Record<string, unknown>;
     },
   ) {
+    validateVendorBill(input);
     const taxCalc = computeExpenseTax(input.amountMinor, input.taxRateBps ?? 0, Boolean(input.taxInclusive));
     const e = {
       id: randomUUID(),
@@ -2748,9 +2908,11 @@ export class MemoryCrmStore implements CrmStore {
       taxInclusive: Boolean(input.taxInclusive),
       currency: input.currency.toUpperCase(),
       expenseDate: input.expenseDate,
+      dueOn: input.paymentMode === 'accounts_payable' ? input.dueOn : null,
+      vendorPayments: [],
       paymentMode: input.paymentMode,
       reference: input.reference,
-      status: input.status ?? ('approved' as ExpenseStatus),
+      status: input.status ?? ('submitted' as ExpenseStatus),
       isBillable: input.isBillable,
       reimbursable: Boolean(input.reimbursable),
       markupBps: input.markupBps ?? 0,
@@ -2786,6 +2948,7 @@ export class MemoryCrmStore implements CrmStore {
       taxInclusive: boolean;
       currency: string;
       expenseDate: string;
+      dueOn?: string | null;
       paymentMode: string;
       reference: string;
       status: ExpenseStatus;
@@ -2800,6 +2963,10 @@ export class MemoryCrmStore implements CrmStore {
   ) {
     const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
     if (!e) return null;
+    if (patch.status !== undefined) throw new ExpenseWorkflowError(400, 'Use the expense approval action to change status');
+    if ((e.status === 'approved' || e.status === 'reimbursed') && Object.keys(patch).some(key => key !== 'billedInvoiceId')) {
+      throw new ExpenseWorkflowError(409, 'Posted expenses cannot be edited');
+    }
     const recalcTax = patch.amountMinor !== undefined || patch.taxRateBps !== undefined || patch.taxInclusive !== undefined;
     Object.assign(e, patch);
     if (patch.currency) e.currency = patch.currency.toUpperCase();
@@ -2811,18 +2978,26 @@ export class MemoryCrmStore implements CrmStore {
     return this.stripMemExpense(e);
   }
 
+  async recordExpenseVendorPayment(workspaceId: string, expenseId: string, actorId: string, input: ExpenseVendorPaymentInput) {
+    const expense = this.expList.find(row => row.workspaceId === workspaceId && row.id === expenseId);
+    if (!expense) return null;
+    expense.vendorPayments = recordVendorPayment(expense, actorId, input);
+    return this.stripMemExpense(expense);
+  }
+
   async updateExpenseStatus(workspaceId: string, expenseId: string, actorId: string, status: ExpenseStatus, rejectionReason = '') {
     const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
     if (!e) return null;
+    const decision = expenseDecision(e, actorId, status, rejectionReason);
+    if (!decision) return { expense: this.stripMemExpense(e), changed: false };
     e.status = status;
-    if (status === 'approved' || status === 'reimbursed') {
+    e.decisions = [...(e.decisions ?? []), decision];
+    if (status === 'approved') {
       e.approvedById = actorId;
-      e.approvedAt = new Date().toISOString();
-      e.rejectionReason = '';
-    } else if (status === 'rejected') {
-      e.rejectionReason = rejectionReason;
+      e.approvedAt = decision.at;
     }
-    return this.stripMemExpense(e);
+    e.rejectionReason = status === 'rejected' ? rejectionReason.trim() : '';
+    return { expense: this.stripMemExpense(e), changed: true };
   }
 
   async attachExpenseReceipt(workspaceId: string, expenseId: string, receipt: { fileName: string; storageKey: string; mimeType: string }) {
@@ -2845,6 +3020,10 @@ export class MemoryCrmStore implements CrmStore {
   }
 
   async deleteExpense(workspaceId: string, expenseId: string) {
+    const expense = this.expList.find(row => row.workspaceId === workspaceId && row.id === expenseId);
+    if (expense && (expense.status === 'approved' || expense.status === 'reimbursed' || expense.billedInvoiceId)) {
+      throw new ExpenseWorkflowError(409, 'Posted or billed expenses cannot be deleted');
+    }
     const before = this.expList.length;
     this.expList = this.expList.filter(e => !(e.id === expenseId && e.workspaceId === workspaceId));
     return this.expList.length < before;

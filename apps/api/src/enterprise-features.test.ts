@@ -457,9 +457,11 @@ describe('Enterprise Features — Backup/Restore, Public Docs & PDF Templates, W
         currency: 'NGN',
         issueDate: '2026-12-08',
         dueDate: '2026-12-22',
+        status: 'sent',
         items: [{ name: 'Implementation', quantity: 1, unit: 'project', unitPriceMinor: 300_000_00, taxRateIds: [] }],
       }),
     });
+    expect(invRes.status).toBe(201);
     const { invoice } = (await invRes.json()) as { invoice: { id: string } };
 
     const cnRes = await app.request('/api/v1/credit-notes', {

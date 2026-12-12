@@ -154,9 +154,11 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
 }
 
 export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { invoices: InvoiceDto[]; defaultCustomerId?: string; onClose: () => void }) {
+  const { can } = useAuth();
+  const canIssueCredit = can('credit_notes:write');
   const customersQuery = useCustomers();
   const customers = customersQuery.data?.customers ?? [];
-  const payable = invoices.filter(i => i.status !== 'void' && i.balanceDueMinor > 0);
+  const payable = invoices.filter(i => !['draft', 'void', 'cancelled'].includes(i.status) && i.balanceDueMinor > 0);
   const initialCustomerId = defaultCustomerId || payable[0]?.customerId || customers[0]?.id || '';
 
   const [customerId, setCustomerId] = useState(initialCustomerId);
@@ -180,7 +182,7 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
   const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
-  const [createCreditForOverpayment, setCreateCreditForOverpayment] = useState(true);
+  const [createCreditForOverpayment, setCreateCreditForOverpayment] = useState(canIssueCredit);
   const [allocMajors, setAllocMajors] = useState<Record<string, string>>({});
 
   function handleCustomerChange(nextId: string) {
@@ -383,10 +385,14 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
                 Allocated amounts exceed total payment received. Reduce one or more allocations.
               </div>
             )}
-            <label className="row" style={{ gap: 6, marginTop: 8, cursor: 'pointer' }}>
-              <input type="checkbox" checked={createCreditForOverpayment} onChange={e => setCreateCreditForOverpayment(e.target.checked)} />
-              <span>Auto-create open Credit Note for unallocated excess ({formatMoney(excessMinor, activeCurrency)})</span>
-            </label>
+            {canIssueCredit ? (
+              <label className="row" style={{ gap: 6, marginTop: 8, cursor: 'pointer' }}>
+                <input type="checkbox" checked={createCreditForOverpayment} onChange={e => setCreateCreditForOverpayment(e.target.checked)} />
+                <span>Issue a funded credit note for the unallocated amount ({formatMoney(excessMinor, activeCurrency)})</span>
+              </label>
+            ) : excessMinor > 0 ? (
+              <p className="muted">Allocate the full amount or ask a staff member with credit note permission to record the overpayment.</p>
+            ) : null}
           </div>
 
           <div className="field">
@@ -413,22 +419,34 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
 
 export function PaymentDetailModal({
   payment,
-  canWrite,
+  canApprove,
+  canRefund,
   onClose,
   onApprove,
   onReject,
   onRefund,
+  onReconcileRefund,
+  onRecordNoTransfer,
+  reconcilingRefund,
 }: {
   payment: PaymentDto;
-  canWrite: boolean;
+  canApprove: boolean;
+  canRefund: boolean;
   onClose: () => void;
   onApprove?: (p: PaymentDto) => void;
   onReject?: (p: PaymentDto) => void;
   onRefund?: (p: PaymentDto) => void;
+  onReconcileRefund?: (p: PaymentDto, providerRefundId?: string) => void;
+  onRecordNoTransfer?: (p: PaymentDto, requestId: string, processorCaseReference: string) => void;
+  reconcilingRefund?: boolean;
 }) {
   const [viewTab, setViewTab] = useState<'details' | 'receipt'>('details');
   const [receiptHtml, setReceiptHtml] = useState<string>('');
   const [receiptLoading, setReceiptLoading] = useState(false);
+  const [providerRefundId, setProviderRefundId] = useState('');
+  const [processorCaseReference, setProcessorCaseReference] = useState('');
+  const openRefund = payment.unresolvedRefund;
+  const processorPayment = payment.provider === 'paystack' || payment.provider === 'flutterwave';
   const hasReceipt = Boolean(payment.receiptNumber && ['succeeded', 'partially_refunded', 'refunded'].includes(payment.status));
   const refundable = Math.max(0, payment.amountMinor - payment.refundedMinor);
 
@@ -514,7 +532,7 @@ export function PaymentDetailModal({
               >
                 <div>
                   <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 700 }}>
-                    Amount Paid
+                    Payment Principal
                   </div>
                   <div style={{ fontSize: 20, fontWeight: 800, marginTop: 2 }}>{formatMoney(payment.amountMinor, payment.currency)}</div>
                 </div>
@@ -577,6 +595,21 @@ export function PaymentDetailModal({
                       <span className="muted">Gateway TXN:</span> <code>{payment.providerTransactionId}</code>
                     </div>
                   )}
+                  {payment.gatewayCapture && payment.gatewayCapture.customerFeeMinor > 0 && (
+                    <>
+                      <div>
+                        <span className="muted">Customer charged</span> {formatMoney(payment.gatewayCapture.chargedMinor, payment.currency)}
+                      </div>
+                      <div>
+                        <span className="muted">Customer gateway fee</span> {formatMoney(payment.gatewayCapture.customerFeeMinor, payment.currency)}
+                      </div>
+                    </>
+                  )}
+                  {payment.feeMinor > 0 && (
+                    <div>
+                      <span className="muted">Merchant gateway fee</span> {formatMoney(payment.feeMinor, payment.currency)}
+                    </div>
+                  )}
                   <div>
                     <span className="muted">Recorded:</span> {new Date(payment.createdAt).toLocaleString()}
                   </div>
@@ -628,17 +661,84 @@ export function PaymentDetailModal({
         </div>
 
         <div className="modal-f">
-          {payment.status === 'pending_verification' && canWrite && onApprove && (
+          {payment.status === 'pending_verification' && canApprove && onApprove && (
             <button type="button" className="btn btn-primary" onClick={() => onApprove(payment)}>
               <CheckCircle2 size={14} /> Approve &amp; Issue Receipt
             </button>
           )}
-          {payment.status === 'pending_verification' && canWrite && onReject && (
+          {payment.status === 'pending_verification' && canApprove && onReject && (
             <button type="button" className="btn btn-secondary" onClick={() => onReject(payment)}>
               <XCircle size={14} /> Reject Proof
             </button>
           )}
-          {canWrite && ['succeeded', 'partially_refunded'].includes(payment.status) && refundable > 0 && onRefund && (
+          {payment.metadata.unappliedCapture === true && <span className="muted">Captured funds held as unapplied customer credit</span>}
+          {openRefund && (
+            <>
+              <span className="muted">Refund awaiting confirmation ({formatMoney(openRefund.amountMinor, payment.currency)})</span>
+              {canRefund && onReconcileRefund && (
+                <>
+                  {!openRefund.providerRefundId && (
+                    <input
+                      aria-label="Processor refund ID"
+                      placeholder="Processor refund ID"
+                      className="input"
+                      inputMode="numeric"
+                      value={providerRefundId}
+                      onChange={event => setProviderRefundId(event.target.value)}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={reconcilingRefund || Boolean(providerRefundId.trim() && !/^\d+$/.test(providerRefundId.trim()))}
+                    onClick={() => onReconcileRefund(payment, openRefund.providerRefundId ?? (providerRefundId.trim() || undefined))}
+                  >
+                    Check Refund Status
+                  </button>
+                </>
+              )}
+              {!openRefund.providerRefundId && onRecordNoTransfer && (
+                <details>
+                  <summary>Record processor-confirmed no transfer</summary>
+                  <label>
+                    Processor support case
+                    <input className="input" value={processorCaseReference} onChange={event => setProcessorCaseReference(event.target.value)} maxLength={128} />
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={reconcilingRefund || processorCaseReference.trim().length < 4}
+                    onClick={() => onRecordNoTransfer(payment, openRefund.requestId, processorCaseReference.trim())}
+                  >
+                    Record no transfer
+                  </button>
+                </details>
+              )}
+            </>
+          )}
+          {!openRefund &&
+            canRefund &&
+            processorPayment &&
+            ['succeeded', 'partially_refunded'].includes(payment.status) &&
+            refundable > 0 &&
+            onReconcileRefund && (
+              <details>
+                <summary>Reconcile a processor refund</summary>
+                <label>
+                  Processor refund ID
+                  <input className="input" inputMode="numeric" value={providerRefundId} onChange={event => setProviderRefundId(event.target.value)} />
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={reconcilingRefund || !/^\d+$/.test(providerRefundId.trim())}
+                  onClick={() => onReconcileRefund(payment, providerRefundId.trim())}
+                >
+                  Check Refund Status
+                </button>
+              </details>
+            )}
+          {!openRefund && canRefund && ['succeeded', 'partially_refunded'].includes(payment.status) && refundable > 0 && onRefund && (
             <button type="button" className="btn btn-secondary" onClick={() => onRefund(payment)}>
               <RotateCcw size={14} /> Issue Refund
             </button>
@@ -654,8 +754,10 @@ export function PaymentDetailModal({
 }
 
 export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootstrapPayload; initialPaymentId?: string }) {
-  const { can } = useAuth();
+  const { can, session } = useAuth();
   const canWrite = can('payments:write');
+  const canApprove = can('payments:approve');
+  const canRefund = can('payments:refund');
   const [statusFilter, setStatusFilter] = useState('');
   const [searchText, setSearchText] = useState('');
   const [sortOption, setSortOption] = useState('paymentDate:desc');
@@ -669,6 +771,7 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
   const [refundTarget, setRefundTarget] = useState<PaymentDto | null>(null);
   const [refundAmountMajor, setRefundAmountMajor] = useState('');
   const [refundReason, setRefundReason] = useState('');
+  const [refundRequestId, setRefundRequestId] = useState('');
 
   const [sortBy, sortDir] = sortOption.split(':') as [string, 'asc' | 'desc'];
   const allPaymentsQuery = usePayments();
@@ -721,7 +824,7 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
     const amt = toMinorUnits(Number(refundAmountMajor) || 0, refundTarget.currency);
     if (amt <= 0) return;
     mut.refundPayment.mutate(
-      { id: refundTarget.id, amountMinor: amt, reason: refundReason.trim() },
+      { id: refundTarget.id, amountMinor: amt, reason: refundReason.trim(), requestId: refundRequestId },
       {
         onSuccess: () => {
           setRefundTarget(null);
@@ -904,7 +1007,7 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
                               <FileCheck2 size={12} /> Proof
                             </a>
                           )}
-                          {p.status === 'pending_verification' && canWrite && (
+                          {p.status === 'pending_verification' && canApprove && (
                             <>
                               <button
                                 type="button"
@@ -948,12 +1051,13 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
                               </a>
                             </>
                           )}
-                          {canWrite && ['succeeded', 'partially_refunded'].includes(p.status) && refundable > 0 && (
+                          {canRefund && !p.unresolvedRefund && ['succeeded', 'partially_refunded'].includes(p.status) && refundable > 0 && (
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm"
                               onClick={() => {
                                 setRefundTarget(p);
+                                setRefundRequestId(crypto.randomUUID());
                                 setRefundAmountMajor(String(fromMinorUnits(refundable, p.currency)));
                                 setRefundReason('');
                               }}
@@ -989,7 +1093,8 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
       {viewTarget && (
         <PaymentDetailModal
           payment={viewTarget}
-          canWrite={canWrite}
+          canApprove={canApprove}
+          canRefund={canRefund}
           onClose={() => setViewTarget(null)}
           onApprove={p => {
             mut.approvePayment.mutate({ id: p.id }, { onSuccess: () => setViewTarget(null) });
@@ -999,10 +1104,20 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
             setRejectReason('');
             setRejectTarget(p);
           }}
+          reconcilingRefund={mut.reconcileRefund.isPending || mut.recordRefundNoTransfer.isPending}
+          onReconcileRefund={(p, providerRefundId) => mut.reconcileRefund.mutate({ id: p.id, providerRefundId })}
+          onRecordNoTransfer={
+            session?.user.role.key === 'owner'
+              ? (p, requestId, processorCaseReference) => {
+                  mut.recordRefundNoTransfer.mutate({ id: p.id, requestId, processorCaseReference }, { onSuccess: () => setViewTarget(null) });
+                }
+              : undefined
+          }
           onRefund={p => {
             const rem = Math.max(0, p.amountMinor - p.refundedMinor);
             setViewTarget(null);
             setRefundTarget(p);
+            setRefundRequestId(crypto.randomUUID());
             setRefundAmountMajor(String(fromMinorUnits(rem, p.currency)));
             setRefundReason('');
           }}

@@ -1,0 +1,2 @@
+ALTER TABLE "accounting_events" ADD COLUMN "effective_posting_date" date;--> statement-breakpoint
+CREATE INDEX "accounting_events_source_idx" ON "accounting_events" USING btree ("workspace_id","source_type","source_id");

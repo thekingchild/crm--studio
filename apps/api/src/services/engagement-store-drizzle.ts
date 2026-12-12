@@ -18,6 +18,8 @@ import {
   portalTickets,
   projectDiscussions,
   proposals,
+  ne,
+  sql,
   proposalTemplates,
   workspaces,
   type ContractRow,
@@ -566,9 +568,9 @@ export class DrizzleEngagementStore implements EngagementStore {
         pdfVersion: existing.pdfVersion + 1,
         updatedAt: new Date(),
       })
-      .where(eq(proposals.id, existing.id))
+      .where(and(eq(proposals.id, existing.id), eq(proposals.status, existing.status), eq(proposals.pdfVersion, existing.pdfVersion)))
       .returning();
-    if (!updated) return null;
+    if (!updated) throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The document changed. Refresh it before retrying.');
     const [cust] = await this.db.select({ companyName: customers.companyName }).from(customers).where(eq(customers.id, updated.customerId)).limit(1);
     return this.mapProposal(updated, cust?.companyName ?? 'Client');
   }
@@ -576,7 +578,7 @@ export class DrizzleEngagementStore implements EngagementStore {
   async deleteProposal(workspaceId: string, proposalId: string): Promise<boolean> {
     const del = await this.db
       .delete(proposals)
-      .where(and(eq(proposals.workspaceId, workspaceId), eq(proposals.id, proposalId)))
+      .where(and(eq(proposals.workspaceId, workspaceId), eq(proposals.id, proposalId), ne(proposals.status, 'accepted'), ne(proposals.status, 'converted')))
       .returning({ id: proposals.id });
     return del.length > 0;
   }
@@ -596,9 +598,9 @@ export class DrizzleEngagementStore implements EngagementStore {
         pdfVersion: existing.pdfVersion + 1,
         updatedAt: new Date(),
       })
-      .where(eq(proposals.id, existing.id))
+      .where(and(eq(proposals.id, existing.id), eq(proposals.status, existing.status), eq(proposals.pdfVersion, existing.pdfVersion)))
       .returning();
-    if (!updated) return null;
+    if (!updated) throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The document changed. Refresh it before retrying.');
     const [cust] = await this.db.select({ companyName: customers.companyName }).from(customers).where(eq(customers.id, updated.customerId)).limit(1);
     return this.mapProposal(updated, cust?.companyName ?? 'Client');
   }
@@ -804,11 +806,11 @@ export class DrizzleEngagementStore implements EngagementStore {
       const [upd] = await this.db
         .update(proposals)
         .set({
-          viewCount: row.viewCount + 1,
+          viewCount: sql`${proposals.viewCount} + 1`,
           viewedAt: new Date(),
-          status: row.status === 'sent' ? 'viewed' : row.status,
+          status: sql`case when ${proposals.status} = 'sent' then 'viewed' else ${proposals.status} end`,
         })
-        .where(eq(proposals.id, row.id))
+        .where(and(eq(proposals.id, row.id), eq(proposals.publicToken, token)))
         .returning();
       if (upd) current = upd;
     }
@@ -847,6 +849,9 @@ export class DrizzleEngagementStore implements EngagementStore {
   async acceptPublicProposal(token: string, input: AcceptProposalInput): Promise<ProposalDto | null> {
     const [row] = await this.db.select().from(proposals).where(eq(proposals.publicToken, token)).limit(1);
     if (!row) return null;
+    if (row.pdfVersion !== input.documentVersion) {
+      throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The document changed. Refresh and review the current version before responding.');
+    }
     if (row.status === 'accepted' || row.status === 'converted') {
       throw new EngagementError(409, 'ALREADY_ACCEPTED', 'This proposal has already been accepted');
     }
@@ -923,16 +928,20 @@ export class DrizzleEngagementStore implements EngagementStore {
         pdfVersion: row.pdfVersion + 1,
         updatedAt: new Date(),
       })
-      .where(eq(proposals.id, row.id))
+      .where(and(eq(proposals.id, row.id), eq(proposals.status, row.status), eq(proposals.pdfVersion, row.pdfVersion)))
       .returning();
 
+    if (!updated) throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The proposal changed. Refresh it before retrying.');
     const [cust] = await this.db.select({ companyName: customers.companyName }).from(customers).where(eq(customers.id, row.customerId)).limit(1);
-    return this.mapProposal(updated ?? row, cust?.companyName ?? 'Client');
+    return this.mapProposal(updated, cust?.companyName ?? 'Client');
   }
 
-  async declinePublicProposal(token: string, reason: string): Promise<ProposalDto | null> {
+  async declinePublicProposal(token: string, reason: string, documentVersion: number): Promise<ProposalDto | null> {
     const [row] = await this.db.select().from(proposals).where(eq(proposals.publicToken, token)).limit(1);
     if (!row) return null;
+    if (row.pdfVersion !== documentVersion) {
+      throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The document changed. Refresh and review the current version before responding.');
+    }
     if (row.status === 'accepted' || row.status === 'converted') {
       throw new EngagementError(409, 'ALREADY_ACCEPTED', 'Accepted proposals cannot be declined');
     }
@@ -945,10 +954,11 @@ export class DrizzleEngagementStore implements EngagementStore {
         pdfVersion: row.pdfVersion + 1,
         updatedAt: new Date(),
       })
-      .where(eq(proposals.id, row.id))
+      .where(and(eq(proposals.id, row.id), eq(proposals.status, row.status), eq(proposals.pdfVersion, row.pdfVersion)))
       .returning();
+    if (!updated) throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The proposal changed. Refresh it before retrying.');
     const [cust] = await this.db.select({ companyName: customers.companyName }).from(customers).where(eq(customers.id, row.customerId)).limit(1);
-    return this.mapProposal(updated ?? row, cust?.companyName ?? 'Client');
+    return this.mapProposal(updated, cust?.companyName ?? 'Client');
   }
 
   async addPublicProposalComment(token: string, input: { authorName: string; authorEmail: string; body: string }): Promise<EngagementCommentDto | null> {
@@ -1325,16 +1335,16 @@ export class DrizzleEngagementStore implements EngagementStore {
         pdfVersion: existing.pdfVersion + 1,
         updatedAt: new Date(),
       })
-      .where(eq(contracts.id, existing.id))
+      .where(and(eq(contracts.id, existing.id), eq(contracts.status, existing.status), eq(contracts.pdfVersion, existing.pdfVersion)))
       .returning();
-    if (!updated) return null;
+    if (!updated) throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The document changed. Refresh it before retrying.');
     return this.mapContract(updated);
   }
 
   async deleteContract(workspaceId: string, contractId: string): Promise<boolean> {
     const del = await this.db
       .delete(contracts)
-      .where(and(eq(contracts.workspaceId, workspaceId), eq(contracts.id, contractId)))
+      .where(and(eq(contracts.workspaceId, workspaceId), eq(contracts.id, contractId), isNull(contracts.signedAt), isNull(contracts.countersignedAt)))
       .returning({ id: contracts.id });
     return del.length > 0;
   }
@@ -1354,9 +1364,9 @@ export class DrizzleEngagementStore implements EngagementStore {
         pdfVersion: existing.pdfVersion + 1,
         updatedAt: new Date(),
       })
-      .where(eq(contracts.id, existing.id))
+      .where(and(eq(contracts.id, existing.id), eq(contracts.status, existing.status), eq(contracts.pdfVersion, existing.pdfVersion)))
       .returning();
-    if (!updated) return null;
+    if (!updated) throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The document changed. Refresh it before retrying.');
     return this.mapContract(updated);
   }
 
@@ -1367,6 +1377,9 @@ export class DrizzleEngagementStore implements EngagementStore {
       .where(and(eq(contracts.workspaceId, workspaceId), eq(contracts.id, contractId)))
       .limit(1);
     if (!existing) return null;
+    if (existing.countersignedAt || ['expired', 'terminated'].includes(existing.status)) {
+      throw new EngagementError(409, 'CONTRACT_CLOSED', 'The contract is already countersigned or closed.');
+    }
     const [updated] = await this.db
       .update(contracts)
       .set({
@@ -1378,9 +1391,9 @@ export class DrizzleEngagementStore implements EngagementStore {
         pdfVersion: existing.pdfVersion + 1,
         updatedAt: new Date(),
       })
-      .where(eq(contracts.id, existing.id))
+      .where(and(eq(contracts.id, existing.id), eq(contracts.status, existing.status), eq(contracts.pdfVersion, existing.pdfVersion)))
       .returning();
-    if (!updated) return null;
+    if (!updated) throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The document changed. Refresh it before retrying.');
     return this.mapContract(updated);
   }
 
@@ -1394,9 +1407,9 @@ export class DrizzleEngagementStore implements EngagementStore {
     const [updated] = await this.db
       .update(contracts)
       .set({ status: 'terminated', pdfVersion: existing.pdfVersion + 1, updatedAt: new Date() })
-      .where(eq(contracts.id, existing.id))
+      .where(and(eq(contracts.id, existing.id), eq(contracts.status, existing.status), eq(contracts.pdfVersion, existing.pdfVersion)))
       .returning();
-    if (!updated) return null;
+    if (!updated) throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The document changed. Refresh it before retrying.');
     return this.mapContract(updated);
   }
 
@@ -1420,15 +1433,20 @@ export class DrizzleEngagementStore implements EngagementStore {
       if (!row.endDate) continue;
       const remaining = daysBetween(today, row.endDate);
       if (remaining < 0) {
-        const [upd] = await this.db.update(contracts).set({ status: 'expired', updatedAt: new Date() }).where(eq(contracts.id, row.id)).returning();
-        expired.push(await this.mapContract(upd ?? row));
+        const [upd] = await this.db
+          .update(contracts)
+          .set({ status: 'expired', updatedAt: new Date() })
+          .where(and(eq(contracts.id, row.id), eq(contracts.status, row.status), eq(contracts.pdfVersion, row.pdfVersion)))
+          .returning();
+        if (upd) expired.push(await this.mapContract(upd));
       } else if (remaining <= row.renewalNoticeDays) {
         const [upd] = await this.db
           .update(contracts)
           .set({ status: 'expiring_soon', renewalAlertSentAt: new Date(), updatedAt: new Date() })
-          .where(eq(contracts.id, row.id))
+          .where(and(eq(contracts.id, row.id), eq(contracts.status, row.status), eq(contracts.pdfVersion, row.pdfVersion)))
           .returning();
-        expiring.push(await this.mapContract(upd ?? row));
+        if (!upd) continue;
+        expiring.push(await this.mapContract(upd));
 
         const existingAlert = await this.db
           .select()
@@ -1503,11 +1521,11 @@ export class DrizzleEngagementStore implements EngagementStore {
       const [upd] = await this.db
         .update(contracts)
         .set({
-          viewCount: row.viewCount + 1,
+          viewCount: sql`${contracts.viewCount} + 1`,
           viewedAt: new Date(),
-          status: row.status === 'sent' ? 'viewed' : row.status,
+          status: sql`case when ${contracts.status} = 'sent' then 'viewed' else ${contracts.status} end`,
         })
-        .where(eq(contracts.id, row.id))
+        .where(and(eq(contracts.id, row.id), eq(contracts.publicToken, token)))
         .returning();
       if (upd) current = upd;
     }
@@ -1542,6 +1560,9 @@ export class DrizzleEngagementStore implements EngagementStore {
   async signPublicContract(token: string, input: SignContractInput): Promise<ContractDto | null> {
     const [row] = await this.db.select().from(contracts).where(eq(contracts.publicToken, token)).limit(1);
     if (!row) return null;
+    if (row.pdfVersion !== input.documentVersion) {
+      throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The document changed. Refresh and review the current version before responding.');
+    }
     if (row.signedAt) {
       throw new EngagementError(409, 'ALREADY_SIGNED', 'This contract has already been electronically signed');
     }
@@ -1574,9 +1595,10 @@ export class DrizzleEngagementStore implements EngagementStore {
         pdfVersion: row.pdfVersion + 1,
         updatedAt: new Date(),
       })
-      .where(eq(contracts.id, row.id))
+      .where(and(eq(contracts.id, row.id), eq(contracts.status, row.status), eq(contracts.pdfVersion, row.pdfVersion)))
       .returning();
-    return this.mapContract(updated ?? row);
+    if (!updated) throw new EngagementError(409, 'DOCUMENT_CONFLICT', 'The contract changed. Refresh it before retrying.');
+    return this.mapContract(updated);
   }
 
   async addPublicContractComment(token: string, input: { authorName: string; authorEmail: string; body: string }): Promise<EngagementCommentDto | null> {

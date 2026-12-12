@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { hasPermission, MAX_PORTABLE_BACKUP_FILE_MIB, type AuthSessionPayload } from '@crm-studio/shared';
 import { fileTypeFromBuffer } from 'file-type';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import type { Env } from '../config/env.js';
-import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
+import { createRequireAuth, requireAnyPermission, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { BillingStore } from '../services/billing-store.js';
-import type { FileStore } from '../services/file-store.js';
+import type { FileStore, UploadedFileDto } from '../services/file-store.js';
 import type { StorageService } from '../services/storage-service.js';
 
 const ALLOWED_MIME_PREFIXES = ['image/', 'application/pdf', 'text/plain', 'text/csv', 'application/zip', 'application/json'];
@@ -130,26 +131,32 @@ async function extractUploadFromRequest(
   };
 }
 
+function canAccessFile(auth: AuthSessionPayload, file: UploadedFileDto, action: 'read' | 'write') {
+  const proof = file.storageKey.startsWith(`workspaces/${auth.workspace.id}/payment-proofs/`);
+  return auth.user.role.key === 'owner' || hasPermission(auth.user.role.permissions, proof ? `invoices:${action}` : `projects:${action}`);
+}
+
 export function createFileRoutes(authService: AuthService, fileStore: FileStore, storage: StorageService, env: Env) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
   router.use('/files', requireAuth);
   router.use('/files/*', requireAuth);
 
-  router.get('/files', requirePermission('projects:read'), async c => {
-    const { workspace } = c.get('auth');
-    const items = await fileStore.listFiles(workspace.id, {
+  router.get('/files', requireAnyPermission('projects:read', 'invoices:read'), async c => {
+    const auth = c.get('auth');
+    const items = await fileStore.listFiles(auth.workspace.id, {
       projectId: c.req.query('projectId') || undefined,
       taskId: c.req.query('taskId') || undefined,
     });
-    return c.json({ files: items });
+    return c.json({ files: items.filter(file => canAccessFile(auth, file, 'read')) });
   });
 
   router.post('/files', requirePermission('projects:write'), async c => {
     try {
       const { user, workspace } = c.get('auth');
-      const upload = await extractUploadFromRequest(c, env.MAX_UPLOAD_MB);
-      const errMsg = await validateUpload(upload.name, upload.mimeType, upload.bytes, env.MAX_UPLOAD_MB);
+      const maxUploadMb = Math.min(env.MAX_UPLOAD_MB, MAX_PORTABLE_BACKUP_FILE_MIB);
+      const upload = await extractUploadFromRequest(c, maxUploadMb);
+      const errMsg = await validateUpload(upload.name, upload.mimeType, upload.bytes, maxUploadMb);
       if (errMsg) return c.json({ error: errMsg, code: 'INVALID_UPLOAD' }, 400);
 
       const storageKey = `workspaces/${workspace.id}/files/${randomUUID()}_${upload.name}`;
@@ -198,10 +205,10 @@ export function createFileRoutes(authService: AuthService, fileStore: FileStore,
     }
   });
 
-  router.get('/files/:id/download', requirePermission('projects:read'), async c => {
-    const { workspace } = c.get('auth');
-    const record = await fileStore.getFile(workspace.id, c.req.param('id'));
-    if (!record) return c.json({ error: 'File not found', code: 'NOT_FOUND' }, 404);
+  router.get('/files/:id/download', requireAnyPermission('projects:read', 'invoices:read'), async c => {
+    const auth = c.get('auth');
+    const record = await fileStore.getFile(auth.workspace.id, c.req.param('id'));
+    if (!record || !canAccessFile(auth, record, 'read')) return c.json({ error: 'File not found', code: 'NOT_FOUND' }, 404);
     const bytes = await storage.getObject(record.storageKey);
     if (!bytes) return c.json({ error: 'Stored file object missing', code: 'STORAGE_MISSING' }, 404);
 
@@ -216,9 +223,11 @@ export function createFileRoutes(authService: AuthService, fileStore: FileStore,
     });
   });
 
-  router.delete('/files/:id', requirePermission('projects:write'), async c => {
-    const { workspace } = c.get('auth');
-    const deleted = await fileStore.deleteFile(workspace.id, c.req.param('id'));
+  router.delete('/files/:id', requireAnyPermission('projects:write', 'invoices:write'), async c => {
+    const auth = c.get('auth');
+    const record = await fileStore.getFile(auth.workspace.id, c.req.param('id'));
+    if (!record || !canAccessFile(auth, record, 'write')) return c.json({ error: 'File not found', code: 'NOT_FOUND' }, 404);
+    const deleted = await fileStore.deleteFile(auth.workspace.id, record.id);
     if (!deleted) return c.json({ error: 'File not found', code: 'NOT_FOUND' }, 404);
     await storage.deleteObject(deleted.storageKey);
     return c.json({ ok: true });
@@ -256,7 +265,8 @@ export function createPublicFileRoutes(billingStore: BillingStore, fileStore: Fi
         storageDriver: stored.driver,
         storageKey: stored.key,
       });
-      return c.json({ file: record, proofFileUrl: stored.publicUrl ?? record.downloadUrl }, 201);
+      const { storageKey: _storageKey, ...file } = record;
+      return c.json({ file, proofFileUrl: record.downloadUrl }, 201);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : 'Proof upload failed', code: 'UPLOAD_ERROR' }, 400);
     }

@@ -1,0 +1,1 @@
+ALTER TABLE "email_provider_configs" ADD COLUMN "auth_mail_approved" boolean DEFAULT false NOT NULL;

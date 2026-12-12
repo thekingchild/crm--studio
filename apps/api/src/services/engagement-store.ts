@@ -60,6 +60,7 @@ export interface CreateProposalInput {
 }
 
 export interface AcceptProposalInput {
+  documentVersion: number;
   signerName: string;
   signerEmail: string;
   signerTitle?: string;
@@ -103,6 +104,7 @@ export interface CreateContractInput {
 }
 
 export interface SignContractInput {
+  documentVersion: number;
   signerName: string;
   signerEmail: string;
   signerTitle?: string;
@@ -179,7 +181,7 @@ export interface EngagementStore {
 
   getPublicProposal(token: string, appUrl: string, trackView?: boolean): Promise<PublicProposalPayload | null>;
   acceptPublicProposal(token: string, input: AcceptProposalInput): Promise<ProposalDto | null>;
-  declinePublicProposal(token: string, reason: string): Promise<ProposalDto | null>;
+  declinePublicProposal(token: string, reason: string, documentVersion: number): Promise<ProposalDto | null>;
   addPublicProposalComment(token: string, input: { authorName: string; authorEmail: string; body: string }): Promise<EngagementCommentDto | null>;
   listEngagementComments(workspaceId: string, docType: 'proposal' | 'contract', documentId: string): Promise<EngagementCommentDto[]>;
   getProposalRenderEnvelope(workspaceId: string, proposalId: string, appUrl: string): Promise<ProposalRenderEnvelope | null>;

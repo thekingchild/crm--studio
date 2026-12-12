@@ -1,8 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Eye, Mail, MessageSquare, Send, X } from 'lucide-react';
 import type { SendDocumentOptionsDto } from '@crm-studio/shared';
 import { InternationalPhoneInput } from '../../components/PhoneInput.js';
 import { useCustomer360 } from '../crm/useCrm.js';
+import { apiFetch } from '../../lib/api.js';
 
 export interface SendDocumentModalProps {
   open: boolean;
@@ -51,6 +53,13 @@ export function SendDocumentModal({
   onSend,
 }: SendDocumentModalProps) {
   const c360 = useCustomer360(open && customerId ? customerId : null);
+  const isInvoice = docType === 'invoice';
+  const emailPreview = useQuery({
+    queryKey: ['billing', 'invoice-send-preview', docId],
+    queryFn: ({ signal }) => apiFetch<{ subject: string; attachPdf: boolean }>(`/api/v1/invoices/${docId}/send-preview`, { signal }),
+    enabled: open && isInvoice,
+    staleTime: 0,
+  });
 
   const label = docType === 'invoice' ? 'Invoice' : docType === 'estimate' ? 'Estimate' : 'Credit Note';
   const defaultSubject = `${label} ${docNumber} (${amountFormatted})`;
@@ -64,9 +73,11 @@ export function SendDocumentModal({
   const [recipientEmail, setRecipientEmail] = useState('');
   const [ccText, setCcText] = useState('');
   const [bccText, setBccText] = useState('');
-  const [subject, setSubject] = useState(defaultSubject);
+  const [subjectOverride, setSubjectOverride] = useState<string | null>(null);
+  const subject = subjectOverride ?? (isInvoice ? (emailPreview.data?.subject ?? '') : defaultSubject);
   const [customMessage, setCustomMessage] = useState(defaultMessage);
-  const [attachPdf, setAttachPdf] = useState(true);
+  const [attachmentOverride, setAttachmentOverride] = useState<boolean | null>(null);
+  const attachPdf = attachmentOverride ?? emailPreview.data?.attachPdf ?? true;
   const [sendEmail, setSendEmail] = useState(true);
   const [sendWhatsapp, setSendWhatsapp] = useState(false);
   const [recipientPhone, setRecipientPhone] = useState('');
@@ -74,11 +85,11 @@ export function SendDocumentModal({
 
   useEffect(() => {
     if (!open) return;
-    setSubject(defaultSubject);
+    setSubjectOverride(null);
     setCustomMessage(defaultMessage);
     setCcText('');
     setBccText('');
-    setAttachPdf(true);
+    setAttachmentOverride(null);
     setSendEmail(true);
     setSendWhatsapp(false);
     setFormError(null);
@@ -133,8 +144,8 @@ export function SendDocumentModal({
       recipientEmail: toEmail || undefined,
       ccEmails: ccParsed.valid,
       bccEmails: bccParsed.valid,
-      subject: subject.trim() || undefined,
-      customMessage: customMessage.trim() || undefined,
+      subject: sendEmail ? (isInvoice ? subjectOverride?.trim() : subject.trim()) || undefined : undefined,
+      customMessage: isInvoice ? undefined : customMessage.trim() || undefined,
       attachPdf,
       channels,
       recipientPhone: sendWhatsapp ? recipientPhone.trim() : undefined,
@@ -171,7 +182,7 @@ export function SendDocumentModal({
             </label>
             <span className="sp" />
             <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
-              <input type="checkbox" checked={attachPdf} onChange={e => setAttachPdf(e.target.checked)} />
+              <input type="checkbox" checked={attachPdf} onChange={e => setAttachmentOverride(e.target.checked)} />
               Attach PDF copy
             </label>
           </div>
@@ -203,7 +214,9 @@ export function SendDocumentModal({
 
               <div className="field">
                 <label className="label">Subject</label>
-                <input className="input" value={subject} onChange={e => setSubject(e.target.value)} maxLength={200} />
+                <input className="input" value={subject} onChange={e => setSubjectOverride(e.target.value)} maxLength={200} />
+                {isInvoice && emailPreview.isPending && <small className="muted">Loading template subject…</small>}
+                {isInvoice && emailPreview.isError && <small className="muted">Subject preview unavailable. The email template will supply the default.</small>}
               </div>
             </>
           )}
@@ -215,16 +228,18 @@ export function SendDocumentModal({
             </div>
           )}
 
-          <div className="field">
-            <label className="label">Personal Cover Message</label>
-            <textarea
-              className="input"
-              rows={4}
-              value={customMessage}
-              onChange={e => setCustomMessage(e.target.value)}
-              style={{ height: 'auto', padding: 8 }}
-            />
-          </div>
+          {!isInvoice && (
+            <div className="field">
+              <label className="label">Personal Cover Message</label>
+              <textarea
+                className="input"
+                rows={4}
+                value={customMessage}
+                onChange={e => setCustomMessage(e.target.value)}
+                style={{ height: 'auto', padding: 8 }}
+              />
+            </div>
+          )}
 
           {formError && (
             <div style={{ padding: '8px 10px', borderRadius: 7, background: 'rgba(220,38,38,0.1)', color: 'var(--red)', fontSize: 12.5 }}>{formError}</div>

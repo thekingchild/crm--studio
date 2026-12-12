@@ -1,0 +1,121 @@
+.accounting-page {
+  display: grid;
+  gap: 16px;
+  padding: clamp(12px, 3vw, 30px);
+  min-width: 0;
+}
+
+.accounting-header,
+.accounting-header h1,
+.accounting-tabs,
+.accounting-filters,
+.accounting-actions,
+.accounting-account-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.accounting-header {
+  justify-content: space-between;
+}
+
+.accounting-header h1 {
+  margin: 0;
+}
+
+.accounting-tabs,
+.accounting-filters,
+.accounting-actions {
+  flex-wrap: wrap;
+}
+
+.accounting-filters {
+  align-items: flex-end;
+}
+
+.accounting-date {
+  width: 180px;
+}
+
+.accounting-grid,
+.accounting-editor {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.accounting-editor {
+  padding: 16px;
+  gap: 10px;
+}
+
+.accounting-grid {
+  overflow: auto;
+}
+
+.accounting-grid table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: start;
+}
+
+.accounting-grid th,
+.accounting-grid td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  text-align: start;
+  white-space: nowrap;
+}
+
+.accounting-grid thead th,
+.accounting-total {
+  background: var(--surface-2);
+}
+
+.accounting-grid .accounting-amount {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.accounting-grid tbody tr:hover {
+  background: var(--surface-2);
+}
+
+.accounting-group {
+  font-weight: 600;
+}
+
+.accounting-code {
+  font-variant-numeric: tabular-nums;
+  margin-inline-end: 4px;
+  color: var(--muted);
+}
+
+.accounting-leaf {
+  display: inline-block;
+  width: 28px;
+}
+
+.accounting-link {
+  background: none;
+  border: 0;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+  font: inherit;
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+
+.accounting-ledger td:last-child {
+  max-width: 30ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.accounting-report-account {
+  max-width: none;
+}

@@ -35,6 +35,7 @@ export interface StoredEmailConfig {
   workspaceId: string;
   provider: EmailProviderType;
   enabled: boolean;
+  authMailApproved: boolean;
   fromName: string;
   fromEmail: string;
   replyTo: string;
@@ -150,6 +151,7 @@ function mapEmailRow(r: EmailProviderConfigRow): StoredEmailConfig {
     workspaceId: r.workspaceId,
     provider: r.provider as EmailProviderType,
     enabled: r.enabled,
+    authMailApproved: r.authMailApproved,
     fromName: r.fromName,
     fromEmail: r.fromEmail,
     replyTo: r.replyTo,
@@ -202,7 +204,10 @@ function mapTemplateRow(r: NotificationTemplateRow): NotificationTemplateDto {
   };
 }
 
+export const PRIVATE_AUTH_EMAIL_EVENTS: ReadonlySet<string> = new Set(['auth.password_reset', 'auth.staff_invite', 'portal.magic_link']);
+
 function mapLogRow(r: NotificationDeliveryLogRow): DeliveryLogWithPayload {
+  const privateAuthEmail = PRIVATE_AUTH_EMAIL_EVENTS.has(r.eventType);
   return {
     workspaceId: r.workspaceId,
     payload: r.payloadJson ?? {},
@@ -217,14 +222,14 @@ function mapLogRow(r: NotificationDeliveryLogRow): DeliveryLogWithPayload {
       documentId: r.documentId,
       recipient: r.recipient,
       subject: r.subject,
-      bodyPreview: r.bodyPreview,
+      bodyPreview: privateAuthEmail ? '' : r.bodyPreview,
       status: r.status as NotificationDeliveryStatus,
       providerMessageId: r.providerMessageId,
       attachmentName: r.attachmentName,
-      publicUrl: r.publicUrl,
+      publicUrl: privateAuthEmail ? null : r.publicUrl,
       attempts: r.attempts,
       maxAttempts: r.maxAttempts,
-      errorMessage: r.errorMessage,
+      errorMessage: privateAuthEmail && r.errorMessage ? 'Authentication email delivery failed.' : r.errorMessage,
       sentAt: r.sentAt ? r.sentAt.toISOString() : null,
       deliveredAt: r.deliveredAt ? r.deliveredAt.toISOString() : null,
       readAt: r.readAt ? r.readAt.toISOString() : null,
@@ -387,7 +392,9 @@ export class MemoryNotificationStore implements NotificationStore {
     if (patch.provider !== undefined) d.provider = patch.provider;
     if (patch.providerMessageId !== undefined) d.providerMessageId = patch.providerMessageId;
     if (patch.attempts !== undefined) d.attempts = patch.attempts;
-    if (patch.errorMessage !== undefined) d.errorMessage = patch.errorMessage;
+    if (patch.errorMessage !== undefined) {
+      d.errorMessage = PRIVATE_AUTH_EMAIL_EVENTS.has(d.eventType) && patch.errorMessage ? 'Authentication email delivery failed.' : patch.errorMessage;
+    }
     if (patch.sentAt !== undefined) d.sentAt = patch.sentAt ? patch.sentAt.toISOString() : null;
     if (patch.deliveredAt !== undefined) d.deliveredAt = patch.deliveredAt ? patch.deliveredAt.toISOString() : null;
     if (patch.readAt !== undefined) d.readAt = patch.readAt ? patch.readAt.toISOString() : null;

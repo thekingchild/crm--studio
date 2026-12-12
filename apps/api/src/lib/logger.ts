@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createMiddleware } from 'hono/factory';
+import { routePath } from 'hono/route';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -54,7 +55,7 @@ export function createStructuredRequestLogger(service = 'crm-studio/api') {
         {
           requestId,
           method: c.req.method,
-          path: c.req.path,
+          path: routePath(c) || '<unmatched>',
           status,
           durationMs,
           userAgent: c.req.header('user-agent') ?? null,

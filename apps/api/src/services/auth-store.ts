@@ -3,10 +3,13 @@ import {
   and,
   desc,
   eq,
+  gt,
+  isNull,
   ne,
   passwordResetTokens,
   roles,
   sessions,
+  sql,
   users,
   workspaces,
   type DbClient,
@@ -25,18 +28,27 @@ export interface PasswordResetRecord {
   createdAt: Date;
 }
 
+export const WORKSPACE_INITIALIZATION_LOCK = 'crm_studio_workspace_initialization';
+export class WorkspaceAlreadyInitializedError extends Error {}
+
 export interface AuthStore {
   getFirstWorkspace(): Promise<Workspace | null>;
   getWorkspaceById(id: string): Promise<Workspace | null>;
-  createWorkspace(input: { name: string; slug: string; defaultCurrency: string; timezone: string; brandColor?: string }): Promise<Workspace>;
+  createWorkspace(input: {
+    name: string;
+    slug: string;
+    defaultCurrency: string;
+    timezone: string;
+    brandColor?: string;
+    onlyIfEmpty?: boolean;
+  }): Promise<Workspace>;
   updateWorkspaceSettings(workspaceId: string, updater: (current: Record<string, unknown>) => Record<string, unknown>): Promise<Workspace | null>;
 
   listRoles(workspaceId: string): Promise<Role[]>;
   getRoleById(id: string): Promise<Role | null>;
   createRole(input: { workspaceId: string; key: string; name: string; description: string; permissions: string[]; isSystem: boolean }): Promise<Role>;
   updateRole(id: string, patch: { name?: string; description?: string; permissions: string[] }): Promise<Role | null>;
-  deleteRole(id: string): Promise<boolean>;
-  reassignUsersRole(workspaceId: string, fromRoleId: string, toRoleId: string): Promise<number>;
+  deleteRole(workspaceId: string, roleId: string, replacementId?: string): Promise<{ deleted: boolean; reassignedMembers: number }>;
 
   getUserByEmail(email: string): Promise<User | null>;
   getUserByGoogleSub(googleSub: string): Promise<User | null>;
@@ -87,7 +99,7 @@ export interface AuthStore {
 
   createPasswordResetToken(input: { userId: string; tokenHash: string; expiresAt: Date }): Promise<PasswordResetRecord>;
   getPasswordResetTokenByHash(tokenHash: string): Promise<PasswordResetRecord | null>;
-  markPasswordResetUsed(id: string): Promise<void>;
+  consumePasswordReset(id: string, passwordHash: string): Promise<boolean>;
 }
 
 export class DrizzleAuthStore implements AuthStore {
@@ -103,31 +115,43 @@ export class DrizzleAuthStore implements AuthStore {
     return ws ?? null;
   }
 
-  async createWorkspace(input: { name: string; slug: string; defaultCurrency: string; timezone: string; brandColor?: string }) {
-    const [ws] = await this.db
-      .insert(workspaces)
-      .values({
-        name: input.name,
-        slug: input.slug,
-        defaultCurrency: input.defaultCurrency,
-        timezone: input.timezone,
-        brandColor: input.brandColor ?? '#4b5bd6',
-      })
-      .returning();
-    if (!ws) throw new Error('Failed to create workspace');
-    return ws;
+  async createWorkspace(input: { name: string; slug: string; defaultCurrency: string; timezone: string; brandColor?: string; onlyIfEmpty?: boolean }) {
+    const insert = async (db: Pick<DbClient, 'insert'>) => {
+      const [ws] = await db
+        .insert(workspaces)
+        .values({
+          name: input.name,
+          slug: input.slug,
+          defaultCurrency: input.defaultCurrency,
+          timezone: input.timezone,
+          brandColor: input.brandColor ?? '#4b5bd6',
+        })
+        .returning();
+      if (!ws) throw new Error('Failed to create workspace');
+      return ws;
+    };
+    if (!input.onlyIfEmpty) return insert(this.db);
+    return this.db.transaction(async tx => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${WORKSPACE_INITIALIZATION_LOCK}))`);
+      if ((await tx.select({ id: workspaces.id }).from(workspaces).limit(1)).length) throw new WorkspaceAlreadyInitializedError();
+      return insert(tx);
+    });
   }
 
   async updateWorkspaceSettings(workspaceId: string, updater: (current: Record<string, unknown>) => Record<string, unknown>) {
-    const ws = await this.getWorkspaceById(workspaceId);
-    if (!ws) return null;
-    const nextSettings = updater((ws.settingsJson ?? {}) as Record<string, unknown>);
-    const [updated] = await this.db
-      .update(workspaces)
-      .set({ settingsJson: nextSettings, updatedAt: new Date() })
-      .where(eq(workspaces.id, workspaceId))
-      .returning();
-    return updated ?? null;
+    return this.db.transaction(async tx => {
+      const [ws] = await tx.select().from(workspaces).where(eq(workspaces.id, workspaceId)).for('update').limit(1);
+      if (!ws) return null;
+      const current = ws.settingsJson ?? {};
+      const nextSettings = updater(current);
+      if (nextSettings === current) return ws;
+      const [updated] = await tx
+        .update(workspaces)
+        .set({ settingsJson: nextSettings, updatedAt: new Date() })
+        .where(eq(workspaces.id, workspaceId))
+        .returning();
+      return updated ?? null;
+    });
   }
 
   async listRoles(workspaceId: string) {
@@ -159,18 +183,21 @@ export class DrizzleAuthStore implements AuthStore {
     return role ?? null;
   }
 
-  async deleteRole(id: string) {
-    const deleted = await this.db.delete(roles).where(eq(roles.id, id)).returning({ id: roles.id });
-    return deleted.length > 0;
-  }
-
-  async reassignUsersRole(workspaceId: string, fromRoleId: string, toRoleId: string) {
-    const updated = await this.db
-      .update(users)
-      .set({ roleId: toRoleId, updatedAt: new Date() })
-      .where(and(eq(users.workspaceId, workspaceId), eq(users.roleId, fromRoleId)))
-      .returning({ id: users.id });
-    return updated.length;
+  async deleteRole(workspaceId: string, roleId: string, replacementId?: string) {
+    return this.db.transaction(async tx => {
+      const updated = replacementId
+        ? await tx
+            .update(users)
+            .set({ roleId: replacementId, updatedAt: new Date() })
+            .where(and(eq(users.workspaceId, workspaceId), eq(users.roleId, roleId)))
+            .returning({ id: users.id })
+        : [];
+      const deleted = await tx
+        .delete(roles)
+        .where(and(eq(roles.workspaceId, workspaceId), eq(roles.id, roleId)))
+        .returning({ id: roles.id });
+      return { deleted: deleted.length > 0, reassignedMembers: updated.length };
+    });
   }
 
   async getUserByEmail(email: string) {
@@ -317,8 +344,19 @@ export class DrizzleAuthStore implements AuthStore {
     return record ?? null;
   }
 
-  async markPasswordResetUsed(id: string) {
-    await this.db.update(passwordResetTokens).set({ usedAt: new Date() }).where(eq(passwordResetTokens.id, id));
+  async consumePasswordReset(id: string, passwordHash: string) {
+    return this.db.transaction(async tx => {
+      const now = new Date();
+      const [reset] = await tx
+        .update(passwordResetTokens)
+        .set({ usedAt: now })
+        .where(and(eq(passwordResetTokens.id, id), isNull(passwordResetTokens.usedAt), gt(passwordResetTokens.expiresAt, now)))
+        .returning({ userId: passwordResetTokens.userId });
+      if (!reset) return false;
+      await tx.update(users).set({ passwordHash }).where(eq(users.id, reset.userId));
+      await tx.delete(sessions).where(eq(sessions.userId, reset.userId));
+      return true;
+    });
   }
 }
 
@@ -338,7 +376,8 @@ export class MemoryAuthStore implements AuthStore {
     return this.workspacesList.find(w => w.id === id) ?? null;
   }
 
-  async createWorkspace(input: { name: string; slug: string; defaultCurrency: string; timezone: string; brandColor?: string }) {
+  async createWorkspace(input: { name: string; slug: string; defaultCurrency: string; timezone: string; brandColor?: string; onlyIfEmpty?: boolean }) {
+    if (input.onlyIfEmpty && this.workspacesList.length) throw new WorkspaceAlreadyInitializedError();
     const now = new Date();
     const ws: Workspace = {
       id: randomUUID(),
@@ -396,22 +435,19 @@ export class MemoryAuthStore implements AuthStore {
     return role;
   }
 
-  async deleteRole(id: string) {
-    const before = this.rolesList.length;
-    this.rolesList = this.rolesList.filter(r => r.id !== id);
-    return this.rolesList.length < before;
-  }
-
-  async reassignUsersRole(workspaceId: string, fromRoleId: string, toRoleId: string) {
-    let count = 0;
-    for (const u of this.usersList) {
-      if (u.workspaceId === workspaceId && u.roleId === fromRoleId) {
-        u.roleId = toRoleId;
-        u.updatedAt = new Date();
-        count += 1;
+  async deleteRole(workspaceId: string, roleId: string, replacementId?: string) {
+    const index = this.rolesList.findIndex(role => role.workspaceId === workspaceId && role.id === roleId);
+    if (index === -1) return { deleted: false, reassignedMembers: 0 };
+    const members = this.usersList.filter(user => user.workspaceId === workspaceId && user.roleId === roleId);
+    if (!replacementId && members.length) return { deleted: false, reassignedMembers: 0 };
+    if (replacementId) {
+      for (const member of members) {
+        member.roleId = replacementId;
+        member.updatedAt = new Date();
       }
     }
-    return count;
+    this.rolesList.splice(index, 1);
+    return { deleted: true, reassignedMembers: members.length };
   }
 
   async getUserByEmail(email: string) {
@@ -554,8 +590,14 @@ export class MemoryAuthStore implements AuthStore {
     return this.resetsList.find(r => r.tokenHash === tokenHash) ?? null;
   }
 
-  async markPasswordResetUsed(id: string) {
+  async consumePasswordReset(id: string, passwordHash: string) {
     const record = this.resetsList.find(r => r.id === id);
-    if (record) record.usedAt = new Date();
+    const user = this.usersList.find(r => r.id === record?.userId);
+    const now = new Date();
+    if (!record || !user || record.usedAt || record.expiresAt <= now) return false;
+    record.usedAt = now;
+    user.passwordHash = passwordHash;
+    this.sessionsList = this.sessionsList.filter(s => s.userId !== user.id);
+    return true;
   }
 }

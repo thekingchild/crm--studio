@@ -1,5 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
 import {
   changeMyPasswordSchema,
@@ -35,6 +36,10 @@ function handleRouteError(c: Context, err: unknown) {
 export function createAuthRoutes(authService: AuthService, env: Env, notificationService?: NotificationService, securityService?: SecurityAccessService) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
+  const requireStaffSession = createMiddleware<{ Variables: AuthContextVariables }>(async (c, next) => {
+    if (c.get('actorType') !== 'user') return c.json({ error: 'An interactive staff session is required.', code: 'STAFF_SESSION_REQUIRED' }, 403);
+    await next();
+  });
   const isProd = env.NODE_ENV === 'production';
 
   function writeSessionCookie(c: Context, token: string, expiresAt: Date) {
@@ -103,7 +108,7 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
     return c.json(c.get('auth'));
   });
 
-  router.get('/profile', requireAuth, async c => {
+  router.get('/profile', requireAuth, requireStaffSession, async c => {
     try {
       const auth = c.get('auth');
       const token = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'));
@@ -118,7 +123,7 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
     }
   });
 
-  router.patch('/profile', requireAuth, async c => {
+  router.patch('/profile', requireAuth, requireStaffSession, async c => {
     try {
       const { user } = c.get('auth');
       const body = updateMyProfileSchema.parse(await c.req.json());
@@ -129,7 +134,7 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
     }
   });
 
-  router.post('/change-password', requireAuth, async c => {
+  router.post('/change-password', requireAuth, requireStaffSession, async c => {
     try {
       const { user } = c.get('auth');
       const body = changeMyPasswordSchema.parse(await c.req.json());
@@ -141,7 +146,7 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
     }
   });
 
-  router.get('/sessions', requireAuth, async c => {
+  router.get('/sessions', requireAuth, requireStaffSession, async c => {
     try {
       const { user } = c.get('auth');
       const token = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'));
@@ -152,7 +157,7 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
     }
   });
 
-  router.delete('/sessions/:id', requireAuth, async c => {
+  router.delete('/sessions/:id', requireAuth, requireStaffSession, async c => {
     try {
       const { user } = c.get('auth');
       const revoked = await authService.revokeSession(user.id, c.req.param('id'));
@@ -163,7 +168,7 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
     }
   });
 
-  router.post('/sessions/revoke-others', requireAuth, async c => {
+  router.post('/sessions/revoke-others', requireAuth, requireStaffSession, async c => {
     try {
       const { user } = c.get('auth');
       const token = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'));
@@ -220,7 +225,7 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
     }
   });
 
-  router.post('/2fa/setup', requireAuth, async c => {
+  router.post('/2fa/setup', requireAuth, requireStaffSession, async c => {
     try {
       const { user } = c.get('auth');
       const rawBody = (await c.req.json().catch(() => ({}))) as { password?: string } | null;
@@ -231,7 +236,7 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
     }
   });
 
-  router.post('/2fa/confirm', requireAuth, async c => {
+  router.post('/2fa/confirm', requireAuth, requireStaffSession, async c => {
     try {
       const { user } = c.get('auth');
       const { code } = z.object({ code: z.string().regex(/^\d{6}$/, 'Enter a 6-digit code') }).parse(await c.req.json());
@@ -242,7 +247,7 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
     }
   });
 
-  router.post('/2fa/disable', requireAuth, async c => {
+  router.post('/2fa/disable', requireAuth, requireStaffSession, async c => {
     try {
       const { user } = c.get('auth');
       const { password } = z.object({ password: z.string().min(1) }).parse(await c.req.json());

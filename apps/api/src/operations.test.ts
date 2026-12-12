@@ -99,6 +99,7 @@ describe('Phase 6 — Notifications (Email + Meta WhatsApp), Helpdesk/KB & Repor
         isPrimary: true,
         emailOptIn: true,
         whatsappOptIn: true,
+        whatsappConsentRecorded: true,
       }),
     });
     expect(contactRes.status).toBe(201);

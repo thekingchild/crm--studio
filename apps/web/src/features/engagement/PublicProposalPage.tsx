@@ -111,6 +111,7 @@ export function PublicProposalPage({ token }: { token: string }) {
       await apiFetch(`/api/v1/public/proposal/${token}/accept`, {
         method: 'POST',
         body: JSON.stringify({
+          documentVersion: payload.proposal.pdfVersion,
           signerName: signerName.trim(),
           signerEmail: signerEmail.trim(),
           signerTitle: signerTitle.trim(),
@@ -130,11 +131,12 @@ export function PublicProposalPage({ token }: { token: string }) {
 
   async function handleDecline(e: FormEvent) {
     e.preventDefault();
+    if (!payload) return;
     setBusy(true);
     try {
       await apiFetch(`/api/v1/public/proposal/${token}/decline`, {
         method: 'POST',
-        body: JSON.stringify({ reason: declineReason.trim() }),
+        body: JSON.stringify({ reason: declineReason.trim(), documentVersion: payload.proposal.pdfVersion }),
       });
       setBanner({ kind: 'ok', text: 'Proposal marked as declined. Your feedback has been recorded.' });
       setShowDecline(false);

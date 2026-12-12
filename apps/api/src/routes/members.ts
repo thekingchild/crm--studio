@@ -130,11 +130,11 @@ export function createMemberRoutes(authService: AuthService, notificationService
 
   router.delete('/roles/:id', requireAnyPermission('roles:manage', 'members:manage'), async c => {
     try {
-      const { workspace } = c.get('auth');
+      const { workspace, user } = c.get('auth');
       const roleId = c.req.param('id');
       const rawBody = await c.req.json().catch(() => ({}));
       const body = deleteRoleSchema.parse(rawBody ?? {});
-      const result = await authService.deleteRole(workspace.id, roleId, body.reassignRoleId);
+      const result = await authService.deleteRole(workspace.id, roleId, body.reassignRoleId, user);
       return c.json({ ok: result.deleted, reassignedMembers: result.reassignedMembers });
     } catch (err) {
       return handleRouteError(c, err);

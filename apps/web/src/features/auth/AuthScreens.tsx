@@ -52,6 +52,7 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
   const [rememberMe, setRememberMe] = useState(true);
   const [totpRequired, setTotpRequired] = useState(false);
   const [totpCode, setTotpCode] = useState('');
+  const [googleTotp, setGoogleTotp] = useState(false);
 
   // Setup state
   const [workspaceName, setWorkspaceName] = useState('CRM Studio');
@@ -81,6 +82,10 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
       .catch(() => null);
     const params = new URLSearchParams(window.location.search);
     const oauthErr = params.get('auth_error');
+    if (params.get('google_totp') === '1') {
+      setGoogleTotp(true);
+      setTotpRequired(true);
+    }
     if (oauthErr) {
       setError(oauthErr);
       window.history.replaceState({}, '', window.location.pathname);
@@ -132,6 +137,15 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
     clearErrors();
     setBusy(true);
     try {
+      if (googleTotp) {
+        const session = await apiFetch<AuthSessionPayload>('/api/v1/auth/google/totp', {
+          method: 'POST',
+          body: JSON.stringify({ totpCode }),
+        });
+        window.history.replaceState({}, '', window.location.pathname);
+        setSession(session);
+        return;
+      }
       const session = await apiFetch<AuthSessionPayload>('/api/v1/auth/login', {
         method: 'POST',
         body: JSON.stringify({
@@ -502,7 +516,7 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
               </div>
             )}
 
-            <div className="field">
+            <div className="field" hidden={googleTotp}>
               <label className="label" htmlFor="l-email">
                 Email
               </label>
@@ -518,7 +532,7 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
               {fieldErrors.email && <span className="err">{fieldErrors.email}</span>}
             </div>
 
-            <div className="field">
+            <div className="field" hidden={googleTotp}>
               <div className="row">
                 <label className="label" htmlFor="l-pw">
                   Password
@@ -580,12 +594,14 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
               </div>
             )}
 
-            <label className="row" style={{ fontSize: 13, gap: 8, cursor: 'pointer' }}>
-              <input type="checkbox" className="check" checked={rememberMe} onChange={e => setRememberMe(e.target.checked)} />
-              Remember me for 30 days
-            </label>
+            {!googleTotp && (
+              <label className="row" style={{ fontSize: 13, gap: 8, cursor: 'pointer' }}>
+                <input type="checkbox" className="check" checked={rememberMe} onChange={e => setRememberMe(e.target.checked)} />
+                Remember me for 30 days
+              </label>
+            )}
 
-            {loginTurnstileOn && authCfg && (
+            {!googleTotp && loginTurnstileOn && authCfg && (
               <TurnstileWidget
                 siteKey={authCfg.turnstile.siteKey}
                 action="staff_login"
@@ -596,10 +612,19 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
               />
             )}
 
-            <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy || (loginTurnstileOn && !turnstileToken)}>
-              {busy ? 'Signing in…' : 'Sign in'}
+            <button
+              type="submit"
+              className="btn btn-primary btn-lg btn-block"
+              disabled={busy || (googleTotp ? totpCode.length !== 6 : loginTurnstileOn && !turnstileToken)}
+            >
+              {busy ? 'Signing in…' : googleTotp ? 'Verify code and sign in' : 'Sign in'}
             </button>
 
+            {googleTotp && (
+              <a className="link" href="/login">
+                Back to sign in
+              </a>
+            )}
             {authCfg?.googleAuth.staffEnabled && (
               <>
                 <div className="row" style={{ gap: 10, margin: '4px 0', color: 'var(--text-3)', fontSize: 12 }}>

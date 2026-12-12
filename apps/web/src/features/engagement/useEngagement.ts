@@ -267,7 +267,7 @@ export function useEngagementMutations() {
 
   const generateContactMagicLink = useMutation({
     mutationFn: (contactId: string) =>
-      apiFetch<{ magicToken: string; magicUrl: string; expiresAt: string }>(`/api/v1/contacts/${contactId}/portal/magic-link`, {
+      apiFetch<{ sent: true }>(`/api/v1/contacts/${contactId}/portal/magic-link`, {
         method: 'POST',
       }),
     onError: (e: Error) => toast(e.message),

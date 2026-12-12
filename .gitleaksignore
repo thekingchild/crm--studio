@@ -1,0 +1,8 @@
+# Exact historical findings on synthetic test credentials and .env.example placeholders.
+c7d0dcf8d4ffa4a65b1785485a0d6cc9919590b3:apps/api/src/production-hardening.test.ts:generic-api-key:325
+2b939c0db164e8fcdc658a8f4ed37d29c92deb59:apps/api/src/operations.test.ts:generic-api-key:143
+844883f4d9de68dd6650f93da90eb62a99c46929:apps/api/src/engagement.test.ts:generic-api-key:23
+44534d9585b2cc19ca5bba238e619deb7de08b43:apps/api/src/payments.test.ts:generic-api-key:138
+44534d9585b2cc19ca5bba238e619deb7de08b43:apps/api/src/payments.test.ts:generic-api-key:242
+0e263f3947fe618ccaf6c5f5b3f00ed6d7c8acec:.env.example:generic-api-key:13
+0e263f3947fe618ccaf6c5f5b3f00ed6d7c8acec:.env.example:generic-api-key:14

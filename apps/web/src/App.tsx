@@ -98,6 +98,7 @@ const PublicKbPage = lazy(() => import('./features/helpdesk/PublicKbPage.js').th
 const PaymentsPage = lazy(() => import('./features/payments/PaymentsPage.js').then(m => ({ default: m.PaymentsPage })));
 const PublicReceiptPage = lazy(() => import('./features/payments/PublicReceiptPage.js').then(m => ({ default: m.PublicReceiptPage })));
 const PortalApp = lazy(() => import('./features/portal/PortalApp.js').then(m => ({ default: m.PortalApp })));
+const AccountingPage = lazy(() => import('./features/accounting/AccountingPage.js').then(m => ({ default: m.AccountingPage })));
 const ReportsPage = lazy(() => import('./features/reports/ReportsPage.js').then(m => ({ default: m.ReportsPage })));
 const ProjectDetailPage = lazy(() => import('./features/pm/ProjectViews.js').then(m => ({ default: m.ProjectDetailPage })));
 const CalendarView = lazy(() => import('./features/pm/ProjectViews.js').then(m => ({ default: m.CalendarView })));
@@ -140,6 +141,7 @@ const ROUTE_TITLES: Record<string, string> = {
   helpdesk: 'Helpdesk',
   kb: 'Knowledge Base',
   reports: 'Reports & Analytics',
+  accounting: 'Accounting',
 };
 
 function WorkspaceShell({
@@ -378,6 +380,12 @@ function WorkspaceShell({
                 <button type="button" className={`sitem ${nav.route === 'kb' ? 'on' : ''}`} onClick={() => go('kb')}>
                   <BookOpen size={16} />
                   <span className="trunc">Knowledge Base</span>
+                </button>
+              )}
+              {can('accounting:read') && (
+                <button type="button" className={`sitem ${nav.route === 'accounting' ? 'on' : ''}`} onClick={() => go('accounting')}>
+                  <BookOpen size={16} />
+                  <span className="trunc">Accounting</span>
                 </button>
               )}
               {can('reports:read') && (
@@ -744,6 +752,7 @@ function WorkspaceShell({
               {nav.route === 'helpdesk' && <HelpdeskPage data={data} initialTab="tickets" onOpenTask={openTask} queueCounts={helpdeskCounts} />}
               {nav.route === 'kb' && <HelpdeskPage data={data} initialTab="kb" onOpenTask={openTask} />}
               {nav.route === 'reports' && <ReportsPage />}
+              {nav.route === 'accounting' && <AccountingPage params={nav.params} go={go} can={can} />}
             </Suspense>
           )}
         </div>

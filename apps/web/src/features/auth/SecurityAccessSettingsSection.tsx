@@ -26,13 +26,16 @@ const TURNSTILE_SURFACE_LABELS: Array<[keyof TurnstileFormsConfig, string, strin
 ];
 
 export function SecurityAccessSettingsSection() {
-  const { can } = useAuth();
+  const { can, session } = useAuth();
+  const canManageGoogle = session?.user.role.key === 'owner';
   const canManageSecurity = can('security:manage') || can('workspace:manage');
   const canReviewClients = can('client_registrations:manage') || can('customers:write') || can('workspace:manage');
   const { toast } = useToast();
   const qc = useQueryClient();
 
-  const [tab, setTab] = useState<'google' | 'turnstile' | 'registration' | 'approvals'>('google');
+  const [tab, setTab] = useState<'google' | 'turnstile' | 'registration' | 'approvals'>(
+    canManageGoogle ? 'google' : canManageSecurity ? 'turnstile' : 'approvals',
+  );
 
   // Google Auth form state
   const [gEnabled, setGEnabled] = useState(false);
@@ -237,9 +240,11 @@ export function SecurityAccessSettingsSection() {
       <div className="tabs">
         {canManageSecurity && (
           <>
-            <button type="button" className={`tab ${tab === 'google' ? 'on' : ''}`} onClick={() => setTab('google')}>
-              <Globe size={14} /> Google OAuth
-            </button>
+            {canManageGoogle && (
+              <button type="button" className={`tab ${tab === 'google' ? 'on' : ''}`} onClick={() => setTab('google')}>
+                <Globe size={14} /> Google OAuth
+              </button>
+            )}
             <button type="button" className={`tab ${tab === 'turnstile' ? 'on' : ''}`} onClick={() => setTab('turnstile')}>
               <ShieldCheck size={14} /> Cloudflare Turnstile
             </button>
@@ -260,7 +265,7 @@ export function SecurityAccessSettingsSection() {
         )}
       </div>
 
-      {tab === 'google' && canManageSecurity && (
+      {tab === 'google' && canManageGoogle && (
         <form onSubmit={saveGoogle} className="panel" style={{ padding: 18 }}>
           <div className="col" style={{ gap: 14, maxWidth: 620 }}>
             <label className="row" style={{ gap: 10, fontSize: 14, fontWeight: 600 }}>

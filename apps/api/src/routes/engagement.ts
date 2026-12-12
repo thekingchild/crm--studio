@@ -461,7 +461,7 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
     const parsed = declineProposalSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid decline payload' }, 400);
     try {
-      const proposal = await store.declinePublicProposal(c.req.param('token'), parsed.data.reason);
+      const proposal = await store.declinePublicProposal(c.req.param('token'), parsed.data.reason, parsed.data.documentVersion);
       if (!proposal) return c.json({ error: 'Proposal not found' }, 404);
       if (webhookDispatcher) {
         const envp = await store.getPublicProposalRenderEnvelope(c.req.param('token'), env.APP_URL);
@@ -528,6 +528,7 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid signature payload' }, 400);
     try {
       const contract = await store.signPublicContract(c.req.param('token'), {
+        documentVersion: parsed.data.documentVersion,
         signerName: parsed.data.signerName,
         signerEmail: parsed.data.signerEmail,
         signerTitle: parsed.data.signerTitle,

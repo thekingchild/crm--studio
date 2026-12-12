@@ -11,6 +11,9 @@ import {
   createCustomFieldSchema,
   createExpenseCategorySchema,
   createExpenseSchema,
+  expenseStatusPermission,
+  expenseVendorPaymentSchema,
+  hasPermission,
   createLeadSchema,
   createLeadStageSchema,
   createTimeEntrySchema,
@@ -31,12 +34,17 @@ import { createRequireAuth, requirePermission, type AuthContextVariables } from 
 import { extractTrustedClientIp } from '../middleware/security.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { BillingStore } from '../services/billing-store.js';
-import type { CrmStore } from '../services/crm-store.js';
+import { PortalIdentityPermissionError } from '../services/crm-store.js';
+import { ExpenseWorkflowError, type CrmStore } from '../services/crm-store.js';
 import { SecurityAccessError, type SecurityAccessService } from '../services/security-access-service.js';
 import type { StorageService } from '../services/storage-service.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handleCrmError(c: Context, err: unknown) {
+  if (err instanceof ExpenseWorkflowError) return c.json({ error: err.message }, err.status);
+  if (err instanceof Error && (err.cause as { constraint_name?: string } | undefined)?.constraint_name === 'expense_booked_exchange_rate_required') {
+    return c.json({ error: 'Configure an exchange rate for this expense currency before approval or payment.' }, 409);
+  }
   if (err instanceof SecurityAccessError) {
     return c.json({ error: err.message, code: err.code }, err.status);
   }
@@ -146,10 +154,10 @@ export function createCrmRoutes(
   });
 
   router.get('/customers/:id', requirePermission('customers:read'), async c => {
-    const { workspace } = c.get('auth');
+    const { workspace, user } = c.get('auth');
     const detail = await crmStore.getCustomer360(workspace.id, c.req.param('id'));
     if (!detail) return c.json({ error: 'Customer not found' }, 404);
-    return c.json(detail);
+    return c.json(user.role.key === 'owner' || hasPermission(user.role.permissions, 'expenses:read') ? detail : { ...detail, expenses: [] });
   });
 
   router.post('/customers', requirePermission('customers:write'), async c => {
@@ -202,12 +210,19 @@ export function createCrmRoutes(
   // Contacts
   router.post('/customers/:id/contacts', requirePermission('customers:write'), async c => {
     try {
-      const { workspace } = c.get('auth');
-      const body = createContactSchema.parse(await c.req.json());
-      if (body.whatsappVerified && !/^\+[1-9]\d{6,14}$/.test(body.whatsappPhone)) {
+      const { user, workspace } = c.get('auth');
+      const managePortal = c.get('actorType') === 'user' && (user.role.key === 'owner' || hasPermission(user.role.permissions, 'customers:impersonate'));
+      const { whatsappConsentRecorded, ...body } = createContactSchema.parse(await c.req.json());
+      if (!managePortal && (body.portalEnabled || body.portalPermissions)) {
+        return c.json({ error: 'Changing portal access requires interactive impersonation permission.', code: 'FORBIDDEN' }, 403);
+      }
+      if ((body.whatsappVerified || whatsappConsentRecorded) && !/^\+[1-9]\d{6,14}$/.test(body.whatsappPhone)) {
         return c.json({ error: 'Confirm an international WhatsApp number before enabling ticket acknowledgments.' }, 400);
       }
-      const contact = await crmStore.createContact(workspace.id, c.req.param('id'), body);
+      const contact = await crmStore.createContact(workspace.id, c.req.param('id'), {
+        ...body,
+        ...(whatsappConsentRecorded ? { whatsappConsentAt: new Date().toISOString(), whatsappConsentSource: 'staff' } : {}),
+      });
       if (!contact) return c.json({ error: 'Customer not found' }, 404);
       await webhookDispatcher?.emit(workspace.id, 'contact.created', {
         contactId: contact.id,
@@ -226,12 +241,29 @@ export function createCrmRoutes(
 
   router.patch('/contacts/:id', requirePermission('customers:write'), async c => {
     try {
-      const { workspace } = c.get('auth');
-      const body = updateContactSchema.parse(await c.req.json());
-      if (body.whatsappVerified && !/^\+[1-9]\d{6,14}$/.test(body.whatsappPhone ?? '')) {
+      const { user, workspace } = c.get('auth');
+      const managePortal = c.get('actorType') === 'user' && (user.role.key === 'owner' || hasPermission(user.role.permissions, 'customers:impersonate'));
+      const { whatsappConsentRecorded, ...body } = updateContactSchema.parse(await c.req.json());
+      if (!managePortal && (body.portalEnabled !== undefined || body.portalPermissions)) {
+        return c.json({ error: 'Changing portal access requires interactive impersonation permission.', code: 'FORBIDDEN' }, 403);
+      }
+      if ((body.whatsappVerified || whatsappConsentRecorded) && !/^\+[1-9]\d{6,14}$/.test(body.whatsappPhone ?? '')) {
         return c.json({ error: 'Confirm an international WhatsApp number before enabling ticket acknowledgments.' }, 400);
       }
-      const contact = await crmStore.updateContact(workspace.id, c.req.param('id'), body);
+      const contact = await crmStore.updateContact(
+        workspace.id,
+        c.req.param('id'),
+        {
+          ...body,
+          ...(whatsappConsentRecorded !== undefined
+            ? {
+                whatsappConsentAt: whatsappConsentRecorded ? new Date().toISOString() : null,
+                whatsappConsentSource: whatsappConsentRecorded ? 'staff' : null,
+              }
+            : {}),
+        },
+        !managePortal,
+      );
       if (!contact) return c.json({ error: 'Contact not found' }, 404);
       await webhookDispatcher?.emit(workspace.id, 'contact.updated', {
         contactId: contact.id,
@@ -243,6 +275,9 @@ export function createCrmRoutes(
       });
       return c.json({ contact });
     } catch (err) {
+      if (err instanceof PortalIdentityPermissionError) {
+        return c.json({ error: 'Changing a portal sign-in email requires interactive impersonation permission.', code: 'FORBIDDEN' }, 403);
+      }
       return handleCrmError(c, err);
     }
   });
@@ -497,6 +532,7 @@ export function createCrmRoutes(
     try {
       const { user, workspace } = c.get('auth');
       const body = createExpenseSchema.parse(await c.req.json());
+      if (body.status !== 'draft' && body.status !== 'submitted') return c.json({ error: 'Create the expense as a draft or submit for approval' }, 400);
       const expense = await crmStore.createExpense(workspace.id, user.id, body);
       if (expense.status === 'submitted') {
         onAutomationEvent?.(workspace.id, 'expense.submitted', expense as unknown as Record<string, unknown>);
@@ -511,6 +547,11 @@ export function createCrmRoutes(
     try {
       const { workspace } = c.get('auth');
       const body = updateExpenseSchema.parse(await c.req.json());
+      const existing = await crmStore.getExpense(workspace.id, c.req.param('id'));
+      if (!existing) return c.json({ error: 'Expense not found' }, 404);
+      if (body.status !== undefined && body.status !== existing.status) return c.json({ error: 'Use the expense approval action to change status' }, 400);
+      if (existing.status === 'approved' || existing.status === 'reimbursed') return c.json({ error: 'Posted expenses cannot be edited' }, 409);
+      delete body.status;
       const expense = await crmStore.updateExpense(workspace.id, c.req.param('id'), body);
       if (!expense) return c.json({ error: 'Expense not found' }, 404);
       return c.json({ expense });
@@ -519,20 +560,35 @@ export function createCrmRoutes(
     }
   });
 
-  router.post('/expenses/:id/status', requirePermission('expenses:write'), async c => {
+  router.post('/expenses/:id/status', async c => {
     try {
       const { user, workspace } = c.get('auth');
       const body = updateExpenseStatusSchema.parse(await c.req.json());
-      const expense = await crmStore.updateExpenseStatus(workspace.id, c.req.param('id'), user.id, body.status, body.rejectionReason);
-      if (!expense) return c.json({ error: 'Expense not found' }, 404);
-      if (body.status === 'submitted') {
+      if (user.role.key !== 'owner' && !hasPermission(user.role.permissions, expenseStatusPermission(body.status))) {
+        return c.json({ error: 'Missing permission for this expense action' }, 403);
+      }
+      const outcome = await crmStore.updateExpenseStatus(workspace.id, c.req.param('id'), user.id, body.status, body.rejectionReason);
+      if (!outcome) return c.json({ error: 'Expense not found' }, 404);
+      const { expense, changed } = outcome;
+      if (changed && body.status === 'submitted') {
         onAutomationEvent?.(workspace.id, 'expense.submitted', expense as unknown as Record<string, unknown>);
-      } else if (body.status === 'approved') {
+      } else if (changed && body.status === 'approved') {
         onAutomationEvent?.(workspace.id, 'expense.approved', expense as unknown as Record<string, unknown>);
       }
       return c.json({ expense });
     } catch (err) {
       return handleCrmError(c, err);
+    }
+  });
+
+  router.post('/expenses/:id/vendor-payments', requirePermission('expenses:reimburse'), async c => {
+    const { workspace, user } = c.get('auth');
+    try {
+      const input = expenseVendorPaymentSchema.parse(await c.req.json());
+      const expense = await crmStore.recordExpenseVendorPayment(workspace.id, c.req.param('id'), user.id, input);
+      return expense ? c.json({ expense }, 201) : c.json({ error: 'Expense not found' }, 404);
+    } catch (error) {
+      return handleCrmError(c, error);
     }
   });
 
@@ -596,49 +652,33 @@ export function createCrmRoutes(
     });
   });
 
-  router.post('/expenses/:id/convert-to-invoice', requirePermission('invoices:write'), async c => {
+  router.post('/expenses/:id/convert-to-invoice', requirePermission('invoices:write'), requirePermission('expenses:read'), async c => {
     if (!billingStore) return c.json({ error: 'Billing store unavailable' }, 503);
     const { user, workspace } = c.get('auth');
     const exp = await crmStore.getExpense(workspace.id, c.req.param('id'));
     if (!exp) return c.json({ error: 'Expense not found' }, 404);
-    if (!exp.isBillable) return c.json({ error: 'Only billable expenses can be converted to an invoice' }, 400);
+    if (!exp.isBillable || (exp.status !== 'approved' && exp.status !== 'reimbursed') || !exp.customerId) {
+      return c.json({ error: 'Choose an approved, billable expense assigned to a customer' }, 400);
+    }
     if (exp.billedInvoiceId) return c.json({ error: 'This expense has already been billed on an invoice' }, 409);
-    if (!exp.customerId) return c.json({ error: 'Assign a customer to this expense before converting to an invoice' }, 400);
-
-    const markedUpMinor = exp.markupBps > 0 ? Math.round((exp.amountMinor * (10_000 + exp.markupBps)) / 10_000) : exp.amountMinor;
-    const today = new Date().toISOString().slice(0, 10);
-    const due = new Date(Date.now() + 14 * 86400 * 1000).toISOString().slice(0, 10);
     const invoice = await billingStore.createInvoice(workspace.id, user.id, {
       customerId: exp.customerId,
       projectId: exp.projectId,
-      issueDate: today,
-      dueDate: due,
       currency: exp.currency,
       status: 'draft',
-      notes: exp.vendor ? `Rebilled expense from ${exp.vendor} (${exp.expenseDate})` : `Rebilled expense (${exp.expenseDate})`,
-      items: [
-        {
-          name: exp.title,
-          description: [exp.vendor ? `Vendor: ${exp.vendor}` : '', exp.reference ? `Ref: ${exp.reference}` : '', exp.notes].filter(Boolean).join(' · '),
-          quantity: 1,
-          unit: 'expense',
-          unitPriceMinor: markedUpMinor,
-          discountBps: 0,
-          taxRateIds: [],
-          isOptional: false,
-          isSelected: true,
-        },
-      ],
+      importExpenseIds: [exp.id],
     });
-    const updated = await crmStore.updateExpense(workspace.id, exp.id, { billedInvoiceId: invoice.id });
-    return c.json({ invoice, expense: updated }, 201);
+    return c.json({ invoice, expense: await crmStore.getExpense(workspace.id, exp.id) }, 201);
   });
 
-  router.delete('/expenses/:id', requirePermission('expenses:write'), async c => {
+  router.delete('/expenses/:id', requirePermission('expenses:delete'), async c => {
     const { workspace } = c.get('auth');
-    const ok = await crmStore.deleteExpense(workspace.id, c.req.param('id'));
-    if (!ok) return c.json({ error: 'Expense not found' }, 404);
-    return c.json({ ok: true });
+    try {
+      const ok = await crmStore.deleteExpense(workspace.id, c.req.param('id'));
+      return ok ? c.json({ ok: true }) : c.json({ error: 'Expense not found' }, 404);
+    } catch (error) {
+      return handleCrmError(c, error);
+    }
   });
 
   // Project Financials & Billables Summary

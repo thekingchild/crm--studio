@@ -156,7 +156,7 @@ CRM Studio provides **two complementary backup & restore systems**. See [docs/OP
 
 ### 5.1 In-App Portable Workspace Backups (Server-to-Server Migration Ready)
 
-- **UI**: **Settings → Backup & Restore** (requires `backups:manage` or `workspace:manage`).
+- **UI**: **Settings → Backup & Restore** (requires `backups:manage`).
 - **API Endpoints**:
   - `GET /api/v1/backups` — list backup runs & schedule settings
   - `PUT /api/v1/backups/settings` — configure automated schedule (`daily` / `weekly` / `monthly`), retention count & days, include files, include encrypted secrets, default migration passphrase

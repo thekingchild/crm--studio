@@ -167,14 +167,50 @@ export function usePaymentMutations() {
       onError,
     }),
     refundPayment: useMutation({
-      mutationFn: ({ id, amountMinor, reason }: { id: string; amountMinor?: number; reason?: string }) =>
-        apiFetch<{ payment: PaymentDto; invoice: InvoiceDto }>(`/api/v1/payments/${id}/refund`, {
+      mutationFn: ({ id, amountMinor, reason, requestId }: { id: string; amountMinor?: number; reason?: string; requestId: string }) =>
+        apiFetch<{ payment: PaymentDto; invoice: InvoiceDto; refund: { status: string } }>(`/api/v1/payments/${id}/refund`, {
           method: 'POST',
-          body: JSON.stringify({ amountMinor, reason }),
+          body: JSON.stringify({ amountMinor, reason, requestId }),
         }),
       onSuccess: res => {
         invalidateAll();
-        toast(`Refund processed (${res.payment.status.replace('_', ' ')})`);
+        toast(
+          res.refund.status === 'processed'
+            ? 'Refund recorded'
+            : res.refund.status === 'failed'
+              ? 'Processor reported a failed refund'
+              : 'Refund awaiting processor confirmation',
+        );
+      },
+      onError,
+    }),
+    reconcileRefund: useMutation({
+      mutationFn: ({ id, providerRefundId }: { id: string; providerRefundId?: string }) =>
+        apiFetch<{ payment: PaymentDto; refund: { status: string } }>(`/api/v1/payments/${id}/refund/reconcile`, {
+          method: 'POST',
+          body: JSON.stringify({ providerRefundId }),
+        }),
+      onSuccess: res => {
+        invalidateAll();
+        toast(
+          res.refund.status === 'processed'
+            ? 'Refund recorded'
+            : res.refund.status === 'failed'
+              ? 'Processor reported a failed refund'
+              : 'Refund is still awaiting confirmation',
+        );
+      },
+      onError,
+    }),
+    recordRefundNoTransfer: useMutation({
+      mutationFn: ({ id, requestId, processorCaseReference }: { id: string; requestId: string; processorCaseReference: string }) =>
+        apiFetch<{ payment: PaymentDto }>(`/api/v1/payments/${id}/refund/no-transfer`, {
+          method: 'POST',
+          body: JSON.stringify({ requestId, processorCaseReference }),
+        }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Processor no-transfer decision recorded');
       },
       onError,
     }),

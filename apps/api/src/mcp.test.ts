@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { describe, expect, it } from 'vitest';
@@ -63,7 +64,16 @@ describe('Phase 7.3 — Native MCP Server (/mcp Streamable HTTP, Tools, Resource
       headers: { 'content-type': 'application/json', cookie },
       body: JSON.stringify({
         name: 'Claude Billing Copilot',
-        scopes: ['customers:read', 'invoices:read', 'estimates:read', 'estimates:write', 'reports:read'],
+        scopes: [
+          'customers:read',
+          'invoices:read',
+          'estimates:read',
+          'estimates:write',
+          'reports:read',
+          'accounting:read',
+          'accounting:draft',
+          'accounting:post',
+        ],
       }),
     });
     const { plainTextKey: mcpKey } = (await fullKeyRes.json()) as { plainTextKey: string };
@@ -73,7 +83,7 @@ describe('Phase 7.3 — Native MCP Server (/mcp Streamable HTTP, Tools, Resource
       headers: { 'content-type': 'application/json', cookie },
       body: JSON.stringify({
         name: 'Read Only Observer',
-        scopes: ['customers:read', 'invoices:read'],
+        scopes: ['customers:read', 'invoices:read', 'accounting:read'],
       }),
     });
     const { plainTextKey: roKey } = (await roKeyRes.json()) as { plainTextKey: string };
@@ -156,6 +166,29 @@ describe('Phase 7.3 — Native MCP Server (/mcp Streamable HTTP, Tools, Resource
     expect(urlPayload.publicUrl).toBe(estPayload.publicUrl);
     expect(urlPayload.pdfUrl).toContain('/api/v1/public/estimate/');
 
+    const postingDate = '2026-12-11';
+    const chartResult = await client.callTool({ name: 'list_accounts', arguments: { asOf: postingDate } });
+    const { accounts } = JSON.parse((chartResult.content as Array<{ text: string }>)[0]!.text) as {
+      accounts: Array<{ id: string; number: string }>;
+    };
+    const bank = accounts.find(account => account.number === '1201')!;
+    const equity = accounts.find(account => account.number === '3100')!;
+    const draftArguments = {
+      postingDate,
+      requestId: randomUUID(),
+      lines: [
+        { accountId: bank.id, debitMinor: 12500 },
+        { accountId: equity.id, creditMinor: 12500 },
+      ],
+    };
+    const draft = await client.callTool({ name: 'draft_journal_entry', arguments: draftArguments });
+    const journal = JSON.parse((draft.content as Array<{ text: string }>)[0]!.text) as { id: string; status: string };
+    expect(journal.status).toBe('draft');
+    const retry = await client.callTool({ name: 'draft_journal_entry', arguments: draftArguments });
+    expect(JSON.parse((retry.content as Array<{ text: string }>)[0]!.text)).toMatchObject({ id: journal.id });
+    const posted = await client.callTool({ name: 'post_journal_entry', arguments: { id: journal.id, confirm: true } });
+    expect(JSON.parse((posted.content as Array<{ text: string }>)[0]!.text)).toMatchObject({ id: journal.id, status: 'posted' });
+
     await client.close();
 
     // 5. Verify RBAC denial when read-only API key tries to create_estimate
@@ -174,6 +207,16 @@ describe('Phase 7.3 — Native MCP Server (/mcp Streamable HTTP, Tools, Resource
     });
     expect(deniedRes.isError).toBe(true);
     expect((deniedRes.content as Array<{ text: string }>)[0]!.text).toContain('Permission denied');
+    const ledger = await roClient.callTool({ name: 'get_general_ledger', arguments: { from: postingDate, to: postingDate, accountId: bank.id } });
+    expect(JSON.parse((ledger.content as Array<{ text: string }>)[0]!.text)).toMatchObject({
+      openingMinor: 0,
+      debitMinor: 12500,
+      closingMinor: 12500,
+      rows: [{ journalId: journal.id }],
+    });
+    const deniedPosting = await roClient.callTool({ name: 'post_journal_entry', arguments: { id: journal.id, confirm: true } });
+    expect(deniedPosting.isError).toBe(true);
+    expect((deniedPosting.content as Array<{ text: string }>)[0]!.text).toContain('accounting:post');
     await roClient.close();
 
     // 6. Verify audit logs recorded actorType = 'mcp_agent'
@@ -188,5 +231,6 @@ describe('Phase 7.3 — Native MCP Server (/mcp Streamable HTTP, Tools, Resource
     expect(verbs).toContain('mcp:list_invoices');
     expect(verbs).toContain('mcp:create_estimate');
     expect(verbs).toContain('mcp:get_public_url');
+    expect(verbs).toContain('mcp:post_journal_entry');
   });
 });

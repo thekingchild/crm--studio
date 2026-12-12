@@ -285,6 +285,7 @@ export const creditNotes = pgTable(
       .notNull()
       .references(() => customers.id, { onDelete: 'restrict' }),
     sourceInvoiceId: uuid('source_invoice_id').references(() => invoices.id, { onDelete: 'set null' }),
+    fundingAccount: text('funding_account').$type<'cash' | 'bank'>(),
     creditNoteNumber: text('credit_note_number').notNull(),
     publicToken: text('public_token').notNull().unique(),
     status: text('status').default('open').notNull(), // draft | open | partially_applied | closed | void
@@ -371,6 +372,7 @@ export const creditAllocations = pgTable(
       .references(() => invoices.id, { onDelete: 'cascade' }),
     amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
     notes: text('notes').default('').notNull(),
+    historicalImport: boolean('historical_import').notNull().default(false),
     allocatedById: uuid('allocated_by_id').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },

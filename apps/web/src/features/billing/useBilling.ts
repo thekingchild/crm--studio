@@ -14,6 +14,7 @@ import type {
   DocumentType,
   EstimateDto,
   InvoiceDto,
+  NotificationDeliveryLogDto,
   PaymentDto,
   RecurringInvoiceDto,
   SendDocumentOptionsDto,
@@ -305,14 +306,17 @@ export function useBillingMutations() {
       mutationFn: (arg: string | { id: string; options?: SendDocumentOptionsDto }) => {
         const id = typeof arg === 'string' ? arg : arg.id;
         const options = typeof arg === 'string' ? undefined : arg.options;
-        return apiFetch<{ invoice: InvoiceDto }>(`/api/v1/invoices/${id}/send`, {
+        return apiFetch<{ invoice: InvoiceDto; deliveries: NotificationDeliveryLogDto[] }>(`/api/v1/invoices/${id}/send`, {
           method: 'POST',
           ...(options ? { body: JSON.stringify(options) } : {}),
         });
       },
       onSuccess: res => {
         invalidateAll();
-        toast(`Invoice ${res.invoice.invoiceNumber} sent`);
+        const failed = res.deliveries.find(delivery => !['queued', 'sent', 'delivered', 'read'].includes(delivery.status));
+        if (failed) toast(failed.errorMessage || `Invoice ${failed.channel} delivery ${failed.status}`);
+        else if (res.deliveries.length === 0) toast('Invoice updated. No notification was sent.');
+        else toast(`Invoice ${res.invoice.invoiceNumber} ${res.deliveries.some(delivery => delivery.status === 'queued') ? 'queued' : 'sent'}`);
       },
       onError,
     }),
