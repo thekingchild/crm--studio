@@ -994,6 +994,9 @@ export type WorkerSmtpSender = (opts: {
   subject: string;
   html: string;
   text: string;
+  replyTo?: string;
+  inReplyTo?: string;
+  references?: string;
   attachments?: Array<{ filename: string; content: Buffer; contentType: string }>;
 }) => Promise<{ messageId: string }>;
 
@@ -1010,6 +1013,9 @@ const defaultSmtpSender: WorkerSmtpSender = async opts => {
   });
   const info = await transporter.sendMail({
     from: opts.from,
+    replyTo: opts.replyTo,
+    inReplyTo: opts.inReplyTo,
+    references: opts.references,
     to: opts.to,
     ...(opts.cc?.length ? { cc: opts.cc } : {}),
     ...(opts.bcc?.length ? { bcc: opts.bcc } : {}),
@@ -1142,6 +1148,7 @@ export async function processEmailNotificationJob(
           ...(ccList.length ? { Cc: ccList.join(', ') } : {}),
           ...(bccList.length ? { Bcc: bccList.join(', ') } : {}),
           ...(replyToHeader ? { ReplyTo: replyToHeader } : {}),
+          ...(payload.inReplyTo ? { Headers: ['In-Reply-To', 'References'].map(Name => ({ Name, Value: cleanStrip(payload.inReplyTo!) })) } : {}),
           Subject: subject,
           HtmlBody: html,
           TextBody: text,
@@ -1163,9 +1170,11 @@ export async function processEmailNotificationJob(
         port: cfg.smtpPort || 587,
         secure: Boolean(cfg.smtpSecure),
         requireTls: isAuthEmail,
+        replyTo: replyToHeader || undefined,
         user: cfg.smtpUser || '',
         pass: smtpPass,
         from: fromHeader,
+        ...(payload.inReplyTo ? { inReplyTo: cleanStrip(payload.inReplyTo), references: cleanStrip(payload.inReplyTo) } : {}),
         to: recipient,
         ...(ccList.length ? { cc: ccList } : {}),
         ...(bccList.length ? { bcc: bccList } : {}),
@@ -1199,6 +1208,7 @@ export async function processEmailNotificationJob(
       const mimeTransporter = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' });
       const compiled = await mimeTransporter.sendMail({
         from: fromHeader,
+        ...(payload.inReplyTo ? { inReplyTo: cleanStrip(payload.inReplyTo), references: cleanStrip(payload.inReplyTo) } : {}),
         to: recipient,
         ...(ccList.length ? { cc: ccList } : {}),
         ...(bccList.length ? { bcc: bccList } : {}),
@@ -1545,6 +1555,7 @@ export function startWorkers() {
   void billingQueue.upsertJobScheduler('process-accounting-postings', { pattern: '* * * * *' }, { name: 'accounting:process', data: {} });
   void billingQueue.upsertJobScheduler('daily-log-retention', { pattern: '15 3 * * *' }, { name: 'logs:run-retention', data: {} });
   void billingQueue.upsertJobScheduler('dispatch-scheduled-campaigns', { pattern: '* * * * *' }, { name: 'campaigns:dispatch-scheduled', data: {} });
+  void helpdeskQueue.upsertJobScheduler('resume-workflows', { pattern: '* * * * *' }, { name: 'workflows:tick', data: {} });
   void helpdeskQueue.upsertJobScheduler('poll-imap-inboxes', { pattern: '*/5 * * * *' }, { name: 'helpdesk:poll-imap', data: {} });
   void webhookQueue.upsertJobScheduler('dispatch-email-ticket-webhooks', { pattern: '* * * * *' }, { name: 'webhooks:dispatch-email-tickets', data: {} });
 
@@ -1631,13 +1642,26 @@ export function startWorkers() {
       return { processedAt: new Date().toISOString(), ...payload };
     }
 
+    if (queueName === QUEUE_NAMES.HELPDESK && job.name === 'workflows:tick') {
+      const ts = String(Date.now());
+      const sig = createHmac('sha256', encryptionKey)
+        .update('automation-tick:' + ts)
+        .digest('hex');
+      const response = await fetch(internalApiUrl.replace(/\/+$/, '') + '/api/v1/auth/internal/automations/tick', {
+        method: 'POST',
+        headers: { 'x-crm-worker-ts': ts, 'x-crm-worker-sig': sig },
+        signal: AbortSignal.timeout(120000),
+      });
+      if (!response.ok) throw new Error('Workflow worker returned ' + response.status);
+      return response.json();
+    }
     if (queueName === QUEUE_NAMES.HELPDESK && job.name === 'helpdesk:poll-imap') {
-      const data = (job.data ?? {}) as { workspaceId?: string; departmentId?: string };
+      const data = (job.data ?? {}) as { workspaceId?: string; departmentId?: string; backfill?: boolean };
       const res = await processImapPipingJob(
         db,
         encryptionKey,
         undefined,
-        data.workspaceId || data.departmentId ? { workspaceId: data.workspaceId, departmentId: data.departmentId } : undefined,
+        data.workspaceId || data.departmentId ? { workspaceId: data.workspaceId, departmentId: data.departmentId, backfill: data.backfill } : undefined,
       );
       if (res.checkedWorkspaceIds.length > 0) {
         await Promise.allSettled(

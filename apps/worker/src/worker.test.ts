@@ -8,6 +8,9 @@ import {
   documentLineItems,
   documentNumberingConfigs,
   emailPipingConfigs,
+  mailboxCursors,
+  mailReceipts,
+  mailFiles,
   emailProviderConfigs,
   invoices,
   migrationJobs,
@@ -21,7 +24,15 @@ import {
   webhookEndpoints,
   type DbClient,
 } from '@crm-studio/db';
-import { assertSafeImapHost, extractTicketNumber, parseRawEmailMessage, processImapPipingJob, type ImapClient, type ImapMessage } from './imap-poller.js';
+import {
+  ImapFlowClient,
+  assertSafeImapHost,
+  extractTicketNumber,
+  parseRawEmailMessage,
+  processImapPipingJob,
+  type ImapClient,
+  type ImapMessage,
+} from './imap-poller.js';
 import {
   processContractRenewalsJob,
   processEmailNotificationJob,
@@ -57,6 +68,9 @@ function createMockDb(seed: Record<string, unknown[]>) {
   register(contractRenewalAlerts, 'contractRenewalAlerts');
   register(notificationDeliveryLogs, 'notificationDeliveryLogs');
   register(emailProviderConfigs, 'emailProviderConfigs');
+  register(mailboxCursors, 'mailboxCursors');
+  register(mailReceipts, 'mailReceipts');
+  register(mailFiles, 'mailFiles');
   register(emailPipingConfigs, 'emailPipingConfigs');
   register(portalTickets, 'portalTickets');
   register(portalTicketReplies, 'portalTicketReplies');
@@ -95,7 +109,8 @@ function createMockDb(seed: Record<string, unknown[]>) {
       set: (patch: unknown) => ({
         where: () => {
           (updated.get(table) ?? []).push(patch);
-          const rows = table === notificationDeliveryLogs || table === invoices || table === contracts ? (tables.get(table) ?? []) : [];
+          const rows =
+            table === mailboxCursors || table === notificationDeliveryLogs || table === invoices || table === contracts ? (tables.get(table) ?? []) : [];
           for (const row of rows) Object.assign(row as object, patch);
           return Object.assign(Promise.resolve(rows), { returning: async () => rows });
         },
@@ -575,4 +590,153 @@ describe('CRM Studio Background Worker Execution', () => {
     expect(((inserted.get(portalTickets) ?? [])[0] as { ticketNumber: string }).ticketNumber).toBe('SUP-ZENI-0042-VIP');
     expect((updated.get(documentNumberingConfigs) ?? [])[0]).toMatchObject({ nextSequence: 43 });
   });
+});
+
+it('resumes the single department mailbox, follows the nearest parent and retains rejected files on the server', async () => {
+  const mailbox = { workspaceId: 'w', imapHost: 'imap.test', imapUser: 'inbox@example.test' };
+  const { db, inserted } = createMockDb({
+    ticketDepartments: [{ ...mailbox, id: 'dept', imapEnabled: true, imapDeleteAfterImport: true }],
+    emailPipingConfigs: [{ ...mailbox, id: 'shared', enabled: true }],
+    customers: [{ id: 'c', email: 'client@example.test' }],
+    portalTickets: ['001', '002'].map(id => ({ id, customerId: 'c', ticketNumber: 'TKT-' + id, emailMessageId: '<' + id + '@test>' })),
+    notificationDeliveryLogs: [
+      { id: 'invoice', customerId: 'c', recipient: 'client@example.test', providerMessageId: 'invoice@test', documentType: 'invoice' },
+    ],
+  });
+  const base = await parseRawEmailMessage(
+    [
+      'From: client@example.test',
+      'To: inbox@example.test',
+      'Message-ID: <branch@test>',
+      'In-Reply-To: <002@test>',
+      'References: <001@test>',
+      'Subject: Re: [TKT-001]',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary=x',
+      '',
+      '--x',
+      'Content-Type: text/plain',
+      '',
+      'Hello',
+      '--x',
+      'Content-Type: text/plain',
+      'Content-Disposition: attachment; filename="note.txt"',
+      '',
+      'data',
+      '--x',
+      'Content-Type: application/octet-stream',
+      'Content-Disposition: attachment; filename="bad.exe"',
+      '',
+      'bad',
+      '--x--',
+      '',
+    ].join('\r\n'),
+  );
+  expect(base.files).toMatchObject([
+    { name: 'note.txt', content: 'ZGF0YQ==' },
+    { name: 'bad.exe', error: expect.any(String) },
+  ]);
+  const report = await parseRawEmailMessage(
+    [
+      'From: mailer-daemon@example.test',
+      'Message-ID: <bounce@test>',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/report; report-type=delivery-status; boundary=x',
+      '',
+      '--x',
+      'Content-Type: text/plain',
+      '',
+      'Delivery failed',
+      '--x',
+      'Content-Type: message/delivery-status',
+      '',
+      'Final-Recipient: rfc822; client@example.test',
+      'Action: failed',
+      'Original-Message-ID: <invoice@test>',
+      '',
+      '--x--',
+      '',
+    ].join('\r\n'),
+  );
+  expect(report.report?.event).toBe('bounce');
+  const checkpoint = { validity: '77', lastUid: '3' };
+  const seen: string[] = [],
+    removed: string[] = [],
+    calls: unknown[] = [];
+  const poll = (backfill = false) =>
+    processImapPipingJob(
+      db,
+      'unused',
+      () => ({
+        checkpoint,
+        connect: async () => {},
+        logout: async () => {},
+        markSeen: async uid => {
+          seen.push(uid);
+        },
+        deleteMessage: async uid => {
+          removed.push(uid);
+        },
+        listUnseen: async (cursor, manual) => {
+          calls.push([cursor?.lastUid, manual]);
+          return [
+            { ...base, uid: '1' },
+            { ...report, uid: '2' },
+            { ...base, uid: '3', messageId: '<direct@test>', inReplyTo: '<invoice@test>', files: [] },
+          ];
+        },
+      }),
+      { workspaceId: 'w', backfill },
+    );
+  expect(await poll()).toMatchObject({ workspacesChecked: 1, ticketsCreated: 0, repliesAdded: 2, errors: [] });
+  expect(inserted.get(portalTicketReplies)).toMatchObject([{ ticketId: '002' }]);
+  expect(removed).toEqual(['3']);
+  expect(await poll()).toMatchObject({ ticketsCreated: 0, repliesAdded: 0, errors: [] });
+  await poll(true);
+  expect(calls).toEqual([
+    [undefined, false],
+    ['3', false],
+    ['3', true],
+  ]);
+  expect(seen).toHaveLength(6);
+  expect(inserted.get(mailReceipts)).toMatchObject([
+    { event: 'ticket.replied' },
+    { event: 'bounce', logId: 'invoice' },
+    { event: 'email.reply', logId: 'invoice' },
+  ]);
+  expect(inserted.get(mailFiles)).toHaveLength(1);
+});
+
+it('bounds backfill, drains initial unseen messages and restarts on a changed UID validity', async () => {
+  const client = new ImapFlowClient({ host: 'imap.example.test', user: 'test', password: '', port: 993, secure: true });
+  const mailbox = { uidValidity: 7n, uidNext: 61, exists: 60 };
+  const queries: unknown[] = [];
+  let found = Array.from({ length: 60 }, (_, i) => i + 1);
+  Object.assign(client, {
+    client: {
+      mailbox,
+      search: async (query: unknown) => {
+        queries.push(query);
+        return found;
+      },
+      async *fetch(uids: number[]) {
+        for (const uid of uids) yield { uid, source: Buffer.from('From: sender@example.test\r\nSubject: ' + uid + '\r\n\r\nTest') };
+      },
+    },
+  });
+  expect(await client.listUnseen()).toHaveLength(25);
+  expect(client.checkpoint).toBeUndefined();
+  expect((await client.listUnseen(undefined, true)).map(m => m.uid)).toEqual(found.slice(-25).map(String));
+  expect(client.checkpoint).toBeUndefined();
+  found = [56, 59];
+  expect(await client.listUnseen()).toHaveLength(2);
+  expect(client.checkpoint).toEqual({ validity: '7', lastUid: '60' });
+  mailbox.uidNext = 63;
+  found = [60, 61, 62];
+  expect((await client.listUnseen(client.checkpoint)).map(m => m.uid)).toEqual(['61', '62']);
+  mailbox.uidValidity = 8n;
+  found = [];
+  await client.listUnseen(client.checkpoint);
+  expect(client.checkpoint).toEqual({ validity: '8', lastUid: '62' });
+  expect(queries).toEqual([{ seen: false }, { seq: '36:*' }, { seen: false }, { uid: '61:*' }, { seen: false }]);
 });

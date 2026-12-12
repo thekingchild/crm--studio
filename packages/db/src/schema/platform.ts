@@ -1,6 +1,7 @@
 import { bigint, boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import type {
   ConversationState,
+  WorkflowTiming,
   PublishedWorkflow,
   Workflow,
   AutomationAction,
@@ -222,6 +223,8 @@ export const automationRules = pgTable(
     revision: integer('revision').default(0).notNull(),
     publishedAt: timestamp('published_at', { withTimezone: true }),
     historyJson: jsonb('history_json').$type<PublishedWorkflow[]>().default([]).notNull(),
+    timing: jsonb('timing').$type<WorkflowTiming>(),
+    publisherId: uuid('publisher_id'),
     draftJson: jsonb('draft_json').$type<Workflow>(),
     conditionLogic: text('condition_logic').default('all').notNull(), // all | any
     conditionsJson: jsonb('conditions_json').$type<AutomationCondition[]>().default([]).notNull(),

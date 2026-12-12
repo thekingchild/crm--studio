@@ -96,6 +96,7 @@ export interface DispatchEventInput {
   inReplyTo?: string;
   htmlVariableOverrides?: Record<string, string>;
   bypassThrottle?: boolean;
+  inline?: boolean;
   whatsappTest?: boolean;
   whatsappTestTemplate?: SendTestNotificationInput['whatsappTemplate'];
   whatsappTestMapping?: WhatsappTemplateMapping;
@@ -616,6 +617,12 @@ export class NotificationService {
       customerId?: string | null;
       contactId?: string | null;
       enforcePolicy?: boolean;
+      deliveryId?: string;
+      documentId?: string | null;
+      documentType?: string | null;
+      inReplyTo?: string;
+      replyToOverride?: string;
+      inline?: boolean;
     },
   ): Promise<NotificationDeliveryLogDto> {
     const emailCfg = await this.getDecryptedEmailConfig(workspaceId);
@@ -637,7 +644,14 @@ export class NotificationService {
       preheader: input.text.slice(0, 140),
     });
     const privateAuthEmail = PRIVATE_AUTH_EMAIL_EVENTS.has(input.eventType);
-    const payload = { to: input.to.trim(), subject: input.subject, html: wrappedHtml, text: input.text };
+    const payload = {
+      inReplyTo: input.inReplyTo,
+      replyToOverride: input.replyToOverride,
+      to: input.to.trim(),
+      subject: input.subject,
+      html: wrappedHtml,
+      text: input.text,
+    };
     const created = await this.store.createDeliveryLog({
       workspaceId,
       customerId: input.customerId ?? null,
@@ -645,8 +659,9 @@ export class NotificationService {
       channel: 'email',
       provider: providerName,
       eventType: input.eventType,
-      documentType: null,
-      documentId: null,
+      deliveryId: input.deliveryId,
+      documentType: input.documentType ?? null,
+      documentId: input.documentId ?? null,
       recipient: input.to.trim(),
       subject: input.subject,
       bodyPreview: privateAuthEmail ? '' : input.text.slice(0, 260),
@@ -660,7 +675,7 @@ export class NotificationService {
     if (guard.blocked) {
       return (await this.store.updateDeliveryLog(workspaceId, created.dto.id, { status: guard.status, errorMessage: guard.reason }))?.dto ?? created.dto;
     }
-    if (this.deps.queueDispatcher) {
+    if (this.deps.queueDispatcher && !input.inline) {
       try {
         await this.deps.queueDispatcher.enqueue('email', 'email:send', {
           workspaceId,
@@ -1047,7 +1062,7 @@ export class NotificationService {
           metadataJson: { eventType: input.eventType },
         });
 
-        if (this.deps.queueDispatcher) {
+        if (this.deps.queueDispatcher && !input.inline) {
           try {
             await this.deps.queueDispatcher.enqueue('email', 'email:send', {
               workspaceId: input.workspaceId,
@@ -1157,7 +1172,7 @@ export class NotificationService {
           },
         });
 
-        if (this.deps.queueDispatcher) {
+        if (this.deps.queueDispatcher && !input.inline) {
           try {
             await this.deps.queueDispatcher.enqueue('whatsapp', 'whatsapp:send', {
               workspaceId: input.workspaceId,

@@ -10,6 +10,12 @@ import {
   desc,
   documentNumberingConfigs,
   emailPipingConfigs,
+  mailboxCursors,
+  mailReceipts,
+  mailFiles,
+  notificationDeliveryLogs,
+  emailProviderConfigs,
+  inArray,
   eq,
   sql,
   portalTicketReplies,
@@ -26,6 +32,8 @@ import {
   getResetPeriodKey,
   shouldResetCounter,
   type NumberingMode,
+  type MailFile,
+  type MailReceipt,
   type NumberingResetCycle,
 } from '@crm-studio/shared';
 
@@ -41,11 +49,14 @@ export interface ImapMessage {
   autoSubmitted?: string | null;
   bodyText: string;
   bodyHtml: string;
+  files?: (MailFile & { content?: string })[];
+  report?: { event: 'bounce' | 'delivered'; recipient: string; originalId: string };
 }
 
 export interface ImapClient {
   connect(): Promise<void>;
-  listUnseen(): Promise<ImapMessage[]>;
+  listUnseen(cursor?: { validity: string; lastUid: string }, backfill?: boolean): Promise<ImapMessage[]>;
+  checkpoint?: { validity: string; lastUid: string };
   markSeen(uid: string): Promise<void>;
   deleteMessage?(uid: string): Promise<void>;
   logout(): Promise<void>;
@@ -192,14 +203,14 @@ async function allocateWorkerTicketNumber(
  * Handles RFC 2047 UTF-8 encoded headers, nested multipart structures, charsets, and quoted-printable/base64 decoding.
  */
 export async function parseRawEmailMessage(raw: string | Buffer): Promise<Omit<ImapMessage, 'uid'>> {
-  const parsed = await simpleParser(raw);
+  const parsed = await simpleParser(raw, { keepDeliveryStatus: true });
   const firstFrom = parsed.from?.value?.[0];
   const fromEmail = (firstFrom?.address || 'unknown@sender.local').trim().toLowerCase();
   const fromName = (firstFrom?.name || fromEmail.split('@')[0] || 'Customer').trim();
   const toVal = Array.isArray(parsed.to) ? parsed.to[0]?.value?.[0] : parsed.to?.value?.[0];
   const toEmail = (toVal?.address || '').trim().toLowerCase();
   const subject = (parsed.subject || '(No Subject)').trim();
-  const messageId = parsed.messageId ? parsed.messageId.trim() : null;
+  const messageId = parsed.messageId && Buffer.byteLength(parsed.messageId) <= 998 ? parsed.messageId.trim() : null;
   const inReplyTo = parsed.inReplyTo ? parsed.inReplyTo.trim() : null;
   const refsRaw = parsed.references;
   const references = Array.isArray(refsRaw)
@@ -216,8 +227,33 @@ export async function parseRawEmailMessage(raw: string | Buffer): Promise<Omit<I
   const autoSubRaw = parsed.headers?.get('auto-submitted');
   const autoSubmitted = typeof autoSubRaw === 'string' ? autoSubRaw.trim().toLowerCase() : null;
 
+  const reportPart = parsed.attachments.find(a => a.contentType === 'message/delivery-status');
+  const reportText = reportPart?.content.toString('utf8') ?? '';
+  const recipient = /^Final-Recipient:\s*rfc822;\s*([^\s]+)/im.exec(reportText)?.[1]?.toLowerCase();
+  const originalId =
+    /^Original-Message-ID:\s*([^\s]+)/im.exec(reportText)?.[1] ??
+    parsed.attachments
+      .filter(a => ['message/rfc822', 'text/rfc822-headers'].includes(a.contentType))
+      .map(a => /^Message-ID:\s*([^\s]+)/im.exec(a.content.toString('utf8'))?.[1])
+      .find(Boolean) ??
+    inReplyTo;
+  const action = /^Action:\s*(failed|delivered)\b/im.exec(reportText)?.[1]?.toLowerCase();
+  const report: ImapMessage['report'] =
+    recipient && originalId && action ? { recipient, originalId, event: action === 'failed' ? 'bounce' : 'delivered' } : undefined;
+  let remaining = 5 * 1024 * 1024;
+  const files = parsed.attachments.slice(0, 10).map(a => {
+    const name = (a.filename || 'attachment').replace(/[\p{Cc}\p{Cf}/\\]/gu, '_').slice(0, 160);
+    const size = a.content.length;
+    if (!size || size > remaining || !/\.(pdf|jpe?g|png|txt|csv)$/i.test(name))
+      return { name, size, error: 'Unsupported, empty or over the 5 MB message limit' };
+    remaining -= size;
+    return { name, size, content: a.content.toString('base64') };
+  });
+  if (parsed.attachments.length > 10) files.push({ name: 'Additional attachments', size: 0, error: 'More than ten files. Review the original email.' });
   return {
     fromEmail,
+    files,
+    report,
     fromName,
     toEmail,
     subject,
@@ -267,15 +303,27 @@ export class ImapFlowClient implements ImapClient {
     this.lock = await this.client.getMailboxLock(this.cfg.folder || 'INBOX');
   }
 
-  async listUnseen(): Promise<ImapMessage[]> {
-    if (!this.client) throw new Error('IMAP client is not connected');
-    const searchResult = await this.client.search({ seen: false }, { uid: true });
-    const uids = Array.isArray(searchResult) ? searchResult.slice(-25) : [];
-    if (uids.length === 0) return [];
-
+  checkpoint?: { validity: string; lastUid: string };
+  async listUnseen(cursor?: { validity: string; lastUid: string }, backfill = false): Promise<ImapMessage[]> {
+    if (!this.client?.mailbox) throw new Error('IMAP mailbox is not open');
+    const box = this.client.mailbox;
+    const validity = String(box.uidValidity);
+    const last = cursor?.validity === validity ? Number(cursor.lastUid) : undefined;
+    const high = Math.max(0, box.uidNext - 1);
+    this.checkpoint = undefined;
+    const query = backfill ? { seq: Math.max(1, box.exists - 24) + ':*' } : last === undefined ? { seen: false } : { uid: last + 1 + ':*' };
+    const found = await this.client.search(query, { uid: true });
+    if (!Array.isArray(found)) throw new Error('Mailbox search did not complete');
+    const available = found.filter(uid => uid <= high && (backfill || last === undefined || uid > last)).sort((a, b) => a - b);
+    const uids = backfill ? available.slice(-25) : available.slice(0, 25);
+    // A manual backfill never advances the automatic stream or deletes mail.
+    // Drain an initial unseen backlog before switching to all new UIDs. This keeps old read mail out of normal sync.
+    if (!backfill && (last !== undefined || available.length <= 25))
+      this.checkpoint = { validity, lastUid: String(available.length > 25 ? uids.at(-1) : high) };
+    if (!uids.length) return [];
     const messages: ImapMessage[] = [];
     for await (const msg of this.client.fetch(uids, { uid: true, source: true }, { uid: true })) {
-      if (!msg.source) continue;
+      if (!msg.source) throw new Error('Incomplete mailbox fetch');
       const parsed = await parseRawEmailMessage(msg.source);
       messages.push({
         uid: String(msg.uid),
@@ -283,7 +331,8 @@ export class ImapFlowClient implements ImapClient {
         messageId: parsed.messageId ?? `<crm-imap-${createHash('sha256').update(msg.source).digest('hex')}@local.invalid>`,
       });
     }
-    return messages;
+    if (messages.length !== uids.length) throw new Error('Mailbox changed during sync. Retry to resume.');
+    return messages.sort((a, b) => Number(a.uid) - Number(b.uid));
   }
 
   async markSeen(uid: string): Promise<void> {
@@ -321,6 +370,7 @@ export interface ImapPollResult {
 }
 
 export interface ImapPollFilter {
+  backfill?: boolean;
   workspaceId?: string;
   departmentId?: string;
 }
@@ -348,7 +398,7 @@ export async function processImapPipingJob(
   clientFactory: ImapClientFactory = cfg => new ImapFlowClient(cfg),
   filter?: ImapPollFilter,
 ): Promise<ImapPollResult> {
-  const configs = filter?.departmentId ? [] : await db.select().from(emailPipingConfigs).where(eq(emailPipingConfigs.enabled, true));
+  const configs = await db.select().from(emailPipingConfigs).where(eq(emailPipingConfigs.enabled, true));
   const deptImapRows = await db
     .select()
     .from(ticketDepartments)
@@ -371,14 +421,8 @@ export async function processImapPipingJob(
 
   const rawTargets: ImapTarget[] = [
     ...deptImapRows
-      .filter(
-        d =>
-          d.imapEnabled &&
-          d.imapHost &&
-          d.imapUser &&
-          (!filter?.workspaceId || d.workspaceId === filter.workspaceId) &&
-          (!filter?.departmentId || d.id === filter.departmentId),
-      )
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .filter(d => d.imapEnabled && d.imapHost && d.imapUser && (!filter?.workspaceId || d.workspaceId === filter.workspaceId))
       .map(d => ({
         sourceLabel: `Department ${d.name} (${d.id})`,
         workspaceId: d.workspaceId,
@@ -416,7 +460,7 @@ export async function processImapPipingJob(
     const key = `${t.workspaceId}:${t.host.trim().toLowerCase()}:${t.user.trim().toLowerCase()}:${t.folder.trim().toLowerCase()}`;
     if (seenMailboxKeys.has(key)) continue;
     seenMailboxKeys.add(key);
-    targets.push(t);
+    if (!filter?.departmentId || t.deptRecordId === filter.departmentId) targets.push(t);
   }
 
   let workspacesChecked = 0;
@@ -443,17 +487,30 @@ export async function processImapPipingJob(
         folder: target.folder,
       });
       await client.connect();
-      const unseen = await client.listUnseen();
-      if (unseen.length === 0) continue;
+      const mailbox = createHash('sha256')
+        .update(JSON.stringify([target.host, target.user, target.folder].map(x => x.trim().toLowerCase())))
+        .digest('hex');
+      const cursorWhere = and(eq(mailboxCursors.workspaceId, target.workspaceId), eq(mailboxCursors.mailbox, mailbox));
+      const [cursor] = await db.select().from(mailboxCursors).where(cursorWhere).limit(1);
+      const unseen = await client.listUnseen(cursor, filter?.backfill);
+      const checkpoint = client.checkpoint;
+      if (!unseen.length && (!checkpoint || (cursor?.validity === checkpoint.validity && cursor?.lastUid === checkpoint.lastUid))) continue;
 
       const batch = await db.transaction(async db => {
         // Manual and scheduled polls can see the same unread messages. Lock before looking for prior imports.
         await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'helpdesk-imap:' + target.workspaceId}, 0))`);
+        if (checkpoint && !filter?.backfill) {
+          const [latest] = await db.select().from(mailboxCursors).where(cursorWhere).limit(1);
+          if (latest?.validity !== cursor?.validity || latest?.lastUid !== cursor?.lastUid) throw new Error('Mailbox already advanced. Retry sync.');
+          if (latest) await db.update(mailboxCursors).set(checkpoint).where(cursorWhere);
+          else await db.insert(mailboxCursors).values({ workspaceId: target.workspaceId, mailbox, ...checkpoint });
+        }
         const acknowledgements: Array<{ uid: string; remove: boolean }> = [];
         let importedCount = 0;
         let createdCount = 0;
         let replyCount = 0;
         let skipped = 0;
+        if (!unseen.length) return { acknowledgements, importedCount, createdCount, replyCount, skipped };
         const [existingTickets, existingReplies, wsContacts, wsCustomers, wsDepts, wsRows, subscriptions] = await Promise.all([
           db.select().from(portalTickets).where(eq(portalTickets.workspaceId, target.workspaceId)).orderBy(desc(portalTickets.createdAt)),
           db
@@ -470,9 +527,53 @@ export async function processImapPipingJob(
             .where(and(eq(webhookEndpoints.workspaceId, target.workspaceId), eq(webhookEndpoints.isActive, true))),
         ]);
 
+        const workspaceId = target.workspaceId;
+        const references = unseen.flatMap(m => [m.messageId, m.inReplyTo, ...(m.references ?? []).slice(-100)]).filter((id): id is string => !!id);
+        const recipients = [...new Set(unseen.map(m => (m.report?.recipient ?? m.fromEmail).trim().toLowerCase()))];
+        const previous = await db
+          .select({ messageId: mailReceipts.messageId, logId: mailReceipts.logId })
+          .from(mailReceipts)
+          .where(and(eq(mailReceipts.workspaceId, workspaceId), inArray(mailReceipts.messageId, references)));
+        const parents = new Map(previous.map(r => [r.messageId, r.logId]));
+        const out = notificationDeliveryLogs;
+        const outbound = await db
+          .select({
+            id: out.id,
+            recipient: out.recipient,
+            documentId: out.documentId,
+            documentType: out.documentType,
+            providerMessageId: out.providerMessageId,
+            customerId: out.customerId,
+          })
+          .from(out)
+          .where(
+            and(
+              eq(out.workspaceId, workspaceId),
+              eq(out.channel, 'email'),
+              inArray(sql`lower(trim(${out.recipient}))`, recipients),
+              inArray(out.eventType, [
+                'ticket.created',
+                'ticket.replied',
+                'invoice.sent',
+                'invoice.upcoming',
+                'invoice.overdue',
+                'estimate.sent',
+                'proposal.sent',
+                'credit_note.sent',
+                'contract.sent',
+                'payment.receipt',
+                'custom',
+              ]),
+            ),
+          );
+        const [provider] = await db
+          .select({ from: emailProviderConfigs.fromEmail })
+          .from(emailProviderConfigs)
+          .where(eq(emailProviderConfigs.workspaceId, workspaceId))
+          .limit(1);
         const endpoints = subscriptions.filter(endpoint => endpoint.events.length === 0 || endpoint.events.includes('ticket.created'));
         const wsCurrency = wsRows[0]?.defaultCurrency || 'NGN';
-        const importedMessageIds = new Set<string>();
+        const importedMessageIds = new Set(previous.map(m => m.messageId));
         for (const t of existingTickets) {
           if (t.emailMessageId) importedMessageIds.add(t.emailMessageId);
         }
@@ -481,6 +582,7 @@ export async function processImapPipingJob(
         }
 
         const ownAddresses = new Set<string>([target.user.trim().toLowerCase()]);
+        if (provider?.from) ownAddresses.add(provider.from.toLowerCase());
         for (const d of wsDepts) {
           if (d.email) ownAddresses.add(d.email.trim().toLowerCase());
           if (d.replyToEmail) ownAddresses.add(d.replyToEmail.trim().toLowerCase());
@@ -505,6 +607,47 @@ export async function processImapPipingJob(
             continue;
           }
 
+          const lowerFrom = msg.fromEmail.trim().toLowerCase();
+          const refs = [msg.inReplyTo, ...(msg.references ?? []).slice(-100).reverse()].filter((ref): ref is string => !!ref);
+          const normalize = (id: string) => id.trim().replace(/^<|>$/g, '');
+          const findOutbound = (id: string, recipient: string) =>
+            outbound.find(
+              log =>
+                log.customerId &&
+                log.recipient.trim().toLowerCase() === recipient &&
+                ((log.providerMessageId && normalize(log.providerMessageId) === normalize(id)) || id === log.id || log.id === parents.get(id)),
+            );
+          const record = async (event: MailReceipt['event'], ticketId: string | null, logId: string | null) => {
+            const parts = event === 'bounce' || event === 'delivered' ? [] : (msg.files ?? []);
+            const [receipt] = await db
+              .insert(mailReceipts)
+              .values({
+                workspaceId,
+                event,
+                ticketId,
+                logId,
+                messageId,
+                sender: lowerFrom,
+                subject: msg.subject.slice(0, 240),
+                body: event === 'email.reply' ? msg.bodyText.slice(0, 30000) : '',
+                files: parts.map(({ content: _content, ...file }) => file),
+                processedAt: filter?.backfill || !ticketId || event === 'bounce' || event === 'delivered' ? new Date() : null,
+              })
+              .returning({ id: mailReceipts.id });
+            if (!receipt) throw new Error('Unable to record receipt');
+            for (const [position, file] of parts.entries())
+              if (file.content) await db.insert(mailFiles).values({ workspaceId, receiptId: receipt.id, position, content: file.content });
+            importedMessageIds.add(messageId);
+            parents.set(messageId, logId);
+          };
+          if (msg.report) {
+            const log = findOutbound(msg.report.originalId, msg.report.recipient);
+            if (log) await record(msg.report.event, log.documentType === 'ticket' ? log.documentId : null, log.id);
+            else skipped++;
+            acknowledgements.push({ uid: msg.uid, remove: false });
+            importedCount++;
+            continue;
+          }
           // Prevent self-loops and bounce/auto-responder storms
           if (isAutomatedOrSelfEmail(msg.fromEmail, msg.autoSubmitted, ownAddresses)) {
             skipped += 1;
@@ -515,25 +658,29 @@ export async function processImapPipingJob(
 
           const sanitizedHtml = msg.bodyHtml ? sanitizeInboundEmailHtml(msg.bodyHtml) : null;
           const body = (msg.bodyText || (sanitizedHtml ? stripHtml(sanitizedHtml) : '') || '(Empty email body)').slice(0, 30_000);
+          // Prefer the nearest explicit parent over a stale subject or an older branch.
+          let matched: (typeof existingTickets)[number] | undefined;
+          let parent: (typeof outbound)[number] | undefined;
+          const token = /\[crm:([0-9a-f-]{36})\]/i.exec(msg.subject)?.[1];
+          for (const ref of [...refs, ...(token ? [token] : [])]) {
+            const reply = existingReplies.find(r => r.emailMessageId === ref);
+            matched = existingTickets.find(t => t.emailMessageId === ref || t.id === reply?.ticketId);
+            if (matched) break;
+            parent = findOutbound(ref, lowerFrom);
+            if (parent) {
+              if (parent.documentType === 'ticket') matched = existingTickets.find(t => t.id === parent?.documentId && t.customerId === parent.customerId);
+              break;
+            }
+          }
+          if (parent && parent.documentType !== 'ticket') {
+            await record('email.reply', null, parent.id);
+            acknowledgements.push({ uid: msg.uid, remove: target.deleteAfterImport && !msg.files?.some(f => f.error) });
+            replyCount++;
+            importedCount++;
+            continue;
+          }
           const subjectTkt = extractTicketNumber(msg.subject);
-          let matched = subjectTkt ? existingTickets.find(t => t.ticketNumber.toUpperCase() === subjectTkt) : undefined;
-          if (!matched && msg.inReplyTo) {
-            matched = existingTickets.find(t => t.emailMessageId && t.emailMessageId === msg.inReplyTo);
-            if (!matched) {
-              const replyHit = existingReplies.find(r => r.emailMessageId && r.emailMessageId === msg.inReplyTo);
-              if (replyHit) matched = existingTickets.find(t => t.id === replyHit.ticketId);
-            }
-          }
-          if (!matched && msg.references && msg.references.length > 0) {
-            const refSet = new Set(msg.references);
-            matched = existingTickets.find(t => t.emailMessageId && refSet.has(t.emailMessageId));
-            if (!matched) {
-              const replyHit = existingReplies.find(r => r.emailMessageId && refSet.has(r.emailMessageId));
-              if (replyHit) matched = existingTickets.find(t => t.id === replyHit.ticketId);
-            }
-          }
-
-          const lowerFrom = msg.fromEmail.trim().toLowerCase();
+          if (!matched && subjectTkt) matched = existingTickets.find(t => t.ticketNumber.toUpperCase() === subjectTkt);
           const matchedContact = wsContacts.find(c => (c.email || '').trim().toLowerCase() === lowerFrom);
           let matchedCustomer =
             (matchedContact ? wsCustomers.find(c => c.id === matchedContact.customerId) : undefined) ??
@@ -585,7 +732,9 @@ export async function processImapPipingJob(
                 source: 'email',
               })
               .returning({ id: portalTicketReplies.id, ticketId: portalTicketReplies.ticketId, emailMessageId: portalTicketReplies.emailMessageId });
-            if (reply) existingReplies.push(reply);
+            if (!reply) throw new Error('Unable to save email reply');
+            existingReplies.push(reply);
+            await record('ticket.replied', matched.id, parent?.id ?? null);
             importedMessageIds.add(messageId);
             await db
               .update(portalTickets)
@@ -645,10 +794,11 @@ export async function processImapPipingJob(
               })
               .returning();
             if (!created) throw new Error('Ticket could not be recorded');
+            await record('ticket.created', created.id, null);
             existingTickets.unshift(created);
             importedMessageIds.add(messageId);
             createdCount += 1;
-            if (endpoints.length > 0) {
+            if (!filter?.backfill && endpoints.length > 0) {
               const eventId = EMAIL_TICKET_CREATED_EVENT_PREFIX + created.id.replaceAll('-', '');
               const payloadJson = {
                 id: eventId,
@@ -685,7 +835,7 @@ export async function processImapPipingJob(
             skipped += 1;
           }
 
-          acknowledgements.push({ uid: msg.uid, remove: target.deleteAfterImport });
+          acknowledgements.push({ uid: msg.uid, remove: target.deleteAfterImport && !msg.files?.some(f => f.error) });
           importedCount += 1;
         }
         return { acknowledgements, importedCount, createdCount, replyCount, skipped };
@@ -697,10 +847,11 @@ export async function processImapPipingJob(
       unmatchedSkipped += batch.skipped;
 
       // Acknowledge mail only after the ticket and its outgoing webhook are safely stored.
-      for (const { uid, remove } of batch.acknowledgements) {
-        await client.markSeen(uid);
-        if (remove && client.deleteMessage) await client.deleteMessage(uid).catch(() => undefined);
-      }
+      if (!filter?.backfill)
+        for (const { uid, remove } of batch.acknowledgements) {
+          await client.markSeen(uid);
+          if (remove && client.deleteMessage) await client.deleteMessage(uid).catch(() => undefined);
+        }
     } catch (error) {
       lastPollError = `${target.sourceLabel} IMAP poll failed: ${error instanceof Error ? error.message : String(error)}`;
       errors.push(lastPollError);

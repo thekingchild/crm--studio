@@ -1,6 +1,8 @@
 {
-  "include": ["MSG01", "AUT01"],
+  "include": ["MSG01", "AUT01", "MSG02", "AUT02", "MSG04", "AUT04"],
   "defer": {
+    "MSG03": "Deferred from Phase 4 at the user's request. Revisit when two-way WhatsApp is requested.",
+    "AUT03": "Deferred from Phase 4 at the user's request. Revisit when a visual drag-and-drop workflow editor is requested.",
     "BAK04": "Revisit if owners need to manage S3 credentials without deployment access.",
     "BAK06": "Select when a dedicated hosted test bucket is available.",
     "PAY01": "Select when an eligible sandbox refund can be exercised."
@@ -12,6 +14,10 @@
   "done": {
     "MSG01": "phase-four-checks.md · Verified team routing, contact review, private mentions, out-of-order receipts and concurrent assignment protection in API, Chrome and PostgreSQL checks.",
     "AUT01": "phase-four-checks.md · Verified legacy migration, publication, rollback, pinned runs, read-only previews and draft recovery across API, Chrome and PostgreSQL checks.",
+    "MSG02": "phase-four-checks.md · Verified synthetic email sync, replay, threaded replies, attachments, bounces, consent and restore. Live provider checks remain separate.",
+    "AUT02": "phase-four-checks.md · Verified delayed branches, duplicate ticks, recurrence, consent, reply cancellation, recovery and review of uncertain sends.",
+    "MSG04": "phase-four-checks.md · Verified saved responses, email preview, scheduling and cancellation in Chrome. Tested four synthetic adapters, revoked access, concurrent conversion and restored links.",
+    "AUT04": "phase-four-checks.md · Verified independent review, stale inputs, rejection, expiry and concurrent decisions. Restored a pending request and resumed it once with a restarted worker.",
     "FIN01": "phase-three-checks.md · CSV staging, retry and rejection checks passed in API, Chrome and disposable PostgreSQL recovery.",
     "FIN02": "phase-three-checks.md · Split and grouped review, stale decisions, sign-off, trial balance and signed-history recovery passed.",
     "FIN03": "phase-three-checks.md · NGN Wallet and Savings XLSX, CSV equivalence, overlap warnings, workspace presets and recovery passed.",

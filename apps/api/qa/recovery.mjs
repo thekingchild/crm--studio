@@ -1,3 +1,6 @@
+import { processImapPipingJob } from '../../worker/dist/imap-poller.js';
+import { DrizzleReplyStore } from '../dist/services/scheduled-replies.js';
+import { DrizzleExecutionStore, WorkflowExecutions } from '../dist/services/workflow-executions.js';
 import { DrizzleAutomationStore, AutomationService } from '../dist/services/automation-service.js';
 import { DrizzleConversationStore, Conversations } from '../dist/services/conversations.js';
 import { DrizzleHelpdeskStore } from '../dist/services/helpdesk-store.js';
@@ -14,8 +17,10 @@ import { paystackReport, paystackPages, flutterwavePages } from './settlement-fi
 import { SettlementService } from '../dist/services/settlements.js';
 import { DrizzleSettlementStore } from '../dist/services/settlement-store.js';
 import { walletWorkbook } from './statement-fixture.mjs';
-import { execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { serve } from '@hono/node-server';
+import { Queue, QueueEvents } from 'bullmq';
+import { spawn, execFileSync } from 'node:child_process';
+import { createHmac, createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -23,7 +28,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { gunzipSync } from 'node:zlib';
-import { accountingJournals, createDb, customers, files, invoices, payments, runMigrations } from '@crm-studio/db';
+import { emailPipingConfigs, accountingJournals, createDb, customers, files, invoices, payments, runMigrations } from '@crm-studio/db';
 import { loadEnv } from '../dist/config/env.js';
 import { decryptSecret } from '../dist/lib/crypto.js';
 import { BankStatementService } from '../dist/services/bank-statements.js';
@@ -676,7 +681,47 @@ try {
     [1, 2].map(() => automation.updateRule(workspaceId, legacyRule, { action: 'draft', revision: 1, workflow: workflowDraft })),
   );
   assert.equal(races.filter(r => r.status === 'fulfilled').length, 1);
-  await new DrizzleNotificationStore(db).createDeliveryLog({
+  const versionsForTiming = new DrizzleAutomationStore(db);
+  function workflowEngine(db, auth) {
+    const rules = new DrizzleAutomationStore(db);
+    const mailer = new AutomationService(rules, { pmStore: new DrizzlePmStore(db) });
+    return new WorkflowExecutions(new DrizzleExecutionStore(db), rules, {
+      auth,
+      plan: (ws, run, action) => mailer.prepareAction(ws, run.definition, action, run.payload),
+    });
+  }
+  const engine = workflowEngine(db, source.auth);
+  const workflowPolicy = await engine.setPolicy(workspaceId, session.user.id, {
+    name: 'Check alert',
+    version: 0,
+    reviewerId: alice,
+    timeoutHours: 12,
+    onReject: 'cancel',
+  });
+  assert.equal(workflowPolicy.version, 1);
+  const timedDraft = await versionsForTiming.createRule(
+    workspaceId,
+    {
+      ...workflowDraft,
+      name: 'After restart',
+      timing: { timezone: 'UTC', days: [0, 1, 2, 3, 4, 5, 6], opens: 0, closes: 24, holidays: [], limit: 1, stopOnClose: true, stopOnReply: true },
+      actions: [
+        {
+          ...workflowDraft.actions[0],
+          delayMinutes: 1,
+          approval: { policyId: workflowPolicy.id, version: 1, request: 'Verify the alert before notifying staff' },
+        },
+      ],
+    },
+    true,
+  );
+  const timed = await versionsForTiming.updateRule(workspaceId, timedDraft.id, { action: 'publish', revision: 0 }, session.user.id);
+
+  assert.equal(await engine.start(workspaceId, timed, { ticketNumber: 'A2', eventId: 'recovery' }, new Date(Date.now() - 120000)), true);
+  await engine.tick(workspaceId);
+  assert.equal((await engine.list(workspaceId))[0].state, 'approval');
+  const notifications = new DrizzleNotificationStore(db);
+  const { dto: sent } = await notifications.createDeliveryLog({
     workspaceId,
     customerId: customer.id,
     provider: 'fixture',
@@ -686,6 +731,40 @@ try {
     bodyPreview: 'Example',
     eventType: 'invoice.sent',
   });
+  await notifications.updateDeliveryLog(workspaceId, sent.id, { status: 'sent', providerMessageId: '<review@studio.test>' });
+  await db
+    .insert(emailPipingConfigs)
+    .values({ workspaceId, enabled: true, imapHost: 'imap.example.test', imapUser: 'inbox@example.test' })
+    .onConflictDoUpdate({ target: emailPipingConfigs.workspaceId, set: { enabled: true, imapHost: 'imap.example.test', imapUser: 'inbox@example.test' } });
+  async function replay(db, expected) {
+    const cursors = [];
+    const result = await processImapPipingJob(db, key, () => ({
+      connect: async () => {},
+      logout: async () => {},
+      markSeen: async () => {},
+      checkpoint: { lastUid: '7', validity: '2' },
+      listUnseen: async cursor => {
+        cursors.push(cursor?.lastUid);
+        return [
+          {
+            uid: '7',
+            fromEmail: 'client@example.test',
+            fromName: 'Client',
+            subject: 'Re: Review',
+            messageId: '<response@studio.test>',
+            inReplyTo: '<review@studio.test>',
+            bodyText: 'Received',
+            bodyHtml: '',
+            files: [{ name: 'note.txt', size: 2, content: 'b2s=' }],
+          },
+        ];
+      },
+    }));
+    assert.deepEqual(result.errors, []);
+    assert.equal(result.repliesAdded, expected);
+    assert.deepEqual(cursors, [expected ? undefined : '7']);
+  }
+  await replay(db, 1);
   const inbox = inboxFor(db);
   const [thread] = await inbox.list(session);
   const claims = await Promise.all(
@@ -693,6 +772,23 @@ try {
   );
   assert.equal(claims.filter(result => result.revision === 1).length, 1);
   assert.equal(claims.filter(result => result.status === 409).length, 1);
+  const pendingMail = {
+    id: randomUUID(),
+    requestId: randomUUID(),
+    authorId: session.user.id,
+    threadId: thread.id,
+    recipient: 'client@example.test',
+    customerId: customer.id,
+    contactId: null,
+    body: 'Unsent',
+    subject: 'Review',
+    state: 'scheduled',
+    reason: '',
+    sendAt: new Date(Date.now() - 1000).toISOString(),
+  };
+  const replyStore = new DrizzleReplyStore(db);
+  assert.ok(await replyStore.save(workspaceId, pendingMail));
+  const archivedLink = await inbox.convert(session, thread.id, { kind: 'lead', messageId: sent.id, revision: 1 });
   const settings = {
     enabled: false,
     destination: 'local',
@@ -731,8 +827,107 @@ try {
     /checksum/,
   );
 
-  async function verify({ db, store, auth, secret, storage }) {
+  async function exerciseQueue(app, db) {
+    // Use only the isolated dump database. There must be no external polling or dispatch.
+    await db.update(emailPipingConfigs).set({ enabled: false });
+    const redisPassword = randomUUID();
+    const redis = docker('run', '-d', '--rm', '-p', '127.0.0.1::6379', 'redis:7-alpine', 'redis-server', '--requirepass', redisPassword);
+    let worker, http, queue, events;
+    async function stopWorker() {
+      if (!worker || worker.exitCode !== null || worker.signalCode) return;
+      const exited = once(worker, 'exit');
+      const deadline = setTimeout(() => worker.kill('SIGKILL'), 10000);
+      worker.kill('SIGTERM');
+      try {
+        await exited;
+      } finally {
+        clearTimeout(deadline);
+      }
+    }
+    try {
+      const port = Number(docker('port', redis, '6379/tcp').split(':').pop());
+      const connection = { host: '127.0.0.1', port, password: redisPassword };
+      http = serve({
+        fetch: req => (new URL(req.url).pathname === '/api/v1/auth/internal/automations/tick' ? app.fetch(req) : new Response('{}')),
+        hostname: '127.0.0.1',
+        port: 0,
+      });
+      await once(http, 'listening');
+      queue = new Queue('crm-helpdesk', { connection });
+      events = new QueueEvents('crm-helpdesk', { connection });
+      await events.waitUntilReady();
+      await queue.pause();
+      const launch = () =>
+        spawn(process.execPath, ['apps/worker/dist/index.js'], {
+          stdio: 'inherit',
+          env: {
+            DATABASE_URL: url('dump'),
+            REDIS_URL: 'redis://:' + redisPassword + '@127.0.0.1:' + port,
+            INTERNAL_API_URL: 'http://127.0.0.1:' + http.address().port,
+            ENCRYPTION_KEY: key,
+            STORAGE_LOCAL_DIR: temp,
+            GOTENBERG_URL: 'http://127.0.0.1:1',
+          },
+        });
+      worker = launch();
+      for (let i = 0; i < 150 && !(await queue.getJobScheduler('resume-workflows')); i++) await sleep(100);
+      assert.ok(await queue.getJobScheduler('resume-workflows'));
+      await stopWorker();
+      assert.equal(worker.exitCode, 0);
+      const job = await queue.add('workflows:tick', {});
+      worker = launch();
+      await queue.resume();
+      await job.waitUntilFinished(events, 30000);
+      console.log('Workflow queue resumed after worker restart');
+    } finally {
+      await stopWorker();
+      await Promise.allSettled([events?.close(), queue?.close()]);
+      http?.closeAllConnections();
+      http?.close();
+      docker('rm', '-f', redis);
+    }
+  }
+  async function verify({ db, store, auth, secret, storage }, withQueue = false) {
+    await replay(db, 0);
     const [conversation] = await inboxFor(db).list(session);
+    const replies = conversation.messages.filter(m => m.body === 'Received');
+    assert.equal(replies.length, 1);
+    const receipt = replies[0].attachments[0].receiptId;
+    assert.equal((await inboxFor(db).download(session, thread.id, receipt, 0)).bytes.toString(), 'ok');
+    assert.equal(await inboxFor(db).download(session, 'wrong', receipt, 0), null);
+    const executionStore = new DrizzleExecutionStore(db);
+    const [pending] = await executionStore.list(workspaceId);
+    assert.equal(pending.state, 'approval');
+    const approvals = workflowEngine(db, auth);
+    assert.equal((await approvals.list(workspaceId, bob)).length, 0);
+    const [assigned] = await approvals.list(workspaceId, alice);
+    assert.deepEqual(assigned.reviews[0].policy, workflowPolicy);
+    const decision = { revision: pending.revision, decision: 'approve', requestId: pending.reviews[0].id, comment: 'Verified' };
+    assert.equal(await approvals.decide(workspaceId, pending.id, session.user.id, decision), 403);
+    const decisionResults = await Promise.all([1, 2].map(() => approvals.decide(workspaceId, pending.id, alice, decision)));
+    assert.deepEqual(decisionResults.sort(), [200, 409]);
+    assert.deepEqual(conversation.links, [archivedLink]);
+    const restoredReplies = new DrizzleReplyStore(db);
+    assert.equal((await restoredReplies.get(workspaceId, pendingMail.id)).state, 'scheduled');
+    const app = createApp({ db, env: { ...env, ENCRYPTION_KEY: secret, STORAGE_LOCAL_DIR: temp } });
+    const tick = (sig, ts) =>
+      app.request('/api/v1/auth/internal/automations/tick', { method: 'POST', headers: { 'x-crm-worker-sig': sig, 'x-crm-worker-ts': ts } });
+    const ts = String(Date.now());
+    assert.equal((await tick('invalid', ts)).status, 401);
+    const signature = createHmac('sha256', secret)
+      .update('automation-tick:' + ts)
+      .digest('hex');
+    if (withQueue) {
+      await exerciseQueue(app, db);
+      assert.equal((await executionStore.list(workspaceId))[0].state, 'completed');
+    }
+    for (const res of await Promise.all([tick(signature, ts), tick(signature, ts)])) assert.equal(res.status, 200);
+    const [run] = await executionStore.list(workspaceId);
+    assert.equal(run.state, 'completed', run.reason);
+    assert.deepEqual(run.completed, [run.id + ':0']);
+    assert.equal(run.revision, 4);
+    assert.equal(run.reviews[0].decidedBy, alice);
+    assert.equal((await restoredReplies.get(workspaceId, pendingMail.id)).state, 'blocked');
     assert.equal(conversation.id, thread.id);
     assert.equal(conversation.messages.filter(m => m.body === 'Internal review').length, 1);
     const versions = new DrizzleAutomationStore(db);
@@ -820,8 +1015,10 @@ try {
   await portable.backup.restoreArchive(Buffer.from(JSON.stringify(legacyArchive)), { targetWorkspaceId: workspaceId, migrationPassphrase });
   await verify(portable);
   delete legacyArchive.tables.conversation_states;
+  for (const table of ['mailbox_cursors', 'scheduled_replies', 'workflow_review_policies', 'mail_files', 'mail_receipts', 'workflow_executions'])
+    delete legacyArchive.tables[table];
   for (const row of legacyArchive.tables.automation_rules)
-    for (const field of ['version', 'revision', 'draftJson', 'historyJson', 'publishedAt']) delete row[field];
+    for (const field of ['version', 'revision', 'draftJson', 'historyJson', 'publishedAt', 'timing', 'publisherId']) delete row[field];
   for (const row of legacyArchive.tables.automation_runs) delete row.ruleVersion;
   delete legacyArchive.tables.accounting_settings[0].statementPresets;
   delete legacyArchive.tables.accounting_settings[0].channelMap;
@@ -855,7 +1052,7 @@ try {
   pg('pg_restore', '-U', 'postgres', '--single-transaction', '-d', 'dump', '/tmp/drill.dump');
   await cp(join(temp, 'source'), join(temp, 'dump'), { recursive: true });
   const dump = services('dump', key);
-  await verify(dump);
+  await verify(dump, process.env.WORKFLOW_QUEUE_QA === '1');
   const ledger = new AccountingService(new DrizzleAccountingStore(dump.db));
   const restoredRules = new TaxReviews(new DrizzleTaxReviewStore(dump.db), ledger);
   await restoredRules.change(workspace, bob, { action: 'approve', version: 1, revision: 1, reason: 'Checked mapped accounts' });
@@ -874,6 +1071,14 @@ try {
     return data;
   }
   await submit('auth/login', { email: owner.adminEmail, password: owner.password });
+  // Race independent HTTP requests in the restored database. Both must see the same link.
+  const convert = () => submit('conversations/' + thread.id + '/convert', { kind: 'ticket', revision: 2, messageId: sent.id });
+  const converted = await Promise.all([convert(), convert()]);
+  assert.deepEqual(converted[0].link, converted[1].link);
+  const linkedInbox = await inboxFor(dump.db).list(session);
+  assert.equal(linkedInbox.filter(t => t.ticketId).length, 1);
+  assert.equal(linkedInbox.find(t => t.id === thread.id).links.length, 2);
+  assert.ok(!JSON.stringify(linkedInbox.find(t => t.ticketId)).includes('Internal review'));
   const snapshot = () => ledger.chart(workspace, '2099-12-31');
   const beforeTax = await snapshot();
   const { invoice: taxInvoice } = await submit(

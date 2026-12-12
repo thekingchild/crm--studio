@@ -1,3 +1,4 @@
+import { PORTAL_TICKET_STATUSES, PORTAL_TICKET_PRIORITIES } from './engagement.js';
 import { z } from 'zod';
 import { partialSchema } from './zod-helpers.js';
 
@@ -382,7 +383,80 @@ export const automationConditionSchema = z.object({
 });
 export type AutomationCondition = z.infer<typeof automationConditionSchema>;
 
+export const timingSchema = z
+  .object({
+    timezone: z
+      .string()
+      .max(80)
+      .refine(zone => {
+        try {
+          new Intl.DateTimeFormat('en', { timeZone: zone });
+          return true;
+        } catch {
+          return false;
+        }
+      }, 'Choose a valid time zone'),
+    days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+    holidays: z.array(z.string().date()).max(100).default([]),
+    opens: z.number().int().min(0).max(23),
+    closes: z.number().int().min(1).max(24),
+    stopOnReply: z.boolean().default(true),
+    stopOnClose: z.boolean().default(true),
+    recurringAt: z
+      .string()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+      .optional(),
+    limit: z.number().int().min(1).max(365).default(30),
+  })
+  .refine(
+    t => t.opens < t.closes && (!t.recurringAt || (+t.recurringAt.slice(0, 2) >= t.opens && +t.recurringAt.slice(0, 2) < t.closes)),
+    'Check opening hours and schedule time',
+  );
+export type WorkflowTiming = z.infer<typeof timingSchema>;
+export const reviewPolicySchema = z
+  .object({
+    id: z.string().uuid().optional(),
+    version: z.number().int().nonnegative(),
+    name: z.string().trim().min(2).max(100),
+    reviewerId: z.string().uuid(),
+    timeoutHours: z.number().int().min(1).max(720),
+    onReject: z.enum(['cancel', 'skip']),
+  })
+  .strict();
+export type ReviewPolicyInput = z.infer<typeof reviewPolicySchema>;
+export type ReviewPolicy = ReviewPolicyInput & { id: string; authorId: string; createdAt: string };
+export const workflowDecisionSchema = z
+  .object({
+    revision: z.number().int().nonnegative(),
+    requestId: z.string().uuid(),
+    decision: z.enum(['approve', 'reject']),
+    comment: z.string().trim().max(1000).default(''),
+  })
+  .strict();
+export type WorkflowDecision = z.infer<typeof workflowDecisionSchema>;
+export interface StepReview {
+  id: string;
+  step: number;
+  policy: ReviewPolicy;
+  request: string;
+  reviewerName: string;
+  requestedAt: string;
+  expiresAt: string;
+  action: AutomationActionType;
+  recipients: string[];
+  preview: Record<string, unknown>;
+  decision?: 'approve' | 'reject' | 'cancel';
+  decidedAt?: string;
+  decidedBy?: string;
+  comment?: string;
+}
 export const automationActionSchema = z.object({
+  approval: z
+    .object({ policyId: z.string().uuid(), version: z.number().int().positive(), request: z.string().trim().min(1).max(500) })
+    .strict()
+    .optional(),
+  branch: z.enum(['match', 'else', 'always']).optional(),
+  delayMinutes: z.number().int().min(0).max(525600).optional(),
   type: z.enum(AUTOMATION_ACTION_TYPES),
   config: z.record(z.string(), z.unknown()).default({}),
 });
@@ -395,12 +469,36 @@ export const createAutomationRuleSchema = z.object({
   conditionLogic: z.enum(AUTOMATION_CONDITION_LOGICS).optional().default('all'),
   conditions: z.array(automationConditionSchema).optional().default([]),
   actions: z.array(automationActionSchema).min(1, 'At least one action is required'),
+  timing: timingSchema.nullable().optional(),
   isActive: z.boolean().optional().default(true),
 });
 
 export const updateAutomationRuleSchema = partialSchema(createAutomationRuleSchema);
 
-export const workflowSchema = createAutomationRuleSchema.omit({ isActive: true });
+export const workflowSchema = createAutomationRuleSchema.omit({ isActive: true }).superRefine((w, ctx) => {
+  const issue = (message: string) => ctx.addIssue({ code: 'custom', message });
+  if (!w.timing && w.actions.some(a => a.branch || a.delayMinutes || a.approval)) issue('Enable workflow timing for branches and waits');
+  if (!w.timing) return;
+  if (w.actions.length > 20) issue('Scheduled workflows allow up to 20 steps');
+  if (!w.conditions.length && w.actions.some(a => a.branch === 'else')) issue('Add a condition before using an else branch');
+  for (const action of w.actions) {
+    if (action.type === 'update_ticket' && (!w.trigger.startsWith('ticket.') || w.timing.recurringAt)) issue('Ticket updates require a ticket event');
+    if (action.type === 'update_ticket') {
+      const { status, priority, assignedToId } = action.config;
+      if (!status && !priority && !assignedToId) issue('Choose a ticket change');
+      if (status && !z.enum(PORTAL_TICKET_STATUSES).safeParse(status).success) issue('Invalid ticket status');
+      if (priority && !z.enum(PORTAL_TICKET_PRIORITIES).safeParse(priority).success) issue('Invalid ticket priority');
+      if (assignedToId && !z.string().uuid().safeParse(assignedToId).success) issue('Invalid ticket assignee');
+    }
+    if (action.type === 'create_task')
+      for (const id of [action.config.projectId, action.config.assigneeId])
+        if (id && !z.string().uuid().safeParse(id).success) issue('Invalid project or assignee reference');
+  }
+});
+export function takesBranch(action: AutomationAction, matched: boolean) {
+  return action.branch === 'always' || (action.branch === 'else' ? !matched : matched);
+}
+
 export type Workflow = z.infer<typeof workflowSchema>;
 export const workflowChangeSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('draft'), revision: z.number().int().nonnegative(), workflow: workflowSchema }),
@@ -421,6 +519,7 @@ export interface PublishedWorkflow {
   workflow: Workflow;
 }
 export interface AutomationRuleDto extends Workflow {
+  publisherId?: string | null;
   id: string;
   version: number;
   revision: number;
@@ -683,4 +782,27 @@ export function evaluateAutomationConditions(
   logic: AutomationConditionLogic = 'all',
 ): boolean {
   return evaluateAutomationConditionsDetailed(conditions, payload, logic).matched;
+}
+
+export interface FlowProgress {
+  id: string;
+  ruleId: string;
+  name: string;
+  version: number;
+  reviews?: StepReview[];
+  state: 'approval' | 'waiting' | 'running' | 'completed' | 'cancelled' | 'review' | 'failed';
+  cursor: number;
+  path: number[];
+  completed: string[];
+  dueAt: string;
+  startedAt: string;
+  reason: string;
+  revision: number;
+}
+export interface FlowExecution extends FlowProgress {
+  reviewFingerprint?: string;
+  emailDeliveries?: string[];
+  publisherId: string;
+  definition: Workflow;
+  payload: Record<string, unknown>;
 }

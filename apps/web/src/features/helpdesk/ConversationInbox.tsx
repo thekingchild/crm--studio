@@ -1,3 +1,4 @@
+import { InboxReply, InboxConversion } from './InboxActions.js';
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Lock, RefreshCw } from 'lucide-react';
@@ -16,8 +17,14 @@ export function ConversationInbox({ data, openTicket }: Props) {
   const me = session?.user.id;
   const inbox = useQuery({
     queryKey: ['conversations', session?.workspace.id, me, can('conversations:outbound'), can('customers:read')],
-    queryFn: () => apiFetch<{ threads: ConversationThread[] }>('/api/v1/conversations'),
+    queryFn: () => apiFetch<{ threads: ConversationThread[]; emailEnabled: boolean }>('/api/v1/conversations'),
     refetchInterval: 30000,
+  });
+  const sync = useMutation({
+    mutationFn: (backfill: boolean) => apiFetch<{ message: string }>('/api/v1/tickets/imap/' + (backfill ? 'backfill' : 'poll'), { method: 'POST' }),
+    onSuccess: async () => {
+      await inbox.refetch();
+    },
   });
   const visible = (inbox.data?.threads ?? []).filter(t => {
     if (status && t.status !== status) return false;
@@ -69,6 +76,24 @@ export function ConversationInbox({ data, openTicket }: Props) {
           Refresh
         </button>
       </div>
+      {can('workspace:manage') && (
+        <div className="row" style={{ flexWrap: 'wrap' }}>
+          <button className="btn btn-secondary btn-sm" disabled={sync.isPending} onClick={() => sync.mutate(false)}>
+            Reconnect and sync email
+          </button>
+          <button
+            className="btn btn-secondary btn-sm"
+            disabled={sync.isPending}
+            onClick={() => {
+              if (window.confirm('Import up to 25 recent emails per configured mailbox, including read mail? This can create helpdesk tickets.'))
+                sync.mutate(true);
+            }}
+          >
+            Import recent email
+          </button>
+          <small role="status">{sync.isPending ? 'Syncing…' : (sync.error?.message ?? sync.data?.message ?? 'Uses enabled Helpdesk mailboxes.')}</small>
+        </div>
+      )}
       {!can('conversations:outbound') && (
         <span className="muted">Showing helpdesk conversations. Outbound history requires the outbound conversations permission.</span>
       )}
@@ -96,6 +121,7 @@ export function ConversationInbox({ data, openTicket }: Props) {
           <Thread
             key={current.id}
             thread={current}
+            emailEnabled={!!inbox.data?.emailEnabled}
             data={data}
             openTicket={openTicket}
             refresh={async () => {
@@ -108,7 +134,13 @@ export function ConversationInbox({ data, openTicket }: Props) {
   );
 }
 
-function Thread({ data, openTicket, thread: t, refresh }: Props & { thread: ConversationThread; refresh: () => Promise<void> }) {
+function Thread({
+  data,
+  openTicket,
+  thread: t,
+  refresh,
+  emailEnabled,
+}: Props & { emailEnabled: boolean; thread: ConversationThread; refresh: () => Promise<void> }) {
   const { can } = useAuth();
   const [body, setBody] = useState('');
   const [mention, setMention] = useState('');
@@ -208,6 +240,17 @@ function Thread({ data, openTicket, thread: t, refresh }: Props & { thread: Conv
             </span>
           ))}
           <div style={{ whiteSpace: 'pre-wrap' }}>{m.body}</div>
+          {m.attachments?.map((file, i) =>
+            file.error ? (
+              <small key={i}>
+                {file.name} · {file.error}
+              </small>
+            ) : (
+              <a key={i} download href={'/api/v1/conversations/' + t.id + '/files/' + file.receiptId + '/' + i}>
+                {file.name} ({Math.ceil(file.size / 1024)} KB)
+              </a>
+            ),
+          )}
           {(m.providerMessageId || m.delivery) && (
             <details>
               <summary>
@@ -223,6 +266,8 @@ function Thread({ data, openTicket, thread: t, refresh }: Props & { thread: Conv
           )}
         </div>
       ))}
+      <InboxConversion thread={t} data={data} refresh={refresh} openTicket={openTicket} />
+      <InboxReply thread={t} enabled={emailEnabled} refresh={refresh} />
       {save.error && <div role="alert">{save.error.message}</div>}
       {can('tickets:write') ? (
         <form

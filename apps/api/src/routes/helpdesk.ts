@@ -262,6 +262,12 @@ export function createHelpdeskRoutes(
     return c.json(result, result.errors && result.errors.length > 0 ? 400 : 200);
   });
 
+  router.post('/tickets/imap/backfill', requirePermission('workspace:manage'), async c => {
+    if (!helpdeskQueueDispatcher) return c.json({ error: 'Background worker queue is not enabled' }, 503);
+    const result = await helpdeskQueueDispatcher.triggerImapPoll({ workspaceId: c.get('auth').workspace.id, backfill: true });
+    return c.json(result, result.errors?.length ? 400 : 200);
+  });
+
   router.post('/tickets/imap/poll', requirePermission('tickets:write'), async c => {
     const { workspace } = c.get('auth');
     if (!helpdeskQueueDispatcher) {

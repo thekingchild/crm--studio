@@ -29,7 +29,7 @@ export interface ImapSyncTriggerResult {
 }
 
 export interface HelpdeskQueueDispatcher {
-  triggerImapPoll(params: { workspaceId: string; departmentId?: string }): Promise<ImapSyncTriggerResult>;
+  triggerImapPoll(params: { workspaceId: string; departmentId?: string; backfill?: boolean }): Promise<ImapSyncTriggerResult>;
 }
 
 export function parseRedisConnectionOptions(redisUrl: string): ConnectionOptions {
@@ -130,6 +130,7 @@ export function createBullMqDispatchers(env: Env): BullMqRuntimeDispatchers {
         'helpdesk:poll-imap',
         {
           workspaceId: params.workspaceId,
+          ...(params.backfill ? { backfill: true } : {}),
           ...(params.departmentId ? { departmentId: params.departmentId } : {}),
         },
         {

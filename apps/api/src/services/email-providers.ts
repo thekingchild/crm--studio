@@ -189,7 +189,10 @@ export class ResendEmailTransport implements EmailTransportAdapter {
 
     const cc = cleanEmailList(req.cc);
     const bcc = cleanEmailList(req.bcc);
-    const headers = cleanEmailHeaders(req.headers);
+    const headers = cleanEmailHeaders({
+      ...req.headers,
+      ...(req.inReplyTo ? { 'In-Reply-To': req.inReplyTo, References: req.references || req.inReplyTo } : {}),
+    });
 
     if (this.fetchImpl) {
       const res = await this.fetchImpl('https://api.resend.com/emails', {
@@ -269,7 +272,10 @@ export class PostmarkEmailTransport implements EmailTransportAdapter {
 
     const cc = cleanEmailList(req.cc);
     const bcc = cleanEmailList(req.bcc);
-    const headers = cleanEmailHeaders(req.headers);
+    const headers = cleanEmailHeaders({
+      ...req.headers,
+      ...(req.inReplyTo ? { 'In-Reply-To': req.inReplyTo, References: req.references || req.inReplyTo } : {}),
+    });
     const res = await this.fetchImpl('https://api.postmarkapp.com/email', {
       method: 'POST',
       headers: {

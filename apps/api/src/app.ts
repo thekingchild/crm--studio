@@ -1,4 +1,7 @@
-import { createConversationRoutes } from './routes/conversations.js';
+import { DrizzleExecutionStore, MemoryExecutionStore, WorkflowExecutions } from './services/workflow-executions.js';
+import { sql as inboxSql } from '@crm-studio/db';
+import { DrizzleReplyStore } from './services/scheduled-replies.js';
+import { type InboxTransaction, createConversationRoutes } from './routes/conversations.js';
 import { Conversations, DrizzleConversationStore, MemoryConversationStore } from './services/conversations.js';
 import { Planning } from './services/planning.js';
 import { DrizzlePlanningStore, MemoryPlanningStore } from './services/planning-store.js';
@@ -27,7 +30,7 @@ import { createStructuredRequestLogger } from './lib/logger.js';
 import { createIdempotencyMiddleware, createRateLimitMiddleware } from './middleware/platform.js';
 import { createAuthBruteForceMiddleware, createCsrfProtectionMiddleware, createSecurityHeadersMiddleware } from './middleware/security.js';
 import { createAuthRoutes } from './routes/auth.js';
-import { createAutomationRoutes, createCustomCodeRoutes, createPublicCustomCodeRoutes } from './routes/automations.js';
+import { internalWorkflowRoutes, createAutomationRoutes, createCustomCodeRoutes, createPublicCustomCodeRoutes } from './routes/automations.js';
 import { createBackupRoutes, createFreshInstallRestoreRoutes } from './routes/backups.js';
 import { createBillingRoutes, createPublicBillingRoutes } from './routes/billing.js';
 import { createCampaignRoutes, createInternalCampaignRoutes, createPublicCampaignRoutes } from './routes/campaigns.js';
@@ -454,6 +457,32 @@ export function createApp(deps: AppDependencies) {
     (deps.db
       ? new DrizzleHelpdeskStore(deps.db, deps.env, crmStore, pmStore, billingStore)
       : new MemoryHelpdeskStore(deps.env, crmStore, pmStore, billingStore));
+  const inbox = new Conversations(
+    deps.db ? new DrizzleConversationStore(deps.db) : new MemoryConversationStore(),
+    helpdeskStore,
+    notificationStore,
+    crmStore,
+    pmStore,
+    notificationService,
+    deps.db ? new DrizzleReplyStore(deps.db) : undefined,
+  );
+  // Use the same transaction for conversion, assignment and the reference saved on the thread.
+  const inboxDb = deps.db;
+  let memoryWrites: Promise<unknown> = Promise.resolve();
+  const inboxTransaction: InboxTransaction = inboxDb
+    ? (ws, thread, work) =>
+        inboxDb.transaction(async tx => {
+          await tx.execute(inboxSql`select pg_advisory_xact_lock(hashtextextended(${'inbox:' + ws + ':' + thread},0))`);
+          const pm = new DrizzlePmStore(tx);
+          const crm = new DrizzleCrmStore(tx, pm, deps.env.ENCRYPTION_KEY, id => authService.listMembers(id));
+          const helpdesk = new DrizzleHelpdeskStore(tx, deps.env, crm, pm, new DrizzleBillingStore(tx, crm, pm));
+          return work(new Conversations(new DrizzleConversationStore(tx), helpdesk, new DrizzleNotificationStore(tx), crm, pm));
+        })
+    : (_ws, _thread, work) => {
+        const result = memoryWrites.then(() => work(inbox));
+        memoryWrites = result.catch(() => undefined);
+        return result;
+      };
   const automationStore = deps.automationStore ?? (deps.db ? new DrizzleAutomationStore(deps.db) : new MemoryAutomationStore());
   const automationService =
     deps.automationService ??
@@ -463,8 +492,15 @@ export function createApp(deps: AppDependencies) {
       notificationService,
       webhookDispatcher,
     });
-  webhookDispatcher.onEvent((workspaceId, eventType, data) => {
-    void automationService.dispatch(workspaceId, eventType, data);
+  automationService.flows ??= new WorkflowExecutions(deps.db ? new DrizzleExecutionStore(deps.db) : new MemoryExecutionStore(), automationStore, {
+    pm: pmStore,
+    auth: authService,
+    crm: crmStore,
+    helpdesk: helpdeskStore,
+    plan: (ws, run, action) => automationService.prepareAction(ws, { ...run.definition, id: run.ruleId, publisherId: run.publisherId }, action, run.payload),
+  });
+  webhookDispatcher.onEvent(async (workspaceId, eventType, data) => {
+    await automationService.dispatch(workspaceId, eventType, data);
   });
   const onAutomationEvent = (workspaceId: string, trigger: string, payload: Record<string, unknown>) => {
     return automationService.dispatch(workspaceId, trigger, payload).then(() => undefined);
@@ -618,6 +654,10 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/portal', createPortalRoutes(portalService, deps.env, securityService, platformStore, statementService, pdfService, realtimeBus));
   app.route('/api/v1/auth', createPublicAuthAccessRoutes(securityService, deps.env));
   app.route('/api/v1/auth', createFreshInstallRestoreRoutes(authService, backupService, deps.env.ENCRYPTION_KEY));
+  app.route(
+    '/api/v1/auth',
+    internalWorkflowRoutes(deps.db, automationService, deps.env.ENCRYPTION_KEY, ws => inbox.dispatchDue(ws, authService)),
+  );
   app.route('/api/v1/auth', createInternalAccountingRoutes(deps.db, accountingService, deps.env.ENCRYPTION_KEY, crmStore));
   app.route('/api/v1/auth', createInternalLogRetentionRoutes(logRetentionService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalCampaignRoutes(campaignService, deps.env.ENCRYPTION_KEY));
@@ -675,13 +715,7 @@ export function createApp(deps: AppDependencies) {
     '/api/v1',
     createHelpdeskRoutes(authService, helpdeskStore, notificationService, webhookDispatcher, onAutomationEvent, deps.helpdeskQueueDispatcher, crmStore),
   );
-  app.route(
-    '/api/v1/conversations',
-    createConversationRoutes(
-      authService,
-      new Conversations(deps.db ? new DrizzleConversationStore(deps.db) : new MemoryConversationStore(), helpdeskStore, notificationStore, crmStore, pmStore),
-    ),
-  );
+  app.route('/api/v1/conversations', createConversationRoutes(authService, inbox, inboxTransaction));
   app.route('/api/v1', createAutomationRoutes(authService, automationService));
   app.route('/api/v1', createCustomCodeRoutes(authService, authStore, deps.env));
   const bankStatements = new BankStatementService(accountingStore);

@@ -10,11 +10,23 @@ import { once } from 'node:events';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { chromium } from 'playwright';
+import { MemoryNotificationStore } from '../dist/services/notification-store.js';
+import { MemoryAutomationStore, AutomationService } from '../dist/services/automation-service.js';
+import { MemoryPmStore } from '../dist/services/pm-store.js';
 import { createApp } from '../dist/app.js';
 import { loadEnv } from '../dist/config/env.js';
 
 const dir = await mkdtemp(join(tmpdir(), 'crm-browser-'));
+const notificationStore = new MemoryNotificationStore();
+const automationStore = new MemoryAutomationStore();
+let operator;
+const automationService = new AutomationService(automationStore, {
+  pmStore: new MemoryPmStore(async () => ({ workspace: operator.workspace, members: [operator.user] })),
+});
 const api = createApp({
+  notificationStore,
+  automationStore,
+  automationService,
   // All synthetic staff and portal journeys share one loopback address.
   rateLimitDefaultPerMin: 1200,
   env: loadEnv({ NODE_ENV: 'test', STORAGE_LOCAL_DIR: dir, GOTENBERG_URL: 'http://127.0.0.1:1' }),
@@ -356,7 +368,35 @@ try {
   assert.equal(await button('Import statement').count(), 0);
 
   step = 'shared inbox and private mentions';
-  await request(context, 'tickets', { customerId: customer.id, subject: 'Example conversation', description: 'Synthetic support question' });
+  const { contact: inboxContact } = await request(context, 'customers/' + customer.id + '/contacts', {
+    firstName: 'Inbox',
+    lastName: 'Client',
+    email: 'inbox-client@example.test',
+  });
+  await request(context, 'tickets', {
+    customerId: customer.id,
+    contactId: inboxContact.id,
+    subject: 'Example conversation',
+    description: 'Synthetic support question',
+  });
+  operator = await request(context, 'auth/me');
+  const mailConfig = {
+    provider: 'smtp',
+    enabled: true,
+    fromName: 'QA',
+    fromEmail: 'qa@example.test',
+    replyTo: '',
+    smtpHost: '',
+    smtpUser: '',
+    smtpPort: 465,
+    smtpSecure: true,
+    apiKeyEnc: null,
+    smtpPassEnc: null,
+    sesRegion: '',
+    sesAccessKeyId: '',
+    sesSecretAccessKeyEnc: null,
+  };
+  await notificationStore.upsertEmailConfig(operator.workspace.id, mailConfig);
   await page.goto('/helpdesk');
   await button('Shared inbox').focus();
   await page.keyboard.press('Enter');
@@ -366,6 +406,23 @@ try {
   await page.getByPlaceholder('Only staff can see this note').fill('Private review');
   await button('Add private note').click();
   await page.locator('.inbox-message.internal').getByText('Private review', { exact: true }).waitFor();
+  await page.getByText('Reply by email to inbox-client@example.test').click();
+  await page.getByLabel('Canned reply').locator('option').nth(1).waitFor({ state: 'attached' });
+  await page.getByLabel('Canned reply').selectOption({ index: 1 });
+  assert.ok(await page.getByLabel('Email reply').inputValue());
+  await page.getByLabel('Email reply').fill('Public response');
+  assert.equal(await button('Send email reply').isEnabled(), true);
+  await page.getByLabel('Send later').check();
+  await page.getByLabel('Delivery time').fill('2099-11-02T14:30');
+  await button('Preview reply').click();
+  await button('Schedule reply').click();
+  await button('Cancel scheduled reply').click();
+  await button('Cancel scheduled reply').waitFor({ state: 'detached' });
+  await notificationStore.upsertEmailConfig(operator.workspace.id, { ...mailConfig, enabled: false });
+  await page.getByText('Convert conversation', { exact: true }).click();
+  await button('Create lead').click();
+  await page.getByText('Linked lead', { exact: true }).waitFor();
+  await page.getByText('Convert conversation', { exact: true }).click();
   await page.getByLabel('Conversation queue').selectOption('mentions');
   await button('Toggle theme').click();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -374,10 +431,22 @@ try {
   await page.setViewportSize({ width: 1366, height: 900 });
   await button('Toggle theme').click();
   step = 'workflow drafts, safe simulation and rollback';
+  const { roles } = await request(context, 'roles');
+  const admin = roles.find(r => r.key === 'admin');
+  const independent = await expenseReviewer('WorkflowReviewer');
   await page.goto('/settings/automations');
+  await page.getByText(/Workflow approval policies/).click();
+  await page.getByLabel('Policy name').fill('Independent check');
+  await page.getByLabel('Responsible reviewer').selectOption(independent.member.id);
+  await button('Create approval policy').click();
+  await button('Edit policy').waitFor();
   await button('New Automation Rule').click();
   const ruleName = page.getByPlaceholder('e.g. Escalate Urgent Tickets to Admins');
   await ruleName.fill('Demo workflow');
+  await page.getByLabel('Enable branches and waits').check();
+  await page.getByLabel('Wait before step (minutes)').fill('30');
+  await page.getByLabel('Approval before this action').selectOption({ index: 1 });
+  await page.getByLabel('Request for the reviewer').fill('Check this notification');
   await page.getByText('Simulate unsaved changes', { exact: true }).click();
   await button('Run simulation').click();
   await page.getByText('Conditions matched', { exact: true }).waitFor();
@@ -394,6 +463,26 @@ try {
   page.once('dialog', dialog => dialog.accept());
   await button('Restore v1').click();
   await page.getByText('v3 · Active', { exact: true }).waitFor();
+  await request(context, 'tickets', { customerId: customer.id, subject: 'Delayed follow-up', description: 'Resume fixture' });
+  await page.getByRole('button', { name: /Execution History/ }).click();
+  await page.getByText('Demo workflow · v3', { exact: true }).waitFor();
+  page.once('dialog', dialog => dialog.accept());
+  await button('Cancel run').click();
+  await page.getByText('cancelled', { exact: true }).waitFor();
+  await request(context, 'tickets', { customerId: customer.id, subject: 'Approval fixture', description: 'Wait for approval' });
+  await automationService.flows.tick(operator.workspace.id, new Date(Date.now() + 31 * 60000));
+  const reviewerPage = await independent.client.newPage();
+  reviewerPage.setDefaultTimeout(10000);
+  await reviewerPage.goto('/settings/automations');
+  await reviewerPage.getByText('Check this notification', { exact: true }).waitFor();
+  await reviewerPage.getByLabel('Decision note').fill('Reviewed');
+  await reviewerPage.getByRole('button', { name: 'Approve action' }).click();
+  await reviewerPage.getByText('No pending approvals.', { exact: true }).waitFor();
+  await independent.client.close();
+  await automationService.flows.tick(operator.workspace.id, new Date(Date.now() + 32 * 60000));
+  await button('Refresh runs').click();
+  await page.getByText('completed', { exact: true }).waitFor();
+  await page.getByRole('button', { name: /Workflows \(/ }).click();
   await button('Pause').click();
   await page.getByText('v3 · Paused', { exact: true }).waitFor();
 
@@ -419,8 +508,7 @@ try {
   }
 
   step = 'configure sequential expense reviews';
-  const { roles } = await request(context, 'roles');
-  const admin = roles.find(r => r.key === 'admin');
+
   async function expenseReviewer(name) {
     const email = name + '@example.test';
     const { temporaryPassword, member } = await request(context, 'members/invite', { email, name, roleId: admin.id });

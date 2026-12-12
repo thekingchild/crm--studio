@@ -16,6 +16,7 @@ export type RoleKey = (typeof ROLE_KEYS)[number];
 
 export const PERMISSIONS = [
   'workspace:manage',
+  'workflows:approve',
   'members:manage',
   'roles:manage',
   'security:manage',
@@ -127,6 +128,13 @@ export const PERMISSION_CATALOG: PermissionCatalogEntry[] = [
     risk: 'elevated',
   },
 
+  {
+    key: 'workflows:approve',
+    group: 'Workspace & Administration',
+    label: 'Review Workflow Actions',
+    description: 'Inspect and decide workflow actions assigned to you',
+    risk: 'elevated',
+  },
   // Workspace & Administration
   {
     key: 'workspace:manage',

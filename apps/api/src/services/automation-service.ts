@@ -1,7 +1,10 @@
+import type { WorkflowExecutions } from './workflow-executions.js';
+import { escapeHtmlText } from '../lib/sanitize.js';
 import { randomUUID } from 'node:crypto';
 import { and, automationRules, automationRuns, sql, desc, eq, type AutomationRuleRecord, type AutomationRunRecord, type DbClient } from '@crm-studio/db';
 import {
   AUTOMATION_PRESETS,
+  takesBranch,
   type Workflow,
   type WorkflowChange,
   type SimulationResult,
@@ -33,13 +36,14 @@ export interface CreateAutomationRuleInput {
   conditions?: AutomationCondition[];
   actions: AutomationAction[];
   isActive?: boolean;
+  timing?: Workflow['timing'];
 }
 
 export type UpdateAutomationRuleInput = Partial<CreateAutomationRuleInput>;
 
 export class WorkflowConflict extends Error {}
 
-function transition(current: AutomationRuleDto, change: WorkflowChange | UpdateAutomationRuleInput): AutomationRuleDto {
+function transition(current: AutomationRuleDto, change: WorkflowChange | UpdateAutomationRuleInput, publisherId?: string): AutomationRuleDto {
   const next = structuredClone(current);
   next.updatedAt = new Date().toISOString();
   next.revision++;
@@ -76,7 +80,10 @@ function transition(current: AutomationRuleDto, change: WorkflowChange | UpdateA
     publish = workflowSchema.parse({ ...current, ...definition });
   }
   if (current.version) next.history.push({ version: current.version, publishedAt: current.publishedAt!, workflow: workflowSchema.parse(current) });
+  if (publish.timing && !publisherId) throw new WorkflowConflict('Publish timed workflows from a staff session.');
   Object.assign(next, structuredClone(publish));
+  next.timing = publish.timing ?? null;
+  next.publisherId = publisherId ?? null;
   next.publishedAt = next.updatedAt;
   next.version++;
   return next;
@@ -86,7 +93,7 @@ export interface AutomationStore {
   listRules(workspaceId: string, trigger?: AutomationTrigger): Promise<AutomationRuleDto[]>;
   getRule(workspaceId: string, id: string): Promise<AutomationRuleDto | null>;
   createRule(workspaceId: string, data: CreateAutomationRuleInput, draftOnly?: boolean): Promise<AutomationRuleDto>;
-  updateRule(workspaceId: string, id: string, patch: UpdateAutomationRuleInput | WorkflowChange): Promise<AutomationRuleDto | null>;
+  updateRule(workspaceId: string, id: string, patch: UpdateAutomationRuleInput | WorkflowChange, publisherId?: string): Promise<AutomationRuleDto | null>;
   deleteRule(workspaceId: string, id: string): Promise<boolean>;
   recordRun(
     workspaceId: string,
@@ -111,6 +118,8 @@ function mapRuleRow(r: AutomationRuleRecord): AutomationRuleDto {
     version: r.version,
     revision: r.revision,
     draft: r.draftJson,
+    timing: r.timing,
+    publisherId: r.publisherId,
     history: r.historyJson,
     publishedAt: r.version ? (r.publishedAt ?? r.updatedAt).toISOString() : null,
     description: r.description,
@@ -163,6 +172,7 @@ export class MemoryAutomationStore implements AutomationStore {
     const created: AutomationRuleDto = {
       id: randomUUID(),
       name: data.name,
+      timing: data.timing,
       description: data.description ?? '',
       trigger: data.trigger,
       conditionLogic: data.conditionLogic ?? 'all',
@@ -185,11 +195,16 @@ export class MemoryAutomationStore implements AutomationStore {
     return { ...created };
   }
 
-  async updateRule(workspaceId: string, id: string, patch: UpdateAutomationRuleInput | WorkflowChange): Promise<AutomationRuleDto | null> {
+  async updateRule(
+    workspaceId: string,
+    id: string,
+    patch: UpdateAutomationRuleInput | WorkflowChange,
+    publisherId?: string,
+  ): Promise<AutomationRuleDto | null> {
     const list = this.rules.get(workspaceId) ?? [];
     const index = list.findIndex(r => r.id === id);
     if (index < 0) return null;
-    list[index] = transition(list[index]!, patch);
+    list[index] = transition(list[index]!, patch, publisherId);
     return structuredClone(list[index]!);
   }
 
@@ -277,6 +292,7 @@ export class DrizzleAutomationStore implements AutomationStore {
       .values({
         workspaceId,
         name: data.name,
+        timing: data.timing,
         description: data.description ?? '',
         trigger: data.trigger,
         conditionLogic: data.conditionLogic ?? 'all',
@@ -291,14 +307,21 @@ export class DrizzleAutomationStore implements AutomationStore {
     return mapRuleRow(row!);
   }
 
-  async updateRule(workspaceId: string, id: string, patch: UpdateAutomationRuleInput | WorkflowChange): Promise<AutomationRuleDto | null> {
+  async updateRule(
+    workspaceId: string,
+    id: string,
+    patch: UpdateAutomationRuleInput | WorkflowChange,
+    publisherId?: string,
+  ): Promise<AutomationRuleDto | null> {
     const current = await this.getRule(workspaceId, id);
     if (!current) return null;
-    const next = transition(current, patch);
+    const next = transition(current, patch, publisherId);
     const [row] = await this.db
       .update(automationRules)
       .set({
         name: next.name,
+        timing: next.timing,
+        publisherId: next.publisherId,
         description: next.description,
         trigger: next.trigger,
         conditionLogic: next.conditionLogic,
@@ -381,7 +404,7 @@ export class DrizzleAutomationStore implements AutomationStore {
 }
 
 /** Supports both camelCase and snake_case token aliases (e.g. {{ticketNumber}} or {{ticket_number}}) */
-function normalizePayloadTokens(payload: Record<string, unknown>): Record<string, unknown> {
+export function normalizePayloadTokens(payload: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...payload };
   for (const [k, v] of Object.entries(payload)) {
     const camel = k.replace(/_([a-z])/g, (_, ch: string) => ch.toUpperCase());
@@ -400,6 +423,7 @@ function interpolateTemplate(template: string, payload: Record<string, unknown>)
 }
 
 export class AutomationService {
+  flows?: WorkflowExecutions;
   constructor(
     private readonly store: AutomationStore,
     private readonly deps: {
@@ -426,8 +450,8 @@ export class AutomationService {
     return this.store.createRule(workspaceId, data, draftOnly);
   }
 
-  updateRule(workspaceId: string, id: string, patch: UpdateAutomationRuleInput | WorkflowChange) {
-    return this.store.updateRule(workspaceId, id, patch);
+  updateRule(workspaceId: string, id: string, patch: UpdateAutomationRuleInput | WorkflowChange, publisherId?: string) {
+    return this.store.updateRule(workspaceId, id, patch, publisherId);
   }
 
   deleteRule(workspaceId: string, id: string) {
@@ -445,7 +469,9 @@ export class AutomationService {
     const payload = normalizePayloadTokens(rawPayload);
     const results: AutomationRunDto[] = [];
     for (const rule of active) {
-      results.push(await this.executeRule(workspaceId, rule, payload, false));
+      if (rule.timing) {
+        if (!rule.timing.recurringAt) await this.flows?.start(workspaceId, rule, payload);
+      } else results.push(await this.executeRule(workspaceId, rule, payload, false));
     }
     return results;
   }
@@ -457,7 +483,7 @@ export class AutomationService {
     opts?: { evaluateConditions?: boolean },
   ): Promise<{ run: AutomationRunDto; conditionEvaluation: { matched: boolean; results: ConditionEvaluationDetail[] } } | null> {
     const rule = await this.store.getRule(workspaceId, ruleId);
-    if (!rule?.version) return null;
+    if (!rule?.version || rule.timing) return null;
     const payload = normalizePayloadTokens({
       customerName: 'Acme Corp',
       ticketNumber: 'TKT-2026-0001',
@@ -539,15 +565,22 @@ export class AutomationService {
         if (!plan.recipients.length) plan.skip = 'No active webhook subscribers';
       }
       const { recipients, preview, skip } = plan;
-      actions.push({ type: action.type, recipients, preview, skip: evaluation.matched ? skip : 'Conditions did not match' });
+      actions.push({
+        type: action.type,
+        recipients,
+        preview: workflow.timing
+          ? { ...preview, approval: action.approval, delayMinutes: action.delayMinutes ?? 0, branch: action.branch ?? 'match' }
+          : preview,
+        skip: takesBranch(action, evaluation.matched) ? skip : 'Conditions did not match',
+      });
     }
     return { ...evaluation, actions };
   }
 
   // Only the live executor invokes these closures. Preview data never contains executable functions.
-  private async prepareAction(
+  async prepareAction(
     workspaceId: string,
-    rule: Workflow & { id?: string },
+    rule: Workflow & { id?: string; publisherId?: string | null },
     action: AutomationAction,
     payload: Record<string, unknown>,
   ): Promise<{
@@ -585,6 +618,7 @@ export class AutomationService {
         };
       }
       case 'send_email': {
+        const deliveryId = rule.timing ? randomUUID() : undefined;
         const to = render(cfg.to || payload.email || payload.contactEmail || '').trim();
         const subject = render(cfg.subject || `Notification: ${rule.name}`);
         const body = render(cfg.body || `Automated update for ${rule.trigger}.`);
@@ -600,8 +634,18 @@ export class AutomationService {
                   eventType: 'custom',
                   enforcePolicy: true,
                   to,
-                  subject,
-                  html: `<p style="margin:0 0 12px;">${body.replace(/\n/g, '<br />')}</p>`,
+                  deliveryId,
+                  subject: deliveryId ? subject + ' [crm:' + deliveryId + ']' : subject,
+                  ...(rule.timing
+                    ? {
+                        inline: true,
+                        contactId: String(payload.contactId),
+                        customerId: String(payload.customerId),
+                        documentType: payload.ticketId ? 'ticket' : null,
+                        documentId: typeof payload.ticketId === 'string' ? payload.ticketId : null,
+                      }
+                    : {}),
+                  html: `<p style="margin:0 0 12px;">${(rule.timing ? escapeHtmlText(body) : body).replace(/\n/g, '<br />')}</p>`,
                   text: body,
                 }),
         };
@@ -622,6 +666,7 @@ export class AutomationService {
                   eventType: 'custom',
                   channels: ['whatsapp'],
                   recipientPhone: phone,
+                  ...(rule.timing ? { inline: true, contactId: String(payload.contactId), customerId: String(payload.customerId) } : {}),
                   customMessage: message,
                   variables: {
                     document_number: String(payload.invoiceNumber || payload.ticketNumber || ''),
@@ -637,7 +682,7 @@ export class AutomationService {
           (typeof cfg.projectId === 'string' && cfg.projectId) ||
           (typeof payload.projectId === 'string' && payload.projectId) ||
           boot?.projects.find(p => !p.isArchived)?.id;
-        const actorId = boot?.members[0]?.id;
+        const actorId = rule.timing ? rule.publisherId : boot?.members[0]?.id;
         const days = Number(cfg.dueInDays ?? 0);
         const assigneeId = typeof cfg.assigneeId === 'string' && cfg.assigneeId ? cfg.assigneeId : null;
         const task = {
@@ -673,12 +718,12 @@ export class AutomationService {
       case 'trigger_webhook': {
         const eventType = (typeof cfg.eventType === 'string' && cfg.eventType ? cfg.eventType : rule.trigger) as WebhookEventType;
         return {
-          recipients: [],
+          recipients: action.approval && webhookDispatcher ? await webhookDispatcher.previewRecipients(workspaceId, eventType) : [],
           preview: { eventType, payload },
           skip: webhookDispatcher ? undefined : 'Webhooks unavailable',
           execute: webhookDispatcher
             ? () =>
-                webhookDispatcher.emit(workspaceId, eventType, { __fromAutomation: true, automationRuleId: rule.id, automationRuleName: rule.name, ...payload })
+                webhookDispatcher.emit(workspaceId, eventType, { ...payload, __fromAutomation: true, automationRuleId: rule.id, automationRuleName: rule.name })
             : undefined,
         };
       }

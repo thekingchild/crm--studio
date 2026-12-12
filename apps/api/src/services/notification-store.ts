@@ -67,6 +67,7 @@ export interface StoredWhatsappConfig {
 }
 
 export interface CreateDeliveryLogInput {
+  deliveryId?: string;
   workspaceId: string;
   customerId?: string | null;
   contactId?: string | null;
@@ -386,12 +387,13 @@ export class MemoryNotificationStore implements NotificationStore {
   }
 
   async createDeliveryLog(input: CreateDeliveryLogInput): Promise<DeliveryLogWithPayload> {
+    if (input.deliveryId && this.logs.has(input.deliveryId)) throw new Error('Delivery already recorded');
     const now = new Date().toISOString();
     const record: DeliveryLogWithPayload = {
       workspaceId: input.workspaceId,
       payload: input.payloadJson ?? {},
       dto: {
-        id: randomUUID(),
+        id: input.deliveryId ?? randomUUID(),
         customerId: input.customerId ?? null,
         contactId: input.contactId ?? null,
         channel: input.channel,
@@ -658,6 +660,7 @@ export class DrizzleNotificationStore implements NotificationStore {
     const [row] = await this.db
       .insert(notificationDeliveryLogs)
       .values({
+        id: input.deliveryId,
         workspaceId: input.workspaceId,
         customerId: input.customerId ?? null,
         contactId: input.contactId ?? null,

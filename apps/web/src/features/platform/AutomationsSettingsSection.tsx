@@ -1,3 +1,5 @@
+import { ApprovalPolicies, ApprovalGate } from './WorkflowApprovals.js';
+import { TimingControls, ExecutionReview } from './WorkflowTiming.js';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Edit3, History, Play, Plus, Sparkles, Trash2, X, Zap } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
@@ -20,6 +22,7 @@ import {
   getSamplePayloadForTrigger,
   type SimulationResult,
   type Workflow,
+  type WorkflowTiming,
   type WorkflowChange,
 } from '@crm-studio/shared';
 import { EmptyState, useToast } from '../../components/ui.js';
@@ -53,6 +56,7 @@ export function AutomationsSettingsSection() {
   const [trigger, setTrigger] = useState<AutomationTrigger>('ticket.created');
   const [conditionLogic, setConditionLogic] = useState<AutomationConditionLogic>('all');
   const [conditions, setConditions] = useState<AutomationCondition[]>([]);
+  const [timing, setTiming] = useState<WorkflowTiming | null>(null);
   const [actions, setActions] = useState<AutomationAction[]>([
     {
       type: 'notify_staff',
@@ -74,6 +78,7 @@ export function AutomationsSettingsSection() {
 
   const resetBuilder = () => {
     setEditingRuleId(null);
+    setTiming(null);
     setName('');
     setDescription('');
     setTrigger('ticket.created');
@@ -92,11 +97,12 @@ export function AutomationsSettingsSection() {
     setRevision(saved.revision);
     const rule = saved.draft ?? saved;
     setName(rule.name);
+    setTiming(rule.timing ?? null);
     setDescription(rule.description);
     setTrigger(rule.trigger);
     setConditionLogic(rule.conditionLogic ?? 'all');
     setConditions(rule.conditions.map(c => ({ ...c })));
-    setActions(rule.actions.map(a => ({ type: a.type, config: { ...(a.config ?? {}) } })));
+    setActions(rule.actions.map(a => ({ ...a, config: { ...(a.config ?? {}) } })));
     setTab('rules');
     setShowBuilder(true);
   };
@@ -163,7 +169,8 @@ export function AutomationsSettingsSection() {
     trigger,
     conditionLogic,
     conditions: conditions.filter(c => c.field.trim()),
-    actions,
+    timing,
+    actions: timing ? actions : actions.map(({ type, config }) => ({ type, config })),
   };
   function handleSave(e: FormEvent) {
     e.preventDefault();
@@ -214,6 +221,13 @@ export function AutomationsSettingsSection() {
     return `${fieldLabel} ${opLabel} "${optLabel ?? c.value}"`;
   }
 
+  if (!canManage && can('workflows:approve'))
+    return (
+      <div className="col">
+        <h1>Workflow approvals</h1>
+        <ExecutionReview />
+      </div>
+    );
   const rules = rulesQuery.data?.rules ?? [];
   const runs = runsQuery.data?.runs ?? [];
 
@@ -259,6 +273,7 @@ export function AutomationsSettingsSection() {
           Unable to load workflows. Retry
         </button>
       )}
+      {canManage && tab === 'rules' && <ApprovalPolicies />}
       {showBuilder && tab === 'rules' && (
         <form onSubmit={handleSave} className="panel" style={{ padding: 16 }}>
           <div className="row" style={{ marginBottom: 12 }}>
@@ -497,6 +512,16 @@ export function AutomationsSettingsSection() {
             ))}
           </div>
 
+          <TimingControls
+            value={timing}
+            onChange={value => {
+              if (!value && actions.some(a => a.approval)) {
+                toast('Remove each approval explicitly before turning off workflow timing.');
+                return;
+              }
+              setTiming(value);
+            }}
+          />
           {/* Actions */}
           <div className="col" style={{ gap: 10, marginTop: 12 }}>
             <div className="row">
@@ -519,7 +544,7 @@ export function AutomationsSettingsSection() {
                     className="input"
                     style={{ maxWidth: 260 }}
                     value={act.type}
-                    onChange={e => setActions(p => p.map((a, i) => (i === idx ? { type: e.target.value as AutomationActionType, config: {} } : a)))}
+                    onChange={e => setActions(p => p.map((a, i) => (i === idx ? { ...a, type: e.target.value as AutomationActionType, config: {} } : a)))}
                   >
                     {AUTOMATION_ACTION_TYPES.map(t => (
                       <option key={t} value={t}>
@@ -535,6 +560,34 @@ export function AutomationsSettingsSection() {
                   )}
                 </div>
 
+                {timing && (
+                  <div className="grid2" style={{ marginBottom: 8 }}>
+                    <label>
+                      Run this step
+                      <select
+                        className="input"
+                        value={act.branch ?? 'match'}
+                        onChange={e => setActions(p => p.map((a, i) => (i === idx ? { ...a, branch: e.target.value as AutomationAction['branch'] } : a)))}
+                      >
+                        <option value="match">If conditions match</option>
+                        <option value="else">Else</option>
+                        <option value="always">Always</option>
+                      </select>
+                    </label>
+                    <label>
+                      Wait before step (minutes)
+                      <input
+                        className="input"
+                        type="number"
+                        min="0"
+                        max="525600"
+                        value={act.delayMinutes ?? 0}
+                        onChange={e => setActions(p => p.map((a, i) => (i === idx ? { ...a, delayMinutes: Number(e.target.value) } : a)))}
+                      />
+                    </label>
+                  </div>
+                )}
+                {timing && <ApprovalGate value={act.approval} onChange={approval => setActions(p => p.map((a, i) => (i === idx ? { ...a, approval } : a)))} />}
                 {act.type === 'notify_staff' && (
                   <div className="grid2" style={{ gap: 8 }}>
                     <input
@@ -647,7 +700,7 @@ export function AutomationsSettingsSection() {
             ))}
           </div>
 
-          <Simulation key={(editingRuleId ?? 'new') + trigger} workflow={workflow} />
+          <Simulation key={(editingRuleId ?? 'new') + trigger + (timing?.recurringAt ?? '')} workflow={workflow} />
           <div className="row" style={{ marginTop: 14, flexWrap: 'wrap' }}>
             <small className="muted">Drafts stay inactive until published.</small>
             <span className="sp" />
@@ -675,7 +728,11 @@ export function AutomationsSettingsSection() {
                   <div className="col grow" style={{ gap: 4 }}>
                     <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                       <strong>{r.name}</strong>
-                      <span className="badge blue">{AUTOMATION_TRIGGER_META[r.trigger]?.label ?? r.trigger}</span>
+                      <span className="badge blue">
+                        {r.timing?.recurringAt
+                          ? 'Daily · ' + r.timing.recurringAt + ' ' + r.timing.timezone
+                          : (AUTOMATION_TRIGGER_META[r.trigger]?.label ?? r.trigger)}
+                      </span>
                       <span className={`badge ${r.isActive ? 'green' : ''}`}>
                         {r.version ? `v${r.version} · ${r.isActive ? 'Active' : 'Paused'}` : 'Unpublished'}
                       </span>
@@ -818,9 +875,10 @@ export function AutomationsSettingsSection() {
         </div>
       )}
 
+      {tab === 'runs' && canManage && <ExecutionReview />}
       {tab === 'runs' &&
         (runs.length === 0 ? (
-          <EmptyState icon={<History size={22} />} title="No execution history yet" text="Run logs will appear here when published workflows run." />
+          <EmptyState icon={<History size={22} />} title="No immediate runs yet" text="Immediate actions appear here when published workflows run." />
         ) : (
           <div className="panel" style={{ overflowX: 'auto' }}>
             <table className="perm-t" style={{ minWidth: 680 }}>
@@ -866,7 +924,15 @@ function changeWorkflow(id: string, change: WorkflowChange) {
 }
 
 function Simulation({ workflow, label = 'Simulate unsaved changes' }: { workflow: Workflow; label?: string }) {
-  const [sample, setSample] = useState(() => JSON.stringify(getSamplePayloadForTrigger(workflow.trigger), null, 2));
+  const [sample, setSample] = useState(() =>
+    JSON.stringify(
+      workflow.timing?.recurringAt
+        ? { scheduledDate: new Date().toISOString().slice(0, 10), timezone: workflow.timing.timezone }
+        : getSamplePayloadForTrigger(workflow.trigger),
+      null,
+      2,
+    ),
+  );
   const simulation = useMutation({
     mutationFn: async (input: string) => {
       let samplePayload: unknown;

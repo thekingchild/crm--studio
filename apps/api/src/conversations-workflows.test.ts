@@ -9,9 +9,12 @@ import { MemoryNotificationStore } from './services/notification-store.js';
 import { AutomationService, MemoryAutomationStore } from './services/automation-service.js';
 import { MemoryPmStore } from './services/pm-store.js';
 
+import { EmailTransportRegistry, type EmailSendRequest } from './services/email-providers.js';
 async function setup() {
+  const send = vi.fn(async (_config: unknown, _request: EmailSendRequest) => ({ provider: 'smtp' as const, messageId: '<reply@example.test>' }));
+  const emailTransports = new EmailTransportRegistry({ smtp: { provider: 'smtp', send } });
   const logs = new MemoryNotificationStore();
-  const app = createApp({ env: loadEnv({ NODE_ENV: 'test' }), notificationStore: logs });
+  const app = createApp({ env: loadEnv({ NODE_ENV: 'test' }), notificationStore: logs, emailTransports });
   let cookie = '';
   async function call(path: string, body?: unknown, status = 200, token = cookie, method = body ? 'POST' : 'GET') {
     const response = await app.request('/api/v1/' + path, {
@@ -38,7 +41,7 @@ async function setup() {
   const { temporaryPassword } = (await call('members/invite', { name: 'Reader', email, roleId: role.id }, 201)).data;
   const reader = (await call('auth/login', { email, password: temporaryPassword }, 200, '')).cookie;
   const readerId = (await call('auth/me', undefined, 200, reader)).data.user.id;
-  return { call, customer, workspace, user, reader, readerId, logs, password };
+  return { call, customer, workspace, user, reader, readerId, logs, password, send };
 }
 
 it('projects customer messages without replay, resolves ambiguous contacts, orders receipts and fences stale assignments', async () => {
@@ -227,4 +230,130 @@ it('previews only active webhook subscriber names and does not dispatch or creat
   expect(emit).not.toHaveBeenCalled();
   expect(create).not.toHaveBeenCalled();
   expect(await platform.listWebhookDeliveries('workspace')).toEqual([]);
+});
+
+it('sends only the public reply, enforces consent and deduplicates retries', async () => {
+  const { call, logs, workspace, customer, reader, send } = await setup();
+  await logs.upsertEmailConfig(workspace.id, {
+    provider: 'smtp',
+    enabled: true,
+    authMailApproved: false,
+    fromName: 'Studio',
+    fromEmail: 'support@example.test',
+    replyTo: '',
+    smtpHost: '93.184.216.34',
+    smtpPort: 465,
+    smtpSecure: true,
+    smtpUser: '',
+    smtpPassEnc: null,
+    apiKeyEnc: null,
+    sesRegion: '',
+    sesAccessKeyId: '',
+    sesSecretAccessKeyEnc: null,
+  });
+  for (const emailOptIn of [true, false]) {
+    const recipient = String(emailOptIn) + '@example.test';
+    const { contact } = (await call('customers/' + customer.id + '/contacts', { firstName: 'Test', lastName: 'User', email: recipient, emailOptIn }, 201)).data;
+    await logs.createDeliveryLog({
+      workspaceId: workspace.id,
+      customerId: customer.id,
+      contactId: contact.id,
+      channel: 'email',
+      provider: 'smtp',
+      eventType: 'invoice.sent',
+      recipient,
+      subject: 'Invoice',
+      bodyPreview: 'Previous message',
+    });
+    const thread = (await call('conversations')).data.threads.find((t: ConversationThread) => t.replyEmail === recipient);
+    const path = 'conversations/' + thread.id;
+    await call(path, { revision: 0, note: { body: 'Private note' } }, 200, undefined, 'PATCH');
+    const body = { requestId: randomUUID(), body: 'Public <one>' };
+    await call(path + '/email', body, 403, reader);
+    if (!emailOptIn) {
+      await call(path + '/email', body, 409);
+      continue;
+    }
+    for (let i = 0; i < 2; i++) expect((await call(path + '/email', body)).data.status).toBe('sent');
+  }
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]?.[1]).toMatchObject({ to: 'true@example.test', text: 'Public <one>', subject: expect.stringContaining('[crm:') });
+  expect(send.mock.calls[0]?.[1].html).not.toMatch(/Private note|<one>/);
+});
+it('starts published timed rules from ticket events and restricts review and cancellation', async () => {
+  const { call, reader, customer } = await setup();
+  const draft = (
+    await call(
+      'automations/drafts',
+      {
+        ...workflow,
+        conditions: [],
+        timing: { timezone: 'Africa/Lagos', opens: 0, closes: 24, days: [1, 2] },
+        actions: [{ ...workflow.actions[0], delayMinutes: 5 }],
+      },
+      201,
+    )
+  ).data.rule;
+  await call('automations/' + draft.id + '/versions', { action: 'publish', revision: 0 });
+  await call('tickets', { customerId: customer.id, subject: 'Follow up', description: 'Testing wait' }, 201);
+  const list = 'automations/executions';
+  await call(list, undefined, 403, reader);
+  const [run] = (await call(list)).data.executions;
+  expect(run).toMatchObject({ state: 'waiting', version: 1, revision: 0 });
+  await call(list + '/' + run.id + '/cancel', { revision: 0 });
+  await call(list + '/' + run.id + '/cancel', { revision: 0 }, 409);
+  expect((await call(list)).data.executions[0].state).toBe('cancelled');
+});
+
+it('converts each record once, preserves the assignee and never copies private notes to the ticket', async () => {
+  const { call, logs, customer, workspace, reader, user } = await setup();
+  const { project } = (await call('projects', { name: 'Delivery', key: 'DLV' }, 201)).data;
+  const { dto } = await logs.createDeliveryLog({
+    workspaceId: workspace.id,
+    customerId: customer.id,
+    channel: 'email',
+    provider: 'smtp',
+    eventType: 'invoice.sent',
+    recipient: 'one@example.test',
+    subject: 'Plan revisions',
+    bodyPreview: 'Public preview',
+  });
+  const thread = async () => ((await call('conversations')).data.threads as ConversationThread[]).find(t => t.messages.some(m => m.id === dto.id))!;
+  const t = await thread();
+  const path = 'conversations/' + t.id;
+  await call(path, { revision: 0, assignedToId: user.id, note: { body: 'Private detail' } }, 200, undefined, 'PATCH');
+  await call(path + '/convert', { kind: 'lead', messageId: dto.id, revision: 1 }, 403, reader);
+  const note = (await thread()).messages.find(m => m.kind === 'internal')!;
+  await call(path + '/convert', { kind: 'ticket', messageId: note.id, revision: 1 }, 409);
+  for (const kind of ['lead', 'task', 'ticket']) {
+    const input = { kind, revision: (await thread()).revision, messageId: dto.id, projectId: project.id };
+    const [a, b] = await Promise.all([call(path + '/convert', input), call(path + '/convert', input)]);
+    expect(a.data.link).toEqual(b.data.link);
+    expect(a.data.link).toMatchObject({ kind, messageId: dto.id, assignedToId: user.id });
+  }
+  expect((await thread()).links).toHaveLength(3);
+  const { tickets } = (await call('tickets')).data;
+  expect(tickets).toHaveLength(1);
+  expect(tickets[0].assignedToId).toBe(user.id);
+  expect(JSON.stringify(tickets)).not.toContain('Private detail');
+  expect((await thread()).messages).toContainEqual(expect.objectContaining({ body: 'Private detail' }));
+});
+it('protects policy versions and refuses self-approval at publication or legacy execution', async () => {
+  const { call, reader, user } = await setup();
+  const path = 'automations/review-policies';
+  const input = { name: 'Ticket follow-up', reviewerId: user.id, version: 0, onReject: 'cancel', timeoutHours: 2 };
+  await call(path, input, 403, reader);
+  const { policy } = (await call(path, input, 201)).data;
+  const guarded = {
+    ...workflow,
+    timing: { timezone: 'UTC', opens: 0, closes: 24, days: [1] },
+    actions: [{ ...workflow.actions[0], approval: { policyId: policy.id, version: 1, request: 'Review' } }],
+  };
+  await call('automations', { ...guarded, timing: null }, 400);
+  const { rule } = (await call('automations/drafts', guarded, 201)).data;
+  await call('automations/' + rule.id + '/versions', { action: 'publish', revision: 0 }, 409);
+  const edit = { ...input, version: 1, id: policy.id };
+  await call(path, edit, 201);
+  await call(path, edit, 409);
+  expect((await call(path)).data.policies).toHaveLength(1);
 });

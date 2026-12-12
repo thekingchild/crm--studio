@@ -1,3 +1,7 @@
+import { can } from '../services/sales-rules.js';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { workspaces, type DbClient } from '@crm-studio/db';
+import { z } from 'zod';
 import { Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import {
@@ -9,6 +13,8 @@ import {
   AUTOMATION_TRIGGERS,
   createAutomationRuleSchema,
   workflowChangeSchema,
+  reviewPolicySchema,
+  workflowDecisionSchema,
   workflowSchema,
   simulationSchema,
   normalizeWorkspaceCustomCode,
@@ -17,7 +23,14 @@ import {
   type AutomationTrigger,
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
-import { createRequireAuth, extractSessionToken, requirePermission, SESSION_COOKIE_NAME, type AuthContextVariables } from '../middleware/auth.js';
+import {
+  createRequireAuth,
+  requireAnyPermission,
+  extractSessionToken,
+  requirePermission,
+  SESSION_COOKIE_NAME,
+  type AuthContextVariables,
+} from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { AuthStore } from '../services/auth-store.js';
 import { WorkflowConflict, type AutomationService } from '../services/automation-service.js';
@@ -58,10 +71,47 @@ export function createAutomationRoutes(authService: AuthService, automationServi
     return c.json({ rules });
   });
 
+  router.get('/automations/review-policies', requirePermission('workspace:manage'), async c => {
+    if (!automationService.flows) return c.json({ error: 'Workflows unavailable' }, 503);
+    return c.json(await automationService.flows.options(c.get('auth').workspace.id));
+  });
+  router.post('/automations/review-policies', requirePermission('workspace:manage'), async c => {
+    if (c.get('actorType') !== 'user') return c.json({ error: 'Use a staff session' }, 403);
+    const parsed = reviewPolicySchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Choose a name, active reviewer, timeout and rejection outcome' }, 400);
+    const { workspace, user } = c.get('auth');
+    const policy = await automationService.flows?.setPolicy(workspace.id, user.id, parsed.data);
+    if (!policy) return c.json({ error: 'Reviewer unavailable or policy changed. Refresh before saving.' }, 409);
+    return c.json({ policy }, 201);
+  });
+  router.post('/automations/executions/:id/decision', requireAnyPermission('workspace:manage', 'workflows:approve'), async c => {
+    if (c.get('actorType') !== 'user') return c.json({ error: 'Use a staff session' }, 403);
+    const parsed = workflowDecisionSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success || !z.string().uuid().safeParse(c.req.param('id')).success) return c.json({ error: 'Invalid approval request' }, 400);
+    const { workspace, user } = c.get('auth');
+    const status = await automationService.flows?.decide(workspace.id, c.req.param('id'), user.id, parsed.data);
+    if (status === 403) return c.json({ error: 'Only the assigned independent reviewer can decide' }, 403);
+    if (status !== 200) return c.json({ error: 'Request expired, already decided or changed. Refresh the run.' }, 409);
+    return c.json({ ok: true });
+  });
+  router.get('/automations/executions', requireAnyPermission('workspace:manage', 'workflows:approve'), async c => {
+    const { workspace, user } = c.get('auth');
+    return c.json({ executions: (await automationService.flows?.list(workspace.id, can(user, 'workspace:manage') ? undefined : user.id)) ?? [] });
+  });
+  router.post('/automations/executions/:id/cancel', requirePermission('workspace:manage'), async c => {
+    const parsed = z.object({ revision: z.number().int().nonnegative() }).safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success || !z.string().uuid().safeParse(c.req.param('id')).success) return c.json({ error: 'Invalid execution' }, 400);
+    if (!(await automationService.flows?.cancel(c.get('auth').workspace.id, c.req.param('id'), parsed.data.revision)))
+      return c.json({ error: 'Run already changed or cannot be cancelled. Refresh and retry.' }, 409);
+    return c.json({ ok: true });
+  });
+
   router.post('/automations', requirePermission('workspace:manage'), async c => {
     const parsed = createAutomationRuleSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid automation rule' }, 400);
     const { workspace } = c.get('auth');
+    if (parsed.data.timing || parsed.data.actions.some(a => a.branch || a.delayMinutes || a.approval))
+      return c.json({ error: 'Save and publish a draft for timed workflows' }, 400);
     const rule = await automationService.createRule(workspace.id, parsed.data);
     return c.json({ rule }, 201);
   });
@@ -82,7 +132,23 @@ export function createAutomationRoutes(authService: AuthService, automationServi
     const parsed = workflowChangeSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid change' }, 400);
     try {
-      const rule = await automationService.updateRule(c.get('auth').workspace.id, c.req.param('id'), parsed.data);
+      const change = parsed.data;
+      if (change.action === 'publish' || change.action === 'rollback') {
+        const session = c.get('auth');
+        const current = await automationService.getRule(session.workspace.id, c.req.param('id'));
+        const definition = change.action === 'publish' ? current?.draft : current?.history.find(h => h.version === change.version)?.workflow;
+        if (
+          definition?.actions.some(a => a.approval) &&
+          !(await automationService.flows?.validPolicies(session.workspace.id, session.user.id, definition.actions))
+        )
+          return c.json({ error: 'Choose the current policy version with an active reviewer other than the publisher.' }, 409);
+      }
+      const rule = await automationService.updateRule(
+        c.get('auth').workspace.id,
+        c.req.param('id'),
+        parsed.data,
+        c.get('actorType') === 'user' ? c.get('auth').user.id : undefined,
+      );
       if (!rule) return c.json({ error: 'Automation rule not found' }, 404);
       return c.json({ rule });
     } catch (err) {
@@ -95,6 +161,8 @@ export function createAutomationRoutes(authService: AuthService, automationServi
     const parsed = updateAutomationRuleSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid automation rule update' }, 400);
     const { workspace } = c.get('auth');
+    if (parsed.data.timing !== undefined || parsed.data.actions?.some(a => a.branch || a.delayMinutes || a.approval))
+      return c.json({ error: 'Use a workflow draft' }, 400);
     let rule;
     try {
       rule = await automationService.updateRule(workspace.id, c.req.param('id'), parsed.data);
@@ -119,6 +187,7 @@ export function createAutomationRoutes(authService: AuthService, automationServi
       evaluateConditions?: boolean;
     };
     const { workspace } = c.get('auth');
+    if ((await automationService.getRule(workspace.id, c.req.param('id')))?.timing) return c.json({ error: 'Use simulation for timed workflows' }, 409);
     const tested = await automationService.testRule(workspace.id, c.req.param('id'), body.samplePayload ?? {}, {
       evaluateConditions: Boolean(body.evaluateConditions),
     });
@@ -274,5 +343,35 @@ export function createPublicCustomCodeRoutes(authStore: AuthStore, authService?:
     });
   });
 
+  return router;
+}
+
+export function internalWorkflowRoutes(db: DbClient | undefined, service: AutomationService, key: string, dispatchReplies: (ws: string) => Promise<number>) {
+  const router = new Hono();
+  router.post('/internal/automations/tick', async c => {
+    const ts = c.req.header('x-crm-worker-ts') ?? '';
+    const sig = c.req.header('x-crm-worker-sig') ?? '';
+    if (
+      !db ||
+      !key ||
+      !service.flows ||
+      !/^\d{13}$/.test(ts) ||
+      Math.abs(Date.now() - Number(ts)) > 60000 ||
+      !/^([a-f0-9]{64})$/.test(sig) ||
+      !timingSafeEqual(
+        createHmac('sha256', key)
+          .update('automation-tick:' + ts)
+          .digest(),
+        Buffer.from(sig, 'hex'),
+      )
+    )
+      return c.json({ error: 'Invalid worker credentials' }, 401);
+    let processed = 0;
+    for (const { id } of await db.select({ id: workspaces.id }).from(workspaces)) {
+      processed += await dispatchReplies(id);
+      processed += await service.flows.tick(id);
+    }
+    return c.json({ processed });
+  });
   return router;
 }

@@ -471,6 +471,85 @@ export function buildOpenApiSpec(appUrl: string) {
           responses: { '200': { description: 'New revision' }, '409': { description: 'Stale revision' } },
         },
       },
+      '/api/v1/conversations/{id}/schedule': {
+        post: {
+          tags: ['Helpdesk'],
+          summary: 'Schedule an email with requestId, body, recipient and UTC sendAt',
+          responses: { '201': { description: 'Scheduled reply' }, '409': { description: 'Recipient or request changed' } },
+        },
+      },
+      '/api/v1/conversations/{id}/schedule/{key}/cancel': {
+        post: {
+          tags: ['Helpdesk'],
+          summary: 'Cancel an unclaimed email or dismiss a delivery warning',
+          responses: { '200': { description: 'Closed' }, '409': { description: 'Already claimed or unavailable' } },
+        },
+      },
+      '/api/v1/conversations/{id}/convert': {
+        post: {
+          tags: ['Helpdesk'],
+          summary: 'Link one lead, task or ticket using messageId, kind, revision and optional projectId',
+          responses: { '200': { description: 'New or existing link' }, '409': { description: 'Refresh the conversation' } },
+        },
+      },
+      '/api/v1/automations/review-policies': {
+        get: {
+          tags: ['Automations'],
+          summary: 'List current approval policies and eligible reviewers',
+          responses: { '200': { description: 'Policy options' } },
+        },
+        post: {
+          tags: ['Automations'],
+          summary: 'Publish a policy using the previous version or zero for a new policy',
+          responses: { '201': { description: 'New policy version' }, '409': { description: 'Version conflict or inactive reviewer' } },
+        },
+      },
+      '/api/v1/automations/executions/{id}/decision': {
+        post: {
+          tags: ['Automations'],
+          summary: 'Approve or reject a specific requestId and execution revision',
+          responses: {
+            '200': { description: 'Decision accepted' },
+            '403': { description: 'Independent reviewer required' },
+            '409': { description: 'Request changed or expired' },
+          },
+        },
+      },
+      '/api/v1/conversations/{id}/email': {
+        post: {
+          tags: ['Helpdesk'],
+          summary: 'Reply by email with a body and a unique requestId',
+          responses: { '200': { description: 'Delivery status' }, '409': { description: 'Check thread identity or consent' } },
+        },
+      },
+      '/api/v1/conversations/{id}/files/{receipt}/{part}': {
+        get: {
+          tags: ['Helpdesk'],
+          summary: 'Download a visible email attachment by zero-based position',
+          responses: { '200': { description: 'Attachment bytes' }, '404': { description: 'File unavailable' } },
+        },
+      },
+      '/api/v1/tickets/imap/backfill': {
+        post: {
+          tags: ['Helpdesk'],
+          summary: 'Import the most recent 25 messages per enabled mailbox',
+          responses: { '200': { description: 'Sync result' }, '503': { description: 'Worker queue unavailable' } },
+        },
+      },
+      '/api/v1/automations/executions': {
+        get: {
+          tags: ['Automations'],
+          summary: 'Inspect the latest 100 timed workflow runs',
+          responses: { '200': { description: 'Step progress and review status' } },
+        },
+      },
+      '/api/v1/automations/executions/{id}/cancel': {
+        post: {
+          tags: ['Automations'],
+          summary: 'Cancel a waiting run or close a review at its current revision',
+          responses: { '200': { description: 'Cancelled' }, '409': { description: 'Execution changed or already finished' } },
+        },
+      },
       '/api/v1/automations/drafts': {
         post: { tags: ['Automations'], summary: 'Save a new inactive workflow draft', responses: { '201': { description: 'Draft' } } },
       },

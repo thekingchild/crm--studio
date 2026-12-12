@@ -2,6 +2,8 @@
 
 Suggested target **1.9**. Pick the channels the team actually uses. Existing helpdesk and notification workflows should continue working with every new connector disabled.
 
+**Current scope** · All six tasks in the [active plan](scope.json) are complete locally. See [verification and rollout](phase-four-checks.md) for MSG01, MSG02, MSG04, AUT01, AUT02 and AUT04. Two-way WhatsApp (MSG03) and the visual workflow editor (AUT03) are deferred beyond Phase 4.
+
 **Start here** · [Helpdesk](../../apps/web/src/features/helpdesk/HelpdeskPage.tsx), [IMAP poller](../../apps/worker/src/imap-poller.ts), [notification service](../../apps/api/src/services/notification-service.ts), [automation engine](../../apps/api/src/services/automation-service.ts), [rule editor](../../apps/web/src/features/platform/AutomationsSettingsSection.tsx), [trigger definitions](../../packages/shared/src/automations.ts).
 
 ### MSG01 Build a shared conversation inbox
