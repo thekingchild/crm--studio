@@ -80,7 +80,7 @@ Needs none
 
 Needs none
 
-- Preserve booked rates and source amounts with each allocation. Define realized gain or loss, unrealized revaluation and reversal policies with reviewed examples.
+- Preserve booked rates and source amounts with each allocation. Define realized gain or loss, unrealized revaluation and reversal policies with reviewed examples.c
 - Add balanced journals for cross-rate settlements, credits and period revaluations. Document rounding residual handling and show the source calculation.
 - Verify partial settlements at different rates, refunds, reversals and repeat revaluation. Native and base balances reconcile without floating-point money.
 
