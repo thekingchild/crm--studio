@@ -499,6 +499,17 @@ try {
   assert.equal(balance(afterBill, 'expense') - balance(beforeBill, 'expense'), 12000);
   assert.equal(balance(afterBill, 'payable') - balance(beforeBill, 'payable'), -7500);
 
+  const january = await accounting.previewPeriod(workspace, input.to, true);
+  assert.equal(january.snapshot.signedStatements, 1);
+  const januaryClose = await accounting.decidePeriod(workspace, session.user, {
+    action: 'close',
+    revision: 0,
+    through: input.to,
+    checkBank: true,
+    token: january.snapshot.token,
+    reason: 'January signed',
+    exceptionNote: 'Review unmatched transactions',
+  });
   const settings = {
     enabled: false,
     destination: 'local',
@@ -587,6 +598,9 @@ try {
     assert.deepEqual(purchases.suppliers[0], supplier);
     assert.equal(purchases.orders[0].receipts.length, 1);
     assert.deepEqual(supplierStatement(purchases, purchases.suppliers[0]).balances, [['NGN', 7500]]);
+    const recoveredLedger = new AccountingService(new DrizzleAccountingStore(db));
+    assert.deepEqual((await recoveredLedger.periods(workspace)).history, [januaryClose.decision]);
+    assert.deepEqual(await recoveredLedger.periodSnapshot(workspace, 1), january.snapshot);
     assert.equal(journals.length, 8);
     for (const field of ['debitMinor', 'creditMinor'])
       assert.equal(
@@ -598,6 +612,7 @@ try {
   await portable.backup.restoreArchive(Buffer.from(JSON.stringify(legacyArchive)), { targetWorkspaceId: workspaceId, migrationPassphrase });
   await verify(portable);
   delete legacyArchive.tables.accounting_settings[0].statementPresets;
+  delete legacyArchive.tables.accounting_period_decisions;
   delete legacyArchive.tables.bank_statements;
   delete legacyArchive.tables.gateway_settlements;
   delete legacyArchive.tables.tax_review_versions;
@@ -683,6 +698,82 @@ try {
     assert.equal(balance(undone, account), balance(beforeTax, account), account);
   }
 
+  // A poster racing an older preview must never slip into the stored snapshot.
+  const february = '2026-02-28';
+  const febReview = await ledger.previewPeriod(workspace, february, false);
+  const draft = await ledger.draft(workspace, session.user.id, {
+    requestId: randomUUID(),
+    postingDate: february,
+    memo: 'Racing close',
+    lines: [
+      { accountId: bank.id, debitMinor: 99, creditMinor: 0 },
+      { accountId: accounts.find(a => a.systemKey === 'revenue').id, debitMinor: 0, creditMinor: 99 },
+    ],
+  });
+  const closeFeb = review =>
+    ledger.decidePeriod(workspace, session.user, {
+      action: 'close',
+      through: february,
+      revision: review.revision,
+      checkBank: false,
+      token: review.snapshot.token,
+      reason: 'February review',
+      exceptionNote: 'Reviewed processor items',
+    });
+  const [posting, closing] = await Promise.allSettled([ledger.post(workspace, session.user.id, draft.id), closeFeb(febReview)]);
+  assert.equal(posting.status, 'fulfilled');
+  assert.equal(closing.status, 'rejected');
+  assert.equal(closing.reason.status, 409);
+  const fresh = await ledger.previewPeriod(workspace, february, false);
+  const closeAttempts = await Promise.allSettled([closeFeb(fresh), closeFeb(fresh)]);
+  assert.equal(closeAttempts.filter(a => a.status === 'fulfilled').length, 1);
+  const frozen = await ledger.periodSnapshot(workspace, 2);
+  assert.equal(frozen.debitMinor, frozen.creditMinor);
+  assert.equal(frozen.after, input.to);
+  assert.deepEqual(frozen, fresh.snapshot);
+  const [lateInvoice] = await dump.db
+    .insert(invoices)
+    .values({
+      workspaceId,
+      customerId: customer.id,
+      invoiceNumber: 'LATE-QA',
+      publicToken: randomUUID(),
+      status: 'sent',
+      currency: 'NGN',
+      issueDate: february,
+      dueDate: '2026-03-10',
+      totalMinor: 7800,
+      balanceDueMinor: 7800,
+    })
+    .returning();
+  const lateRepo = new DrizzlePaymentRepository(dump.db);
+  const late = await lateRepo.createPayment({
+    workspaceId,
+    invoiceId: lateInvoice.id,
+    customerId: customer.id,
+    status: 'pending',
+    provider: 'paystack',
+    method: 'paystack',
+    currency: 'NGN',
+    amountMinor: 7800,
+    paymentDate: february,
+    reference: 'LATE-CAPTURE',
+  });
+  await lateRepo.applyPaymentMutation(workspaceId, late, { status: 'succeeded', providerTransactionId: randomUUID(), feeMinor: 50 }, { verifiedCapture: true });
+  assert.deepEqual(await ledger.processEvents(workspace), { posted: 2, failed: 0 });
+  const [adjustmentJournal] = await ledger.sourceJournals(workspace, 'payment', late.id);
+  assert.equal(adjustmentJournal.postingDate, '2026-03-01');
+  assert.match(adjustmentJournal.memo, /2026-02-28/);
+  assert.deepEqual(await ledger.periodSnapshot(workspace, 2), frozen);
+  await ledger.decidePeriod(workspace, session.user, { action: 'reopen', through: input.to, revision: 2, reason: 'Correct February accrual' });
+  await ledger.reverse(workspace, session.user.id, draft.id, february, 'Adjusted after reopening');
+  await closeFeb(await ledger.previewPeriod(workspace, february, false));
+  const amended = await ledger.periodSnapshot(workspace, 4);
+  assert.equal(amended.debitMinor, frozen.debitMinor + 99);
+  assert.equal(amended.debitMinor, amended.creditMinor);
+  assert.deepEqual(await ledger.periodSnapshot(workspace, 2), frozen);
+  const finalTrial = await ledger.report(workspace, 'trial_balance', '2026-01-01', '2099-12-31');
+  assert.equal(finalTrial.rows.at(-1).debitMinor, finalTrial.rows.at(-1).creditMinor);
   assert.ok(await dump.backup.getRunArchive(workspaceId, local.id));
   console.log(
     'Recovery verified',

@@ -1,5 +1,8 @@
+import { databasePeriod, memoryPeriod, type PeriodLoad, type PeriodReview, type PeriodWrite } from './period-close.js';
+import type { PaymentRepository } from './payment-repo.js';
 import {
   accountingAccounts,
+  accountingPeriodDecisions,
   accountingEvents,
   accountingJournals,
   accountingSettings,
@@ -30,9 +33,11 @@ export const LEDGER_EXPORT_LIMIT = 10_000;
 export type StatementRecord = typeof bankStatements.$inferSelect;
 type StatementLoad = { statementId: string } | { statementImport: Pick<StatementSummary, 'accountId' | 'from' | 'to' | 'fingerprint' | 'sourceHash'> };
 export type AccountingLoad =
-  StatementLoad | 'full' | 'configuration' | 'posting' | 'accountUsage' | { requestId: string } | { journalId: string; includeReversal?: boolean };
+  PeriodLoad | StatementLoad | 'full' | 'configuration' | 'posting' | 'accountUsage' | { requestId: string } | { journalId: string; includeReversal?: boolean };
 
 export interface AccountingState {
+  periodReview?: PeriodReview;
+  periodWrite?: PeriodWrite;
   settings: AccountingSettings | null;
   events: Map<string, AccountingEvent>;
   accounts: Map<string, AccountRecord>;
@@ -93,6 +98,11 @@ export class DrizzleAccountingStore implements AccountingStore {
   }
 
   private async load(db: Pick<DbClient, 'select' | 'execute'>, workspaceId: string, mode: AccountingLoad): Promise<AccountingState> {
+    if (typeof mode === 'object' && 'period' in mode) {
+      const state = await this.load(db, workspaceId, 'configuration');
+      state.periodReview = await databasePeriod(db, workspaceId, state, mode);
+      return state;
+    }
     if (typeof mode === 'object' && ('statementId' in mode || 'statementImport' in mode)) {
       const t = bankStatements;
       const filter =
@@ -190,6 +200,10 @@ export class DrizzleAccountingStore implements AccountingStore {
       const previous = await this.load(tx, workspaceId, mode);
       const state = copyState(previous);
       const result = mutate(state);
+      if (state.periodWrite) {
+        const { decision, snapshot } = state.periodWrite;
+        await tx.insert(accountingPeriodDecisions).values({ workspaceId, revision: decision.revision, decision, snapshot });
+      }
       if (state.settings && state.settings !== previous.settings) {
         const through = state.settings.closedThrough;
         if (through && through !== previous.settings?.closedThrough) {
@@ -488,6 +502,9 @@ function copyState(state: AccountingState): AccountingState {
 }
 
 export class MemoryAccountingStore implements AccountingStore {
+  constructor(private readonly paymentRepo?: Pick<PaymentRepository, 'listPayments'>) {}
+  private periods = new Map<string, PeriodWrite[]>();
+
   async taxAccountIds(workspaceId: string) {
     const state = await this.read(workspaceId);
     return new Set([...state.events.values()].flatMap(e => e.effects.filter(l => l.account.startsWith('tax:')).map(l => l.account.slice(4))));
@@ -503,15 +520,34 @@ export class MemoryAccountingStore implements AccountingStore {
       .map(({ workspaceId: _workspaceId, lines: _lines, history: _history, ...summary }) => summary);
   }
 
-  async read(workspaceId: string): Promise<AccountingState> {
+  async read(workspaceId: string, mode: AccountingLoad = 'full'): Promise<AccountingState> {
     const state = this.states.get(workspaceId);
-    return state ? copyState(state) : { statements: new Map(), accounts: new Map(), journals: new Map(), events: new Map(), settings: null };
+    const result: AccountingState = state
+      ? copyState(state)
+      : { statements: new Map(), accounts: new Map(), journals: new Map(), events: new Map(), settings: null };
+    if (typeof mode === 'object' && 'period' in mode) {
+      result.periodReview = memoryPeriod(
+        result,
+        mode,
+        this.periods.get(workspaceId) ?? [],
+        mode.through ? ((await this.paymentRepo?.listPayments(workspaceId)) ?? []) : [],
+      );
+    }
+    return result;
   }
 
-  async change<T>(workspaceId: string, mutate: (state: AccountingState) => T): Promise<T> {
+  async change<T>(workspaceId: string, mutate: (state: AccountingState) => T, mode: AccountingLoad = 'full'): Promise<T> {
+    const period = typeof mode === 'object' && 'period' in mode ? mode : null;
+    // Resolve external inputs before reading and swapping the current state synchronously.
+    const payments = period?.through ? ((await this.paymentRepo?.listPayments(workspaceId)) ?? []) : [];
     const current = this.states.get(workspaceId) ?? { statements: new Map(), accounts: new Map(), journals: new Map(), events: new Map(), settings: null };
     const state = copyState(current);
+    const records = this.periods.get(workspaceId) ?? [];
+    if (period) state.periodReview = memoryPeriod(state, period, records, payments);
     const result = mutate(state);
+    if (state.periodWrite) this.periods.set(workspaceId, [structuredClone(state.periodWrite), ...records]);
+    delete state.periodReview;
+    delete state.periodWrite;
     this.states.set(workspaceId, state);
     return result;
   }

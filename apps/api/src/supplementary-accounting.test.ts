@@ -33,6 +33,23 @@ import { AccountingService } from './services/accounting-service.js';
 import { DrizzleAccountingStore, MemoryAccountingStore } from './services/accounting-store.js';
 import { DrizzleMigrationRepository } from './services/perfex-migration-service.js';
 
+async function closeReviewed(service: AccountingService, workspace: { id: string; defaultCurrency: string }, through: string) {
+  const { revision, snapshot } = await service.previewPeriod(workspace, through, false);
+  return service.decidePeriod(
+    workspace,
+    { id: randomUUID(), name: 'Fixture reviewer' },
+    {
+      action: 'close',
+      through,
+      revision,
+      token: snapshot.token,
+      checkBank: false,
+      reason: 'Fixture cutover',
+      exceptionNote: 'Test unsettled receipts carried forward',
+    },
+  );
+}
+
 describe('Supplementary accounting', () => {
   it.skipIf(!process.env.SUPPLEMENT_TEST_DATABASE_URL)('rolls back a failed receipt batch and posts funded credit as a cash receipt', async () => {
     const { db, queryClient } = createDb(process.env.SUPPLEMENT_TEST_DATABASE_URL!);
@@ -208,7 +225,7 @@ describe('Supplementary accounting', () => {
       for (const systemKey of ['receivable', 'payable', 'reimbursement']) {
         expect(chart.accounts.find(row => row.systemKey === systemKey)?.balanceMinor).toBe(0);
       }
-      await service.setClosedDate(workspace, '2026-12-31');
+      await closeReviewed(service, workspace, '2026-12-31');
       await db.insert(expenses).values({
         workspaceId,
         title: 'Late supplier bill',
@@ -321,9 +338,9 @@ describe('Supplementary accounting', () => {
       expect(await billing.getInvoice(workspaceId, first.id)).toMatchObject({ amountPaidMinor: 6500, balanceDueMinor: 3500 });
       const service = new AccountingService(new DrizzleAccountingStore(db));
       const summary = { id: workspaceId, defaultCurrency: 'NGN' };
-      await expect(service.setClosedDate(summary, '2026-12-02')).rejects.toThrow('Post pending source transactions');
+      await expect(closeReviewed(service, summary, '2026-12-02')).rejects.toThrow('Post pending source transactions');
       expect(await service.processEvents(summary)).toMatchObject({ failed: 0 });
-      await service.setClosedDate(summary, '2026-12-02');
+      await closeReviewed(service, summary, '2026-12-02');
       await repository.applyPaymentMutation(workspaceId, verified.payment, {
         status: 'partially_refunded',
         refundedMinor: 2000,
@@ -384,7 +401,7 @@ describe('Supplementary accounting', () => {
     expect((await service.draft(workspace, actor, input)).id).toBe(first.id);
     expect((await service.chart(workspace, input.postingDate)).accounts.find(row => row.id === parentId)?.balanceMinor).toBe(0);
     await service.post(workspace, actor, first.id);
-    await service.setClosedDate(workspace, input.postingDate);
+    await closeReviewed(service, workspace, input.postingDate);
     await expect(service.reverse(workspace, actor, first.id, input.postingDate, 'Wrong period')).rejects.toThrow('closed period');
     await service.reverse(workspace, actor, first.id, '2026-12-01', 'Corrected');
     const balance = await service.ledger(workspace, { accountId: parentId, from: '2026-12-01', to: '2026-12-31', voucher: 'REV-', page: 1 });

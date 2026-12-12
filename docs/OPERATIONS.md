@@ -224,6 +224,12 @@ For an existing workspace, choose a cutover date and reconcile the receivables, 
 
 To track an approved supplier invoice as payable, select **Vendor bill (pay later)** when recording the expense and enter the supplier and due date. Record actual payments on the bill as they occur. Payables aging uses outstanding bills and their recorded partial payments. Receivables aging reports the current invoice balances.
 
+### Closing and reopening an accounting period
+
+Apply migration 0038 before upgrading the API. Grant `accounting:read` and `accounting:post` to closing staff. Review `accounting:reopen` separately. Check the posting queue, then run **Accounting → Period close → Run checklist** for the inclusive last day. Resolve blocking items and document any outstanding payments or open statements. Save the close and use **View snapshot → Export snapshot** to retain the reviewed trial balance.
+
+To correct a closed date, an authorized staff member can reopen the latest period with a reason. Check the displayed boundary first. Reopening the first close removes the date lock. Review any late postings already recorded on the first open day before making corrections. Run the checklist again and compare both snapshots. See the [period guide](roadmap/phase-three-checks.md#fin09--period-close-and-reopening) for access, recovery and API changes.
+
 ### Nigeria tax review
 
 Apply migrations 0036 and 0037 before updating the API, worker and web app. In **Accounting → Tax & withholding**, follow the [review, activation and correction procedure](roadmap/phase-three-checks.md#live-posting-and-correction). Each workspace starts with live posting disabled. Saving examples and approving a version each leave posting disabled until a manager enables it. Keep sample data separate from customer records.

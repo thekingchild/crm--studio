@@ -1,0 +1,100 @@
+.period-close,
+.period-review,
+.period-decision,
+.period-check {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.period-close h2,
+.period-close h3,
+.period-close p {
+  margin: 0;
+}
+.period-close h2 {
+  font-size: 18px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.period-close h3 {
+  font-size: 15px;
+}
+.period-close p,
+.period-close small {
+  color: var(--text-3);
+  line-height: 1.5;
+}
+.period-close p[role='alert'] {
+  color: var(--red);
+}
+.period-close .period-heading,
+.period-close .period-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  min-width: 0;
+}
+.period-heading p {
+  margin-top: 4px;
+}
+.period-check,
+.period-decision {
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+.period-check:last-child {
+  padding-bottom: 0;
+}
+.period-close .badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.period-totals {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.period-totals div,
+.period-item {
+  padding: 12px;
+  background: var(--surface-2);
+  border-radius: 8px;
+}
+.period-totals strong {
+  display: block;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+  margin-top: 4px;
+}
+.period-close .field,
+.period-close .input,
+.period-close details {
+  min-width: 0;
+}
+.period-close .period-decision .input {
+  width: 100%;
+}
+.period-close summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+.period-close .accounting-grid td:not(:first-child),
+.period-close .accounting-grid th:not(:first-child) {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 900px) {
+  .period-totals {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .period-totals strong {
+    font-size: 14px;
+  }
+}

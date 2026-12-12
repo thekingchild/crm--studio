@@ -179,24 +179,40 @@ The [calculation tests](../../packages/shared/src/tax-review.test.ts) cover clas
 
 Keep production disabled until the responsible reviewer has validated the dated rules and reconciled worked examples for the actual transactions. For rollback, disable new issues, pause writes, resolve pending postings and retain a verified database dump and file backup. Earlier binaries cannot safely process live documents. Older archives without review or policy tables restore with no active policy.
 
+## FIN09 · Period close and reopening
+
+1. Open **Accounting → Period close**. Choose the last day to include. Select bank reconciliation to check imported statements if you have `accounting:reconcile`. A missing statement is not proof that the bank is reconciled. Check coverage against your bank records.
+2. Select **Run checklist**. Compare each account's opening balance, debits, credits and closing balance. The opening includes postings through the previous lock. Resolve draft journals, pending or failed source postings and any invalid or unbalanced journals before proceeding. Run the check again after corrections.
+3. Review outstanding payments, unconfirmed refunds, unapplied captures and open statements. Resolve them or document the exceptions and follow-up in the review note. Enter a closing reason and choose **Close period**. The server repeats the review and rejects stale submissions. Refresh before trying again.
+4. Use **View snapshot** for the original figures and **Export snapshot** for a CSV in minor units. History records the reviewer, time, reason and date change. Current reports use live data. A late automatic posting uses the first open day and preserves its source date in the journal memo. Manual postings and reversals require an open date.
+5. Reopen only the most recent close with a reason. The previous boundary returns. Earlier snapshots and existing late adjustments stay intact. Check the ledger before correcting entries, then close again to save a new revision.
+
+All operations require `accounting:read`. Signed-in staff need `accounting:post` to close or `accounting:reopen` to reopen. Review existing roles explicitly. Payment references require `payments:read` and bank details require `accounting:reconcile`. Keep private information out of decision notes visible to accounting readers.
+
+Under `/api/v1/accounting/period-lock`, GET returns the current revision, boundary, reopening target and history. GET `/preview?through=YYYY-MM-DD&bank=1` returns a review token and snapshot. Set `bank=0` to omit bank checks. PUT now requires `action`, `revision`, `through` and `reason`. For `close`, send the preview's `token` and `checkBank` plus `exceptionNote` for outstanding items. For `reopen`, use the returned `reopenTo` as `through`. The former date-only update is rejected. GET `/snapshots/:revision` reads a saved close.
+
+Older archives retain their existing lock without fabricating historical balances. Reopening a legacy boundary removes that lock. Before downgrading, pause writes and preserve a current dump. Older clients cannot perform the new review and older servers lack its safeguards.
+
+[API tests](../../apps/api/src/period-close.test.ts) cover stale reviews, access, exceptions and offsetting errors. [Chrome](../../apps/api/qa/browser.mjs) checked desktop and mobile review, restricted reopening and CSV export. [PostgreSQL recovery](../../apps/api/qa/recovery.mjs) exercised concurrent posting and close, duplicate requests, a late processor event, reopening, reversal, repeat close and restored snapshots.
+
 ## Rollout and limits
 
-Apply additive migrations 0029 through 0037 before serving the updated API. Settlements also require `payments:read`. Review grants for both `accounting:read` and `accounting:reconcile`. Owners have access. Existing custom roles and API keys need explicit grants. The new permission does not authorize journal posting. Imported references can contain sensitive data. Limit backup access accordingly.
+Apply additive migrations 0029 through 0038 before serving the updated API. Settlements also require `payments:read`. Review grants for both `accounting:read` and `accounting:reconcile`. Owners have access. Existing custom roles and API keys need explicit grants. The new permission does not authorize journal posting. Imported references can contain sensitive data. Limit backup access accordingly.
 
-Use non-overlapping periods with up to 10,000 posted bank lines each. Only postings dated within the statement period can be matched. The operating bank uses the accounting base currency. This workflow has no automatic adjustments, cross-period matching, external calls or new background jobs. FIN04 awaits separate provider verification. FIN08 is limited to sample review. FIN09 through FIN12 remain outside this batch.
+Use non-overlapping periods with up to 10,000 posted bank lines each. Only postings dated within the statement period can be matched. The operating bank uses the accounting base currency. This workflow has no automatic adjustments, cross-period matching, external calls or new background jobs. FIN04 awaits separate provider verification. FIN08 production activation awaits reviewed examples. FIN10 through FIN12 remain outside this batch.
 
 Before upgrading, keep a verified workspace archive, its encryption key or migration passphrase, and a database dump. To roll back, stop new reviews and revert the application together. Keep the additive tables and a current dump for review history. An older application may omit the new tables from portable backups. Use the matching pre-upgrade backup for full database rollback only after accounting for subsequent writes.
 
 ## Local verification
 
-On 12 December 2026, workspace typechecking, tests, lint, the production build and formatting passed. All ten [bank statement tests](../../apps/api/src/bank-statements.test.ts), thirteen [settlement tests](../../apps/api/src/settlements.test.ts) and five planner tests passed. The latest disposable PostgreSQL run applied 37 migrations. The browser and PostgreSQL checks used synthetic data. The database drill removed its fixtures. No production migrations, external bank connections, deployment or hosted CI were run.
+On 12 December 2026, workspace typechecking, tests, lint, the production build and formatting passed. All ten [bank statement tests](../../apps/api/src/bank-statements.test.ts), thirteen [settlement tests](../../apps/api/src/settlements.test.ts) and five planner tests passed. The latest disposable PostgreSQL run applied 39 migrations. The browser and PostgreSQL checks used synthetic data. The database drill removed its fixtures. No production migrations, external bank connections, deployment or hosted CI were run.
 
 ## Reproduce locally
 
 Run the [repository checks](README.md#implementation-and-release-checks) and the following with the [QA prerequisites](phase-one-checks.md) installed. Only the drill applies migrations to disposable databases.
 
 ```sh
-pnpm --filter @crm-studio/api exec vitest run src/bank-statements.test.ts src/settlements.test.ts src/expense-approvals.test.ts src/finance-approvals.test.ts src/procurement.test.ts src/tax-review.test.ts src/payments.test.ts src/mcp.test.ts
+pnpm --filter @crm-studio/api exec vitest run src/bank-statements.test.ts src/settlements.test.ts src/expense-approvals.test.ts src/finance-approvals.test.ts src/procurement.test.ts src/tax-review.test.ts src/period-close.test.ts src/payments.test.ts src/mcp.test.ts
 pnpm --filter @crm-studio/shared exec vitest run src/tax-review.test.ts
 CHROME_CHANNEL=chrome node apps/api/qa/browser.mjs
 node apps/api/qa/recovery.mjs

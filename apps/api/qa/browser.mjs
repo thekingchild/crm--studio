@@ -674,6 +674,29 @@ try {
   await taxPage.getByLabel('Decision reason').fill('End test');
   await button('Disable live posting').click();
   await taxPage.getByText('Posting disabled').waitFor();
+  step = 'close a reviewed period, inspect its trial balance and reopen it';
+  await button('Period close').click();
+  const period = page.locator('.period-close');
+  await button('Run checklist').click();
+  await period.getByText('Unsettled payments', { exact: true }).waitFor();
+  const exception = period.getByLabel('Exception review and follow-up');
+  if (await exception.isVisible()) await exception.fill('Follow up with the processor and finish statement review.');
+  await period.getByLabel('Closing reason').fill('Reviewed the month');
+  await button('Close period').click();
+  await button('View snapshot').click();
+  await period.getByText('Reviewed the month', { exact: true }).waitFor();
+  const [snapshotCsv] = await Promise.all([page.waitForEvent('download'), button('Export snapshot').click()]);
+  assert.match(snapshotCsv.suggestedFilename(), /trial-balance-.*-v1.csv/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await period.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await button('Reopen period').click();
+  assert.equal(await button('Confirm reopening').isDisabled(), true);
+  await period.getByLabel('Reopening reason').fill('Correct the accrual');
+  await button('Confirm reopening').click();
+  await period.getByText('Correct the accrual', { exact: true }).waitFor();
+  await period.getByText('All periods are open', { exact: true }).waitFor();
+  await page.reload();
+  await period.getByText('Reviewed the month', { exact: true }).waitFor();
   await requester.client.close();
   await finance.client.close();
   await page.setViewportSize({ width: 1366, height: 900 });
@@ -682,7 +705,7 @@ try {
   const { temporaryPassword } = await request(context, 'members/invite', { email, name: 'Example Staff', roleId: roles.find(r => r.key === 'member').id });
   const staff = await browser.newContext({ baseURL });
   await request(staff, 'auth/login', { email, password: temporaryPassword });
-  for (const path of ['backups', 'system/health', 'accounting/statements', 'accounting/settlements', 'accounting/tax-reviews'])
+  for (const path of ['backups', 'system/health', 'accounting/statements', 'accounting/settlements', 'accounting/tax-reviews', 'accounting/period-lock'])
     assert.equal((await staff.request.get('/api/v1/' + path)).status(), 403);
   assert.equal((await staff.request.post('/api/v1/backups/run', { data: { retryLastRunAt: new Date().toISOString() } })).status(), 403);
   const staffPage = await staff.newPage();

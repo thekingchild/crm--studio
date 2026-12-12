@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { getCurrencyDecimals } from '@crm-studio/shared';
+import { periodStatus } from './period-close.js';
+import { periodBlocker, type PeriodCommand, type PeriodDecision, getCurrencyDecimals } from '@crm-studio/shared';
 import type {
   AccountingAccountDto,
   AccountingAccountInput,
@@ -565,19 +566,61 @@ export class AccountingService {
     );
   }
 
-  async setClosedDate(workspace: AccountingWorkspace, through: string | null) {
+  async periods(workspace: AccountingWorkspace) {
+    return periodStatus(await this.store.read(workspace.id, { period: true, currency: workspace.defaultCurrency }));
+  }
+
+  async periodSnapshot(workspace: AccountingWorkspace, savedRevision: number) {
+    const state = await this.store.read(workspace.id, { period: true, currency: workspace.defaultCurrency, savedRevision });
+    const snapshot = state.periodReview?.snapshot;
+    if (!snapshot) throw new AccountingError(404, 'Closing snapshot not found');
+    return snapshot;
+  }
+
+  async previewPeriod(workspace: AccountingWorkspace, through: string, checkBank: boolean) {
+    const state = await this.store.read(workspace.id, { period: true, currency: workspace.defaultCurrency, through, checkBank });
+    const status = periodStatus(state);
+    if (status.closedThrough && through <= status.closedThrough) throw new AccountingError(409, 'Choose a date after the current lock.');
+    return { revision: status.revision, snapshot: state.periodReview!.snapshot! };
+  }
+
+  async decidePeriod(workspace: AccountingWorkspace, actor: { id: string; name: string }, input: PeriodCommand) {
     try {
       return await this.store.change(
         workspace.id,
         state => {
           const existing = initialize(state, workspace.id, workspace.defaultCurrency);
-          if (through && [...state.events.values()].some(event => event.postingDate <= through && !event.processedAt)) {
-            throw new AccountingPeriodPendingError();
+          const { history, revision, closedThrough, reopenTo } = periodStatus(state);
+          if (input.revision !== revision) throw new AccountingError(409, 'The period lock changed. Refresh and review the new boundary.');
+          const { through, reason, action } = input;
+          const snapshot = state.periodReview!.snapshot ?? null;
+          if (input.action === 'close') {
+            if (!snapshot || (closedThrough && input.through <= closedThrough)) throw new AccountingError(409, 'Choose a date after the current lock.');
+            if (snapshot.token !== input.token) throw new AccountingError(409, 'The books changed. Run the checklist again.');
+            if (snapshot.issues.some(i => i.kind === 'posting')) throw new AccountingPeriodPendingError();
+            if (snapshot.debitMinor !== snapshot.creditMinor || snapshot.issues.some(periodBlocker))
+              throw new AccountingError(409, 'Resolve drafts and imbalances before closing.');
+            if (snapshot.issues.length && !input.exceptionNote) throw new AccountingError(400, 'Record the review and follow-up for outstanding exceptions.');
+          } else if (!closedThrough || through !== reopenTo) {
+            throw new AccountingError(409, 'Reopen the latest closed period first.');
           }
+          const decision: PeriodDecision = {
+            revision: revision + 1,
+            action,
+            through,
+            previous: closedThrough,
+            reason,
+            actorId: actor.id,
+            actorName: actor.name,
+            at: new Date().toISOString(),
+            exceptionNote: input.action === 'close' && snapshot?.issues.length ? input.exceptionNote : '',
+            reopenedRevision: action === 'reopen' ? (history.find(d => d.action === 'close' && d.through === closedThrough)?.revision ?? null) : null,
+          };
+          state.periodWrite = { decision, snapshot };
           state.settings = { ...existing, closedThrough: through };
-          return { workspaceId: workspace.id, currency: existing.currency, closedThrough: through };
+          return { settings: { workspaceId: workspace.id, currency: existing.currency, closedThrough: through }, decision };
         },
-        'configuration',
+        { period: true, currency: workspace.defaultCurrency, ...(input.action === 'close' ? { through: input.through, checkBank: input.checkBank } : {}) },
       );
     } catch (error) {
       if (error instanceof AccountingPeriodPendingError) throw new AccountingError(409, 'Post pending source transactions before closing this period');

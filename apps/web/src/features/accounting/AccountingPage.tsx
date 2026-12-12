@@ -14,6 +14,7 @@ import {
 } from '@crm-studio/shared';
 import { apiFetch } from '../../lib/api.js';
 import { useToast } from '../../components/ui.js';
+import { PeriodClose } from './PeriodClose.js';
 import { TaxReview } from './TaxReview.js';
 import { GatewaySettlements } from './GatewaySettlements.js';
 import { BankStatements } from './BankStatements.js';
@@ -859,12 +860,13 @@ function PostingQueue({ canRetry }: { canRetry: boolean }) {
 export function AccountingPage({ params, go, can }: { params: Record<string, string>; go: Navigate; can: (permission: Permission) => boolean }) {
   const [form, setForm] = useState<(Partial<AccountingAccountInput> & { id?: string; systemKey?: string | null }) | null>(null);
   const tab = params.tab || 'chart';
+  const needsChart = tab !== 'tax' && tab !== 'periods';
   const canSettle = can('accounting:reconcile') && can('payments:read');
   const asOf = params.to || localDate();
   const chart = useQuery({
     queryKey: ['accounting', 'chart', asOf],
     queryFn: () => apiFetch<Chart>(`/api/v1/accounting/accounts?asOf=${encodeURIComponent(asOf)}`),
-    enabled: can('accounting:read') && tab !== 'tax',
+    enabled: can('accounting:read') && needsChart,
   });
   if (!can('accounting:read')) return <p role="alert">You do not have permission to view accounting.</p>;
   return (
@@ -887,6 +889,7 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
             ['journals', 'Journals'],
             ['reports', 'Financial Reports'],
             ['tax', 'Tax & withholding'],
+            ['periods', 'Period close'],
             ...(canSettle ? [['settlements', 'Settlements'] as const] : []),
             ...(can('accounting:reconcile') ? [['statements', 'Bank reconciliation'] as const] : []),
           ] as const
@@ -901,10 +904,11 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
           </button>
         ))}
       </nav>
+      {tab === 'periods' && <PeriodClose />}
       {tab === 'tax' && <TaxReview canSave={can('accounting:accounts')} />}
-      {tab !== 'tax' && chart.isPending && <p role="status">Loading accounts…</p>}
-      {tab !== 'tax' && chart.isError && <p role="alert">{chart.error.message}</p>}
-      {tab !== 'tax' && chart.data && (
+      {needsChart && chart.isPending && <p role="status">Loading accounts…</p>}
+      {needsChart && chart.isError && <p role="alert">{chart.error.message}</p>}
+      {needsChart && chart.data && (
         <>
           <PostingQueue canRetry={can('accounting:post')} />
           {tab === 'chart' && (

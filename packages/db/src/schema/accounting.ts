@@ -168,3 +168,16 @@ export const taxPolicies = pgTable('tax_policies', {
   revision: integer('revision').notNull(),
   policy: jsonb('policy').$type<import('@crm-studio/shared').TaxPolicy>().notNull(),
 });
+
+export const accountingPeriodDecisions = pgTable(
+  'accounting_period_decisions',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    revision: integer('revision').notNull(),
+    decision: jsonb('decision').$type<import('@crm-studio/shared').PeriodDecision>().notNull(),
+    snapshot: jsonb('snapshot').$type<import('@crm-studio/shared').PeriodSnapshot>(),
+  },
+  t => [uniqueIndex('accounting_period_revision_uidx').on(t.workspaceId, t.revision)],
+);

@@ -453,7 +453,7 @@ export function createApp(deps: AppDependencies) {
   const onAutomationEvent = (workspaceId: string, trigger: string, payload: Record<string, unknown>) => {
     return automationService.dispatch(workspaceId, trigger, payload).then(() => undefined);
   };
-  const accountingStore = deps.db ? new DrizzleAccountingStore(deps.db) : new MemoryAccountingStore();
+  const accountingStore = deps.db ? new DrizzleAccountingStore(deps.db) : new MemoryAccountingStore(paymentRepo);
   const accountingService = new AccountingService(accountingStore, billingStore, crmStore);
   if (billingStore instanceof MemoryBillingStore && accountingStore instanceof MemoryAccountingStore) billingStore.taxLedger = accountingStore;
   const taxReviews = new TaxReviews(deps.db ? new DrizzleTaxReviewStore(deps.db) : new MemoryTaxReviewStore(), accountingService);

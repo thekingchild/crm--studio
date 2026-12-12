@@ -7,6 +7,9 @@ import { z } from 'zod';
 import type { SettlementService } from '../services/settlements.js';
 import type { BankStatementService } from '../services/bank-statements.js';
 import {
+  periodDecisionSchema,
+  closingDateSchema,
+  type PeriodSnapshot,
   taxActionSchema,
   hasPermission,
   saveTaxReviewSchema,
@@ -23,6 +26,7 @@ import {
 } from '@crm-studio/shared';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import { AccountingError, type AccountingService } from '../services/accounting-service.js';
+import { PeriodRangeError } from '../services/period-close.js';
 import { AccountingLedgerQueryError } from '../services/accounting-store.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { PlatformStore } from '../services/platform-store.js';
@@ -50,7 +54,7 @@ export function createAccountingRoutes(
 
   router.onError((err, c) => {
     if (err instanceof AccountingError) return c.json({ error: err.message }, err.status);
-    if (err instanceof AccountingLedgerQueryError) return c.json({ error: err.message }, 409);
+    if (err instanceof PeriodRangeError || err instanceof AccountingLedgerQueryError) return c.json({ error: err.message }, 409);
     if (err instanceof z.ZodError || err instanceof SyntaxError)
       return c.json({ error: err instanceof z.ZodError ? err.issues[0]?.message : 'Invalid JSON' }, 400);
     throw err;
@@ -201,10 +205,45 @@ export function createAccountingRoutes(
     return c.json({ journal: await accounting.reverse(workspace, user.id, uuid.parse(c.req.param('id')), postingDate, reason) });
   });
 
-  router.put('/accounting/period-lock', post, async c => {
+  function visible(snapshot: PeriodSnapshot, user: AuthContextVariables['auth']['user']) {
+    return {
+      ...snapshot,
+      issues: snapshot.issues.map(item => {
+        const permission = item.kind === 'payment' ? 'payments:read' : item.kind === 'statement' ? 'accounting:reconcile' : null;
+        if (!permission || user.role.key === 'owner' || hasPermission(user.role.permissions, permission)) return item;
+        return { kind: item.kind, date: item.date, id: '', reference: 'Restricted', detail: 'Requires ' + permission };
+      }),
+    };
+  }
+  router.get('/accounting/period-lock', read, async c => {
+    c.header('Cache-Control', 'no-store');
+    return c.json(await accounting.periods(c.get('auth').workspace));
+  });
+  router.get('/accounting/period-lock/preview', read, async c => {
     const { workspace, user } = c.get('auth');
-    const { through, reason } = z.object({ through: date.nullable(), reason: z.string().trim().min(1).max(500) }).parse(await c.req.json());
-    const settings = await accounting.setClosedDate(workspace, through);
+    const through = closingDateSchema.parse(c.req.query('through'));
+    const checkBank = z.enum(['0', '1']).parse(c.req.query('bank') ?? '0') === '1';
+    if (checkBank && user.role.key !== 'owner' && !hasPermission(user.role.permissions, 'accounting:reconcile'))
+      return c.json({ error: 'Bank reconciliation permission required' }, 403);
+    const { revision, snapshot } = await accounting.previewPeriod(workspace, through, checkBank);
+    c.header('Cache-Control', 'no-store');
+    return c.json({ revision, snapshot: visible(snapshot, user) });
+  });
+  router.get('/accounting/period-lock/snapshots/:revision', read, async c => {
+    const { workspace, user } = c.get('auth');
+    const snapshot = await accounting.periodSnapshot(workspace, z.coerce.number().int().positive().max(2147483647).parse(c.req.param('revision')));
+    c.header('Cache-Control', 'no-store');
+    return c.json({ snapshot: visible(snapshot, user) });
+  });
+  router.put('/accounting/period-lock', read, async c => {
+    const { workspace, user } = c.get('auth');
+    const input = periodDecisionSchema.parse(await c.req.json());
+    const permission = input.action === 'reopen' ? 'accounting:reopen' : 'accounting:post';
+    if (c.get('actorType') !== 'user' || (user.role.key !== 'owner' && !hasPermission(user.role.permissions, permission)))
+      return c.json({ error: 'A staff member with ' + permission + ' is required' }, 403);
+    if (input.action === 'close' && input.checkBank && user.role.key !== 'owner' && !hasPermission(user.role.permissions, 'accounting:reconcile'))
+      return c.json({ error: 'Bank reconciliation permission required' }, 403);
+    const result = await accounting.decidePeriod(workspace, user, input);
     await platform.recordAuditLog({
       workspaceId: workspace.id,
       actorId: user.id,
@@ -212,9 +251,9 @@ export function createAccountingRoutes(
       verb: 'accounting:period_lock',
       entityType: 'accounting_period',
       entityId: null,
-      metadataJson: { through, reason },
+      metadataJson: { ...result.decision },
     });
-    return c.json({ settings });
+    return c.json(result);
   });
 
   router.get('/accounting/postings/pending', read, async c => c.json({ postings: await accounting.pendingPostings(c.get('auth').workspace) }));
