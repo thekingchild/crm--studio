@@ -1,7 +1,9 @@
+import { routeEvent } from './payment-mapping.js';
 import { databasePeriod, memoryPeriod, type PeriodLoad, type PeriodReview, type PeriodWrite } from './period-close.js';
 import type { PaymentRepository } from './payment-repo.js';
 import {
   accountingAccounts,
+  accountingAssetEvents,
   accountingPeriodDecisions,
   accountingEvents,
   accountingJournals,
@@ -19,7 +21,7 @@ import {
   workspaces,
   type DbClient,
 } from '@crm-studio/db';
-import type { FxQuery, AccountingLedgerDto, AccountingLedgerFilter, AccountingLedgerRow, StatementSummary } from '@crm-studio/shared';
+import type { AssetEvent, FxQuery, AccountingLedgerDto, AccountingLedgerFilter, AccountingLedgerRow, StatementSummary } from '@crm-studio/shared';
 
 export type AccountRecord = typeof accountingAccounts.$inferSelect;
 export type AccountingEvent = typeof accountingEvents.$inferSelect;
@@ -36,6 +38,7 @@ export type AccountingLoad =
   | { fx: FxQuery }
   | PeriodLoad
   | StatementLoad
+  | 'assets'
   | 'full'
   | 'configuration'
   | 'posting'
@@ -44,6 +47,7 @@ export type AccountingLoad =
   | { journalId: string; includeReversal?: boolean };
 
 export interface AccountingState {
+  assetEvents?: AssetEvent[];
   periodReview?: PeriodReview;
   periodWrite?: PeriodWrite;
   settings: AccountingSettings | null;
@@ -186,10 +190,21 @@ export class DrizzleAccountingStore implements AccountingStore {
         ? 'requestId' in mode
           ? eq(accountingJournals.requestId, mode.requestId)
           : or(eq(accountingJournals.id, mode.journalId), mode.includeReversal ? eq(accountingJournals.reversalOfId, mode.journalId) : undefined)
-        : mode === 'posting'
-          ? sql`${accountingJournals.id} in (select pending.id from (${pending}) pending)`
-          : undefined;
-    const [accounts, journals, settings, events, usage] = await Promise.all([
+        : mode === 'assets'
+          ? and(
+              eq(accountingJournals.status, 'posted'),
+              sql`exists (
+             select 1 from jsonb_array_elements(${accountingJournals.lines}) as l
+             where l->>'accountId' in (
+               select id::text from accounting_accounts
+               where workspace_id=${workspaceId}::uuid and account_class='asset' and system_key is null
+             )
+           )`,
+            )
+          : mode === 'posting'
+            ? sql`${accountingJournals.id} in (select pending.id from (${pending}) pending)`
+            : undefined;
+    const [accounts, journals, settings, events, usage, assetRows] = await Promise.all([
       db.select().from(accountingAccounts).where(eq(accountingAccounts.workspaceId, workspaceId)),
       mode === 'configuration' || mode === 'accountUsage'
         ? []
@@ -206,8 +221,16 @@ export class DrizzleAccountingStore implements AccountingStore {
             where j.workspace_id = ${workspaceId}::uuid group by line->>'accountId'
           `)
         : undefined,
+      mode === 'assets' || mode === 'accountUsage' || (typeof mode === 'object' && 'includeReversal' in mode && mode.includeReversal)
+        ? db
+            .select({ event: accountingAssetEvents.event })
+            .from(accountingAssetEvents)
+            .where(eq(accountingAssetEvents.workspaceId, workspaceId))
+            .orderBy(accountingAssetEvents.revision)
+        : undefined,
     ]);
     return {
+      assetEvents: assetRows?.map(r => r.event),
       statements: new Map(),
       accounts: new Map(accounts.map(row => [row.id, row])),
       journals: new Map(journals.map(row => [row.id, row])),
@@ -236,6 +259,9 @@ export class DrizzleAccountingStore implements AccountingStore {
       const previous = await this.load(tx, workspaceId, mode);
       const state = copyState(previous);
       const result = mutate(state);
+      for (const event of state.assetEvents?.slice(previous.assetEvents?.length ?? 0) ?? []) {
+        await tx.insert(accountingAssetEvents).values({ workspaceId, assetId: event.assetId, revision: event.revision, requestId: event.requestId, event });
+      }
       if (state.periodWrite) {
         const { decision, snapshot } = state.periodWrite;
         await tx.insert(accountingPeriodDecisions).values({ workspaceId, revision: decision.revision, decision, snapshot });
@@ -530,6 +556,7 @@ function ledgerInteger(value: string) {
 function copyState(state: AccountingState): AccountingState {
   return {
     ...state,
+    assetEvents: state.assetEvents?.slice(),
     statements: new Map(state.statements),
     accounts: new Map(state.accounts),
     journals: new Map(state.journals),
@@ -547,12 +574,13 @@ export class MemoryAccountingStore implements AccountingStore {
   }
 
   private readonly states = new Map<string, AccountingState>();
-  enqueue(event: AccountingEvent) {
+  enqueue(event: AccountingEvent, channel?: string) {
     let state = this.states.get(event.workspaceId);
     if (!state) {
       state = { settings: null, events: new Map(), accounts: new Map(), journals: new Map(), statements: new Map() };
       this.states.set(event.workspaceId, state);
     }
+    routeEvent(state, event, channel);
     state.events.set(event.id, event);
   }
 

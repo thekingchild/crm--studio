@@ -28,3 +28,5 @@ export * from './live-tax.js';
 export * from './period-close.js';
 export * from './foreign-exchange.js';
 export * from './planning.js';
+export * from './fixed-assets.js';
+export * from './payment-mapping.js';

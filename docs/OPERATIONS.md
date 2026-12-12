@@ -224,6 +224,12 @@ For an existing workspace, choose a cutover date and reconcile the receivables, 
 
 To track an approved supplier invoice as payable, select **Vendor bill (pay later)** when recording the expense and enter the supplier and due date. Record actual payments on the bill as they occur. Payables aging uses outstanding bills and their recorded partial payments. Receivables aging reports the current invoice balances.
 
+### Fixed assets
+
+Apply additive migration 0041 before starting the new API. Preserve `accounting_asset_events` with the chart and journals in every backup. Older archives start with an empty register. If you downgrade, retain a current dump because earlier application versions can omit asset events and the protections on linked purchases.
+
+Before the first posting, record the owner's policy, prepare distinct cost and accumulated depreciation accounts and check the expense, proceeds, gain and loss mappings. Grant `accounting:post` only to authorized staff. Review the [FIN12 procedure](roadmap/phase-three-checks.md#fin12--fixed-assets) before posting, disposing of assets or closing a period. Check that each mapped balance agrees with the trial balance after restore.
+
 ### Budgets and cash forecasts
 
 Apply additive migration 0040 before deploying the updated API. Include `accounting_budgets` in protected backups. Restoring an older archive without this table starts with empty budget history. Keep a current backup before downgrading because older versions omit these snapshots.
@@ -275,6 +281,12 @@ After migrations 0029 and 0030, grant reviewers both `accounting:read` and `acco
 The API root is `/api/v1/accounting/statements`. Use `GET` to list statements by page and `GET /:id` for details. Send the [import fields](../packages/shared/src/bank-statements.ts) to `POST /preview`, then send the same fields with the returned fingerprint to `POST` at the root. Use `POST /:id/review` with the current version and action. After a conflict, reload the statement and check the saved decisions before retrying.
 
 For an NGN workbook, supply `format` set to `xlsx`, the base64 content in `xlsx`, `accountId`, `currency` set to `NGN`, `sheet` set to `wallet` or `savings`, and `dateBasis` set to `value` or `transaction`. The workbook provides dates and balances. Use `GET /presets`, `POST /presets` with a name and mapping, and `DELETE /presets/:id` under the same API root to manage shared mappings. See the [supported format and verification checks](roadmap/phase-three-checks.md#fin03--wallet-and-savings-workbooks).
+
+### Map payment channels
+
+Back up the database and workspace, pause writes and posting workers, apply migration 0042 after 0041, and upgrade the API and workers together. Older archives without mappings retain system defaults. The migration does not reclassify existing entries. Check balances and active mappings after restoration. Preserve the new schema and event data on rollback. Older versions cannot interpret the extra account IDs.
+
+Follow the [FIN13 review](roadmap/phase-three-checks.md#fin13--payment-channel-mapping) before saving a mapping. For eligible payouts, staff with the settlement grants and `accounting:post` can submit the current review token to `POST /api/v1/accounting/settlements/:id/transfer`. This records a ledger transfer only. Check for manual entries before posting. Reverse a posted transfer before voiding its report.
 
 ### Review gateway settlements
 

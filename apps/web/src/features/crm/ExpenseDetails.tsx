@@ -1,3 +1,4 @@
+import { usePaymentBanks } from '../payments/PaymentMapping.js';
 import { useLayoutEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Paperclip, Receipt, X } from 'lucide-react';
@@ -76,6 +77,8 @@ function ExpenseSummary({ expense: e, data, categoryNames, customerNames, projec
       .reverse()
       .find(d => d.to === 'submitted')?.actorId ??
     e.userId;
+  const bankData = usePaymentBanks().data;
+  const bankName = (id: string) => bankData?.banks.find(b => b.id === id)?.name ?? 'Selected bank';
   const payments = e.vendorPayments ?? [];
   const paid = payments.reduce((sum, p) => sum + p.amountMinor, 0);
   return (
@@ -117,7 +120,10 @@ function ExpenseSummary({ expense: e, data, categoryNames, customerNames, projec
           </div>
           <div>
             <dt>Payment method</dt>
-            <dd>{PAYMENT_LABELS[e.paymentMode] ?? e.paymentMode}</dd>
+            <dd>
+              {PAYMENT_LABELS[e.paymentMode] ?? e.paymentMode}
+              {e.bankAccountId && ' · ' + bankName(e.bankAccountId)}
+            </dd>
           </div>
           <div>
             <dt>Reference</dt>
@@ -219,7 +225,8 @@ function ExpenseSummary({ expense: e, data, categoryNames, customerNames, projec
           <h3>Vendor payments</h3>
           {payments.map(p => (
             <p key={p.requestId}>
-              {formatDisplayDate(p.postingDate)} · {money(p.amountMinor)} · {PAYMENT_LABELS[p.method]} · {p.reference}
+              {formatDisplayDate(p.postingDate)} · {money(p.amountMinor)} · {PAYMENT_LABELS[p.method]}
+              {p.bankAccountId && ' · ' + bankName(p.bankAccountId)} · {p.reference}
             </p>
           ))}
         </section>

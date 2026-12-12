@@ -187,7 +187,7 @@ function ImportForm({
       {editPreset.isSuccess && <p role="status">{preset ? 'Workspace preset saved.' : 'Workspace preset deleted.'}</p>}
       {xlsx ? (
         <p className="muted">
-          Select one sheet for this operating bank account. The period, opening balance and closing balance come from the workbook. Use the original NGN export
+          Select one sheet for the selected bank account. The period, opening balance and closing balance come from the workbook. Use the original NGN export
           with up to 2,000 movements per sheet and 1 MiB total. Importing creates no journals.
         </p>
       ) : (
@@ -389,15 +389,24 @@ export function BankStatements({ accounts, currency }: { accounts: AccountingAcc
     queryKey: ['accounting', 'statements', page],
     queryFn: () => apiFetch<{ statements: StatementSummary[] }>(endpoint + '?page=' + page),
   });
-  const bank = accounts.find(a => a.systemKey === 'bank' && !a.archived);
+  const [bankId, setBank] = useState('');
+  const banks = accounts.filter(a => !a.archived && (a.systemKey === 'bank' || a.channelRole === 'bank'));
+  const bank = banks.find(a => a.id === bankId) ?? banks.find(a => a.systemKey === 'bank');
   if (!bank) return <p role="alert">The operating bank account is unavailable. Review the chart of accounts.</p>;
   if (review) return <StatementReview id={review} close={() => setReview(undefined)} />;
   return (
     <>
       <div className="accounting-header">
-        <h2>
-          {bank.name} · {currency}
-        </h2>
+        <label className="field">
+          <span className="label">Statement bank · {currency}</span>
+          <select className="input" aria-label="Statement bank" disabled={importing} value={bank.id} onChange={e => setBank(e.target.value)}>
+            {banks.map(a => (
+              <option key={a.id} value={a.id}>
+                {a.number} · {a.name}
+              </option>
+            ))}
+          </select>
+        </label>
         <button
           className="btn btn-secondary"
           onClick={() => {
@@ -444,6 +453,7 @@ export function BankStatements({ accounts, currency }: { accounts: AccountingAcc
                 <thead>
                   <tr>
                     <th>Period</th>
+                    <th>Bank</th>
                     <th>Source</th>
                     <th>Opening</th>
                     <th>Closing</th>
@@ -457,6 +467,7 @@ export function BankStatements({ accounts, currency }: { accounts: AccountingAcc
                       <td>
                         {item.from} – {item.to}
                       </td>
+                      <td>{accounts.find(a => a.id === item.accountId)?.name}</td>
                       <td>{item.source === 'csv' ? 'CSV' : item.source.replace('-', ' · ') + ' date'}</td>
                       <td>{formatMoney(item.openingMinor, item.currency)}</td>
                       <td>{formatMoney(item.closingMinor, item.currency)}</td>

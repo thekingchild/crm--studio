@@ -336,7 +336,7 @@ export interface BillingStore {
     workspaceId: string,
     creditNoteId: string,
     actorId: string | null,
-    input: { amountMinor: number; refundDate?: string; paymentMode: string; reference?: string; notes?: string },
+    input: { amountMinor: number; refundDate?: string; bankAccountId?: string | null; paymentMode: string; reference?: string; notes?: string },
   ): Promise<{ creditNote: CreditNoteDto; refund: CreditRefundDto }>;
   listInvoiceAllocations(workspaceId: string, invoiceId: string): Promise<CreditAllocationDto[]>;
 

@@ -8,6 +8,7 @@ import type {
   SettlementReview,
   SettlementSummary,
 } from '@crm-studio/shared';
+import { bankAccount } from './payment-mapping.js';
 import { AccountingError } from './accounting-service.js';
 import { AccountingLedgerQueryError } from './accounting-store.js';
 import type { BankStatementService } from './bank-statements.js';
@@ -32,6 +33,8 @@ function indexRows<T>(rows: T[], keys: (row: T) => string[]) {
 type Evidence = Awaited<ReturnType<SettlementStore['evidence']>>;
 function link(report: SettlementReport, evidence: Evidence) {
   const { receipts, duplicates, journals, clearingId } = evidence;
+  const banks = new Set<string>(),
+    clearings = new Set<string>();
   const byTransaction = indexRows(receipts, row => [row.providerTransactionId ?? '']);
   const byReference = indexRows(receipts, row => [row.reference]);
   const postings = indexRows(journals, row => [row.sourceId ?? '']);
@@ -93,13 +96,19 @@ function link(report: SettlementReport, evidence: Evidence) {
         .filter(j =>
           j.lines.some(
             l =>
-              l.accountId === clearingId &&
+              (l.accountId === clearingId || l.channelRole === 'clearing') &&
               (l.transactionCurrency ?? j.currency) === report.currency &&
               (refund ? l.creditMinor : l.debitMinor) > 0 &&
               (l.transactionMinor ?? (refund ? l.creditMinor : l.debitMinor)) === expected,
           ),
         )
-        .map(({ id, voucher }) => ({ id, voucher }));
+        .map(({ id, voucher, lines }) => {
+          const leg = lines.find(l => l.accountId === clearingId || l.channelRole === 'clearing')!;
+          clearings.add(leg.accountId);
+          const bank = leg.settlementBankId ?? evidence.bankId;
+          if (bank) banks.add(bank);
+          return { id, voucher };
+        });
       if (!linked.length) issues.push('No matching posted clearing journal');
       if (linked.length > 1) issues.push('Multiple clearing journals match');
     }
@@ -107,7 +116,7 @@ function link(report: SettlementReport, evidence: Evidence) {
     else customerFeeMinor += customer;
     return { ...line, customerFeeMinor: customer, paymentId: payment?.id ?? null, invoiceId: payment?.invoiceId ?? null, journals: linked, issues };
   });
-  return { lines, customerFeeMinor, merchantFeeMinor: report.feesMinor - customerFeeMinor - unclassifiedFeeMinor, unclassifiedFeeMinor };
+  return { banks, clearings, lines, customerFeeMinor, merchantFeeMinor: report.feesMinor - customerFeeMinor - unclassifiedFeeMinor, unclassifiedFeeMinor };
 }
 
 export class SettlementService {
@@ -155,6 +164,54 @@ export class SettlementService {
     if (!row) throw new AccountingError(404, 'Settlement not found.');
     return this.review(workspace, row.report, row.fingerprint, summary(row));
   }
+  async transfer(workspace: string, id: string, actor: string, token: string) {
+    const review = await this.detail(workspace, id);
+    const transfer = review.transfer;
+    if (!transfer || transfer.token !== token) throw new AccountingError(409, 'Recheck this payout and its linked clearing entries.');
+    return this.store.withLedger(workspace, id, (state, row) => {
+      const prior = state.journals.get(id);
+      if (prior) {
+        if (prior.sourceType !== 'gateway_transfer' || [...state.journals.values()].some(j => j.reversalOfId === id))
+          throw new AccountingError(409, 'Transfer unavailable or reversed.');
+        return { journalId: id };
+      }
+      if (row.fingerprint !== review.fingerprint || row.currency !== state.settings?.currency || !bankAccount(state, transfer.bankId))
+        throw new AccountingError(409, 'Verify payout currency and destination.');
+      if (state.settings.closedThrough && row.date <= state.settings.closedThrough)
+        throw new AccountingError(409, 'The payout date belongs to a closed period.');
+      const clearing = state.accounts.get(transfer.clearingId);
+      if (
+        !clearing ||
+        clearing.archived ||
+        clearing.isGroup ||
+        !(clearing.systemKey === 'clearing' || state.settings.channelMap?.clearingIds.includes(clearing.id))
+      )
+        throw new AccountingError(409, 'Verify the captured clearing account.');
+      const now = new Date().toISOString();
+      state.journals.set(id, {
+        id,
+        requestId: id,
+        workspaceId: workspace,
+        currency: row.currency,
+        status: 'posted',
+        sourceType: 'gateway_transfer',
+        sourceId: id,
+        postingDate: row.date,
+        createdById: actor,
+        postedById: actor,
+        createdAt: now,
+        postedAt: now,
+        reversalOfId: null,
+        voucher: 'SET-' + id.toUpperCase(),
+        memo: row.provider + ' payout · ' + row.payoutId,
+        lines: [
+          { accountId: transfer.bankId, debitMinor: row.netMinor, creditMinor: 0 },
+          { accountId: transfer.clearingId, creditMinor: row.netMinor, debitMinor: 0 },
+        ],
+      });
+      return { journalId: id };
+    });
+  }
   async void(workspace: string, id: string, actor: string, reason: string) {
     return this.store.void(workspace, id, { at: new Date().toISOString(), by: actor, reason });
   }
@@ -165,13 +222,32 @@ export class SettlementService {
     if (report.differenceMinor) issues.push('Calculated net differs from the provider payout.');
     if (report.refundMinor && !report.lines.some(row => row.kind === 'refund')) issues.push('The refund total has no transaction breakdown.');
     if (report.adjustmentMinor) issues.push('Check adjustments against the provider and ledger.');
+    const { banks, clearings, ...links } = link(report, evidence);
+    if (banks.size > 1 || clearings.size > 1) issues.push('This payout spans multiple mapped accounts. Review the transfers separately.');
+    const [bankId] = banks,
+      [clearingId] = clearings;
+    let transfer: SettlementReview['transfer'];
+    if (saved && !saved.voided && bankId && clearingId && report.netMinor > 0 && !issues.length && links.lines.every(l => !l.issues.length)) {
+      const token = createHash('sha256')
+        .update(JSON.stringify([saved.id, fingerprint, bankId, clearingId]))
+        .digest('hex');
+      const state = await this.store.transferState(workspace, saved.id);
+      if (state.settings?.currency === report.currency)
+        transfer = {
+          bankId,
+          clearingId,
+          token,
+          journalId: state.journals.get(saved.id)?.id,
+          reversed: [...state.journals.values()].some(j => j.reversalOfId === saved.id),
+        };
+    }
     const bankLines: SettlementReview['bankLines'] = [];
     const { from, to } = settlementWindow(report.date);
     if (!saved?.voided && report.dateBasis !== 'due' && !report.differenceMinor && report.netMinor) {
       for (const statementId of evidence.statements) {
         try {
           const { statement, lines } = await this.statements.detail(workspace, statementId);
-          if (statement.status !== 'open') continue;
+          if (statement.status !== 'open' || banks.size > 1 || statement.accountId !== (bankId ?? evidence.bankId)) continue;
           for (const line of lines) {
             if (line.date >= from && line.date <= to && line.amountMinor === report.netMinor && line.remainingMinor === report.netMinor && !line.exception)
               bankLines.push({ statementId, lineId: line.id, date: line.date, reference: line.reference });
@@ -183,6 +259,6 @@ export class SettlementService {
       }
     }
     if (bankLines.length > 1) issues.push('More than one bank movement has this amount. Verify the payout reference.');
-    return { ...report, ...link(report, evidence), fingerprint, issues, saved, bankLines };
+    return { ...report, ...links, transfer, fingerprint, issues, saved, bankLines };
   }
 }

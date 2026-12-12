@@ -1,3 +1,4 @@
+import { validPaymentBank } from './payment-mapping.js';
 import { taxPolicies } from '@crm-studio/db';
 import { DrizzleFinanceStore, type FinanceStore } from '@crm-studio/db';
 import { governedDiscount, authorizeDocument, checkPublicPricing, checkOccurrence, PendingOccurrence } from './finance-approvals.js';
@@ -2473,6 +2474,7 @@ export class DrizzleBillingStore implements BillingStore {
           creditNoteId: rf.creditNoteId,
           amountMinor: rf.amountMinor,
           refundDate: rf.refundDate,
+          bankAccountId: rf.bankAccountId ?? null,
           paymentMode: rf.paymentMode,
           reference: rf.reference,
           notes: rf.notes,
@@ -2560,6 +2562,7 @@ export class DrizzleBillingStore implements BillingStore {
           customerId: customer.id,
           sourceInvoiceId: input.sourceInvoiceId ?? null,
           fundingAccount: input.fundingAccount,
+          fundingOfflineMethodId: input.overpayment?.input.offlineMethodId,
           creditNoteNumber,
           publicToken: generateOpaqueToken(24),
           status: input.status ?? 'open',
@@ -2822,8 +2825,10 @@ export class DrizzleBillingStore implements BillingStore {
     workspaceId: string,
     creditNoteId: string,
     actorId: string | null,
-    input: { amountMinor: number; refundDate?: string; paymentMode: string; reference?: string; notes?: string },
+    input: { amountMinor: number; refundDate?: string; bankAccountId?: string | null; paymentMode: string; reference?: string; notes?: string },
   ): Promise<{ creditNote: CreditNoteDto; refund: CreditRefundDto }> {
+    if (!(await validPaymentBank(this.db, workspaceId, input.bankAccountId, input.paymentMode)))
+      throw new BillingError(400, 'INVALID_BANK', 'Choose a mapped bank for bank transfers.');
     const cn = await this.getCreditNote(workspaceId, creditNoteId);
     if (!cn) throw new BillingError(404, 'CREDIT_NOTE_NOT_FOUND', 'Credit note not found');
     if (cn.liveTax) throw new BillingError(409, 'TAX_CREDIT_SOURCE', 'Apply this tax credit to its original invoice.');
@@ -2876,6 +2881,7 @@ export class DrizzleBillingStore implements BillingStore {
           creditNoteId: cn.id,
           amountMinor: input.amountMinor,
           refundDate: input.refundDate || todayIso(),
+          bankAccountId: input.bankAccountId ?? null,
           paymentMode: input.paymentMode,
           reference: input.reference ?? '',
           notes: input.notes ?? '',
@@ -2907,6 +2913,7 @@ export class DrizzleBillingStore implements BillingStore {
         creditNoteId,
         amountMinor: refundRow.amountMinor,
         refundDate: refundRow.refundDate,
+        bankAccountId: refundRow.bankAccountId ?? null,
         paymentMode: refundRow.paymentMode,
         reference: refundRow.reference,
         notes: refundRow.notes,

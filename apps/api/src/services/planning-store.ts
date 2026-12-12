@@ -35,6 +35,7 @@ export type CashSources = {
   base?: string;
   pending: number;
   opening: number;
+  openingAccounts?: { id: string; name: string; balanceMinor: number }[];
   invoices: Pick<InvoiceDto, 'id' | 'invoiceNumber' | 'dueDate' | 'balanceDueMinor' | 'totalMinor' | 'amountPaidMinor' | 'paymentSchedule' | 'liveTax'>[];
   bills: Pick<ExpenseDto, 'id' | 'reference' | 'title' | 'dueOn' | 'vendorPayments' | 'amountMinor'>[];
 };
@@ -104,16 +105,25 @@ export class MemoryPlanningStore implements PlanningStore {
   }
   async cash(ws: string, currency: string, today: string): Promise<CashSources> {
     const [state, docs, costs] = await Promise.all([this.ledger.read(ws), this.billing.listInvoices(ws), this.crm.listExpenses(ws)]);
+    const balances = new Map(
+      [...state.accounts.values()]
+        .filter(a => a.systemKey === 'cash' || a.systemKey === 'bank' || state.settings?.channelMap?.bankIds.includes(a.id))
+        .map(a => [a.id, { id: a.id, name: a.number + ' · ' + a.name, balanceMinor: 0 }]),
+    );
     let opening = 0;
     for (const j of state.journals.values())
       if (j.status === 'posted' && j.postingDate <= today)
         for (const line of j.lines) {
-          if (['cash', 'bank'].includes(state.accounts.get(line.accountId)?.systemKey ?? ''))
+          const account = balances.get(line.accountId);
+          if (account) {
+            account.balanceMinor = planningSum(account.balanceMinor, line.debitMinor, -line.creditMinor);
             opening = planningSum(opening, line.debitMinor, -line.creditMinor);
+          }
         }
     return {
       base: state.settings?.currency,
       opening,
+      openingAccounts: [...balances.values()].sort((a, b) => a.name.localeCompare(b.name)),
       pending: [...state.events.values()].filter(e => !e.processedAt && e.postingDate <= today).length,
       invoices: docs.filter(i => i.currency === currency && openStatuses.includes(i.status) && i.balanceDueMinor > 0),
       bills: costs.filter(e => e.currency === currency && e.status === 'approved' && e.paymentMode === 'accounts_payable'),
@@ -217,12 +227,23 @@ export class DrizzlePlanningStore implements PlanningStore {
         .select({ id: e.id, reference: e.reference, title: e.title, dueOn: e.dueOn, vendorPayments: e.vendorPayments, amountMinor: e.amountMinor })
         .from(e)
         .where(and(eq(e.workspaceId, ws), eq(e.currency, currency), eq(e.status, 'approved'), eq(e.paymentMode, 'accounts_payable')));
-      const [balance] = await db.execute<{ amount: string }>(sql`
- select coalesce(sum((line->>'debitMinor')::bigint-(line->>'creditMinor')::bigint),0)::text as amount
- from accounting_journals j cross join lateral jsonb_array_elements(j.lines) line
- join accounting_accounts a on a.id=(line->>'accountId')::uuid and a.workspace_id=j.workspace_id
- where j.workspace_id=${ws}::uuid and j.status='posted' and j.posting_date<=${today}::date and a.system_key in ('cash','bank')`);
-      return { ...(await ledgerInfo(db, ws, today)), opening: planningSum(Number(balance?.amount ?? 0)), invoices: docs, bills };
+      const rows = await db.execute<{ id: string; name: string; amount: string }>(sql`
+      with balances as (
+        select (line->>'accountId')::uuid as id,sum((line->>'debitMinor')::bigint-(line->>'creditMinor')::bigint) as amount
+        from accounting_journals j cross join lateral jsonb_array_elements(j.lines) line
+        where j.workspace_id=${ws}::uuid and j.status='posted' and j.posting_date<=${today}::date group by 1
+      )
+      select a.id,a.number||' · '||a.name as name,coalesce(b.amount,0)::text as amount
+      from accounting_accounts a left join balances b on b.id=a.id join accounting_settings s on s.workspace_id=a.workspace_id
+      where a.workspace_id=${ws}::uuid and (a.system_key in ('cash','bank') or (s.channel_map->'bankIds') ? a.id::text) order by a.number`);
+      const openingAccounts = rows.map(({ id, name, amount }) => ({ id, name, balanceMinor: planningSum(Number(amount)) }));
+      return {
+        ...(await ledgerInfo(db, ws, today)),
+        openingAccounts,
+        opening: openingAccounts.reduce((v, r) => planningSum(v, r.balanceMinor), 0),
+        invoices: docs,
+        bills,
+      };
     }, readOnly);
   }
 }

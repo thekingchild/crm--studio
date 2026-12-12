@@ -518,8 +518,13 @@ export function useBillingMutations() {
       onError,
     }),
     refundCreditNote: useMutation({
-      mutationFn: ({ id, body }: { id: string; body: { amountMinor: number; paymentMode: string; reference?: string; notes?: string } }) =>
-        apiFetch(`/api/v1/credit-notes/${id}/refund`, { method: 'POST', body: JSON.stringify(body) }),
+      mutationFn: ({
+        id,
+        body,
+      }: {
+        id: string;
+        body: { amountMinor: number; paymentMode: string; bankAccountId?: string | null; reference?: string; notes?: string };
+      }) => apiFetch(`/api/v1/credit-notes/${id}/refund`, { method: 'POST', body: JSON.stringify(body) }),
       onSuccess: () => {
         invalidateAll();
         toast('Credit refund recorded');

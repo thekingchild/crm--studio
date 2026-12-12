@@ -1,3 +1,4 @@
+import { BankField } from '../payments/PaymentMapping.js';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Download, Edit3, FileCheck2, FileSpreadsheet, Paperclip, Plus, Receipt, Repeat, Send, Trash2, Upload, X, XCircle } from 'lucide-react';
 import { useMemo, useRef, useState, type FormEvent } from 'react';
@@ -44,6 +45,7 @@ interface ExpenseFormState {
   taxInclusive: boolean;
   expenseDate: string;
   dueOn: string;
+  bankAccountId: string;
   paymentMode: string;
   reference: string;
   status: ExpenseStatus;
@@ -69,6 +71,7 @@ function makeEmptyForm(defaultCurrency: string): ExpenseFormState {
     taxInclusive: false,
     expenseDate: todayIsoLocal(),
     dueOn: '',
+    bankAccountId: '',
     paymentMode: 'bank_transfer',
     reference: '',
     status: 'submitted',
@@ -103,7 +106,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
 
   // Create / Edit modal state
   const [showForm, setShowForm] = useState(false);
-  const [vendorPayment, setVendorPayment] = useState<{ expense: ExpenseDto; requestId: string; postingDate: string } | null>(null);
+  const [vendorPayment, setVendorPayment] = useState<{ method?: string; expense: ExpenseDto; requestId: string; postingDate: string } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<ExpenseFormState>(() => makeEmptyForm(defaultCurrency));
   const [pendingReceiptFile, setPendingReceiptFile] = useState<File | null>(null);
@@ -224,6 +227,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
         taxRateBps: Math.round((Number(form.taxRatePct) || 0) * 100),
         taxInclusive: form.taxInclusive,
         expenseDate: form.expenseDate,
+        bankAccountId: form.paymentMode === 'bank_transfer' ? form.bankAccountId || null : null,
         paymentMode: form.paymentMode,
         dueOn: form.paymentMode === 'accounts_payable' ? form.dueOn : null,
         reference: form.reference.trim(),
@@ -287,6 +291,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
 
   const vendorPaymentMutation = useMutation({
     mutationFn: (input: {
+      bankAccountId?: string | null;
       settlementRateMicros?: number;
       expenseId: string;
       requestId: string;
@@ -367,6 +372,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
       taxRatePct: ((e.taxRateBps ?? 0) / 100).toString(),
       taxInclusive: Boolean(e.taxInclusive),
       expenseDate: e.expenseDate,
+      bankAccountId: e.bankAccountId ?? '',
       paymentMode: e.paymentMode || 'bank_transfer',
       dueOn: e.dueOn ?? '',
       reference: e.reference ?? '',
@@ -698,6 +704,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                 ))}
               </select>
             </div>
+            {form.paymentMode === 'bank_transfer' && <BankField value={form.bankAccountId} onChange={id => setForm(p => ({ ...p, bankAccountId: id }))} />}
             {form.paymentMode === 'accounts_payable' && (
               <label className="field">
                 <span className="label">Supplier payment due</span>
@@ -1170,6 +1177,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                 requestId: vendorPayment.requestId,
                 postingDate: vendorPayment.postingDate,
                 amountMinor: Number(form.get('amount')),
+                bankAccountId: form.get('method') === 'bank_transfer' ? String(form.get('bankAccountId') ?? '') || null : null,
                 method: String(form.get('method')),
                 reference: String(form.get('reference')),
               });
@@ -1207,9 +1215,15 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                   onChange={postingDate => setVendorPayment({ ...vendorPayment, postingDate })}
                 />
               </label>
+              {vendorPayment.method !== 'cash' && <BankField />}
               <label className="field">
                 <span className="label">Payment method</span>
-                <select name="method" className="input">
+                <select
+                  name="method"
+                  className="input"
+                  value={vendorPayment.method ?? 'bank_transfer'}
+                  onChange={e => setVendorPayment({ ...vendorPayment, method: e.target.value })}
+                >
                   <option value="bank_transfer">Bank transfer</option>
                   <option value="cash">Cash</option>
                 </select>

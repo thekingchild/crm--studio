@@ -1,3 +1,4 @@
+import { BankField } from '../payments/PaymentMapping.js';
 import { TaxInvoiceButton, TaxDocument } from './LiveTaxInvoice.js';
 import {
   AlertTriangle,
@@ -235,6 +236,7 @@ export function InvoicesPage({
   const allocationTarget = allInvoices.find(i => i.id === allocInvoiceId);
   const [allocAmountMajor, setAllocAmountMajor] = useState('');
   const [refundAmountMajor, setRefundAmountMajor] = useState('');
+  const [refundBank, setRefundBank] = useState('');
   const [refundMode, setRefundMode] = useState('bank_transfer');
   const [refundRef, setRefundRef] = useState('');
 
@@ -595,7 +597,15 @@ export function InvoicesPage({
     const amt = statementMinor(refundAmountMajor, refundModalCredit.currency) ?? 0;
     if (amt <= 0) return;
     mut.refundCreditNote.mutate(
-      { id: refundModalCredit.id, body: { amountMinor: amt, paymentMode: refundMode, reference: refundRef.trim() } },
+      {
+        id: refundModalCredit.id,
+        body: {
+          amountMinor: amt,
+          paymentMode: refundMode,
+          bankAccountId: refundMode === 'bank_transfer' ? refundBank || null : null,
+          reference: refundRef.trim(),
+        },
+      },
       { onSuccess: () => setRefundModalCredit(null) },
     );
   }
@@ -1476,6 +1486,7 @@ export function InvoicesPage({
                                     onClick={() => {
                                       setRefundAmountMajor(String((cn.remainingMinor / 100).toFixed(2)));
                                       setRefundRef('');
+                                      setRefundBank('');
                                       setRefundModalCredit(cn);
                                     }}
                                   >
@@ -2659,6 +2670,7 @@ export function InvoicesPage({
                   required
                 />
               </div>
+              {refundMode === 'bank_transfer' && <BankField value={refundBank} onChange={setRefundBank} />}
               <div className="field">
                 <label className="label">Payment Mode</label>
                 <select className="input" value={refundMode} onChange={e => setRefundMode(e.target.value)}>

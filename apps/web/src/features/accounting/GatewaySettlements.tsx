@@ -1,3 +1,4 @@
+import { useAuth } from '../auth/AuthContext.js';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -23,6 +24,26 @@ function Breakdown({ review, go }: { review: SettlementReview; go: Navigate }) {
   const money = (n: number) => formatMoney(n, review.currency);
   const pending = review.lines.filter(row => row.issues.length);
   const saved = review.saved;
+  const { can } = useAuth();
+  const transfer = review.transfer;
+  const [confirm, setConfirm] = useState('');
+  const chart = useQuery({
+    queryKey: ['accounting', 'payment-accounts'],
+    queryFn: () => apiFetch<{ accounts: { id: string; number: string; name: string }[] }>('/api/v1/accounting/accounts'),
+    enabled: !!transfer,
+  });
+  const label = (id: string) => {
+    const a = chart.data?.accounts.find(a => a.id === id);
+    return a ? a.number + ' · ' + a.name : '…';
+  };
+  const post = useMutation({
+    mutationFn: (token: string) => apiFetch(endpoint + '/' + saved!.id + '/transfer', { method: 'POST', body: JSON.stringify({ token }) }),
+    onSuccess: async () => {
+      setConfirm('');
+      await client.invalidateQueries({ queryKey: ['accounting'] });
+    },
+  });
+
   const amounts: [string, number][] = [
     ['Gross charged', review.grossMinor],
     ['Customer fees', -review.customerFeeMinor],
@@ -123,6 +144,38 @@ function Breakdown({ review, go }: { review: SettlementReview; go: Navigate }) {
       )}
       {saved && !saved.voided && (
         <>
+          {transfer && (
+            <section className="panel col" style={{ padding: 14, gap: 10 }}>
+              <h3>Settlement transfer · {money(review.netMinor)}</h3>
+              <p>
+                Debit {label(transfer.bankId)} · Credit {label(transfer.clearingId)}
+              </p>
+              {transfer.journalId ? (
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => go('accounting', { tab: 'settlements', settlement: saved.id, journal: transfer.journalId! })}
+                >
+                  {transfer.reversed ? 'View reversed transfer' : 'View transfer journal'}
+                </button>
+              ) : (
+                can('accounting:post') &&
+                chart.data && (
+                  <>
+                    <label>
+                      <input type="checkbox" checked={confirm === transfer.token} onChange={e => setConfirm(e.target.checked ? transfer.token : '')} /> I
+                      verified the payout and checked that no manual transfer already exists.
+                    </label>
+                    <div>
+                      <button className="btn btn-primary" disabled={confirm !== transfer.token || post.isPending} onClick={() => post.mutate(confirm)}>
+                        Post settlement transfer
+                      </button>
+                    </div>
+                  </>
+                )
+              )}
+              {post.error && <p role="alert">{post.error.message}</p>}
+            </section>
+          )}
           <h3>Bank reconciliation</h3>
           <p>
             {review.dateBasis === 'due'

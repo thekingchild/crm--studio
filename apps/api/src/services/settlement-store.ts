@@ -16,7 +16,7 @@ import {
   type DbClient,
 } from '@crm-studio/db';
 import type { SettlementReport, SettlementSummary, SettlementTotal } from '@crm-studio/shared';
-import type { AccountingStore } from './accounting-store.js';
+import { DrizzleAccountingStore, type AccountingState, type AccountingStore } from './accounting-store.js';
 import type { PaymentRepository, StoredPayment } from './payment-repo.js';
 import { AccountingError } from './accounting-service.js';
 
@@ -28,6 +28,7 @@ type LinkedPayment = Pick<
 type Evidence = {
   receipts: LinkedPayment[];
   clearingId: string | undefined;
+  bankId: string | undefined;
   journals: Pick<typeof accountingJournals.$inferSelect, 'id' | 'voucher' | 'sourceId' | 'currency' | 'lines'>[];
   duplicates: Set<string>;
   statements: string[];
@@ -56,6 +57,8 @@ function totals(groups: Group[]): SettlementTotal[] {
     .sort((a, b) => a.provider.localeCompare(b.provider) || a.currency.localeCompare(b.currency));
 }
 export interface SettlementStore {
+  transferState(workspace: string, id: string): Promise<AccountingState>;
+  withLedger<T>(workspace: string, id: string, work: (state: AccountingState, row: SettlementRecord) => T): Promise<T>;
   totals(workspace: string): Promise<SettlementTotal[]>;
   list(workspace: string, page: number): Promise<SettlementSummary[]>;
   find(workspace: string, id: string): Promise<SettlementRecord | undefined>;
@@ -83,6 +86,20 @@ export class MemorySettlementStore implements SettlementStore {
     private payments: PaymentRepository,
     private accounts: AccountingStore,
   ) {}
+  withLedger<T>(workspace: string, id: string, work: (state: AccountingState, row: SettlementRecord) => T) {
+    return this.accounts.change(
+      workspace,
+      state => {
+        const row = this.rows.get(id);
+        if (!row || row.workspaceId !== workspace || row.voided) throw new AccountingError(409, 'Report unavailable or already voided.');
+        return work(state, row);
+      },
+      { journalId: id, includeReversal: true },
+    );
+  }
+  transferState(workspace: string, id: string) {
+    return this.accounts.read(workspace, { journalId: id, includeReversal: true });
+  }
   private scoped(workspace: string) {
     return [...this.rows.values()].filter(r => r.workspaceId === workspace);
   }
@@ -124,9 +141,10 @@ export class MemorySettlementStore implements SettlementStore {
     return row;
   }
   async void(workspace: string, id: string, voided: NonNullable<SettlementSummary['voided']>) {
-    const row = this.rows.get(id);
-    if (!row || row.workspaceId !== workspace || row.voided) throw new AccountingError(409, 'Report unavailable or already voided.');
-    this.rows.set(id, { ...row, voided });
+    await this.withLedger(workspace, id, (state, row) => {
+      assertVoidable(state, id);
+      this.rows.set(id, { ...row, voided });
+    });
   }
   async evidence(workspace: string, report: SettlementReport, keys: string[]) {
     const state = await this.accounts.read(workspace);
@@ -134,6 +152,7 @@ export class MemorySettlementStore implements SettlementStore {
     const other = this.scoped(workspace).filter(r => !r.voided && r.provider === report.provider && r.payoutId !== report.payoutId);
     const wanted = new Set(keys);
     return {
+      bankId: [...state.accounts.values()].find(a => a.systemKey === 'bank')?.id,
       clearingId: [...state.accounts.values()].find(a => a.systemKey === 'clearing')?.id,
       receipts: await this.payments.listPayments(workspace, { provider: report.provider }),
       journals: [...state.journals.values()].filter(j => j.status === 'posted' && j.sourceType === 'payment'),
@@ -144,9 +163,33 @@ export class MemorySettlementStore implements SettlementStore {
     };
   }
 }
+function assertVoidable(state: AccountingState, id: string) {
+  if (state.journals.has(id) && ![...state.journals.values()].some(j => j.reversalOfId === id))
+    throw new AccountingError(409, 'Reverse the posted settlement transfer before voiding this payout.');
+}
 const inWorkspace = (workspace: string) => eq(table.workspaceId, workspace);
 export class DrizzleSettlementStore implements SettlementStore {
   constructor(private db: DbClient) {}
+  transferState(workspace: string, id: string) {
+    return new DrizzleAccountingStore(this.db).read(workspace, { journalId: id, includeReversal: true });
+  }
+  private async locked<T>(workspace: string, id: string, work: (tx: DbClient, row: SettlementRecord) => Promise<T>) {
+    return this.db.transaction(async tx => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'accounting:' + workspace},0))`);
+      const [row] = await tx
+        .select()
+        .from(table)
+        .where(and(inWorkspace(workspace), eq(table.id, id), isNull(table.voided)))
+        .for('update');
+      if (!row) throw new AccountingError(409, 'Report unavailable or already voided.');
+      return work(tx, row);
+    });
+  }
+  withLedger<T>(workspace: string, id: string, work: (state: AccountingState, row: SettlementRecord) => T) {
+    return this.locked(workspace, id, (tx, row) =>
+      new DrizzleAccountingStore(tx).change(workspace, state => work(state, row), { journalId: id, includeReversal: true }),
+    );
+  }
   async totals(workspace: string) {
     const { provider, currency, report } = table;
     const sum = (field: (typeof amounts)[number]) => sql<string>`sum((${report}->>${field})::bigint)::text`;
@@ -206,12 +249,13 @@ export class DrizzleSettlementStore implements SettlementStore {
     return saved;
   }
   async void(workspace: string, id: string, voided: NonNullable<SettlementSummary['voided']>) {
-    const [changed] = await this.db
-      .update(table)
-      .set({ voided })
-      .where(and(inWorkspace(workspace), eq(table.id, id), isNull(table.voided)))
-      .returning({ id: table.id });
-    if (!changed) throw new AccountingError(409, 'Report unavailable or already voided.');
+    await this.locked(workspace, id, async tx => {
+      await new DrizzleAccountingStore(tx).change(workspace, state => assertVoidable(state, id), { journalId: id, includeReversal: true });
+      await tx
+        .update(table)
+        .set({ voided })
+        .where(and(inWorkspace(workspace), eq(table.id, id)));
+    });
   }
   async evidence(workspace: string, report: SettlementReport, keys: string[]) {
     const { from, to } = settlementWindow(report.date);
@@ -234,10 +278,9 @@ export class DrizzleSettlementStore implements SettlementStore {
       );
     const [clearing, journals, duplicates, statements] = await Promise.all([
       this.db
-        .select({ id: accountingAccounts.id })
+        .select({ id: accountingAccounts.id, key: accountingAccounts.systemKey })
         .from(accountingAccounts)
-        .where(and(eq(accountingAccounts.workspaceId, workspace), eq(accountingAccounts.systemKey, 'clearing')))
-        .limit(1),
+        .where(and(eq(accountingAccounts.workspaceId, workspace), inArray(accountingAccounts.systemKey, ['clearing', 'bank']))),
       this.db
         .select({ id: j.id, sourceId: j.sourceId, voucher: j.voucher, lines: j.lines, currency: j.currency })
         .from(j)
@@ -262,6 +305,13 @@ export class DrizzleSettlementStore implements SettlementStore {
         .from(b)
         .where(and(eq(b.workspaceId, workspace), eq(b.status, 'open'), eq(b.currency, report.currency), lte(b.from, to), gte(b.to, from))),
     ]);
-    return { clearingId: clearing[0]?.id, receipts, journals, duplicates: new Set(duplicates.map(row => row.key)), statements: statements.map(row => row.id) };
+    return {
+      bankId: clearing.find(a => a.key === 'bank')?.id,
+      clearingId: clearing.find(a => a.key === 'clearing')?.id,
+      receipts,
+      journals,
+      duplicates: new Set(duplicates.map(row => row.key)),
+      statements: statements.map(row => row.id),
+    };
   }
 }

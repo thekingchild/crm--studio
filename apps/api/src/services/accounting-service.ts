@@ -1,3 +1,8 @@
+import { mappedRole, type PaymentRoutes } from '@crm-studio/shared';
+import { routing, setRouting, bankAccount } from './payment-mapping.js';
+import type { PaymentRepository } from './payment-repo.js';
+import { assetRegister, linkedAcquisition, mappedAssetAccount, previewAsset, recordAsset } from './fixed-assets.js';
+import type { AssetCommand, AssetPost, AssetPreview } from '@crm-studio/shared';
 import { FxError, fxAccount, translateEvent, previewFx, revaluationPair } from './foreign-exchange.js';
 import { randomUUID } from 'node:crypto';
 import { periodStatus } from './period-close.js';
@@ -86,7 +91,7 @@ function totals(lines: readonly AccountingLineDto[]) {
 
 function initialize(state: AccountingState, workspaceId: string, currency: string) {
   if (state.settings) return state.settings;
-  state.settings = { workspaceId, currency, closedThrough: null, statementPresets: [] };
+  state.settings = { workspaceId, currency, closedThrough: null, channelMap: null, statementPresets: [] };
   const ids = new Map<string, string>();
   const groups = new Set(starterChart.map(row => row[3]));
   for (const [number, name, accountClass, parent, systemKey] of starterChart) {
@@ -178,6 +183,7 @@ export class AccountingService {
     private readonly store: AccountingStore,
     private readonly billing?: Pick<BillingStore, 'listInvoices'>,
     private readonly crm?: Pick<CrmStore, 'listExpenses'>,
+    private readonly channels?: Pick<PaymentRepository, 'listOfflineMethods'>,
   ) {}
 
   private async snapshot(workspace: AccountingWorkspace, mode: AccountingLoad = 'full') {
@@ -226,12 +232,19 @@ export class AccountingService {
     let baseBalance = 0;
     for (const { effect, amount, value: converted } of legs) {
       originalBalance += BigInt(amount);
-      const accountId = effect.account.startsWith('tax:') ? effect.account.slice(4) : mappings.get(effect.account);
+      const accountId = effect.ledgerId ?? (effect.account.startsWith('tax:') ? effect.account.slice(4) : mappings.get(effect.account));
+      if (
+        effect.ledgerId &&
+        mappedRole(state.settings?.channelMap, effect.ledgerId) !== effect.account &&
+        state.accounts.get(effect.ledgerId)?.systemKey !== effect.account
+      )
+        throw new AccountingError(409, 'The captured payment account does not match its ledger role.');
       if (!accountId) throw new AccountingError(409, `Missing posting account for ${effect.account}`);
       if (!converted) continue;
       baseBalance = add(baseBalance, converted);
       lines.push({
         accountId,
+        ...(effect.account === 'clearing' ? { channelRole: 'clearing' as const, settlementBankId: effect.settlementBankId ?? mappings.get('bank') } : {}),
         debitMinor: Math.max(0, converted),
         creditMinor: Math.max(0, -converted),
         ...(event.currency === currency ? {} : { transactionCurrency: event.currency, transactionMinor: Math.abs(amount) }),
@@ -286,6 +299,61 @@ export class AccountingService {
         voucher,
         error,
       }));
+  }
+
+  async paymentMapping(ws: AccountingWorkspace) {
+    const state = await this.snapshot(ws, 'configuration');
+    const map = state.settings!.channelMap;
+    return { routes: routing(state), revision: map?.revision ?? 0, reason: map?.reason, updatedAt: map?.updatedAt };
+  }
+  async paymentBanks(ws: AccountingWorkspace) {
+    const state = await this.snapshot(ws, 'configuration');
+    const defaultId = routing(state).bankId;
+    return { defaultId, banks: [...state.accounts.values()].filter(a => bankAccount(state, a.id)).map(({ id, number, name }) => ({ id, number, name })) };
+  }
+  async updatePaymentMapping(ws: AccountingWorkspace, input: { revision: number; routes: PaymentRoutes; reason: string }, actor: string) {
+    const methods = (await this.channels?.listOfflineMethods(ws.id)) ?? [];
+    return this.store.change(
+      ws.id,
+      state => {
+        initialize(state, ws.id, ws.defaultCurrency);
+        return setRouting(state, input, methods, actor, mappedAssetAccount);
+      },
+      'accountUsage',
+    );
+  }
+  async fixedAssets(ws: AccountingWorkspace) {
+    return assetRegister(await this.snapshot(ws, 'assets'));
+  }
+
+  private validateAsset(state: AccountingState, command: AssetCommand, preview: AssetPreview) {
+    if (command.action === 'acquire') assertOpen(state, command.acquiredOn);
+    if (command.action === 'reverse' && !preview.entries.length) {
+      const first = state.assetEvents?.find(e => e.assetId === command.assetId && e.revision === 1);
+      if (first?.command.action === 'acquire') assertOpen(state, first.command.acquiredOn);
+    }
+    for (const entry of preview.entries) {
+      assertOpen(state, entry.postingDate);
+      validateLines(state, entry.lines, state.settings!.currency, entry.kind === 'reversal');
+    }
+  }
+
+  async previewAsset(ws: AccountingWorkspace, input: AssetCommand) {
+    const state = await this.snapshot(ws, 'assets');
+    const preview = previewAsset(state, input);
+    this.validateAsset(state, input, preview);
+    return preview;
+  }
+
+  postAsset(ws: AccountingWorkspace, user: { id: string; name: string }, input: AssetPost) {
+    return this.store.change(
+      ws.id,
+      state => {
+        initialize(state, ws.id, ws.defaultCurrency);
+        return recordAsset(state, user, input, preview => this.validateAsset(state, input.command, preview));
+      },
+      'assets',
+    );
   }
 
   async fxPreview(ws: AccountingWorkspace, input: FxQuery) {
@@ -371,9 +439,10 @@ export class AccountingService {
     }
     const accounts = [...state.accounts.values()].sort((a, b) => a.number.localeCompare(b.number, undefined, { numeric: true }));
     return {
-      accounts: accounts.map(row =>
-        accountDto(row, balances.get(row.id) ?? 0, row.currency && row.currency !== currency ? (nativeBalances.get(row.id) ?? 0) : null),
-      ),
+      accounts: accounts.map(row => ({
+        ...accountDto(row, balances.get(row.id) ?? 0, row.currency && row.currency !== currency ? (nativeBalances.get(row.id) ?? 0) : null),
+        channelRole: mappedRole(state.settings?.channelMap, row.id),
+      })),
       currency,
       closedThrough: state.settings!.closedThrough,
     };
@@ -397,6 +466,20 @@ export class AccountingService {
           throw new AccountingError(409, 'Account number already exists');
         if (input.isGroup && input.currency) throw new AccountingError(400, 'Group accounts use the workspace currency');
         if (existing) {
+          if (
+            mappedAssetAccount(state, existing.id) &&
+            (input.archived || input.isGroup || input.accountClass !== existing.accountClass || input.currency !== existing.currency)
+          )
+            throw new AccountingError(409, 'Keep the posting accounts used by the asset register active.');
+          if (
+            mappedRole(state.settings?.channelMap, existing.id) &&
+            (input.archived ||
+              input.isGroup ||
+              input.currency !== existing.currency ||
+              input.accountClass !== existing.accountClass ||
+              existing.parentId !== input.parentId)
+          )
+            throw new AccountingError(409, 'Preserve the account used by payment mappings.');
           const hasChildren = [...state.accounts.values()].some(row => row.parentId === id);
           if (existing.parentId !== input.parentId) {
             const subtree = postingAccounts(state, existing.id);
@@ -441,6 +524,8 @@ export class AccountingService {
         const account = state.accounts.get(id);
         if (!account) throw new AccountingError(404, 'Account not found');
         if (
+          mappedRole(state.settings?.channelMap, id) ||
+          mappedAssetAccount(state, id) ||
           account.systemKey ||
           [...state.accounts.values()].some(row => row.parentId === id) ||
           (state.accountUsage?.has(id) ?? [...state.journals.values()].some(row => row.lines.some(line => line.accountId === id)))
@@ -546,7 +631,8 @@ export class AccountingService {
       state => {
         const original = state.journals.get(id);
         if (!original || original.status !== 'posted') throw new AccountingError(404, 'Posted journal not found');
-        if (original.sourceType !== 'journal' || original.reversalOfId)
+        if (linkedAcquisition(state, id)) throw new AccountingError(409, 'Reverse the registration in Fixed assets before reversing this purchase.');
+        if (!['journal', 'gateway_transfer'].includes(original.sourceType) || original.reversalOfId)
           throw new AccountingError(409, 'Reverse this entry through its originating transaction');
         const existing = [...state.journals.values()].find(row => row.reversalOfId === id);
         if (existing) {
@@ -640,6 +726,23 @@ export class AccountingService {
       if (error instanceof AccountingPeriodPendingError) throw new AccountingError(409, 'Post pending source transactions before closing this period');
       throw error;
     }
+  }
+
+  async paymentPostings(workspace: AccountingWorkspace, id: string) {
+    const entries = await this.sourceJournals(workspace, 'payment', id);
+    const { accounts } = await this.store.read(workspace.id, 'configuration');
+    return entries
+      .filter(j => j.status === 'posted')
+      .map(({ id, voucher, currency, postingDate, lines }) => ({
+        id,
+        voucher,
+        currency,
+        postingDate,
+        lines: lines.map(({ accountId, debitMinor, creditMinor }) => {
+          const account = accounts.get(accountId);
+          return { account: account ? account.number + ' · ' + account.name : accountId, debitMinor, creditMinor };
+        }),
+      }));
   }
 
   async sourceJournals(workspace: AccountingWorkspace, sourceType: string, sourceId: string) {
@@ -777,6 +880,8 @@ export class AccountingService {
         if (!member?.isGroup && member?.systemKey !== 'clearing') cashAccounts.add(id);
       }
     }
+    for (const id of state.settings?.channelMap?.bankIds ?? []) cashAccounts.add(id);
+    for (const id of state.settings?.channelMap?.clearingIds ?? []) cashAccounts.delete(id);
     let cashOpening = 0;
     let cashClosing = 0;
     for (const id of cashAccounts) {

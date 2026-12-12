@@ -286,10 +286,14 @@ export function createPaymentRoutes(
   });
 
   router.delete('/payments/offline-methods/:id', requirePermission('workspace:manage'), async c => {
-    const { workspace } = c.get('auth');
-    const ok = await paymentService.deleteOfflineMethod(workspace.id, c.req.param('id'));
-    if (!ok) return c.json({ error: 'Offline payment method not found' }, 404);
-    return c.json({ ok: true });
+    try {
+      const { workspace } = c.get('auth');
+      const ok = await paymentService.deleteOfflineMethod(workspace.id, c.req.param('id'));
+      if (!ok) return c.json({ error: 'Offline payment method not found' }, 404);
+      return c.json({ ok: true });
+    } catch (err) {
+      return handlePaymentError(c, err);
+    }
   });
 
   // --- Immutable Payments Ledger ---

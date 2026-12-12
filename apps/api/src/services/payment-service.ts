@@ -194,6 +194,7 @@ export class PaymentService {
     private readonly pdfService?: PdfService,
     storageService?: StorageService,
     private readonly runPaymentBatch?: PaymentBatchTransaction,
+    private readonly isMappedChannel?: (workspace: string, id: string) => Promise<boolean>,
   ) {
     this.storage = storageService ?? createStorageService(env);
     this.billingStore.setOfflineMethodsProvider((workspaceId, currency) => this.repo.listOfflineMethods(workspaceId, { currency, activeOnly: true }));
@@ -431,6 +432,12 @@ export class PaymentService {
 
   // --- 4.4 Offline Payment Methods / Bank Accounts ---
 
+  private async checkOfflineChannel(workspaceId: string, currency: string, method: string, id?: string | null) {
+    if (!id) return;
+    const channel = await this.repo.getOfflineMethod(workspaceId, id);
+    if (!channel?.isActive || channel.currency !== currency || channel.methodType !== method)
+      throw new PaymentError(400, 'INVALID_CHANNEL', 'Choose an active channel matching the payment method and currency.');
+  }
   async listOfflineMethods(workspaceId: string, opts?: { currency?: string; activeOnly?: boolean }): Promise<OfflinePaymentMethodDto[]> {
     return this.repo.listOfflineMethods(workspaceId, opts);
   }
@@ -443,10 +450,17 @@ export class PaymentService {
   }
 
   async updateOfflineMethod(workspaceId: string, id: string, patch: Partial<CreateOfflineMethodInput>): Promise<OfflinePaymentMethodDto | null> {
+    if (await this.isMappedChannel?.(workspaceId, id)) {
+      const current = await this.repo.getOfflineMethod(workspaceId, id);
+      if (current && ((patch.currency && patch.currency !== current.currency) || (patch.methodType && patch.methodType !== current.methodType)))
+        throw new PaymentError(409, 'MAPPED_CHANNEL', 'Reset this channel to the default bank in Account mapping before changing its currency or type.');
+    }
     return this.repo.updateOfflineMethod(workspaceId, id, patch);
   }
 
   async deleteOfflineMethod(workspaceId: string, id: string): Promise<boolean> {
+    if (await this.isMappedChannel?.(workspaceId, id))
+      throw new PaymentError(409, 'MAPPED_CHANNEL', 'Reset this channel to the default bank in Account mapping before deleting it.');
     return this.repo.deleteOfflineMethod(workspaceId, id);
   }
 
@@ -573,6 +587,8 @@ export class PaymentService {
       metadata: {
         ...activity.metadata,
         withheldMinor,
+        postingChannel: previous.offlineMethodId ?? previous.provider,
+        postingFeeMinor: (patch.feeMinor ?? previous.feeMinor) - (delta > 0 ? 0 : previous.feeMinor),
         reference: previous.reference,
         settlementRateMicros: previous.metadata.settlementRateMicros,
         receiptRemaining: Number(previous.metadata.settlementOffsetMinor ?? 0) + (delta < 0 ? previous.amountMinor - previous.refundedMinor : 0),
@@ -644,6 +660,7 @@ export class PaymentService {
     if (!invoice) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
     const customer = await this.crmStore.getCustomerById(workspaceId, payment.customerId);
 
+    await this.checkOfflineChannel(workspaceId, invoice.currency, payment.method, payment.offlineMethodId);
     const receiptNumber =
       payment.receiptNumber ||
       (await this.billingStore.allocateDocumentNumber(workspaceId, 'payment_receipt', {
@@ -1640,6 +1657,7 @@ export class PaymentService {
       throw new PaymentError(400, 'INVALID_PAYMENT_AMOUNT', `Reported amount must be between 1 and ${formatMoney(invoice.balanceDueMinor, invoice.currency)}`);
     }
 
+    await this.checkOfflineChannel(workspaceId, invoice.currency, input.method, input.offlineMethodId);
     const existingInvoiceOffline = (await this.repo.listPayments(workspaceId, { invoiceId: invoice.id })).filter(p => p.provider === 'offline');
     if (existingInvoiceOffline.length >= 5) {
       throw new PaymentError(429, 'PROOF_UPLOAD_LIMIT_REACHED', 'Maximum number of offline payment submissions (5) reached for this invoice.');
@@ -1796,6 +1814,7 @@ export class PaymentService {
     const invoice = await this.billingStore.getInvoice(workspaceId, input.invoiceId);
     if (!invoice) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
     if (invoice.status === 'void') throw new PaymentError(400, 'INVOICE_VOID', 'Cannot record payment on a void invoice');
+    await this.checkOfflineChannel(workspaceId, invoice.currency, input.method, input.offlineMethodId);
     const rate = input.settlementRateMicros;
     if (rate !== undefined) {
       if (
@@ -1921,6 +1940,7 @@ export class PaymentService {
     if (!customer) throw new PaymentError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
 
     const currency = input.currency.toUpperCase();
+    await this.checkOfflineChannel(workspaceId, currency, input.method, input.offlineMethodId);
     if (
       input.settlementRateMicros &&
       (!input.ledgerCurrency ||

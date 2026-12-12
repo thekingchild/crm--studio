@@ -339,3 +339,25 @@ it('totals active payouts by gateway and currency across pages without double co
     { provider: 'paystack', currency: 'USD', payouts: 1, grossMinor: 25500, feesMinor: 500, refundMinor: 0, adjustmentMinor: 0, netMinor: 25000 },
   ]);
 });
+
+it('posts a reviewed net payout once, and requires reversal before voiding', async () => {
+  const { id, actor, workspace, settlements, accounting, capture, post, save } = await fixture();
+  const saved = await save(input(paystackReport()));
+  const a = await capture('71', 'SALE-A', 10000, 0, 100);
+  const b = await capture('72', 'SALE-B', 15400, 400);
+  await post(a.id, 10000);
+  await post(b.id, 15000);
+  const transfer = (await settlements.detail(id, saved.id)).transfer!;
+  await expect(settlements.transfer(id, saved.id, actor, 'stale')).rejects.toThrow(/Recheck/);
+  const record = () => settlements.transfer(id, saved.id, actor, transfer.token);
+  const [first, retry] = await Promise.all([record(), record()]);
+  expect(first).toEqual(retry);
+  expect((await accounting.journals(workspace, 1)).total).toBe(3);
+  const bank = async () => (await accounting.chart(workspace, '2026-01-31')).accounts.find(a => a.id === transfer.bankId)?.balanceMinor;
+  expect(await bank()).toBe(25000);
+  await expect(settlements.void(id, saved.id, actor, 'Correction')).rejects.toThrow(/Reverse/);
+  await accounting.reverse(workspace, actor, saved.id, '2026-01-31', 'Correction');
+  await expect(record()).rejects.toThrow(/reversed/);
+  expect(await bank()).toBe(0);
+  await settlements.void(id, saved.id, actor, 'Correction');
+});

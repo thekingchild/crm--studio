@@ -1,0 +1,36 @@
+.fixed-assets .asset-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+}
+.fixed-assets fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.fixed-assets .input {
+  width: 100%;
+  max-width: 100%;
+}
+.fixed-assets .asset-fields .field {
+  min-width: 0;
+}
+.fixed-assets .accounting-grid {
+  min-width: 0;
+}
+.fixed-assets .asset-schedule .accounting-grid,
+.asset-preview > .accounting-grid {
+  max-height: 325px;
+}
+.fixed-assets .accounting-grid thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.fixed-assets .period-totals {
+  font-variant-numeric: tabular-nums;
+}
+.fixed-assets .asset-preview {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}

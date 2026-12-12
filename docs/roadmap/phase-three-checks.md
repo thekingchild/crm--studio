@@ -247,7 +247,7 @@ Open **Accounting → Budgets** with `accounting:read` and `projects:read`. Staf
 
 ### Forecast cash
 
-Open **Accounting → Cash forecast** with `accounting:read`, `invoices:read` and `expenses:read`. The horizon starts today in the workspace time zone. By default, opening cash sums posted Cash and Operating Bank balances through today. Enter a manual opening balance to model a scenario. Other currencies require their own opening balance. The forecast never converts between currencies.
+Open **Accounting → Cash forecast** with `accounting:read`, `invoices:read` and `expenses:read`. The horizon starts today in the workspace time zone. By default, opening cash sums posted Cash, Operating Bank and mapped bank balances through today. Enter a manual opening balance to model a scenario. Other currencies require their own opening balance. The forecast never converts between currencies.
 
 - Expected receipts use sent, viewed, overdue and partially paid invoices. Payments and credits reduce the earliest outstanding installments first. The remaining schedule is capped at the outstanding balance. Any uncovered balance uses the invoice due date. Enter a collection percentage and delay in days to adjust receipts after withholding.
 - Approved supplier bills on accounts payable use unpaid amounts after vendor payments. Bills without a due date are counted separately and excluded. The projection excludes draft invoices and future transactions without an existing invoice or approved bill.
@@ -256,24 +256,57 @@ Open **Accounting → Cash forecast** with `accounting:read`, `invoices:read` an
 
 The [planning tests](../../apps/api/src/planning.test.ts) cover versions, retries, permissions, conservation of splits, paid invoices, partial bills and currency separation in memory and PostgreSQL. The [browser journey](../../apps/api/qa/browser.mjs) covers split entry, department totals, mobile layout and forecast changes. [Recovery checks](../../apps/api/qa/recovery.mjs) exercise competing saves, restored versions and older archives.
 
+## FIN12 · Fixed assets
+
+Open **Accounting → Fixed assets** with `accounting:read`. Signed-in staff need `accounting:post` to register assets or confirm journals. All values use the ledger currency. Before rollout, document the business owner's choices for account mappings, useful lives, residual values, service dates, rounding and disposal. The register records the policy reference supplied by the poster. It does not independently verify approval.
+
+### Record a purchase
+
+1. Choose **Add asset**. Enter a unique asset tag, name, purchase reference and the approved policy reference. Keep the original invoice with the purchase records.
+2. For an immediate cash or bank purchase, enter the cost and choose the payment account. For an existing purchase, link a whole debit line from a posted, unreversed manual journal. The register takes its booked cost, account and date from the line. A debit can be linked only once. Linking creates no additional journal.
+3. Choose distinct asset accounts for original cost and accumulated depreciation. Choose an expense account for depreciation. Set the in-service date, useful life of 1–600 months and residual value below cost. Review the schedule and acquisition lines before confirming. The acquisition posts only the purchase, even when the schedule includes past dates.
+
+### Review and post
+
+Use **View** to inspect the source, policy, scheduled charges, actual posting history and individual journals. **Run depreciation** previews charges due through a selected date. Each nonzero amount posts as a separate debit to expense and credit to accumulated depreciation. Confirming a run is manual. A retry with the same request ID returns the saved event. A new run through an already posted date has no charges to post.
+
+- **Monthly straight-line** counts the in-service month in full. Disposal prorates the final month by calendar days through the disposal day.
+- **Daily straight-line** counts actual days from service through the day before the useful-life anniversary. The anniversary uses the last available day for shorter months. Charges post at month ends and at the final day of service.
+- Both policies round cumulative depreciation half up in minor units and post the difference. For example, a ₦10.00 depreciable amount over three full months yields ₦3.33, ₦3.34 and ₦3.33. The final scheduled book value equals the residual value.
+
+**Dispose asset** previews outstanding charges through the disposal date, removal of cost and accumulated depreciation, proceeds and any gain or loss. Enter zero proceeds for a write-off. **Reverse latest** offsets the most recent live action on its original dates. Reverse subsequent events first. Reversing a linked registration releases the source debit without reversing the source journal. Closed dates block the entire action. History and original journals remain available.
+
+Compare active asset balances with all posted activity on each mapped cost and accumulated depreciation account. The register includes future-dated entries if posted. Use the same end date when checking the trial balance. Investigate differences before close, including unlinked debits and manual adjustments. Reconciliation never creates an adjustment.
+
+[API tests](../../apps/api/src/fixed-assets.test.ts) compare both stores with the trial balance and cover leap dates, exact final charges, disposal, reversal, retries and locks. The [browser check](../../apps/api/qa/browser.mjs) covers mobile previews, posting and corrected disposal. The [recovery drill](../../apps/api/qa/recovery.mjs) checks history, balances, retry after restoration and legacy archives.
+
+## FIN13 · Payment channel mapping
+
+1. In **Accounting → Chart of Accounts**, create an asset posting account for each bank and each gateway clearing balance. Create expense accounts for processing fees. Use the ledger currency. Keep bank, clearing and fixed asset accounts separate.
+2. In **Settings → Payments & Gateways**, add the offline channels and open **Account mapping**. Select a default bank and any channel overrides. Set each gateway’s clearing account, fee expense and settlement bank. Enter a reason, review and save. Staff need `workspace:manage`, `accounting:read` and `accounting:accounts` to save. A stale revision requires a reload.
+3. Check a manual payment under **Payment Details → Posted accounts** with both payment and accounting read access. The named channel overrides the default. Cash retains its system account. Receipts captured before setup keep their system accounts. A refund against a payment follows the original posting even after remapping. Independent credit refunds, expenses, supplier payments and asset purchases use the selected bank where applicable.
+4. With synthetic gateway data, check a ₦154 receipt with a ₦4 merchant fee. Clearing increases by ₦150 and fee expense by ₦4. Receivables decrease by ₦154. A second receipt of ₦100 with a ₦1 customer-paid fee adds ₦100 to clearing. The [sample payout](examples/paystack-synthetic.json) totals ₦250 net.
+5. In **Accounting → Settlements**, verify each payment and its clearing journal. Saving a report posts nothing. For a verified payout in the ledger currency with one route, an actual payout date and no unresolved movements, check that no manual transfer already exists. Staff with the settlement permissions plus `accounting:post` can confirm **Post settlement transfer**. This debits the captured bank and credits clearing once. No funds move externally. Reverse the transfer in Journals before voiding its report.
+6. In **Bank reconciliation**, select the bank and match the deposit against the transfer. The cash forecast includes mapped banks and excludes clearing balances. Old bank accounts remain available for reconciliation. To remove an offline channel or change its currency or type, return its mapping to Default first.
+
 ## Rollout and limits
 
-Apply migrations 0029 through 0040 before serving the updated API. Settlements also require `payments:read`. Review grants for both `accounting:read` and `accounting:reconcile`. Owners have access. Existing custom roles and API keys need explicit grants. The new permission does not authorize journal posting. Imported references can contain sensitive data. Limit backup access accordingly.
+Apply migrations 0029 through 0042 before serving the updated API. Settlements also require `payments:read`. Review grants for both `accounting:read` and `accounting:reconcile`. Owners have access. Existing custom roles and API keys need explicit grants. The new permission does not authorize journal posting. Imported references can contain sensitive data. Limit backup access accordingly.
 
-Use non-overlapping periods with up to 10,000 posted bank lines each. Only postings dated within the statement period can be matched. The operating bank uses the accounting base currency. This workflow has no automatic adjustments, cross-period matching, external calls or new background jobs. FIN04 awaits separate provider verification. FIN08 production activation awaits reviewed examples. FIN12 remains outside this batch.
+Use non-overlapping periods per bank with up to 10,000 posted bank lines each. Only postings dated within the statement period can be matched. Each reconciled bank uses the accounting base currency. This workflow has no automatic adjustments, cross-period matching, external calls or new background jobs. FIN04 awaits separate provider verification. FIN08 production activation awaits reviewed examples.
 
 Before upgrading, keep a verified workspace archive, its encryption key or migration passphrase, and a database dump. To roll back, stop new reviews and revert the application together. Keep the additive tables and a current dump for review history. An older application may omit the new tables from portable backups. Use the matching pre-upgrade backup for full database rollback only after accounting for subsequent writes.
 
 ## Local verification
 
-On 12 December 2026, workspace typechecking, tests, lint, the production build and formatting passed. All ten [bank statement tests](../../apps/api/src/bank-statements.test.ts), thirteen [settlement tests](../../apps/api/src/settlements.test.ts) and five planner tests passed. The latest disposable PostgreSQL run applied 41 migrations. The browser and PostgreSQL checks used synthetic data. The database drill removed its fixtures. No production migrations, external bank connections, deployment or hosted CI were run.
+On 12 December 2026, workspace typechecking, tests, lint, the production build and formatting passed. All ten [bank statement tests](../../apps/api/src/bank-statements.test.ts), fourteen [settlement tests](../../apps/api/src/settlements.test.ts) and five planner tests passed. The latest disposable PostgreSQL run applied 43 migrations. The browser and PostgreSQL checks used synthetic data. The database drill removed its fixtures. No production migrations, external bank connections, deployment or hosted CI were run.
 
 ## Reproduce locally
 
 Run the [repository checks](README.md#implementation-and-release-checks) and the following with the [QA prerequisites](phase-one-checks.md) installed. Only the drill applies migrations to disposable databases.
 
 ```sh
-pnpm --filter @crm-studio/api exec vitest run src/bank-statements.test.ts src/settlements.test.ts src/expense-approvals.test.ts src/finance-approvals.test.ts src/procurement.test.ts src/tax-review.test.ts src/period-close.test.ts src/foreign-exchange.test.ts src/planning.test.ts src/payments.test.ts src/mcp.test.ts
+pnpm --filter @crm-studio/api exec vitest run src/bank-statements.test.ts src/settlements.test.ts src/expense-approvals.test.ts src/finance-approvals.test.ts src/procurement.test.ts src/tax-review.test.ts src/period-close.test.ts src/foreign-exchange.test.ts src/planning.test.ts src/fixed-assets.test.ts src/payment-mapping.test.ts src/payments.test.ts src/mcp.test.ts
 pnpm --filter @crm-studio/shared exec vitest run src/tax-review.test.ts
 CHROME_CHANNEL=chrome node apps/api/qa/browser.mjs
 node apps/api/qa/recovery.mjs

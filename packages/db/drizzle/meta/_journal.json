@@ -288,6 +288,20 @@
       "when": 1797090174478,
       "tag": "0040_marvelous_spectrum",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1797092261195,
+      "tag": "0041_flimsy_obadiah_stane",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1797095146551,
+      "tag": "0042_vengeful_revanche",
+      "breakpoints": true
     }
   ]
 }

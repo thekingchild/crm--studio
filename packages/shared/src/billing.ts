@@ -574,6 +574,7 @@ export const applyCreditNoteSchema = z.object({
 export const refundCreditNoteSchema = z.object({
   amountMinor: z.number().int().positive('Refund amount must be positive'),
   refundDate: z.string().min(8).max(32).optional(),
+  bankAccountId: z.uuid().nullable().optional(),
   paymentMode: z.enum(['bank_transfer', 'cash', 'card', 'paystack', 'flutterwave', 'other']).optional().default('bank_transfer'),
   reference: z.string().max(120).optional().default(''),
   notes: z.string().max(500).optional().default(''),
@@ -595,6 +596,7 @@ export interface CreditRefundDto {
   creditNoteId: string;
   amountMinor: number;
   refundDate: string;
+  bankAccountId?: string | null;
   paymentMode: string;
   reference: string;
   notes: string;

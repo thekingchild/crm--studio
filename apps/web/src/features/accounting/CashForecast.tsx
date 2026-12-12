@@ -148,7 +148,7 @@ export function CashForecast({ base }: { base: string }) {
             <p>
               {data.openingSource === 'manual'
                 ? 'Opening cash uses your estimate.'
-                : 'Opening cash uses posted Cash and Operating Bank balances through today in the ledger currency.'}{' '}
+                : 'Opening cash includes posted cash and mapped bank balances through today. Gateway clearing is excluded.'}{' '}
               Receipts use installment or invoice due dates plus the delay, net of applicable withholding. Supplier bills use the full unpaid amount. Past dates
               move to today, with bills first.
             </p>
@@ -178,6 +178,17 @@ export function CashForecast({ base }: { base: string }) {
                 <strong style={{ color: data.closingMinor < 0 ? 'var(--red)' : 'var(--accent)' }}>{money(data.closingMinor)}</strong>
               </div>
             </div>
+            {!!data.openingAccounts?.length && (
+              <details>
+                <summary>Opening balance by account</summary>
+                {data.openingAccounts.map(a => (
+                  <div className="period-item" key={a.id}>
+                    <span>{a.name}</span>
+                    <strong>{money(a.balanceMinor)}</strong>
+                  </div>
+                ))}
+              </details>
+            )}
             <Timeline data={data} />
           </section>
           <section className="accounting-editor period-review">

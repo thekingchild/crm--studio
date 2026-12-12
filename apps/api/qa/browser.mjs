@@ -785,6 +785,83 @@ try {
   await cash.getByText(/Enter opening cash in USD/).waitFor();
   await cash.getByLabel('Opening cash (USD)').fill('100');
   await cash.getByText(/Opening cash uses your estimate/).waitFor();
+  step = 'fixed asset preview, disposal and reversal';
+  await button('Fixed assets').click();
+  const fixed = page.locator('.fixed-assets');
+  await button('Add asset').click();
+  await fixed.getByLabel('Asset tag').fill('FA-101');
+  await fixed.getByLabel('Asset name').fill('Studio scanner');
+  await fixed.getByLabel('Invoice or purchase reference').fill('Purchase 101');
+  await fixed.getByLabel('Owner-approved policy reference').fill('Sample asset policy');
+  await fixed.getByLabel('Acquisition cost').fill('1200.01');
+  await fixed.getByLabel('Useful life (months)').fill('3');
+  await button('Preview acquisition').click();
+  await fixed.getByText(/Depreciation schedule · 3 periods/).waitFor();
+  await fixed.getByText('₦400.01', { exact: true }).first().waitFor();
+  assert.ok(await fitsMobile(), 'Asset preview fits mobile');
+  await button('Confirm acquisition').click();
+  await fixed.getByText('Posting history').waitFor();
+  await button('Back to register').click();
+  await fixed.getByText(/Registered balances agree/).waitFor();
+  await fixed.getByRole('button', { name: 'View', exact: true }).click();
+  await button('Dispose asset').click();
+  await fixed.getByLabel('Gain account', { exact: true }).selectOption(accounts.find(a => a.systemKey === 'revenue').id);
+  await fixed.getByLabel('Reason and reference').fill('Retired scanner');
+  await button('Preview disposal').click();
+  await fixed.getByText(/Loss on disposal/).waitFor();
+  await button('Confirm disposal').click();
+  await fixed.getByText('disposed', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await button('Reverse latest').click();
+  await fixed.getByLabel('Reason and reference').fill('Retirement withdrawn');
+  await button('Preview reversal').click();
+  await button('Confirm reversal').click();
+  await fixed.getByText('active', { exact: true }).waitFor();
+  await fixed.getByText(/Reverses #2/).waitFor();
+  step = 'map an offline account and separate gateway destinations';
+  const newLedger = async (number, name) =>
+    (await request(context, 'accounting/accounts', { number, name, accountClass: 'asset', parentId: bankAccount.parentId })).account.id;
+  const deposit = await newLedger('1202', 'New deposit bank');
+  const processor = await newLedger('1221', 'Paystack clearing');
+  const { method: depositMethod } = await request(context, 'payments/offline-methods', {
+    name: 'Studio deposits',
+    currency: 'NGN',
+    methodType: 'bank_transfer',
+  });
+  await page.goto('/settings/integrations');
+  await button('Account mapping').click();
+  await page.getByLabel('Studio deposits · NGN', { exact: true }).selectOption(deposit);
+  await page.getByLabel('Paystack clearing', { exact: true }).selectOption(processor);
+  await page.getByLabel('Paystack settlement bank', { exact: true }).selectOption(deposit);
+  await page.getByLabel('Reason for change').fill('Separate deposits');
+  await button('Review mappings').click();
+  await button('Save mappings').click();
+  await page.getByText('Last change · Separate deposits').waitFor();
+  step = 'trace the posted bank on a payment';
+  const { invoice: mappedInvoice } = await request(context, 'invoices', {
+    customerId: customer.id,
+    status: 'sent',
+    currency: 'NGN',
+    dueDate: new Date().toISOString().slice(0, 10),
+    items: [{ name: 'Bank receipt', quantity: 1, unitPriceMinor: 12345 }],
+  });
+  await request(context, 'payments/manual', {
+    invoiceId: mappedInvoice.id,
+    method: 'bank_transfer',
+    offlineMethodId: depositMethod.id,
+    amountMinor: 12345,
+    reference: 'QA-MAPPED',
+  });
+  await page.goto('/payments');
+  await page.getByRole('row').filter({ hasText: 'QA-MAPPED' }).getByRole('button', { name: 'View', exact: true }).click();
+  await page.getByText('1202 · New deposit bank', { exact: true }).waitFor();
+  await page.getByText('Debit ₦123.45', { exact: true }).waitFor();
+  step = 'review a mapped statement bank on mobile';
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/accounting?tab=statements');
+  await page.getByLabel('Statement bank').selectOption(deposit);
+  await button('Import file').click();
+  assert.ok(await fitsMobile(), 'Mapped bank selection fits mobile');
   await requester.client.close();
   await finance.client.close();
   await page.setViewportSize({ width: 1366, height: 900 });
@@ -796,6 +873,7 @@ try {
   for (const path of [
     'backups',
     'system/health',
+    'accounting/assets',
     'accounting/statements',
     'accounting/settlements',
     'accounting/tax-reviews',

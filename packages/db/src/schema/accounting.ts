@@ -59,6 +59,7 @@ export const accountingSettings = pgTable('accounting_settings', {
     .primaryKey()
     .references(() => workspaces.id, { onDelete: 'cascade' }),
   currency: text('currency').notNull(),
+  channelMap: jsonb('channel_map').$type<import('@crm-studio/shared').PaymentMapping>(),
   closedThrough: date('closed_through'),
   statementPresets: jsonb('statement_presets').notNull().default([]).$type<StatementPreset[]>(),
 });
@@ -78,6 +79,8 @@ export const accountingEvents = pgTable(
     exchangeRateMicros: text('exchange_rate_micros'),
     effects: jsonb('effects').notNull().$type<
       Array<{
+        ledgerId?: string;
+        settlementBankId?: string;
         account: string;
         amount: string;
         rateMicros?: string;
@@ -209,4 +212,18 @@ export const accountingBudgets = pgTable(
     uniqueIndex('budget_version_uidx').on(t.workspaceId, t.month, t.currency, t.basis, t.version),
     uniqueIndex('budget_request_uidx').on(t.workspaceId, t.requestId),
   ],
+);
+
+export const accountingAssetEvents = pgTable(
+  'accounting_asset_events',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    assetId: uuid('asset_id').notNull(),
+    revision: integer('revision').notNull(),
+    requestId: uuid('request_id').notNull(),
+    event: jsonb('event').notNull().$type<import('@crm-studio/shared').AssetEvent>(),
+  },
+  t => [uniqueIndex('asset_revision_uidx').on(t.workspaceId, t.assetId, t.revision), uniqueIndex('asset_request_uidx').on(t.workspaceId, t.requestId)],
 );

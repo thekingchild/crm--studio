@@ -120,6 +120,7 @@ export function forecast(sources: CashSources, query: CashQuery, base: string, a
     asOf,
     through,
     openingMinor,
+    openingAccounts: query.openingMinor === null ? sources.openingAccounts : undefined,
     openingSource: query.openingMinor === null ? 'ledger' : 'manual',
     collectionsMinor,
     billsMinor,

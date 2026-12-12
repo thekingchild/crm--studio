@@ -1,3 +1,4 @@
+import { FixedAssets } from './FixedAssets.js';
 import { Budgets } from './Budgets.js';
 import { CashForecast } from './CashForecast.js';
 import { ForeignExchange } from './ForeignExchange.js';
@@ -104,6 +105,7 @@ function ChartTree({
               {row.isGroup && <Folder size={15} aria-hidden />}
               <span>
                 <span className="accounting-code">{row.number}</span> {row.name}
+                {row.channelRole && <small className="muted"> · Payment {row.channelRole}</small>}
                 {row.archived && <small className="muted"> · Archived</small>}
               </span>
             </div>
@@ -333,7 +335,19 @@ function Ledger({ chart, params, go, can }: { chart: Chart; params: Record<strin
           <span className="label">Voucher type</span>
           <select className="input" name="sourceType" defaultValue={params.sourceType || ''}>
             <option value="">All types</option>
-            {['journal', 'reversal', 'invoice', 'payment', 'credit_note', 'expense'].map(type => (
+            {[
+              'journal',
+              'reversal',
+              'invoice',
+              'payment',
+              'credit_note',
+              'expense',
+              'gateway_transfer',
+              'asset_acquisition',
+              'asset_depreciation',
+              'asset_disposal',
+              'asset_reversal',
+            ].map(type => (
               <option key={type} value={type}>
                 {type.replaceAll('_', ' ')}
               </option>
@@ -691,7 +705,7 @@ function JournalDetail({ id, chart, canPost, onClose }: { id: string; chart: Cha
                   Post journal
                 </button>
               )}
-              {canPost && journal.status === 'posted' && journal.sourceType === 'journal' && !reverse && (
+              {canPost && journal.status === 'posted' && ['journal', 'gateway_transfer'].includes(journal.sourceType) && !reverse && (
                 <button className="btn btn-secondary" onClick={() => setReverse(true)}>
                   Reverse journal
                 </button>
@@ -906,6 +920,7 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
             ['ledger', 'General Ledger'],
             ['journals', 'Journals'],
             ['reports', 'Financial Reports'],
+            ['assets', 'Fixed assets'],
             ...(canBudget ? [['budgets', 'Budgets'] as const] : []),
             ...(canForecast ? [['forecast', 'Cash forecast'] as const] : []),
             ['tax', 'Tax & withholding'],
@@ -950,6 +965,9 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
           )}
           {tab === 'ledger' && <Ledger chart={chart.data} params={params} go={go} can={can} />}
           {tab === 'journals' && <Journals chart={chart.data} go={go} canDraft={can('accounting:draft')} />}
+          {tab === 'assets' && (
+            <FixedAssets accounts={chart.data.accounts} canPost={can('accounting:post')} view={id => go('accounting', { tab, journal: id })} />
+          )}
           {tab === 'fx' && <ForeignExchange base={chart.data.currency} canPost={can('accounting:post')} view={id => go('accounting', { tab, journal: id })} />}
           {tab === 'budgets' &&
             (canBudget ? (

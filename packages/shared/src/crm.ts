@@ -269,6 +269,7 @@ export const createExpenseSchema = z.object({
     .optional()
     .default('NGN'),
   expenseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expense date must be YYYY-MM-DD'),
+  bankAccountId: z.uuid().nullable().optional(),
   paymentMode: z.string().max(60).optional().default('bank_transfer'),
   dueOn: z.iso.date().nullable().optional(),
   reference: z.string().max(120).optional().default(''),
@@ -288,6 +289,7 @@ export const createExpenseSchema = z.object({
 export const updateExpenseSchema = partialSchema(createExpenseSchema);
 
 export const expenseVendorPaymentSchema = z.object({
+  bankAccountId: z.uuid().nullable().optional(),
   settlementRateMicros: z.number().int().positive().optional(),
   requestId: z.string().uuid(),
   amountMinor: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
@@ -507,6 +509,7 @@ export interface ExpenseDto {
   taxInclusive: boolean;
   currency: string;
   expenseDate: string;
+  bankAccountId?: string | null;
   paymentMode: string;
   reference: string;
   status: ExpenseStatus;

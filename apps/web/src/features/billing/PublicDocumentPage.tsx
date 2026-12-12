@@ -1060,7 +1060,12 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                         )}
                         <div className="field" style={{ margin: 0 }}>
                           <label className="label">Payment Method</label>
-                          <select className="input" value={offMethodType} onChange={e => setOffMethodType(e.target.value as PaymentMethod)}>
+                          <select
+                            className="input"
+                            disabled={!!offMethodId}
+                            value={offMethodType}
+                            onChange={e => setOffMethodType(e.target.value as PaymentMethod)}
+                          >
                             <option value="bank_transfer">Bank Transfer</option>
                             <option value="mobile_money">Mobile Money</option>
                             <option value="cash">Cash</option>

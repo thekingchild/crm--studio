@@ -1,3 +1,4 @@
+import { PaymentMappingPanel } from './PaymentMapping.js';
 import { Building2, Check, Copy, CreditCard, Landmark, Lock, MessageCircle, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
@@ -261,7 +262,7 @@ export function PaymentSettingsSection() {
   const offlineQuery = useOfflinePaymentMethods();
   const mut = usePaymentMutations();
 
-  const [subTab, setSubTab] = useState<'gateways' | 'offline' | 'notifications'>('gateways');
+  const [subTab, setSubTab] = useState<'gateways' | 'offline' | 'notifications' | 'mapping'>('gateways');
 
   // Offline method form state
   const [name, setName] = useState('');
@@ -323,11 +324,25 @@ export function PaymentSettingsSection() {
         <button type="button" className={`tab ${subTab === 'offline' ? 'on' : ''}`} onClick={() => setSubTab('offline')}>
           <Landmark size={14} /> Offline Bank & Mobile Accounts ({offlineMethods.length})
         </button>
+        {can('accounting:read') && (
+          <button type="button" className={`tab ${subTab === 'mapping' ? 'on' : ''}`} onClick={() => setSubTab('mapping')}>
+            <Landmark size={14} />
+            Account mapping
+          </button>
+        )}
         <button type="button" className={`tab ${subTab === 'notifications' ? 'on' : ''}`} onClick={() => setSubTab('notifications')}>
           <MessageCircle size={14} /> WhatsApp & Email
         </button>
       </div>
 
+      {subTab === 'mapping' &&
+        (offlineQuery.isError ? (
+          <p role="alert">{offlineQuery.error.message}</p>
+        ) : offlineQuery.isPending ? (
+          <p>Loading channels…</p>
+        ) : (
+          <PaymentMappingPanel methods={offlineMethods} canSave={canManage && can('accounting:accounts')} />
+        ))}
       {subTab === 'gateways' && (
         <div className="col" style={{ gap: 14 }}>
           {gateways.map(gw => (

@@ -408,8 +408,20 @@ export function createApp(deps: AppDependencies) {
       return result;
     };
   }
+  const accountingStore = deps.db ? new DrizzleAccountingStore(deps.db) : new MemoryAccountingStore(paymentRepo);
   const paymentService =
-    deps.paymentService ?? new PaymentService(paymentRepo, billingStore, crmStore, deps.env, paymentGateways, pdfService, storageService, runPaymentBatch);
+    deps.paymentService ??
+    new PaymentService(
+      paymentRepo,
+      billingStore,
+      crmStore,
+      deps.env,
+      paymentGateways,
+      pdfService,
+      storageService,
+      runPaymentBatch,
+      async (ws, id) => !!(await accountingStore.read(ws, 'configuration')).settings?.channelMap?.routes.offline[id],
+    );
   const engagementStore =
     deps.engagementStore ??
     (deps.db ? new DrizzleEngagementStore(deps.db, billingStore, crmStore, pmStore) : new MemoryEngagementStore(billingStore, crmStore, pmStore));
@@ -455,8 +467,7 @@ export function createApp(deps: AppDependencies) {
   const onAutomationEvent = (workspaceId: string, trigger: string, payload: Record<string, unknown>) => {
     return automationService.dispatch(workspaceId, trigger, payload).then(() => undefined);
   };
-  const accountingStore = deps.db ? new DrizzleAccountingStore(deps.db) : new MemoryAccountingStore(paymentRepo);
-  const accountingService = new AccountingService(accountingStore, billingStore, crmStore);
+  const accountingService = new AccountingService(accountingStore, billingStore, crmStore, paymentRepo);
   if (crmStore instanceof MemoryCrmStore && accountingStore instanceof MemoryAccountingStore)
     crmStore.fx = { store: accountingStore, currencies: ws => billingStore.listCurrencies(ws) };
   if (billingStore instanceof MemoryBillingStore && accountingStore instanceof MemoryAccountingStore) billingStore.ledger = accountingStore;

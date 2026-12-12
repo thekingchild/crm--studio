@@ -1,3 +1,4 @@
+import { validPaymentBank } from './payment-mapping.js';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import {
@@ -127,6 +128,7 @@ function recordVendorPayment(
     if (
       existing.amountMinor !== input.amountMinor ||
       existing.reference !== input.reference ||
+      (existing.bankAccountId ?? null) !== (input.bankAccountId ?? null) ||
       existing.method !== input.method ||
       existing.settlementRateMicros !== input.settlementRateMicros ||
       existing.postingDate !== input.postingDate
@@ -335,6 +337,7 @@ export interface CrmStore {
       currency: string;
       expenseDate: string;
       dueOn?: string | null;
+      bankAccountId?: string | null;
       paymentMode: string;
       reference: string;
       status?: ExpenseStatus;
@@ -365,6 +368,7 @@ export interface CrmStore {
       currency: string;
       expenseDate: string;
       dueOn?: string | null;
+      bankAccountId?: string | null;
       paymentMode: string;
       reference: string;
       status: ExpenseStatus;
@@ -2101,6 +2105,7 @@ export class DrizzleCrmStore implements CrmStore {
       taxInclusive: e.taxInclusive,
       currency: e.currency,
       expenseDate: e.expenseDate,
+      bankAccountId: e.bankAccountId,
       paymentMode: e.paymentMode,
       reference: e.reference,
       status: e.status as ExpenseStatus,
@@ -2211,6 +2216,7 @@ export class DrizzleCrmStore implements CrmStore {
       currency: string;
       expenseDate: string;
       dueOn?: string | null;
+      bankAccountId?: string | null;
       paymentMode: string;
       reference: string;
       status?: ExpenseStatus;
@@ -2224,6 +2230,8 @@ export class DrizzleCrmStore implements CrmStore {
     },
   ): Promise<ExpenseDto> {
     validateVendorBill(input);
+    if (!(await validPaymentBank(this.db, workspaceId, input.bankAccountId, input.paymentMode)))
+      throw new ExpenseWorkflowError(400, 'Choose a mapped bank for bank transfers.');
     const taxCalc = expenseTotals(input.amountMinor, input.taxRateBps ?? 0, Boolean(input.taxInclusive));
     const policy = (input.status ?? 'submitted') === 'submitted' ? await this.getExpensePolicy(workspaceId) : emptyPolicy;
     const approval = policy.bands.length
@@ -2250,6 +2258,7 @@ export class DrizzleCrmStore implements CrmStore {
         currency: input.currency.toUpperCase(),
         expenseDate: input.expenseDate,
         dueOn: input.paymentMode === 'accounts_payable' ? input.dueOn : null,
+        bankAccountId: input.bankAccountId ?? null,
         paymentMode: input.paymentMode,
         reference: input.reference,
         approval,
@@ -2285,6 +2294,7 @@ export class DrizzleCrmStore implements CrmStore {
       currency: string;
       expenseDate: string;
       dueOn?: string | null;
+      bankAccountId?: string | null;
       paymentMode: string;
       reference: string;
       status: ExpenseStatus;
@@ -2317,6 +2327,8 @@ export class DrizzleCrmStore implements CrmStore {
         throw new ExpenseWorkflowError(409, 'Posted expenses cannot be edited');
       }
       validateVendorBill({ ...existing, ...patch });
+      if (!(await validPaymentBank(tx, workspaceId, { ...existing, ...patch }.bankAccountId, { ...existing, ...patch }.paymentMode)))
+        throw new ExpenseWorkflowError(400, 'Choose a mapped bank for bank transfers.');
       const nextAmount = patch.amountMinor ?? existing.amountMinor - (existing.taxInclusive ? 0 : existing.taxAmountMinor);
       const nextBps = patch.taxRateBps ?? existing.taxRateBps;
       const nextIncl = patch.taxInclusive ?? existing.taxInclusive;
@@ -2345,6 +2357,8 @@ export class DrizzleCrmStore implements CrmStore {
       const [expense] = await tx.select().from(expenses).where(scope).for('update').limit(1);
       if (!expense) return null;
       const vendorPayments = recordVendorPayment(expense, actorId, input);
+      if (!(await validPaymentBank(tx, workspaceId, input.bankAccountId, input.method)))
+        throw new ExpenseWorkflowError(400, 'Choose a mapped bank for bank transfers.');
       if (vendorPayments === expense.vendorPayments) return this.mapExpenseRow(expense);
       const [updated] = await tx.update(expenses).set({ vendorPayments, updatedAt: new Date() }).where(scope).returning();
       return this.mapExpenseRow(updated!);
@@ -2552,6 +2566,8 @@ export class MemoryCrmStore implements CrmStore {
             { account: 'taxReceivable', amount: String(e.taxAmountMinor) },
             { account: e.reimbursable ? 'reimbursement' : e.paymentMode === 'accounts_payable' ? 'payable' : cash, amount: String(-e.amountMinor) },
           ];
+    const selectedBank = payment ? payment.bankAccountId : e.bankAccountId;
+    if (selectedBank) for (const leg of effects) if (leg.account === 'bank') Object.assign(leg, { ledgerId: selectedBank });
     this.fx.store.enqueue({
       id: randomUUID(),
       workspaceId: e.workspaceId,
@@ -3448,6 +3464,7 @@ export class MemoryCrmStore implements CrmStore {
       currency: string;
       expenseDate: string;
       dueOn?: string | null;
+      bankAccountId?: string | null;
       paymentMode: string;
       reference: string;
       status?: ExpenseStatus;
@@ -3462,6 +3479,8 @@ export class MemoryCrmStore implements CrmStore {
   ) {
     const members = (await this.directory?.(workspaceId)) ?? [];
     validateVendorBill(input);
+    if (!(await validPaymentBank(this.fx?.store, workspaceId, input.bankAccountId, input.paymentMode)))
+      throw new ExpenseWorkflowError(400, 'Choose a mapped bank for bank transfers.');
     const taxCalc = expenseTotals(input.amountMinor, input.taxRateBps ?? 0, Boolean(input.taxInclusive));
     const e = {
       id: randomUUID(),
@@ -3484,6 +3503,7 @@ export class MemoryCrmStore implements CrmStore {
       expenseDate: input.expenseDate,
       dueOn: input.paymentMode === 'accounts_payable' ? input.dueOn : null,
       vendorPayments: [],
+      bankAccountId: input.bankAccountId ?? null,
       paymentMode: input.paymentMode,
       reference: input.reference,
       approval:
@@ -3531,6 +3551,7 @@ export class MemoryCrmStore implements CrmStore {
       currency: string;
       expenseDate: string;
       dueOn?: string | null;
+      bankAccountId?: string | null;
       paymentMode: string;
       reference: string;
       status: ExpenseStatus;
@@ -3553,6 +3574,8 @@ export class MemoryCrmStore implements CrmStore {
     }
     const recalcTax = patch.amountMinor !== undefined || patch.taxRateBps !== undefined || patch.taxInclusive !== undefined;
     validateVendorBill({ ...e, ...patch });
+    if (!(await validPaymentBank(this.fx?.store, workspaceId, { ...e, ...patch }.bankAccountId, { ...e, ...patch }.paymentMode)))
+      throw new ExpenseWorkflowError(400, 'Choose a mapped bank for bank transfers.');
     const base = patch.amountMinor ?? e.amountMinor - (e.taxInclusive ? 0 : e.taxAmountMinor);
     const calc = recalcTax ? expenseTotals(base, patch.taxRateBps ?? e.taxRateBps, patch.taxInclusive ?? e.taxInclusive) : null;
     Object.assign(e, patch, Object.keys(patch).length ? resetReview(e, actorId) : {});
@@ -3568,6 +3591,8 @@ export class MemoryCrmStore implements CrmStore {
     const expense = this.expList.find(row => row.workspaceId === workspaceId && row.id === expenseId);
     if (!expense) return null;
     const history = recordVendorPayment(expense, actorId, input);
+    if (!(await validPaymentBank(this.fx?.store, workspaceId, input.bankAccountId, input.method)))
+      throw new ExpenseWorkflowError(400, 'Choose a mapped bank for bank transfers.');
     if (history !== expense.vendorPayments) this.captureExpense(expense, input);
     expense.vendorPayments = history;
     return this.stripMemExpense(expense);

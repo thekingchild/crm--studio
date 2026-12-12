@@ -56,6 +56,7 @@ export interface SettlementSummary {
   voided: { at: string; by: string; reason: string } | null;
 }
 export interface SettlementReview extends Omit<SettlementReport, 'lines'> {
+  transfer?: { bankId: string; clearingId: string; token: string; journalId?: string; reversed?: boolean };
   saved: SettlementSummary | null;
   fingerprint: string;
   customerFeeMinor: number;

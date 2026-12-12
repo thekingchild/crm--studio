@@ -161,6 +161,7 @@ export type CashMovement = {
   balanceMinor: number;
 };
 export type CashForecast = CashQuery & {
+  openingAccounts?: { id: string; name: string; balanceMinor: number }[];
   base: string;
   asOf: string;
   through: string;

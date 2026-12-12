@@ -1,3 +1,4 @@
+import { bankAccount } from './payment-mapping.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { parse } from 'csv-parse/sync';
 import { z } from 'zod';
@@ -21,8 +22,8 @@ import type { AccountingState, AccountingStore, StatementRecord } from './accoun
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 function validateAccount(state: AccountingState, input: StatementImport) {
   const account = state.accounts.get(input.accountId);
-  if (!account || account.systemKey !== 'bank' || account.archived || account.isGroup)
-    throw new AccountingError(400, 'Select the active operating bank account.');
+  if (!account || !bankAccount(state, account.id) || account.archived || account.isGroup)
+    throw new AccountingError(400, 'Select an active mapped bank account.');
   if (input.currency !== state.settings?.currency || (account.currency && account.currency !== input.currency))
     throw new AccountingError(400, 'The statement must use the bank ledger currency.');
 }
@@ -317,7 +318,7 @@ export class BankStatementService {
 function getStatement(state: AccountingState, id: string) {
   const record = state.statements.get(id);
   if (!record) throw new AccountingError(404, 'Statement not found.');
-  if (record.currency !== state.settings?.currency || state.accounts.get(record.accountId)?.systemKey !== 'bank')
+  if (record.currency !== state.settings?.currency || !bankAccount(state, record.accountId))
     throw new AccountingError(409, 'Review the statement account and ledger currency.');
   return record;
 }

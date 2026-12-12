@@ -1,3 +1,6 @@
+import { MappingError } from '../services/payment-mapping.js';
+import { savePaymentRoutesSchema } from '@crm-studio/shared';
+import { AssetError } from '../services/fixed-assets.js';
 import type { Planning } from '../services/planning.js';
 import { FxError } from '../services/foreign-exchange.js';
 import type { TaxReviews } from '../services/tax-review.js';
@@ -9,6 +12,8 @@ import { z } from 'zod';
 import type { SettlementService } from '../services/settlements.js';
 import type { BankStatementService } from '../services/bank-statements.js';
 import {
+  assetCommandSchema,
+  assetPostSchema,
   budgetScopeSchema,
   saveBudgetSchema,
   cashQuerySchema,
@@ -63,7 +68,14 @@ export function createAccountingRoutes(
 
   router.onError((err, c) => {
     if (err instanceof AccountingError) return c.json({ error: err.message }, err.status);
-    if (err instanceof PlanningRangeError || err instanceof FxError || err instanceof PeriodRangeError || err instanceof AccountingLedgerQueryError)
+    if (
+      err instanceof MappingError ||
+      err instanceof AssetError ||
+      err instanceof PlanningRangeError ||
+      err instanceof FxError ||
+      err instanceof PeriodRangeError ||
+      err instanceof AccountingLedgerQueryError
+    )
       return c.json({ error: err.message }, 409);
     if (err instanceof z.ZodError || err instanceof SyntaxError)
       return c.json({ error: err instanceof z.ZodError ? err.issues[0]?.message : 'Invalid JSON' }, 400);
@@ -74,6 +86,54 @@ export function createAccountingRoutes(
   const accounts = requirePermission('accounting:accounts');
   const draft = requirePermission('accounting:draft');
   const post = requirePermission('accounting:post');
+
+  router.get('/accounting/payment-postings/:id', read, requirePermission('payments:read'), async c => {
+    const { workspace } = c.get('auth');
+    return c.json(await accounting.paymentPostings(workspace, uuid.parse(c.req.param('id'))));
+  });
+  router.get('/accounting/payment-banks', async c => {
+    const { workspace, user } = c.get('auth');
+    if (
+      c.get('actorType') !== 'user' ||
+      (user.role.key !== 'owner' &&
+        !(['accounting:read', 'expenses:read', 'expenses:write', 'expenses:reimburse', 'credit_notes:apply'] as const).some(p =>
+          hasPermission(user.role.permissions, p),
+        ))
+    )
+      return c.json({ error: 'Bank access required.' }, 403);
+    return c.json(await accounting.paymentBanks(workspace));
+  });
+  router.get('/accounting/payment-mapping', read, async c => c.json(await accounting.paymentMapping(c.get('auth').workspace)));
+  router.put('/accounting/payment-mapping', read, accounts, requirePermission('workspace:manage'), async c => {
+    if (c.get('actorType') !== 'user') return c.json({ error: 'Staff sign-in required.' }, 403);
+    const { workspace, user } = c.get('auth');
+    const input = savePaymentRoutesSchema.parse(await c.req.json());
+    const saved = await accounting.updatePaymentMapping(workspace, input, user.id);
+    await platform.recordAuditLog({
+      workspaceId: workspace.id,
+      actorId: user.id,
+      actorType: 'user',
+      verb: 'accounting:payment_mapping',
+      entityType: 'accounting_settings',
+      entityId: null,
+      metadataJson: { revision: saved.revision, routes: saved.routes, reason: saved.reason },
+    });
+    return c.json(saved);
+  });
+  router.get('/accounting/assets', read, async c => {
+    c.header('Cache-Control', 'no-store');
+    return c.json(await accounting.fixedAssets(c.get('auth').workspace));
+  });
+  router.post('/accounting/assets/preview', read, async c => {
+    c.header('Cache-Control', 'no-store');
+    return c.json(await accounting.previewAsset(c.get('auth').workspace, assetCommandSchema.parse(await c.req.json())));
+  });
+  router.post('/accounting/assets', read, post, async c => {
+    if (c.get('actorType') !== 'user') return c.json({ error: 'Sign in as a staff member to post asset changes.' }, 403);
+    const { workspace, user } = c.get('auth');
+    const event = await accounting.postAsset(workspace, user, assetPostSchema.parse(await c.req.json()));
+    return c.json({ event }, 201);
+  });
 
   const projects = requirePermission('projects:read');
   router.get('/accounting/budgets', read, projects, async c => {
@@ -137,6 +197,12 @@ export function createAccountingRoutes(
   router.get('/accounting/settlements/:id', read, reconcile, payments, async c =>
     c.json(await settlements.detail(c.get('auth').workspace.id, uuid.parse(c.req.param('id')))),
   );
+  router.post('/accounting/settlements/:id/transfer', read, reconcile, payments, post, async c => {
+    if (c.get('actorType') !== 'user') return c.json({ error: 'Staff sign-in required.' }, 403);
+    const { user, workspace } = c.get('auth');
+    const { token } = z.strictObject({ token: z.string().length(64) }).parse(await c.req.json());
+    return c.json(await settlements.transfer(workspace.id, uuid.parse(c.req.param('id')), user.id, token));
+  });
   router.post('/accounting/settlements/:id/void', read, reconcile, payments, async c => {
     const { workspace, user } = c.get('auth');
     const { reason } = z.object({ reason: z.string().trim().min(1).max(500) }).parse(await c.req.json());

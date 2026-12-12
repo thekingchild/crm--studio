@@ -64,6 +64,7 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
   const invalidRate = foreign && (!rate || !Number.isSafeInteger(receipt) || !Number.isSafeInteger(booked) || amt <= 0 || amt > selectedInv.balanceDueMinor);
   const withheld = selectedInv ? withholdingFor(selectedInv, amt) : 0;
   function handleSelectInvoice(nextId: string) {
+    setOfflineMethodId('');
     setInvoiceId(nextId);
     setSettlementRate('');
     const inv = payableInvoices.find(i => i.id === nextId);
@@ -127,7 +128,10 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
                 className="input"
                 value={taxable ? 'bank_transfer' : method}
                 disabled={taxable}
-                onChange={e => setMethod(e.target.value as PaymentMethod)}
+                onChange={e => {
+                  setMethod(e.target.value as PaymentMethod);
+                  setOfflineMethodId('');
+                }}
               >
                 <option value="bank_transfer">Bank Transfer</option>
                 <option value="cash">Cash</option>
@@ -140,11 +144,13 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
               <label className="label">Account / Channel (optional)</label>
               <select className="input" value={offlineMethodId} onChange={e => setOfflineMethodId(e.target.value)}>
                 <option value="">None / General</option>
-                {(offlineQuery.data?.methods ?? []).map(m => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} ({m.currency})
-                  </option>
-                ))}
+                {(offlineQuery.data?.methods ?? [])
+                  .filter(m => m.isActive && m.methodType === (taxable ? 'bank_transfer' : method))
+                  .map(m => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} ({m.currency})
+                    </option>
+                  ))}
               </select>
             </div>
             <div className="field">
@@ -263,6 +269,7 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
   const [allocMajors, setAllocMajors] = useState<Record<string, string>>({});
 
   function handleCustomerChange(nextId: string) {
+    setOfflineMethodId('');
     setCustomerId(nextId);
     setBatchRate('');
     setAllocMajors({});
@@ -363,6 +370,7 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
                     style={{ width: 84 }}
                     value={activeCurrency}
                     onChange={e => {
+                      setOfflineMethodId('');
                       setCurrency(e.target.value);
                       setBatchRate('');
                       setAllocMajors({});
@@ -379,7 +387,14 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
             </div>
             <div className="field">
               <label className="label">Payment Method</label>
-              <select className="input" value={method} onChange={e => setMethod(e.target.value as PaymentMethod)}>
+              <select
+                className="input"
+                value={method}
+                onChange={e => {
+                  setMethod(e.target.value as PaymentMethod);
+                  setOfflineMethodId('');
+                }}
+              >
                 <option value="bank_transfer">Bank Transfer</option>
                 <option value="cash">Cash</option>
                 <option value="cheque">Cheque</option>
@@ -396,11 +411,13 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
                 <label className="label">Receiving Bank / Account</label>
                 <select className="input" value={offlineMethodId} onChange={e => setOfflineMethodId(e.target.value)}>
                   <option value="">Unspecified account</option>
-                  {(offlineQuery.data?.methods ?? []).map(m => (
-                    <option key={m.id} value={m.id}>
-                      {m.name} ({m.currency})
-                    </option>
-                  ))}
+                  {(offlineQuery.data?.methods ?? [])
+                    .filter(m => m.isActive && m.methodType === method)
+                    .map(m => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({m.currency})
+                      </option>
+                    ))}
                 </select>
               </div>
             )}
@@ -552,6 +569,16 @@ export function PaymentDetailModal({
   const [providerRefundId, setProviderRefundId] = useState('');
   const [processorCaseReference, setProcessorCaseReference] = useState('');
   const openRefund = payment.unresolvedRefund;
+  const { can } = useAuth();
+  const showAccounts = can('accounting:read') && can('payments:read') && ['succeeded', 'refunded', 'partially_refunded'].includes(payment.status);
+  const postings = useQuery({
+    queryKey: ['accounting', 'payment-postings', payment.id, payment.refundedMinor],
+    enabled: showAccounts,
+    queryFn: () =>
+      apiFetch<{ id: string; voucher: string; currency: string; postingDate: string; lines: { account: string; debitMinor: number; creditMinor: number }[] }[]>(
+        '/api/v1/accounting/payment-postings/' + payment.id,
+      ),
+  });
   const processorPayment = payment.provider === 'paystack' || payment.provider === 'flutterwave';
   const hasReceipt = Boolean(payment.receiptNumber && ['succeeded', 'partially_refunded', 'refunded'].includes(payment.status));
   const refundable = Math.max(0, payment.amountMinor - payment.refundedMinor);
@@ -654,6 +681,7 @@ export function PaymentDetailModal({
                   </div>
                   <div style={{ fontSize: 13.5, fontWeight: 600, marginTop: 4, textTransform: 'capitalize' }}>
                     {payment.provider} · {payment.method.replace('_', ' ')}
+                    {payment.offlineMethodName && ' · ' + payment.offlineMethodName}
                   </div>
                 </div>
                 {payment.refundedMinor > 0 && (
@@ -728,6 +756,34 @@ export function PaymentDetailModal({
                 </div>
               </div>
 
+              {showAccounts && (
+                <section className="panel col" style={{ padding: 12, gap: 10 }}>
+                  <strong>Posted accounts</strong>
+                  {postings.isPending ? (
+                    <small>Loading entries…</small>
+                  ) : postings.error ? (
+                    <small role="alert">{postings.error.message}</small>
+                  ) : !postings.data.length ? (
+                    <small>No posted journal yet.</small>
+                  ) : (
+                    postings.data.map(entry => (
+                      <div key={entry.id}>
+                        <small className="muted">
+                          {entry.voucher} · {entry.postingDate}
+                        </small>
+                        {entry.lines.map((line, i) => (
+                          <div key={i} className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 }}>
+                            <span>{line.account}</span>
+                            <strong>
+                              {line.debitMinor ? 'Debit' : 'Credit'} {formatMoney(line.debitMinor || line.creditMinor, entry.currency)}
+                            </strong>
+                          </div>
+                        ))}
+                      </div>
+                    ))
+                  )}
+                </section>
+              )}
               {payment.notes && (
                 <div style={{ padding: 12, borderRadius: 8, border: '1px solid var(--border)' }}>
                   <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 700, marginBottom: 4 }}>

@@ -100,4 +100,12 @@ Needs none
 - Implement idempotent posting, disposal, reversal and closed-period checks. Keep original evidence available.
 - Verify final-period rounding, mid-period disposal and reruns. The asset register agrees with cost and accumulated depreciation accounts.
 
+### FIN13 Map payment channels to ledger accounts
+
+Needs FIN02 FIN07 FIN11 FIN12
+
+- Map bank channels to posting accounts and configure clearing, fees and a payout bank independently for Paystack and Flutterwave.
+- Preserve captured routes through changes and refunds. Show actual entries on payment details and keep reconciliation scoped to the selected bank.
+- Verify duplicate transfer protection, reversal, permissions and recovery. Keep provider data acceptance under FIN04.
+
 **Exit** · Reconcile a seeded period to source documents, trial balance and bank or processor totals where selected. Retain a reviewed exception list, reversal evidence and policy assumptions by currency.

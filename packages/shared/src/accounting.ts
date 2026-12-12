@@ -55,12 +55,15 @@ export type AccountingJournalInput = z.output<typeof accountingJournalSchema>;
 export type AccountingLedgerFilter = z.output<typeof accountingLedgerFilterSchema>;
 
 export interface AccountingAccountDto extends AccountingAccountInput {
+  channelRole?: import('./payment-mapping.js').ChannelRole;
   id: string;
   systemKey: string | null;
   balanceMinor: number;
   currencyBalanceMinor: number | null;
 }
 export interface AccountingLineDto {
+  channelRole?: import('./payment-mapping.js').ChannelRole;
+  settlementBankId?: string;
   revaluation?: { currency: string; rateMicros: number; nativeMinor: number; carryingMinor: number };
   accountId: string;
   debitMinor: number;

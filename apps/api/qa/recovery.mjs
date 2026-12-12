@@ -300,6 +300,22 @@ try {
   other.settlement.id = 600;
   const repeated = await settlements.preview(workspaceId, { ...payout, json: JSON.stringify(other) });
   assert.ok(repeated.lines.every(row => row.issues.some(issue => issue.includes('Duplicate'))));
+  const mappedAccount = (number, name, parent, accountClass = 'asset') =>
+    accounting.saveAccount(workspace, {
+      number,
+      name,
+      accountClass,
+      parentId: accounts.find(a => a.number === parent).id,
+      isGroup: false,
+      currency: null,
+      archived: false,
+    });
+  const destination = await mappedAccount('1202', 'Payout bank', '1200');
+  const processor = await mappedAccount('1221', 'Paystack clearing', '1200');
+  const feeLedger = await mappedAccount('5121', 'Paystack fees', '5100', 'expense');
+  const { routes } = await accounting.paymentMapping(workspace);
+  routes.paystack = { bankId: destination.id, clearingId: processor.id, feeId: feeLedger.id };
+  await accounting.updatePaymentMapping(workspace, { revision: 0, routes, reason: 'Route Paystack' }, session.user.id);
   for (const row of paystackReport().transactions) {
     const amountMinor = row.requested_amount ?? row.amount;
     const customerFeeMinor = row.amount - amountMinor;
@@ -340,6 +356,22 @@ try {
   assert.equal((await accounting.processEvents(workspace)).posted, 4);
   const linked = await settlements.detail(workspaceId, saved.id);
   assert.ok(linked.lines.every(l => !l.issues.length && l.journals.length === 1));
+  assert.equal(linked.transfer.bankId, destination.id);
+  assert.equal(linked.transfer.clearingId, processor.id);
+  const payoutBalances = async () => (await accounting.chart(workspace, '2026-01-31')).accounts;
+  const pendingPayout = await payoutBalances();
+  assert.equal(pendingPayout.find(a => a.id === processor.id).balanceMinor, 25000);
+  assert.equal(pendingPayout.find(a => a.id === feeLedger.id).balanceMinor, 400);
+  const transfer = () => settlements.transfer(workspaceId, saved.id, session.user.id, linked.transfer.token);
+  const postedTransfers = await Promise.all([transfer(), transfer()]);
+  assert.equal(postedTransfers[0].journalId, postedTransfers[1].journalId);
+  const deposited = await payoutBalances();
+  assert.equal(deposited.find(a => a.id === processor.id).balanceMinor, 0);
+  assert.equal(deposited.find(a => a.id === destination.id).balanceMinor, 25000);
+  const payoutStatement = { ...input, accountId: destination.id, csv: input.csv.replace('2026-01-10', linked.date) };
+  const mappedPreview = await statements.preview(workspaceId, payoutStatement);
+  assert.equal(mappedPreview.fingerprint !== preview.fingerprint, true);
+  await assert.rejects(settlements.void(workspaceId, saved.id, session.user.id, 'Cannot void posted transfer'), /Reverse/);
   assert.equal(linked.customerFeeMinor, 100);
   assert.equal(linked.merchantFeeMinor, 400);
   assert.equal(new Set(linked.lines.map(l => l.invoiceId)).size, 2);
@@ -567,6 +599,32 @@ try {
   assert.equal(writes.filter(w => w.status === 'fulfilled').length, 1);
   const budget = (await planning.review(workspace, planScope)).version;
   assert.equal(budget.version, 1);
+  const assetCommand = {
+    action: 'acquire',
+    tag: 'FA-001',
+    name: 'Office scanner',
+    evidence: 'INV-SCAN',
+    policyReference: 'Sample asset policy',
+    rounding: 'cumulative_half_up',
+    acquiredOn: '2026-09-01',
+    inService: '2026-09-01',
+    costMinor: 10001,
+    residualMinor: 0,
+    lifeMonths: 3,
+    policy: 'monthly',
+    costId: accounts.find(a => a.number === '1740').id,
+    accumulatedId: accounts.find(a => a.number === '1780').id,
+    expenseId: accounts.find(a => a.number === '5110').id,
+    source: { kind: 'purchase', paymentId: bank.id },
+  };
+  const assetPost = async command => ({ command, requestId: randomUUID(), token: (await accounting.previewAsset(workspace, command)).token });
+  const purchased = await accounting.postAsset(workspace, session.user, await assetPost(assetCommand));
+  const runAsset = await assetPost({ action: 'depreciate', revision: 1, assetId: purchased.assetId, through: '2026-09-30' });
+  const runs = await Promise.all([accounting.postAsset(workspace, session.user, runAsset), accounting.postAsset(workspace, session.user, runAsset)]);
+  assert.deepEqual(runs[0], runs[1]);
+  const fixed = await accounting.fixedAssets(workspace);
+  assert.equal(fixed.assets[0].bookMinor, 6667);
+  assert.ok(fixed.reconciliation.every(row => row.differenceMinor === 0));
   const january = await accounting.previewPeriod(workspace, input.to, true);
   assert.equal(january.snapshot.signedStatements, 1);
   const januaryClose = await accounting.decidePeriod(workspace, session.user, {
@@ -672,7 +730,13 @@ try {
     const recoveredLedger = new AccountingService(new DrizzleAccountingStore(db));
     assert.deepEqual((await recoveredLedger.periods(workspace)).history, [januaryClose.decision]);
     assert.deepEqual(await recoveredLedger.periodSnapshot(workspace, 1), january.snapshot);
-    assert.equal(journals.length, 12);
+    assert.equal(journals.length, 15);
+    assert.equal((await recoveredLedger.paymentMapping(workspace)).routes.paystack.bankId, destination.id);
+    assert.equal(recoveredPayout.transfer.journalId, postedTransfers[0].journalId);
+    const recoveredAssets = await recoveredLedger.fixedAssets(workspace);
+    assert.deepEqual(recoveredAssets.assets, fixed.assets);
+    assert.deepEqual(recoveredAssets.reconciliation, fixed.reconciliation);
+    assert.deepEqual(await recoveredLedger.postAsset(workspace, session.user, runAsset), runs[0]);
     const fxResult = await recoveredLedger.fxPreview(workspace, rateCheck);
     assert.deepEqual(fxResult.positions, valued.positions);
     assert.deepEqual(fxResult.movements, valued.movements);
@@ -690,8 +754,10 @@ try {
   await portable.backup.restoreArchive(Buffer.from(JSON.stringify(legacyArchive)), { targetWorkspaceId: workspaceId, migrationPassphrase });
   await verify(portable);
   delete legacyArchive.tables.accounting_settings[0].statementPresets;
+  delete legacyArchive.tables.accounting_settings[0].channelMap;
   delete legacyArchive.tables.accounting_period_decisions;
   delete legacyArchive.tables.accounting_budgets;
+  delete legacyArchive.tables.accounting_asset_events;
   delete legacyArchive.tables.bank_statements;
   delete legacyArchive.tables.gateway_settlements;
   delete legacyArchive.tables.tax_review_versions;
@@ -711,6 +777,7 @@ try {
   assert.deepEqual(await new DrizzleSettlementStore(portable.db).list(workspaceId, 1), []);
   assert.equal(await new DrizzleTaxReviewStore(portable.db).get(workspaceId), undefined);
   assert.equal((await new Planning(new DrizzlePlanningStore(portable.db)).review(workspace, planScope)).version, null);
+  assert.deepEqual((await new AccountingService(new DrizzleAccountingStore(portable.db)).fixedAssets(workspace)).assets, []);
   pg('pg_dump', '-U', 'postgres', '-Fc', '-f', '/tmp/drill.dump', 'source');
   pg('pg_restore', '-l', '/tmp/drill.dump');
   pg('pg_restore', '-U', 'postgres', '--single-transaction', '-d', 'dump', '/tmp/drill.dump');
