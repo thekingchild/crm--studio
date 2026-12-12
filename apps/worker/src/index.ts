@@ -39,6 +39,8 @@ import {
 import { getPaperDimensions, renderBillingDocumentHtml, renderHtmlToPdf, type PdfDocumentRenderInput } from '@crm-studio/pdf-templates';
 import {
   COUNTED_WHATSAPP_STATUSES,
+  WORKER_HEARTBEAT_INTERVAL_MS,
+  WORKER_HEARTBEAT_KEY,
   EMAIL_TICKET_CREATED_EVENT_PREFIX,
   REALTIME_REDIS_CHANNEL_PREFIX,
   computeDocumentTotals,
@@ -1701,10 +1703,19 @@ export function startWorkers() {
     return worker;
   });
 
+  const heartbeat = () => {
+    if (!workers.every(worker => worker.isRunning())) return;
+    void realtimePublisher.set(WORKER_HEARTBEAT_KEY, new Date().toISOString(), 'EX', 86400).catch(() => {});
+  };
+  const heartbeatTimer = setInterval(heartbeat, WORKER_HEARTBEAT_INTERVAL_MS);
+  realtimePublisher.on('ready', heartbeat);
+  heartbeat();
   console.log(`[crm-studio/worker] Started ${workers.length} BullMQ workers`);
 
   async function shutdown(signal: string) {
     console.log(`[crm-studio/worker] Received ${signal}, closing workers...`);
+    clearInterval(heartbeatTimer);
+    realtimePublisher.off('ready', heartbeat);
     await Promise.all(workers.map(w => w.close()));
     await Promise.all([billingQueue.close(), helpdeskQueue.close(), emailQueue.close(), whatsappQueue.close(), webhookQueue.close()]);
     realtimePublisher.disconnect();

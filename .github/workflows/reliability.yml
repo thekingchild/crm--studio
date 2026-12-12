@@ -1,0 +1,44 @@
+name: Reliability checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    name: ${{ matrix.check }} rehearsal
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [browser, recovery]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Install isolated browser dependencies
+        if: matrix.check == 'browser'
+        run: |
+          npm ci --prefix apps/api/qa --ignore-scripts
+          apps/api/qa/node_modules/.bin/playwright install --with-deps chromium
+      - run: node apps/api/qa/${{ matrix.check }}.mjs
+      - uses: actions/upload-artifact@v4
+        if: failure() && matrix.check == 'browser'
+        with:
+          name: browser-failure
+          path: output/playwright/failure.json
+          retention-days: 7

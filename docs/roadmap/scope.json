@@ -6,5 +6,11 @@
     "PAY01": "Select when an eligible sandbox refund can be exercised."
   },
   "blocked": {},
-  "done": {}
+  "done": {
+    "BAK01": "phase-one-checks.md · Browser passed unavailable, configured, disconnected and failed-query cases.",
+    "BAK02": "phase-one-checks.md · API retry fencing and redaction tests, failed retention and disposable PostgreSQL missing-file recovery passed.",
+    "OPS01": "phase-one-checks.md · Staff-only health page, stale observations and bounded checks passed locally.",
+    "QA01": "phase-one-checks.md · Browser harness failed on an inverted assertion, then passed cleanly in Chrome. Hosted CI pending.",
+    "QA02": "phase-one-checks.md · PostgreSQL 16, 27 migrations, portable and dump recovery passed locally. Hosted CI pending."
+  }
 }

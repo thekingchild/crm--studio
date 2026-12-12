@@ -12,6 +12,7 @@ import {
 } from '@crm-studio/shared';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
+import { BackupDestinationField } from './BackupDestination.js';
 import { useAuth } from '../auth/AuthContext.js';
 
 function formatBytes(bytes: number): string {
@@ -21,7 +22,7 @@ function formatBytes(bytes: number): string {
 }
 
 export function BackupRestoreSection() {
-  const { can } = useAuth();
+  const { can, session } = useAuth();
   const canManage = can('backups:manage');
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -44,6 +45,7 @@ export function BackupRestoreSection() {
   const [includeSecrets, setIncludeSecrets] = useState(true);
   const [retentionCount, setRetentionCount] = useState(14);
   const [retentionDays, setRetentionDays] = useState(30);
+  const [scheduleEdited, setScheduleEdited] = useState(false);
   const [schedPassphrase, setSchedPassphrase] = useState('');
 
   // Restore state
@@ -55,14 +57,15 @@ export function BackupRestoreSection() {
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
 
   const backupsQuery = useQuery<{ settings: BackupSettingsDto; runs: BackupRunDto[] }>({
-    queryKey: ['platform', 'backups'],
+    queryKey: ['platform', 'backups', session?.workspace.id, session?.user.id],
     queryFn: () => apiFetch('/api/v1/backups'),
     enabled: canManage,
+    refetchOnWindowFocus: false,
   });
 
   useEffect(() => {
     const s = backupsQuery.data?.settings;
-    if (!s) return;
+    if (!s || scheduleEdited) return;
     setDestination(s.destination ?? 'default');
     setEnabled(s.enabled);
     setFrequency(s.frequency);
@@ -73,13 +76,14 @@ export function BackupRestoreSection() {
     setIncludeSecrets(s.includeSecrets);
     setRetentionCount(s.retentionCount);
     setRetentionDays(s.retentionDays);
-  }, [backupsQuery.data?.settings]);
+  }, [backupsQuery.data?.settings, scheduleEdited]);
 
   const runBackupMut = useMutation({
-    mutationFn: () =>
+    mutationFn: (retryLastRunAt?: string) =>
       apiFetch<{ run: BackupRunDto }>('/api/v1/backups/run', {
         method: 'POST',
         body: JSON.stringify({
+          retryLastRunAt,
           includeFiles: manualIncludeFiles,
           includeSecrets: manualIncludeSecrets,
           ...(manualPassphrase.trim() ? { migrationPassphrase: manualPassphrase.trim() } : {}),
@@ -89,7 +93,10 @@ export function BackupRestoreSection() {
       void qc.invalidateQueries({ queryKey: ['platform', 'backups'] });
       toast(`Backup created (${formatBytes(res.run.sizeBytes)})`);
     },
-    onError: err => toast(err instanceof Error ? err.message : 'Backup failed'),
+    onError: err => {
+      void qc.invalidateQueries({ queryKey: ['platform', 'backups'] });
+      toast(err.message);
+    },
   });
 
   const saveSettingsMut = useMutation({
@@ -110,9 +117,10 @@ export function BackupRestoreSection() {
           ...(schedPassphrase.trim() ? { migrationPassphrase: schedPassphrase.trim() } : {}),
         }),
       }),
-    onSuccess: () => {
+    onSuccess: async () => {
       setSchedPassphrase('');
-      void qc.invalidateQueries({ queryKey: ['platform', 'backups'] });
+      await qc.invalidateQueries({ queryKey: ['platform', 'backups'] });
+      setScheduleEdited(false);
       toast('Backup scheduler & retention settings saved');
     },
     onError: err => toast(err instanceof Error ? err.message : 'Unable to save backup settings'),
@@ -122,22 +130,21 @@ export function BackupRestoreSection() {
     mutationFn: (id: string) => apiFetch(`/api/v1/backups/${id}`, { method: 'DELETE' }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['platform', 'backups'] });
-      toast('Backup archive deleted');
+      toast('Backup record deleted');
+    },
+    onError: error => {
+      toast(error.message);
+      void backupsQuery.refetch();
     },
   });
 
   const retentionMut = useMutation({
+    onError: () => toast('Retention failed. Check storage access and try again.'),
     mutationFn: () => apiFetch<{ deletedCount: number }>('/api/v1/backups/retention/run', { method: 'POST' }),
     onSuccess: res => {
       void qc.invalidateQueries({ queryKey: ['platform', 'backups'] });
-      toast(res.deletedCount > 0 ? `Pruned ${res.deletedCount} expired backup(s)` : 'All backups are within retention policy');
+      toast(res.deletedCount > 0 ? `Pruned ${res.deletedCount} expired backup(s)` : 'No archives removed. Check for pending deletions.');
     },
-  });
-
-  const testS3 = useMutation({
-    mutationFn: () => apiFetch('/api/v1/backups/destination/test', { method: 'POST' }),
-    onSuccess: () => toast('S3 backup destination passed write, read and delete checks'),
-    onError: error => toast(error.message),
   });
 
   async function archiveRequest<T>(endpoint: 'validate' | 'restore') {
@@ -198,21 +205,70 @@ export function BackupRestoreSection() {
   }
 
   const settings = backupsQuery.data?.settings;
+  if (!settings && backupsQuery.isPending) return <p role="status">Loading backup settings and archives…</p>;
+  const loadError = (
+    <div role="alert" className="panel" style={{ padding: 16 }}>
+      Could not refresh backup settings. {settings && 'Showing the last saved settings. '}
+      <button type="button" className="btn btn-secondary btn-sm" disabled={backupsQuery.isFetching} onClick={() => void backupsQuery.refetch()}>
+        Retry loading
+      </button>
+    </div>
+  );
+  if (!settings) return loadError;
   const runs = backupsQuery.data?.runs ?? [];
+  const retained = runs.filter(run => run.status === 'completed');
+  const pending = runs.filter(run => run.status === 'deleting');
+  const retryAt = settings.lastStatus === 'failed' ? settings.lastRunAt : null;
+  const previousFailure = settings.previousFailure;
+  const unavailable = settings.destination === 's3' && !settings.s3Available;
 
   return (
     <div className="col" style={{ gap: 16 }}>
       <div>
-        <h1>Full Backup, Migration &amp; Restore</h1>
+        <h1>Backup &amp; Restore</h1>
         <p className="lead">
           Create portable, migration-ready workspace archives (database + uploaded files + passphrase-wrapped secrets), automate schedules, and enforce
           retention policies.
         </p>
       </div>
 
-      <div className="tabs">
+      {backupsQuery.isError && loadError}
+      <div className="row" style={{ gap: 16, flexWrap: 'wrap', fontSize: 13 }}>
+        <span>
+          <strong>Last verified backup</strong> {settings.lastVerifiedAt ? new Date(settings.lastVerifiedAt).toLocaleString() : 'No verification recorded'}
+        </span>
+        <span>
+          <strong>Retained</strong> {retained.length} · {formatBytes(retained.reduce((sum, run) => sum + run.sizeBytes, 0))}
+        </span>
+        {settings.nextRunAt && (
+          <span>
+            <strong>Next scheduled</strong> {new Date(settings.nextRunAt).toLocaleString()}
+          </span>
+        )}
+      </div>
+      {retryAt && (
+        <div className="panel" role="alert" style={{ padding: 14, borderLeft: '3px solid var(--amber)' }}>
+          <strong>Backup failed · {new Date(retryAt).toLocaleString()}</strong>
+          <div style={{ marginTop: 5 }}>{settings.lastError || 'Check the destination and required uploads before retrying.'}</div>
+        </div>
+      )}
+      {previousFailure && !runs.some(run => run.status === 'failed' && run.completedAt === previousFailure.at) && (
+        <details className="muted">
+          <summary style={{ cursor: 'pointer' }}>Previous failure · {new Date(previousFailure.at).toLocaleString()}</summary>
+          {previousFailure.message}
+        </details>
+      )}
+      {unavailable && tab !== 'schedule' && (
+        <div role="alert">
+          The saved S3 destination is unavailable.{' '}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setTab('schedule')}>
+            Review destination
+          </button>
+        </div>
+      )}
+      <div className="tabs" style={{ flexWrap: 'wrap' }}>
         <button type="button" className={`tab ${tab === 'backups' ? 'on' : ''}`} onClick={() => setTab('backups')}>
-          <DatabaseBackup size={14} /> Backups ({runs.length})
+          <DatabaseBackup size={14} /> Backups ({retained.length})
         </button>
         <button type="button" className={`tab ${tab === 'schedule' ? 'on' : ''}`} onClick={() => setTab('schedule')}>
           <Clock size={14} /> Scheduler &amp; Retention
@@ -227,7 +283,7 @@ export function BackupRestoreSection() {
           <section className="panel" style={{ padding: 16 }}>
             <div className="row" style={{ gap: 8, marginBottom: 10 }}>
               <HardDrive size={15} />
-              <strong>Create Full Migration Backup Now</strong>
+              <strong>Create a backup</strong>
             </div>
             <p className="muted" style={{ margin: '0 0 12px', fontSize: 12.5 }}>
               Exports every CRM, Billing, Payment, Project, Proposal, Contract, Helpdesk, and Settings table as a checksummed gzipped archive suitable for
@@ -262,30 +318,42 @@ export function BackupRestoreSection() {
                 </span>
               </div>
             )}
+            {retryAt && (
+              <p className="muted">
+                Retry creates a new snapshot with the options above and the saved destination. Re-enter any one-time migration passphrase.
+              </p>
+            )}
             <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn-primary btn-sm" disabled={runBackupMut.isPending} onClick={() => runBackupMut.mutate()}>
-                <Play size={13} /> {runBackupMut.isPending ? 'Creating backup archive…' : 'Create Full Backup'}
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={runBackupMut.isPending || backupsQuery.isError || unavailable}
+                onClick={() => runBackupMut.mutate(retryAt ?? undefined)}
+              >
+                <Play size={13} /> {runBackupMut.isPending ? 'Creating backup archive…' : retryAt ? 'Retry backup' : 'Create Full Backup'}
               </button>
               <button type="button" className="btn btn-secondary btn-sm" disabled={retentionMut.isPending} onClick={() => retentionMut.mutate()}>
-                <RefreshCw size={13} /> Apply Retention Policy
+                <RefreshCw size={13} /> {pending.length ? 'Retry retention' : 'Apply Retention Policy'}
               </button>
             </div>
           </section>
 
+          {pending.length > 0 && (
+            <div role="status">{pending.length} pending deletion(s). Verify storage access and a readable replacement archive before retrying retention.</div>
+          )}
           <section className="panel" style={{ overflowX: 'auto' }}>
             <div className="panel-h">
-              <h2>Backup Archives</h2>
-              {settings?.nextRunAt && (
-                <span className="faint" style={{ fontSize: 12 }}>
-                  Next scheduled: {new Date(settings.nextRunAt).toLocaleString()}
-                </span>
-              )}
+              <h2>Backup history</h2>
             </div>
             {runs.length === 0 ? (
               <EmptyState
                 icon={<DatabaseBackup size={20} />}
-                title="No backup archives yet"
-                text="Create a manual snapshot above or enable the automated backup scheduler."
+                title="No retained archives"
+                text={
+                  retryAt
+                    ? 'The last attempt did not leave an archive in this catalog.'
+                    : 'Create a manual snapshot above or enable the automated backup scheduler.'
+                }
               />
             ) : (
               <table className="perm-t" style={{ minWidth: 680 }}>
@@ -327,6 +395,7 @@ export function BackupRestoreSection() {
                         </td>
                         <td>
                           <span className={`badge ${r.status === 'completed' ? 'green' : r.status === 'failed' ? 'red' : 'amber'}`}>{r.status}</span>
+                          {r.errorMessage && <div style={{ fontSize: 12, maxWidth: 220, whiteSpace: 'normal' }}>{r.errorMessage}</div>}
                         </td>
                         <td>
                           <div className="row" style={{ gap: 6, justifyContent: 'center' }}>
@@ -335,7 +404,13 @@ export function BackupRestoreSection() {
                                 <Download size={12} /> Download
                               </a>
                             )}
-                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => deleteRunMut.mutate(r.id)}>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${r.fileName}`}
+                              disabled={deleteRunMut.isPending || r.status === 'deleting'}
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => deleteRunMut.mutate(r.id)}
+                            >
                               <Trash2 size={12} />
                             </button>
                           </div>
@@ -351,28 +426,14 @@ export function BackupRestoreSection() {
       )}
 
       {tab === 'schedule' && (
-        <form onSubmit={handleSaveSchedule} className="panel" style={{ padding: 18 }}>
+        <form onChange={() => setScheduleEdited(true)} onSubmit={handleSaveSchedule} className="panel" style={{ padding: 18 }}>
           <div className="col" style={{ gap: 14, maxWidth: 620 }}>
             <label className="row" style={{ gap: 10, fontSize: 14, fontWeight: 600 }}>
               <input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
               Enable Automated Backup Scheduler
             </label>
 
-            <label className="field">
-              <span className="label">Backup destination</span>
-              <select className="input" value={destination} onChange={event => setDestination(event.target.value as BackupDestination)}>
-                <option value="default">Deployment storage</option>
-                <option value="local">Local backup storage</option>
-                <option value="s3" disabled={!settings?.s3Available}>
-                  S3-compatible backup bucket
-                </option>
-              </select>
-            </label>
-            {settings?.s3Available && (
-              <button type="button" className="btn btn-secondary" disabled={testS3.isPending} onClick={() => testS3.mutate()}>
-                Test S3 destination
-              </button>
-            )}
+            <BackupDestinationField key={String(settings.s3Available)} settings={settings} value={destination} onChange={setDestination} />
             <div className="grid2" style={{ gap: 12 }}>
               <div className="field">
                 <label className="label">Backup Frequency</label>
@@ -472,7 +533,15 @@ export function BackupRestoreSection() {
             )}
 
             <div>
-              <button type="submit" className="btn btn-primary" disabled={saveSettingsMut.isPending}>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={
+                  saveSettingsMut.isPending ||
+                  backupsQuery.isError ||
+                  (destination === 's3' && !settings.s3Available && (enabled || settings.destination !== 's3'))
+                }
+              >
                 Save Scheduler &amp; Retention Settings
               </button>
             </div>
@@ -496,6 +565,7 @@ export function BackupRestoreSection() {
                 <label className="label">Existing backup</label>
                 <select
                   className="input"
+                  aria-label="Existing backup"
                   value={restoreRun}
                   onChange={event => {
                     setRestoreRun(event.target.value);

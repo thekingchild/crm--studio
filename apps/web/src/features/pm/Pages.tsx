@@ -72,6 +72,7 @@ const CustomCodeSettingsSection = lazy(() => import('../platform/CustomCodeSetti
 const PerfexMigrationSection = lazy(() => import('../platform/PerfexMigrationSection.js').then(m => ({ default: m.PerfexMigrationSection })));
 const RolesSettingsSection = lazy(() => import('../auth/RolesSettingsSection.js').then(m => ({ default: m.RolesSettingsSection })));
 const SecurityAccessSettingsSection = lazy(() => import('../auth/SecurityAccessSettingsSection.js').then(m => ({ default: m.SecurityAccessSettingsSection })));
+const SystemHealthSection = lazy(() => import('../platform/SystemHealthSection.js'));
 const BackupRestoreSection = lazy(() => import('../platform/BackupRestoreSection.js').then(m => ({ default: m.BackupRestoreSection })));
 
 export const ACCENT_SWATCHES = [
@@ -905,6 +906,7 @@ export type SettingsSectionKey =
   | 'automations'
   | 'custom_code'
   | 'developer'
+  | 'health'
   | 'backup'
   | 'logs'
   | 'data'
@@ -924,6 +926,7 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionKey>([
   'automations',
   'custom_code',
   'developer',
+  'health',
   'backup',
   'logs',
   'data',
@@ -1116,6 +1119,11 @@ export function SettingsPage({
         <button type="button" className={`sitem ${sec === 'developer' ? 'on' : ''}`} onClick={() => setSec('developer')}>
           <Webhook size={15} /> API, Webhooks &amp; MCP
         </button>
+        {can('workspace:manage') && (
+          <button type="button" className={`sitem ${sec === 'health' ? 'on' : ''}`} onClick={() => setSec('health')}>
+            <Activity size={15} /> System health
+          </button>
+        )}
         <button type="button" className={`sitem ${sec === 'backup' ? 'on' : ''}`} onClick={() => setSec('backup')}>
           <DatabaseBackup size={15} /> Backup &amp; Restore
         </button>
@@ -1374,6 +1382,7 @@ export function SettingsPage({
 
             {sec === 'developer' && <DeveloperSettingsSection />}
 
+            {sec === 'health' && (can('workspace:manage') ? <SystemHealthSection /> : <p>Workspace management permission required.</p>)}
             {sec === 'backup' && <BackupRestoreSection />}
 
             {sec === 'logs' && <LogRetentionSettingsSection />}

@@ -4,9 +4,10 @@ import { z } from 'zod';
 import { updateBackupSettingsSchema } from '@crm-studio/shared';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
-import type { BackupService } from '../services/backup-service.js';
+import { BackupCreationError, BackupLeaseUnavailable, type BackupService } from '../services/backup-service.js';
 
 const runBackupBodySchema = z.object({
+  retryLastRunAt: z.string().datetime().optional(),
   includeFiles: z.boolean().optional(),
   includeSecrets: z.boolean().optional(),
   migrationPassphrase: z.string().max(256).optional(),
@@ -94,6 +95,7 @@ export function createBackupRoutes(authService: AuthService, backupService: Back
       const body = runBackupBodySchema.parse(raw ?? {});
       const run = await backupService.createBackup(workspace.id, {
         trigger: 'manual',
+        retryLastRunAt: body.retryLastRunAt,
         createdById: user.id,
         includeFiles: body.includeFiles,
         includeSecrets: body.includeSecrets,
@@ -101,7 +103,8 @@ export function createBackupRoutes(authService: AuthService, backupService: Back
       });
       return c.json({ run }, 201);
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : 'Backup failed' }, 400);
+      if (err instanceof BackupLeaseUnavailable) return c.json({ error: 'Backup already running or last run changed. Refresh the archive list.' }, 409);
+      return c.json({ error: err instanceof BackupCreationError ? err.message : 'Could not start backup. Check settings and try again.' }, 400);
     }
   });
 

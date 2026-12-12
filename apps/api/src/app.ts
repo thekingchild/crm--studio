@@ -8,7 +8,9 @@ import { cors } from 'hono/cors';
 import { Redis } from 'ioredis';
 import { checkDbHealth, createDb, type DbClient } from '@crm-studio/db';
 import { checkGotenbergHealth } from '@crm-studio/pdf-templates';
-import { APP_DESCRIPTION, APP_NAME, APP_VERSION, parseQueueRedisUrl } from '@crm-studio/shared';
+import { boundedCheck, systemHealth } from './services/system-health.js';
+import { createRequireAuth, requirePermission } from './middleware/auth.js';
+import { WORKER_HEARTBEAT_KEY, APP_DESCRIPTION, APP_NAME, APP_VERSION, parseQueueRedisUrl } from '@crm-studio/shared';
 import type { Env } from './config/env.js';
 import { createStructuredRequestLogger } from './lib/logger.js';
 import { createIdempotencyMiddleware, createRateLimitMiddleware } from './middleware/platform.js';
@@ -249,14 +251,20 @@ export function createApp(deps: AppDependencies) {
   });
 
   // Full dependency readiness probe (PostgreSQL, Redis, Gotenberg, Storage)
-  const readinessHandler = async (c: Context) => {
-    const [dbHealth, redisHealth, gotenbergHealth, storageHealth] = await Promise.all([
-      deps.db ? checkDbHealth(deps.db) : Promise.resolve({ ok: false, latencyMs: 0, error: 'DB not configured' }),
-      checkRedisHealth(deps.redis),
-      checkGotenbergHealth(deps.env.GOTENBERG_URL),
-      storageService.checkHealth(),
+  const checkDependencies = async () => {
+    const unavailable = { ok: false, latencyMs: 0 };
+    const [postgres, redis, gotenberg, storage] = await Promise.all([
+      boundedCheck(() => (deps.db ? checkDbHealth(deps.db) : Promise.resolve(unavailable)), unavailable),
+      boundedCheck(() => checkRedisHealth(deps.redis), unavailable),
+      boundedCheck(() => checkGotenbergHealth(deps.env.GOTENBERG_URL), unavailable),
+      boundedCheck(() => storageService.checkHealth(), { ok: false, driver: storageService.driver }),
     ]);
-
+    // Public probes retain their shape but must never expose raw provider or connection errors.
+    const publicProbe = <T extends { ok: boolean; error?: string }>(result: T) => ({ ...result, error: result.ok ? undefined : 'Service unavailable' });
+    return { postgres: publicProbe(postgres), redis: publicProbe(redis), gotenberg: publicProbe(gotenberg), storage: publicProbe(storage) };
+  };
+  const readinessHandler = async (c: Context) => {
+    const { postgres: dbHealth, redis: redisHealth, gotenberg: gotenbergHealth, storage: storageHealth } = await checkDependencies();
     const ready = dbHealth.ok && redisHealth.ok && gotenbergHealth.ok && storageHealth.ok;
 
     return c.json(
@@ -572,6 +580,26 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/auth', createInternalMigrationRoutes(authService, migrationService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalNotificationRoutes(notificationService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createAuthRoutes(authService, deps.env, notificationService, securityService));
+  app.get('/api/v1/system/health', createRequireAuth(authService), requirePermission('workspace:manage'), async c => {
+    if (c.get('actorType') !== 'user') return c.json({ error: 'Staff session required' }, 403);
+    const workspaceId = c.get('auth').workspace.id;
+    const [checks, heartbeat, mail] = await Promise.all([
+      checkDependencies(),
+      boundedCheck(async () => deps.redis?.get(WORKER_HEARTBEAT_KEY), undefined),
+      boundedCheck(async () => {
+        const [config, sentAt] = await Promise.all([notificationStore.getEmailConfig(workspaceId), notificationStore.lastEmailSentAt(workspaceId)]);
+        return { enabled: Boolean(config?.enabled), sentAt };
+      }, null),
+    ]);
+    c.header('Cache-Control', 'no-store');
+    return c.json(
+      systemHealth(
+        { ...checks, postgres: { ...checks.postgres, configured: !!deps.db }, redis: { ...checks.redis, configured: !!deps.redis } },
+        heartbeat,
+        mail,
+      ),
+    );
+  });
   app.route('/api/v1', createBackupRoutes(authService, backupService));
   app.route('/api/v1', createLogManagementRoutes(authService, logRetentionService, platformStore));
   app.route('/api/v1', createSecurityAdminRoutes(authService, securityService, deps.env));

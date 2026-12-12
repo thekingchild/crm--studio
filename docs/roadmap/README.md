@@ -2,7 +2,7 @@
 
 Use this backlog to give a coding agent a bounded assignment. The six phases group **75 selectable tasks** around the 1.6.0 feature set. Version numbers are suggestions. A phase can ship in parts, and later phases can start as soon as their selected dependencies are met.
 
-**First recommendation** · Start with [BAK01](01-reliability.md#bak01-explain-unavailable-backup-destinations). An administrator should be able to tell why S3 is grey, what to configure and whether a test has run. This improvement works with the current deployment settings. The credential editor, hosted recovery drill and gateway test can be scheduled separately.
+**First batch** · See the [local results and handoff](phase-one-checks.md) for the five selected tasks. The batch started with [BAK01](01-reliability.md#bak01-explain-unavailable-backup-destinations). An administrator should be able to tell why S3 is grey, what to configure and whether a test has run. This improvement works with the current deployment settings. The credential editor, hosted recovery drill and gateway test can be scheduled separately.
 
 ## Choose an outcome
 
@@ -17,7 +17,7 @@ Use this backlog to give a coding agent a bounded assignment. The six phases gro
 
 ## Select the work
 
-The [scope file](scope.json) contains a proposed first batch. The [planner](plan.mjs) only reads files and prints a work order. It never starts implementation, changes CRM settings or deploys anything. Run from the repository root with Node.
+The [scope file](scope.json) records the first batch and its verification status. The [planner](plan.mjs) only reads files and prints a work order. It never starts implementation, changes CRM settings or deploys anything. Run from the repository root with Node.
 
 ```sh
 node docs/roadmap/plan.mjs --list

@@ -1,0 +1,191 @@
+// Exercise the built application with a new in-memory API and synthetic identities per run.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { serve } from '@hono/node-server';
+import { serveStatic } from '@hono/node-server/serve-static';
+import { chromium } from 'playwright';
+import { createApp } from '../dist/app.js';
+import { loadEnv } from '../dist/config/env.js';
+
+const dir = await mkdtemp(join(tmpdir(), 'crm-browser-'));
+const api = createApp({
+  env: loadEnv({ NODE_ENV: 'test', STORAGE_LOCAL_DIR: dir, GOTENBERG_URL: 'http://127.0.0.1:1' }),
+  pdfRenderer: async () => Buffer.from('%PDF-1.4\n%fixture'),
+});
+api.get('/assets/*', serveStatic({ root: 'apps/web/dist' }));
+api.get('*', serveStatic({ path: 'apps/web/dist/index.html' }));
+const server = serve({ fetch: api.fetch, hostname: '127.0.0.1', port: 0 });
+await once(server, 'listening');
+const baseURL = 'http://127.0.0.1:' + server.address().port;
+let browser;
+let step = 'launch';
+const password = 'Test-' + randomUUID() + 'A1!';
+async function request(context, path, data, method = data ? 'POST' : 'GET') {
+  const result = await context.request.fetch('/api/v1/' + path, { method, data });
+  assert.ok(result.ok(), method + ' ' + path + ' failed with ' + result.status());
+  return result.json();
+}
+try {
+  browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || undefined });
+  const context = await browser.newContext({ baseURL, viewport: { width: 1366, height: 900 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  await page.route('**/*', route => (new URL(route.request().url()).origin === baseURL ? route.continue() : route.abort()));
+  const button = name => page.getByRole('button', { name, exact: true });
+  step = 'owner setup and backup';
+  await request(context, 'auth/setup', {
+    workspaceName: 'Synthetic QA',
+    adminName: 'Example Owner',
+    adminEmail: 'owner@example.test',
+    password,
+    defaultCurrency: 'NGN',
+    timezone: 'UTC',
+  });
+  await page.goto('/settings/backup');
+  await button('Scheduler & Retention').click();
+  const destination = page.getByRole('combobox', { name: 'Backup destination' });
+  assert.equal(await destination.getByRole('option', { name: 'S3-compatible backup bucket' }).getAttribute('disabled'), '');
+  await destination.focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await page.getByText('BACKUP_S3_BUCKET', { exact: true }).waitFor();
+  assert.equal(await button('Test S3 destination').count(), 0);
+  await button('Backups (0)').click();
+  await button('Create Full Backup').click();
+  await button('Backups (1)').waitFor();
+  await button('Restore / Migrate').click();
+  await page.getByRole('combobox', { name: 'Existing backup' }).selectOption({ index: 1 });
+  await button('1. Validate & Preview Archive').click();
+  await page.getByText('Checksum Verified', { exact: true }).waitFor();
+
+  step = 'narrow layout and degraded services';
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/settings/health');
+  await page.getByText('Background worker', { exact: true }).waitFor();
+  await button('Refresh').click();
+  await page.getByText('Gotenberg', { exact: true }).waitFor();
+  await page.route('**/api/v1/backups', route => route.fulfill({ status: 503, json: { error: 'offline' } }));
+  await page.goto('/settings/backup');
+  await button('Retry loading').waitFor();
+  assert.equal(await button('Create Full Backup').count(), 0);
+  await page.unroute('**/api/v1/backups');
+  const summary = await request(context, 'backups');
+  await page.route('**/api/v1/backups', route =>
+    route.fulfill({ json: { ...summary, settings: { ...summary.settings, s3Available: true, destination: 's3' } } }),
+  );
+  await button('Retry loading').click();
+  await button('Scheduler & Retention').click();
+  assert.equal(await destination.inputValue(), 's3');
+  await button('Test S3 destination').waitFor();
+  await page.getByText(/Untested in this session/).waitFor();
+  await page.unroute('**/api/v1/backups');
+  await page.route('**/api/v1/backups', route =>
+    route.fulfill({
+      json: {
+        runs: [],
+        settings: {
+          ...summary.settings,
+          destination: 's3',
+          s3Available: false,
+          lastStatus: 'failed',
+          lastRunAt: new Date().toISOString(),
+          lastError: 'Storage unavailable.',
+        },
+      },
+    }),
+  );
+  await page.reload();
+  await page.getByText('Storage unavailable.', { exact: true }).waitFor();
+  assert.ok(await button('Retry backup').isDisabled());
+  await button('Review destination').click();
+  assert.equal(await destination.inputValue(), 's3');
+  await page.unroute('**/api/v1/backups');
+
+  step = 'lead conversion';
+  await page.setViewportSize({ width: 1366, height: 900 });
+  const { pipeline, stages } = await request(context, 'leads/pipeline');
+  await request(context, 'leads', { name: 'Example Prospect', company: 'Sample Alpha', currency: 'NGN', stageId: stages[0].id, pipelineId: pipeline.id });
+  await page.goto('/leads');
+  await button('Example Prospect').click();
+  const converted = page.waitForResponse(r => r.url().endsWith('/convert') && r.status() === 201);
+  await page.getByRole('button', { name: /^Convert to Customer/ }).click();
+  const { customer } = await (await converted).json();
+  await button('Open Customer 360°').waitFor();
+
+  step = 'invoice and settlement';
+  const { invoice } = await request(context, 'invoices', {
+    customerId: customer.id,
+    status: 'sent',
+    currency: 'NGN',
+    items: [{ name: 'Services', quantity: 1, unit: 'day', unitPriceMinor: 25000 }],
+  });
+  await page.goto('/invoices');
+  const row = page.getByRole('row').filter({ hasText: invoice.invoiceNumber });
+  await row.waitFor();
+  const paid = await request(context, 'payments/manual', { invoiceId: invoice.id, method: 'cash', amountMinor: 25000, reference: 'QA-receipt' });
+  assert.equal(paid.invoice.balanceDueMinor, 0);
+  await page.reload();
+  await row.getByText('paid', { exact: true }).waitFor();
+
+  step = 'two separate portal accounts';
+  const other = await request(context, 'customers', { companyName: 'Sample Beta', currency: 'NGN' });
+  for (const account of [customer, other.customer]) {
+    const email = account.id + '@example.test';
+    const { contact } = await request(context, 'customers/' + account.id + '/contacts', { firstName: 'Example', lastName: 'Contact', email, isPrimary: true });
+    await request(context, 'contacts/' + contact.id + '/portal', { portalEnabled: true, password, permissions: { invoices: true } }, 'PUT');
+    const client = await browser.newContext({ baseURL });
+    await request(client, 'portal/auth/login', { email, password });
+    const list = await request(client, 'portal/invoices');
+    assert.deepEqual(
+      list.invoices.map(i => i.id),
+      account.id === customer.id ? [invoice.id] : [],
+    );
+    assert.equal((await client.request.get('/api/v1/backups')).status(), 401);
+    const portal = await client.newPage();
+    await portal.goto('/portal');
+    await portal.getByRole('button', { name: 'Invoices & Payments' }).click();
+    await portal.getByText(account.id === customer.id ? invoice.invoiceNumber : 'No invoices yet.', { exact: true }).waitFor({ timeout: 10000 });
+    await client.close();
+  }
+
+  step = 'restricted staff';
+  const { roles } = await request(context, 'roles');
+  const email = 'staff@example.test';
+  const { temporaryPassword } = await request(context, 'members/invite', { email, name: 'Example Staff', roleId: roles.find(r => r.key === 'member').id });
+  const staff = await browser.newContext({ baseURL });
+  await request(staff, 'auth/login', { email, password: temporaryPassword });
+  for (const path of ['backups', 'system/health']) assert.equal((await staff.request.get('/api/v1/' + path)).status(), 403);
+  assert.equal((await staff.request.post('/api/v1/backups/run', { data: { retryLastRunAt: new Date().toISOString() } })).status(), 403);
+  const staffPage = await staff.newPage();
+  await staffPage.goto('/settings/backup');
+  await staffPage.getByText(/backups:manage/).waitFor({ timeout: 10000 });
+  console.log('Browser journeys passed');
+} catch (error) {
+  // Keep failure artifacts free of HTTP headers, credentials, URLs and form values.
+  await mkdir('output/playwright', { recursive: true });
+  await writeFile(
+    'output/playwright/failure.json',
+    JSON.stringify({
+      step,
+      type: error.name,
+      code: error.code,
+      location: error.stack
+        ?.split('\n')
+        .find(line => line.includes('browser.mjs:'))
+        ?.split('browser.mjs:')
+        .pop(),
+    }),
+  );
+  console.error('Browser check failed at', step, error.name);
+  if (!process.env.CI) console.error(error.message.split('\n').slice(0, 4).join('\n'));
+  process.exitCode = 1;
+} finally {
+  await browser?.close();
+  server.closeAllConnections();
+  server.close();
+  await rm(dir, { recursive: true, force: true });
+}

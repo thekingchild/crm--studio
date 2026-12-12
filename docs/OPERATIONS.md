@@ -113,6 +113,22 @@ In **Settings → Backup & Restore → Scheduler & Retention**, choose **S3-comp
 
 Application retention prunes the oldest completed objects above the configured count or age and keeps the newest verified archive. A failed object deletion stays in the catalog for retry. For a versioned bucket, configure an appropriate lifecycle for noncurrent versions and delete markers. Keep the original destination configuration available when changing buckets or prefixes so earlier runs can still be located. The PostgreSQL dump bucket and its lifecycle are configured independently.
 
+### Diagnose a backup failure
+
+On **Settings → Backup & Restore**, compare **Last verified backup** with **Retained**. Verification records the last successful byte-for-byte read after writing. The retained count and size come from completed catalog entries. Check the archive again in **Restore / Migrate** before recovery. Older runs can predate verification tracking. A failed attempt may appear even when the catalog is empty.
+
+- **Missing attachment** — Recover the missing upload or payment proof from storage. Check that the API can read it. Omitting files produces an incomplete recovery set.
+- **Storage unavailable** — Check the saved destination, mount space and credentials. If a saved S3 bucket is missing, reconnect it or explicitly select a different destination. You can pause scheduling while retaining the selection.
+- **Verification failed** — Check read access and object integrity. Failed runs do not qualify as retained backups.
+- **Retry backup** creates a new manual snapshot with the displayed options and the saved destination. Re-enter a one-time migration passphrase. An outdated retry returns HTTP 409. Refresh before trying again.
+- **Retry retention** attempts pending deletions and applies the current retention policy. Check delete permissions and the newest readable replacement first. Retrying retention does not create a snapshot.
+
+### Check service health
+
+Open **Settings → System health** using a staff session with `workspace:manage`. **Refresh** checks PostgreSQL, Redis, Gotenberg and deployment file storage, with a three-second limit per check. Use the separate S3 test for a dedicated backup destination. The public readiness endpoints keep their existing service names and HTTP statuses, with generic errors.
+
+The worker publishes to the deployment Redis instance every 30 seconds. A heartbeat older than 90 seconds is stale. If it is absent, check that the updated worker runs against the same Redis database as the API. The heartbeat is deployment-wide and does not verify individual queues. Email shows the workspace's last recorded successful send. A timestamp older than 24 hours can mean there has been no traffic. Refresh never sends mail. Use an external uptime monitor for complete service outages.
+
 ### Confirm payment gateways after upgrade
 
 A workspace owner must re-enter the Paystack or Flutterwave secret key from the provider dashboard and save the gateway before using its stored configuration after upgrade. Re-enter any provider webhook secret the workspace uses. Existing payment and refund records remain available while the gateway awaits confirmation.

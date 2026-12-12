@@ -107,6 +107,7 @@ export interface DeliveryLogWithPayload {
 }
 
 export interface NotificationStore {
+  lastEmailSentAt(workspaceId: string): Promise<string | null>;
   getEmailConfig(workspaceId: string): Promise<StoredEmailConfig | null>;
   upsertEmailConfig(workspaceId: string, data: Omit<StoredEmailConfig, 'id' | 'workspaceId' | 'updatedAt'>): Promise<StoredEmailConfig>;
 
@@ -279,6 +280,14 @@ export class MemoryNotificationStore implements NotificationStore {
       this.templates.set(workspaceId, list);
     }
     return list;
+  }
+
+  async lastEmailSentAt(workspaceId: string) {
+    let latest: string | null = null;
+    for (const { dto, workspaceId: scope } of this.logs.values()) {
+      if (scope === workspaceId && dto.channel === 'email' && dto.sentAt && (!latest || dto.sentAt > latest)) latest = dto.sentAt;
+    }
+    return latest;
   }
 
   async getEmailConfig(workspaceId: string): Promise<StoredEmailConfig | null> {
@@ -486,6 +495,14 @@ export class DrizzleNotificationStore implements NotificationStore {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'whatsapp-send:' + workspaceId}, 0))`);
       return run(new DrizzleNotificationStore(tx));
     });
+  }
+
+  async lastEmailSentAt(workspaceId: string) {
+    const [row] = await this.db
+      .select({ latest: sql<Date | string | null>`max(${notificationDeliveryLogs.sentAt})` })
+      .from(notificationDeliveryLogs)
+      .where(and(eq(notificationDeliveryLogs.workspaceId, workspaceId), eq(notificationDeliveryLogs.channel, 'email')));
+    return row?.latest ? new Date(row.latest).toISOString() : null;
   }
 
   async getEmailConfig(workspaceId: string): Promise<StoredEmailConfig | null> {

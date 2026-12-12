@@ -161,6 +161,18 @@ export function buildOpenApiSpec(appUrl: string) {
           responses: { '200': { description: 'All dependencies ready' }, '503': { description: 'One or more dependencies degraded' } },
         },
       },
+      '/api/v1/system/health': {
+        get: {
+          tags: ['System'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Workspace administrator health checks, worker heartbeat and last email activity',
+          responses: {
+            '200': { description: 'Checks and observed timestamps by service' },
+            '401': { description: 'Authentication required' },
+            '403': { description: 'Staff session with workspace:manage required' },
+          },
+        },
+      },
       '/api/v1/meta': {
         get: {
           tags: ['System'],

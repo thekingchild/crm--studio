@@ -135,6 +135,8 @@ interface StoredBackupSettings {
   retentionDays: number;
   migrationPassphraseEnc?: string | null;
   lastRunAt?: string | null;
+  lastVerifiedAt?: string | null;
+  previousFailure?: { at: string; message: string } | null;
   nextRunAt?: string | null;
   lastStatus?: 'succeeded' | 'failed' | null;
   lastError?: string | null;
@@ -340,6 +342,8 @@ function transformArchiveWorkspaceSettings(
   const clone = JSON.parse(JSON.stringify(settingsJson)) as Record<string, unknown>;
   const backupObj = clone.backup as Record<string, unknown> | undefined;
   if (backupObj && typeof backupObj === 'object') {
+    if (backupObj.lastError) backupObj.lastError = safeFailure(String(backupObj.lastError));
+    delete backupObj.previousFailure;
     delete backupObj.leaseId;
     delete backupObj.leaseUntil;
   }
@@ -486,7 +490,27 @@ function parseArchiveBytes(rawBytes: Uint8Array): BackupArchivePayload {
   return parsed;
 }
 
-class BackupLeaseUnavailable extends Error {
+// Only these messages may be persisted or returned. Older catalogs can contain raw provider errors.
+const backupFailures = {
+  passphrase: 'Saved migration passphrase unavailable. Check the server encryption key or replace the scheduled passphrase.',
+  attachment: 'Attachment missing or unreadable. Restore the required upload or payment proof before retrying.',
+  size: 'Archive size limit reached. Review large attachments and the portable archive limits.',
+  storage: 'Storage unavailable. Check the saved destination, free space and write permissions.',
+  verification: 'Archive verification failed. Check read access and storage integrity before retrying.',
+  creation: 'Archive creation failed. Check database availability and server logs before retrying.',
+  deletion: 'Backup object could not be deleted. Verify storage permissions and retry.',
+};
+
+function safeFailure(message: string | null | undefined): string {
+  if (message && Object.values(backupFailures).includes(message)) return message;
+  if (message === 'A required attachment is missing. Existing backups were retained.') return backupFailures.attachment;
+  if (message === 'Connect the original S3 backup destination to access this archive') return backupFailures.storage;
+  return backupFailures.creation;
+}
+
+export class BackupCreationError extends Error {}
+
+export class BackupLeaseUnavailable extends Error {
   constructor() {
     super('A backup is already running or the workspace schedule is no longer due');
   }
@@ -494,6 +518,7 @@ class BackupLeaseUnavailable extends Error {
 
 type BackupCatalogTx = Parameters<Parameters<DbClient['transaction']>[0]>[0];
 type BackupRequest = {
+  retryLastRunAt?: string;
   trigger: 'manual' | 'scheduled';
   createdById?: string | null;
   includeFiles?: boolean;
@@ -578,7 +603,9 @@ export class BackupService {
       lastRunAt: stored.lastRunAt ?? null,
       nextRunAt: stored.nextRunAt ?? null,
       lastStatus: stored.lastStatus ?? null,
-      lastError: stored.lastError ?? null,
+      lastVerifiedAt: stored.lastVerifiedAt ?? null,
+      previousFailure: stored.previousFailure?.at ? { at: stored.previousFailure.at, message: safeFailure(stored.previousFailure.message) } : null,
+      lastError: stored.lastStatus === 'failed' ? safeFailure(stored.lastError) : null,
     };
   }
 
@@ -604,10 +631,12 @@ export class BackupService {
       migrationPassphrase?: string;
     },
   ): Promise<BackupSettingsDto> {
-    if (input.destination === 's3' && !this.backupStorage?.s3) throw new Error('Configure the S3 backup destination in deployment settings first');
     let resultStored = DEFAULT_BACKUP_SETTINGS;
     await this.authService.updateWorkspaceSettings(workspaceId, current => {
       const prev = this.extractStoredSettings(current);
+      if ((input.destination ?? prev.destination) === 's3' && !this.backupStorage?.s3 && (prev.destination !== 's3' || input.enabled)) {
+        throw new Error('Configure the S3 backup destination in deployment settings first');
+      }
       const nextPassphraseEnc =
         input.migrationPassphrase !== undefined
           ? input.migrationPassphrase.trim()
@@ -653,7 +682,7 @@ export class BackupService {
         portableEncrypted: r.portableEncrypted,
         tableCounts: (r.tableCountsJson ?? {}) as Record<string, number>,
         filesCount: r.filesCount,
-        errorMessage: r.errorMessage ?? null,
+        errorMessage: r.status === 'failed' ? safeFailure(r.errorMessage) : r.errorMessage ? backupFailures.deletion : null,
         createdById: r.createdById ?? null,
         createdAt: r.createdAt.toISOString(),
         completedAt: r.completedAt ? r.completedAt.toISOString() : null,
@@ -780,6 +809,8 @@ export class BackupService {
     const workspace = await this.withCatalogLock(tx =>
       this.updateBackupSettings(tx, workspaceId, settings => {
         if (settings.leaseUntil && Date.parse(settings.leaseUntil) > now) return null;
+        // Compare inside the lease transaction so even a late duplicate cannot retry a resolved failure.
+        if (opts.retryLastRunAt && (settings.lastStatus !== 'failed' || settings.lastRunAt !== opts.retryLastRunAt)) return null;
         if (opts.trigger === 'scheduled' && (!settings.enabled || (settings.nextRunAt && Date.parse(settings.nextRunAt) > now))) return null;
         acquired = true;
         return { ...settings, leaseId, leaseUntil: new Date(now + 20 * 60_000).toISOString() };
@@ -812,7 +843,9 @@ export class BackupService {
         ownsLease = true;
         return {
           ...prev,
+          previousFailure: prev.lastStatus === 'failed' && prev.lastRunAt ? { at: prev.lastRunAt, message: safeFailure(prev.lastError) } : prev.previousFailure,
           lastRunAt: finished.toISOString(),
+          lastVerifiedAt: run.status === 'completed' ? finished.toISOString() : prev.lastVerifiedAt,
           nextRunAt: computeNextBackupRunAt(prev, finished),
           lastStatus: run.status === 'completed' ? 'succeeded' : 'failed',
           lastError: run.errorMessage,
@@ -835,12 +868,13 @@ export class BackupService {
     const storedSettings = this.extractStoredSettings(ws.settingsJson as Record<string, unknown> | undefined);
     const includeFiles = opts.includeFiles ?? storedSettings.includeFiles;
     const includeSecrets = opts.includeSecrets ?? storedSettings.includeSecrets;
+    let passphraseUnavailable = false;
     let passphrase = opts.migrationPassphrase?.trim() || '';
     if (!passphrase && storedSettings.migrationPassphraseEnc) {
       try {
         passphrase = decryptSecret(storedSettings.migrationPassphraseEnc, this.encryptionKey);
       } catch {
-        passphrase = '';
+        passphraseUnavailable = true;
       }
     }
 
@@ -857,9 +891,14 @@ export class BackupService {
           ? `targets/local/${relativeKey}`
           : relativeKey;
     const secretsMode: BackupArchiveManifest['secretsMode'] = !includeSecrets ? 'excluded' : passphrase ? 'passphrase_aes256gcm' : 'raw_encrypted';
+    let failure = backupFailures.creation;
     let uploaded: { service: StorageService; key: string } | undefined;
 
     try {
+      if (passphraseUnavailable && includeSecrets) {
+        failure = backupFailures.passphrase;
+        throw new Error(failure);
+      }
       const tablesData: Record<string, Array<Record<string, unknown>>> = {};
       const tableCounts: Record<string, number> = {};
       const fileEntries: BackupArchiveFileEntry[] = [];
@@ -932,11 +971,14 @@ export class BackupService {
         if (includeFiles) {
           let totalFileBytes = 0;
           for (const [key, reference] of listArchiveObjects(tablesData, workspaceId)) {
+            failure = backupFailures.attachment;
             const bytes = await this.storage.getObject(key);
             if (!bytes) throw new Error('A required attachment is missing. Existing backups were retained.');
+            failure = backupFailures.size;
             if (bytes.byteLength > MAX_SINGLE_FILE_BYTES || totalFileBytes + bytes.byteLength > MAX_TOTAL_FILES_BYTES) {
               throw new Error('Required attachments exceed the archive limits. Existing backups were retained.');
             }
+            failure = backupFailures.creation;
             totalFileBytes += bytes.byteLength;
             fileEntries.push({
               storageKey: key,
@@ -1007,16 +1049,18 @@ export class BackupService {
       manifest.checksumSha256 = checksumSha256;
 
       const jsonArchive = Buffer.from(JSON.stringify(archivePayload), 'utf8');
+      failure = backupFailures.size;
       if (jsonArchive.byteLength > MAX_BACKUP_DECOMPRESSED_BYTES) throw new Error('Backup exceeds the uncompressed restore limit (150 MB).');
       const compressed = gzipSync(jsonArchive);
       if (compressed.byteLength > MAX_BACKUP_COMPRESSED_BYTES) throw new Error('Backup exceeds the supported compressed restore limit (100 MB).');
+      failure = backupFailures.storage;
       const { service, key } = this.archiveObject(workspaceId, storageKey);
       await service.putObject(key, compressed, 'application/gzip');
       uploaded = { service, key };
-      if (service.driver === 's3') {
-        const downloaded = await service.getObject(key);
-        if (!downloaded || !compressed.equals(downloaded)) throw new Error('Off-site backup failed read-back verification');
-      }
+      failure = backupFailures.verification;
+      const downloaded = await service.getObject(key);
+      if (!downloaded || !compressed.equals(downloaded)) throw new Error(failure);
+      failure = backupFailures.creation;
 
       const runDto: BackupRunDto = {
         id: runId,
@@ -1035,7 +1079,7 @@ export class BackupService {
         errorMessage: null,
         createdById: opts.createdById ?? null,
         createdAt: now.toISOString(),
-        completedAt: now.toISOString(),
+        completedAt: new Date().toISOString(),
       };
 
       await this.publishRun(runDto, leaseId);
@@ -1053,7 +1097,6 @@ export class BackupService {
 
       return runDto;
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
       const now = new Date();
       const failedRun: BackupRunDto = {
         id: runId,
@@ -1069,15 +1112,17 @@ export class BackupService {
         portableEncrypted: false,
         tableCounts: {},
         filesCount: 0,
-        errorMessage: errMsg,
+        errorMessage: failure,
         createdById: opts.createdById ?? null,
         createdAt: now.toISOString(),
         completedAt: now.toISOString(),
       };
       if (err instanceof BackupLeaseUnavailable) {
         if (uploaded) await uploaded.service.deleteObject(uploaded.key).catch(() => false);
-      } else await this.publishRun(failedRun, leaseId).catch(() => {});
-      throw err;
+        throw err;
+      }
+      await this.publishRun(failedRun, leaseId).catch(() => {});
+      throw new BackupCreationError(failure);
     }
   }
 

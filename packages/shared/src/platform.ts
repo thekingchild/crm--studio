@@ -134,6 +134,8 @@ export const updateBackupSettingsSchema = z.object({
 export interface BackupSettingsDto {
   destination?: BackupDestination;
   s3Available?: boolean;
+  lastVerifiedAt?: string | null;
+  previousFailure?: { at: string; message: string } | null;
   enabled: boolean;
   frequency: BackupFrequency;
   hourUtc: number;
@@ -584,4 +586,13 @@ export interface LogCleanupResultDto {
   deletedByCategory: Record<LogRetentionCategory, number>;
   strippedNotificationPayloads: number;
   totalDeleted: number;
+}
+
+export const WORKER_HEARTBEAT_KEY = 'crm-studio:worker:heartbeat';
+export const WORKER_HEARTBEAT_INTERVAL_MS = 30_000;
+export type HealthStatus = 'healthy' | 'degraded' | 'unknown' | 'unconfigured' | 'stale';
+export type HealthService = 'postgres' | 'redis' | 'gotenberg' | 'storage' | 'worker' | 'email';
+export interface SystemHealthDto {
+  checkedAt: string;
+  services: Record<HealthService, { status: HealthStatus; observedAt: string | null }>;
 }
