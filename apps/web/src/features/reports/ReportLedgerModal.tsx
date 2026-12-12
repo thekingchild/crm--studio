@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ExternalLink, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { formatMoney, type ReportLedgerDto, type ReportLedgerRow, type ReportLedgerUnit } from '@crm-studio/shared';
+import { useAuth } from '../auth/AuthContext.js';
 import { apiFetch } from '../../lib/api.js';
 import { buildWorkspacePath } from '../../lib/router.js';
 
@@ -37,7 +38,9 @@ function sourcePath(row: ReportLedgerRow): string {
   }
 }
 
-function ledgerValue(value: number, unit: ReportLedgerUnit, currency: string) {
+function ledgerValue(value: number | null, unit: ReportLedgerUnit, currency: string) {
+  if (value === null) return 'N/A';
+  if (unit === 'days') return `${value} days`;
   if (unit === 'money') return formatMoney(value, currency);
   if (unit === 'minutes') return `${Number((value / 60).toFixed(2))} h`;
   if (unit === 'percent') return `${value}%`;
@@ -63,13 +66,14 @@ export function ReportLedgerModal({
   onClose: () => void;
   canReadInvoices: boolean;
 }) {
+  const { session } = useAuth();
   const [page, setPage] = useState(1);
   const params = new URLSearchParams(filters);
   params.set('metric', selection.metric);
   params.set('page', String(page));
   if (selection.group) params.set('group', selection.group);
   const result = useQuery({
-    queryKey: ['reports', 'ledger', report, params.toString()],
+    queryKey: ['reports', 'ledger', report, session?.workspace.id, session?.user.id, params.toString()],
     queryFn: () => apiFetch<{ ledger: ReportLedgerDto }>(`/api/v1/reports/${report}/ledger?${params}`),
   });
 
@@ -81,7 +85,7 @@ export function ReportLedgerModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const ledger = result.data?.ledger;
+  const ledger = result.isSuccess ? result.data.ledger : undefined;
   const pages = Math.max(1, Math.ceil((ledger?.rowCount ?? 0) / (ledger?.pageSize ?? 50)));
   const showRefunds = ledger?.rows.some(row => row.refundedMinor !== undefined);
   return (
@@ -111,7 +115,8 @@ export function ReportLedgerModal({
             <>
               <div className="row" style={{ gap: 10 }} aria-label="Ledger totals">
                 <strong>
-                  Ledger total <span data-testid="report-ledger-total">{ledgerValue(ledger.total, ledger.unit, ledger.currency)}</span>
+                  {ledger.unit === 'days' ? 'Average' : 'Ledger total'}{' '}
+                  <span data-testid="report-ledger-total">{ledgerValue(ledger.total, ledger.unit, ledger.currency)}</span>
                 </strong>
                 <span className="muted">
                   {ledger.rowCount} {ledger.rowCount === 1 ? 'entry' : 'entries'}

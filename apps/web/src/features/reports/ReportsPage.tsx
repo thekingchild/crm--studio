@@ -3,6 +3,8 @@ import { BarChart3, Clock, Download, Eye, FileDown, FolderKanban, Percent, Recei
 import { useState, type ReactNode } from 'react';
 import {
   formatMoney,
+  collectionRangeSchema,
+  type CollectionsReportDto,
   REPORT_LEDGER_METRICS,
   REPORT_SOURCE_PERMISSIONS,
   type ArAgingReportDto,
@@ -18,9 +20,11 @@ import { DatePicker } from '../../components/DatePicker.js';
 import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
+import { CollectionsTable } from './CollectionsTable.js';
 import { ReportLedgerModal, type ReportLedgerSelection } from './ReportLedgerModal.js';
 
-type ReportTab = 'revenue-mrr' | 'ar-aging' | 'tax-summary' | 'income-expenses' | 'project-profitability' | 'timesheet-utilization' | 'sales-pipeline';
+type ReportTab =
+  'revenue-mrr' | 'ar-aging' | 'collections' | 'tax-summary' | 'income-expenses' | 'project-profitability' | 'timesheet-utilization' | 'sales-pipeline';
 
 function KpiCard({ label, value, hint, onOpen }: { label: string; value: string; hint?: ReactNode; onOpen?: () => void }) {
   return (
@@ -47,11 +51,13 @@ function KpiCard({ label, value, hint, onOpen }: { label: string; value: string;
 }
 
 export function ReportsPage() {
-  const { can } = useAuth();
+  const { can, session } = useAuth();
+  const canCollect = can('reports:read') && can('invoices:read') && can('payments:read');
   const today = new Date().toISOString().slice(0, 10);
   const yearStart = `${today.slice(0, 4)}-01-01`;
 
-  const [tab, setTab] = useState<ReportTab>('revenue-mrr');
+  const [selectedTab, setTab] = useState<ReportTab>('revenue-mrr');
+  const tab = selectedTab === 'collections' && !canCollect ? 'revenue-mrr' : selectedTab;
   const [from, setFrom] = useState(yearStart);
   const [to, setTo] = useState(today);
   const [asOfDate, setAsOfDate] = useState(today);
@@ -69,6 +75,12 @@ export function ReportsPage() {
     queryKey: ['reports', 'ar-aging', asOfDate],
     queryFn: () => apiFetch<{ report: ArAgingReportDto }>(`/api/v1/reports/ar-aging?asOfDate=${asOfDate}`),
     enabled: tab === 'ar-aging',
+  });
+  const validRange = collectionRangeSchema.safeParse({ from, to }).success;
+  const collections = useQuery({
+    queryKey: ['reports', 'collections', session?.workspace.id, session?.user.id, from, to, today],
+    queryFn: () => apiFetch<{ report: CollectionsReportDto }>(`/api/v1/reports/collections?from=${from}&to=${to}`),
+    enabled: tab === 'collections' && validRange,
   });
   const taxQuery = useQuery({
     queryKey: ['reports', 'tax-summary', from, to],
@@ -126,6 +138,19 @@ export function ReportsPage() {
           <p>Open a report figure to see the records and amounts behind it.</p>
         </div>
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          {tab === 'collections' && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                const daysAgo = (days: number) => new Date(Date.parse(today) - days * 86_400_000).toISOString().slice(0, 10);
+                setFrom(daysAgo(60));
+                setTo(daysAgo(31));
+              }}
+            >
+              Latest 30 complete dates
+            </button>
+          )}
           {tab === 'ar-aging' ? (
             <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
               <span className="muted">As of</span>
@@ -138,15 +163,19 @@ export function ReportsPage() {
               <DatePicker style={{ width: 152 }} value={to} onChange={setTo} presets="range" required />
             </>
           )}
-          <a href={csvHref} className="btn btn-secondary btn-sm" download>
-            <Download size={13} /> Export CSV
-          </a>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPreviewOpen(true)}>
-            <Eye size={13} /> Preview PDF
-          </button>
-          <a href={pdfHref} target="_blank" rel="noreferrer" className="btn btn-primary btn-sm">
-            <FileDown size={13} /> Export PDF
-          </a>
+          {(tab !== 'collections' || (validRange && collections.isSuccess)) && (
+            <>
+              <a href={csvHref} className="btn btn-secondary btn-sm" download>
+                <Download size={13} /> Export CSV
+              </a>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPreviewOpen(true)}>
+                <Eye size={13} /> Preview PDF
+              </button>
+              <a href={pdfHref} target="_blank" rel="noreferrer" className="btn btn-primary btn-sm">
+                <FileDown size={13} /> Export PDF
+              </a>
+            </>
+          )}
         </div>
       </div>
 
@@ -155,18 +184,37 @@ export function ReportsPage() {
           [
             ['revenue-mrr', 'Revenue & MRR', BarChart3],
             ['ar-aging', 'AR Aging', Receipt],
+            ['collections', 'Collections', Clock],
             ['tax-summary', 'Tax Summary', Percent],
             ['income-expenses', 'Income vs Expenses', Wallet],
             ['project-profitability', 'Project Profitability', FolderKanban],
             ['timesheet-utilization', 'Timesheet Utilization', Clock],
             ['sales-pipeline', 'Sales Pipeline', TrendingUp],
           ] as const
-        ).map(([k, label, Icon]) => (
-          <button key={k} type="button" className={`tab ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>
-            <Icon size={14} /> {label}
-          </button>
-        ))}
+        )
+          .filter(([k]) => k !== 'collections' || canCollect)
+          .map(([k, label, Icon]) => (
+            <button key={k} type="button" className={`tab ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>
+              <Icon size={14} /> {label}
+            </button>
+          ))}
       </div>
+
+      {tab === 'collections' &&
+        (!validRange ? (
+          <p role="alert">Select a valid issue date range with an earlier comparison period.</p>
+        ) : collections.isPending ? (
+          <p role="status">Loading collections…</p>
+        ) : collections.isError ? (
+          <p role="alert">
+            {collections.error.message}{' '}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void collections.refetch()}>
+              Retry
+            </button>
+          </p>
+        ) : (
+          <CollectionsTable report={collections.data.report} figure={figure} />
+        ))}
 
       {tab === 'revenue-mrr' && revQuery.data?.report && (
         <div className="col" style={{ gap: 14 }}>
@@ -826,7 +874,7 @@ export function ReportsPage() {
         </div>
       )}
 
-      {ledgerSelection && (
+      {selectedTab === tab && ledgerSelection && (
         <ReportLedgerModal
           report={tab}
           filters={qs}
@@ -836,7 +884,7 @@ export function ReportsPage() {
         />
       )}
       <DocumentPreviewModal
-        open={previewOpen}
+        open={selectedTab === tab && previewOpen}
         title={`Report Preview — ${tab.replaceAll('-', ' ').toUpperCase()}`}
         subtitle={tab === 'ar-aging' ? `As of ${asOfDate}` : `${from} to ${to}`}
         htmlUrl={htmlHref}

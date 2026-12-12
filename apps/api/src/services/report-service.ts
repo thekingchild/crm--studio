@@ -6,6 +6,8 @@ import {
   REPORT_LEDGER_METRICS,
   toCsv,
   type ArAgingReportDto,
+  type CollectionRow,
+  type CollectionsReportDto,
   type IncomeVsExpensesReportDto,
   type ExpenseDto,
   type InvoiceDto,
@@ -24,6 +26,7 @@ import {
   type TimesheetUtilizationReportDto,
   type TimeEntryDto,
 } from '@crm-studio/shared';
+import { collectionTable, collectionWindows, measureInvoice, settledPayments } from './collections-report.js';
 import type { BillingStore } from './billing-store.js';
 import type { CrmStore } from './crm-store.js';
 import type { EngagementStore } from './engagement-store.js';
@@ -157,10 +160,15 @@ export class ReportService {
     opts: ReportFilters,
   ): Promise<ReportLedgerDto> {
     const capture = new LedgerCapture(metric, group);
-    const report = await (() => {
+    const report = await (async () => {
       switch (type) {
         case 'revenue_mrr':
           return this.getRevenueMrrReport(workspaceId, opts, capture);
+        case 'collections': {
+          const [period, currency] = group!.split(':');
+          const result = await this.getCollectionsReport(workspaceId, opts, capture);
+          return { range: (period === 'current' ? result.current : result.previous) ?? result.range, currency: currency! };
+        }
         case 'ar_aging':
           return this.getArAgingReport(workspaceId, opts, capture);
         case 'tax_summary':
@@ -183,7 +191,7 @@ export class ReportService {
       ...('range' in report ? { range: report.range } : { asOfDate: report.asOfDate }),
       unit,
       rowUnit: unit === 'percent' ? (type === 'sales_pipeline' ? 'count' : type === 'timesheet_utilization' ? 'minutes' : 'money') : unit,
-      total: capture.totalOverride ?? rows.reduce((sum, row) => sum + row.contribution, 0),
+      total: unit === 'days' && !rows.length ? null : (capture.totalOverride ?? rows.reduce((sum, row) => sum + row.contribution, 0)),
       rowCount: rows.length,
       page,
       pageSize,
@@ -353,6 +361,65 @@ export class ReportService {
       monthlySeries,
       recurringBreakdown,
     };
+  }
+
+  async getCollectionsReport(workspaceId: string, opts: ReportFilters = {}, ledger?: LedgerCapture): Promise<CollectionsReportDto> {
+    const report = collectionWindows(defaultRange(opts.from, opts.to), new Date().toISOString().slice(0, 10));
+    if (!report.current || !report.previous) return report;
+    const [invoices, payments] = await Promise.all([this.billingStore.listInvoices(workspaceId), this.paymentService.listPayments(workspaceId)]);
+    const byInvoice = settledPayments(payments);
+    const groups = new Map<string, CollectionRow>();
+    for (const invoice of invoices) {
+      if (invoice.status === 'draft' || invoice.status === 'void' || invoice.totalMinor <= 0) continue;
+      const period = inRange(invoice.issueDate, report.current) ? 'current' : inRange(invoice.issueDate, report.previous) ? 'previous' : null;
+      if (!period) continue;
+      const currency = invoice.currency.toUpperCase();
+      // Include an empty counterpart when a currency only occurs in one period.
+      for (const key of ['current', 'previous'] as const) {
+        const id = `${key}:${currency}`;
+        if (!groups.has(id))
+          groups.set(id, {
+            period: key,
+            currency,
+            invoiceCount: 0,
+            invoicedMinor: 0,
+            collectedMinor: 0,
+            outstandingMinor: 0,
+            settledCount: 0,
+            totalDays: 0,
+            averageDays: null,
+            excludedCount: 0,
+          });
+      }
+      const group = `${period}:${currency}`;
+      const row = groups.get(group)!;
+      const result = measureInvoice(invoice, byInvoice.get(invoice.id) ?? []);
+      if ('excluded' in result) {
+        row.excludedCount++;
+        ledger?.add({ ...invoiceSource(invoice), context: result.excluded }, { excluded: 1 }, [group]);
+        continue;
+      }
+      row.invoiceCount++;
+      row.invoicedMinor += invoice.totalMinor;
+      row.collectedMinor += result.collected;
+      row.outstandingMinor += result.outstanding;
+      if (result.days !== null) {
+        row.settledCount++;
+        row.totalDays += result.days;
+        row.averageDays = round2(row.totalDays / row.settledCount);
+        ledger?.setTotal('average_days', row.averageDays, group);
+      }
+      if (ledger) {
+        ledger.add(
+          invoiceSource(invoice),
+          { invoiced: invoice.totalMinor, outstanding: result.outstanding || undefined, average_days: result.days ?? undefined },
+          [group],
+        );
+        for (const payment of result.receipts) ledger.add(paymentSource(payment), { collected: payment.amountMinor - payment.refundedMinor }, [group]);
+      }
+    }
+    report.rows = [...groups.values()].sort((a, b) => a.currency.localeCompare(b.currency) || a.period.localeCompare(b.period));
+    return report;
   }
 
   async getArAgingReport(workspaceId: string, opts?: ReportFilters, ledger?: LedgerCapture): Promise<ArAgingReportDto> {
@@ -1134,6 +1201,15 @@ export class ReportService {
       };
     }
 
+    if (type === 'collections') {
+      const report = await this.getCollectionsReport(workspaceId, opts);
+      const { columns, rows, coverage } = collectionTable(report);
+      return {
+        filename: `collections_${report.range.from}_${report.range.to}.csv`,
+        csv: toCsv([...columns, 'Observation'], rows.length ? rows.map(row => [...row, coverage]) : [[...columns.map(() => ''), coverage]]),
+      };
+    }
+
     if (type === 'ar_aging') {
       const r = await this.getArAgingReport(workspaceId, opts);
       return {
@@ -1279,6 +1355,26 @@ export class ReportService {
             formatMoney(m.refundedMinor, r.currency),
             formatMoney(m.netCollectedMinor, r.currency),
           ]),
+        },
+      };
+    }
+
+    if (type === 'collections') {
+      const report = await this.getCollectionsReport(workspaceId, opts);
+      const { columns, rows, coverage } = collectionTable(report);
+      return {
+        filenameBase: `Collections_${report.range.from}_${report.range.to}`,
+        input: {
+          workspaceName: ws.workspaceName,
+          brandColor: ws.brandColor,
+          generatedAt,
+          title: 'Collections by day 30',
+          subtitle: `${report.range.from} to ${report.range.to} · ${coverage}`,
+          kpis: [],
+          columns,
+          rows,
+          footnote:
+            'Net of completed refunds. Average days includes only invoices paid in full by day 30. Excludes credits, withholding and unreconciled receipts.',
         },
       };
     }

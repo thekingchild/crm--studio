@@ -995,6 +995,38 @@ try {
   await requester.client.close();
   await finance.client.close();
   await page.setViewportSize({ width: 1366, height: 900 });
+  step = 'compare collections and open source records';
+  const daysAgo = days => new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+  const { invoice: sample } = await request(context, 'invoices', {
+    customerId: customer.id,
+    status: 'sent',
+    currency: 'NGN',
+    issueDate: daysAgo(40),
+    dueDate: daysAgo(35),
+    items: [{ name: 'Collection check', quantity: 1, unitPriceMinor: 14500 }],
+  });
+  await request(context, 'payments/manual', { invoiceId: sample.id, paymentDate: daysAgo(36), amountMinor: 14500, method: 'cash' });
+  await page.goto('/reports');
+  await button('Collections').click();
+  await page.getByText(/Incomplete period/).waitFor();
+  await button('Latest 30 complete dates').click();
+  await page.getByRole('button', { name: /Average days to pay · current NGN/ }).click();
+  const ledger = page.getByRole('dialog', { name: /Average days to pay/ });
+  await ledger.getByRole('link', { name: sample.invoiceNumber }).waitFor();
+  assert.equal(await ledger.getByTestId('report-ledger-total').innerText(), '4 days');
+  await button('Close source ledger').click();
+  step = 'limit collections to staff with both source permissions';
+  const { role: reportRole } = await request(context, 'roles', { name: 'Receipt reviewer', permissions: ['reports:read', 'payments:read'] });
+  const reportEmail = 'receipts@example.test';
+  const invite = await request(context, 'members/invite', { name: 'Receipt reviewer', email: reportEmail, roleId: reportRole.id });
+  const reader = await browser.newContext({ baseURL });
+  await request(reader, 'auth/login', { email: reportEmail, password: invite.temporaryPassword });
+  const reportsPage = await reader.newPage();
+  await reportsPage.goto('/reports');
+  await reportsPage.getByRole('button', { name: 'AR Aging', exact: true }).waitFor();
+  assert.equal(await reportsPage.getByRole('button', { name: 'Collections', exact: true }).count(), 0);
+  assert.equal((await reader.request.get('/api/v1/reports/collections?from=2024-03-01&to=2024-03-03')).status(), 403);
+  await reader.close();
   step = 'restricted staff';
   const email = 'staff@example.test';
   const { temporaryPassword } = await request(context, 'members/invite', { email, name: 'Example Staff', roleId: roles.find(r => r.key === 'member').id });

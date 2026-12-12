@@ -1227,6 +1227,7 @@ export function slugifyText(input: string): string {
 export const REPORT_TYPES = [
   'revenue_mrr',
   'ar_aging',
+  'collections',
   'tax_summary',
   'income_expenses',
   'project_profitability',
@@ -1238,6 +1239,33 @@ export type ReportType = (typeof REPORT_TYPES)[number];
 export interface ReportDateRange {
   from: string; // YYYY-MM-DD
   to: string; // YYYY-MM-DD
+}
+
+export const collectionRangeSchema = z
+  .object({ from: z.iso.date(), to: z.iso.date() })
+  .refine(({ from, to }) => from <= to && 2 * Date.parse(from) - Date.parse(to) - 86_400_000 >= Date.parse('0001-01-01'));
+
+export interface CollectionRow {
+  period: 'current' | 'previous';
+  currency: string;
+  invoiceCount: number;
+  invoicedMinor: number;
+  collectedMinor: number;
+  outstandingMinor: number;
+  settledCount: number;
+  totalDays: number;
+  averageDays: number | null;
+  excludedCount: number;
+}
+
+export interface CollectionsReportDto {
+  range: ReportDateRange;
+  observedThrough: string;
+  requestedDays: number;
+  comparableDays: number;
+  current: ReportDateRange | null;
+  previous: ReportDateRange | null;
+  rows: CollectionRow[];
 }
 
 export interface RevenueMrrReportDto {

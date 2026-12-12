@@ -330,6 +330,18 @@ export function buildOpenApiSpec(appUrl: string) {
         get: { tags: ['Notifications & Helpdesk'], summary: 'List support tickets', responses: { '200': { description: 'Tickets' } } },
         post: { tags: ['Notifications & Helpdesk'], summary: 'Create support ticket', responses: { '201': { description: 'Ticket created' } } },
       },
+      '/api/v1/reports/collections': {
+        get: {
+          tags: ['Reports'],
+          summary: 'Compare invoice collections through day 30 by currency',
+          parameters: ['from', 'to'].map(name => ({ name, in: 'query', required: true, schema: { type: 'string', format: 'date' } })),
+          responses: {
+            '200': { description: 'Matched invoice periods and collection measures' },
+            '400': { description: 'Invalid range' },
+            '403': { description: 'Report, invoice and payment access required' },
+          },
+        },
+      },
       '/api/v1/reports/ar-aging': {
         get: { tags: ['Reports'], summary: 'Accounts Receivable (AR) Aging report (30/60/90+ days)', responses: { '200': { description: 'AR Aging report' } } },
       },

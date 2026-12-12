@@ -1,5 +1,5 @@
 {
-  "include": ["MSG01", "AUT01", "MSG02", "AUT02", "MSG04", "AUT04"],
+  "include": ["REP01"],
   "defer": {
     "MSG03": "Deferred from Phase 4 at the user's request. Revisit when two-way WhatsApp is requested.",
     "AUT03": "Deferred from Phase 4 at the user's request. Revisit when a visual drag-and-drop workflow editor is requested.",
@@ -12,6 +12,7 @@
     "FIN04": "phase-three-checks.md · Native response imports, published examples and offline checks passed. Run check-settlement.mjs on redacted Paystack and Flutterwave sandbox captures and verify dashboard net and fee fields separately."
   },
   "done": {
+    "REP01": "phase-five-checks.md · Verified day-30 receivables and collection time, matched dates, partial refunds, credits, currencies, empty averages, exports and restricted access in API and Chrome checks.",
     "MSG01": "phase-four-checks.md · Verified team routing, contact review, private mentions, out-of-order receipts and concurrent assignment protection in API, Chrome and PostgreSQL checks.",
     "AUT01": "phase-four-checks.md · Verified legacy migration, publication, rollback, pinned runs, read-only previews and draft recovery across API, Chrome and PostgreSQL checks.",
     "MSG02": "phase-four-checks.md · Verified synthetic email sync, replay, threaded replies, attachments, bounces, consent and restore. Live provider checks remain separate.",

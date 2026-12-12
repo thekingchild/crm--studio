@@ -13,7 +13,7 @@ export const REPORT_SOURCE_PERMISSIONS = {
 } as const satisfies Record<string, Permission>;
 
 export type ReportSourceKind = keyof typeof REPORT_SOURCE_PERMISSIONS;
-export type ReportLedgerUnit = 'money' | 'count' | 'minutes' | 'percent';
+export type ReportLedgerUnit = 'money' | 'count' | 'minutes' | 'percent' | 'days';
 type Metric = { sources: readonly ReportSourceKind[]; unit: ReportLedgerUnit };
 
 export const REPORT_LEDGER_METRICS: Record<ReportType, Readonly<Record<string, Metric>>> = {
@@ -26,6 +26,13 @@ export const REPORT_LEDGER_METRICS: Record<ReportType, Readonly<Record<string, M
   },
   ar_aging: {
     balance: { sources: ['invoice'], unit: 'money' },
+  },
+  collections: {
+    invoiced: { sources: ['invoice', 'payment'], unit: 'money' },
+    collected: { sources: ['invoice', 'payment'], unit: 'money' },
+    outstanding: { sources: ['invoice', 'payment'], unit: 'money' },
+    average_days: { sources: ['invoice', 'payment'], unit: 'days' },
+    excluded: { sources: ['invoice', 'payment'], unit: 'count' },
   },
   tax_summary: {
     taxable: { sources: ['invoice'], unit: 'money' },
@@ -91,7 +98,7 @@ export interface ReportLedgerDto {
   rowUnit: ReportLedgerUnit;
   range?: ReportDateRange;
   asOfDate?: string;
-  total: number;
+  total: number | null;
   rowCount: number;
   page: number;
   pageSize: number;

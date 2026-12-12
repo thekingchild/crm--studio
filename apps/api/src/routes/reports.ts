@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
-import { hasPermission, REPORT_LEDGER_METRICS, REPORT_SOURCE_PERMISSIONS, REPORT_TYPES, type ReportType } from '@crm-studio/shared';
+import { createMiddleware } from 'hono/factory';
+import { collectionRangeSchema, hasPermission, REPORT_LEDGER_METRICS, REPORT_SOURCE_PERMISSIONS, REPORT_TYPES, type ReportType } from '@crm-studio/shared';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { PdfService } from '../services/pdf-service.js';
@@ -12,6 +13,23 @@ function isReportType(val: string): val is ReportType {
 export function createReportRoutes(authService: AuthService, reportService: ReportService, pdfService: PdfService) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
+
+  const checkCollections = createMiddleware<{ Variables: AuthContextVariables }>(async (c, next) => {
+    const type = c.req.param('type');
+    if (type && type !== 'collections') return next();
+    const { user } = c.get('auth');
+    if (user.role.key !== 'owner' && (!hasPermission(user.role.permissions, 'invoices:read') || !hasPermission(user.role.permissions, 'payments:read')))
+      return c.json({ error: 'Invoice and payment access required', code: 'FORBIDDEN' }, 403);
+    if (!collectionRangeSchema.safeParse(c.req.query()).success)
+      return c.json({ error: 'Select a valid issue date range with an earlier comparison period.' }, 400);
+    c.header('Cache-Control', 'no-store');
+    await next();
+  });
+
+  router.get('/reports/collections', requirePermission('reports:read'), checkCollections, async c => {
+    const report = await reportService.getCollectionsReport(c.get('auth').workspace.id, c.req.query());
+    return c.json({ report });
+  });
 
   router.get('/reports/revenue-mrr', requirePermission('reports:read'), async c => {
     const { workspace } = c.get('auth');
@@ -55,7 +73,7 @@ export function createReportRoutes(authService: AuthService, reportService: Repo
     return c.json({ report });
   });
 
-  router.get('/reports/:type/ledger', requirePermission('reports:read'), async c => {
+  router.get('/reports/:type/ledger', requirePermission('reports:read'), checkCollections, async c => {
     const type = c.req.param('type').replace(/-/g, '_');
     const metric = c.req.query('metric') ?? '';
     if (!isReportType(type) || !Object.hasOwn(REPORT_LEDGER_METRICS[type], metric)) {
@@ -68,6 +86,7 @@ export function createReportRoutes(authService: AuthService, reportService: Repo
     }
     const page = Number(c.req.query('page') ?? 1);
     const group = c.req.query('group') || undefined;
+    if (type === 'collections' && !/^(current|previous):[A-Z]{3}$/.test(group ?? '')) return c.json({ error: 'Select a collection period and currency' }, 400);
     if (!Number.isSafeInteger(page) || page < 1 || page > 100_000 || (group && group.length > 320)) {
       return c.json({ error: 'Invalid ledger filter' }, 400);
     }
@@ -79,7 +98,7 @@ export function createReportRoutes(authService: AuthService, reportService: Repo
     return c.json({ ledger });
   });
 
-  router.get('/reports/:type/export.csv', requirePermission('reports:read'), async c => {
+  router.get('/reports/:type/export.csv', requirePermission('reports:read'), checkCollections, async c => {
     const rawType = c.req.param('type').replace(/-/g, '_');
     if (!isReportType(rawType)) return c.json({ error: 'Unknown report type' }, 400);
     const { workspace } = c.get('auth');
@@ -97,7 +116,7 @@ export function createReportRoutes(authService: AuthService, reportService: Repo
     });
   });
 
-  router.get('/reports/:type/export.html', requirePermission('reports:read'), async c => {
+  router.get('/reports/:type/export.html', requirePermission('reports:read'), checkCollections, async c => {
     const rawType = c.req.param('type').replace(/-/g, '_');
     if (!isReportType(rawType)) return c.json({ error: 'Unknown report type' }, 400);
     const { workspace } = c.get('auth');
@@ -110,7 +129,7 @@ export function createReportRoutes(authService: AuthService, reportService: Repo
     return c.html(pdfService.renderReportHtml(input));
   });
 
-  router.get('/reports/:type/export.pdf', requirePermission('reports:read'), async c => {
+  router.get('/reports/:type/export.pdf', requirePermission('reports:read'), checkCollections, async c => {
     const rawType = c.req.param('type').replace(/-/g, '_');
     if (!isReportType(rawType)) return c.json({ error: 'Unknown report type' }, 400);
     const { workspace } = c.get('auth');
