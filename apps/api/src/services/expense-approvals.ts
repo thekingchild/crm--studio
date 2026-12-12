@@ -23,7 +23,7 @@ export class ExpenseWorkflowError extends Error {
 type Review = Pick<ExpenseDto, 'userId' | 'approval' | 'decisions'>;
 type Reviewer = ExpenseInbox['reviewers'][number];
 
-function reviewers(members: AuthUserSummary[]): Reviewer[] {
+export function reviewers(members: AuthUserSummary[]): Reviewer[] {
   return members
     .filter(m => m.status === 'active' && can(m, 'expenses:approve') && can(m, 'expenses:read'))
     .map(m => ({ id: m.id, name: m.name, roleId: m.role.id, roleName: m.role.name }));
@@ -137,7 +137,7 @@ export function resetReview(e: Review & { status: string }, actorId?: string) {
 }
 
 export function expenseDecision(
-  e: Review & { status: string; reimbursable: boolean; currency: string; amountMinor: number },
+  e: Review & Pick<ExpenseDto, 'purchase'> & { status: string; reimbursable: boolean; currency: string; amountMinor: number },
   actorId: string,
   to: ExpenseStatus,
   reason: string,
@@ -145,6 +145,7 @@ export function expenseDecision(
   members: AuthUserSummary[],
   token?: string,
   delegateId?: string,
+  varianceReason?: string,
 ) {
   const from = e.status as ExpenseStatus;
   let approval = e.approval ?? null;
@@ -154,6 +155,7 @@ export function expenseDecision(
   if (from === to && !delegateId) return null;
   const decision: ExpenseDecisionDto = { from, to, actorId, at: new Date().toISOString(), reason: reason.trim() || undefined };
   if (to === 'submitted' && !delegateId && (from === 'draft' || from === 'rejected')) {
+    if (e.purchase && from === 'rejected') throw new ExpenseWorkflowError(409, 'Create a replacement bill from the order');
     approval = startApproval(policy, members, e.userId, actorId, e.currency, e.amountMinor);
     decision.action = 'submitted';
     decision.policyVersion = approval?.version;
@@ -162,6 +164,10 @@ export function expenseDecision(
     const rescue = delegateId && !assigned.length && members.some(m => m.id === actorId && m.status === 'active' && can(m, 'workspace:manage'));
     if (!rescue && (!independent(e, actorId) || (approval && !assigned.some(r => r.id === actorId))))
       throw new ExpenseWorkflowError(403, 'Only an independent assigned reviewer can decide this expense');
+    if (to === 'approved' && e.purchase?.variances.length) {
+      if (!varianceReason?.trim()) throw new ExpenseWorkflowError(409, 'Review the purchase variance and explain why you accept it.');
+      decision.reason = varianceReason.trim();
+    }
     if ((to === 'rejected' || delegateId) && !decision.reason) throw new ExpenseWorkflowError(400, 'A reason is required');
     if (approval) {
       decision.policyVersion = approval.version;

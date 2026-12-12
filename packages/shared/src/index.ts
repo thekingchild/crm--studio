@@ -22,3 +22,4 @@ export * from './bank-statements.js';
 export * from './settlements.js';
 export * from './expense-approvals.js';
 export * from './finance-approvals.js';
+export * from './procurement.js';

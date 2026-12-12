@@ -33,6 +33,7 @@ import {
   Receipt,
   Search,
   Settings,
+  ShoppingCart,
   SquareKanban,
   Star,
   Sun,
@@ -90,6 +91,7 @@ const Customer360Page = lazy(() => import('./features/crm/CustomersPage.js').the
 const LeadsPage = lazy(() => import('./features/crm/LeadsPage.js').then(m => ({ default: m.LeadsPage })));
 const CampaignsPage = lazy(() => import('./features/campaigns/CampaignsPage.js').then(m => ({ default: m.CampaignsPage })));
 const FinanceApprovalsPage = lazy(() => import('./features/billing/FinanceApprovalsPage.js'));
+const ProcurementPage = lazy(() => import('./features/crm/ProcurementPage.js'));
 const ExpensesPage = lazy(() => import('./features/crm/ExpensesPage.js').then(m => ({ default: m.ExpensesPage })));
 const ContractsPage = lazy(() => import('./features/engagement/ContractsPage.js').then(m => ({ default: m.ContractsPage })));
 const ProposalsPage = lazy(() => import('./features/engagement/ProposalsPage.js').then(m => ({ default: m.ProposalsPage })));
@@ -140,6 +142,7 @@ const ROUTE_TITLES: Record<string, string> = {
   invoices: 'Invoices & Credits',
   payments: 'Payments',
   expenses: 'Expenses',
+  procurement: 'Procurement',
   financeApprovals: 'Finance approvals',
   helpdesk: 'Helpdesk',
   kb: 'Knowledge Base',
@@ -370,6 +373,12 @@ function WorkspaceShell({
                 <button type="button" className={`sitem ${nav.route === 'financeApprovals' ? 'on' : ''}`} onClick={() => go('financeApprovals')}>
                   <CircleCheck size={16} />
                   <span className="trunc">Finance approvals</span>
+                </button>
+              )}
+              {can('expenses:read') && (
+                <button type="button" className={nav.route === 'procurement' ? 'sitem on' : 'sitem'} onClick={() => go('procurement')}>
+                  <ShoppingCart size={16} />
+                  <span className="trunc">Procurement</span>
                 </button>
               )}
               {can('expenses:read') && (
@@ -763,6 +772,7 @@ function WorkspaceShell({
               )}
               {nav.route === 'campaigns' && <CampaignsPage initialTab={nav.params.tab} />}
               {nav.route === 'financeApprovals' && showFinanceApprovals && <FinanceApprovalsPage data={data} />}
+              {nav.route === 'procurement' && can('expenses:read') && <ProcurementPage data={data} openBill={id => go('expenses', { id })} />}
               {nav.route === 'expenses' && <ExpensesPage data={data} initialExpenseId={nav.params.id} />}
               {nav.route === 'proposals' && <ProposalsPage data={data} initialProposalId={nav.params.id} onNavigate={go} />}
               {nav.route === 'contracts' && <ContractsPage data={data} initialId={nav.params.id} />}

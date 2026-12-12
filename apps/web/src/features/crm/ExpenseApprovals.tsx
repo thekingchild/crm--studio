@@ -213,6 +213,7 @@ export function ReviewActions({
 }) {
   const { expense: e, canDecide, delegateIds } = item;
   const a = e.approval;
+  const variance = !!e.purchase?.variances.length;
   const [reason, setReason] = useState('');
   const [delegateId, setDelegateId] = useState('');
   const qc = useQueryClient();
@@ -221,7 +222,14 @@ export function ReviewActions({
     mutationFn: (status: 'approved' | 'rejected' | 'delegate') =>
       apiFetch<{ expense: typeof e }>(`/api/v1/expenses/${e.id}/${status === 'delegate' ? 'delegate' : 'status'}`, {
         method: 'POST',
-        body: JSON.stringify({ status, reviewToken: a?.token, delegateId, reason, rejectionReason: status === 'rejected' ? reason : '' }),
+        body: JSON.stringify({
+          status,
+          reviewToken: a?.token,
+          delegateId,
+          reason,
+          varianceReason: variance && status === 'approved' ? reason : undefined,
+          rejectionReason: status === 'rejected' ? reason : '',
+        }),
       }),
     onSuccess: ({ expense }, status) => {
       close?.();
@@ -233,14 +241,15 @@ export function ReviewActions({
     <>
       <div className="review-actions">
         {before}
-        {canDecide && (
-          <button className="btn btn-primary" disabled={act.isPending} onClick={() => act.mutate('approved')}>
-            {a ? 'Approve step' : 'Approve'}
+        {variance && before && <span className="badge amber">View bill to review variance</span>}
+        {canDecide && !(variance && before) && (
+          <button className="btn btn-primary" disabled={act.isPending || (variance && !reason.trim())} onClick={() => act.mutate('approved')}>
+            {variance ? 'Accept variance and approve' : a ? 'Approve step' : 'Approve'}
           </button>
         )}
         {(canDecide || delegateIds.length > 0) && (
           <label>
-            Reason for rejection or delegation
+            {variance && !before ? 'Reason for accepting the variance, rejecting or delegating' : 'Reason for rejection or delegation'}
             <input className="input" value={reason} maxLength={500} onChange={e => setReason(e.target.value)} />
           </label>
         )}

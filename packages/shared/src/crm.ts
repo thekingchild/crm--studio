@@ -319,6 +319,7 @@ export function expenseStatusPermission(status: ExpenseStatus) {
 }
 
 export const updateExpenseStatusSchema = z.object({
+  varianceReason: z.string().trim().max(500).optional(),
   reviewToken: z.string().uuid().optional(),
   status: z.enum(EXPENSE_STATUSES),
   rejectionReason: z.string().max(500).optional().default(''),
@@ -483,6 +484,7 @@ export interface ExpenseCategoryDto {
 }
 
 export interface ExpenseDto {
+  purchase?: import('./procurement.js').PurchaseLink | null;
   approval?: ExpenseApproval | null;
   decisions?: ExpenseDecisionDto[];
   dueOn?: string | null;

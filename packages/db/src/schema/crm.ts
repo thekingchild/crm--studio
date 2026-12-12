@@ -1,4 +1,13 @@
-import type { SalesEntry, ExpenseBand, ExpenseApproval, ExpenseDecisionDto, ExpenseVendorPaymentDto } from '@crm-studio/shared';
+import type {
+  Supplier,
+  PurchaseOrder,
+  PurchaseLink,
+  SalesEntry,
+  ExpenseBand,
+  ExpenseApproval,
+  ExpenseDecisionDto,
+  ExpenseVendorPaymentDto,
+} from '@crm-studio/shared';
 import { bigint, boolean, date, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { invoices } from './billing.js';
 import { users, workspaces } from './core.js';
@@ -307,6 +316,33 @@ export const expenseApprovalPolicies = pgTable(
   table => [uniqueIndex('expense_policy_version_idx').on(table.workspaceId, table.version)],
 );
 
+export const suppliers = pgTable(
+  'suppliers',
+  {
+    id: uuid('id').primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    nameKey: text('name_key').notNull(),
+    profile: jsonb('profile').$type<Supplier>().notNull(),
+  },
+  t => [uniqueIndex('supplier_name_idx').on(t.workspaceId, t.nameKey)],
+);
+export const purchaseOrders = pgTable(
+  'purchase_orders',
+  {
+    id: uuid('id').primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    supplierId: uuid('supplier_id')
+      .notNull()
+      .references(() => suppliers.id),
+    requestId: uuid('request_id').notNull(),
+    document: jsonb('document').$type<PurchaseOrder>().notNull(),
+  },
+  t => [uniqueIndex('order_request_idx').on(t.workspaceId, t.requestId)],
+);
 export const expenses = pgTable(
   'expenses',
   {
@@ -331,6 +367,7 @@ export const expenses = pgTable(
     expenseDate: date('expense_date').notNull(),
     bookedExchangeRateMicros: bigint('booked_exchange_rate_micros', { mode: 'number' }),
     dueOn: date('due_on'),
+    purchase: jsonb('purchase_json').$type<PurchaseLink>(),
     vendorPayments: jsonb('vendor_payments_json').$type<ExpenseVendorPaymentDto[]>().notNull().default([]),
     paymentMode: text('payment_mode').default('bank_transfer').notNull(),
     reference: text('reference').default('').notNull(),

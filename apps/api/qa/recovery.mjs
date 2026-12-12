@@ -1,3 +1,5 @@
+import { Procurement } from '../dist/services/procurement.js';
+import { supplierStatement } from '@crm-studio/shared';
 // Standalone disposable drill. Never use runtime DATABASE_URL, secrets, queues or email transports.
 import assert from 'node:assert/strict';
 import { paystackReport, paystackPages, flutterwavePages } from './settlement-fixture.mjs';
@@ -437,6 +439,56 @@ try {
   };
   assert.deepEqual((await Promise.all([1, 2].map(() => billing.finance.replace(workspaceId, revision, reviewed)))).sort(), [false, true]);
 
+  // Orders and delivery notes are commitments, not accounting events.
+  const buyer = new Procurement(crm, workspaceId, session.user.id);
+  const supplier = await buyer.supplier({
+    name: 'Frames Ltd',
+    currency: 'NGN',
+    contact: 'Store',
+    joinedDate: '2026-06-01',
+    phone: '+2348012345678',
+    address: '',
+    email: 'billing@example.test',
+  });
+  const members = await source.auth.listMembers(workspaceId);
+  const order = await buyer.order(
+    { supplierId: supplier.id, requestId: randomUUID(), notes: '', orderDate: '2026-07-01', lines: [{ name: 'Frames', quantity: 10, unitPriceMinor: 2000 }] },
+    members,
+  );
+  const reviewOrder = (actor, reviewToken) =>
+    new Procurement(crm, workspaceId, actor).decide(order.id, { status: 'approved', reviewToken, reason: '' }, members);
+  const step = await reviewOrder(alice, order.approval.token);
+  await reviewOrder(bob, step.approval.token);
+  const lineId = order.lines[0].id;
+  const deliveries = await Promise.allSettled(
+    ['A', 'B'].map(reference => buyer.receive(order.id, { requestId: randomUUID(), reference, receivedOn: '2026-07-02', lines: [{ lineId, quantity: 6 }] })),
+  );
+  assert.equal(deliveries.filter(d => d.status === 'fulfilled').length, 1);
+  assert.equal((await accounting.processEvents(workspace)).posted, 0);
+  const beforeBill = await accounting.chart(workspace, '2026-12-31');
+  const balance = (chart, key) => chart.accounts.find(row => row.systemKey === key).balanceMinor;
+  const invoiceInput = {
+    requestId: randomUUID(),
+    expenseDate: '2026-07-02',
+    dueOn: '2026-08-02',
+    reference: 'FR-1',
+    notes: '',
+    lines: [{ lineId, quantity: 6, unitPriceMinor: 2000 }],
+  };
+  const results = await Promise.all([buyer.bill(order.id, invoiceInput), buyer.bill(order.id, invoiceInput)]);
+  assert.equal(results.filter(r => r.created).length, 1);
+  const bill = results[0].expense;
+  const firstApproval = await crm.updateExpenseStatus(workspaceId, bill.id, alice, 'approved', '', bill.approval.token);
+  assert.equal((await accounting.processEvents(workspace)).posted, 0);
+  await crm.updateExpenseStatus(workspaceId, bill.id, bob, 'approved', '', firstApproval.expense.approval.token);
+  assert.equal((await accounting.processEvents(workspace)).posted, 1);
+  const paymentInput = { requestId: randomUUID(), postingDate: '2026-07-03', reference: 'FR-PAY', amountMinor: 4500, method: 'bank_transfer' };
+  await Promise.all([1, 2].map(() => crm.recordExpenseVendorPayment(workspaceId, bill.id, session.user.id, paymentInput)));
+  assert.equal((await accounting.processEvents(workspace)).posted, 1);
+  const afterBill = await accounting.chart(workspace, '2026-12-31');
+  assert.equal(balance(afterBill, 'expense') - balance(beforeBill, 'expense'), 12000);
+  assert.equal(balance(afterBill, 'payable') - balance(beforeBill, 'payable'), -7500);
+
   const settings = {
     enabled: false,
     destination: 'local',
@@ -519,7 +571,11 @@ try {
     assert.equal(recoveredPayout.differenceMinor, 0);
     await restoredSettlements.void(workspaceId, dueReport.id, session.user.id, 'Test correction');
     assert.deepEqual(await restoredSettlements.totals(workspaceId), totals.slice(1));
-    assert.equal(journals.length, 6);
+    const purchases = await restoredCrm.procurementData(workspaceId);
+    assert.deepEqual(purchases.suppliers[0], supplier);
+    assert.equal(purchases.orders[0].receipts.length, 1);
+    assert.deepEqual(supplierStatement(purchases, purchases.suppliers[0]).balances, [['NGN', 7500]]);
+    assert.equal(journals.length, 8);
     for (const field of ['debitMinor', 'creditMinor'])
       assert.equal(
         journals.find(j => j.sourceId === invoice.id).lines.reduce((sum, line) => sum + line[field], 0),
@@ -532,6 +588,9 @@ try {
   delete legacyArchive.tables.accounting_settings[0].statementPresets;
   delete legacyArchive.tables.bank_statements;
   delete legacyArchive.tables.gateway_settlements;
+  delete legacyArchive.tables.suppliers;
+  delete legacyArchive.tables.purchase_orders;
+  for (const row of legacyArchive.tables.expenses) delete row.purchase;
   delete legacyArchive.tables.expense_approval_policies;
   delete legacyArchive.tables.finance_approval_policies;
   for (const row of legacyArchive.tables.recurring_invoices) delete row.editedById;

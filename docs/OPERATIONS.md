@@ -224,6 +224,12 @@ For an existing workspace, choose a cutover date and reconcile the receivables, 
 
 To track an approved supplier invoice as payable, select **Vendor bill (pay later)** when recording the expense and enter the supplier and due date. Record actual payments on the bill as they occur. Payables aging uses outstanding bills and their recorded partial payments. Receivables aging reports the current invoice balances.
 
+### Procurement and supplier balances
+
+Apply migration 0035 before updating the API and web app. Review expense permissions and approval bands with the workspace manager. Check historical vendor names before creating supplier profiles. See the [procurement guide](roadmap/phase-three-checks.md#fin07--procurement-and-supplier-history) for grants, matching rules and rollback.
+
+`GET /api/v1/procurement` returns suppliers, orders, vendor bills and the orders the caller can review. Under that route, use `POST /suppliers` and `POST /orders` to create records. Use `POST /orders/:id/decision` with the current review token. Submit deliveries to `POST /orders/:id/receipts` and invoices to `POST /orders/:id/bills`. Use integer minor units for prices and reuse the original UUID `requestId` when retrying an order, delivery or bill. Review bills through the expense status endpoint. Approving a flagged invoice requires `varianceReason`. Record payments through the existing vendor payment endpoint.
+
 ### Configure expense approvals
 
 Apply migration 0032 and update the API and web app together. In **Expenses → Approval inbox → Configure policy**, a workspace manager can set amount bands and sequential reviewers. Use the [expense review guide](roadmap/phase-three-checks.md#fin05--expense-approvals) for currency rules, escalation and rollback. Keep the worker running for overdue in-app reminders.

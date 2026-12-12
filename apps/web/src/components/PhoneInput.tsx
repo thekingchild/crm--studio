@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 
 export interface CountryDialCode {
   iso: string;
@@ -74,6 +74,7 @@ export function InternationalPhoneInput({
   placeholder = '801 234 5678',
   whatsappHint = false,
   required = false,
+  id,
 }: {
   value: string;
   onChange: (e164: string) => void;
@@ -81,8 +82,10 @@ export function InternationalPhoneInput({
   placeholder?: string;
   whatsappHint?: boolean;
   required?: boolean;
+  id?: string;
 }) {
-  const parsed = useMemo(() => splitE164(value, defaultDial), [value, defaultDial]);
+  const [selectedDial, setSelectedDial] = useState(defaultDial);
+  const parsed = useMemo(() => splitE164(value, selectedDial), [value, selectedDial]);
   const valid = isValidE164(value);
 
   return (
@@ -92,12 +95,14 @@ export function InternationalPhoneInput({
           className="input"
           aria-label="Country dial code"
           style={{ width: 112, flexShrink: 0, paddingLeft: 6, paddingRight: 4, fontSize: 12.5 }}
-          value={COUNTRY_DIAL_CODES.some(c => c.dial === parsed.dial) ? parsed.dial : defaultDial}
+          value={parsed.dial}
           onChange={e => {
             const nextDial = e.target.value;
+            setSelectedDial(nextDial);
             onChange(parsed.national ? combineE164(nextDial, parsed.national) : '');
           }}
         >
+          {!COUNTRY_DIAL_CODES.some(c => c.dial === parsed.dial) && <option value={parsed.dial}>{parsed.dial}</option>}
           {COUNTRY_DIAL_CODES.map(c => (
             <option key={`${c.iso}-${c.dial}`} value={c.dial}>
               {c.iso} {c.dial}
@@ -105,7 +110,10 @@ export function InternationalPhoneInput({
           ))}
         </select>
         <input
+          id={id}
           type="tel"
+          autoComplete="tel-national"
+          aria-invalid={!valid}
           className="input grow"
           placeholder={placeholder}
           value={parsed.national}
@@ -115,6 +123,7 @@ export function InternationalPhoneInput({
             // If user pastes a full "+..." international number, parse its dial code automatically
             if (raw.trim().startsWith('+')) {
               const pasted = splitE164(raw, parsed.dial);
+              setSelectedDial(pasted.dial);
               onChange(combineE164(pasted.dial, pasted.national));
             } else {
               onChange(combineE164(parsed.dial, raw));

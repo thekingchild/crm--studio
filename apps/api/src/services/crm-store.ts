@@ -11,6 +11,8 @@ import {
   customFieldDefinitions,
   desc,
   eq,
+  suppliers,
+  purchaseOrders,
   expenseApprovalPolicies,
   notifications,
   expenseCategories,
@@ -32,6 +34,11 @@ import {
   sql,
 } from '@crm-studio/db';
 import {
+  supplierKey,
+  type PurchaseLink,
+  type ProcurementData,
+  type Supplier,
+  type PurchaseOrder,
   type SalesEntry,
   type SalesPipeline,
   computeExpenseTax,
@@ -136,7 +143,15 @@ function recordVendorPayment(
 
 export class PortalIdentityPermissionError extends Error {}
 
+interface PurchaseTransaction {
+  data: ProcurementData;
+  store: CrmStore;
+  saveOrder: (order: PurchaseOrder) => Promise<void>;
+  saveSupplier: (supplier: Supplier) => Promise<void>;
+}
 export interface CrmStore {
+  procurementData(ws: string): Promise<ProcurementData>;
+  purchaseTransaction<T>(ws: string, fn: (tx: PurchaseTransaction) => Promise<T>): Promise<T>;
   salesTransaction<T>(ws: string, fn: (store: CrmStore) => Promise<T>): Promise<T>;
   salesEntry(ws: string, key: string): Promise<SalesEntry | undefined>;
   allSalesEntries(ws: string): Promise<SalesEntry[]>;
@@ -304,6 +319,7 @@ export interface CrmStore {
     workspaceId: string,
     userId: string,
     input: {
+      purchase?: PurchaseLink;
       categoryId?: string | null;
       customerId?: string | null;
       projectId?: string | null;
@@ -370,6 +386,7 @@ export interface CrmStore {
     rejectionReason?: string,
     reviewToken?: string,
     delegateId?: string,
+    varianceReason?: string,
   ): Promise<{ expense: ExpenseDto; changed: boolean } | null>;
   attachExpenseReceipt(
     workspaceId: string,
@@ -491,6 +508,42 @@ export class DrizzleCrmStore implements CrmStore {
     private readonly locked = false,
   ) {}
 
+  async procurementData(ws: string): Promise<ProcurementData> {
+    const [profiles, orders, bills] = await Promise.all([
+      this.db.select().from(suppliers).where(eq(suppliers.workspaceId, ws)),
+      this.db.select().from(purchaseOrders).where(eq(purchaseOrders.workspaceId, ws)),
+      this.db
+        .select()
+        .from(expenses)
+        .where(and(eq(expenses.workspaceId, ws), eq(expenses.paymentMode, 'accounts_payable'))),
+    ]);
+    return { suppliers: profiles.map(s => s.profile), orders: orders.map(o => o.document), bills: bills.map(b => this.mapExpenseRow(b)) };
+  }
+  async purchaseTransaction<T>(ws: string, fn: (ctx: PurchaseTransaction) => Promise<T>): Promise<T> {
+    return this.db.transaction(async tx => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'procurement:' + ws},0))`);
+      const store = new DrizzleCrmStore(tx, this.pmStore, this.encryptionKey, this.directory);
+      const data = await store.procurementData(ws);
+      return fn({
+        store,
+        data,
+        saveSupplier: async profile => {
+          await tx.insert(suppliers).values({ workspaceId: ws, id: profile.id, nameKey: supplierKey(profile.name), profile });
+        },
+        saveOrder: async document => {
+          if (data.orders.some(o => o.id === document.id))
+            await tx
+              .update(purchaseOrders)
+              .set({ document })
+              .where(and(eq(purchaseOrders.workspaceId, ws), eq(purchaseOrders.id, document.id)));
+          else
+            await tx
+              .insert(purchaseOrders)
+              .values({ workspaceId: ws, id: document.id, supplierId: document.supplierId, requestId: document.requestId, document });
+        },
+      });
+    });
+  }
   async salesTransaction<T>(ws: string, fn: (store: CrmStore) => Promise<T>): Promise<T> {
     if (this.locked) return fn(this);
     return this.db.transaction(async tx => {
@@ -2026,6 +2079,7 @@ export class DrizzleCrmStore implements CrmStore {
   private mapExpenseRow(e: typeof expenses.$inferSelect): ExpenseDto {
     return {
       id: e.id,
+      purchase: e.purchase,
       approval: e.approval,
       decisions: e.decisions,
       dueOn: e.dueOn,
@@ -2140,6 +2194,7 @@ export class DrizzleCrmStore implements CrmStore {
     workspaceId: string,
     userId: string,
     input: {
+      purchase?: PurchaseLink;
       categoryId?: string | null;
       customerId?: string | null;
       projectId?: string | null;
@@ -2181,6 +2236,7 @@ export class DrizzleCrmStore implements CrmStore {
         customerId: input.customerId ?? null,
         projectId: input.projectId ?? null,
         vendor: input.vendor ?? '',
+        purchase: input.purchase,
         title: input.title,
         notes: input.notes,
         amountMinor: taxCalc.totalMinor,
@@ -2249,6 +2305,7 @@ export class DrizzleCrmStore implements CrmStore {
         .for('update');
       if (!existing) return null;
 
+      if (existing.purchase) throw new ExpenseWorkflowError(409, 'Linked bills cannot be edited. Reject and replace the bill.');
       const { customFields, ...rest } = patch;
       if (patch.status !== undefined) throw new ExpenseWorkflowError(400, 'Use the expense approval action to change status');
       if (
@@ -2300,6 +2357,7 @@ export class DrizzleCrmStore implements CrmStore {
     rejectionReason = '',
     reviewToken?: string,
     delegateId?: string,
+    varianceReason?: string,
   ): Promise<{ expense: ExpenseDto; changed: boolean } | null> {
     const members = (await this.directory?.(workspaceId)) ?? [];
     const scope = and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId));
@@ -2307,7 +2365,7 @@ export class DrizzleCrmStore implements CrmStore {
       const [current] = await tx.select().from(expenses).where(scope).for('update').limit(1);
       if (!current) return null;
       const policy = status === 'submitted' && !delegateId ? await this.getExpensePolicy(workspaceId, tx) : emptyPolicy;
-      const decision = expenseDecision(current, actorId, status, rejectionReason, policy, members, reviewToken, delegateId);
+      const decision = expenseDecision(current, actorId, status, rejectionReason, policy, members, reviewToken, delegateId, varianceReason);
       if (!decision) return { expense: this.mapExpenseRow(current), changed: false };
       const [updated] = await tx
         .update(expenses)
@@ -2368,10 +2426,14 @@ export class DrizzleCrmStore implements CrmStore {
   async deleteExpense(workspaceId: string, expenseId: string): Promise<boolean> {
     const scope = and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId));
     return this.db.transaction(async tx => {
-      const [expense] = await tx.select({ status: expenses.status, billed: expenses.billedInvoiceId }).from(expenses).where(scope).for('update');
+      const [expense] = await tx
+        .select({ purchase: expenses.purchase, status: expenses.status, billed: expenses.billedInvoiceId })
+        .from(expenses)
+        .where(scope)
+        .for('update');
       if (!expense) return false;
-      if (expense.status === 'approved' || expense.status === 'reimbursed' || expense.billed)
-        throw new ExpenseWorkflowError(409, 'Posted or billed expenses cannot be deleted');
+      if (expense.purchase || expense.status === 'approved' || expense.status === 'reimbursed' || expense.billed)
+        throw new ExpenseWorkflowError(409, 'Posted or billed expenses cannot be deleted, including purchase order bills');
       await tx.delete(expenses).where(scope);
       return true;
     });
@@ -2484,6 +2546,37 @@ export class MemoryCrmStore implements CrmStore {
       }
   }
   private salesData = new Map<string, SalesEntry>();
+  private purchaseData = new Map<string, Pick<ProcurementData, 'suppliers' | 'orders'>>();
+  private pendingPurchase = Promise.resolve();
+  async procurementData(ws: string): Promise<ProcurementData> {
+    const data = this.purchaseData.get(ws) ?? { suppliers: [], orders: [] };
+    return {
+      ...structuredClone(data),
+      bills: this.expList.filter(e => e.workspaceId === ws && e.paymentMode === 'accounts_payable').map(e => this.stripMemExpense(e)),
+    };
+  }
+  async purchaseTransaction<T>(ws: string, fn: (ctx: PurchaseTransaction) => Promise<T>): Promise<T> {
+    const run = this.pendingPurchase.then(async () => {
+      const data = await this.procurementData(ws);
+      const result = await fn({
+        store: this,
+        data,
+        saveSupplier: async profile => {
+          data.suppliers.push(profile);
+        },
+        saveOrder: async order => {
+          if (!data.orders.some(o => o.id === order.id)) data.orders.push(order);
+        },
+      });
+      this.purchaseData.set(ws, structuredClone({ suppliers: data.suppliers, orders: data.orders }));
+      return result;
+    });
+    this.pendingPurchase = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  }
   private pendingSales = Promise.resolve();
   async salesTransaction<T>(_ws: string, fn: (store: CrmStore) => Promise<T>): Promise<T> {
     if (this.locked) return fn(this);
@@ -3287,6 +3380,7 @@ export class MemoryCrmStore implements CrmStore {
     workspaceId: string,
     userId: string,
     input: {
+      purchase?: PurchaseLink;
       categoryId?: string | null;
       customerId?: string | null;
       projectId?: string | null;
@@ -3324,6 +3418,7 @@ export class MemoryCrmStore implements CrmStore {
       customerId: input.customerId ?? null,
       projectId: input.projectId ?? null,
       vendor: input.vendor ?? '',
+      purchase: input.purchase,
       title: input.title,
       notes: input.notes,
       amountMinor: taxCalc.totalMinor,
@@ -3394,6 +3489,7 @@ export class MemoryCrmStore implements CrmStore {
   ) {
     const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
     if (!e) return null;
+    if (e.purchase) throw new ExpenseWorkflowError(409, 'Linked bills cannot be edited. Reject and replace the bill.');
     if (patch.status !== undefined) throw new ExpenseWorkflowError(400, 'Use the expense approval action to change status');
     if ((e.status === 'approved' || e.status === 'reimbursed') && Object.keys(patch).some(key => key !== 'billedInvoiceId')) {
       throw new ExpenseWorkflowError(409, 'Posted expenses cannot be edited');
@@ -3426,11 +3522,22 @@ export class MemoryCrmStore implements CrmStore {
     rejectionReason = '',
     reviewToken?: string,
     delegateId?: string,
+    varianceReason?: string,
   ) {
     const members = (await this.directory?.(workspaceId)) ?? [];
     const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
     if (!e) return null;
-    const decision = expenseDecision(e, actorId, status, rejectionReason, this.policies.get(workspaceId) ?? emptyPolicy, members, reviewToken, delegateId);
+    const decision = expenseDecision(
+      e,
+      actorId,
+      status,
+      rejectionReason,
+      this.policies.get(workspaceId) ?? emptyPolicy,
+      members,
+      reviewToken,
+      delegateId,
+      varianceReason,
+    );
     if (!decision) return { expense: this.stripMemExpense(e), changed: false };
     Object.assign(e, decision);
     if (decision.status === 'approved') {
@@ -3463,8 +3570,8 @@ export class MemoryCrmStore implements CrmStore {
 
   async deleteExpense(workspaceId: string, expenseId: string) {
     const expense = this.expList.find(row => row.workspaceId === workspaceId && row.id === expenseId);
-    if (expense && (expense.status === 'approved' || expense.status === 'reimbursed' || expense.billedInvoiceId)) {
-      throw new ExpenseWorkflowError(409, 'Posted or billed expenses cannot be deleted');
+    if (expense && (expense.purchase || expense.status === 'approved' || expense.status === 'reimbursed' || expense.billedInvoiceId)) {
+      throw new ExpenseWorkflowError(409, 'Posted or billed expenses cannot be deleted, including purchase order bills');
     }
     const before = this.expList.length;
     this.expList = this.expList.filter(e => !(e.id === expenseId && e.workspaceId === workspaceId));

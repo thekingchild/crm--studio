@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Paperclip, Receipt, X } from 'lucide-react';
 import { formatMoney, type ExpenseDto, type WorkspaceBootstrapPayload } from '@crm-studio/shared';
+import { formatDisplayDate } from '../../components/DatePicker.js';
 import { CustomFieldsDisplay } from '../../components/CustomFields.js';
 import { apiFetch } from '../../lib/api.js';
 import { queryKeys } from '../../lib/queryKeys.js';
@@ -104,7 +105,7 @@ function ExpenseSummary({ expense: e, data, categoryNames, customerNames, projec
         <dl>
           <div>
             <dt>Expense date</dt>
-            <dd>{e.expenseDate}</dd>
+            <dd>{formatDisplayDate(e.expenseDate)}</dd>
           </div>
           <div>
             <dt>Vendor</dt>
@@ -164,7 +165,7 @@ function ExpenseSummary({ expense: e, data, categoryNames, customerNames, projec
           {e.dueOn && (
             <div>
               <dt>Payment due</dt>
-              <dd>{e.dueOn}</dd>
+              <dd>{formatDisplayDate(e.dueOn)}</dd>
             </div>
           )}
           {e.paymentMode === 'accounts_payable' && (
@@ -185,12 +186,40 @@ function ExpenseSummary({ expense: e, data, categoryNames, customerNames, projec
           <span className="faint">No receipt attached</span>
         )}
       </section>
+      {e.purchase && (
+        <section>
+          <h3>Purchase order · {e.purchase.orderNumber}</h3>
+          {e.purchase.lines.map(l => (
+            <div className="expense-decision" key={l.lineId}>
+              <div className="review-heading">
+                <strong>{l.name}</strong>
+                <strong>
+                  {l.quantity} × {money(l.unitPriceMinor)}
+                </strong>
+              </div>
+              <span className="faint">
+                At submission · {l.ordered} ordered at {money(l.orderedPriceMinor)} · {l.received} received · {l.previouslyBilled} previously billed
+              </span>
+            </div>
+          ))}
+          {!!e.purchase.variances.length && (
+            <>
+              <p>
+                <span className="badge amber">Variance review</span>
+              </p>
+              {e.purchase.variances.map((v, i) => (
+                <p key={i}>{v}</p>
+              ))}
+            </>
+          )}
+        </section>
+      )}
       {payments.length > 0 && (
         <section>
           <h3>Vendor payments</h3>
           {payments.map(p => (
             <p key={p.requestId}>
-              {p.postingDate} · {money(p.amountMinor)} · {PAYMENT_LABELS[p.method]} · {p.reference}
+              {formatDisplayDate(p.postingDate)} · {money(p.amountMinor)} · {PAYMENT_LABELS[p.method]} · {p.reference}
             </p>
           ))}
         </section>

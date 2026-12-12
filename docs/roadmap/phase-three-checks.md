@@ -120,24 +120,38 @@ The [API checks](../../apps/api/src/finance-approvals.test.ts) cover concurrent 
 
 Pause scheduled work and transaction writes before rollback. Review outstanding requests and reconcile processor outcomes. Saving empty bands removes the review requirement for that action, including any waiting schedules. Older releases cannot enforce these policies. Preserve a current dump and restrict archive access because requests can contain original transaction details.
 
+## FIN07 · Procurement and supplier history
+
+Apply migration 0035 before updating the API and web app. In **Procurement**, select a supplier to see its orders, bills and statement. Grant `expenses:read` for viewing, `expenses:write` for supplier creation, orders, receipts and bills, `expenses:approve` for decisions and `expenses:reimburse` for vendor payments.
+
+1. Add a supplier, select its joining date and choose a currency from the customer currency list. Billing email and international phone are optional. Older profiles without a joining date show no date. Create an order in the supplier’s currency. Use whole quantities and final unit prices. Each order captures the applicable FIN05 approval steps at submission. Without a matching band the order is approved immediately. Assigned reviewers use **Review order**. Delegation and reminders apply to expenses only.
+2. Use **Receive items** on an approved order. Record each delivery with a distinct reference. Outstanding quantities decrease with each receipt. A delivery cannot exceed the remaining quantity. Neither orders nor deliveries post expenses.
+3. Use **New bill** to link a supplier invoice to the order. The API checks for an existing non-rejected invoice with the same supplier and reference, ignoring case and extra spaces. It compares cumulative billed quantities, including pending bills, against both ordered and received quantities. Excess quantities and changed unit prices appear in **Bills → View**.
+4. Each bill follows expense approval independently of its order. A variance stays on the submitted bill even if later deliveries arrive. Each approving reviewer must explain acceptance. To correct a linked bill, reject it and submit a replacement from the order. The original remains in the history.
+5. Final approval records the expense and payable once. **Go to payment** opens the vendor payment workflow in Expenses. Payments reduce the payable. The statement lists approved bills and payments by date with separate running balances per currency. Older unlinked vendor bills match by supplier name, ignoring case and extra spaces. Check for unrelated vendors sharing a name before relying on this history.
+
+The [API test](../../apps/api/src/procurement.test.ts) checks reviewer eligibility, partial receipts, conflicting deliveries, duplicate invoices, payment retries and variance decisions. [Chrome](../../apps/api/qa/browser.mjs) exercises the order through payment at desktop and phone widths. [PostgreSQL recovery](../../apps/api/qa/recovery.mjs) checks concurrent submissions, ledger movements and restored supplier records.
+
+Before rollback, pause purchasing and bill decisions. Preserve a dump and review pending orders and held invoices. Earlier releases cannot enforce purchase links or variance checks.
+
 ## Rollout and limits
 
-Apply additive migrations 0029 through 0034 before serving the updated API. Settlements also require `payments:read`. Review grants for both `accounting:read` and `accounting:reconcile`. Owners have access. Existing custom roles and API keys need explicit grants. The new permission does not authorize journal posting. Imported references can contain sensitive data. Limit backup access accordingly.
+Apply additive migrations 0029 through 0035 before serving the updated API. Settlements also require `payments:read`. Review grants for both `accounting:read` and `accounting:reconcile`. Owners have access. Existing custom roles and API keys need explicit grants. The new permission does not authorize journal posting. Imported references can contain sensitive data. Limit backup access accordingly.
 
-Use non-overlapping periods with up to 10,000 posted bank lines each. Only postings dated within the statement period can be matched. The operating bank uses the accounting base currency. This workflow has no automatic adjustments, cross-period matching, external calls or new background jobs. FIN04 awaits separate provider verification. FIN07 through FIN12 remain outside this batch.
+Use non-overlapping periods with up to 10,000 posted bank lines each. Only postings dated within the statement period can be matched. The operating bank uses the accounting base currency. This workflow has no automatic adjustments, cross-period matching, external calls or new background jobs. FIN04 awaits separate provider verification. FIN08 through FIN12 remain outside this batch.
 
 Before upgrading, keep a verified workspace archive, its encryption key or migration passphrase, and a database dump. To roll back, stop new reviews and revert the application together. Keep the additive tables and a current dump for review history. An older application may omit the new tables from portable backups. Use the matching pre-upgrade backup for full database rollback only after accounting for subsequent writes.
 
 ## Local verification
 
-On 12 December 2026, workspace typechecking, tests, lint, the production build and formatting passed. All ten [bank statement tests](../../apps/api/src/bank-statements.test.ts), thirteen [settlement tests](../../apps/api/src/settlements.test.ts) and five planner tests passed. The latest disposable PostgreSQL run applied 35 migrations. The browser and PostgreSQL checks used synthetic data. The database drill removed its fixtures. No production migrations, external bank connections, deployment or hosted CI were run.
+On 12 December 2026, workspace typechecking, tests, lint, the production build and formatting passed. All ten [bank statement tests](../../apps/api/src/bank-statements.test.ts), thirteen [settlement tests](../../apps/api/src/settlements.test.ts) and five planner tests passed. The latest disposable PostgreSQL run applied 36 migrations. The browser and PostgreSQL checks used synthetic data. The database drill removed its fixtures. No production migrations, external bank connections, deployment or hosted CI were run.
 
 ## Reproduce locally
 
 Run the [repository checks](README.md#implementation-and-release-checks) and the following with the [QA prerequisites](phase-one-checks.md) installed. Only the drill applies migrations to disposable databases.
 
 ```sh
-pnpm --filter @crm-studio/api exec vitest run src/bank-statements.test.ts src/settlements.test.ts src/expense-approvals.test.ts src/finance-approvals.test.ts src/payments.test.ts src/mcp.test.ts
+pnpm --filter @crm-studio/api exec vitest run src/bank-statements.test.ts src/settlements.test.ts src/expense-approvals.test.ts src/finance-approvals.test.ts src/procurement.test.ts src/payments.test.ts src/mcp.test.ts
 CHROME_CHANNEL=chrome node apps/api/qa/browser.mjs
 node apps/api/qa/recovery.mjs
 ```

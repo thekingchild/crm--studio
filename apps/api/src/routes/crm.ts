@@ -1,4 +1,6 @@
-import { expenseInbox } from '../services/expense-approvals.js';
+import { Procurement } from '../services/procurement.js';
+import { orderDecisionSchema, purchaseOrderSchema, receiptSchema, supplierInvoiceSchema, supplierSchema } from '@crm-studio/shared';
+import { expenseInbox, candidates, reviewers } from '../services/expense-approvals.js';
 import { can, SalesConflict, digest, ensure } from '../services/sales-rules.js';
 import { randomUUID } from 'node:crypto';
 import { Hono, type Context } from 'hono';
@@ -112,6 +114,54 @@ export function createCrmRoutes(
   const requireAuth = createRequireAuth(authService);
 
   router.use('*', requireAuth);
+
+  const purchasing = new Hono<{ Variables: AuthContextVariables }>();
+  purchasing.use('*', requirePermission('expenses:read'));
+  purchasing.onError((err, c) => handleCrmError(c, err));
+  purchasing.get('/', async c => {
+    const { workspace, user } = c.get('auth');
+    const data = await crmStore.procurementData(workspace.id);
+    const pool = can(user, 'expenses:approve') ? reviewers(await authService.listMembers(workspace.id)) : [];
+    const reviewableOrderIds = data.orders.filter(o => o.status === 'submitted' && candidates(o, pool).assigned.some(m => m.id === user.id)).map(o => o.id);
+    return c.json({ ...data, reviewableOrderIds });
+  });
+  purchasing.post('/suppliers', requirePermission('expenses:write'), async c => {
+    const { workspace, user } = c.get('auth');
+    const supplier = await new Procurement(crmStore, workspace.id, user.id).supplier(supplierSchema.parse(await c.req.json()));
+    return c.json({ supplier }, 201);
+  });
+  purchasing.post('/orders', requirePermission('expenses:write'), async c => {
+    const { workspace, user } = c.get('auth');
+    const order = await new Procurement(crmStore, workspace.id, user.id).order(
+      purchaseOrderSchema.parse(await c.req.json()),
+      await authService.listMembers(workspace.id),
+    );
+    return c.json({ order }, 201);
+  });
+  purchasing.post('/orders/:id/decision', requirePermission('expenses:approve'), async c => {
+    const { workspace, user } = c.get('auth');
+    const order = await new Procurement(crmStore, workspace.id, user.id).decide(
+      c.req.param('id'),
+      orderDecisionSchema.parse(await c.req.json()),
+      await authService.listMembers(workspace.id),
+    );
+    return c.json({ order });
+  });
+  purchasing.post('/orders/:id/receipts', requirePermission('expenses:write'), async c => {
+    const { workspace, user } = c.get('auth');
+    const order = await new Procurement(crmStore, workspace.id, user.id).receive(c.req.param('id'), receiptSchema.parse(await c.req.json()));
+    return c.json({ order }, 201);
+  });
+  purchasing.post('/orders/:id/bills', requirePermission('expenses:write'), async c => {
+    const { workspace, user } = c.get('auth');
+    const { expense, created } = await new Procurement(crmStore, workspace.id, user.id).bill(
+      c.req.param('id'),
+      supplierInvoiceSchema.parse(await c.req.json()),
+    );
+    if (created) onAutomationEvent?.(workspace.id, 'expense.submitted', expense as unknown as Record<string, unknown>);
+    return c.json({ expense }, created ? 201 : 200);
+  });
+  router.route('/procurement', purchasing);
 
   // Customer Groups
   router.get('/customer-groups', requirePermission('customers:read'), async c => {
@@ -654,7 +704,16 @@ export function createCrmRoutes(
       if (user.role.key !== 'owner' && !hasPermission(user.role.permissions, expenseStatusPermission(body.status))) {
         return c.json({ error: 'Missing permission for this expense action' }, 403);
       }
-      const outcome = await crmStore.updateExpenseStatus(workspace.id, c.req.param('id'), user.id, body.status, body.rejectionReason, body.reviewToken);
+      const outcome = await crmStore.updateExpenseStatus(
+        workspace.id,
+        c.req.param('id'),
+        user.id,
+        body.status,
+        body.rejectionReason,
+        body.reviewToken,
+        undefined,
+        body.varianceReason,
+      );
       if (!outcome) return c.json({ error: 'Expense not found' }, 404);
       const { expense, changed } = outcome;
       if (changed && body.status === 'submitted') {

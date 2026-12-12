@@ -1,0 +1,76 @@
+.purchasing .supplier-summary,
+.purchasing .purchase-lines > div,
+.purchasing .bill-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: center;
+}
+.purchasing .purchase-lines > div,
+.purchasing .bill-row {
+  padding-block: 12px;
+  border-top: 1px solid var(--border);
+}
+.purchasing .bill-row {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto auto;
+}
+.purchasing small,
+.purchasing .supplier-summary span {
+  display: block;
+  color: var(--text-3);
+  font-size: 12px;
+  margin-block: 4px;
+}
+.purchasing .supplier-summary strong {
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+}
+.purchasing details {
+  margin-top: 10px;
+}
+.purchasing summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.purchasing .review-fields {
+  align-items: end;
+}
+.purchasing textarea.input {
+  min-height: 62px;
+}
+@media (max-width: 760px) {
+  .purchasing .purchase-lines > div,
+  .purchasing .supplier-summary,
+  .purchasing .bill-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .purchasing .supplier-summary > div:first-child,
+  .purchasing .purchase-lines > div:first-child > div {
+    grid-column: 1/-1;
+  }
+  .purchasing .bill-row .btn {
+    white-space: normal;
+    height: auto;
+    padding-block: 7px;
+  }
+}
+.purchasing .supplier-contact {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--text-3);
+}
+.purchasing .supplier-contact a {
+  width: fit-content;
+  max-width: 100%;
+}
+.purchasing .supplier-fields {
+  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr));
+}
+.purchasing .supplier-phone {
+  display: grid;
+  gap: 5px;
+  grid-template-columns: minmax(0, 1fr);
+}

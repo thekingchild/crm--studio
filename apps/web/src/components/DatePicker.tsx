@@ -43,7 +43,7 @@ function toIsoLocal(dt: Date): string {
   return `${y}-${m}-${d}`;
 }
 
-function todayIsoLocal(): string {
+export function todayIsoLocal(): string {
   return toIsoLocal(new Date());
 }
 
@@ -51,7 +51,7 @@ function addDaysLocal(base: Date, days: number): string {
   return toIsoLocal(new Date(base.getFullYear(), base.getMonth(), base.getDate() + days));
 }
 
-function formatDisplayDate(iso: string): string {
+export function formatDisplayDate(iso: string): string {
   const dt = parseIsoLocal(iso);
   if (!dt) return iso;
   return `${MONTH_SHORT[dt.getMonth()]} ${dt.getDate()}, ${dt.getFullYear()}`;
@@ -123,7 +123,11 @@ export function DatePicker({
       setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     window.addEventListener('resize', onResizeOrScroll);
     window.addEventListener('scroll', onResizeOrScroll, true);
@@ -370,7 +374,8 @@ export function DatePicker({
             </div>
           )}
         </div>,
-        document.body,
+        // A modal dialog makes controls outside its own subtree inert.
+        triggerRef.current?.closest('dialog') ?? document.body,
       )
     : null;
 

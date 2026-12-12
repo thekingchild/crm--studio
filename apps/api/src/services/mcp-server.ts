@@ -1060,6 +1060,13 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
         expenseId: z.string().uuid(),
         status: z.enum(EXPENSE_STATUSES),
         rejectionReason: z.string().max(500).optional(),
+        varianceReason: z
+          .string()
+          .trim()
+          .min(1)
+          .max(500)
+          .optional()
+          .describe('Explain acceptance of a purchase order variance when approving a mismatched bill'),
         reviewToken: z.string().uuid().optional().describe('Use the current expense.approval.token when approving or rejecting a policy step'),
       },
     },
@@ -1067,7 +1074,16 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       const denied = checkScope(expenseStatusPermission(args.status));
       if (denied) return errorText(denied);
       const outcome = await deps.crmStore
-        .updateExpenseStatus(actor.workspaceId, args.expenseId, actor.actorId, args.status as ExpenseStatus, args.rejectionReason, args.reviewToken)
+        .updateExpenseStatus(
+          actor.workspaceId,
+          args.expenseId,
+          actor.actorId,
+          args.status as ExpenseStatus,
+          args.rejectionReason,
+          args.reviewToken,
+          undefined,
+          args.varianceReason,
+        )
         .catch(err => {
           if (err instanceof ExpenseWorkflowError) return err;
           throw err;

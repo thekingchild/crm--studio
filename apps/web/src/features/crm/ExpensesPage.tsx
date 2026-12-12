@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Download, Edit3, FileCheck2, FileSpreadsheet, Paperclip, Plus, Receipt, Repeat, Send, Trash2, Upload, X, XCircle } from 'lucide-react';
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  supplierKey,
   computeExpenseTax,
   EXPENSE_PAYMENT_MODES,
   EXPENSE_RECURRING_FREQUENCIES,
@@ -18,7 +19,7 @@ import {
 } from '@crm-studio/shared';
 import { CustomFieldsDisplay, CustomFieldsInputs } from '../../components/CustomFields.js';
 import { CustomerSelect } from '../../components/CustomerSelect.js';
-import { DatePicker } from '../../components/DatePicker.js';
+import { DatePicker, todayIsoLocal } from '../../components/DatePicker.js';
 import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
@@ -64,7 +65,7 @@ function makeEmptyForm(defaultCurrency: string): ExpenseFormState {
     taxName: 'VAT',
     taxRatePct: '0',
     taxInclusive: false,
-    expenseDate: new Date().toISOString().slice(0, 10),
+    expenseDate: todayIsoLocal(),
     dueOn: '',
     paymentMode: 'bank_transfer',
     reference: '',
@@ -100,7 +101,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
 
   // Create / Edit modal state
   const [showForm, setShowForm] = useState(false);
-  const [vendorPayment, setVendorPayment] = useState<{ expense: ExpenseDto; requestId: string } | null>(null);
+  const [vendorPayment, setVendorPayment] = useState<{ expense: ExpenseDto; requestId: string; postingDate: string } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<ExpenseFormState>(() => makeEmptyForm(defaultCurrency));
   const [pendingReceiptFile, setPendingReceiptFile] = useState<File | null>(null);
@@ -206,6 +207,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
     mutationFn: async () => {
       const amountMinor = statementMinor(form.amount, form.currency);
       if (amountMinor === null) throw new Error('Enter a valid amount for ' + form.currency);
+      if (form.paymentMode === 'accounts_payable' && form.dueOn < form.expenseDate) throw new Error('Choose a payment due date on or after the expense date');
       const submitAfterUpload = !editingId && pendingReceiptFile && form.status === 'submitted';
       if (amountMinor <= 0) throw new Error('Amount must be greater than zero');
       const payload = {
@@ -689,13 +691,13 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
             {form.paymentMode === 'accounts_payable' && (
               <label className="field">
                 <span className="label">Supplier payment due</span>
-                <input
-                  className="input"
-                  type="date"
+                <DatePicker
+                  aria-label="Supplier payment due"
                   value={form.dueOn}
                   min={form.expenseDate}
                   required
-                  onChange={event => setForm(previous => ({ ...previous, dueOn: event.target.value }))}
+                  presets="due"
+                  onChange={dueOn => setForm(previous => ({ ...previous, dueOn }))}
                 />
               </label>
             )}
@@ -707,6 +709,16 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                 value={form.reference}
                 onChange={e => setForm(p => ({ ...p, reference: e.target.value }))}
               />
+              {form.paymentMode === 'accounts_payable' &&
+                !!form.reference.trim() &&
+                expenses.some(
+                  b =>
+                    b.id !== editingId &&
+                    b.status !== 'rejected' &&
+                    b.paymentMode === 'accounts_payable' &&
+                    supplierKey(b.vendor) === supplierKey(form.vendor) &&
+                    supplierKey(b.reference) === supplierKey(form.reference),
+                ) && <p role="alert">Possible duplicate supplier invoice. Check existing vendor bills before saving.</p>}
             </div>
             <div className="field">
               <label className="label">Initial Status</label>
@@ -918,6 +930,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                       <div className="col" style={{ gap: 2 }}>
                         <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                           <strong>{exp.title}</strong>
+                          {!!exp.purchase?.variances.length && st === 'submitted' && <span className="badge amber">Variance review</span>}
                           {exp.recurringFrequency && (
                             <span className="badge blue" title={`Recurring ${exp.recurringFrequency}`}>
                               <Repeat size={10} /> {exp.recurringFrequency}
@@ -1013,7 +1026,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                       )}
                       <div className="row" style={{ gap: 4, justifyContent: 'flex-end' }}>
                         <ViewExpenseButton onClick={() => setDetailId(exp.id)} />
-                        {canWrite && (st === 'draft' || st === 'rejected') && (
+                        {canWrite && (st === 'draft' || (!exp.purchase && st === 'rejected')) && (
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
@@ -1024,6 +1037,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                           </button>
                         )}
                         {canApprove &&
+                          !exp.purchase?.variances.length &&
                           !exp.approval &&
                           st === 'submitted' &&
                           session?.user.id !== exp.userId &&
@@ -1076,7 +1090,12 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                               className="btn btn-secondary btn-sm"
                               onClick={() => {
                                 vendorPaymentMutation.reset();
-                                setVendorPayment({ expense: exp, requestId: crypto.randomUUID() });
+                                const today = todayIsoLocal();
+                                setVendorPayment({
+                                  expense: exp,
+                                  requestId: crypto.randomUUID(),
+                                  postingDate: exp.expenseDate > today ? exp.expenseDate : today,
+                                });
                               }}
                             >
                               Record vendor payment
@@ -1093,12 +1112,12 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                             <FileSpreadsheet size={12} /> Invoice
                           </button>
                         )}
-                        {canWrite && st !== 'approved' && st !== 'reimbursed' && (
+                        {canWrite && !exp.purchase && st !== 'approved' && st !== 'reimbursed' && (
                           <button type="button" className="btn btn-ghost btn-sm" onClick={() => openEdit(exp)} title="Edit expense">
                             <Edit3 size={13} />
                           </button>
                         )}
-                        {canDelete && st !== 'approved' && st !== 'reimbursed' && !exp.billedInvoiceId && (
+                        {canDelete && !exp.purchase && st !== 'approved' && st !== 'reimbursed' && !exp.billedInvoiceId && (
                           <button
                             type="button"
                             className="btn btn-ghost btn-sm"
@@ -1133,7 +1152,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
               vendorPaymentMutation.mutate({
                 expenseId: vendorPayment.expense.id,
                 requestId: vendorPayment.requestId,
-                postingDate: String(form.get('date')),
+                postingDate: vendorPayment.postingDate,
                 amountMinor: Number(form.get('amount')),
                 method: String(form.get('method')),
                 reference: String(form.get('reference')),
@@ -1153,13 +1172,12 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
               </label>
               <label className="field">
                 <span className="label">Posting date</span>
-                <input
-                  name="date"
-                  className="input"
-                  type="date"
-                  defaultValue={new Date().toISOString().slice(0, 10)}
+                <DatePicker
+                  aria-label="Posting date"
                   min={vendorPayment.expense.expenseDate}
                   required
+                  value={vendorPayment.postingDate}
+                  onChange={postingDate => setVendorPayment({ ...vendorPayment, postingDate })}
                 />
               </label>
               <label className="field">
