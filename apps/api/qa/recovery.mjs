@@ -1,3 +1,5 @@
+import { Planning } from '../dist/services/planning.js';
+import { DrizzlePlanningStore } from '../dist/services/planning-store.js';
 import { createApp } from '../dist/app.js';
 import { Procurement } from '../dist/services/procurement.js';
 import { DrizzleTaxReviewStore, TaxReviews } from '../dist/services/tax-review.js';
@@ -541,6 +543,30 @@ try {
   assert.equal(valued.positions[0].adjustmentMinor, 0);
   assert.equal(valued.history.length, 1);
 
+  const department = await new DrizzlePmStore(db).createTeam(workspaceId, session.user.id, {
+    name: 'Planning',
+    description: '',
+    color: '#5162cc',
+    icon: 'users',
+  });
+  const planning = new Planning(new DrizzlePlanningStore(db));
+  const planScope = { currency: 'USD', basis: 'native', month: '2026-08' };
+  const planReview = await planning.review(workspace, planScope);
+  const sale = planReview.postings.find(p => p.incomeMinor === 10000);
+  assert.ok(sale);
+  const savePlan = () =>
+    planning.save(workspace, session.user, {
+      ...planScope,
+      requestId: randomUUID(),
+      baseVersion: 0,
+      reason: 'Planning drill',
+      targets: [{ unitId: department.id, incomeMinor: 12000, expenseMinor: 2000 }],
+      allocations: [{ journalId: sale.journalId, shares: [{ unitId: department.id, bps: 10000 }] }],
+    });
+  const writes = await Promise.allSettled([savePlan(), savePlan()]);
+  assert.equal(writes.filter(w => w.status === 'fulfilled').length, 1);
+  const budget = (await planning.review(workspace, planScope)).version;
+  assert.equal(budget.version, 1);
   const january = await accounting.previewPeriod(workspace, input.to, true);
   assert.equal(january.snapshot.signedStatements, 1);
   const januaryClose = await accounting.decidePeriod(workspace, session.user, {
@@ -640,6 +666,9 @@ try {
     assert.deepEqual(purchases.suppliers[0], supplier);
     assert.equal(purchases.orders[0].receipts.length, 1);
     assert.deepEqual(supplierStatement(purchases, purchases.suppliers[0]).balances, [['NGN', 7500]]);
+    const restoredPlan = await new Planning(new DrizzlePlanningStore(db)).review(workspace, planScope);
+    assert.deepEqual(restoredPlan.version, budget);
+    assert.deepEqual(restoredPlan.postings, planReview.postings);
     const recoveredLedger = new AccountingService(new DrizzleAccountingStore(db));
     assert.deepEqual((await recoveredLedger.periods(workspace)).history, [januaryClose.decision]);
     assert.deepEqual(await recoveredLedger.periodSnapshot(workspace, 1), january.snapshot);
@@ -662,6 +691,7 @@ try {
   await verify(portable);
   delete legacyArchive.tables.accounting_settings[0].statementPresets;
   delete legacyArchive.tables.accounting_period_decisions;
+  delete legacyArchive.tables.accounting_budgets;
   delete legacyArchive.tables.bank_statements;
   delete legacyArchive.tables.gateway_settlements;
   delete legacyArchive.tables.tax_review_versions;
@@ -680,6 +710,7 @@ try {
   assert.deepEqual(await new BankStatementService(new DrizzleAccountingStore(portable.db)).presets(workspaceId), []);
   assert.deepEqual(await new DrizzleSettlementStore(portable.db).list(workspaceId, 1), []);
   assert.equal(await new DrizzleTaxReviewStore(portable.db).get(workspaceId), undefined);
+  assert.equal((await new Planning(new DrizzlePlanningStore(portable.db)).review(workspace, planScope)).version, null);
   pg('pg_dump', '-U', 'postgres', '-Fc', '-f', '/tmp/drill.dump', 'source');
   pg('pg_restore', '-l', '/tmp/drill.dump');
   pg('pg_restore', '-U', 'postgres', '--single-transaction', '-d', 'dump', '/tmp/drill.dump');

@@ -1,3 +1,4 @@
+import type { Planning } from '../services/planning.js';
 import { FxError } from '../services/foreign-exchange.js';
 import type { TaxReviews } from '../services/tax-review.js';
 import type { CrmStore } from '../services/crm-store.js';
@@ -8,6 +9,10 @@ import { z } from 'zod';
 import type { SettlementService } from '../services/settlements.js';
 import type { BankStatementService } from '../services/bank-statements.js';
 import {
+  budgetScopeSchema,
+  saveBudgetSchema,
+  cashQuerySchema,
+  PlanningRangeError,
   periodDecisionSchema,
   fxPostSchema,
   fxQuerySchema,
@@ -51,13 +56,15 @@ export function createAccountingRoutes(
   statements: BankStatementService,
   settlements: SettlementService,
   reviews: TaxReviews,
+  planning: Planning,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('/accounting/*', createRequireAuth(authService));
 
   router.onError((err, c) => {
     if (err instanceof AccountingError) return c.json({ error: err.message }, err.status);
-    if (err instanceof FxError || err instanceof PeriodRangeError || err instanceof AccountingLedgerQueryError) return c.json({ error: err.message }, 409);
+    if (err instanceof PlanningRangeError || err instanceof FxError || err instanceof PeriodRangeError || err instanceof AccountingLedgerQueryError)
+      return c.json({ error: err.message }, 409);
     if (err instanceof z.ZodError || err instanceof SyntaxError)
       return c.json({ error: err instanceof z.ZodError ? err.issues[0]?.message : 'Invalid JSON' }, 400);
     throw err;
@@ -68,6 +75,24 @@ export function createAccountingRoutes(
   const draft = requirePermission('accounting:draft');
   const post = requirePermission('accounting:post');
 
+  const projects = requirePermission('projects:read');
+  router.get('/accounting/budgets', read, projects, async c => {
+    c.header('Cache-Control', 'no-store');
+    const { version, ...scope } = c.req.query();
+    return c.json(
+      await planning.review(c.get('auth').workspace, budgetScopeSchema.parse(scope), z.coerce.number().int().min(1).max(2147483647).optional().parse(version)),
+    );
+  });
+  router.post('/accounting/budgets', read, projects, requirePermission('accounting:budgets'), async c => {
+    if (c.get('actorType') !== 'user') return c.json({ error: 'Sign in as a staff member to save budgets.' }, 403);
+    const { workspace, user } = c.get('auth');
+    const version = await planning.save(workspace, user, saveBudgetSchema.parse(await c.req.json()));
+    return c.json({ version }, 201);
+  });
+  router.post('/accounting/cash-forecast', read, requirePermission('invoices:read'), requirePermission('expenses:read'), async c => {
+    c.header('Cache-Control', 'no-store');
+    return c.json(await planning.cash(c.get('auth').workspace, cashQuerySchema.parse(await c.req.json())));
+  });
   router.get('/accounting/tax-reviews', read, async c => {
     const version = z.coerce.number().int().positive().max(2147483647).optional().parse(c.req.query('version'));
     c.header('Cache-Control', 'no-store');

@@ -93,7 +93,6 @@ export class MemoryBillingStore implements BillingStore {
       effectivePostingDate: null,
       error: null,
     };
-    if (!doc.liveTax && doc.currency === (await this.getWorkspaceInfo(doc.workspaceId)).defaultCurrency) return;
     if (this.stagedEvents) this.stagedEvents.push(event);
     else this.ledger.enqueue(event);
   }

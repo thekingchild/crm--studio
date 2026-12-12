@@ -224,6 +224,12 @@ For an existing workspace, choose a cutover date and reconcile the receivables, 
 
 To track an approved supplier invoice as payable, select **Vendor bill (pay later)** when recording the expense and enter the supplier and due date. Record actual payments on the bill as they occur. Payables aging uses outstanding bills and their recorded partial payments. Receivables aging reports the current invoice balances.
 
+### Budgets and cash forecasts
+
+Apply additive migration 0040 before deploying the updated API. Include `accounting_budgets` in protected backups. Restoring an older archive without this table starts with empty budget history. Keep a current backup before downgrading because older versions omit these snapshots.
+
+Review existing grants. Budget readers need accounting and project read access. Staff saving a version also need `accounting:budgets`. Cash forecasts require accounting, invoice and expense read access. Check the posting queue, workspace time zone and due dates before comparing a forecast with cash on hand. See the [FIN11 guide](roadmap/phase-three-checks.md#fin11--budgets-and-cash-forecast) for calculations and operating limits.
+
 ### Foreign exchange review
 
 Apply 0039 with posting workers and writes paused. Deploy the corresponding API and worker together. Verify the document, payment and ledger currencies, booked rates and source of closing rates. In **Accounting → Foreign exchange**, review settlements and open balances, then preview and post any required adjustment before period close. Each adjustment already includes the next-day reversal. Confirm the journal pair in the ledger. The [FX guide](roadmap/phase-three-checks.md#fin10--foreign-exchange) covers calculation examples, exclusions, rounding and rollback.

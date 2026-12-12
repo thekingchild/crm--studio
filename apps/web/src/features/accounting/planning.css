@@ -1,0 +1,49 @@
+.planning .plan-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+}
+.planning .plan-inputs > select {
+  flex: 2 1 220px;
+}
+.planning .plan-inputs > .field,
+.planning .plan-inputs > input,
+.planning .accounting-filters > .field {
+  flex: 1 1 140px;
+}
+.planning .input {
+  max-width: 100%;
+  width: 100%;
+}
+.planning .accounting-grid {
+  min-width: 0;
+}
+.planning .period-totals {
+  font-variant-numeric: tabular-nums;
+}
+.planning .cash-plot {
+  cursor: crosshair;
+  border-radius: 8px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.planning .cash-plot svg {
+  width: 100%;
+  height: 145px;
+  display: block;
+}
+.planning .period-heading strong {
+  min-width: 0;
+}
+@media (max-width: 600px) {
+  .planning .plan-inputs > select {
+    flex-basis: 100%;
+  }
+  .planning .plan-inputs > .field {
+    flex-basis: 100px;
+  }
+  .planning .period-heading {
+    align-items: flex-start;
+  }
+}

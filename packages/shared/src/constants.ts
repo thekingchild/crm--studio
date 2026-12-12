@@ -77,6 +77,7 @@ export const PERMISSIONS = [
   'accounting:accounts',
   'accounting:draft',
   'accounting:post',
+  'accounting:budgets',
   'accounting:reopen',
   'accounting:reconcile',
   'api_keys:manage',
@@ -95,6 +96,12 @@ export interface PermissionCatalogEntry {
 
 export const PERMISSION_CATALOG: PermissionCatalogEntry[] = [
   { key: 'accounting:read', group: 'Accounting', label: 'View Accounting', description: 'Read the chart of accounts and journal and ledger reports' },
+  {
+    key: 'accounting:budgets',
+    group: 'Accounting',
+    label: 'Manage budgets',
+    description: 'Save monthly budget versions and allocate posted income and expenses',
+  },
   { key: 'accounting:accounts', group: 'Accounting', label: 'Manage Accounts', description: 'Create, edit and archive accounts', risk: 'elevated' },
   { key: 'accounting:draft', group: 'Accounting', label: 'Draft Journals', description: 'Prepare balanced draft journal entries' },
   {
@@ -348,6 +355,8 @@ export const CUSTOM_ROLE_PRESETS: Array<{ name: string; description: string; per
       'accounting:read',
       'accounting:accounts',
       'accounting:draft',
+      'projects:read',
+      'accounting:budgets',
       'accounting:post',
       'accounting:reconcile',
     ],

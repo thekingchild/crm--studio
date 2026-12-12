@@ -234,24 +234,46 @@ Apply migration 0039 and upgrade the API and worker together with writes paused.
 
 The [API checks](../../apps/api/src/foreign-exchange.test.ts) exercise both stores, receipt and credit rates, partial refunds, split rounding, vendor retries, permissions, stale previews and period locks. Run the PostgreSQL variant with `SUPPLEMENT_TEST_DATABASE_URL` pointing to an empty migrated disposable database. [Chrome](../../apps/api/qa/browser.mjs) checks desktop and mobile review and journal access. The [recovery drill](../../apps/api/qa/recovery.mjs) races two posts and compares restored calculations and reversals.
 
+## FIN11 · Budgets and cash forecast
+
+### Compare a monthly budget
+
+Open **Accounting → Budgets** with `accounting:read` and `projects:read`. Staff with `accounting:budgets` can save a version. Choose a month and currency. The default includes only journals in that transaction currency. Select **All currencies at booked rates** in the ledger currency to include amounts recorded at posting. Each basis has its own targets, splits and version history.
+
+1. Add income targets and spending limits by project or department. Departments are workspace teams. The two views summarize the same actuals independently. Adding the two totals together would double count activity.
+2. Review posted journals for the month with **View journal**. A source project rolls up to its team. Unlinked activity remains unassigned. Use **Allocate** to split a journal between destinations. Shares must total 100%. A direct department share stays unassigned in the project view. A reversal in the same plan inherits the original split unless overridden.
+3. Check the preview and enter a version note. For example, splitting ₦100.01 equally assigns ₦50.01 and ₦50.00. The calculation rounds cumulative shares in integer minor units. Allocations leave the ledger unchanged.
+4. Save and select an earlier version to review its targets, names, team membership and allocations against current posted activity. The latest view follows current projects and teams. A concurrent save requires a refresh before the next revision. Review unprocessed postings before relying on the variances.
+
+### Forecast cash
+
+Open **Accounting → Cash forecast** with `accounting:read`, `invoices:read` and `expenses:read`. The horizon starts today in the workspace time zone. By default, opening cash sums posted Cash and Operating Bank balances through today. Enter a manual opening balance to model a scenario. Other currencies require their own opening balance. The forecast never converts between currencies.
+
+- Expected receipts use sent, viewed, overdue and partially paid invoices. Payments and credits reduce the earliest outstanding installments first. The remaining schedule is capped at the outstanding balance. Any uncovered balance uses the invoice due date. Enter a collection percentage and delay in days to adjust receipts after withholding.
+- Approved supplier bills on accounts payable use unpaid amounts after vendor payments. Bills without a due date are counted separately and excluded. The projection excludes draft invoices and future transactions without an existing invoice or approved bill.
+- Overdue amounts use the original due date and the outstanding amount before assumptions for rows inside the horizon. Past expected dates move to today. Bills precede receipts on the same day. **Overdue only** filters the table while retaining the running balance of all movements.
+- Review pending postings, then refresh after recording payments. A fully paid invoice drops out of expected receipts. Forecast inputs are temporary and create no journals or payments.
+
+The [planning tests](../../apps/api/src/planning.test.ts) cover versions, retries, permissions, conservation of splits, paid invoices, partial bills and currency separation in memory and PostgreSQL. The [browser journey](../../apps/api/qa/browser.mjs) covers split entry, department totals, mobile layout and forecast changes. [Recovery checks](../../apps/api/qa/recovery.mjs) exercise competing saves, restored versions and older archives.
+
 ## Rollout and limits
 
-Apply migrations 0029 through 0039 before serving the updated API. Settlements also require `payments:read`. Review grants for both `accounting:read` and `accounting:reconcile`. Owners have access. Existing custom roles and API keys need explicit grants. The new permission does not authorize journal posting. Imported references can contain sensitive data. Limit backup access accordingly.
+Apply migrations 0029 through 0040 before serving the updated API. Settlements also require `payments:read`. Review grants for both `accounting:read` and `accounting:reconcile`. Owners have access. Existing custom roles and API keys need explicit grants. The new permission does not authorize journal posting. Imported references can contain sensitive data. Limit backup access accordingly.
 
-Use non-overlapping periods with up to 10,000 posted bank lines each. Only postings dated within the statement period can be matched. The operating bank uses the accounting base currency. This workflow has no automatic adjustments, cross-period matching, external calls or new background jobs. FIN04 awaits separate provider verification. FIN08 production activation awaits reviewed examples. FIN11 and FIN12 remain outside this batch.
+Use non-overlapping periods with up to 10,000 posted bank lines each. Only postings dated within the statement period can be matched. The operating bank uses the accounting base currency. This workflow has no automatic adjustments, cross-period matching, external calls or new background jobs. FIN04 awaits separate provider verification. FIN08 production activation awaits reviewed examples. FIN12 remains outside this batch.
 
 Before upgrading, keep a verified workspace archive, its encryption key or migration passphrase, and a database dump. To roll back, stop new reviews and revert the application together. Keep the additive tables and a current dump for review history. An older application may omit the new tables from portable backups. Use the matching pre-upgrade backup for full database rollback only after accounting for subsequent writes.
 
 ## Local verification
 
-On 12 December 2026, workspace typechecking, tests, lint, the production build and formatting passed. All ten [bank statement tests](../../apps/api/src/bank-statements.test.ts), thirteen [settlement tests](../../apps/api/src/settlements.test.ts) and five planner tests passed. The latest disposable PostgreSQL run applied 40 migrations. The browser and PostgreSQL checks used synthetic data. The database drill removed its fixtures. No production migrations, external bank connections, deployment or hosted CI were run.
+On 12 December 2026, workspace typechecking, tests, lint, the production build and formatting passed. All ten [bank statement tests](../../apps/api/src/bank-statements.test.ts), thirteen [settlement tests](../../apps/api/src/settlements.test.ts) and five planner tests passed. The latest disposable PostgreSQL run applied 41 migrations. The browser and PostgreSQL checks used synthetic data. The database drill removed its fixtures. No production migrations, external bank connections, deployment or hosted CI were run.
 
 ## Reproduce locally
 
 Run the [repository checks](README.md#implementation-and-release-checks) and the following with the [QA prerequisites](phase-one-checks.md) installed. Only the drill applies migrations to disposable databases.
 
 ```sh
-pnpm --filter @crm-studio/api exec vitest run src/bank-statements.test.ts src/settlements.test.ts src/expense-approvals.test.ts src/finance-approvals.test.ts src/procurement.test.ts src/tax-review.test.ts src/period-close.test.ts src/foreign-exchange.test.ts src/payments.test.ts src/mcp.test.ts
+pnpm --filter @crm-studio/api exec vitest run src/bank-statements.test.ts src/settlements.test.ts src/expense-approvals.test.ts src/finance-approvals.test.ts src/procurement.test.ts src/tax-review.test.ts src/period-close.test.ts src/foreign-exchange.test.ts src/planning.test.ts src/payments.test.ts src/mcp.test.ts
 pnpm --filter @crm-studio/shared exec vitest run src/tax-review.test.ts
 CHROME_CHANNEL=chrome node apps/api/qa/browser.mjs
 node apps/api/qa/recovery.mjs

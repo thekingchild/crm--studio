@@ -2520,7 +2520,8 @@ export class DrizzleCrmStore implements CrmStore {
 export class MemoryCrmStore implements CrmStore {
   fx?: { store: import('./accounting-store.js').MemoryAccountingStore; currencies: import('./billing-store.js').BillingStore['listCurrencies'] };
   private async foreignRate(ws: string, currency: string) {
-    if (!this.fx || currency === (await this.pmStore.getBootstrap(ws, '')).workspace.defaultCurrency) return null;
+    if (!this.fx) return null;
+    if (currency === (await this.pmStore.getBootstrap(ws, '')).workspace.defaultCurrency) return 1000000;
     const rate = (await this.fx.currencies(ws)).find(row => row.code === currency)?.exchangeRateMicros;
     if (!rate) throw new ExpenseWorkflowError(409, 'Configure an exchange rate for this expense currency before approval or payment.');
     return rate;

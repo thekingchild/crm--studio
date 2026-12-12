@@ -734,6 +734,57 @@ try {
     .getByText(/Test rate for outstanding/)
     .waitFor();
   await page.goto('/accounting');
+  step = 'budget splits and cash forecast';
+  await page.setViewportSize({ width: 1366, height: 900 });
+  const { team: department } = await request(context, 'teams', { name: 'Budget department' });
+  const { project: job } = await request(context, 'projects', { key: 'PLAN', name: 'Budget project', teamId: department.id });
+  const { invoice: planned } = await request(context, 'invoices', {
+    customerId: customer.id,
+    projectId: job.id,
+    status: 'sent',
+    currency: 'NGN',
+    dueDate: new Date().toISOString().slice(0, 10),
+    items: [{ name: 'Cash forecast', quantity: 1, unitPriceMinor: 98761 }],
+  });
+  await page.goto('/accounting?tab=budgets');
+  const planning = page.locator('.planning');
+  await button('Create budget').click();
+  await button('Add target').click();
+  await planning.getByLabel('Project or department').selectOption(job.id);
+  await planning.getByLabel('Income target').fill('1200');
+  await planning.getByLabel('Expense limit').fill('500');
+  await planning.getByLabel('Version note').fill('Studio plan');
+  const activity = planning.locator('.period-check').filter({ hasText: planned.invoiceNumber });
+  await activity.getByRole('button', { name: 'Allocate' }).click();
+  await button('Add share').click();
+  const destinations = activity.getByLabel('Project or department');
+  await destinations.first().selectOption(job.id);
+  await destinations.last().selectOption(department.id);
+  await activity.getByLabel('Share 1 (%)').fill('50');
+  assert.equal(await button('Apply split').isDisabled(), true);
+  await activity.getByLabel('Share 2 (%)').fill('50');
+  await button('Apply split').click();
+  await activity.getByText(/Income ₦493.81/).waitFor();
+  await button('Save version').click();
+  await planning.getByText(/Version 1 .*Studio plan/).waitFor();
+  await button('Departments').click();
+  await planning.getByRole('row').filter({ hasText: 'Budget department' }).getByText('₦987.61', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await fitsMobile(), 'Budget comparison fits mobile');
+  await button('Cash forecast').click();
+  const cash = page.locator('.cash-forecast');
+  const incoming = cash.getByRole('row').filter({ hasText: planned.invoiceNumber });
+  await incoming.getByText('₦987.61', { exact: true }).first().waitFor();
+  await cash.getByLabel('Expected collection (%)').fill('50');
+  await incoming.getByText('₦493.81', { exact: true }).first().waitFor();
+  assert.ok(await fitsMobile(), 'Forecast fits mobile');
+  await request(context, 'payments/manual', { invoiceId: planned.id, method: 'cash', amountMinor: 98761, reference: 'QA-plan' });
+  await button('Refresh forecast').click();
+  await incoming.waitFor({ state: 'hidden' });
+  await cash.getByLabel('Currency', { exact: true }).selectOption('USD');
+  await cash.getByText(/Enter opening cash in USD/).waitFor();
+  await cash.getByLabel('Opening cash (USD)').fill('100');
+  await cash.getByText(/Opening cash uses your estimate/).waitFor();
   await requester.client.close();
   await finance.client.close();
   await page.setViewportSize({ width: 1366, height: 900 });
@@ -742,7 +793,15 @@ try {
   const { temporaryPassword } = await request(context, 'members/invite', { email, name: 'Example Staff', roleId: roles.find(r => r.key === 'member').id });
   const staff = await browser.newContext({ baseURL });
   await request(staff, 'auth/login', { email, password: temporaryPassword });
-  for (const path of ['backups', 'system/health', 'accounting/statements', 'accounting/settlements', 'accounting/tax-reviews', 'accounting/period-lock'])
+  for (const path of [
+    'backups',
+    'system/health',
+    'accounting/statements',
+    'accounting/settlements',
+    'accounting/tax-reviews',
+    'accounting/period-lock',
+    'accounting/budgets',
+  ])
     assert.equal((await staff.request.get('/api/v1/' + path)).status(), 403);
   assert.equal((await staff.request.post('/api/v1/backups/run', { data: { retryLastRunAt: new Date().toISOString() } })).status(), 403);
   const staffPage = await staff.newPage();

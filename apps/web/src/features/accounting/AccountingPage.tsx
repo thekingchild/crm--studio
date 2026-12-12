@@ -1,3 +1,5 @@
+import { Budgets } from './Budgets.js';
+import { CashForecast } from './CashForecast.js';
 import { ForeignExchange } from './ForeignExchange.js';
 import { useState, type FormEvent, type ReactElement } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -875,6 +877,8 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
   const [form, setForm] = useState<(Partial<AccountingAccountInput> & { id?: string; systemKey?: string | null }) | null>(null);
   const tab = params.tab || 'chart';
   const needsChart = tab !== 'tax' && tab !== 'periods';
+  const canBudget = can('projects:read');
+  const canForecast = can('invoices:read') && can('expenses:read');
   const canSettle = can('accounting:reconcile') && can('payments:read');
   const asOf = params.to || localDate();
   const chart = useQuery({
@@ -902,6 +906,8 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
             ['ledger', 'General Ledger'],
             ['journals', 'Journals'],
             ['reports', 'Financial Reports'],
+            ...(canBudget ? [['budgets', 'Budgets'] as const] : []),
+            ...(canForecast ? [['forecast', 'Cash forecast'] as const] : []),
             ['tax', 'Tax & withholding'],
             ['fx', 'Foreign exchange'],
             ['periods', 'Period close'],
@@ -945,6 +951,13 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
           {tab === 'ledger' && <Ledger chart={chart.data} params={params} go={go} can={can} />}
           {tab === 'journals' && <Journals chart={chart.data} go={go} canDraft={can('accounting:draft')} />}
           {tab === 'fx' && <ForeignExchange base={chart.data.currency} canPost={can('accounting:post')} view={id => go('accounting', { tab, journal: id })} />}
+          {tab === 'budgets' &&
+            (canBudget ? (
+              <Budgets base={chart.data.currency} canSave={can('accounting:budgets')} view={id => go('accounting', { tab, journal: id })} />
+            ) : (
+              <p role="alert">Project access is required.</p>
+            ))}
+          {tab === 'forecast' && (canForecast ? <CashForecast base={chart.data.currency} /> : <p role="alert">Invoice and expense access is required.</p>)}
           {tab === 'reports' && <FinancialReports chart={chart.data} params={params} go={go} />}
           {tab === 'settlements' &&
             (canSettle ? <GatewaySettlements go={go} id={params.settlement} /> : <p role="alert">You need payment and bank reconciliation access.</p>)}

@@ -191,3 +191,22 @@ export const accountingPeriodDecisions = pgTable(
   },
   t => [uniqueIndex('accounting_period_revision_uidx').on(t.workspaceId, t.revision)],
 );
+
+export const accountingBudgets = pgTable(
+  'accounting_budgets',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    month: text('month').notNull(),
+    currency: text('currency').notNull(),
+    basis: text('basis').notNull(),
+    version: integer('version').notNull(),
+    requestId: uuid('request_id').notNull(),
+    snapshot: jsonb('snapshot').$type<import('@crm-studio/shared').BudgetVersion>().notNull(),
+  },
+  t => [
+    uniqueIndex('budget_version_uidx').on(t.workspaceId, t.month, t.currency, t.basis, t.version),
+    uniqueIndex('budget_request_uidx').on(t.workspaceId, t.requestId),
+  ],
+);

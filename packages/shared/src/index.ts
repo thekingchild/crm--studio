@@ -27,3 +27,4 @@ export * from './tax-review.js';
 export * from './live-tax.js';
 export * from './period-close.js';
 export * from './foreign-exchange.js';
+export * from './planning.js';

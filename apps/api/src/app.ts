@@ -1,3 +1,5 @@
+import { Planning } from './services/planning.js';
+import { DrizzlePlanningStore, MemoryPlanningStore } from './services/planning-store.js';
 import { DrizzleTaxReviewStore, MemoryTaxReviewStore, TaxReviews } from './services/tax-review.js';
 import { financeRoutes } from './routes/finance-approvals.js';
 import { createSalesRoutes } from './routes/sales.js';
@@ -667,7 +669,10 @@ export function createApp(deps: AppDependencies) {
     deps.db ? new DrizzleSettlementStore(deps.db) : new MemorySettlementStore(paymentRepo, accountingStore),
     bankStatements,
   );
-  app.route('/api/v1', createAccountingRoutes(authService, accountingService, platformStore, bankStatements, settlements, taxReviews));
+  const planning = new Planning(
+    deps.db ? new DrizzlePlanningStore(deps.db) : new MemoryPlanningStore(accountingStore, pmStore, billingStore, crmStore, paymentRepo),
+  );
+  app.route('/api/v1', createAccountingRoutes(authService, accountingService, platformStore, bankStatements, settlements, taxReviews, planning));
   app.route('/api/v1', createReportRoutes(authService, reportService, pdfService));
   app.route('/api/v1', createDashboardRoutes(authService, dashboardService));
   app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env, platformStore));
