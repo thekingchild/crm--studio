@@ -1,3 +1,4 @@
+import { useReminders } from './features/crm/useSales.js';
 import {
   Activity,
   Archive,
@@ -161,6 +162,7 @@ function WorkspaceShell({
   useWorkspaceCustomCode('workspace', Boolean(session));
   const bootQuery = useWorkspaceBootstrap(Boolean(session));
   const unreadQuery = useUnreadNotificationCount();
+  const reminders = useReminders();
   const realtime = useRealtimeSync(Boolean(session));
   const { data: helpdeskCounts } = useQuery({
     queryKey: queryKeys.helpdesk.queueCounts(session?.workspace.id ?? ''),
@@ -249,7 +251,7 @@ function WorkspaceShell({
   const activeProjects = (data?.projects ?? []).filter(p => !p.isArchived);
   const activeTasks = (data?.tasks ?? []).filter(t => !t.isArchived);
   const visibleTasks = filterTasks(data?.tasks ?? [], taskFilters, data?.workspace.timezone ?? 'UTC');
-  const unreadCount = unreadQuery.data?.unreadCount ?? 0;
+  const unreadCount = (unreadQuery.data?.unreadCount ?? 0) + (reminders.data?.activities.length ?? 0);
   const myOpenCount = activeTasks.filter(t => t.assigneeId === session.user.id && t.status !== 'done').length;
   const archivedCount = (data?.projects.filter(p => p.isArchived).length ?? 0) + (data?.tasks.filter(t => t.isArchived).length ?? 0);
 
@@ -745,7 +747,7 @@ function WorkspaceShell({
               {nav.route === 'campaigns' && <CampaignsPage initialTab={nav.params.tab} />}
               {nav.route === 'expenses' && <ExpensesPage data={data} initialExpenseId={nav.params.id} />}
               {nav.route === 'proposals' && <ProposalsPage data={data} initialProposalId={nav.params.id} onNavigate={go} />}
-              {nav.route === 'contracts' && <ContractsPage data={data} />}
+              {nav.route === 'contracts' && <ContractsPage data={data} initialId={nav.params.id} />}
               {nav.route === 'estimates' && <EstimatesPage data={data} initialEstimateId={nav.params.id} onOpenInvoices={() => go('invoices')} />}
               {nav.route === 'invoices' && <InvoicesPage data={data} initialInvoiceId={nav.params.id} initialRecurringId={nav.params.recurring} />}
               {nav.route === 'payments' && <PaymentsPage data={data} initialPaymentId={nav.params.id} />}

@@ -126,7 +126,7 @@ export interface NotificationStore {
   findDeliveryLogByProviderMessageId(providerMessageId: string): Promise<DeliveryLogWithPayload | null>;
   listDeliveryLogs(
     workspaceId: string,
-    filter?: { customerId?: string; channel?: NotificationChannel; status?: NotificationDeliveryStatus; limit?: number },
+    filter?: { customerId?: string; channel?: NotificationChannel; status?: NotificationDeliveryStatus; limit?: number | null },
   ): Promise<NotificationDeliveryLogDto[]>;
 
   getNotificationPolicy(workspaceId: string): Promise<NotificationPolicyDto>;
@@ -428,7 +428,7 @@ export class MemoryNotificationStore implements NotificationStore {
 
   async listDeliveryLogs(
     workspaceId: string,
-    filter?: { customerId?: string; channel?: NotificationChannel; status?: NotificationDeliveryStatus; limit?: number },
+    filter?: { customerId?: string; channel?: NotificationChannel; status?: NotificationDeliveryStatus; limit?: number | null },
   ): Promise<NotificationDeliveryLogDto[]> {
     const all = [...this.logs.values()]
       .filter(r => r.workspaceId === workspaceId)
@@ -699,7 +699,7 @@ export class DrizzleNotificationStore implements NotificationStore {
 
   async listDeliveryLogs(
     workspaceId: string,
-    filter?: { customerId?: string; channel?: NotificationChannel; status?: NotificationDeliveryStatus; limit?: number },
+    filter?: { customerId?: string; channel?: NotificationChannel; status?: NotificationDeliveryStatus; limit?: number | null },
   ): Promise<NotificationDeliveryLogDto[]> {
     const conds = [eq(notificationDeliveryLogs.workspaceId, workspaceId)];
     if (filter?.customerId) conds.push(eq(notificationDeliveryLogs.customerId, filter.customerId));
@@ -709,9 +709,8 @@ export class DrizzleNotificationStore implements NotificationStore {
       .select()
       .from(notificationDeliveryLogs)
       .where(and(...conds))
-      .orderBy(desc(notificationDeliveryLogs.createdAt))
-      .limit(filter?.limit ?? 100);
-    const rows = await q;
+      .orderBy(desc(notificationDeliveryLogs.createdAt));
+    const rows = await (filter?.limit === null && filter.customerId ? q : q.limit(filter?.limit ?? 100));
     return rows.map(r => mapLogRow(r).dto);
   }
 

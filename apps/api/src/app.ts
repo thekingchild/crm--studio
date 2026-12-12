@@ -1,3 +1,5 @@
+import { createSalesRoutes } from './routes/sales.js';
+import { MemorySalesStore, DrizzleSalesStore } from './services/sales-store.js';
 import { isDeepStrictEqual } from 'node:util';
 import { createAccountingRoutes, createInternalAccountingRoutes } from './routes/accounting.js';
 import { AccountingService } from './services/accounting-service.js';
@@ -359,7 +361,10 @@ export function createApp(deps: AppDependencies) {
         }));
 
   const crmStore =
-    deps.crmStore ?? (deps.db ? new DrizzleCrmStore(deps.db, pmStore, deps.env.ENCRYPTION_KEY) : new MemoryCrmStore(pmStore, deps.env.ENCRYPTION_KEY));
+    deps.crmStore ??
+    (deps.db
+      ? new DrizzleCrmStore(deps.db, pmStore, deps.env.ENCRYPTION_KEY, ws => authService.listMembers(ws))
+      : new MemoryCrmStore(pmStore, deps.env.ENCRYPTION_KEY, ws => authService.listMembers(ws)));
 
   const billingStore = deps.billingStore ?? (deps.db ? new DrizzleBillingStore(deps.db, crmStore, pmStore) : new MemoryBillingStore(crmStore, pmStore));
   const campaignStore = deps.campaignStore ?? (deps.db ? new DrizzleCampaignStore(deps.db) : new MemoryCampaignStore());
@@ -555,6 +560,20 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1', createPlatformRoutes(authService, platformStore, webhookDispatcher, deps.env));
   app.route('/api/v1', createMigrationRoutes(authService, migrationService, deps.migrationQueueDispatcher));
   app.route('/api/v1', createFileRoutes(authService, fileStore, storageService, deps.env));
+  app.route(
+    '/api/v1/sales',
+    createSalesRoutes({
+      auth: authService,
+      crm: crmStore,
+      pm: pmStore,
+      billing: billingStore,
+      payments: paymentService,
+      engagement: engagementStore,
+      notifications: notificationStore,
+      helpdesk: helpdeskStore,
+      sales: deps.db ? new DrizzleSalesStore(deps.db) : new MemorySalesStore(crmStore),
+    }),
+  );
   app.route('/api/v1', createSearchRoutes({ authService, pmStore, crmStore, billingStore, engagementStore, helpdeskStore }));
   app.route('/api/v1', createDataTransferRoutes(authService, crmStore, billingStore));
   app.route('/api/v1', createRealtimeRoutes(authService, realtimeBus));

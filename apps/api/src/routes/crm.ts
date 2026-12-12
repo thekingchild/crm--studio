@@ -1,3 +1,4 @@
+import { SalesConflict, digest, ensure } from '../services/sales-rules.js';
 import { randomUUID } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
@@ -41,6 +42,7 @@ import type { StorageService } from '../services/storage-service.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handleCrmError(c: Context, err: unknown) {
+  if (err instanceof SalesConflict) return c.json({ error: err.message }, 409);
   if (err instanceof ExpenseWorkflowError) return c.json({ error: err.message }, err.status);
   if (err instanceof Error && (err.cause as { constraint_name?: string } | undefined)?.constraint_name === 'expense_booked_exchange_rate_required') {
     return c.json({ error: 'Configure an exchange rate for this expense currency before approval or payment.' }, 409);
@@ -71,7 +73,10 @@ export function createPublicCrmRoutes(crmStore: CrmStore, securityService?: Secu
       if (securityService) {
         await securityService.assertTurnstileVerified('webToLead', body.turnstileToken, 'web_to_lead', ip);
       }
-      const res = await crmStore.submitPublicWebForm(c.req.param('token'), body);
+      const res = await crmStore.submitPublicWebForm(c.req.param('token'), {
+        ...body,
+        requestId: z.string().max(128).optional().parse(c.req.header('Idempotency-Key')),
+      });
       if (!res) return c.json({ error: 'Form not found or inactive' }, 404);
       const wsId = (res.lead as { workspaceId?: string })?.workspaceId;
       if (wsId && webhookDispatcher) {
@@ -126,12 +131,15 @@ export function createCrmRoutes(
     const { workspace } = c.get('auth');
     const statusFilter = c.req.query('status');
     const emailFilter = (c.req.query('email') ?? '').trim().toLowerCase();
+    const aliases = (await crmStore.allSalesEntries(workspace.id)).filter(r => r.kind === 'merge');
     const all = (await crmStore.listCustomers(workspace.id))
+      .filter(r => !aliases.some(a => a.duplicateId === r.id))
       .filter(r => !statusFilter || r.status === statusFilter)
       .filter(r => (!emailFilter ? true : customerMatchesEmail(r, emailFilter)));
     const { items, meta } = applyListQuery(all, parseListQuery(c), {
       searchFields: r => [
         r.companyName,
+        ...aliases.filter(a => a.survivorId === r.id).flatMap(a => a.aliases),
         r.code,
         r.email,
         ...(r.contactEmails ?? []),
@@ -183,6 +191,7 @@ export function createCrmRoutes(
     try {
       const { workspace } = c.get('auth');
       const body = updateCustomerSchema.parse(await c.req.json());
+      ensure(!(await crmStore.salesEntry(workspace.id, 'merge:' + c.req.param('id'))), 'Edit the surviving customer instead');
       const customer = await crmStore.updateCustomer(workspace.id, c.req.param('id'), body);
       if (!customer) return c.json({ error: 'Customer not found' }, 404);
       await webhookDispatcher?.emit(workspace.id, 'customer.updated', {
@@ -199,7 +208,17 @@ export function createCrmRoutes(
 
   router.delete('/customers/:id', requirePermission('customers:write'), async c => {
     const { workspace } = c.get('auth');
-    const ok = await crmStore.deleteCustomer(workspace.id, c.req.param('id'));
+    const id = c.req.param('id');
+    const ok = await crmStore.salesTransaction(workspace.id, async tx => {
+      if (
+        (await tx.allSalesEntries(workspace.id)).some(
+          e => (e.kind === 'deal' && e.deal.customerId === id) || (e.kind === 'merge' && (e.duplicateId === id || e.survivorId === id)),
+        )
+      )
+        return 'linked';
+      return tx.deleteCustomer(workspace.id, id);
+    });
+    if (ok === 'linked') return c.json({ error: 'Customer has linked deals or merge history' }, 409);
     if (!ok) return c.json({ error: 'Customer not found' }, 404);
     await webhookDispatcher?.emit(workspace.id, 'customer.deleted', {
       customerId: c.req.param('id'),
@@ -372,7 +391,21 @@ export function createCrmRoutes(
     try {
       const { user, workspace } = c.get('auth');
       const body = createLeadSchema.parse(await c.req.json());
-      const lead = await crmStore.createLead(workspace.id, user.id, body);
+      const requestId = z.string().max(128).optional().parse(c.req.header('Idempotency-Key'));
+      let repeated = false;
+      const lead = await crmStore.salesTransaction(workspace.id, async tx => {
+        const key = 'submission:' + digest([user.id, requestId]);
+        const previous = requestId ? await tx.salesEntry(workspace.id, key) : null;
+        if (previous?.kind === 'submission') {
+          ensure(previous.fingerprint === digest(body), 'Idempotency key already used for another submission');
+          repeated = true;
+          return (await tx.getPipelineBootstrap(workspace.id)).leads.find(l => l.id === previous.leadId);
+        }
+        const created = await tx.createLead(workspace.id, user.id, body);
+        if (created && requestId) await tx.saveSalesEntry(workspace.id, key, { kind: 'submission', fingerprint: digest(body), leadId: created.id });
+        return created;
+      });
+      if (repeated && lead) return c.json({ lead });
       if (!lead) return c.json({ error: 'Lead stage not found' }, 404);
       await webhookDispatcher?.emit(workspace.id, 'lead.created', {
         leadId: lead.id,
@@ -390,6 +423,13 @@ export function createCrmRoutes(
     try {
       const { workspace } = c.get('auth');
       const body = updateLeadSchema.parse(await c.req.json());
+      if (body.assignedToId)
+        ensure(
+          (await authService.listMembers(workspace.id)).some(
+            m => m.id === body.assignedToId && m.status === 'active' && (m.role.key === 'owner' || hasPermission(m.role.permissions, 'leads:read')),
+          ),
+          'Unknown or inactive owner',
+        );
       const lead = await crmStore.updateLead(workspace.id, c.req.param('id'), body);
       if (!lead) return c.json({ error: 'Lead not found' }, 404);
       await webhookDispatcher?.emit(workspace.id, 'lead.updated', {
@@ -408,7 +448,16 @@ export function createCrmRoutes(
 
   router.delete('/leads/:id', requirePermission('leads:write'), async c => {
     const { workspace } = c.get('auth');
-    const ok = await crmStore.deleteLead(workspace.id, c.req.param('id'));
+    const id = c.req.param('id');
+    const ok = await crmStore.salesTransaction(workspace.id, async tx => {
+      if (
+        (await tx.allSalesEntries(workspace.id)).some(e => e.kind === 'deal' && e.deal.leadId === id) ||
+        (await tx.getPipelineBootstrap(workspace.id)).leads.some(l => l.id === id && l.convertedCustomerId)
+      )
+        return 'linked';
+      return tx.deleteLead(workspace.id, id);
+    });
+    if (ok === 'linked') return c.json({ error: 'Lead has linked deals or conversion history' }, 409);
     if (!ok) return c.json({ error: 'Lead not found' }, 404);
     return c.json({ ok: true });
   });
@@ -419,6 +468,7 @@ export function createCrmRoutes(
       const body = convertLeadSchema.parse(await c.req.json().catch(() => ({})));
       const result = await crmStore.convertLead(workspace.id, c.req.param('id'), user.id, body);
       if (!result) return c.json({ error: 'Lead not found' }, 404);
+      if (result.repeated) return c.json(result, 200);
       await webhookDispatcher?.emit(workspace.id, 'lead.converted', {
         leadId: c.req.param('id'),
         customerId: result.customer.id,

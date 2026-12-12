@@ -15,6 +15,7 @@ interface ImportResponse {
   appliedMapping: Record<string, string>;
   totalRows: number;
   validRows: number;
+  matches?: { row: number; name: string; fields: string[] }[];
   importedCount: number;
   skippedCount: number;
   errors: Array<{ row: number; error: string }>;
@@ -265,6 +266,17 @@ export function DataTransferSection() {
                 </span>
               )}
             </div>
+            {!!dryResult.matches?.length && (
+              <div role="status">
+                <strong>Possible duplicates ({dryResult.matches.length})</strong>
+                <p>Importing creates separate records. Review these rows first.</p>
+                {dryResult.matches.map(m => (
+                  <p key={m.row}>
+                    Row {m.row} · {m.name} · {m.fields.join(', ')}
+                  </p>
+                ))}
+              </div>
+            )}
             {dryResult.errors.length > 0 && (
               <ul style={{ margin: '8px 0 0', paddingLeft: 18, color: 'var(--red)', fontSize: 12 }}>
                 {dryResult.errors.slice(0, 10).map((e, i) => (

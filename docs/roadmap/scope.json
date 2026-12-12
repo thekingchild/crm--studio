@@ -1,5 +1,5 @@
 {
-  "include": ["BAK01", "BAK02", "OPS01", "QA01", "QA02"],
+  "include": ["CRM01", "CRM02", "CRM03", "CRM04", "CRM05", "CRM06", "CRM07", "CRM08"],
   "defer": {
     "BAK04": "Revisit if owners need to manage S3 credentials without deployment access.",
     "BAK06": "Select when a dedicated hosted test bucket is available.",
@@ -11,6 +11,14 @@
     "BAK02": "phase-one-checks.md · API retry fencing and redaction tests, failed retention and disposable PostgreSQL missing-file recovery passed.",
     "OPS01": "phase-one-checks.md · Staff-only health page, stale observations and bounded checks passed locally.",
     "QA01": "phase-one-checks.md · Browser harness failed on an inverted assertion, then passed cleanly in Chrome. Hosted CI pending.",
-    "QA02": "phase-one-checks.md · PostgreSQL 16, 27 migrations, portable and dump recovery passed locally. Hosted CI pending."
+    "QA02": "phase-one-checks.md · PostgreSQL 16, 27 migrations, portable and dump recovery passed locally. Hosted CI pending.",
+    "CRM01": "phase-two-checks.md · Activity scheduling, ownership, closure and conversion passed in API and browser tests.",
+    "CRM02": "phase-two-checks.md · Permission-filtered timeline, delivery deduplication, filters and timestamp ties passed.",
+    "CRM03": "phase-two-checks.md · Stage replacement, archive guards, stale edits, legacy IDs and saved pipeline checks passed.",
+    "CRM04": "phase-two-checks.md · Repeat deals, reopening, winning and concurrent conversion checks passed.",
+    "CRM05": "phase-two-checks.md · Source routing, weighted scores, inactive candidates and simultaneous retries passed.",
+    "CRM06": "phase-two-checks.md · Currency separation, target zero, period boundaries, history and forecast drill-down passed.",
+    "CRM07": "phase-two-checks.md · Merge review, consent, balances, alias transfer and PostgreSQL rollback passed.",
+    "CRM08": "phase-two-checks.md · Personal and team views, stale selections, partial retry and cross-page browser tagging passed."
   }
 }

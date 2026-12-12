@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useState, useEffect, type FormEvent } from 'react';
 import {
   CONTRACT_TYPES,
   CURRENCY_META,
@@ -56,7 +56,7 @@ export function contractStatusBadge(status: ContractStatus) {
   );
 }
 
-export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
+export function ContractsPage({ data, initialId }: { data: WorkspaceBootstrapPayload; initialId?: string }) {
   const { session, can } = useAuth();
   const { toast } = useToast();
   const contractsQuery = useContracts();
@@ -102,6 +102,9 @@ export function ContractsPage({ data }: { data: WorkspaceBootstrapPayload }) {
 
   // PDF/HTML preview modal state
   const [previewContract, setPreviewContract] = useState<ContractDto | null>(null);
+  useEffect(() => {
+    if (initialId) setPreviewContract(contractsQuery.data?.contracts.find(c => c.id === initialId) ?? null);
+  }, [initialId, contractsQuery.data]);
 
   const customers = customersQuery.data?.customers ?? [];
   const custEmailMap = new Map(

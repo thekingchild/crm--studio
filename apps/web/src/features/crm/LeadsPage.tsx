@@ -1,3 +1,8 @@
+import { Activities } from './Activities.js';
+import { Forecast, Opportunities } from './Opportunities.js';
+import { LeadTools, PipelineEditor, Routing } from './PipelineTools.js';
+import { SalesList } from './SalesLists.js';
+import { useSalesPreference } from './useSales.js';
 import { ArrowRightCircle, CheckCircle2, Code2, Copy, Plus, TrendingUp, X } from 'lucide-react';
 import { useState, type DragEvent, type FormEvent } from 'react';
 import { CURRENCY_META, formatMoney, toMinorUnits, type LeadDto } from '@crm-studio/shared';
@@ -26,6 +31,18 @@ export function LeadsPage({
   const { can } = useAuth();
   const { toast } = useToast();
   const pipeQuery = useLeadsPipeline();
+  const preference = useSalesPreference('pipeline');
+  const [pipelineId, setPipelineId] = useState(() => preference.read());
+  const [tool, setTool] = useState('');
+  const [unassigned, setUnassigned] = useState(false);
+  function selectPipeline(id: string) {
+    preference.save(id);
+    setPipelineId(id);
+    setUnassigned(false);
+    setSelectedLead(null);
+    setLStageId('');
+    setTool('');
+  }
   const mut = useCrmMutations();
 
   const [view, setView] = useState<'kanban' | 'table'>(() => (window.matchMedia('(max-width: 700px)').matches ? 'table' : 'kanban'));
@@ -73,10 +90,18 @@ export function LeadsPage({
     );
   }
 
-  const { pipeline, stages, sources, leads, forms } = pipeQuery.data;
-  const activeStageId = lStageId || stages[0]?.id || '';
+  const boot = pipeQuery.data;
+  const { sources, pipelines } = boot;
+  const chosen = boot.leads.find(l => l.id === selectedLeadId)?.pipelineId ?? pipelineId;
+  const pipeline = pipelines.find(p => p.id === chosen) ?? pipelines.find(p => p.id === boot.pipeline.id)!;
+  const stages = boot.stages.filter(s => s.pipelineId === pipeline.id);
+  const pipelineLeads = boot.leads.filter(l => l.pipelineId === pipeline.id);
+  const leads = unassigned && !tool ? pipelineLeads.filter(l => !l.assignedToId) : pipelineLeads;
+  const forms = boot.forms.filter(f => f.pipelineId === pipeline.id);
+  const firstOpen = stages.find(s => !s.isWon && !s.isLost) ?? stages[0];
+  const activeStageId = lStageId || firstOpen?.id || '';
   const openPipelineValue = formatLeadValue(
-    leads.filter(l => l.status === 'open'),
+    leads.filter(l => l.status === 'open' && !l.convertedCustomerId),
     defaultCurrency,
   );
 
@@ -126,12 +151,12 @@ export function LeadsPage({
 
   function submitWebForm(e: FormEvent) {
     e.preventDefault();
-    if (!wfName.trim() || !stages[0]) return;
+    if (!wfName.trim() || !firstOpen) return;
     mut.createWebForm.mutate(
       {
         name: wfName.trim(),
         pipelineId: pipeline.id,
-        defaultStageId: stages[0].id,
+        defaultStageId: firstOpen.id,
         defaultSourceId: sources.find(s => s.name === 'Website')?.id ?? null,
         successMessage: wfSuccess,
       },
@@ -143,7 +168,7 @@ export function LeadsPage({
     );
   }
 
-  const liveSelected = leads.find(lead => lead.id === selectedLeadId);
+  const liveSelected = pipelineLeads.find(lead => lead.id === selectedLeadId);
 
   return (
     <div className="page flush">
@@ -156,14 +181,28 @@ export function LeadsPage({
         </div>
         <div className="acts">
           <div className="seg">
-            <button type="button" className={view === 'kanban' ? 'on' : ''} onClick={() => setView('kanban')}>
+            <button
+              type="button"
+              className={view === 'kanban' ? 'on' : ''}
+              onClick={() => {
+                setTool('');
+                setView('kanban');
+              }}
+            >
               Kanban
             </button>
-            <button type="button" className={view === 'table' ? 'on' : ''} onClick={() => setView('table')}>
+            <button
+              type="button"
+              className={view === 'table' ? 'on' : ''}
+              onClick={() => {
+                setTool('');
+                setView('table');
+              }}
+            >
               Table
             </button>
           </div>
-          {can('leads:write') && (
+          {can('leads:write') && !pipeline.archived && (
             <>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowWebForms(true)}>
                 <Code2 size={14} /> Web-to-Lead ({forms.length})
@@ -176,7 +215,52 @@ export function LeadsPage({
         </div>
       </div>
 
-      {view === 'kanban' ? (
+      <nav className="sales-nav" aria-label="Sales tools">
+        <select className="input" aria-label="Sales pipeline" value={pipeline.id} onChange={e => selectPipeline(e.target.value)}>
+          {pipelines.map(p => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+              {p.archived ? ' (archived)' : ''}
+            </option>
+          ))}
+        </select>
+        {!tool && (
+          <button
+            className={'btn btn-sm ' + (unassigned ? 'btn-primary' : 'btn-secondary')}
+            aria-pressed={unassigned}
+            onClick={() => setUnassigned(!unassigned)}
+          >
+            Unassigned leads ({pipelineLeads.filter(l => !l.assignedToId).length})
+          </button>
+        )}
+        {[
+          'Board',
+          'Follow-ups',
+          'Forecast',
+          'Saved views',
+          ...(can('leads:write') ? ['Pipelines'] : []),
+          ...(can('workspace:manage') && can('leads:write') ? ['Routing'] : []),
+        ].map(name => (
+          <button
+            key={name}
+            className={'btn btn-sm ' + ((tool || 'Board') === name ? 'btn-primary' : 'btn-secondary')}
+            onClick={() => setTool(name === 'Board' ? '' : name)}
+          >
+            {name}
+          </button>
+        ))}
+      </nav>
+      {tool === 'Follow-ups' ? (
+        <Activities />
+      ) : tool === 'Saved views' ? (
+        <SalesList leads={leads} key={pipeline.id} />
+      ) : tool === 'Pipelines' ? (
+        <PipelineEditor key={pipeline.id} boot={boot} pipeline={pipeline} select={selectPipeline} />
+      ) : tool === 'Routing' ? (
+        <Routing boot={boot} />
+      ) : tool === 'Forecast' ? (
+        <Forecast boot={boot} defaultCurrency={defaultCurrency} />
+      ) : view === 'kanban' ? (
         <div className="board-wrap">
           <div className="board">
             {stages.map(stage => {
@@ -207,7 +291,7 @@ export function LeadsPage({
                       <article
                         key={lead.id}
                         className="card"
-                        draggable={can('leads:write') && !mut.updateLead.isPending}
+                        draggable={can('leads:write') && !pipeline.archived && !lead.convertedCustomerId && !mut.updateLead.isPending}
                         onDragStart={e => {
                           setDragLeadId(lead.id);
                           e.dataTransfer.setData('text/plain', lead.id);
@@ -332,7 +416,7 @@ export function LeadsPage({
                   <select
                     className="input"
                     id="lead-pipeline-stage"
-                    disabled={!can('leads:write') || mut.updateLead.isPending}
+                    disabled={pipeline.archived || !!liveSelected.convertedCustomerId || !can('leads:write') || mut.updateLead.isPending}
                     value={liveSelected.stageId}
                     onChange={e => mut.updateLead.mutate({ id: liveSelected.id, patch: { stageId: e.target.value } })}
                   >
@@ -351,6 +435,9 @@ export function LeadsPage({
                 </div>
               </div>
 
+              <LeadTools key={liveSelected.id} lead={liveSelected} boot={boot} select={selectPipeline} editable={can('leads:write') && !pipeline.archived} />
+              <Activities key={'activity' + liveSelected.id} leadId={liveSelected.id} />
+              <Opportunities key={'deals' + liveSelected.id} leadId={liveSelected.id} defaultCurrency={liveSelected.currency} />
               {liveSelected.notes && (
                 <div className="field">
                   <label className="label">Notes</label>

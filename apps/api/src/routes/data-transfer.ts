@@ -1,7 +1,7 @@
 import { parse as parseCsvSync } from 'csv-parse/sync';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { fromMinorUnits, hasPermission, toCsv, toMinorUnits, type Permission } from '@crm-studio/shared';
+import { duplicateFields, fromMinorUnits, hasPermission, toCsv, toMinorUnits, type Permission } from '@crm-studio/shared';
 import { createRequireAuth, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { BillingStore } from '../services/billing-store.js';
@@ -249,9 +249,14 @@ export function createDataTransferRoutes(authService: AuthService, crmStore: Crm
     let defaultStageId = '';
     if (entity === 'leads') {
       const pipeline = await crmStore.getPipelineBootstrap(workspace.id);
-      defaultStageId = pipeline.stages[0]?.id ?? '';
+      defaultStageId = pipeline.stages.find(s => s.pipelineId === pipeline.pipeline.id && !s.isWon && !s.isLost)?.id ?? '';
     }
 
+    const matches: { row: number; name: string; fields: string[] }[] = [];
+    const candidates: { companyName: string; phone: string; email: string; taxId: string }[] =
+      entity === 'customers' && (user.role.key === 'owner' || hasPermission(user.role.permissions, 'customers:read'))
+        ? await crmStore.listCustomers(workspace.id)
+        : [];
     const limitRows = rows.slice(0, 1000);
     for (let i = 0; i < limitRows.length; i++) {
       const row = limitRows[i]!;
@@ -280,6 +285,9 @@ export function createDataTransferRoutes(authService: AuthService, crmStore: Crm
             shippingAddress: EMPTY_ADDR,
             customFields: {},
           };
+          const match = candidates.find(c => duplicateFields(c, payload).length);
+          if (match) matches.push({ row: rowNum, name: match.companyName, fields: duplicateFields(match, payload) });
+          candidates.push(payload);
           if (preview.length < 10) preview.push(payload);
           if (!parsedBody.data.dryRun) {
             await crmStore.createCustomer(workspace.id, user.id, payload);
@@ -382,6 +390,7 @@ export function createDataTransferRoutes(authService: AuthService, crmStore: Crm
       validRows: limitRows.length - errors.length,
       importedCount,
       skippedCount: errors.length,
+      matches,
       errors: errors.slice(0, 50),
       preview,
     });

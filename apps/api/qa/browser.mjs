@@ -111,10 +111,81 @@ try {
   await request(context, 'leads', { name: 'Example Prospect', company: 'Sample Alpha', currency: 'NGN', stageId: stages[0].id, pipelineId: pipeline.id });
   await page.goto('/leads');
   await button('Example Prospect').click();
+  step = 'schedule a lead activity';
+  await button('Add activity').click();
+  await page.getByLabel('Next action', { exact: true }).fill('Review the estimate');
+  await button('Save activity').click();
+  await page.getByText('Review the estimate', { exact: true }).waitFor();
   const converted = page.waitForResponse(r => r.url().endsWith('/convert') && r.status() === 201);
   await page.getByRole('button', { name: /^Convert to Customer/ }).click();
   const { customer } = await (await converted).json();
   await button('Open Customer 360°').waitFor();
+
+  step = 'customer timeline and repeat opportunities';
+  await button('Open Customer 360°').click();
+  await page.locator('.tabs').getByRole('button', { name: 'Timeline', exact: true }).click();
+  await page.getByRole('link', { name: 'Review the estimate' }).waitFor();
+  await button('Activities').click();
+  await button('New opportunity').click();
+  await page.getByLabel('Opportunity name').fill('Support renewal');
+  await page.getByLabel('Opportunity value').fill('500');
+  await button('Create opportunity').click();
+  await button('Qualify').click();
+  await button('Advance').waitFor();
+  await page.goto('/leads');
+  await button('Forecast').click();
+  await page.getByRole('link', { name: 'Support renewal' }).waitFor();
+  await button('Pipelines').click();
+  await page.getByLabel('New pipeline name').fill('Renewals');
+  await button('Create pipeline').click();
+  await page.getByRole('heading', { name: 'Renewals', exact: true }).waitFor();
+  await page.reload();
+  await page.getByRole('heading', { name: 'Renewals', exact: true }).waitFor();
+  await button('Routing').click();
+  await button('Preview distribution').click();
+  await button('Apply rules').waitFor();
+  await page.goto('/customers');
+  await button('Saved views').click();
+  await button('Select page').click();
+  await page.getByLabel('Tag', { exact: true }).fill('Review');
+  await button('Preview changes').click();
+  await button('Apply to 1').click();
+  await page.getByText('Sample Alpha · updated').waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/customers/' + customer.id + '?tab=activities');
+  await button('Edit or complete').click();
+  await page.locator('select[name=status]').selectOption('completed');
+  await button('Save activity').click();
+  await page.getByText(/follow-up .* completed/).waitFor();
+  await page.setViewportSize({ width: 1366, height: 900 });
+
+  step = 'customer duplicate review';
+  const duplicate = await request(context, 'customers', { companyName: 'SAMPLE ALPHA.', website: 'https://example.test' });
+  await button('Duplicates').click();
+  await page.getByRole('combobox', { name: /Keep Sample Alpha/ }).selectOption(duplicate.customer.id);
+  await page.getByLabel('Copy website').check();
+  await button('Preview merge').click();
+  await button('Confirm merge into Sample Alpha').click();
+  await page.getByText('Customers merged.').waitFor();
+  assert.equal((await request(context, 'customers/' + customer.id)).customer.website, 'https://example.test');
+
+  step = 'cross-page selection';
+  await request(context, 'data/import/customers', {
+    csvText: ['Company Name', ...Array.from({ length: 20 }, (_, i) => 'Test client ' + String(i + 1).padStart(2, '0'))].join('\n'),
+    mapping: { companyName: 'Company Name' },
+    dryRun: false,
+  });
+  await page.goto('/customers');
+  await button('Saved views').click();
+  await page.getByLabel('Select Sample Alpha', { exact: true }).check();
+  await page.locator('.sales').getByRole('button', { name: 'Next', exact: true }).click();
+  await page.getByLabel('Select Test client 20', { exact: true }).check();
+  await page.getByLabel('Tag', { exact: true }).fill('Cross-page');
+  await button('Preview changes').click();
+  await button('Apply to 2').click();
+  await page.getByText('Test client 20 · updated').waitFor();
+  const labels = (await request(context, 'sales/overview')).labels;
+  assert.equal(labels.filter(l => l.tags.includes('Cross-page')).length, 2);
 
   step = 'invoice and settlement';
   const { invoice } = await request(context, 'invoices', {

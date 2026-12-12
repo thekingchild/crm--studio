@@ -977,7 +977,7 @@ export class PerfexMigrationService {
           continue;
         }
         const name = asStr(row.name, `Stage ${sid}`);
-        const match = pipeline.stages.find(s => s.name.toLowerCase() === name.toLowerCase());
+        const match = pipeline.stages.find(s => s.pipelineId === pipeline.pipeline.id && s.name.toLowerCase() === name.toLowerCase());
         if (match) {
           stageMap.set(sid, match.id);
           await this.deps.repo.saveIdMap(workspaceId, job.id, 'leads_status', sid, 'lead_stages', match.id);
@@ -994,7 +994,7 @@ export class PerfexMigrationService {
           await this.deps.repo.saveIdMap(workspaceId, job.id, 'leads_status', sid, 'lead_stages', st.id);
         }
       }
-      const fallbackStageId = pipeline.stages[0]?.id ?? '';
+      const fallbackStageId = pipeline.stages.find(s => s.pipelineId === pipeline.pipeline.id && !s.isWon && !s.isLost)?.id ?? '';
 
       const leadRows = dataset.tables.leads ?? [];
       let leadImported = 0;

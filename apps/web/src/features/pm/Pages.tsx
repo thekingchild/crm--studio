@@ -1,3 +1,4 @@
+import { ReminderList } from '../crm/Activities.js';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -264,6 +265,7 @@ export function InboxPage({ unreadCount }: { unreadCount?: number }) {
     <div className="page">
       <div className="ph">
         <div>
+          <ReminderList />
           <h1>Inbox</h1>
           <p aria-live="polite">
             {unreadCount === undefined ? 'Workspace notifications' : `${unreadCount} unread ${unreadCount === 1 ? 'notification' : 'notifications'}`}

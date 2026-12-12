@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import {
   activityLogs,
@@ -15,6 +16,8 @@ import {
   inArray,
   isNull,
   or,
+  salesEntries,
+  salesActivities,
   leadPipelines,
   leads,
   leadSources,
@@ -27,6 +30,8 @@ import {
   sql,
 } from '@crm-studio/db';
 import {
+  type SalesEntry,
+  type SalesPipeline,
   computeExpenseTax,
   type AddressDto,
   type ContactDto,
@@ -53,7 +58,8 @@ import {
   type WebToLeadFormDto,
 } from '@crm-studio/shared';
 import { decryptSecret, encryptSecret, generateOpaqueToken } from '../lib/crypto.js';
-import type { PmStore } from './pm-store.js';
+import { can, digest, assignLead, ensure, stageState, type PipelineChange, type Directory } from './sales-rules.js';
+import { DrizzlePmStore, type PmStore } from './pm-store.js';
 
 export interface Customer360Payload {
   customer: CustomerDto;
@@ -65,6 +71,7 @@ export interface Customer360Payload {
 }
 
 export interface PipelineBootstrapPayload {
+  pipelines: SalesPipeline[];
   pipeline: { id: string; name: string };
   stages: LeadStageDto[];
   sources: LeadSourceDto[];
@@ -136,6 +143,16 @@ function recordVendorPayment(
 export class PortalIdentityPermissionError extends Error {}
 
 export interface CrmStore {
+  salesTransaction<T>(ws: string, fn: (store: CrmStore) => Promise<T>): Promise<T>;
+  salesEntry(ws: string, key: string): Promise<SalesEntry | undefined>;
+  allSalesEntries(ws: string): Promise<SalesEntry[]>;
+  saveSalesEntry(ws: string, key: string, data: SalesEntry): Promise<void>;
+  createPipeline(ws: string, name: string): Promise<string>;
+  applyPipeline(ws: string, change: PipelineChange): Promise<void>;
+  moveLead(ws: string, leadId: string, fromStageId: string, stage: LeadStageDto): Promise<boolean>;
+  lockCustomers(ws: string, ids: string[]): Promise<void>;
+  moveCustomerActivities(ws: string, from: string, to: string): Promise<void>;
+
   listCustomerGroups(workspaceId: string): Promise<CustomerGroupDto[]>;
   createCustomerGroup(workspaceId: string, input: { name: string; color: string; description: string }): Promise<CustomerGroupDto>;
 
@@ -239,7 +256,7 @@ export interface CrmStore {
     leadId: string,
     actorId: string,
     opts: { createProject: boolean; projectName?: string; projectKey?: string },
-  ): Promise<{ lead: LeadDto; customer: CustomerDto; projectId: string | null } | null>;
+  ): Promise<{ lead: LeadDto; customer: CustomerDto; projectId: string | null; repeated?: boolean } | null>;
 
   createWebToLeadForm(
     workspaceId: string,
@@ -255,7 +272,7 @@ export interface CrmStore {
   getPublicWebForm(token: string): Promise<{ id: string; name: string; successMessage: string } | null>;
   submitPublicWebForm(
     token: string,
-    input: { name: string; company: string; email: string; phone: string; notes: string },
+    input: { requestId?: string; name: string; company: string; email: string; phone: string; notes: string },
   ): Promise<{ lead: LeadDto; successMessage: string } | null>;
 
   listTimeEntries(workspaceId: string, projectId?: string): Promise<TimeEntryDto[]>;
@@ -466,7 +483,89 @@ export class DrizzleCrmStore implements CrmStore {
     private readonly db: DbClient,
     private readonly pmStore: PmStore,
     private readonly encryptionKey: string,
+    private readonly directory?: Directory,
+    private readonly locked = false,
   ) {}
+
+  async salesTransaction<T>(ws: string, fn: (store: CrmStore) => Promise<T>): Promise<T> {
+    if (this.locked) return fn(this);
+    return this.db.transaction(async tx => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'sales:' + ws}, 0))`);
+      const db = tx as unknown as DbClient;
+      return fn(new DrizzleCrmStore(db, new DrizzlePmStore(db), this.encryptionKey, this.directory, true));
+    });
+  }
+  async moveCustomerActivities(ws: string, from: string, to: string) {
+    await this.db
+      .update(salesActivities)
+      .set({ customerId: to, version: sql`${salesActivities.version}+1` })
+      .where(and(eq(salesActivities.workspaceId, ws), eq(salesActivities.customerId, from)));
+  }
+  async lockCustomers(ws: string, ids: string[]) {
+    await this.db
+      .select({ id: customers.id })
+      .from(customers)
+      .where(and(eq(customers.workspaceId, ws), inArray(customers.id, ids)))
+      .orderBy(customers.id)
+      .for('update');
+  }
+  async salesEntry(ws: string, key: string) {
+    const [row] = await this.db
+      .select()
+      .from(salesEntries)
+      .where(and(eq(salesEntries.workspaceId, ws), eq(salesEntries.key, key)));
+    return row?.data;
+  }
+  async allSalesEntries(ws: string) {
+    return (await this.db.select({ data: salesEntries.data }).from(salesEntries).where(eq(salesEntries.workspaceId, ws))).map(r => r.data);
+  }
+  async saveSalesEntry(workspaceId: string, key: string, data: SalesEntry) {
+    await this.db
+      .insert(salesEntries)
+      .values({ workspaceId, key, data })
+      .onConflictDoUpdate({ target: [salesEntries.workspaceId, salesEntries.key], set: { data } });
+  }
+  async createPipeline(workspaceId: string, name: string) {
+    await this.ensureDefaultPipeline(workspaceId);
+    const pipelineId = randomUUID();
+    await this.db.insert(leadPipelines).values({ id: pipelineId, workspaceId, name });
+    await this.db.insert(leadStages).values(DEFAULT_STAGES.map(s => ({ workspaceId, pipelineId, ...s })));
+    return pipelineId;
+  }
+  async applyPipeline(workspaceId: string, { pipeline, stages, replacements }: PipelineChange) {
+    const updated = await this.db
+      .update(leadPipelines)
+      .set({ name: pipeline.name, version: pipeline.version, archived: pipeline.archived })
+      .where(and(eq(leadPipelines.workspaceId, workspaceId), eq(leadPipelines.id, pipeline.id), eq(leadPipelines.version, pipeline.version - 1)))
+      .returning({ id: leadPipelines.id });
+    ensure(updated.length, 'Pipeline changed');
+    for (const stage of stages) {
+      const { id, pipelineId, ...fields } = stage;
+      await this.db
+        .insert(leadStages)
+        .values({ workspaceId, id, pipelineId, ...fields })
+        .onConflictDoUpdate({ target: leadStages.id, set: fields });
+    }
+    for (const [old, stageId] of Object.entries(replacements)) {
+      await this.db
+        .update(leads)
+        .set({ stageId })
+        .where(and(eq(leads.workspaceId, workspaceId), eq(leads.stageId, old)));
+      await this.db
+        .update(webToLeadForms)
+        .set({ defaultStageId: stageId })
+        .where(and(eq(webToLeadForms.workspaceId, workspaceId), eq(webToLeadForms.defaultStageId, old)));
+      await this.db.delete(leadStages).where(and(eq(leadStages.workspaceId, workspaceId), eq(leadStages.id, old)));
+    }
+  }
+  async moveLead(ws: string, id: string, fromStageId: string, stage: LeadStageDto) {
+    const rows = await this.db
+      .update(leads)
+      .set({ stageId: stage.id, pipelineId: stage.pipelineId, status: stageState(stage), updatedAt: new Date() })
+      .where(and(eq(leads.workspaceId, ws), eq(leads.id, id), eq(leads.stageId, fromStageId)))
+      .returning({ id: leads.id });
+    return !!rows.length;
+  }
 
   async listCustomerGroups(workspaceId: string): Promise<CustomerGroupDto[]> {
     const rows = await this.db.select().from(customerGroups).where(eq(customerGroups.workspaceId, workspaceId)).orderBy(asc(customerGroups.name));
@@ -1231,7 +1330,12 @@ export class DrizzleCrmStore implements CrmStore {
   }
 
   private async ensureDefaultPipeline(workspaceId: string) {
-    let [pipeline] = await this.db.select().from(leadPipelines).where(eq(leadPipelines.workspaceId, workspaceId)).limit(1);
+    let [pipeline] = await this.db
+      .select()
+      .from(leadPipelines)
+      .where(eq(leadPipelines.workspaceId, workspaceId))
+      .orderBy(desc(leadPipelines.isDefault), asc(leadPipelines.createdAt))
+      .limit(1);
     if (!pipeline) {
       [pipeline] = await this.db.insert(leadPipelines).values({ workspaceId, name: 'Default Sales Pipeline', isDefault: true }).returning();
       if (!pipeline) throw new Error('Failed to create default pipeline');
@@ -1245,26 +1349,34 @@ export class DrizzleCrmStore implements CrmStore {
   }
 
   async getPipelineBootstrap(workspaceId: string): Promise<PipelineBootstrapPayload> {
+    if (!this.locked) {
+      const [existing] = await this.db.select({ id: leadPipelines.id }).from(leadPipelines).where(eq(leadPipelines.workspaceId, workspaceId)).limit(1);
+      if (!existing) return this.salesTransaction(workspaceId, tx => tx.getPipelineBootstrap(workspaceId));
+    }
     const pipeline = await this.ensureDefaultPipeline(workspaceId);
-    const [stagesRows, sourceRows, leadRows, formRows] = await Promise.all([
-      this.db.select().from(leadStages).where(eq(leadStages.pipelineId, pipeline.id)).orderBy(asc(leadStages.sortOrder)),
+    const [stagesRows, sourceRows, leadRows, formRows, pipelineRows] = await Promise.all([
+      this.db.select().from(leadStages).where(eq(leadStages.workspaceId, workspaceId)).orderBy(asc(leadStages.sortOrder)),
       this.db.select().from(leadSources).where(eq(leadSources.workspaceId, workspaceId)).orderBy(asc(leadSources.name)),
       this.db.select().from(leads).where(eq(leads.workspaceId, workspaceId)).orderBy(asc(leads.sortOrder), desc(leads.createdAt)),
       this.db.select().from(webToLeadForms).where(eq(webToLeadForms.workspaceId, workspaceId)).orderBy(desc(webToLeadForms.createdAt)),
+      this.db.select().from(leadPipelines).where(eq(leadPipelines.workspaceId, workspaceId)).orderBy(asc(leadPipelines.createdAt)),
     ]);
 
     return {
+      pipelines: pipelineRows.map(({ id, name, version, archived }) => ({ id, name, version, archived })),
       pipeline: { id: pipeline.id, name: pipeline.name },
-      stages: stagesRows.map(s => ({
-        id: s.id,
-        pipelineId: s.pipelineId,
-        name: s.name,
-        color: s.color,
-        probability: s.probability,
-        sortOrder: s.sortOrder,
-        isWon: s.isWon,
-        isLost: s.isLost,
-      })),
+      stages: stagesRows
+        .sort((a, b) => Number(b.pipelineId === pipeline.id) - Number(a.pipelineId === pipeline.id))
+        .map(s => ({
+          id: s.id,
+          pipelineId: s.pipelineId,
+          name: s.name,
+          color: s.color,
+          probability: s.probability,
+          sortOrder: s.sortOrder,
+          isWon: s.isWon,
+          isLost: s.isLost,
+        })),
       sources: sourceRows.map(s => ({ id: s.id, name: s.name })),
       leads: leadRows.map(l => ({
         id: l.id,
@@ -1308,6 +1420,13 @@ export class DrizzleCrmStore implements CrmStore {
     workspaceId: string,
     input: { pipelineId: string; name: string; color: string; probability: number; isWon: boolean; isLost: boolean },
   ): Promise<LeadStageDto> {
+    if (!this.locked) return this.salesTransaction(workspaceId, tx => tx.createLeadStage(workspaceId, input));
+    const rows = await this.db
+      .update(leadPipelines)
+      .set({ version: sql`${leadPipelines.version}+1` })
+      .where(and(eq(leadPipelines.workspaceId, workspaceId), eq(leadPipelines.id, input.pipelineId), eq(leadPipelines.archived, false)))
+      .returning();
+    ensure(rows.length && !(input.isWon && input.isLost), 'Invalid stage or pipeline');
     const existing = await this.db.select().from(leadStages).where(eq(leadStages.pipelineId, input.pipelineId));
     const [s] = await this.db
       .insert(leadStages)
@@ -1346,6 +1465,22 @@ export class DrizzleCrmStore implements CrmStore {
       customFields: Record<string, unknown>;
     },
   ): Promise<LeadDto | null> {
+    if (!this.locked) return this.salesTransaction(workspaceId, tx => tx.createLead(workspaceId, actorId, input));
+    if (input.assignedToId && this.directory)
+      ensure(
+        (await this.directory(workspaceId)).some(u => u.id === input.assignedToId && u.status === 'active' && can(u, 'leads:read')),
+        'Unknown or inactive owner',
+      );
+    if (
+      input.sourceId &&
+      !(
+        await this.db
+          .select({ id: leadSources.id })
+          .from(leadSources)
+          .where(and(eq(leadSources.workspaceId, workspaceId), eq(leadSources.id, input.sourceId)))
+      ).length
+    )
+      return null;
     const [stage] = await this.db
       .select()
       .from(leadStages)
@@ -1353,6 +1488,11 @@ export class DrizzleCrmStore implements CrmStore {
       .limit(1);
     if (!stage || (input.pipelineId && input.pipelineId !== stage.pipelineId)) return null;
 
+    const [pipeline] = await this.db
+      .select()
+      .from(leadPipelines)
+      .where(and(eq(leadPipelines.id, stage.pipelineId), eq(leadPipelines.workspaceId, workspaceId)));
+    if (!pipeline || pipeline.archived) return null;
     const status: LeadStatus = stage.isWon ? 'won' : stage.isLost ? 'lost' : 'open';
     const [l] = await this.db
       .insert(leads)
@@ -1376,7 +1516,7 @@ export class DrizzleCrmStore implements CrmStore {
       })
       .returning();
     if (!l) return null;
-    return {
+    const lead: LeadDto = {
       id: l.id,
       pipelineId: l.pipelineId,
       stageId: l.stageId,
@@ -1398,9 +1538,29 @@ export class DrizzleCrmStore implements CrmStore {
       sortOrder: l.sortOrder,
       createdAt: l.createdAt.toISOString(),
     };
+    return input.assignedToId
+      ? lead
+      : assignLead(this, workspaceId, lead, this.directory, async () => (await this.pmStore.getBootstrap(workspaceId, actorId ?? '')).teams);
   }
 
   async updateLead(workspaceId: string, leadId: string, patch: Partial<LeadDto>): Promise<LeadDto | null> {
+    if (!this.locked) return this.salesTransaction(workspaceId, tx => tx.updateLead(workspaceId, leadId, patch));
+    if (
+      patch.sourceId &&
+      !(
+        await this.db
+          .select({ id: leadSources.id })
+          .from(leadSources)
+          .where(and(eq(leadSources.workspaceId, workspaceId), eq(leadSources.id, patch.sourceId)))
+      ).length
+    )
+      return null;
+    const [pipeline] = await this.db
+      .select({ id: leadPipelines.id, archived: leadPipelines.archived })
+      .from(leads)
+      .innerJoin(leadPipelines, eq(leadPipelines.id, leads.pipelineId))
+      .where(and(eq(leads.id, leadId), eq(leads.workspaceId, workspaceId)));
+    if (!pipeline || pipeline.archived || (patch.pipelineId && patch.pipelineId !== pipeline.id)) return null;
     let derivedStatus = patch.status;
     let pipelineId: string | undefined;
     if (patch.stageId) {
@@ -1473,7 +1633,16 @@ export class DrizzleCrmStore implements CrmStore {
     leadId: string,
     actorId: string,
     opts: { createProject: boolean; projectName?: string; projectKey?: string },
-  ): Promise<{ lead: LeadDto; customer: CustomerDto; projectId: string | null } | null> {
+  ): Promise<{ lead: LeadDto; customer: CustomerDto; projectId: string | null; repeated?: boolean } | null> {
+    if (!this.locked) return this.salesTransaction(workspaceId, tx => tx.convertLead(workspaceId, leadId, actorId, opts));
+    const boot = await this.getPipelineBootstrap(workspaceId);
+    const existing = boot.leads.find(l => l.id === leadId);
+    if (existing?.convertedCustomerId) {
+      const customer = await this.getCustomerById(workspaceId, existing.convertedCustomerId);
+      ensure(customer, 'Converted customer is unavailable');
+      return { lead: existing, customer, projectId: existing.convertedProjectId, repeated: true };
+    }
+    if (!existing || boot.pipelines.find(p => p.id === existing.pipelineId)?.archived) return null;
     const [l] = await this.db
       .select()
       .from(leads)
@@ -1585,6 +1754,14 @@ export class DrizzleCrmStore implements CrmStore {
       successMessage: string;
     },
   ): Promise<WebToLeadFormDto> {
+    if (!this.locked) return this.salesTransaction(workspaceId, tx => tx.createWebToLeadForm(workspaceId, input));
+    const boot = await this.getPipelineBootstrap(workspaceId);
+    ensure(
+      boot.pipelines.some(p => p.id === input.pipelineId && !p.archived) &&
+        boot.stages.some(s => s.id === input.defaultStageId && s.pipelineId === input.pipelineId) &&
+        (!input.defaultSourceId || boot.sources.some(s => s.id === input.defaultSourceId)),
+      'Invalid form destination',
+    );
     const [f] = await this.db
       .insert(webToLeadForms)
       .values({
@@ -1620,10 +1797,19 @@ export class DrizzleCrmStore implements CrmStore {
     return { id: f.id, name: f.name, successMessage: f.successMessage };
   }
 
-  async submitPublicWebForm(token: string, input: { name: string; company: string; email: string; phone: string; notes: string }) {
+  async submitPublicWebForm(token: string, input: { requestId?: string; name: string; company: string; email: string; phone: string; notes: string }) {
     const [f] = await this.db.select().from(webToLeadForms).where(eq(webToLeadForms.publicToken, token)).limit(1);
     if (!f || !f.isActive) return null;
 
+    if (!this.locked) return this.salesTransaction(f.workspaceId, tx => tx.submitPublicWebForm(token, input));
+    const key = 'form:' + digest([f.id, input.requestId]);
+    const fingerprint = digest([input.name, input.company, input.email, input.phone, input.notes]);
+    const prior = input.requestId ? await this.salesEntry(f.workspaceId, key) : null;
+    if (prior?.kind === 'submission') {
+      ensure(prior.fingerprint === fingerprint, 'Idempotency key already used for another submission');
+      const lead = (await this.getPipelineBootstrap(f.workspaceId)).leads.find(l => l.id === prior.leadId);
+      return lead ? { lead, successMessage: f.successMessage } : null;
+    }
     const lead = await this.createLead(f.workspaceId, null, {
       pipelineId: f.pipelineId,
       stageId: f.defaultStageId,
@@ -1640,10 +1826,11 @@ export class DrizzleCrmStore implements CrmStore {
       customFields: { formId: f.id },
     });
     if (!lead) return null;
+    if (input.requestId) await this.saveSalesEntry(f.workspaceId, key, { kind: 'submission', fingerprint, leadId: lead.id });
 
     await this.db
       .update(webToLeadForms)
-      .set({ submissionCount: f.submissionCount + 1 })
+      .set({ submissionCount: sql`${webToLeadForms.submissionCount}+1` })
       .where(eq(webToLeadForms.id, f.id));
 
     return { lead, successMessage: f.successMessage };
@@ -2186,7 +2373,7 @@ export class MemoryCrmStore implements CrmStore {
   private contactsList: Array<ContactDto & { workspaceId: string; portalPasswordHash: string | null }> = [];
   private vaultList: Array<CustomerVaultItemDto & { workspaceId: string; secretEnc: string }> = [];
   private customFields: Array<CustomFieldDefinitionDto & { workspaceId: string }> = [];
-  private pipelines: Array<{ id: string; workspaceId: string; name: string }> = [];
+  private pipelines: Array<SalesPipeline & { workspaceId: string }> = [];
   private stages: Array<LeadStageDto & { workspaceId: string }> = [];
   private sources: Array<LeadSourceDto & { workspaceId: string }> = [];
   private leadsList: Array<LeadDto & { workspaceId: string }> = [];
@@ -2198,7 +2385,84 @@ export class MemoryCrmStore implements CrmStore {
   constructor(
     private readonly pmStore: PmStore,
     private readonly encryptionKey: string,
+    private readonly directory?: Directory,
+    private readonly locked = false,
   ) {}
+
+  activityRows = new Map<string, typeof salesActivities.$inferSelect>();
+  async moveCustomerActivities(ws: string, from: string, to: string) {
+    for (const row of this.activityRows.values())
+      if (row.workspaceId === ws && row.customerId === from) {
+        row.customerId = to;
+        row.version++;
+      }
+  }
+  private salesData = new Map<string, SalesEntry>();
+  private pendingSales = Promise.resolve();
+  async salesTransaction<T>(_ws: string, fn: (store: CrmStore) => Promise<T>): Promise<T> {
+    if (this.locked) return fn(this);
+    // Stage the changes so a failed operation has no visible partial writes.
+    const run = this.pendingSales.then(async () => {
+      const tx = new MemoryCrmStore(this.pmStore, this.encryptionKey, this.directory, true);
+      const state = () => ({
+        custs: this.custs,
+        contactsList: this.contactsList,
+        pipelines: this.pipelines,
+        stages: this.stages,
+        sources: this.sources,
+        leadsList: this.leadsList,
+        formsList: this.formsList,
+        salesData: this.salesData,
+        activityRows: this.activityRows,
+      });
+      const before = structuredClone(state());
+      Object.assign(tx, this, structuredClone(before), { locked: true });
+      const result = await fn(tx);
+      for (const key of Object.keys(before) as (keyof typeof before)[]) {
+        if (!isDeepStrictEqual(before[key], tx[key])) {
+          ensure(isDeepStrictEqual(before[key], this[key]), 'Sales data changed. Retry the operation.');
+        }
+      }
+      for (const key of Object.keys(before) as (keyof typeof before)[]) if (!isDeepStrictEqual(before[key], tx[key])) Object.assign(this, { [key]: tx[key] });
+      return result;
+    });
+    this.pendingSales = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  }
+  async lockCustomers(_ws: string, _ids: string[]) {}
+  async salesEntry(ws: string, key: string) {
+    return structuredClone(this.salesData.get(ws + ':' + key));
+  }
+  async allSalesEntries(ws: string) {
+    return structuredClone([...this.salesData].filter(([key]) => key.startsWith(ws + ':')).map(([, data]) => data));
+  }
+  async saveSalesEntry(ws: string, key: string, data: SalesEntry) {
+    this.salesData.set(ws + ':' + key, structuredClone(data));
+  }
+  async createPipeline(workspaceId: string, name: string) {
+    this.ensurePipeline(workspaceId);
+    const pipelineId = randomUUID();
+    this.pipelines.push({ id: pipelineId, workspaceId, name, archived: false, version: 1 });
+    this.stages.push(...DEFAULT_STAGES.map(s => ({ workspaceId, pipelineId, id: randomUUID(), ...s })));
+    return pipelineId;
+  }
+  async applyPipeline(workspaceId: string, { pipeline, stages, replacements }: PipelineChange) {
+    const row = this.pipelines.find(p => p.workspaceId === workspaceId && p.id === pipeline.id);
+    ensure(row && row.version === pipeline.version - 1, 'Pipeline changed');
+    Object.assign(row, pipeline);
+    this.stages = this.stages.filter(s => s.pipelineId !== pipeline.id).concat(stages.map(s => ({ ...s, workspaceId })));
+    for (const l of this.leadsList) if (l.workspaceId === workspaceId) l.stageId = replacements[l.stageId] ?? l.stageId;
+    for (const f of this.formsList) if (f.workspaceId === workspaceId) f.defaultStageId = replacements[f.defaultStageId] ?? f.defaultStageId;
+  }
+  async moveLead(ws: string, id: string, fromStageId: string, stage: LeadStageDto) {
+    const l = this.leadsList.find(l => l.workspaceId === ws && l.id === id && l.stageId === fromStageId);
+    if (!l) return false;
+    Object.assign(l, { stageId: stage.id, pipelineId: stage.pipelineId, status: stageState(stage) });
+    return true;
+  }
 
   async listCustomerGroups(workspaceId: string) {
     return this.groups.filter(g => g.workspaceId === workspaceId).map(({ workspaceId: _w, ...g }) => g);
@@ -2520,7 +2784,7 @@ export class MemoryCrmStore implements CrmStore {
   private ensurePipeline(workspaceId: string) {
     let p = this.pipelines.find(x => x.workspaceId === workspaceId);
     if (!p) {
-      p = { id: randomUUID(), workspaceId, name: 'Default Sales Pipeline' };
+      p = { id: randomUUID(), workspaceId, name: 'Default Sales Pipeline', version: 1, archived: false };
       this.pipelines.push(p);
       for (const s of DEFAULT_STAGES) {
         this.stages.push({ id: randomUUID(), workspaceId, pipelineId: p.id, ...s });
@@ -2535,8 +2799,12 @@ export class MemoryCrmStore implements CrmStore {
   async getPipelineBootstrap(workspaceId: string): Promise<PipelineBootstrapPayload> {
     const p = this.ensurePipeline(workspaceId);
     return {
+      pipelines: this.pipelines.filter(x => x.workspaceId === workspaceId).map(({ workspaceId: _w, ...row }) => row),
       pipeline: { id: p.id, name: p.name },
-      stages: this.stages.filter(s => s.pipelineId === p.id).map(({ workspaceId: _w, ...s }) => s),
+      stages: this.stages
+        .filter(s => s.workspaceId === workspaceId)
+        .sort((a, b) => Number(b.pipelineId === p.id) - Number(a.pipelineId === p.id) || a.sortOrder - b.sortOrder)
+        .map(({ workspaceId: _w, ...s }) => s),
       sources: this.sources.filter(s => s.workspaceId === workspaceId).map(({ workspaceId: _w, ...s }) => s),
       leads: this.leadsList.filter(l => l.workspaceId === workspaceId).map(({ workspaceId: _w, ...l }) => l),
       forms: this.formsList.filter(f => f.workspaceId === workspaceId).map(({ workspaceId: _w, ...f }) => f),
@@ -2544,6 +2812,10 @@ export class MemoryCrmStore implements CrmStore {
   }
 
   async createLeadStage(workspaceId: string, input: { pipelineId: string; name: string; color: string; probability: number; isWon: boolean; isLost: boolean }) {
+    if (!this.locked) return this.salesTransaction(workspaceId, tx => tx.createLeadStage(workspaceId, input));
+    const pipeline = this.pipelines.find(p => p.id === input.pipelineId && p.workspaceId === workspaceId && !p.archived);
+    ensure(pipeline && !(input.isWon && input.isLost), 'Invalid stage or pipeline');
+    pipeline.version++;
     const s = { id: randomUUID(), workspaceId, ...input, sortOrder: this.stages.length + 1 };
     this.stages.push(s);
     const { workspaceId: _w, ...dto } = s;
@@ -2569,9 +2841,16 @@ export class MemoryCrmStore implements CrmStore {
       nextFollowUpAt?: string | null;
       customFields: Record<string, unknown>;
     },
-  ) {
+  ): Promise<LeadDto | null> {
+    if (!this.locked) return this.salesTransaction(workspaceId, tx => tx.createLead(workspaceId, actorId, input));
+    if (input.assignedToId && this.directory)
+      ensure(
+        (await this.directory(workspaceId)).some(u => u.id === input.assignedToId && u.status === 'active' && can(u, 'leads:read')),
+        'Unknown or inactive owner',
+      );
+    if (input.sourceId && !this.sources.some(s => s.id === input.sourceId && s.workspaceId === workspaceId)) return null;
     const st = this.stages.find(s => s.id === input.stageId && s.workspaceId === workspaceId);
-    if (!st || (input.pipelineId && input.pipelineId !== st.pipelineId)) return null;
+    if (!st || !this.pipelines.some(p => p.id === st.pipelineId && !p.archived) || (input.pipelineId && input.pipelineId !== st.pipelineId)) return null;
     const l = {
       id: randomUUID(),
       workspaceId,
@@ -2597,12 +2876,17 @@ export class MemoryCrmStore implements CrmStore {
     };
     this.leadsList.unshift(l);
     const { workspaceId: _w, ...dto } = l;
-    return dto;
+    return input.assignedToId
+      ? dto
+      : assignLead(this, workspaceId, dto, this.directory, async () => (await this.pmStore.getBootstrap(workspaceId, actorId ?? '')).teams);
   }
 
-  async updateLead(workspaceId: string, leadId: string, patch: Partial<LeadDto>) {
+  async updateLead(workspaceId: string, leadId: string, patch: Partial<LeadDto>): Promise<LeadDto | null> {
+    if (!this.locked) return this.salesTransaction(workspaceId, tx => tx.updateLead(workspaceId, leadId, patch));
+    if (patch.sourceId && !this.sources.some(s => s.id === patch.sourceId && s.workspaceId === workspaceId)) return null;
     const l = this.leadsList.find(x => x.id === leadId && x.workspaceId === workspaceId);
     if (!l) return null;
+    if (!this.pipelines.some(p => p.id === l.pipelineId && !p.archived) || (patch.pipelineId && patch.pipelineId !== l.pipelineId)) return null;
     const stage = patch.stageId ? this.stages.find(s => s.id === patch.stageId && s.workspaceId === workspaceId && s.pipelineId === l.pipelineId) : undefined;
     if (patch.stageId && !stage) return null;
     Object.assign(l, patch);
@@ -2620,6 +2904,15 @@ export class MemoryCrmStore implements CrmStore {
   }
 
   async convertLead(workspaceId: string, leadId: string, actorId: string, opts: { createProject: boolean; projectName?: string; projectKey?: string }) {
+    if (!this.locked) return this.salesTransaction(workspaceId, tx => tx.convertLead(workspaceId, leadId, actorId, opts));
+    const boot = await this.getPipelineBootstrap(workspaceId);
+    const existing = boot.leads.find(l => l.id === leadId);
+    if (existing?.convertedCustomerId) {
+      const customer = await this.getCustomerById(workspaceId, existing.convertedCustomerId);
+      ensure(customer, 'Converted customer is unavailable');
+      return { lead: existing, customer, projectId: existing.convertedProjectId, repeated: true };
+    }
+    if (!existing || boot.pipelines.find(p => p.id === existing.pipelineId)?.archived) return null;
     const l = this.leadsList.find(x => x.id === leadId && x.workspaceId === workspaceId);
     if (!l) return null;
     const companyName = l.company || l.name;
@@ -2683,6 +2976,14 @@ export class MemoryCrmStore implements CrmStore {
       successMessage: string;
     },
   ) {
+    if (!this.locked) return this.salesTransaction(workspaceId, tx => tx.createWebToLeadForm(workspaceId, input));
+    const boot = await this.getPipelineBootstrap(workspaceId);
+    ensure(
+      boot.pipelines.some(p => p.id === input.pipelineId && !p.archived) &&
+        boot.stages.some(s => s.id === input.defaultStageId && s.pipelineId === input.pipelineId) &&
+        (!input.defaultSourceId || boot.sources.some(s => s.id === input.defaultSourceId)),
+      'Invalid form destination',
+    );
     const f = {
       id: randomUUID(),
       workspaceId,
@@ -2707,9 +3008,18 @@ export class MemoryCrmStore implements CrmStore {
     return f ? { id: f.id, name: f.name, successMessage: f.successMessage } : null;
   }
 
-  async submitPublicWebForm(token: string, input: { name: string; company: string; email: string; phone: string; notes: string }) {
+  async submitPublicWebForm(token: string, input: { requestId?: string; name: string; company: string; email: string; phone: string; notes: string }) {
     const f = this.formsList.find(x => x.publicToken === token && x.isActive);
     if (!f) return null;
+    if (!this.locked) return this.salesTransaction(f.workspaceId, tx => tx.submitPublicWebForm(token, input));
+    const key = 'form:' + digest([f.id, input.requestId]);
+    const fingerprint = digest([input.name, input.company, input.email, input.phone, input.notes]);
+    const prior = input.requestId ? await this.salesEntry(f.workspaceId, key) : null;
+    if (prior?.kind === 'submission') {
+      ensure(prior.fingerprint === fingerprint, 'Idempotency key already used for another submission');
+      const lead = (await this.getPipelineBootstrap(f.workspaceId)).leads.find(l => l.id === prior.leadId);
+      return lead ? { lead, successMessage: f.successMessage } : null;
+    }
     const lead = await this.createLead(f.workspaceId, null, {
       pipelineId: f.pipelineId,
       stageId: f.defaultStageId,
@@ -2726,7 +3036,8 @@ export class MemoryCrmStore implements CrmStore {
       customFields: { formId: f.id },
     });
     if (!lead) return null;
-    f.submissionCount += 1;
+    if (input.requestId) await this.saveSalesEntry(f.workspaceId, key, { kind: 'submission', fingerprint, leadId: lead.id });
+    f.submissionCount++;
     return { lead, successMessage: f.successMessage };
   }
 

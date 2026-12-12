@@ -29,6 +29,7 @@ export interface Customer360Response {
 }
 
 export interface PipelineResponse {
+  pipelines: import('@crm-studio/shared').SalesPipeline[];
   pipeline: { id: string; name: string };
   stages: LeadStageDto[];
   sources: LeadSourceDto[];
@@ -88,8 +89,9 @@ export function useCustomFields(entity?: CustomFieldEntity) {
   });
 }
 
-export function useLeadsPipeline() {
+export function useLeadsPipeline(enabled = true) {
   return useQuery<PipelineResponse>({
+    enabled,
     queryKey: ['crm-leads-pipeline'],
     queryFn: () => apiFetch('/api/v1/leads/pipeline'),
   });
@@ -223,6 +225,7 @@ export function useCrmMutations() {
   const createLead = useMutation({
     mutationFn: (body: Record<string, unknown>) => apiFetch<{ lead: LeadDto }>('/api/v1/leads', { method: 'POST', body: JSON.stringify(body) }),
     onSuccess: ({ lead }) => {
+      void qc.invalidateQueries({ queryKey: ['sales'] });
       void qc.invalidateQueries({ queryKey: ['crm-leads-pipeline'] });
       toast(`Lead "${lead.name}" added`);
     },
@@ -233,6 +236,7 @@ export function useCrmMutations() {
     mutationFn: ({ id, patch }: { id: string; patch: Record<string, unknown> }) =>
       apiFetch<{ lead: LeadDto }>(`/api/v1/leads/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
     onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['sales'] });
       void qc.invalidateQueries({ queryKey: ['crm-leads-pipeline'] });
     },
     onError: (e: Error) => toast(e.message),
@@ -245,6 +249,7 @@ export function useCrmMutations() {
         body: JSON.stringify({ createProject, projectName }),
       }),
     onSuccess: ({ customer, projectId }) => {
+      void qc.invalidateQueries({ queryKey: ['sales'] });
       void qc.invalidateQueries({ queryKey: ['crm-leads-pipeline'] });
       void qc.invalidateQueries({ queryKey: ['crm-customers'] });
       void qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
@@ -256,6 +261,7 @@ export function useCrmMutations() {
   const createWebForm = useMutation({
     mutationFn: (body: Record<string, unknown>) => apiFetch('/api/v1/web-to-lead-forms', { method: 'POST', body: JSON.stringify(body) }),
     onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['sales'] });
       void qc.invalidateQueries({ queryKey: ['crm-leads-pipeline'] });
       toast('Web-to-Lead form created');
     },

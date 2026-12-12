@@ -14,6 +14,9 @@ import { loadEnv } from '../dist/config/env.js';
 import { decryptSecret } from '../dist/lib/crypto.js';
 import { AccountingService } from '../dist/services/accounting-service.js';
 import { DrizzleAccountingStore } from '../dist/services/accounting-store.js';
+import { DrizzlePmStore } from '../dist/services/pm-store.js';
+import { DrizzleCrmStore } from '../dist/services/crm-store.js';
+import { DrizzleSalesStore, activityChanges } from '../dist/services/sales-store.js';
 import { AuthService } from '../dist/services/auth-service.js';
 import { DrizzleAuthStore } from '../dist/services/auth-store.js';
 import { BackupService } from '../dist/services/backup-service.js';
@@ -107,6 +110,89 @@ try {
   assert.equal((await source.store.getWorkspaceById(workspaceId)).name, owner.workspaceName);
   const { db, backup, storage } = source;
   const [customer] = await db.insert(customers).values({ workspaceId, companyName: 'Sample Customer' }).returning();
+  const crm = new DrizzleCrmStore(db, new DrizzlePmStore(db), key);
+  const sales = new DrizzleSalesStore(db);
+  const boot = await crm.getPipelineBootstrap(workspaceId);
+  const pipelineId = await crm.salesTransaction(workspaceId, tx => tx.createPipeline(workspaceId, 'Renewals'));
+  const lead = await crm.createLead(workspaceId, session.user.id, {
+    name: 'Prospect',
+    stageId: boot.stages[0].id,
+    company: 'Drill',
+    email: '',
+    phone: '',
+    whatsappPhone: '',
+    notes: '',
+    currency: 'NGN',
+    valueMinor: 0,
+    customFields: {},
+  });
+  const activityId = await sales.create(
+    workspaceId,
+    session.user.id,
+    { leadId: lead.id, customerId: null },
+    activityChanges(
+      {
+        kind: 'call',
+        title: 'Sales call',
+        status: 'open',
+        ownerId: session.user.id,
+        dueAt: new Date().toISOString(),
+        timezone: 'Africa/Lagos',
+        outcome: '',
+        reminderMinutes: 0,
+      },
+      session.user.id,
+    ),
+  );
+  const [first, second] = await Promise.all([1, 2].map(() => crm.convertLead(workspaceId, lead.id, session.user.id, { createProject: false })));
+  assert.equal(first.customer.id, second.customer.id);
+  await crm.saveSalesEntry(workspaceId, 'target:drill', {
+    kind: 'target',
+    target: { ownerId: session.user.id, period: 'month', start: '2026-01-01', amountMinor: 50000, currency: 'NGN' },
+  });
+  const reviewId = await sales.create(
+    workspaceId,
+    session.user.id,
+    { leadId: null, customerId: customer.id },
+    activityChanges(
+      {
+        kind: 'note',
+        title: 'Merge review',
+        status: 'completed',
+        ownerId: session.user.id,
+        dueAt: new Date().toISOString(),
+        timezone: 'UTC',
+        outcome: 'Reviewed',
+        reminderMinutes: null,
+      },
+      session.user.id,
+    ),
+  );
+  await assert.rejects(
+    crm.salesTransaction(workspaceId, async tx => {
+      await tx.lockCustomers(workspaceId, [first.customer.id, customer.id]);
+      await tx.updateCustomer(workspaceId, first.customer.id, { companyName: 'Interrupted change' });
+      await tx.moveCustomerActivities(workspaceId, customer.id, first.customer.id);
+      await tx.saveSalesEntry(workspaceId, 'merge:' + customer.id, {
+        kind: 'merge',
+        duplicateId: customer.id,
+        survivorId: first.customer.id,
+        fields: [],
+        counts: { activities: 1 },
+        actorId: session.user.id,
+        at: new Date().toISOString(),
+        aliases: [customer.companyName],
+      });
+
+      await tx.updateCustomer(workspaceId, customer.id, { status: 'inactive' });
+      throw Error('Interrupted merge');
+    }),
+    /Interrupted merge/,
+  );
+  assert.equal((await crm.getCustomerById(workspaceId, customer.id)).status, 'active');
+  assert.equal((await crm.getCustomerById(workspaceId, first.customer.id)).companyName, first.customer.companyName);
+  assert.equal((await sales.list(workspaceId, { id: reviewId }))[0].customerId, customer.id);
+  assert.equal(await crm.salesEntry(workspaceId, 'merge:' + customer.id), undefined);
   await db.insert(invoices).values({
     workspaceId,
     customerId: customer.id,
@@ -168,6 +254,11 @@ try {
     assert.equal(login.session.user.role.key, 'owner');
     const [file] = await db.select().from(files);
     assert.equal(digest(await storage.getObject(file.storageKey)), digest(attachment));
+    const restoredCrm = new DrizzleCrmStore(db, new DrizzlePmStore(db), secret);
+    const restoredSales = new DrizzleSalesStore(db);
+    assert.equal((await restoredSales.list(workspaceId, { customerId: first.customer.id }))[0].id, activityId);
+    assert.equal((await restoredCrm.salesEntry(workspaceId, 'target:drill')).target.amountMinor, 50000);
+    assert.ok((await restoredCrm.getPipelineBootstrap(workspaceId)).pipelines.some(p => p.id === pipelineId));
     const journals = await db.select().from(accountingJournals);
     assert.equal(journals.length, 1);
     for (const field of ['debitMinor', 'creditMinor'])

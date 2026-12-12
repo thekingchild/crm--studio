@@ -1,3 +1,6 @@
+import { Activities, CustomerTimeline } from './Activities.js';
+import { Opportunities } from './Opportunities.js';
+import { SalesList, DuplicateHint, MergeReviewPanel } from './SalesLists.js';
 import { useQuery } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -37,6 +40,7 @@ import {
   PORTAL_PERMISSION_KEYS,
   toMinorUnits,
   type ContactDto,
+  customerMergePermissions,
   type CustomerDto,
   type CustomerStatus,
   type CustomerType,
@@ -136,6 +140,7 @@ function CustomerFormModal({
           </button>
         </div>
         <div className="modal-b col" style={{ gap: 12, maxHeight: '72vh', overflowY: 'auto' }}>
+          {!initial && <DuplicateHint identity={{ companyName, email, phone, taxId }} />}
           <div className="grid2" style={{ gap: 10 }}>
             <div className="field">
               <label className="label">Type</label>
@@ -279,6 +284,7 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
   const customFieldsQuery = useCustomFields('customer');
   const mut = useCrmMutations();
 
+  const [views, setViews] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [editTarget, setEditTarget] = useState<CustomerDto | null>(null);
   const [showFields, setShowFields] = useState(false);
@@ -324,6 +330,9 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
               setPage(1);
             }}
           />
+          <button className="btn btn-secondary" onClick={() => setViews(!views)}>
+            {views ? 'Customer list' : 'Saved views'}
+          </button>
           <a href="/api/v1/data/export/customers" download className="btn btn-secondary">
             <Download size={14} /> Export CSV
           </a>
@@ -340,158 +349,163 @@ export function CustomersPage({ defaultCurrency, onSelectCustomer }: { defaultCu
         </div>
       </div>
 
-      <div className="row" style={{ gap: 6, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
-        {(['', 'active', 'inactive'] as const).map(st => (
-          <button
-            key={st || 'all'}
-            type="button"
-            className={`btn btn-sm ${statusFilter === st ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => {
-              setStatusFilter(st);
-              setPage(1);
-            }}
-          >
-            {st ? (st === 'active' ? 'Active' : 'Inactive') : 'All Customers'}
-          </button>
-        ))}
-        <span className="sp" />
-        <select
-          className="input"
-          aria-label="Sort customers"
-          style={{ width: 'auto', height: 30, fontSize: 12.5 }}
-          value={sortOption}
-          onChange={e => {
-            setSortOption(e.target.value);
-            setPage(1);
-          }}
-        >
-          <option value="createdAt:desc">Created: Newest</option>
-          <option value="joinedDate:desc">Joined: Newest</option>
-          <option value="joinedDate:asc">Joined: Oldest</option>
-          <option value="companyName:asc">Name: A → Z</option>
-          <option value="companyName:desc">Name: Z → A</option>
-          <option value="status:asc">Status</option>
-        </select>
-      </div>
-
-      {customersQuery.isPending ? (
-        <div className="panel panel-b muted" role="status">
-          Loading customers…
-        </div>
-      ) : customersQuery.isError ? (
-        <div className="panel panel-b row wrap" role="alert">
-          Couldn't load customers.{' '}
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void customersQuery.refetch()}>
-            Retry
-          </button>
-        </div>
-      ) : customers.length === 0 ? (
-        <section className="panel">
-          <EmptyState
-            icon={<Building2 size={20} />}
-            title={q.trim() || statusFilter ? 'No matching customers' : 'No customers yet'}
-            text={q.trim() || statusFilter ? 'Try a different search or status.' : 'Add a client company or convert a lead from the Sales Pipeline.'}
-            action={
-              can('customers:write') && (
-                <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowNew(true)}>
-                  <Plus size={14} /> Add customer
-                </button>
-              )
-            }
-          />
-        </section>
+      {views ? (
+        <SalesList />
       ) : (
-        <div className="panel" style={{ overflowX: 'auto' }}>
-          <table className="perm-t responsive-record-table" role="table" style={{ minWidth: 820 }}>
-            <thead>
-              <tr role="row">
-                <th style={{ paddingLeft: 14, textAlign: 'left' }}>Customer</th>
-                <th style={{ textAlign: 'left' }}>Code</th>
-                <th style={{ textAlign: 'left' }}>Email & WhatsApp</th>
-                <th style={{ textAlign: 'left' }}>Currency</th>
-                <th style={{ textAlign: 'left' }}>Joined</th>
-                <th>Contacts</th>
-                <th>Projects</th>
-                <th style={{ textAlign: 'left' }}>Status</th>
-                <th style={{ textAlign: 'right', paddingRight: 14 }}>Actions</th>
-              </tr>
-            </thead>
-            <tbody role="rowgroup">
-              {customers.map(c => (
-                <tr role="row" key={c.id} style={{ cursor: 'pointer' }} onClick={() => onSelectCustomer(c.id)}>
-                  <td className="record-table-title" role="cell" style={{ paddingLeft: 14, textAlign: 'left' }}>
-                    <div className="col">
-                      <strong style={{ fontWeight: 500 }}>{c.companyName}</strong>
-                      <span className="faint" style={{ fontSize: 11.5 }}>
-                        {c.type === 'company' ? 'Company' : 'Individual'}
-                        {c.taxId ? ` · Tax ID: ${c.taxId}` : ''}
-                      </span>
-                    </div>
-                  </td>
-                  <td data-label="Code" role="cell" style={{ textAlign: 'left' }}>
-                    <code>{c.code}</code>
-                  </td>
-                  <td data-label="Contact" role="cell" style={{ textAlign: 'left' }}>
-                    <div className="col" style={{ fontSize: 12.5 }}>
-                      <span>{c.email || c.contactEmails?.[0] || '—'}</span>
-                      {c.contactEmails?.some(email => email !== (c.email || c.contactEmails?.[0])) && (
-                        <span className="faint" style={{ fontSize: 11.5 }}>
-                          {c.contactEmails
-                            .filter(email => email !== (c.email || c.contactEmails?.[0]))
-                            .slice(0, 2)
-                            .join(', ')}
-                        </span>
-                      )}
-                      {c.whatsappPhone && <span className="faint">{c.whatsappPhone}</span>}
-                    </div>
-                  </td>
-                  <td data-label="Currency" role="cell" style={{ textAlign: 'left' }}>
-                    <span className="badge">{c.currency}</span>
-                  </td>
-                  <td data-label="Joined" role="cell" style={{ textAlign: 'left', fontSize: 12.5 }} className="muted">
-                    {c.joinedDate || c.createdAt.slice(0, 10)}
-                  </td>
-                  <td data-label="Contacts" role="cell" className="num">
-                    {c.contactCount}
-                  </td>
-                  <td data-label="Projects" role="cell" className="num">
-                    {c.projectCount}
-                  </td>
-                  <td data-label="Status" role="cell" style={{ textAlign: 'left' }}>
-                    <span className={`badge ${c.status === 'active' ? 'green' : 'gray'}`}>
-                      <span className="dot" />
-                      {c.status}
-                    </span>
-                  </td>
-                  <td className="record-table-actions" role="cell" style={{ textAlign: 'right', paddingRight: 14 }} onClick={e => e.stopPropagation()}>
-                    <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
-                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => onSelectCustomer(c.id)}>
-                        <Eye size={12} /> View
-                      </button>
-                      {can('customers:write') && (
-                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditTarget(c)}>
-                          <Pencil size={12} /> Edit
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {meta && (
-            <PaginationBar
-              meta={meta}
-              onPageChange={setPage}
-              onPageSizeChange={sz => {
-                setPageSize(sz);
+        <>
+          <div className="row" style={{ gap: 6, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+            {(['', 'active', 'inactive'] as const).map(st => (
+              <button
+                key={st || 'all'}
+                type="button"
+                className={`btn btn-sm ${statusFilter === st ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => {
+                  setStatusFilter(st);
+                  setPage(1);
+                }}
+              >
+                {st ? (st === 'active' ? 'Active' : 'Inactive') : 'All Customers'}
+              </button>
+            ))}
+            <span className="sp" />
+            <select
+              className="input"
+              aria-label="Sort customers"
+              style={{ width: 'auto', height: 30, fontSize: 12.5 }}
+              value={sortOption}
+              onChange={e => {
+                setSortOption(e.target.value);
                 setPage(1);
               }}
-            />
-          )}
-        </div>
-      )}
+            >
+              <option value="createdAt:desc">Created: Newest</option>
+              <option value="joinedDate:desc">Joined: Newest</option>
+              <option value="joinedDate:asc">Joined: Oldest</option>
+              <option value="companyName:asc">Name: A → Z</option>
+              <option value="companyName:desc">Name: Z → A</option>
+              <option value="status:asc">Status</option>
+            </select>
+          </div>
 
+          {customersQuery.isPending ? (
+            <div className="panel panel-b muted" role="status">
+              Loading customers…
+            </div>
+          ) : customersQuery.isError ? (
+            <div className="panel panel-b row wrap" role="alert">
+              Couldn't load customers.{' '}
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => void customersQuery.refetch()}>
+                Retry
+              </button>
+            </div>
+          ) : customers.length === 0 ? (
+            <section className="panel">
+              <EmptyState
+                icon={<Building2 size={20} />}
+                title={q.trim() || statusFilter ? 'No matching customers' : 'No customers yet'}
+                text={q.trim() || statusFilter ? 'Try a different search or status.' : 'Add a client company or convert a lead from the Sales Pipeline.'}
+                action={
+                  can('customers:write') && (
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowNew(true)}>
+                      <Plus size={14} /> Add customer
+                    </button>
+                  )
+                }
+              />
+            </section>
+          ) : (
+            <div className="panel" style={{ overflowX: 'auto' }}>
+              <table className="perm-t responsive-record-table" role="table" style={{ minWidth: 820 }}>
+                <thead>
+                  <tr role="row">
+                    <th style={{ paddingLeft: 14, textAlign: 'left' }}>Customer</th>
+                    <th style={{ textAlign: 'left' }}>Code</th>
+                    <th style={{ textAlign: 'left' }}>Email & WhatsApp</th>
+                    <th style={{ textAlign: 'left' }}>Currency</th>
+                    <th style={{ textAlign: 'left' }}>Joined</th>
+                    <th>Contacts</th>
+                    <th>Projects</th>
+                    <th style={{ textAlign: 'left' }}>Status</th>
+                    <th style={{ textAlign: 'right', paddingRight: 14 }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody role="rowgroup">
+                  {customers.map(c => (
+                    <tr role="row" key={c.id} style={{ cursor: 'pointer' }} onClick={() => onSelectCustomer(c.id)}>
+                      <td className="record-table-title" role="cell" style={{ paddingLeft: 14, textAlign: 'left' }}>
+                        <div className="col">
+                          <strong style={{ fontWeight: 500 }}>{c.companyName}</strong>
+                          <span className="faint" style={{ fontSize: 11.5 }}>
+                            {c.type === 'company' ? 'Company' : 'Individual'}
+                            {c.taxId ? ` · Tax ID: ${c.taxId}` : ''}
+                          </span>
+                        </div>
+                      </td>
+                      <td data-label="Code" role="cell" style={{ textAlign: 'left' }}>
+                        <code>{c.code}</code>
+                      </td>
+                      <td data-label="Contact" role="cell" style={{ textAlign: 'left' }}>
+                        <div className="col" style={{ fontSize: 12.5 }}>
+                          <span>{c.email || c.contactEmails?.[0] || '—'}</span>
+                          {c.contactEmails?.some(email => email !== (c.email || c.contactEmails?.[0])) && (
+                            <span className="faint" style={{ fontSize: 11.5 }}>
+                              {c.contactEmails
+                                .filter(email => email !== (c.email || c.contactEmails?.[0]))
+                                .slice(0, 2)
+                                .join(', ')}
+                            </span>
+                          )}
+                          {c.whatsappPhone && <span className="faint">{c.whatsappPhone}</span>}
+                        </div>
+                      </td>
+                      <td data-label="Currency" role="cell" style={{ textAlign: 'left' }}>
+                        <span className="badge">{c.currency}</span>
+                      </td>
+                      <td data-label="Joined" role="cell" style={{ textAlign: 'left', fontSize: 12.5 }} className="muted">
+                        {c.joinedDate || c.createdAt.slice(0, 10)}
+                      </td>
+                      <td data-label="Contacts" role="cell" className="num">
+                        {c.contactCount}
+                      </td>
+                      <td data-label="Projects" role="cell" className="num">
+                        {c.projectCount}
+                      </td>
+                      <td data-label="Status" role="cell" style={{ textAlign: 'left' }}>
+                        <span className={`badge ${c.status === 'active' ? 'green' : 'gray'}`}>
+                          <span className="dot" />
+                          {c.status}
+                        </span>
+                      </td>
+                      <td className="record-table-actions" role="cell" style={{ textAlign: 'right', paddingRight: 14 }} onClick={e => e.stopPropagation()}>
+                        <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => onSelectCustomer(c.id)}>
+                            <Eye size={12} /> View
+                          </button>
+                          {can('customers:write') && (
+                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditTarget(c)}>
+                              <Pencil size={12} /> Edit
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {meta && (
+                <PaginationBar
+                  meta={meta}
+                  onPageChange={setPage}
+                  onPageSizeChange={sz => {
+                    setPageSize(sz);
+                    setPage(1);
+                  }}
+                />
+              )}
+            </div>
+          )}
+        </>
+      )}
       {showNew && (
         <CustomerFormModal
           defaultCurrency={defaultCurrency}
@@ -610,7 +624,10 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
   const mut = useCrmMutations();
   const payMut = usePaymentMutations();
   const engMut = useEngagementMutations();
-  const [tab, setTab] = useState<'overview' | 'contacts' | 'projects' | 'sales' | 'payments' | 'expenses' | 'tickets' | 'comms' | 'vault'>('overview');
+  const initialTab = new URLSearchParams(window.location.search).get('tab');
+  const [tab, setTab] = useState<
+    'timeline' | 'activities' | 'duplicates' | 'overview' | 'contacts' | 'projects' | 'sales' | 'payments' | 'expenses' | 'tickets' | 'comms' | 'vault'
+  >(initialTab === 'activities' || initialTab === 'comms' || initialTab === 'timeline' ? initialTab : 'overview');
   const [showEditCustomer, setShowEditCustomer] = useState(false);
   const [viewPayment, setViewPayment] = useState<PaymentDto | null>(null);
   const [rejectPaymentTarget, setRejectPaymentTarget] = useState<PaymentDto | null>(null);
@@ -801,6 +818,9 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
         {(
           [
             ['overview', 'Overview', Building2],
+            ['activities', 'Activities', Users],
+            ['timeline', 'Timeline', MessageCircle],
+            ...(customerMergePermissions.every(p => can(p)) ? [['duplicates', 'Duplicates', Users] as const] : []),
             ['contacts', `Contacts (${contacts.length})`, Users],
             ['projects', `Projects (${projects.length})`, FolderKanban],
             [
@@ -821,6 +841,14 @@ export function Customer360Page({ customerId, onBack, onOpenProject }: { custome
         ))}
       </div>
 
+      {tab === 'activities' && (
+        <div className="sales">
+          <Activities key={customerId} customerId={customerId} />
+          {can('leads:read') && <Opportunities customerId={customerId} defaultCurrency={customer.currency} />}
+        </div>
+      )}
+      {tab === 'timeline' && <CustomerTimeline key={customerId} customerId={customerId} />}
+      {tab === 'duplicates' && <MergeReviewPanel key={customerId} survivor={customer} />}
       {tab === 'overview' && (
         <div className="grid2">
           <section className="panel">
