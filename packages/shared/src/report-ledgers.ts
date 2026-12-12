@@ -28,6 +28,8 @@ export const REPORT_LEDGER_METRICS: Record<ReportType, Readonly<Record<string, M
     balance: { sources: ['invoice'], unit: 'money' },
   },
   collections: {
+    invoices: { sources: ['invoice', 'payment'], unit: 'count' },
+    settled: { sources: ['invoice', 'payment'], unit: 'count' },
     invoiced: { sources: ['invoice', 'payment'], unit: 'money' },
     collected: { sources: ['invoice', 'payment'], unit: 'money' },
     outstanding: { sources: ['invoice', 'payment'], unit: 'money' },

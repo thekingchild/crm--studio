@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { BarChart3, Clock, Download, Eye, FileDown, FolderKanban, Percent, Receipt, TrendingUp, Wallet } from 'lucide-react';
+import { SlidersHorizontal, BarChart3, Clock, Download, Eye, FileDown, FolderKanban, Percent, Receipt, TrendingUp, Wallet } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import {
   formatMoney,
@@ -20,11 +20,20 @@ import { DatePicker } from '../../components/DatePicker.js';
 import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
+import { CustomReports } from './CustomReports.js';
 import { CollectionsTable } from './CollectionsTable.js';
 import { ReportLedgerModal, type ReportLedgerSelection } from './ReportLedgerModal.js';
 
 type ReportTab =
-  'revenue-mrr' | 'ar-aging' | 'collections' | 'tax-summary' | 'income-expenses' | 'project-profitability' | 'timesheet-utilization' | 'sales-pipeline';
+  | 'revenue-mrr'
+  | 'ar-aging'
+  | 'collections'
+  | 'custom'
+  | 'tax-summary'
+  | 'income-expenses'
+  | 'project-profitability'
+  | 'timesheet-utilization'
+  | 'sales-pipeline';
 
 function KpiCard({ label, value, hint, onOpen }: { label: string; value: string; hint?: ReactNode; onOpen?: () => void }) {
   return (
@@ -57,7 +66,7 @@ export function ReportsPage() {
   const yearStart = `${today.slice(0, 4)}-01-01`;
 
   const [selectedTab, setTab] = useState<ReportTab>('revenue-mrr');
-  const tab = selectedTab === 'collections' && !canCollect ? 'revenue-mrr' : selectedTab;
+  const tab = (selectedTab === 'collections' || selectedTab === 'custom') && !canCollect ? 'revenue-mrr' : selectedTab;
   const [from, setFrom] = useState(yearStart);
   const [to, setTo] = useState(today);
   const [asOfDate, setAsOfDate] = useState(today);
@@ -137,46 +146,48 @@ export function ReportsPage() {
           <h1>Reports &amp; Analytics</h1>
           <p>Open a report figure to see the records and amounts behind it.</p>
         </div>
-        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-          {tab === 'collections' && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => {
-                const daysAgo = (days: number) => new Date(Date.parse(today) - days * 86_400_000).toISOString().slice(0, 10);
-                setFrom(daysAgo(60));
-                setTo(daysAgo(31));
-              }}
-            >
-              Latest 30 complete dates
-            </button>
-          )}
-          {tab === 'ar-aging' ? (
-            <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
-              <span className="muted">As of</span>
-              <DatePicker style={{ width: 155 }} value={asOfDate} onChange={setAsOfDate} presets="range" required />
-            </label>
-          ) : (
-            <>
-              <DatePicker style={{ width: 152 }} value={from} onChange={setFrom} presets="range" required />
-              <span className="muted">to</span>
-              <DatePicker style={{ width: 152 }} value={to} onChange={setTo} presets="range" required />
-            </>
-          )}
-          {(tab !== 'collections' || (validRange && collections.isSuccess)) && (
-            <>
-              <a href={csvHref} className="btn btn-secondary btn-sm" download>
-                <Download size={13} /> Export CSV
-              </a>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPreviewOpen(true)}>
-                <Eye size={13} /> Preview PDF
+        {tab !== 'custom' && (
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            {tab === 'collections' && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  const daysAgo = (days: number) => new Date(Date.parse(today) - days * 86_400_000).toISOString().slice(0, 10);
+                  setFrom(daysAgo(60));
+                  setTo(daysAgo(31));
+                }}
+              >
+                Latest 30 complete dates
               </button>
-              <a href={pdfHref} target="_blank" rel="noreferrer" className="btn btn-primary btn-sm">
-                <FileDown size={13} /> Export PDF
-              </a>
-            </>
-          )}
-        </div>
+            )}
+            {tab === 'ar-aging' ? (
+              <label className="row" style={{ gap: 6, fontSize: 12.5 }}>
+                <span className="muted">As of</span>
+                <DatePicker style={{ width: 155 }} value={asOfDate} onChange={setAsOfDate} presets="range" required />
+              </label>
+            ) : (
+              <>
+                <DatePicker style={{ width: 152 }} value={from} onChange={setFrom} presets="range" required />
+                <span className="muted">to</span>
+                <DatePicker style={{ width: 152 }} value={to} onChange={setTo} presets="range" required />
+              </>
+            )}
+            {(tab !== 'collections' || (validRange && collections.isSuccess)) && (
+              <>
+                <a href={csvHref} className="btn btn-secondary btn-sm" download>
+                  <Download size={13} /> Export CSV
+                </a>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPreviewOpen(true)}>
+                  <Eye size={13} /> Preview PDF
+                </button>
+                <a href={pdfHref} target="_blank" rel="noreferrer" className="btn btn-primary btn-sm">
+                  <FileDown size={13} /> Export PDF
+                </a>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="tabs" style={{ marginBottom: 16 }}>
@@ -185,6 +196,7 @@ export function ReportsPage() {
             ['revenue-mrr', 'Revenue & MRR', BarChart3],
             ['ar-aging', 'AR Aging', Receipt],
             ['collections', 'Collections', Clock],
+            ['custom', 'Custom reports', SlidersHorizontal],
             ['tax-summary', 'Tax Summary', Percent],
             ['income-expenses', 'Income vs Expenses', Wallet],
             ['project-profitability', 'Project Profitability', FolderKanban],
@@ -192,7 +204,7 @@ export function ReportsPage() {
             ['sales-pipeline', 'Sales Pipeline', TrendingUp],
           ] as const
         )
-          .filter(([k]) => k !== 'collections' || canCollect)
+          .filter(([k]) => (k !== 'collections' && k !== 'custom') || canCollect)
           .map(([k, label, Icon]) => (
             <button key={k} type="button" className={`tab ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>
               <Icon size={14} /> {label}
@@ -200,6 +212,7 @@ export function ReportsPage() {
           ))}
       </div>
 
+      {tab === 'custom' && <CustomReports key={session?.user.id} />}
       {tab === 'collections' &&
         (!validRange ? (
           <p role="alert">Select a valid issue date range with an earlier comparison period.</p>

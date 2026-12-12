@@ -7,6 +7,7 @@ import { DrizzleHelpdeskStore } from '../dist/services/helpdesk-store.js';
 import { DrizzleNotificationStore } from '../dist/services/notification-store.js';
 import { Planning } from '../dist/services/planning.js';
 import { DrizzlePlanningStore } from '../dist/services/planning-store.js';
+import { DrizzleSavedReportStore } from '../dist/services/saved-report-store.js';
 import { createApp } from '../dist/app.js';
 import { Procurement } from '../dist/services/procurement.js';
 import { DrizzleTaxReviewStore, TaxReviews } from '../dist/services/tax-review.js';
@@ -141,6 +142,26 @@ try {
 
   assert.equal((await source.store.getWorkspaceById(workspaceId)).name, owner.workspaceName);
   const { db, backup, storage } = source;
+  const library = new DrizzleSavedReportStore(db);
+  const reportDefinition = {
+    name: 'Recovery report',
+    teamId: null,
+    query: {
+      range: { from: '2024-01-01', to: '2024-01-31' },
+      measures: ['invoiced', 'collected'],
+      comparison: 'previous',
+      groupBy: 'customer',
+      sort: { by: 'group', direction: 'asc' },
+    },
+  };
+  const originalReport = await library.save(workspaceId, session.user.id, reportDefinition);
+  const reportEdits = await Promise.all(
+    [1, 2].map(n => library.save(workspaceId, session.user.id, { ...reportDefinition, name: 'Review ' + n }, originalReport)),
+  );
+  assert.equal(reportEdits.filter(Boolean).length, 1);
+  const savedReport = reportEdits.find(Boolean);
+  assert.equal(await library.remove(workspaceId, session.user.id, originalReport), false);
+  assert.deepEqual(await library.list(randomUUID(), savedReport.id), []);
   const [customer] = await db.insert(customers).values({ workspaceId, companyName: 'Sample Customer' }).returning();
   const crm = new DrizzleCrmStore(db, new DrizzlePmStore(db), key, ws => source.auth.listMembers(ws));
   const sales = new DrizzleSalesStore(db);
@@ -888,6 +909,10 @@ try {
     }
   }
   async function verify({ db, store, auth, secret, storage }, withQueue = false) {
+    const [restoredReport] = await new DrizzleSavedReportStore(db).list(workspaceId, savedReport.id);
+    assert.equal(restoredReport.revision, savedReport.revision);
+    assert.equal(restoredReport.ownerId, session.user.id);
+    assert.deepEqual(restoredReport.query, reportDefinition.query);
     await replay(db, 0);
     const [conversation] = await inboxFor(db).list(session);
     const replies = conversation.messages.filter(m => m.body === 'Received');

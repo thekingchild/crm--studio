@@ -50,3 +50,45 @@ Drafts, voids and nonpositive invoices are outside the population. Pending, fail
 - To reproduce the API comparison, request `GET /api/v1/reports/collections?from=2024-03-01&to=2024-03-03`. Append `/ledger` to the path and add `metric=collected&group=current:NGN` to the query. Use `previous:NGN` for the prior period. The same dates apply to `/export.csv`, `/export.html` and `/export.pdf`.
 
 Local checks passed on December 12, 2026 with the in-memory API and Chrome, along with workspace typechecking, tests, lint, formatting and the production build. Live PostgreSQL data and Gotenberg rendering were outside this run.
+
+## REP02 · Custom collection reports
+
+Open **Reports → Custom reports**. The editor uses the seven REP01 measures and defaults to the latest 30 issue dates with complete observation. Select an issue range, group by customer, issue month or currency, and optionally compare the preceding period. Invoice currency always separates rows. A customer filter matches part of the company name, ignoring case. Select **Preview report** after changing the query. A figure opens its source ledger with the same grouping and filters.
+
+- Sort by group name or one selected measure, ascending or descending, within currency and period. Missing averages sort last. Customer and currency groups include empty counterparts in comparison mode. Month grouping shows only months with activity.
+- **Save report** saves a definition with fixed dates. Reopening or exporting reruns the calculation against current data. **Only me** is the default. Pick an existing team to share a read-only definition. The creator can change the name, filters and team with **Save changes** or delete the definition. Choose **New report** in the saved reports menu to start again.
+- Every operation checks `reports:read`, `invoices:read` and `payments:read`. Recipients must still belong to the selected team. Sharing grants no additional record permissions. A scoped API key with all three permissions may run an ad hoc query. Personal and team definitions require a staff session.
+- An edit creates a new revision. Old links stop working after an edit, deletion or access change. Use **Reload library** to fetch the latest revision. The server rejects stale writes to prevent one editor from silently overwriting another.
+- Results are limited to 200 grouped rows, including comparison rows, and 50,000 matching invoices and settled payment records combined. A larger request fails with HTTP 422. Narrow the filters or group by currency. The existing source stores still load workspace invoices and payments before filtering. The limits apply to results and sorting. Database reads can still grow with the workspace.
+- CSV, HTML, PDF and XLSX use the preview's ordered measures. XLSX stores text as explicit strings, currency amounts in major units, and counts and days as numbers. Values beyond Excel's 15-digit precision are kept as text. No spreadsheet formula is generated.
+
+### API and storage
+
+Use the [validated query contract](../../packages/shared/src/custom-reports.ts). For a draft, URL-encode the following JSON as the `source` parameter on `GET /api/v1/reports/custom/preview`.
+
+```json
+{
+  "query": {
+    "range": { "from": "2024-03-01", "to": "2024-03-31" },
+    "measures": ["invoiced", "collected", "outstanding", "average_days"],
+    "groupBy": "customer",
+    "comparison": "previous",
+    "currency": "NGN",
+    "sort": { "by": "collected", "direction": "desc" }
+  }
+}
+```
+
+For a saved report, supply only the returned `id` and `revision` in the JSON object. Replace `preview` with `ledger` and add the row's `group`, a selected `metric` and optional `page`. Downloads use `export.csv`, `export.xlsx`, `export.html` or `export.pdf` with the same source.
+
+Use `GET /api/v1/reports/custom/saved` for the library and teams. Post `name`, `teamId` (null for private) and `query` to that path. Update with `PUT /api/v1/reports/custom/saved/{id}` and include the current revision in the body. Delete with `DELETE /api/v1/reports/custom/saved/{id}?revision=...`.
+
+The [saved report stores](../../apps/api/src/services/saved-report-store.ts) use workspace-scoped, project-free `saved_views` rows with type `collections_report_v1` or an in-memory equivalent. The table is already part of portable backups. No migration or new worker is required.
+
+### REP02 checks
+
+- [API tests](../../apps/api/src/custom-reports.test.ts) cover invalid definitions, filters, sorting, preview and source totals, downloads, literal spreadsheet text, scope changes and the row limit.
+- [Chrome](../../apps/api/qa/browser.mjs) exercises the editor, saving to a team, reloading, opening a source invoice, downloading XLSX, deleting and restricted access.
+- [PostgreSQL recovery](../../apps/api/qa/recovery.mjs) checks concurrent edits, stale deletion, workspace isolation and the restored definition, owner and revision after portable and dump recovery.
+
+On December 12, 2026, workspace typechecking, tests, lint, formatting and build passed. The full Chrome journey and PostgreSQL 16 recovery drill passed, including both restore formats and a concurrent update. LibreOffice opened the generated XLSX with numeric amounts and the literal customer name `=2+2`. The PDF test uses a fixture renderer. Live Gotenberg output was not checked.

@@ -50,6 +50,7 @@ import { createPlatformRoutes } from './routes/platform.js';
 import { createPmRoutes } from './routes/pm.js';
 import { createPortalRoutes, createStaffPortalManagementRoutes } from './routes/portal.js';
 import { createRealtimeBroadcastMiddleware, createRealtimeRoutes } from './routes/realtime.js';
+import { MemorySavedReportStore, DrizzleSavedReportStore } from './services/saved-report-store.js';
 import { createReportRoutes } from './routes/reports.js';
 import { createSearchRoutes } from './routes/search.js';
 import { createPublicAuthAccessRoutes, createSecurityAdminRoutes } from './routes/security-access.js';
@@ -727,7 +728,10 @@ export function createApp(deps: AppDependencies) {
     deps.db ? new DrizzlePlanningStore(deps.db) : new MemoryPlanningStore(accountingStore, pmStore, billingStore, crmStore, paymentRepo),
   );
   app.route('/api/v1', createAccountingRoutes(authService, accountingService, platformStore, bankStatements, settlements, taxReviews, planning));
-  app.route('/api/v1', createReportRoutes(authService, reportService, pdfService));
+  app.route(
+    '/api/v1',
+    createReportRoutes(authService, reportService, pdfService, deps.db ? new DrizzleSavedReportStore(deps.db) : new MemorySavedReportStore(), pmStore),
+  );
   app.route('/api/v1', createDashboardRoutes(authService, dashboardService));
   app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env, platformStore));
 

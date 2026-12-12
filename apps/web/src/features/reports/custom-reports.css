@@ -1,0 +1,55 @@
+.custom-reports .panel-h {
+  flex-wrap: wrap;
+  gap: 12px;
+  height: auto;
+  padding: 14px 16px;
+}
+.custom-reports .panel-h select {
+  width: min(260px, 100%);
+}
+.custom-reports .panel,
+.custom-reports .panel-h .row {
+  min-width: 0;
+  max-width: 100%;
+}
+.custom-reports fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.custom-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 12px;
+}
+.custom-measures,
+.custom-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: end;
+}
+.custom-measures label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-sm);
+}
+.custom-measures input {
+  accent-color: var(--accent);
+}
+.custom-reports .field {
+  min-width: 0;
+  margin: 0;
+}
+.custom-actions .field {
+  flex: 1 1 180px;
+}
+.custom-reports .perm-t {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.custom-reports .perm-t td {
+  padding: 12px;
+}

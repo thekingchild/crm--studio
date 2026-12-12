@@ -6,7 +6,8 @@ import {
   REPORT_LEDGER_METRICS,
   toCsv,
   type ArAgingReportDto,
-  type CollectionRow,
+  customReportRowLimit,
+  type CustomReportQuery,
   type CollectionsReportDto,
   type IncomeVsExpensesReportDto,
   type ExpenseDto,
@@ -26,7 +27,16 @@ import {
   type TimesheetUtilizationReportDto,
   type TimeEntryDto,
 } from '@crm-studio/shared';
-import { collectionTable, collectionWindows, measureInvoice, settledPayments } from './collections-report.js';
+import {
+  projectCollections,
+  type GroupedCollections,
+  type GroupedCollection,
+  ReportLimitError,
+  collectionTable,
+  collectionWindows,
+  measureInvoice,
+  settledPayments,
+} from './collections-report.js';
 import type { BillingStore } from './billing-store.js';
 import type { CrmStore } from './crm-store.js';
 import type { EngagementStore } from './engagement-store.js';
@@ -60,7 +70,7 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-type ReportFilters = { from?: string; to?: string; asOfDate?: string };
+type ReportFilters = { from?: string; to?: string; asOfDate?: string; custom?: CustomReportQuery };
 type SourceRow = Omit<ReportLedgerRow, 'contribution'>;
 type ConvertToReportCurrency = (amount: number, currency?: string | null) => number;
 
@@ -166,7 +176,7 @@ export class ReportService {
           return this.getRevenueMrrReport(workspaceId, opts, capture);
         case 'collections': {
           const [period, currency] = group!.split(':');
-          const result = await this.getCollectionsReport(workspaceId, opts, capture);
+          const result = await this.collectionGroups(workspaceId, opts, capture);
           return { range: (period === 'current' ? result.current : result.previous) ?? result.range, currency: currency! };
         }
         case 'ar_aging':
@@ -364,21 +374,47 @@ export class ReportService {
   }
 
   async getCollectionsReport(workspaceId: string, opts: ReportFilters = {}, ledger?: LedgerCapture): Promise<CollectionsReportDto> {
-    const report = collectionWindows(defaultRange(opts.from, opts.to), new Date().toISOString().slice(0, 10));
+    return this.collectionGroups(workspaceId, opts, ledger);
+  }
+
+  async previewCustomReport(workspaceId: string, custom: CustomReportQuery) {
+    return projectCollections(await this.collectionGroups(workspaceId, { custom }), custom);
+  }
+
+  private async collectionGroups(workspaceId: string, opts: ReportFilters, ledger?: LedgerCapture): Promise<GroupedCollections> {
+    const query = opts.custom;
+    const windows = collectionWindows(query?.range ?? defaultRange(opts.from, opts.to), new Date().toISOString().slice(0, 10));
+    const report: GroupedCollections = { ...windows, rows: [] };
     if (!report.current || !report.previous) return report;
     const [invoices, payments] = await Promise.all([this.billingStore.listInvoices(workspaceId), this.paymentService.listPayments(workspaceId)]);
     const byInvoice = settledPayments(payments);
-    const groups = new Map<string, CollectionRow>();
+    const groups = new Map<string, GroupedCollection>();
+    let sources = 0;
     for (const invoice of invoices) {
       if (invoice.status === 'draft' || invoice.status === 'void' || invoice.totalMinor <= 0) continue;
       const period = inRange(invoice.issueDate, report.current) ? 'current' : inRange(invoice.issueDate, report.previous) ? 'previous' : null;
       if (!period) continue;
+      if (period === 'previous' && query?.comparison === 'none') continue;
       const currency = invoice.currency.toUpperCase();
-      // Include an empty counterpart when a currency only occurs in one period.
-      for (const key of ['current', 'previous'] as const) {
-        const id = `${key}:${currency}`;
-        if (!groups.has(id))
+      if (query?.currency && query.currency !== currency) continue;
+      if (query?.customer && !invoice.customerName?.toLowerCase().includes(query.customer.toLowerCase())) continue;
+      const paymentsForInvoice = byInvoice.get(invoice.id) ?? [];
+      sources += 1 + paymentsForInvoice.length;
+      if (query && sources > 50000) throw new ReportLimitError('Over 50,000 invoice and payment records. Narrow the dates or filters.');
+      const byCustomer = query?.groupBy === 'customer';
+      const byMonth = query?.groupBy === 'month';
+      const dimension = byCustomer ? invoice.customerId : byMonth ? invoice.issueDate.slice(0, 7) : '';
+      const suffix = currency + (dimension ? ':' + dimension : '');
+      // Show only observed months. Currency and customer groups get an empty counterpart.
+      const periods = byMonth || query?.comparison === 'none' ? ([period] as const) : (['current', 'previous'] as const);
+      for (const key of periods) {
+        const id = `${key}:${suffix}`;
+        if (!groups.has(id)) {
+          if (query && groups.size >= customReportRowLimit)
+            throw new ReportLimitError(`Over ${customReportRowLimit} rows. Narrow the dates or filters, or group by currency.`);
           groups.set(id, {
+            group: id,
+            label: byCustomer ? invoice.customerName || invoice.customerId : byMonth ? dimension : key === 'current' ? 'Selected' : 'Previous',
             period: key,
             currency,
             invoiceCount: 0,
@@ -390,10 +426,11 @@ export class ReportService {
             averageDays: null,
             excludedCount: 0,
           });
+        }
       }
-      const group = `${period}:${currency}`;
+      const group = `${period}:${suffix}`;
       const row = groups.get(group)!;
-      const result = measureInvoice(invoice, byInvoice.get(invoice.id) ?? []);
+      const result = measureInvoice(invoice, paymentsForInvoice);
       if ('excluded' in result) {
         row.excludedCount++;
         ledger?.add({ ...invoiceSource(invoice), context: result.excluded }, { excluded: 1 }, [group]);
@@ -412,7 +449,13 @@ export class ReportService {
       if (ledger) {
         ledger.add(
           invoiceSource(invoice),
-          { invoiced: invoice.totalMinor, outstanding: result.outstanding || undefined, average_days: result.days ?? undefined },
+          {
+            invoices: 1,
+            settled: result.days !== null ? 1 : undefined,
+            invoiced: invoice.totalMinor,
+            outstanding: result.outstanding || undefined,
+            average_days: result.days ?? undefined,
+          },
           [group],
         );
         for (const payment of result.receipts) ledger.add(paymentSource(payment), { collected: payment.amountMinor - payment.refundedMinor }, [group]);

@@ -1,3 +1,6 @@
+import { customReportRoutes } from './custom-reports.js';
+import type { SavedReportStore } from '../services/saved-report-store.js';
+import type { PmStore } from '../services/pm-store.js';
 import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { collectionRangeSchema, hasPermission, REPORT_LEDGER_METRICS, REPORT_SOURCE_PERMISSIONS, REPORT_TYPES, type ReportType } from '@crm-studio/shared';
@@ -10,9 +13,17 @@ function isReportType(val: string): val is ReportType {
   return REPORT_TYPES.includes(val as ReportType);
 }
 
-export function createReportRoutes(authService: AuthService, reportService: ReportService, pdfService: PdfService) {
+export function createReportRoutes(
+  authService: AuthService,
+  reportService: ReportService,
+  pdfService: PdfService,
+  savedReports: SavedReportStore,
+  pm: PmStore,
+) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
+
+  router.route('/reports/custom', customReportRoutes(reportService, savedReports, pm, pdfService));
 
   const checkCollections = createMiddleware<{ Variables: AuthContextVariables }>(async (c, next) => {
     const type = c.req.param('type');

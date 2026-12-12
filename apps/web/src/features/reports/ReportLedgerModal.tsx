@@ -73,6 +73,7 @@ export function ReportLedgerModal({
   params.set('page', String(page));
   if (selection.group) params.set('group', selection.group);
   const result = useQuery({
+    ...(report === 'custom' ? { gcTime: 0, staleTime: 0, retry: false } : {}),
     queryKey: ['reports', 'ledger', report, session?.workspace.id, session?.user.id, params.toString()],
     queryFn: () => apiFetch<{ ledger: ReportLedgerDto }>(`/api/v1/reports/${report}/ledger?${params}`),
   });

@@ -24,7 +24,7 @@ export function buildOpenApiSpec(appUrl: string) {
       { name: 'Payments', description: 'Paystack, Flutterwave, offline payment verification, refunds, receipts' },
       { name: 'Engagement & Portal', description: 'Block-based proposals, legal e-sign contracts, client portal' },
       { name: 'Notifications & Helpdesk', description: 'Email, Meta WhatsApp Cloud API, support tickets, knowledge base' },
-      { name: 'Reports', description: 'Revenue/MRR, AR Aging, Tax Summary, P&L, Project Profitability, Utilization, Pipeline' },
+      { name: 'Reports', description: 'Revenue/MRR, AR Aging, Collections, Custom reports, Tax Summary, P&L, Project Profitability, Utilization, Pipeline' },
       { name: 'Platform & Webhooks', description: 'Scoped API Keys, Idempotency-Key, Outgoing HMAC-SHA256 Webhooks, Audit Logs' },
       { name: 'Migrations', description: 'PerfexCRM migration engine (SQL dump, MySQL, uploads ZIP) & financial reconciliation' },
       { name: 'MCP', description: 'Native Model Context Protocol Streamable HTTP server at /mcp' },
@@ -329,6 +329,61 @@ export function buildOpenApiSpec(appUrl: string) {
       '/api/v1/tickets': {
         get: { tags: ['Notifications & Helpdesk'], summary: 'List support tickets', responses: { '200': { description: 'Tickets' } } },
         post: { tags: ['Notifications & Helpdesk'], summary: 'Create support ticket', responses: { '201': { description: 'Ticket created' } } },
+      },
+      '/api/v1/reports/custom/saved': {
+        get: {
+          tags: ['Reports'],
+          summary: 'List personal and shared collection reports and workspace teams',
+          responses: { '200': { description: 'Report library' } },
+        },
+        post: {
+          tags: ['Reports'],
+          summary: 'Save a collection report for yourself or a team',
+          responses: { '201': { description: 'Saved definition with revision' } },
+        },
+      },
+      '/api/v1/reports/custom/saved/{id}': {
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        put: {
+          tags: ['Reports'],
+          summary: 'Update your saved report using its current revision',
+          responses: { '200': { description: 'Updated definition' }, '409': { description: 'Stale or unavailable report' } },
+        },
+        delete: {
+          tags: ['Reports'],
+          summary: 'Remove your saved report',
+          parameters: [{ name: 'revision', in: 'query', required: true, schema: { type: 'string', format: 'uuid' } }],
+          responses: { '200': { description: 'Removed' } },
+        },
+      },
+      '/api/v1/reports/custom/{action}': {
+        get: {
+          tags: ['Reports'],
+          summary: 'Run a custom collections report with current viewer permissions',
+          parameters: [
+            {
+              name: 'action',
+              in: 'path',
+              required: true,
+              schema: { type: 'string', enum: ['preview', 'ledger', 'export.csv', 'export.html', 'export.pdf', 'export.xlsx'] },
+            },
+            {
+              name: 'source',
+              in: 'query',
+              required: true,
+              description: 'JSON containing query or saved id and revision',
+              schema: { type: 'string', maxLength: 2048 },
+            },
+            ...['metric', 'group', 'page'].map(name => ({ name, in: 'query', schema: { type: 'string' }, description: 'Source ledger only' })),
+          ],
+          responses: {
+            '200': { description: 'Preview, ledger or export' },
+            '400': { description: 'Invalid query' },
+            '403': { description: 'Missing source access' },
+            '404': { description: 'Report unavailable' },
+            '422': { description: 'Result limit exceeded' },
+          },
+        },
       },
       '/api/v1/reports/collections': {
         get: {
