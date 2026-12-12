@@ -1,8 +1,12 @@
 import { CheckCircle2, CreditCard, Download, ExternalLink, Eye, FileCheck2, Layers, Plus, Printer, RotateCcw, X, XCircle } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   formatMoney,
+  toCsv,
+  statementMinor,
+  withholdingFor,
+  type WithholdingReceipt,
   fromMinorUnits,
   toMinorUnits,
   type InvoiceDto,
@@ -11,7 +15,7 @@ import {
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
 import { CustomerSelect } from '../../components/CustomerSelect.js';
-import { DatePicker } from '../../components/DatePicker.js';
+import { DatePicker, formatDisplayDate } from '../../components/DatePicker.js';
 import { PaginationBar } from '../../components/PaginationBar.js';
 import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState } from '../../components/ui.js';
@@ -46,6 +50,9 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
 
+  const taxable = Boolean(selectedInv?.liveTax?.eligibleMinor && selectedInv.liveTax.rules.whtBps);
+  const amt = taxable ? (statementMinor(amountMajor, currency) ?? 0) : toMinorUnits(Number(amountMajor) || 0, currency);
+  const withheld = selectedInv ? withholdingFor(selectedInv, amt) : 0;
   function handleSelectInvoice(nextId: string) {
     setInvoiceId(nextId);
     const inv = payableInvoices.find(i => i.id === nextId);
@@ -57,14 +64,15 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
   function submit(e: FormEvent) {
     e.preventDefault();
     if (!invoiceId || !selectedInv) return;
-    const amt = toMinorUnits(Number(amountMajor) || 0, selectedInv.currency);
+    if (taxable && (amt > selectedInv.balanceDueMinor || amt <= withheld)) return;
     if (amt <= 0) return;
     mut.recordManualPayment.mutate(
       {
         invoiceId,
         offlineMethodId: offlineMethodId || null,
-        method,
-        amountMinor: amt,
+        method: taxable ? 'bank_transfer' : method,
+        amountMinor: amt - withheld,
+        ...(taxable ? { withheldMinor: withheld } : {}),
         paymentDate,
         reference: reference.trim(),
         notes: notes.trim(),
@@ -103,7 +111,12 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
           <div className="grid2" style={{ gap: 10 }}>
             <div className="field">
               <label className="label">Payment Method</label>
-              <select className="input" value={method} onChange={e => setMethod(e.target.value as PaymentMethod)}>
+              <select
+                className="input"
+                value={taxable ? 'bank_transfer' : method}
+                disabled={taxable}
+                onChange={e => setMethod(e.target.value as PaymentMethod)}
+              >
                 <option value="bank_transfer">Bank Transfer</option>
                 <option value="cash">Cash</option>
                 <option value="cheque">Cheque</option>
@@ -123,7 +136,9 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
               </select>
             </div>
             <div className="field">
-              <label className="label">Amount ({currency})</label>
+              <label className="label">
+                {taxable ? 'Gross settlement' : 'Amount'} ({currency})
+              </label>
               <input type="number" step="any" min="0.01" className="input" value={amountMajor} onChange={e => setAmountMajor(e.target.value)} required />
             </div>
             <div className="field">
@@ -131,9 +146,27 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
               <DatePicker value={paymentDate} onChange={setPaymentDate} required />
             </div>
           </div>
+          {taxable && (
+            <div>
+              {amt > withheld && amt <= selectedInv!.balanceDueMinor ? (
+                <>
+                  <strong>Bank receipt {formatMoney(amt - withheld, currency)}</strong> · Withheld {formatMoney(withheld, currency)}
+                  <p className="muted">Confirm both amounts. Reversing this receipt will also reverse the withholding.</p>
+                </>
+              ) : (
+                <p role="alert">Check the gross amount and invoice balance.</p>
+              )}
+            </div>
+          )}
           <div className="field">
-            <label className="label">Transaction Reference / Narration</label>
-            <input className="input" placeholder="e.g. NIP-8849201 or Receipt #12" value={reference} onChange={e => setReference(e.target.value)} />
+            <label className="label">Transaction Reference {taxable ? '(required)' : '/ Narration'}</label>
+            <input
+              className="input"
+              required={taxable}
+              placeholder="e.g. NIP-8849201 or Receipt #12"
+              value={reference}
+              onChange={e => setReference(e.target.value)}
+            />
           </div>
           <div className="field">
             <label className="label">Notes (optional)</label>
@@ -562,6 +595,7 @@ export function PaymentDetailModal({
                 )}
               </div>
 
+              <Certificate key={payment.id} payment={payment} />
               <div className="grid2" style={{ gap: 12, fontSize: 13 }}>
                 <div style={{ padding: 12, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface-2)' }} className="col">
                   <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 700, marginBottom: 6 }}>
@@ -787,6 +821,52 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
   const mut = usePaymentMutations();
 
   const allPayments = allPaymentsQuery.data?.payments ?? [];
+  const certificates = allPayments.flatMap(p => {
+    const held = p.metadata.withholding as WithholdingReceipt | undefined;
+    if (!held?.withheldMinor || !['succeeded', 'refunded'].includes(p.status)) return [];
+    return [{ p, held, status: p.status === 'refunded' ? 'Reversed' : held.certificate ? 'Recorded' : 'Pending' }];
+  });
+  function exportCertificates() {
+    const csv = toCsv(
+      [
+        'Payment date',
+        'Invoice',
+        'Receipt',
+        'Reference',
+        'Customer',
+        'Version',
+        'Code',
+        'Gross (kobo)',
+        'Bank (kobo)',
+        'Withheld (kobo)',
+        'Status',
+        'Certificate',
+        'Certificate date',
+        'Reversed on',
+      ],
+      certificates.map(({ p, held, status }) => [
+        p.paymentDate,
+        p.invoiceNumber,
+        p.receiptNumber,
+        p.reference,
+        p.customerName,
+        held.version,
+        held.code,
+        held.grossMinor,
+        p.amountMinor,
+        held.withheldMinor,
+        status,
+        held.certificate?.number,
+        held.certificate?.date,
+        p.refundedAt?.slice(0, 10),
+      ]),
+    );
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    link.download = 'NGN-withholding-certificates.csv';
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }
   const listedPayment = allPayments.find(payment => payment.id === viewTargetId);
   const paymentDetail = useQuery({
     queryKey: ['payments', 'detail', viewTargetId],
@@ -842,6 +922,11 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
           <p>Immutable online (Paystack & Flutterwave) and offline payments, proof-of-payment verification, refunds, and PDF receipts.</p>
         </div>
         <div className="acts">
+          {certificates.length > 0 && (
+            <button className="btn btn-secondary" type="button" onClick={exportCertificates}>
+              <Download size={14} /> All WHT certificates CSV ({certificates.filter(c => c.status === 'Pending').length} pending)
+            </button>
+          )}
           {canWrite && (
             <>
               <button type="button" className="btn btn-secondary" onClick={() => setShowLumpSum(true)}>
@@ -951,6 +1036,7 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
               </thead>
               <tbody>
                 {payments.map(p => {
+                  const wht = p.metadata.withholding as WithholdingReceipt | undefined;
                   const refundable = p.amountMinor - p.refundedMinor;
                   return (
                     <tr key={p.id}>
@@ -960,6 +1046,11 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
                           <span className="faint" style={{ fontSize: 11.5, fontFamily: 'var(--font-mono)' }}>
                             {p.reference}
                           </span>
+                          {!!wht?.withheldMinor && (
+                            <small>
+                              {wht.code} · {p.status === 'refunded' ? 'Reversed' : wht.certificate ? 'Certificate recorded' : 'Certificate pending'}
+                            </small>
+                          )}
                         </div>
                       </td>
                       <td style={{ textAlign: 'left' }}>
@@ -1178,7 +1269,13 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
             </div>
             <div className="modal-b col" style={{ gap: 10 }}>
               <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-                Issue a full or partial refund via <strong>{refundTarget.provider}</strong> for <code>{refundTarget.reference}</code>.
+                {refundTarget.metadata.withholding ? (
+                  'Reverse the full bank receipt and its withholding. Record a corrected payment separately.'
+                ) : (
+                  <>
+                    Issue a full or partial refund via <strong>{refundTarget.provider}</strong> for <code>{refundTarget.reference}</code>.
+                  </>
+                )}
               </p>
               <div className="field">
                 <label className="label">Refund Amount ({refundTarget.currency})</label>
@@ -1187,14 +1284,21 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
                   step="any"
                   min="0.01"
                   className="input"
+                  readOnly={!!refundTarget.metadata.withholding}
                   value={refundAmountMajor}
                   onChange={e => setRefundAmountMajor(e.target.value)}
                   required
                 />
               </div>
               <div className="field">
-                <label className="label">Reason (optional)</label>
-                <input className="input" placeholder="Duplicate charge / client request" value={refundReason} onChange={e => setRefundReason(e.target.value)} />
+                <label className="label">Reason {refundTarget.metadata.withholding ? '(required)' : '(optional)'}</label>
+                <input
+                  className="input"
+                  required={!!refundTarget.metadata.withholding}
+                  placeholder="Duplicate charge / client request"
+                  value={refundReason}
+                  onChange={e => setRefundReason(e.target.value)}
+                />
               </div>
             </div>
             <div className="modal-f">
@@ -1209,5 +1313,70 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
         </div>
       )}
     </div>
+  );
+}
+
+function Certificate({ payment }: { payment: PaymentDto }) {
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  const [number, setNumber] = useState('');
+  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const save = useMutation({
+    mutationFn: () =>
+      apiFetch<{ payment: PaymentDto }>('/api/v1/payments/' + payment.id + '/certificate', { method: 'POST', body: JSON.stringify({ number, date }) }),
+    onSuccess: () => qc.invalidateQueries(),
+  });
+  const wht = (save.data?.payment ?? payment).metadata.withholding as WithholdingReceipt | undefined;
+  if (!wht?.withheldMinor) return null;
+  const certificate = wht.certificate;
+  return (
+    <section className="col" style={{ gap: 10, padding: 12, borderRadius: 8, border: '1px solid var(--border)' }}>
+      <strong>
+        {wht.code} · Version {wht.version} {payment.status === 'refunded' ? ' · Reversed' : ''}
+      </strong>
+      <div>
+        Bank {formatMoney(payment.amountMinor, payment.currency)} · Withheld {formatMoney(wht.withheldMinor, payment.currency)} · Gross{' '}
+        {formatMoney(wht.grossMinor, payment.currency)}
+      </div>
+      {certificate ? (
+        <div>
+          Certificate {certificate.number} · {formatDisplayDate(certificate.date)}
+        </div>
+      ) : (
+        payment.status === 'succeeded' && (
+          <>
+            <span>Certificate pending</span>
+            {can('payments:write') && (
+              <form
+                className="col"
+                style={{ gap: 10 }}
+                onSubmit={e => {
+                  e.preventDefault();
+                  save.mutate();
+                }}
+              >
+                <div className="grid2" style={{ gap: 10 }}>
+                  <label className="field">
+                    <span className="label">Certificate number</span>
+                    <input className="input" required maxLength={100} value={number} onChange={e => setNumber(e.target.value)} />
+                  </label>
+                  <div className="field">
+                    <span className="label">Certificate date</span>
+                    <DatePicker value={date} onChange={setDate} required />
+                  </div>
+                </div>
+                <small>Check the number and date before saving. This record is permanent.</small>
+                {save.isError && <div role="alert">{save.error.message}</div>}
+                <div>
+                  <button type="submit" disabled={save.isPending || !number.trim()} className="btn btn-primary btn-sm">
+                    Record certificate
+                  </button>
+                </div>
+              </form>
+            )}
+          </>
+        )
+      )}
+    </section>
   );
 }

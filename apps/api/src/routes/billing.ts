@@ -1,3 +1,6 @@
+import type { TaxReviews } from '../services/tax-review.js';
+import { AccountingError } from '../services/accounting-service.js';
+import { taxInvoiceSchema, taxCreditSchema, liveInvoiceTax, liveCreditTax, withholdingFor } from '@crm-studio/shared';
 import { FinanceConflict } from '@crm-studio/db';
 import { runFinanceCommand, financeError } from '../services/finance-approvals.js';
 import { randomUUID } from 'node:crypto';
@@ -59,6 +62,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const STATEMENT_HTML_CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' https: data:; frame-ancestors 'self'";
 
 function handleBillingError(c: Context, err: unknown) {
+  if (err instanceof AccountingError) return c.json({ error: err.message }, err.status);
+  if ((err as { cause?: { constraint_name?: string } })?.cause?.constraint_name?.startsWith('tax_'))
+    return c.json({ error: 'A matching tax document already exists.' }, 409);
   if (err instanceof FinanceConflict) return financeError(c, err);
   if (err instanceof BillingError) {
     return c.json({ error: err.message, code: err.code }, err.status as 400 | 404 | 409 | 500);
@@ -159,7 +165,7 @@ export function createPublicBillingRoutes(
         payload.payments = payments;
       }
     }
-    return c.json({ ...payload, invoice: { ...payload.invoice, internalNotes: '' } });
+    return c.json({ ...payload, invoice: { ...payload.invoice, liveTax: undefined, internalNotes: '' } });
   });
 
   // Branded Public Estimate JSON
@@ -245,7 +251,7 @@ export function createPublicBillingRoutes(
     const track = c.req.query('track') !== '0';
     const payload = await billingStore.getPublicCreditNote(c.req.param('token'), env.APP_URL, track);
     if (!payload) return c.json({ error: 'Credit note not found' }, 404);
-    return c.json(payload);
+    return c.json({ ...payload, creditNote: { ...payload.creditNote, liveTax: undefined } });
   });
 
   // Public Client Comments on any document
@@ -313,12 +319,71 @@ export function createBillingRoutes(
   storageService?: StorageService,
   statementService?: StatementService,
   crmStore?: CrmStore,
+  reviews?: TaxReviews,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
 
   router.use('*', requireAuth);
 
+  router.get('/billing/tax-rules', requirePermission('invoices:read'), async c => {
+    const state = await reviews?.policy(c.get('auth').workspace.id);
+    c.header('Cache-Control', 'no-store');
+    return c.json({ rules: state?.enabled ? state.approved : null });
+  });
+  router.post('/billing/tax-invoices', requirePermission('invoices:write'), requirePermission('invoices:read'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = taxInvoiceSchema.parse(await c.req.json());
+      if (!reviews) throw new BillingError(409, 'TAX_DISABLED', 'Live tax unavailable');
+      const rules = await reviews.active(workspace, body.version);
+      const liveTax = liveInvoiceTax(rules, body);
+      const totalMinor = liveTax.lines.reduce((sum, line) => sum + line.grossMinor, 0);
+      if (withholdingFor({ liveTax, totalMinor, amountPaidMinor: 0 }, totalMinor) >= totalMinor)
+        throw new BillingError(400, 'NO_BANK_RECEIPT', 'The withholding leaves no bank receipt. Check the rate and line amounts.');
+      const invoice = await billingStore.createInvoice(workspace.id, user.id, {
+        liveTax,
+        customerId: body.customerId,
+        issueDate: body.issueDate,
+        dueDate: body.dueDate,
+        notes: body.notes,
+        currency: 'NGN',
+        status: 'sent',
+        allowedPaymentMethods: liveTax.eligibleMinor && rules.whtBps ? [] : ['paystack', 'flutterwave', 'offline'],
+        items: liveTax.lines.map(l => ({ name: l.name, quantity: 1, unitPriceMinor: l.netMinor })),
+      });
+      return c.json({ invoice }, 201);
+    } catch (err) {
+      return handleBillingError(c, err);
+    }
+  });
+  router.post('/billing/tax-credits', requirePermission('credit_notes:write'), requirePermission('invoices:read'), async c => {
+    try {
+      const { user, workspace } = c.get('auth');
+      const body = taxCreditSchema.parse(await c.req.json());
+      const source = await billingStore.getInvoice(workspace.id, body.invoiceId);
+      if (!source?.liveTax || source.status === 'void' || source.issueDate > body.issueDate)
+        throw new BillingError(409, 'INVALID_SOURCE', 'Check the original tax invoice and credit date');
+      const liveTax = liveCreditTax(source.liveTax, body.requestId, body.creditBps);
+      if (!liveTax.lines.length || liveTax.lines.reduce((s, l) => s + l.grossMinor, 0) > source.balanceDueMinor)
+        throw new BillingError(409, 'INVALID_CREDIT', 'Credit must fit the outstanding invoice balance');
+      const creditNote = await runFinanceCommand(c, body, () =>
+        billingStore.createCreditNote(workspace.id, user.id, {
+          liveTax,
+          sourceInvoiceId: source.id,
+          customerId: source.customerId,
+          issueDate: body.issueDate,
+          reason: body.reason,
+          currency: 'NGN',
+          status: 'open',
+          items: liveTax.lines.map(l => ({ name: l.name, quantity: 1, unitPriceMinor: l.netMinor })),
+        }),
+      );
+      return c.json({ creditNote }, 201);
+    } catch (err) {
+      return handleBillingError(c, err);
+    }
+  });
   // --- 3.1 Document Numbering & PDF Branding ---
 
   router.get('/billing/numbering', async c => {
@@ -746,7 +811,13 @@ export function createBillingRoutes(
       billingStore.listCreditNotes(workspace.id, { customerId: invoice.customerId }),
     ]);
     const availableCreditNotes = custCreditNotes
-      .filter(cn => cn.currency === invoice.currency && cn.remainingMinor > 0 && (cn.status === 'open' || cn.status === 'partially_applied'))
+      .filter(
+        cn =>
+          (!cn.liveTax || cn.sourceInvoiceId === invoice.id) &&
+          cn.currency === invoice.currency &&
+          cn.remainingMinor > 0 &&
+          (cn.status === 'open' || cn.status === 'partially_applied'),
+      )
       .map(cn => ({
         id: cn.id,
         creditNoteNumber: cn.creditNoteNumber,
@@ -1273,6 +1344,8 @@ export function createBillingRoutes(
     try {
       const { user, workspace } = c.get('auth');
       const body = createCreditNoteSchema.parse(await c.req.json());
+      if (body.sourceInvoiceId && (await billingStore.getInvoice(workspace.id, body.sourceInvoiceId))?.liveTax)
+        throw new BillingError(409, 'USE_TAX_CREDIT', 'Issue a tax credit from the original invoice.');
       const creditNote = await runFinanceCommand(c, body, () => billingStore.createCreditNote(workspace.id, user.id, body));
       await webhookDispatcher?.emit(workspace.id, 'credit_note.created', {
         creditNoteId: creditNote.id,

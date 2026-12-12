@@ -142,6 +142,7 @@ export function getDefaultCurrenciesForWorkspace(baseCurrency = 'NGN') {
 }
 
 export function resolveLineItemsAndTotals(params: {
+  liveTax?: import('@crm-studio/shared').LiveTax;
   items: DocumentLineItemInput[];
   taxRates: TaxRateDto[];
   discountType?: 'none' | 'percent' | 'fixed';
@@ -150,6 +151,61 @@ export function resolveLineItemsAndTotals(params: {
   adjustmentMinor?: number;
   idGenerator: () => string;
 }) {
+  if (params.liveTax) {
+    const { rules, lines } = params.liveTax;
+    const taxBreakdown: import('@crm-studio/shared').TaxBreakdownEntry[] = [];
+    const lineDtos: DocumentLineItemDto[] = lines.map((line, index) => {
+      const { netMinor, vatMinor, grossMinor, treatment, code } = line;
+      const rateBps = treatment === 'zero' || treatment === 'exempt' ? 0 : rules.vatBps;
+      const tax = { name: code, rateBps, isCompound: false, isWithholding: false };
+      const prior = taxBreakdown.find(t => t.name === code);
+      if (prior) prior.amountMinor += vatMinor;
+      else taxBreakdown.push({ ...tax, amountMinor: vatMinor });
+      const description = [
+        treatment,
+        'Rule v' + rules.version,
+        line.withhold && rules.whtBps ? rules.whtCode + ' ' + rules.whtBps / 100 + '% on settlement' : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      return {
+        id: params.idGenerator(),
+        itemType: 'item',
+        catalogItemId: null,
+        sortOrder: index + 1,
+        name: line.name,
+        description,
+        quantity: 1,
+        unit: 'unit',
+        unitPriceMinor: netMinor,
+        discountBps: 0,
+        taxRateIds: [],
+        taxes: [tax],
+        lineSubtotalMinor: netMinor,
+        lineTaxMinor: vatMinor,
+        lineTotalMinor: grossMinor,
+        isOptional: false,
+        isSelected: true,
+        sourceTimeEntryId: null,
+        sourceExpenseId: null,
+      };
+    });
+    const subtotalMinor = lines.reduce((s, l) => s + l.netMinor, 0);
+    const taxTotalMinor = lines.reduce((s, l) => s + l.vatMinor, 0);
+    return {
+      lineDtos,
+      totals: {
+        subtotalMinor,
+        taxTotalMinor,
+        totalMinor: subtotalMinor + taxTotalMinor,
+        discountMinor: 0,
+        adjustmentMinor: 0,
+        taxBreakdown,
+        lineTotalsMinor: lines.map(l => l.netMinor),
+        lineTaxTotalsMinor: lines.map(l => l.vatMinor),
+      },
+    };
+  }
   const taxMap = new Map(params.taxRates.map(t => [t.id, t]));
   const prepared = params.items.map((item, idx) => {
     const isSection = item.itemType === 'section';

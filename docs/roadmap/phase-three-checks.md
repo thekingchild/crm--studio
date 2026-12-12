@@ -134,24 +134,70 @@ The [API test](../../apps/api/src/procurement.test.ts) checks reviewer eligibili
 
 Before rollback, pause purchasing and bill decisions. Preserve a dump and review pending orders and held invoices. Earlier releases cannot enforce purchase links or variance checks.
 
+## FIN08 · Nigeria tax review
+
+**Nigeria (NGN) · 12 December 2026.** Apply migrations 0036 and 0037 with the API, worker and web release. Live posting starts disabled for each workspace. Saving an example creates an immutable review version. Only a separately approved and enabled version can be used to issue an NGN tax invoice.
+
+### Existing billing behavior
+
+- [Billing defaults](../../apps/api/src/services/billing-helpers.ts) include VAT, WHT and a zero rate. Billing settings manage mutable standard, compound and withholding rates. [Document calculations](../../packages/shared/src/money.ts) treat line amounts as exclusive and subtract withholding from tax at invoice time. They also handle discounts and adjustments. A zero rate alone cannot distinguish an exemption.
+- [Billing storage](../../apps/api/src/services/billing-store-drizzle.ts) saves applied line taxes and document breakdowns. [PDFs](../../packages/pdf-templates/src/templates.ts) render breakdowns. [Reporting](../../apps/api/src/services/report-service.ts) uses invoice breakdowns and looks up current tax codes. [Customer statements](../../apps/api/src/services/statement-service.ts) draw on invoices, payments and credits.
+- [Accounting capture](../../packages/db/drizzle/0023_supplementary_posting_integrity.sql) uses aggregate tax for invoices and credit notes. Payment capture records money received. Applying a new payment-time withholding model on top of invoice-time deductions could deduct the same tax twice. The [live posting trigger](../../packages/db/drizzle/0037_conscious_bastion.sql) splits only events backed by the new document snapshots. Existing documents keep their original treatment.
+
+### References and assumptions
+
+The [National Assembly copy of the Nigeria Tax Act 2025](https://nass.gov.ng/documents/download/11249#page=91), effective 1 January 2026, gives the general 7.5% rate and consideration rule in sections 147–148. Sections 185–186 distinguish exempt and zero-rated supplies. Verify classification for the actual transaction. The [Joint Revenue Board’s 2026 guidelines](https://www.jtb.gov.ng/assets/2026-pit-guidelines-TJG3n9-T.pdf#page=4) reference the 2024 withholding regulations. The [Finance Ministry notice of 30 November 2026](https://www.finance.gov.ng/post?slug=FEDERAL+GOVERNMENT+APPROVES) announces revised VAT and withholding provisions for 1 January 2027. Recheck the applicable instruments and dates before live use.
+
+The sample 5% withholding, selected line eligibility, proportional allocation, account numbers and rounding choices are test assumptions. A version's effective date constrains the example invoice date. It never schedules a rate change. Do not enter customer details or infer a supplier's tax status from the examples.
+
+### Review exercise
+
+1. With `accounting:read`, open the tax tab. Enter a sample invoice or inspect the latest saved version. Managers with `accounting:accounts` can save and start another version. The editor uses the existing chart's liability and asset choices. A workspace without a chart uses an in-memory copy of the starter accounts. The review does not initialize a live chart or run the posting queue.
+2. For an exclusive price, multiply the line amount by the VAT rate. For an inclusive price, extract VAT as gross × rate ÷ (1 + rate). Round the VAT portion to kobo per line, either half up or half to even. Keep zero-rated and exempt classifications distinct. The example supports one VAT rate and one withholding rate. Discounts, compound taxes, FX, taxpayer eligibility and multiple payment schedules are outside the review.
+3. Apply a credit proportionally to the original net and VAT on each line, rounded separately. The example applies the credit immediately against receivables. Set payment to zero for a full credit. For a partial payment, allocate the settled share of the outstanding gross amount to eligible net sales. Withholding reduces bank receipts and increases the mapped tax asset. A payment reversal inverts every payment entry using the saved amounts.
+4. Compare the invoice breakdown, customer statement and unposted journal. **Export sample CSV** uses inclusive dates and kobo. Each row is a journal leg. Event totals and closing receivables appear once per event. **Print / Save PDF** uses the complete example, independent of the CSV filter. Version 0 means an unsaved draft.
+
+| Sample                                                                     | Expected result                                                                                                           |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| ₦100,000 exclusive, ₦107,500 inclusive, ₦20,000 zero-rated, ₦10,000 exempt | ₦230,000 net plus ₦15,000 VAT gives ₦245,000 gross                                                                        |
+| Only the first line eligible, payment 50%, WHT 5%                          | ₦122,500 settled as ₦120,000 bank and ₦2,500 withholding, leaving ₦122,500 outstanding                                    |
+| Apply a 20% credit first, then pay 50% and reverse                         | ₦49,000 credit including ₦3,000 VAT. ₦96,000 bank and ₦2,000 withholding reverse exactly. The balance returns to ₦196,000 |
+| 20 kobo exclusive at 7.5% with half up                                     | 2 kobo VAT                                                                                                                |
+
+### Live posting and correction
+
+1. Save the proposed version with dated examples in **Accounting → Tax & withholding**. Review the applicable scope, eligibility, thresholds, exemptions, VAT and withholding bases, rounding, effective date, payment timing, evidence and account mappings. The sample rates are illustrative. Staff choose the applicable treatment and withholding eligibility for each real line. The software does not determine legal eligibility or file or remit tax.
+2. Enter a decision reason and choose **Request approval**. Submitting initializes the NGN chart if necessary and resolves account numbers to IDs. A staff member with `accounting:read` and `finance:approve` who neither authored nor submitted the version must approve it. A manager with `accounting:read` and `workspace:manage` can then enable live posting on that version. Every decision stores the actor, time and reason. A newer draft has no effect on the active rules. Disable before approving a replacement.
+3. Choose **Invoices → NGN tax invoice**. Check the customer, dates, line treatments, gross total, expected bank amount and withholding. Issuing creates an outstanding invoice and queues the journal. Send separately. The issue date must be on or after the rule's effective date. Standard billing retains its existing calculation. Use only one workflow per transaction.
+4. On a withholding invoice, choose **Record Payment** and enter the gross balance being settled. Verify both the bank transfer and the withheld amount before confirming. Use a unique bank reference. For the sample ₦100,000 exclusive service, ₦107,500 clears receivables with ₦102,500 in bank and ₦5,000 in recoverable tax. Partial payments allocate eligible net proportionally and round cumulatively. Online payment, customer proof and lump-sum settlement are unavailable for these invoices.
+5. Open **Payments → View** to record a unique certificate number and date. The payments ledger exports all certificates, including pending and reversed entries, in kobo. The bank receipt, withholding and combined settlement appear on the receipt. Customer statements show separate credits. **Reports → Tax Summary** uses document and payment dates, versioned codes, credit reductions and reversal dates. Payment withholding is a recoverable asset and leaves VAT payable unchanged. Use the accounting tax summary and ledger export for posted periods. Late entries follow the existing first-open-period rule.
+6. Reverse the complete withholding receipt with a reason before recording a corrected settlement. This reverses both legs and retains the certificate history. A manual reversal records a bookkeeping entry only. Issue one proportional tax credit against an outstanding invoice using the original rules, follow any FIN06 approval, then apply it to that invoice under **Credit Notes**. Void an unused credit before replacing it. An invoice without payments, allocations or active tax credits can be voided and reissued. Disabling posting stops new tax invoices and preserves corrections and settlements on existing documents.
+
+### Verification and rollout
+
+The [calculation tests](../../packages/shared/src/tax-review.test.ts) cover classifications, inclusive VAT, rounding, credits, withholding and reversals. [API tests](../../apps/api/src/tax-review.test.ts) cover isolation, independent review, stale requests, duplicate references, partial payments, certificate history, credits and statement and report balances. [Chrome](../../apps/api/qa/browser.mjs) exercises sample review, mobile widths, print and CSV output, independent approval, issue, payment, certificate recording and disabling. [Recovery](../../apps/api/qa/recovery.mjs) tests concurrent saves, portable and dump restore, older archives, journal totals and reversals on a disposable database.
+
+Keep production disabled until the responsible reviewer has validated the dated rules and reconciled worked examples for the actual transactions. For rollback, disable new issues, pause writes, resolve pending postings and retain a verified database dump and file backup. Earlier binaries cannot safely process live documents. Older archives without review or policy tables restore with no active policy.
+
 ## Rollout and limits
 
-Apply additive migrations 0029 through 0035 before serving the updated API. Settlements also require `payments:read`. Review grants for both `accounting:read` and `accounting:reconcile`. Owners have access. Existing custom roles and API keys need explicit grants. The new permission does not authorize journal posting. Imported references can contain sensitive data. Limit backup access accordingly.
+Apply additive migrations 0029 through 0037 before serving the updated API. Settlements also require `payments:read`. Review grants for both `accounting:read` and `accounting:reconcile`. Owners have access. Existing custom roles and API keys need explicit grants. The new permission does not authorize journal posting. Imported references can contain sensitive data. Limit backup access accordingly.
 
-Use non-overlapping periods with up to 10,000 posted bank lines each. Only postings dated within the statement period can be matched. The operating bank uses the accounting base currency. This workflow has no automatic adjustments, cross-period matching, external calls or new background jobs. FIN04 awaits separate provider verification. FIN08 through FIN12 remain outside this batch.
+Use non-overlapping periods with up to 10,000 posted bank lines each. Only postings dated within the statement period can be matched. The operating bank uses the accounting base currency. This workflow has no automatic adjustments, cross-period matching, external calls or new background jobs. FIN04 awaits separate provider verification. FIN08 is limited to sample review. FIN09 through FIN12 remain outside this batch.
 
 Before upgrading, keep a verified workspace archive, its encryption key or migration passphrase, and a database dump. To roll back, stop new reviews and revert the application together. Keep the additive tables and a current dump for review history. An older application may omit the new tables from portable backups. Use the matching pre-upgrade backup for full database rollback only after accounting for subsequent writes.
 
 ## Local verification
 
-On 12 December 2026, workspace typechecking, tests, lint, the production build and formatting passed. All ten [bank statement tests](../../apps/api/src/bank-statements.test.ts), thirteen [settlement tests](../../apps/api/src/settlements.test.ts) and five planner tests passed. The latest disposable PostgreSQL run applied 36 migrations. The browser and PostgreSQL checks used synthetic data. The database drill removed its fixtures. No production migrations, external bank connections, deployment or hosted CI were run.
+On 12 December 2026, workspace typechecking, tests, lint, the production build and formatting passed. All ten [bank statement tests](../../apps/api/src/bank-statements.test.ts), thirteen [settlement tests](../../apps/api/src/settlements.test.ts) and five planner tests passed. The latest disposable PostgreSQL run applied 37 migrations. The browser and PostgreSQL checks used synthetic data. The database drill removed its fixtures. No production migrations, external bank connections, deployment or hosted CI were run.
 
 ## Reproduce locally
 
 Run the [repository checks](README.md#implementation-and-release-checks) and the following with the [QA prerequisites](phase-one-checks.md) installed. Only the drill applies migrations to disposable databases.
 
 ```sh
-pnpm --filter @crm-studio/api exec vitest run src/bank-statements.test.ts src/settlements.test.ts src/expense-approvals.test.ts src/finance-approvals.test.ts src/procurement.test.ts src/payments.test.ts src/mcp.test.ts
+pnpm --filter @crm-studio/api exec vitest run src/bank-statements.test.ts src/settlements.test.ts src/expense-approvals.test.ts src/finance-approvals.test.ts src/procurement.test.ts src/tax-review.test.ts src/payments.test.ts src/mcp.test.ts
+pnpm --filter @crm-studio/shared exec vitest run src/tax-review.test.ts
 CHROME_CHANNEL=chrome node apps/api/qa/browser.mjs
 node apps/api/qa/recovery.mjs
 ```

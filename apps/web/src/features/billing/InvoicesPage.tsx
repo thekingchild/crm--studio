@@ -1,3 +1,4 @@
+import { TaxInvoiceButton, TaxDocument } from './LiveTaxInvoice.js';
 import {
   AlertTriangle,
   Ban,
@@ -106,6 +107,7 @@ export function InvoicesPage({
   const [invSort, setInvSort] = useState('issueDate:desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
+  const [creditSource, setCreditSource] = useState<InvoiceDto | null>(null);
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(initialInvoiceId ?? null);
   const [previewDoc, setPreviewDoc] = useState<{ title: string; htmlUrl: string; pdfUrl: string; filename: string } | null>(null);
   const [editingInvoice, setEditingInvoice] = useState<InvoiceDto | null>(null);
@@ -698,6 +700,7 @@ export function InvoicesPage({
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => mut.checkOverdue.mutate()}>
                 <AlertTriangle size={13} /> Check Overdue
               </button>
+              <TaxInvoiceButton open={setSelectedInvoiceId} />
               <button
                 type="button"
                 className="btn btn-primary"
@@ -1126,7 +1129,7 @@ export function InvoicesPage({
                                 <Send size={12} /> Send
                               </button>
                             )}
-                            {can('invoices:write') && inv.status !== 'void' && inv.status !== 'paid' && (
+                            {!inv.liveTax && can('invoices:write') && inv.status !== 'void' && inv.status !== 'paid' && (
                               <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditInvoice(inv)}>
                                 <Pencil size={12} /> Edit
                               </button>
@@ -1396,7 +1399,7 @@ export function InvoicesPage({
                             <a href={`/p/credit-note/${cn.publicToken}`} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
                               <Eye size={12} /> View
                             </a>
-                            {cn.creditsAppliedMinor === 0 && cn.refundedMinor === 0 && cn.status !== 'void' && cn.status !== 'closed' && (
+                            {!cn.liveTax && cn.creditsAppliedMinor === 0 && cn.refundedMinor === 0 && cn.status !== 'void' && cn.status !== 'closed' && (
                               <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditCreditNoteModal(cn)}>
                                 <Pencil size={12} /> Edit
                               </button>
@@ -1449,7 +1452,12 @@ export function InvoicesPage({
                                   className="btn btn-primary btn-sm"
                                   onClick={() => {
                                     const openInv = allInvoices.find(
-                                      i => i.customerId === cn.customerId && i.currency === cn.currency && i.balanceDueMinor > 0 && i.status !== 'void',
+                                      i =>
+                                        (!cn.liveTax || i.id === cn.sourceInvoiceId) &&
+                                        i.customerId === cn.customerId &&
+                                        i.currency === cn.currency &&
+                                        i.balanceDueMinor > 0 &&
+                                        i.status !== 'void',
                                     );
                                     setAllocInvoiceId(openInv?.id ?? '');
                                     setAllocAmountMajor(String((Math.min(cn.remainingMinor, openInv?.balanceDueMinor ?? cn.remainingMinor) / 100).toFixed(2)));
@@ -1458,17 +1466,19 @@ export function InvoicesPage({
                                 >
                                   Apply to Invoice
                                 </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary btn-sm"
-                                  onClick={() => {
-                                    setRefundAmountMajor(String((cn.remainingMinor / 100).toFixed(2)));
-                                    setRefundRef('');
-                                    setRefundModalCredit(cn);
-                                  }}
-                                >
-                                  Refund
-                                </button>
+                                {!cn.liveTax && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => {
+                                      setRefundAmountMajor(String((cn.remainingMinor / 100).toFixed(2)));
+                                      setRefundRef('');
+                                      setRefundModalCredit(cn);
+                                    }}
+                                  >
+                                    Refund
+                                  </button>
+                                )}
                               </>
                             )}
                           </div>
@@ -1575,11 +1585,14 @@ export function InvoicesPage({
                   <Download size={13} /> Download PDF
                 </a>
                 <span className="sp" />
-                {can('invoices:write') && detailQuery.data.invoice.status !== 'void' && detailQuery.data.invoice.status !== 'paid' && (
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditInvoice(detailQuery.data!.invoice)}>
-                    <Pencil size={13} /> Edit
-                  </button>
-                )}
+                {!detailQuery.data.invoice.liveTax &&
+                  can('invoices:write') &&
+                  detailQuery.data.invoice.status !== 'void' &&
+                  detailQuery.data.invoice.status !== 'paid' && (
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditInvoice(detailQuery.data!.invoice)}>
+                      <Pencil size={13} /> Edit
+                    </button>
+                  )}
                 {can('invoices:send') && detailQuery.data.invoice.status !== 'void' && detailQuery.data.invoice.status !== 'paid' && (
                   <button
                     type="button"
@@ -1601,15 +1614,27 @@ export function InvoicesPage({
                     <Send size={13} /> Send
                   </button>
                 )}
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => mut.duplicateInvoice.mutate(detailQuery.data!.invoice.id)}>
-                  Duplicate
-                </button>
+                {!detailQuery.data.invoice.liveTax && (
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => mut.duplicateInvoice.mutate(detailQuery.data!.invoice.id)}>
+                    Duplicate
+                  </button>
+                )}
                 {detailQuery.data.invoice.status !== 'void' && detailQuery.data.invoice.balanceDueMinor > 0 && (
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => setManualPaymentInvoiceId(detailQuery.data!.invoice.id)}>
                     <CreditCard size={13} /> Record Payment
                   </button>
                 )}
-                {detailQuery.data.invoice.status !== 'void' && (
+                {detailQuery.data.invoice.liveTax && (
+                  <>
+                    <span className="badge green">Tax v{detailQuery.data.invoice.liveTax.rules.version}</span>
+                    {can('credit_notes:write') && detailQuery.data.invoice.balanceDueMinor > 0 && (
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => setCreditSource(detailQuery.data!.invoice)}>
+                        Issue tax credit
+                      </button>
+                    )}
+                  </>
+                )}
+                {!detailQuery.data.invoice.liveTax && detailQuery.data.invoice.status !== 'void' && (
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
@@ -1876,6 +1901,7 @@ export function InvoicesPage({
         </div>
       )}
 
+      {creditSource?.liveTax && <TaxDocument source={creditSource} rules={creditSource.liveTax.rules} close={() => setCreditSource(null)} />}
       {/* New / Edit Invoice Modal (Split-Screen Live Preview) */}
       {showNewInvoice && (
         <div className="modal-wrap">
@@ -2558,6 +2584,7 @@ export function InvoicesPage({
                   options={allInvoices
                     .filter(
                       (i: InvoiceDto) =>
+                        (!applyModalCredit.liveTax || i.id === applyModalCredit.sourceInvoiceId) &&
                         i.customerId === applyModalCredit.customerId &&
                         i.currency === applyModalCredit.currency &&
                         i.balanceDueMinor > 0 &&

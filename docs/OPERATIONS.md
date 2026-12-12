@@ -224,6 +224,14 @@ For an existing workspace, choose a cutover date and reconcile the receivables, 
 
 To track an approved supplier invoice as payable, select **Vendor bill (pay later)** when recording the expense and enter the supplier and due date. Record actual payments on the bill as they occur. Payables aging uses outstanding bills and their recorded partial payments. Receivables aging reports the current invoice balances.
 
+### Nigeria tax review
+
+Apply migrations 0036 and 0037 before updating the API, worker and web app. In **Accounting → Tax & withholding**, follow the [review, activation and correction procedure](roadmap/phase-three-checks.md#live-posting-and-correction). Each workspace starts with live posting disabled. Saving examples and approving a version each leave posting disabled until a manager enables it. Keep sample data separate from customer records.
+
+`GET /api/v1/accounting/tax-reviews` requires `accounting:read`. Omit `version` to get the latest example or supply a positive version number. Saving with `POST` also requires `accounting:accounts`. Send a UUID `requestId`, the current `baseVersion` (initially 0) and the [review input](../packages/shared/src/tax-review.ts) in `input`. Use integer kobo and basis points. Retry identical submissions with the same ID. For a conflict, reload the latest version and compare the inputs. Every save appends a snapshot of rules, mappings, inputs and computed results.
+
+Staff use `POST /api/v1/accounting/tax-reviews/control` with a revision, version, action and reason. The [live tax schemas](../packages/shared/src/live-tax.ts) define the command bodies. Read `/api/v1/billing/tax-rules` before issuing via `POST /api/v1/billing/tax-invoices`. Use `POST /api/v1/billing/tax-credits` for a proportional adjustment. For withholding, `POST /api/v1/payments/manual` uses the net bank amount in `amountMinor` and the deduction in `withheldMinor`. The server verifies the sum against the invoice. Record evidence at `POST /api/v1/payments/:id/certificate`. Disabling stops new issues and leaves existing obligations in place.
+
 ### Procurement and supplier balances
 
 Apply migration 0035 before updating the API and web app. Review expense permissions and approval bands with the workspace manager. Check historical vendor names before creating supplier profiles. See the [procurement guide](roadmap/phase-three-checks.md#fin07--procurement-and-supplier-history) for grants, matching rules and rollback.

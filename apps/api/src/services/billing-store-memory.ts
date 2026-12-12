@@ -69,6 +69,54 @@ import {
 type Scoped<T> = T & { workspaceId: string };
 
 export class MemoryBillingStore implements BillingStore {
+  taxLedger?: import('./accounting-store.js').MemoryAccountingStore;
+  private async taxEvent(ws: string, sourceType: string, sourceId: string, voucher: string, postingDate: string, legs: [string, number][]) {
+    if (!this.taxLedger) return;
+    const id = randomUUID();
+    await this.taxLedger.change(ws, state => {
+      state.events.set(id, {
+        id,
+        workspaceId: ws,
+        sourceId,
+        sourceType,
+        voucher,
+        postingDate,
+        currency: 'NGN',
+        exchangeRateMicros: null,
+        effects: legs.map(([account, amount]) => ({ account, amount: String(amount) })),
+        createdAt: new Date().toISOString(),
+        processedAt: null,
+        effectivePostingDate: null,
+        error: null,
+      });
+    });
+  }
+  private async recordTaxDocument(doc: Scoped<InvoiceDto | CreditNoteDto>, sign: number) {
+    if (!doc.liveTax) return;
+    const invoice = 'invoiceNumber' in doc;
+    const total = sign * doc.totalMinor,
+      tax = sign * doc.taxTotalMinor,
+      account = 'tax:' + doc.liveTax.rules.vatAccountId;
+    await this.taxEvent(
+      doc.workspaceId,
+      invoice ? 'invoice' : 'credit_note',
+      doc.id,
+      invoice ? doc.invoiceNumber : doc.creditNoteNumber,
+      sign === 1 ? doc.issueDate : todayIso(),
+      invoice
+        ? [
+            ['receivable', total],
+            ['revenue', tax - total],
+            [account, -tax],
+            ['tax:' + doc.liveTax.rules.whtAccountId, 0],
+          ]
+        : [
+            ['return', total - tax],
+            [account, tax],
+            ['customerCredit', -total],
+          ],
+    );
+  }
   private numbering = new Map<string, Scoped<Omit<DocumentNumberingConfigDto, 'preview'>>>();
   private issuedNumbers = new Map<string, Set<string>>();
   private branding = new Map<string, BillingBrandingDto>();
@@ -586,6 +634,7 @@ export class MemoryBillingStore implements BillingStore {
     }
 
     const { lineDtos, totals } = resolveLineItemsAndTotals({
+      liveTax: input.liveTax,
       items: combinedItems,
       taxRates: taxes,
       discountType: input.discountType,
@@ -641,6 +690,7 @@ export class MemoryBillingStore implements BillingStore {
       creditsAppliedMinor: 0,
       balanceDueMinor: totals.totalMinor,
       taxBreakdown: totals.taxBreakdown,
+      liveTax: input.liveTax,
       paymentSchedule: (input.paymentSchedule ?? []).map(s => ({ ...s, id: s.id || randomUUID(), status: s.status ?? 'pending' })),
       notes: input.notes ?? '',
       terms: input.terms ?? branding.defaultInvoiceTerms,
@@ -662,7 +712,10 @@ export class MemoryBillingStore implements BillingStore {
       updatedAt: now,
     };
 
+    if (input.liveTax && this.invoicesList.some(r => r.workspaceId === workspaceId && r.liveTax?.requestId === input.liveTax!.requestId))
+      throw new BillingError(409, 'TAX_DUPLICATE', 'This tax document is already recorded');
     this.invoicesList.unshift(inv);
+    await this.recordTaxDocument(inv, 1);
     const { workspaceId: _w, ...dto } = inv;
     return dto;
   }
@@ -670,6 +723,7 @@ export class MemoryBillingStore implements BillingStore {
   async updateInvoice(workspaceId: string, invoiceId: string, patch: UpdateInvoiceInput, actorId?: string): Promise<InvoiceDto | null> {
     const found = this.invoicesList.find(i => i.id === invoiceId && i.workspaceId === workspaceId);
     if (!found) return null;
+    if (found.liveTax) throw new BillingError(409, 'TAX_DOCUMENT_FIXED', 'Posted tax documents are immutable. Use a credit or void and reissue.');
     if (found.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Voided invoices cannot be edited');
 
     const version = found.pdfVersion;
@@ -791,10 +845,14 @@ export class MemoryBillingStore implements BillingStore {
   async voidInvoice(workspaceId: string, invoiceId: string, _actorId: string | null): Promise<InvoiceDto | null> {
     const found = this.invoicesList.find(i => i.id === invoiceId && i.workspaceId === workspaceId);
     if (!found) return null;
+    if (found.liveTax && found.status === 'void') return found;
+    if (found.liveTax && this.creditNotesList.some(c => c.workspaceId === workspaceId && c.liveTax && c.sourceInvoiceId === invoiceId && c.status !== 'void'))
+      throw new BillingError(409, 'TAX_CREDIT_EXISTS', 'Resolve the associated tax credit first.');
     if (found.amountPaidMinor > 0 || found.creditsAppliedMinor > 0) {
       throw new BillingError(400, 'INVOICE_HAS_PAYMENTS', 'Cannot void an invoice with recorded payments or credit allocations');
     }
     const now = new Date().toISOString();
+    if (found.liveTax && found.status !== 'void') await this.recordTaxDocument(found, -1);
     found.status = 'void';
     found.balanceDueMinor = 0;
     found.voidedAt = now;
@@ -807,6 +865,7 @@ export class MemoryBillingStore implements BillingStore {
   async duplicateInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null> {
     const src = await this.getInvoice(workspaceId, invoiceId);
     if (!src) return null;
+    if (src.liveTax) throw new BillingError(409, 'TAX_DOCUMENT_FIXED', 'Posted tax documents are immutable. Use a credit or void and reissue.');
     return this.createInvoice(workspaceId, actorId, {
       customerId: src.customerId,
       projectId: src.projectId,
@@ -1579,6 +1638,7 @@ export class MemoryBillingStore implements BillingStore {
     const issueDate = input.issueDate || todayIso();
 
     const { lineDtos, totals } = resolveLineItemsAndTotals({
+      liveTax: input.liveTax,
       items: input.items,
       taxRates: taxes,
       discountType: input.discountType,
@@ -1633,6 +1693,7 @@ export class MemoryBillingStore implements BillingStore {
       refundedMinor: 0,
       remainingMinor: totals.totalMinor,
       taxBreakdown: totals.taxBreakdown,
+      liveTax: input.liveTax,
       reason: input.reason ?? '',
       notes: input.notes ?? '',
       terms: input.terms ?? branding.defaultCreditNoteTerms,
@@ -1647,13 +1708,24 @@ export class MemoryBillingStore implements BillingStore {
       updatedAt: now,
     };
 
+    if (
+      input.liveTax &&
+      this.creditNotesList.some(
+        r =>
+          r.workspaceId === workspaceId &&
+          (r.liveTax?.requestId === input.liveTax!.requestId || (r.status !== 'void' && r.liveTax && r.sourceInvoiceId === input.sourceInvoiceId)),
+      )
+    )
+      throw new BillingError(409, 'TAX_DUPLICATE', 'This tax document is already recorded');
     this.creditNotesList.unshift(cn);
+    await this.recordTaxDocument(cn, 1);
     return this.attachCreditNoteRelations(cn, customer.companyName);
   }
 
   async updateCreditNote(workspaceId: string, creditNoteId: string, _actorId: string | null, input: UpdateCreditNoteInput): Promise<CreditNoteDto | null> {
     const cn = this.creditNotesList.find(c => c.id === creditNoteId && c.workspaceId === workspaceId);
     if (!cn) return null;
+    if (cn.liveTax) throw new BillingError(409, 'TAX_DOCUMENT_FIXED', 'Posted tax documents are immutable. Use a credit or void and reissue.');
     if (cn.fundingAccount) throw new BillingError(409, 'FUNDED_CREDIT_FIXED', 'A credit funded by a payment can only be allocated or refunded.');
     if (cn.creditsAppliedMinor > 0 || cn.refundedMinor > 0 || cn.status === 'void' || cn.status === 'closed') {
       throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot edit a credit note that is void, closed, or already has allocations/refunds');
@@ -1737,10 +1809,12 @@ export class MemoryBillingStore implements BillingStore {
   async voidCreditNote(workspaceId: string, creditNoteId: string, _actorId: string | null): Promise<CreditNoteDto | null> {
     const found = this.creditNotesList.find(c => c.id === creditNoteId && c.workspaceId === workspaceId);
     if (!found) return null;
+    if (found.liveTax && found.status === 'void') return found;
     if (found.fundingAccount) throw new BillingError(409, 'FUNDED_CREDIT_FIXED', 'A credit funded by a payment can only be allocated or refunded.');
     if (found.creditsAppliedMinor > 0 || found.refundedMinor > 0) {
       throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot void a credit note that has allocations or refunds');
     }
+    if (found.liveTax && found.status !== 'void') await this.recordTaxDocument(found, -1);
     found.status = 'void';
     found.remainingMinor = 0;
     found.pdfVersion += 1;
@@ -1759,6 +1833,7 @@ export class MemoryBillingStore implements BillingStore {
     const inv = this.invoicesList.find(i => i.id === input.invoiceId && i.workspaceId === workspaceId);
     if (!inv) throw new BillingError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
 
+    if (cn.liveTax && cn.sourceInvoiceId !== inv.id) throw new BillingError(409, 'TAX_CREDIT_SOURCE', 'Apply this tax credit to its original invoice.');
     if (cn.status === 'void' || cn.status === 'closed' || (!input.historicalImport && cn.status === 'draft')) {
       throw new BillingError(400, 'CREDIT_NOTE_UNAVAILABLE', 'Credit note has no available credit');
     }
@@ -1812,6 +1887,11 @@ export class MemoryBillingStore implements BillingStore {
     inv.pdfVersion += 1;
     inv.updatedAt = now;
 
+    if (inv.liveTax || cn.liveTax)
+      await this.taxEvent(workspaceId, 'credit_note', cn.id, cn.creditNoteNumber, todayIso(), [
+        ['customerCredit', input.amountMinor],
+        ['receivable', -input.amountMinor],
+      ]);
     const { workspaceId: _aw, ...allocDto } = alloc;
     const { workspaceId: _iw, ...invDto } = inv;
     return {
@@ -1829,6 +1909,7 @@ export class MemoryBillingStore implements BillingStore {
   ): Promise<{ creditNote: CreditNoteDto; refund: CreditRefundDto }> {
     const cn = this.creditNotesList.find(c => c.id === creditNoteId && c.workspaceId === workspaceId);
     if (!cn) throw new BillingError(404, 'CREDIT_NOTE_NOT_FOUND', 'Credit note not found');
+    if (cn.liveTax) throw new BillingError(409, 'TAX_CREDIT_SOURCE', 'Apply this tax credit to its original invoice.');
     if (cn.status === 'void' || cn.status === 'closed' || cn.status === 'draft') {
       throw new BillingError(400, 'CREDIT_NOTE_UNAVAILABLE', 'Credit note cannot be refunded');
     }
@@ -2322,6 +2403,15 @@ export class MemoryBillingStore implements BillingStore {
     found.pdfVersion += 1;
     found.updatedAt = now;
 
+    if (found.liveTax && opts?.metadata?.paymentId) {
+      const m = opts.metadata;
+      const deduction = Math.sign(deltaAmountPaidMinor) * Number(m.withheldMinor ?? 0);
+      await this.taxEvent(workspaceId, 'payment', String(m.paymentId), String(m.reference), String(m.paymentDate), [
+        [String(m.cashAccount), deltaAmountPaidMinor - deduction],
+        ['tax:' + found.liveTax.rules.whtAccountId, deduction],
+        ['receivable', -deltaAmountPaidMinor],
+      ]);
+    }
     const { workspaceId: _w, ...dto } = found;
     return dto;
   }

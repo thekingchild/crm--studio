@@ -1,11 +1,12 @@
 {
-  "include": ["FIN01", "FIN02", "FIN03", "FIN04", "FIN05", "FIN06", "FIN07"],
+  "include": ["FIN01", "FIN02", "FIN03", "FIN04", "FIN05", "FIN06", "FIN07", "FIN08"],
   "defer": {
     "BAK04": "Revisit if owners need to manage S3 credentials without deployment access.",
     "BAK06": "Select when a dedicated hosted test bucket is available.",
     "PAY01": "Select when an eligible sandbox refund can be exercised."
   },
   "blocked": {
+    "FIN08": "phase-three-checks.md · Controlled NGN live posting implemented. Production activation awaits dated business rules and reviewer sign-off on real worked examples.",
     "FIN04": "phase-three-checks.md · Native response imports, published examples and offline checks passed. Run check-settlement.mjs on redacted Paystack and Flutterwave sandbox captures and verify dashboard net and fee fields separately."
   },
   "done": {

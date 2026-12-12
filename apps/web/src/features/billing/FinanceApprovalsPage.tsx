@@ -37,7 +37,7 @@ function RequestCard({ r, data, inbox }: { r: Entry; data: WorkspaceBootstrapPay
         if (
           !cmd ||
           !['PATCH', 'POST'].includes(cmd.method) ||
-          !/^\/api\/v1\/(?:(?:invoices|estimates|proposals|credit-notes)(?:\/[\da-f-]{36})?|(?:payments|credit-notes)\/[\da-f-]{36}\/refund|payments\/lump-sum)$/i.test(
+          !/^\/api\/v1\/(?:(?:invoices|estimates|proposals|credit-notes)(?:\/[\da-f-]{36})?|(?:payments|credit-notes)\/[\da-f-]{36}\/refund|payments\/lump-sum|billing\/tax-credits)$/i.test(
             cmd.path,
           )
         )

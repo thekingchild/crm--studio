@@ -1048,6 +1048,7 @@ export function renderBillingDocumentHtml(input: PdfDocumentRenderInput): string
 }
 
 export interface PdfPaymentReceiptRenderInput {
+  withheldMinor?: number;
   templateKey: PdfTemplateKey;
   paperSize?: PaperSize;
   receiptNumber: string;
@@ -1194,6 +1195,7 @@ export function renderPaymentReceiptHtml(input: PdfPaymentReceiptRenderInput): s
         }
       </div>
       <div class="totals">
+        ${input.withheldMinor ? `<div class="tot-row"><span>Withheld at source</span><span>${escapeHtml(formatMoney(input.withheldMinor, input.currency))}</span></div><div class="tot-row"><span>Invoice settlement before reversals</span><span>${escapeHtml(formatMoney(input.amountMinor + input.withheldMinor, input.currency))}</span></div>` : ''}
         <div class="tot-row grand"><span>Amount Paid</span><span class="num">${escapeHtml(formatMoney(input.amountMinor, input.currency))}</span></div>
         ${
           (input.refundedMinor ?? 0) > 0

@@ -431,6 +431,17 @@ export class MemoryPaymentRepository implements PaymentRepository {
   }
 
   async updateRefundState(workspaceId: string, expected: StoredPayment, patch: UpdateStoredPaymentInput) {
+    const number = (patch.metadata?.withholding as import('@crm-studio/shared').WithholdingReceipt | undefined)?.certificate?.number;
+    if (
+      number &&
+      this.paymentsList.some(
+        p =>
+          p.workspaceId === workspaceId &&
+          p.id !== expected.id &&
+          (p.metadata.withholding as import('@crm-studio/shared').WithholdingReceipt | undefined)?.certificate?.number.toLowerCase() === number.toLowerCase(),
+      )
+    )
+      return null;
     const current = this.paymentsList.find(row => row.workspaceId === workspaceId && row.id === expected.id);
     if (
       !current ||
@@ -931,7 +942,10 @@ export class DrizzlePaymentRepository implements PaymentRepository {
       const wasUnapplied = oldPayment.metadataJson.unappliedCapture === true;
       const previousPaid = financiallySettled(oldPayment.status) && !wasUnapplied ? oldPayment.amountMinor - oldPayment.refundedMinor : 0;
       const newPaid = financiallySettled(patch.status ?? oldPayment.status) && !wasUnapplied ? oldPayment.amountMinor - nextRefund : 0;
-      const delta = newPaid - previousPaid;
+      const wht = oldPayment.metadataJson.withholding as import('@crm-studio/shared').WithholdingReceipt | undefined;
+      if (wht && newPaid > previousPaid && (wht.paidBefore !== invoice.amountPaidMinor || wht.creditBefore !== invoice.creditsAppliedMinor))
+        throw new PaymentMutationConflictError('Tax invoice changed. Refresh before recording payment.');
+      const delta = newPaid - previousPaid + Math.sign(newPaid - previousPaid) * (wht?.withheldMinor ?? 0);
       const closed = ['draft', 'void', 'cancelled'].includes(invoice.status) || invoice.currency !== oldPayment.currency;
       const excess = delta > 0 && delta > invoice.balanceDueMinor;
       if (wasUnapplied || (activity?.verifiedCapture && patch.status === 'succeeded' && patch.providerTransactionId && (closed || excess))) {

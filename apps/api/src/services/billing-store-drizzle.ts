@@ -1,3 +1,4 @@
+import { taxPolicies } from '@crm-studio/db';
 import { DrizzleFinanceStore, type FinanceStore } from '@crm-studio/db';
 import { governedDiscount, authorizeDocument, checkPublicPricing, checkOccurrence, PendingOccurrence } from './finance-approvals.js';
 import { billableExpensePrice } from './billing-helpers.js';
@@ -940,13 +941,19 @@ export class DrizzleBillingStore implements BillingStore {
       amountPaidMinor: r.amountPaidMinor,
       creditsAppliedMinor: r.creditsAppliedMinor,
       balanceDueMinor: r.balanceDueMinor,
+      liveTax: r.liveTax,
       taxBreakdown: r.taxBreakdownJson,
       paymentSchedule: r.paymentScheduleJson,
       notes: r.notes,
       terms: r.terms,
       internalNotes: r.internalNotes,
       templateKey: r.templateKey as PdfTemplateKey,
-      allowedPaymentMethods: r.allowedPaymentMethodsJson?.length ? r.allowedPaymentMethodsJson : ['paystack', 'flutterwave', 'offline'],
+      allowedPaymentMethods:
+        r.liveTax?.eligibleMinor && r.liveTax.rules.whtBps
+          ? []
+          : r.allowedPaymentMethodsJson?.length
+            ? r.allowedPaymentMethodsJson
+            : ['paystack', 'flutterwave', 'offline'],
       sourceEstimateId: r.sourceEstimateId,
       recurringScheduleId: r.recurringScheduleId,
       sentAt: r.sentAt?.toISOString() ?? null,
@@ -1078,6 +1085,7 @@ export class DrizzleBillingStore implements BillingStore {
     }
 
     const { lineDtos, totals } = resolveLineItemsAndTotals({
+      liveTax: input.liveTax,
       items: combinedItems,
       taxRates: taxes,
       discountType: input.discountType,
@@ -1108,6 +1116,11 @@ export class DrizzleBillingStore implements BillingStore {
 
     const status = input.status === 'sent' ? 'sent' : 'draft';
     const row = await this.db.transaction(async tx => {
+      if (input.liveTax) {
+        const [config] = await tx.select().from(taxPolicies).where(eq(taxPolicies.workspaceId, workspaceId)).for('share');
+        if (!config?.policy.enabled || config.policy.approved?.version !== input.liveTax.rules.version)
+          throw new BillingError(409, 'RULE_CHANGED', 'Refresh the approved tax version');
+      }
       const [inserted] = await tx
         .insert(invoices)
         .values({
@@ -1134,6 +1147,7 @@ export class DrizzleBillingStore implements BillingStore {
           creditsAppliedMinor: 0,
           balanceDueMinor: totals.totalMinor,
           taxBreakdownJson: totals.taxBreakdown,
+          liveTax: input.liveTax,
           paymentScheduleJson: (input.paymentSchedule ?? []).map(s => ({ ...s, id: s.id || randomUUID(), status: s.status ?? 'pending' })),
           notes: input.notes ?? '',
           terms: input.terms ?? branding.defaultInvoiceTerms,
@@ -1235,6 +1249,7 @@ export class DrizzleBillingStore implements BillingStore {
   async updateInvoice(workspaceId: string, invoiceId: string, patch: UpdateInvoiceInput, actorId?: string): Promise<InvoiceDto | null> {
     const existing = await this.getInvoice(workspaceId, invoiceId);
     if (!existing) return null;
+    if (existing.liveTax) throw new BillingError(409, 'TAX_DOCUMENT_FIXED', 'Posted tax documents are immutable. Use a credit or void and reissue.');
     if (existing.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Voided invoices cannot be edited');
 
     const taxes = await this.listTaxRates(workspaceId);
@@ -1376,6 +1391,7 @@ export class DrizzleBillingStore implements BillingStore {
   async voidInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null> {
     const existing = await this.getInvoice(workspaceId, invoiceId);
     if (!existing) return null;
+    if (existing.liveTax && existing.status === 'void') return existing;
     if (existing.amountPaidMinor > 0 || existing.creditsAppliedMinor > 0) {
       throw new BillingError(400, 'INVOICE_HAS_PAYMENTS', 'Cannot void an invoice with payments or credits applied');
     }
@@ -1386,6 +1402,20 @@ export class DrizzleBillingStore implements BillingStore {
         .where(this.invoiceWriteVersion(workspaceId, existing))
         .returning();
       if (!updated) throw new BillingError(409, 'INVOICE_CHANGED', 'Invoice changed during this operation. Refresh it and retry.');
+      if (existing.liveTax) {
+        const [credit] = await tx
+          .select({ id: creditNotes.id })
+          .from(creditNotes)
+          .where(
+            and(
+              eq(creditNotes.workspaceId, workspaceId),
+              eq(creditNotes.sourceInvoiceId, invoiceId),
+              sql`${creditNotes.liveTax} IS NOT NULL AND ${creditNotes.status} <> 'void'`,
+            ),
+          )
+          .limit(1);
+        if (credit) throw new BillingError(409, 'TAX_CREDIT_EXISTS', 'Resolve the associated tax credit first.');
+      }
       await tx.insert(activityLogs).values({
         workspaceId,
         actorId,
@@ -1402,6 +1432,7 @@ export class DrizzleBillingStore implements BillingStore {
   async duplicateInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null> {
     const src = await this.getInvoice(workspaceId, invoiceId);
     if (!src) return null;
+    if (src.liveTax) throw new BillingError(409, 'TAX_DOCUMENT_FIXED', 'Posted tax documents are immutable. Use a credit or void and reissue.');
     return this.createInvoice(workspaceId, actorId, {
       customerId: src.customerId,
       projectId: src.projectId,
@@ -2395,6 +2426,7 @@ export class DrizzleBillingStore implements BillingStore {
       customerId: r.customerId,
       customerName: nameMap.get(r.customerId),
       sourceInvoiceId: r.sourceInvoiceId,
+      liveTax: r.liveTax,
       creditNoteNumber: r.creditNoteNumber,
       fundingAccount: r.fundingAccount,
       publicToken: r.publicToken,
@@ -2482,6 +2514,7 @@ export class DrizzleBillingStore implements BillingStore {
     const issueDate = input.issueDate || todayIso();
 
     const { lineDtos, totals } = resolveLineItemsAndTotals({
+      liveTax: input.liveTax,
       items: input.items,
       taxRates: taxes,
       discountType: input.discountType,
@@ -2510,42 +2543,55 @@ export class DrizzleBillingStore implements BillingStore {
         date: new Date(`${issueDate}T00:00:00Z`),
       }));
 
-    const [row] = await this.db
-      .insert(creditNotes)
-      .values({
-        workspaceId,
-        customerId: customer.id,
-        sourceInvoiceId: input.sourceInvoiceId ?? null,
-        fundingAccount: input.fundingAccount,
-        creditNoteNumber,
-        publicToken: generateOpaqueToken(24),
-        status: input.status ?? 'open',
-        issueDate,
-        currency,
-        exchangeRateMicros,
-        subtotalMinor: totals.subtotalMinor,
-        discountType: input.discountType ?? 'none',
-        discountValue: input.discountValue ?? 0,
-        discountTiming: input.discountTiming ?? 'before_tax',
-        discountMinor: totals.discountMinor,
-        taxTotalMinor: totals.taxTotalMinor,
-        adjustmentMinor: totals.adjustmentMinor,
-        totalMinor: totals.totalMinor,
-        creditsAppliedMinor: 0,
-        refundedMinor: 0,
-        remainingMinor: totals.totalMinor,
-        taxBreakdownJson: totals.taxBreakdown,
-        reason: input.reason ?? '',
-        notes: input.notes ?? '',
-        terms: input.terms ?? branding.defaultCreditNoteTerms,
-        templateKey: input.templateKey ?? branding.defaultTemplate,
-        legacyPerfexId: input.legacyPerfexId ?? null,
-        createdById: actorId,
-      })
-      .returning();
+    const row = await this.db.transaction(async tx => {
+      if (input.liveTax) {
+        const [original] = await tx
+          .select()
+          .from(invoices)
+          .where(and(eq(invoices.workspaceId, workspaceId), eq(invoices.id, input.sourceInvoiceId!)))
+          .for('update');
+        if (!original?.liveTax || original.status === 'void' || original.balanceDueMinor < totals.totalMinor)
+          throw new BillingError(409, 'SOURCE_CHANGED', 'Check the invoice balance before issuing a credit');
+      }
+      const [row] = await tx
+        .insert(creditNotes)
+        .values({
+          workspaceId,
+          customerId: customer.id,
+          sourceInvoiceId: input.sourceInvoiceId ?? null,
+          fundingAccount: input.fundingAccount,
+          creditNoteNumber,
+          publicToken: generateOpaqueToken(24),
+          status: input.status ?? 'open',
+          issueDate,
+          currency,
+          exchangeRateMicros,
+          subtotalMinor: totals.subtotalMinor,
+          discountType: input.discountType ?? 'none',
+          discountValue: input.discountValue ?? 0,
+          discountTiming: input.discountTiming ?? 'before_tax',
+          discountMinor: totals.discountMinor,
+          taxTotalMinor: totals.taxTotalMinor,
+          adjustmentMinor: totals.adjustmentMinor,
+          totalMinor: totals.totalMinor,
+          creditsAppliedMinor: 0,
+          refundedMinor: 0,
+          remainingMinor: totals.totalMinor,
+          taxBreakdownJson: totals.taxBreakdown,
+          liveTax: input.liveTax,
+          reason: input.reason ?? '',
+          notes: input.notes ?? '',
+          terms: input.terms ?? branding.defaultCreditNoteTerms,
+          templateKey: input.templateKey ?? branding.defaultTemplate,
+          legacyPerfexId: input.legacyPerfexId ?? null,
+          createdById: actorId,
+        })
+        .returning();
 
-    if (!row) throw new BillingError(500, 'CREDIT_NOTE_CREATE_FAILED', 'Failed to create credit note');
-    await this.replaceLineItems(workspaceId, 'credit_note', row.id, lineDtos);
+      if (!row) throw new BillingError(500, 'CREDIT_NOTE_CREATE_FAILED', 'Failed to create credit note');
+      await this.replaceLineItems(workspaceId, 'credit_note', row.id, lineDtos, tx);
+      return row;
+    });
     const hydrated = await this.hydrateCreditNotes(workspaceId, [row]);
     return hydrated[0]!;
   }
@@ -2564,6 +2610,7 @@ export class DrizzleBillingStore implements BillingStore {
   async updateCreditNote(workspaceId: string, creditNoteId: string, _actorId: string | null, input: UpdateCreditNoteInput): Promise<CreditNoteDto | null> {
     const existing = await this.getCreditNote(workspaceId, creditNoteId);
     if (!existing) return null;
+    if (existing.liveTax) throw new BillingError(409, 'TAX_DOCUMENT_FIXED', 'Posted tax documents are immutable. Use a credit or void and reissue.');
     if (existing.fundingAccount) throw new BillingError(409, 'FUNDED_CREDIT_FIXED', 'A credit funded by a payment can only be allocated or refunded.');
     if (existing.creditsAppliedMinor > 0 || existing.refundedMinor > 0 || existing.status === 'void' || existing.status === 'closed') {
       throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot edit a credit note that is void, closed, or already has allocations/refunds');
@@ -2659,6 +2706,7 @@ export class DrizzleBillingStore implements BillingStore {
   async voidCreditNote(workspaceId: string, creditNoteId: string, _actorId: string | null): Promise<CreditNoteDto | null> {
     const existing = await this.getCreditNote(workspaceId, creditNoteId);
     if (!existing) return null;
+    if (existing.liveTax && existing.status === 'void') return existing;
     if (existing.fundingAccount) throw new BillingError(409, 'FUNDED_CREDIT_FIXED', 'A credit funded by a payment can only be allocated or refunded.');
     if (existing.creditsAppliedMinor > 0 || existing.refundedMinor > 0) {
       throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot void a credit note with allocations or refunds');
@@ -2695,6 +2743,7 @@ export class DrizzleBillingStore implements BillingStore {
         .limit(1);
       if (!inv) throw new BillingError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
 
+      if (cn.liveTax && cn.sourceInvoiceId !== inv.id) throw new BillingError(409, 'TAX_CREDIT_SOURCE', 'Apply this tax credit to its original invoice.');
       if (cn.status === 'void' || cn.status === 'closed' || (!input.historicalImport && cn.status === 'draft'))
         throw new BillingError(400, 'CREDIT_NOTE_UNAVAILABLE', 'Credit note has no available credit');
       if (inv.status === 'void' || inv.status === 'paid' || (!input.historicalImport && inv.status === 'draft'))
@@ -2780,6 +2829,7 @@ export class DrizzleBillingStore implements BillingStore {
   ): Promise<{ creditNote: CreditNoteDto; refund: CreditRefundDto }> {
     const cn = await this.getCreditNote(workspaceId, creditNoteId);
     if (!cn) throw new BillingError(404, 'CREDIT_NOTE_NOT_FOUND', 'Credit note not found');
+    if (cn.liveTax) throw new BillingError(409, 'TAX_CREDIT_SOURCE', 'Apply this tax credit to its original invoice.');
     if (cn.status === 'void' || cn.status === 'closed' || cn.status === 'draft')
       throw new BillingError(400, 'CREDIT_NOTE_UNAVAILABLE', 'Credit note cannot be refunded');
     if (input.amountMinor <= 0 || input.amountMinor > cn.remainingMinor) {

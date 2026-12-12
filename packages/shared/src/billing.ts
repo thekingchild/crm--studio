@@ -320,6 +320,7 @@ export const updateInvoiceSchema = z.object({
 });
 
 export interface InvoiceDto {
+  liveTax?: import('./live-tax.js').LiveTax | null;
   id: string;
   customerId: string;
   customerName?: string;
@@ -601,6 +602,7 @@ export interface CreditRefundDto {
 }
 
 export interface CreditNoteDto {
+  liveTax?: import('./live-tax.js').LiveTax | null;
   fundingAccount?: 'cash' | 'bank' | null;
   id: string;
   customerId: string;

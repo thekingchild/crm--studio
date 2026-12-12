@@ -14,6 +14,7 @@ import {
 } from '@crm-studio/shared';
 import { apiFetch } from '../../lib/api.js';
 import { useToast } from '../../components/ui.js';
+import { TaxReview } from './TaxReview.js';
 import { GatewaySettlements } from './GatewaySettlements.js';
 import { BankStatements } from './BankStatements.js';
 import './accounting.css';
@@ -863,7 +864,7 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
   const chart = useQuery({
     queryKey: ['accounting', 'chart', asOf],
     queryFn: () => apiFetch<Chart>(`/api/v1/accounting/accounts?asOf=${encodeURIComponent(asOf)}`),
-    enabled: can('accounting:read'),
+    enabled: can('accounting:read') && tab !== 'tax',
   });
   if (!can('accounting:read')) return <p role="alert">You do not have permission to view accounting.</p>;
   return (
@@ -885,6 +886,7 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
             ['ledger', 'General Ledger'],
             ['journals', 'Journals'],
             ['reports', 'Financial Reports'],
+            ['tax', 'Tax & withholding'],
             ...(canSettle ? [['settlements', 'Settlements'] as const] : []),
             ...(can('accounting:reconcile') ? [['statements', 'Bank reconciliation'] as const] : []),
           ] as const
@@ -899,9 +901,10 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
           </button>
         ))}
       </nav>
-      {chart.isPending && <p role="status">Loading accounts…</p>}
-      {chart.isError && <p role="alert">{chart.error.message}</p>}
-      {chart.data && (
+      {tab === 'tax' && <TaxReview canSave={can('accounting:accounts')} />}
+      {tab !== 'tax' && chart.isPending && <p role="status">Loading accounts…</p>}
+      {tab !== 'tax' && chart.isError && <p role="alert">{chart.error.message}</p>}
+      {tab !== 'tax' && chart.data && (
         <>
           <PostingQueue canRetry={can('accounting:post')} />
           {tab === 'chart' && (

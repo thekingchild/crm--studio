@@ -1,9 +1,12 @@
+import { z } from 'zod';
 import { FinanceConflict, financeCommand } from '@crm-studio/db';
 import { PaymentMutationConflictError, type UpdateStoredPaymentInput } from './payment-repo.js';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileTypeFromBuffer } from 'file-type';
 import {
+  withholdingFor,
+  type WithholdingReceipt,
   DEFAULT_GATEWAY_CURRENCIES,
   PAYMENT_PROVIDERS,
   formatMoney,
@@ -495,6 +498,7 @@ export class PaymentService {
           method: p.method,
           status: p.status,
           amountMinor: p.amountMinor,
+          withheldMinor: (p.metadata.withholding as WithholdingReceipt | undefined)?.withheldMinor,
           refundedMinor: p.refundedMinor,
           currency: p.currency,
           reference: p.reference,
@@ -560,6 +564,19 @@ export class PaymentService {
     delta: number,
     activity: PaymentMutationActivity,
   ) {
+    const wht = previous.metadata.withholding as WithholdingReceipt | undefined;
+    const withheldMinor = wht?.withheldMinor ?? 0;
+    if (wht) delta += Math.sign(delta) * withheldMinor;
+    activity = {
+      ...activity,
+      metadata: {
+        ...activity.metadata,
+        withheldMinor,
+        reference: previous.reference,
+        paymentDate: delta < 0 ? todayIso() : previous.paymentDate,
+        cashAccount: previous.method === 'cash' ? 'cash' : ['paystack', 'flutterwave'].includes(previous.provider) ? 'clearing' : 'bank',
+      },
+    };
     if (this.repo.applyPaymentMutation) {
       try {
         const { payment, changed } = await this.repo.applyPaymentMutation(workspaceId, previous, patch, activity);
@@ -573,6 +590,8 @@ export class PaymentService {
     }
     const invoice = await this.billingStore.getInvoice(workspaceId, previous.invoiceId);
     if (!invoice) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
+    if (wht && delta > 0 && (wht.paidBefore !== invoice.amountPaidMinor || wht.creditBefore !== invoice.creditsAppliedMinor))
+      throw new PaymentError(409, 'TAX_BALANCE_CHANGED', 'Refresh the invoice before recording payment');
     const alreadyUnapplied = previous.metadata.unappliedCapture === true;
     const closed = ['draft', 'void', 'cancelled'].includes(invoice.status) || invoice.currency !== previous.currency;
     const unapplied = Boolean(activity.verifiedCapture && (closed || delta > invoice.balanceDueMinor));
@@ -1401,6 +1420,12 @@ export class PaymentService {
     if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > remaining) {
       throw new PaymentError(400, 'INVALID_REFUND_AMOUNT', `Refund amount must be between 1 and ${formatMoney(remaining, payment.currency)}`);
     }
+    if (payment.metadata.withholding && (amountMinor !== payment.amountMinor || !reason.trim()))
+      throw new PaymentError(
+        409,
+        'REVERSE_WHOLE_RECEIPT',
+        'Give a reason and reverse the full bank receipt to cancel withholding. Then record the corrected settlement.',
+      );
     const intent: RefundIntent = {
       requestId,
       amountMinor,
@@ -1747,6 +1772,7 @@ export class PaymentService {
     workspaceId: string,
     actorId: string,
     input: {
+      withheldMinor?: number;
       invoiceId: string;
       offlineMethodId?: string | null;
       method: PaymentMethod;
@@ -1764,6 +1790,20 @@ export class PaymentService {
     const invoice = await this.billingStore.getInvoice(workspaceId, input.invoiceId);
     if (!invoice) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
     if (invoice.status === 'void') throw new PaymentError(400, 'INVOICE_VOID', 'Cannot record payment on a void invoice');
+    const withheldMinor = input.withheldMinor ?? 0;
+    const grossMinor = input.amountMinor + withheldMinor;
+    const taxable = invoice.liveTax?.eligibleMinor && invoice.liveTax.rules.whtBps;
+    let withholding: WithholdingReceipt | undefined;
+    if (taxable && invoice.liveTax) {
+      if (!input.reference?.trim() || input.historicalImportId || input.withheldMinor === undefined || input.method !== 'bank_transfer')
+        throw new PaymentError(400, 'WITHHOLDING_REQUIRED', 'Use a manual bank transfer with a unique reference and confirmed withholding.');
+      if ((input.paymentDate || todayIso()) < invoice.issueDate || !z.iso.date().safeParse(input.paymentDate || todayIso()).success)
+        throw new PaymentError(400, 'TAX_DATE', 'Check the payment date against the invoice');
+      const { version, whtAccountId: accountId, whtCode: code } = invoice.liveTax.rules;
+      if (!Number.isSafeInteger(grossMinor) || grossMinor > invoice.balanceDueMinor || withheldMinor !== withholdingFor(invoice, grossMinor))
+        throw new PaymentError(409, 'TAX_MISMATCH', 'Check the bank receipt and withholding against the current invoice balance.');
+      withholding = { version, accountId, code, withheldMinor, grossMinor, paidBefore: invoice.amountPaidMinor, creditBefore: invoice.creditsAppliedMinor };
+    } else if (withheldMinor) throw new PaymentError(400, 'NO_WITHHOLDING', 'This invoice has no approved payment withholding');
     const importReference = input.historicalImportId === undefined ? null : `PFX-IMPORT-PAY-${input.historicalImportId}`;
     const existingImport = importReference ? await this.repo.findPaymentByReference(importReference, workspaceId) : null;
     if (existingImport) {
@@ -1784,6 +1824,7 @@ export class PaymentService {
     const customer = await this.crmStore.getCustomerById(workspaceId, invoice.customerId);
     const rawRef = importReference ?? (input.reference?.trim() || `MAN-${invoice.invoiceNumber}-${randomBytes(3).toString('hex').toUpperCase()}`);
     const existingRef = await this.repo.findPaymentByReference(rawRef, workspaceId);
+    if (existingRef && withholding) throw new PaymentError(409, 'DUPLICATE_TRANSFER', 'This bank reference has already been recorded.');
     const reference = existingRef && !importReference ? `${rawRef}-${randomBytes(2).toString('hex').toUpperCase()}` : rawRef;
 
     const created = await this.repo.createPayment({
@@ -1801,6 +1842,7 @@ export class PaymentService {
       payerEmail: input.payerEmail?.trim() || customer?.email || '',
       paymentDate: input.paymentDate || todayIso(),
       notes: input.notes ?? '',
+      ...(withholding ? { metadata: { withholding } } : {}),
       ...(importReference
         ? { metadata: { historicalImport: true, historicalImportId: input.historicalImportId, legacyReference: input.reference ?? null } }
         : {}),
@@ -1812,6 +1854,20 @@ export class PaymentService {
       skipPdfRegeneration: input.skipPdfRegeneration,
     });
     return { payment: settled.payment, invoice: settled.invoice };
+  }
+
+  async certificate(ws: string, id: string, actor: string, number: string, date: string) {
+    const payment = await this.repo.getPayment(ws, id);
+    const wht = payment?.metadata.withholding as WithholdingReceipt | undefined;
+    if (!payment || !wht?.withheldMinor || payment.status !== 'succeeded')
+      throw new PaymentError(409, 'NO_WITHHOLDING', 'Select an outstanding withholding certificate');
+    if (wht.certificate || date < payment.paymentDate) throw new PaymentError(409, 'CERTIFICATE_FIXED', 'Check the certificate date or existing record.');
+    const certificate = { number, date, recordedBy: actor, recordedAt: new Date().toISOString() };
+    const row = await this.repo.updateRefundState(ws, payment, {
+      metadata: { ...payment.metadata, refundRevision: randomUUID(), withholding: { ...wht, certificate } },
+    });
+    if (!row) throw new PaymentError(409, 'CERTIFICATE_CHANGED', 'Certificate number or payment already changed.');
+    return { payment: await this.enrichPayment(ws, row) };
   }
 
   async recordLumpSumPayment(
@@ -1864,6 +1920,8 @@ export class PaymentService {
     for (const alloc of targetAllocations) {
       const inv = invoiceMap.get(alloc.invoiceId);
       if (!inv) throw new PaymentError(404, 'INVOICE_NOT_FOUND', `Invoice ${alloc.invoiceId} not found for this customer`);
+      if (inv.liveTax?.eligibleMinor && inv.liveTax.rules.whtBps)
+        throw new PaymentError(409, 'WITHHOLDING_REQUIRED', 'Settle withholding invoices individually');
       if (['draft', 'void', 'cancelled'].includes(inv.status)) {
         throw new PaymentError(400, 'INVOICE_NOT_PAYABLE', `Invoice ${inv.invoiceNumber} is not open for payment.`);
       }
@@ -2021,6 +2079,7 @@ export class PaymentService {
         paymentDate: row.paymentDate,
         currency: row.currency,
         amountMinor: row.amountMinor,
+        withheldMinor: (row.metadata.withholding as WithholdingReceipt | undefined)?.withheldMinor,
         refundedMinor: row.refundedMinor,
         invoiceTotalMinor: invoice.totalMinor,
         invoiceBalanceDueMinor: invoice.balanceDueMinor,
@@ -2062,6 +2121,7 @@ export class PaymentService {
         method: row.method,
         status: row.status,
         amountMinor: row.amountMinor,
+        withheldMinor: envp.renderInput.withheldMinor,
         refundedMinor: row.refundedMinor,
         currency: row.currency,
         reference: row.reference,

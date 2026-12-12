@@ -147,6 +147,7 @@ export const reportOfflinePaymentSchema = z.object({
 });
 
 export const recordManualPaymentSchema = z.object({
+  withheldMinor: z.number().int().nonnegative().optional(),
   invoiceId: z.string().uuid(),
   offlineMethodId: z.string().uuid().nullable().optional(),
   method: z.enum(['bank_transfer', 'cash', 'cheque', 'mobile_money', 'other']).default('bank_transfer'),
@@ -226,6 +227,7 @@ export interface PaymentDto {
 }
 
 export interface PublicPaymentSummaryDto {
+  withheldMinor?: number;
   id: string;
   receiptNumber: string | null;
   provider: PaymentProvider | 'offline' | 'manual';

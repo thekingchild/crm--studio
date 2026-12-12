@@ -59,7 +59,7 @@ const starterChart: ReadonlyArray<readonly [string, string, AccountClass, string
 
 export class AccountingError extends Error {
   constructor(
-    public readonly status: 400 | 404 | 409,
+    public readonly status: 400 | 403 | 404 | 409,
     message: string,
   ) {
     super(message);
@@ -180,7 +180,7 @@ export class AccountingService {
 
   private async snapshot(workspace: AccountingWorkspace, mode: AccountingLoad = 'full') {
     const state = await this.store.read(workspace.id, mode);
-    if (state.settings && ![...state.events.values()].some(event => !event.error)) return state;
+    if (state.settings && ![...state.events.values()].some(event => !event.processedAt && !event.error)) return state;
     await this.processEvents(workspace);
     return this.store.read(workspace.id, mode);
   }
@@ -193,7 +193,7 @@ export class AccountingService {
         let posted = 0;
         let failed = 0;
         for (const event of state.events.values()) {
-          if (event.error && !retry) continue;
+          if (event.processedAt || (event.error && !retry)) continue;
           try {
             const effectivePostingDate = this.postEvent(state, settings.currency, event);
             state.events.set(event.id, { ...event, error: null, effectivePostingDate, processedAt: new Date().toISOString() });
@@ -241,7 +241,7 @@ export class AccountingService {
         baseAmount = convert(after) - convert(before);
       }
       const converted = Number(baseAmount);
-      const accountId = mappings.get(effect.account);
+      const accountId = effect.account.startsWith('tax:') ? effect.account.slice(4) : mappings.get(effect.account);
       if (!accountId) throw new AccountingError(409, `Missing posting account for ${effect.account}`);
       if (!Number.isSafeInteger(converted) || !Number.isSafeInteger(Number(amount)))
         throw new AccountingError(409, 'Posting amount exceeds the supported range');
@@ -285,14 +285,40 @@ export class AccountingService {
 
   async pendingPostings(workspace: AccountingWorkspace) {
     const state = await this.snapshot(workspace, 'configuration');
-    return [...state.events.values()].map(({ id, sourceType, sourceId, postingDate, voucher, error }) => ({
-      id,
-      sourceType,
-      sourceId,
-      postingDate,
-      voucher,
-      error,
-    }));
+    return [...state.events.values()]
+      .filter(e => !e.processedAt)
+      .map(({ id, sourceType, sourceId, postingDate, voucher, error }) => ({
+        id,
+        sourceType,
+        sourceId,
+        postingDate,
+        voucher,
+        error,
+      }));
+  }
+
+  async initializeTaxAccounts(ws: AccountingWorkspace) {
+    const currency = await this.store.change(ws.id, state => initialize(state, ws.id, ws.defaultCurrency).currency, 'configuration');
+    if (currency !== 'NGN') throw new AccountingError(409, 'Live Nigerian tax requires an NGN ledger');
+  }
+
+  // Work on the read snapshot only. A sample must never drain the posting queue.
+  async taxReviewChart(workspace: AccountingWorkspace) {
+    const state = await this.store.read(workspace.id, 'configuration');
+    initialize(state, workspace.id, workspace.defaultCurrency);
+    const rows = [...state.accounts.values()].filter(a => !a.archived && !a.isGroup && (!a.currency || a.currency === 'NGN'));
+    function system(key: string) {
+      const row = rows.find(a => a.systemKey === key);
+      if (!row) throw new AccountingError(409, 'The chart needs an active NGN-compatible ' + key + ' account.');
+      return row.number;
+    }
+    const options = (kind: string, key: string) =>
+      rows.filter(a => a.accountClass === kind && (!a.systemKey || a.systemKey === key)).map(({ id, number, name }) => ({ id, number, name }));
+    return {
+      vat: options('liability', 'taxPayable'),
+      wht: options('asset', 'taxReceivable'),
+      controls: { receivable: system('receivable'), bank: system('bank'), returns: system('return'), revenue: system('revenue') },
+    };
   }
 
   async chart(workspace: AccountingWorkspace, asOf: string) {
@@ -338,7 +364,8 @@ export class AccountingService {
     };
   }
 
-  saveAccount(workspace: AccountingWorkspace, input: AccountingAccountInput, id?: string) {
+  async saveAccount(workspace: AccountingWorkspace, input: AccountingAccountInput, id?: string) {
+    const mapped = id && (await this.store.taxAccountIds(workspace.id)).has(id);
     return this.store.change(
       workspace.id,
       state => {
@@ -372,6 +399,15 @@ export class AccountingService {
           if ((existing.systemKey || used) && (input.isGroup || input.accountClass !== existing.accountClass || input.currency !== existing.currency)) {
             throw new AccountingError(409, 'The posting type, class and currency of a used or system account are fixed');
           }
+          if (
+            mapped &&
+            (input.archived ||
+              input.isGroup ||
+              input.number !== existing.number ||
+              input.accountClass !== existing.accountClass ||
+              input.currency !== existing.currency)
+          )
+            throw new AccountingError(409, 'Keep the original account and number for existing tax documents.');
           if (existing.systemKey && input.archived) throw new AccountingError(409, 'This account is used by automatic posting');
         }
         const row: AccountRecord = { ...input, id: id ?? randomUUID(), workspaceId: workspace.id, systemKey: existing?.systemKey ?? null };
@@ -382,7 +418,8 @@ export class AccountingService {
     );
   }
 
-  deleteAccount(workspace: AccountingWorkspace, id: string) {
+  async deleteAccount(workspace: AccountingWorkspace, id: string) {
+    if ((await this.store.taxAccountIds(workspace.id)).has(id)) throw new AccountingError(409, 'This account is mapped to a tax document.');
     return this.store.change(
       workspace.id,
       state => {
@@ -670,8 +707,9 @@ export class AccountingService {
       return report;
     }
     if (type === 'tax_summary') {
-      for (const account of accounts.filter(row => row.systemKey === 'taxPayable' || row.systemKey === 'taxReceivable')) {
-        pushAccount(account, account.systemKey === 'taxPayable' ? -movement(account.id) : movement(account.id));
+      const mapped = await this.store.taxAccountIds(workspace.id);
+      for (const account of accounts.filter(row => row.systemKey === 'taxPayable' || row.systemKey === 'taxReceivable' || mapped.has(row.id))) {
+        pushAccount(account, account.accountClass === 'liability' ? -movement(account.id) : movement(account.id));
       }
       return report;
     }

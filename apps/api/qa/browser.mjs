@@ -16,7 +16,7 @@ import { loadEnv } from '../dist/config/env.js';
 const dir = await mkdtemp(join(tmpdir(), 'crm-browser-'));
 const api = createApp({
   // All synthetic staff and portal journeys share one loopback address.
-  rateLimitDefaultPerMin: 600,
+  rateLimitDefaultPerMin: 1200,
   env: loadEnv({ NODE_ENV: 'test', STORAGE_LOCAL_DIR: dir, GOTENBERG_URL: 'http://127.0.0.1:1' }),
   pdfRenderer: async () => Buffer.from('%PDF-1.4\n%fixture'),
 });
@@ -599,6 +599,81 @@ try {
   await page.goto('/procurement');
   await button('Statement').click();
   await page.locator('.bill-row').filter({ hasText: 'FR-PAY' }).getByText('₦100.00', { exact: true }).waitFor();
+  step = 'review and save a Nigerian tax example without posting';
+  await page.goto('/accounting?tab=tax');
+  const taxPage = page.locator('.accounting-page .tax-review');
+  await taxPage.getByText('Posting disabled').waitFor();
+  await taxPage.getByText('₦2,500.00', { exact: true }).first().waitFor();
+  await taxPage.getByLabel('Credit (%)').fill('20');
+  await taxPage.getByLabel('Reverse payment').check();
+  await taxPage.getByText('₦196,000.00', { exact: true }).first().waitFor();
+  await button('Save review version').click();
+  await taxPage.getByText('Version 1 of 1').waitFor();
+  await taxPage.getByText('Payment reversal', { exact: true }).first().waitFor();
+  const [csvFile] = await Promise.all([page.waitForEvent('download'), button('Export sample CSV').click()]);
+  assert.match(csvFile.suggestedFilename(), /NGN-sample-v1/);
+  await page.emulateMedia({ media: 'print' });
+  await page.locator('.tax-print').getByText('Journal preview · Unposted').waitFor();
+  assert.ok((await page.pdf({ format: 'A4' })).length > 2000);
+  await page.emulateMedia({ media: 'screen' });
+  await button('Toggle theme').click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button('New version').focus();
+  await page.keyboard.press('Enter');
+  await taxPage.getByLabel('Withholding rate (%)').fill('2');
+  await taxPage.getByLabel('Reverse payment').uncheck();
+  assert.ok(await taxPage.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await button('Save review version').click();
+  await taxPage.getByText('Version 2 of 2').waitFor();
+  await button('Previous version').click();
+  await taxPage.getByText('Version 1 of 2').waitFor();
+  await taxPage.getByText('Payment reversal', { exact: true }).first().waitFor();
+  step = 'approve and activate NGN tax rules independently';
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await taxPage.getByLabel('Decision reason').fill('Checked test amounts');
+  await button('Request approval').click();
+  await taxPage.getByText(/awaits independent approval/).waitFor();
+  await requesterPage.goto('/accounting?tab=tax');
+  await requesterPage.getByRole('button', { name: 'Previous version' }).click();
+  await requesterPage.getByLabel('Decision reason').fill('Validated test cases');
+  await requesterPage.getByRole('button', { name: 'Approve rules' }).click();
+  await requesterPage.getByText(/Approved version 1/).waitFor();
+  await button('Refresh status').click();
+  await button('Enable live posting').waitFor();
+  await taxPage.getByLabel('Decision reason').fill('Test only');
+  await button('Enable live posting').click();
+  await taxPage.getByText('Live posting · v1').waitFor();
+  step = 'issue a taxable invoice and record the withheld share';
+  await page.goto('/invoices');
+  await button('NGN tax invoice').click();
+  const issue = page.getByRole('dialog', { name: 'NGN tax invoice' });
+  await issue.getByText('Search & select customer…').click();
+  await page
+    .getByRole('listbox')
+    .getByText(/Sample Beta/)
+    .first()
+    .click();
+  await issue.getByLabel('Item 1').fill('Test line');
+  await issue.getByLabel('Amount (NGN)').fill('100000');
+  await issue.getByLabel('Withhold on payment').check();
+  await issue.getByText(/₦102,500.00/).waitFor();
+  await button('Issue tax invoice').click();
+  await page.getByText('Tax v1', { exact: true }).waitFor();
+  await page.locator('button').filter({ hasText: 'Record Payment' }).last().click();
+  await page.getByText('Bank receipt ₦102,500.00').waitFor();
+  await page.getByPlaceholder(/NIP-8849201/).fill('TEST-WHT');
+  await button('Record & Issue Receipt').click();
+  await page.getByPlaceholder(/NIP-8849201/).waitFor({ state: 'hidden' });
+  await page.goto('/payments');
+  await page.getByRole('row').filter({ hasText: 'TEST-WHT' }).getByRole('button', { name: 'View', exact: true }).click();
+  await page.getByLabel('Certificate number').fill('TEST-CERT');
+  await button('Record certificate').click();
+  await page.getByText(/Certificate TEST-CERT/).waitFor();
+  await page.goto('/accounting?tab=tax');
+  await button('Previous version').click();
+  await taxPage.getByLabel('Decision reason').fill('End test');
+  await button('Disable live posting').click();
+  await taxPage.getByText('Posting disabled').waitFor();
   await requester.client.close();
   await finance.client.close();
   await page.setViewportSize({ width: 1366, height: 900 });
@@ -607,7 +682,7 @@ try {
   const { temporaryPassword } = await request(context, 'members/invite', { email, name: 'Example Staff', roleId: roles.find(r => r.key === 'member').id });
   const staff = await browser.newContext({ baseURL });
   await request(staff, 'auth/login', { email, password: temporaryPassword });
-  for (const path of ['backups', 'system/health', 'accounting/statements', 'accounting/settlements'])
+  for (const path of ['backups', 'system/health', 'accounting/statements', 'accounting/settlements', 'accounting/tax-reviews'])
     assert.equal((await staff.request.get('/api/v1/' + path)).status(), 403);
   assert.equal((await staff.request.post('/api/v1/backups/run', { data: { retryLastRunAt: new Date().toISOString() } })).status(), 403);
   const staffPage = await staff.newPage();

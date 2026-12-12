@@ -56,9 +56,9 @@ export class StatementService {
     const requestedCurrency = opts?.currency?.trim().toUpperCase() ?? '';
     const currency = (CURRENCY_RE.test(requestedCurrency) ? requestedCurrency : customer.currency || availableCurrencies[0] || 'NGN').toUpperCase();
 
-    const invs = allInvoices.filter(i => i.status !== 'void' && i.currency.toUpperCase() === currency);
+    const invs = allInvoices.filter(i => (i.status !== 'void' || i.liveTax) && i.currency.toUpperCase() === currency);
     const pays = allPayments.filter(p => ['succeeded', 'partially_refunded', 'refunded'].includes(p.status) && p.currency.toUpperCase() === currency);
-    const cns = allCreditNotes.filter(c => c.status !== 'void' && c.currency.toUpperCase() === currency);
+    const cns = allCreditNotes.filter(c => (c.status !== 'void' || c.liveTax) && c.currency.toUpperCase() === currency);
 
     // Collect ledger events: invoices (debit), payments (credit, net of refunds or separate refund? We track gross payment credit minus refunded if refunded, or track net settled amount; plus credit notes as credits and credit refunds as debits).
     // Standard AR statement:
@@ -82,6 +82,17 @@ export class StatementService {
     const events: RawEvent[] = [];
 
     for (const inv of invs) {
+      if (inv.liveTax && inv.voidedAt)
+        events.push({
+          id: 'void-' + inv.id,
+          date: inv.voidedAt.slice(0, 10),
+          kind: 'invoice',
+          sortRank: 4,
+          reference: inv.invoiceNumber,
+          description: 'Invoice reversal',
+          debitMinor: 0,
+          creditMinor: inv.totalMinor,
+        });
       events.push({
         id: `inv-${inv.id}`,
         date: inv.issueDate.slice(0, 10),
@@ -97,6 +108,31 @@ export class StatementService {
     }
 
     for (const pay of pays) {
+      const wht = pay.metadata.withholding as import('@crm-studio/shared').WithholdingReceipt | undefined;
+      if (wht) {
+        const entry = {
+          date: pay.paymentDate.slice(0, 10),
+          kind: 'payment' as const,
+          sortRank: 2,
+          reference: pay.receiptNumber || pay.reference,
+          status: pay.status,
+          debitMinor: 0,
+        };
+        events.push({ ...entry, id: 'bank-' + pay.id, description: 'Bank receipt for ' + pay.invoiceNumber, creditMinor: pay.amountMinor });
+        if (wht.withheldMinor)
+          events.push({ ...entry, id: 'wht-' + pay.id, description: wht.code + ' withheld for ' + pay.invoiceNumber, creditMinor: wht.withheldMinor });
+        if (pay.status === 'refunded' && pay.refundedAt)
+          events.push({
+            ...entry,
+            id: 'reversal-' + pay.id,
+            date: pay.refundedAt.slice(0, 10),
+            sortRank: 3,
+            description: 'Bank and withholding reversal',
+            debitMinor: wht.grossMinor,
+            creditMinor: 0,
+          });
+        continue;
+      }
       const netPaid = Math.max(0, pay.amountMinor - (pay.refundedMinor ?? 0));
       if (netPaid <= 0) continue;
       events.push({
@@ -113,6 +149,17 @@ export class StatementService {
     }
 
     for (const cn of cns) {
+      if (cn.liveTax && cn.status === 'void')
+        events.push({
+          id: 'void-' + cn.id,
+          date: cn.updatedAt.slice(0, 10),
+          kind: 'credit_note',
+          sortRank: 4,
+          reference: cn.creditNoteNumber,
+          description: 'Credit reversal',
+          debitMinor: cn.totalMinor,
+          creditMinor: 0,
+        });
       events.push({
         id: `cn-${cn.id}`,
         date: cn.issueDate.slice(0, 10),
@@ -159,9 +206,9 @@ export class StatementService {
         running = openingBalanceMinor;
       }
       running += ev.debitMinor - ev.creditMinor;
-      if (ev.kind === 'invoice') invoicedMinor += ev.debitMinor;
-      else if (ev.kind === 'payment') paymentsMinor += ev.creditMinor;
-      else if (ev.kind === 'credit_note') creditsIssuedMinor += ev.creditMinor;
+      if (ev.kind === 'invoice') invoicedMinor += ev.debitMinor - ev.creditMinor;
+      else if (ev.kind === 'payment') paymentsMinor += ev.creditMinor - ev.debitMinor;
+      else if (ev.kind === 'credit_note') creditsIssuedMinor += ev.creditMinor - ev.debitMinor;
       else if (ev.kind === 'credit_refund') refundsMinor += ev.debitMinor;
 
       entries.push({

@@ -41,6 +41,7 @@ export class BillingError extends Error {
 }
 
 export interface CreateInvoiceInput {
+  liveTax?: import('@crm-studio/shared').LiveTax;
   conversionSource?: { id: string; pdfVersion: number };
   customerId: string;
   projectId?: string | null;
@@ -118,6 +119,7 @@ export interface CreateEstimateInput {
 }
 
 export interface CreateCreditNoteInput {
+  liveTax?: import('@crm-studio/shared').LiveTax;
   customerId: string;
   fundingAccount?: 'cash' | 'bank';
   overpayment?: {

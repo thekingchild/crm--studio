@@ -3,6 +3,8 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import {
   activityLogs,
   accountingAccounts,
+  taxPolicies,
+  taxReviewVersions,
   bankStatements,
   gatewaySettlements,
   accountingEvents,
@@ -233,6 +235,8 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'accounting_events', table: accountingEvents, scope: 'workspace_id' },
   { name: 'document_numbering_configs', table: documentNumberingConfigs, scope: 'workspace_id' },
   { name: 'tax_rates', table: taxRates, scope: 'workspace_id' },
+  { name: 'tax_policies', table: taxPolicies, scope: 'workspace_id' },
+  { name: 'tax_review_versions', table: taxReviewVersions, scope: 'workspace_id' },
   { name: 'workspace_currencies', table: workspaceCurrencies, scope: 'workspace_id' },
   { name: 'catalog_items', table: catalogItems, scope: 'workspace_id' },
   { name: 'estimates', table: estimates, scope: 'workspace_id' },

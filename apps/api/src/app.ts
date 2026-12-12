@@ -1,3 +1,4 @@
+import { DrizzleTaxReviewStore, MemoryTaxReviewStore, TaxReviews } from './services/tax-review.js';
 import { financeRoutes } from './routes/finance-approvals.js';
 import { createSalesRoutes } from './routes/sales.js';
 import { MemorySalesStore, DrizzleSalesStore } from './services/sales-store.js';
@@ -454,6 +455,8 @@ export function createApp(deps: AppDependencies) {
   };
   const accountingStore = deps.db ? new DrizzleAccountingStore(deps.db) : new MemoryAccountingStore();
   const accountingService = new AccountingService(accountingStore, billingStore, crmStore);
+  if (billingStore instanceof MemoryBillingStore && accountingStore instanceof MemoryAccountingStore) billingStore.taxLedger = accountingStore;
+  const taxReviews = new TaxReviews(deps.db ? new DrizzleTaxReviewStore(deps.db) : new MemoryTaxReviewStore(), accountingService);
   const reportService = deps.reportService ?? new ReportService(billingStore, paymentService, crmStore, pmStore, engagementStore);
   const realtimeBus = deps.realtimeBus ?? new RealtimeEventBus();
   const portalService =
@@ -644,6 +647,7 @@ export function createApp(deps: AppDependencies) {
       storageService,
       statementService,
       crmStore,
+      taxReviews,
     ),
   );
   app.route('/api/v1', createPaymentRoutes(authService, paymentService, pdfService, deps.env, notificationService, webhookDispatcher, crmStore));
@@ -661,7 +665,7 @@ export function createApp(deps: AppDependencies) {
     deps.db ? new DrizzleSettlementStore(deps.db) : new MemorySettlementStore(paymentRepo, accountingStore),
     bankStatements,
   );
-  app.route('/api/v1', createAccountingRoutes(authService, accountingService, platformStore, bankStatements, settlements));
+  app.route('/api/v1', createAccountingRoutes(authService, accountingService, platformStore, bankStatements, settlements, taxReviews));
   app.route('/api/v1', createReportRoutes(authService, reportService, pdfService));
   app.route('/api/v1', createDashboardRoutes(authService, dashboardService));
   app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env, platformStore));

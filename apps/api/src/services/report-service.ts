@@ -9,6 +9,9 @@ import {
   type IncomeVsExpensesReportDto,
   type ExpenseDto,
   type InvoiceDto,
+  type CreditNoteDto,
+  type WithholdingReceipt,
+  taxPortion,
   type PaymentDto,
   type ProjectProfitabilityReportDto,
   type ReportDateRange,
@@ -489,7 +492,7 @@ export class ReportService {
     let invoiceCount = 0;
 
     for (const inv of invoices) {
-      if (inv.status === 'draft' || inv.status === 'void') continue;
+      if (inv.liveTax || inv.status === 'draft' || inv.status === 'void') continue;
       if (!inRange(inv.issueDate, range)) continue;
       invoiceCount += 1;
       const invTaxable = toBaseMinor(inv.subtotalMinor - inv.discountMinor, inv.currency);
@@ -544,6 +547,82 @@ export class ReportService {
       }
     }
 
+    // Use the document's frozen classifications. A payment-time tax asset does
+    // not reduce the VAT liability or the gross value of the original invoice.
+    const live = new Map(invoices.filter(i => i.liveTax).map(i => [i.id, i]));
+    const legacyWithholdingMinor = withholdingTaxMinor;
+    if (live.size) {
+      const [credits, receipts] = await Promise.all([this.billingStore.listCreditNotes(workspaceId), this.paymentService.listPayments(workspaceId)]);
+      function record(inv: InvoiceDto, source: SourceRow, code: string, rateBps: number, base: number, tax: number, held: boolean) {
+        const version = inv.liveTax!.rules.version;
+        const key = 'NGN-v' + version + '-' + code;
+        const row = taxMap.get(key) ?? {
+          taxRateId: key,
+          name: code + ' · v' + version,
+          code,
+          rateBps,
+          taxType: held ? ('withholding' as const) : ('standard' as const),
+          taxableMinor: 0,
+          taxAmountMinor: 0,
+          invoiceIds: new Set<string>(),
+        };
+        row.taxableMinor += base;
+        row.taxAmountMinor += tax;
+        row.invoiceIds.add(inv.id);
+        taxMap.set(key, row);
+        if (held) withholdingTaxMinor += tax;
+        else {
+          standardTaxMinor += tax;
+          if (code !== 'EXEMPT') taxableSalesMinor += base;
+        }
+        const group = ['rate:' + key];
+        ledger?.add({ ...source, originalMinor: base }, { rate_base: base, taxable: !held && code !== 'EXEMPT' ? base : undefined }, group);
+        ledger?.add(
+          { ...source, originalMinor: tax },
+          { rate: tax, vat: held ? undefined : tax, liability: held ? undefined : tax, withholding: held ? tax : undefined },
+          group,
+        );
+      }
+      function document(inv: InvoiceDto, doc: InvoiceDto | CreditNoteDto) {
+        if (!doc.liveTax) return;
+        const credit = 'creditNoteNumber' in doc;
+        const reference = credit ? doc.creditNoteNumber : doc.invoiceNumber;
+        const reversal = doc.status === 'void' ? (credit ? doc.updatedAt : doc.voidedAt) : null;
+        for (const [date, sign] of [
+          [doc.issueDate, 1],
+          [reversal, -1],
+        ] as const) {
+          if (!date || !inRange(date, range)) continue;
+          const source = { ...invoiceSource(inv), date: date.slice(0, 10), label: reference + (sign === 1 ? '' : ' · reversal'), status: doc.status };
+          if (!credit && sign === 1) invoiceCount++;
+          for (const line of doc.liveTax.lines) {
+            const rate = line.code === doc.liveTax.rules.vatCode ? doc.liveTax.rules.vatBps : 0;
+            const factor = credit ? -sign : sign;
+            record(inv, source, line.code, rate, factor * line.netMinor, factor * line.vatMinor, false);
+          }
+        }
+      }
+      for (const inv of live.values()) document(inv, inv);
+      for (const credit of credits) {
+        const inv = credit.sourceInvoiceId && live.get(credit.sourceInvoiceId);
+        if (inv && credit.liveTax) document(inv, credit);
+      }
+      for (const payment of receipts) {
+        const held = payment.metadata.withholding as WithholdingReceipt | undefined;
+        const inv = live.get(payment.invoiceId);
+        if (!held || !inv?.liveTax || !['succeeded', 'refunded'].includes(payment.status)) continue;
+        const { rules, eligibleMinor } = inv.liveTax;
+        const share = (amount: number) => taxPortion(eligibleMinor, amount, rules.rounding, inv.totalMinor);
+        const base = share(held.paidBefore + held.grossMinor) - share(held.paidBefore);
+        for (const [date, sign] of [
+          [payment.paymentDate, 1],
+          [payment.refundedAt, -1],
+        ] as const) {
+          if (!date || !inRange(date, range)) continue;
+          record(inv, { ...paymentSource(payment), date: date.slice(0, 10) }, held.code, rules.whtBps, sign * base, sign * held.withheldMinor, true);
+        }
+      }
+    }
     const byTaxRate = [...taxMap.values()]
       .map(v => ({
         taxRateId: v.taxRateId,
@@ -564,7 +643,7 @@ export class ReportService {
         taxableSalesMinor,
         standardTaxMinor,
         withholdingTaxMinor,
-        netTaxMinor: standardTaxMinor - withholdingTaxMinor,
+        netTaxMinor: standardTaxMinor - legacyWithholdingMinor,
         invoiceCount,
       },
       byTaxRate,

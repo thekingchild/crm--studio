@@ -216,6 +216,12 @@ export function PublicReceiptPage({ invoiceToken, paymentId }: { invoiceToken: s
                 <div style={{ fontSize: 28, fontWeight: 800, marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>
                   {formatMoney(payment.amountMinor, payment.currency)}
                 </div>
+                {!!payment.withheldMinor && (
+                  <div>
+                    Withheld {formatMoney(payment.withheldMinor, payment.currency)} · Gross{' '}
+                    {formatMoney(payment.amountMinor + payment.withheldMinor, payment.currency)} {payment.status === 'refunded' ? '(reversed)' : ''}
+                  </div>
+                )}
               </div>
               <div className="pub-receipt-hero-meta" style={{ textAlign: 'right', fontSize: 13 }}>
                 <div>

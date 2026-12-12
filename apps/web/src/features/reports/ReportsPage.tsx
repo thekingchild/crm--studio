@@ -425,6 +425,11 @@ export function ReportsPage() {
                     label="Withholding Tax (WHT)"
                     onOpen={openFigure('withholding', 'Withholding Tax (WHT)')}
                     value={formatMoney(r.totals.withholdingTaxMinor, r.currency)}
+                    hint={
+                      r.byTaxRate.some(t => t.taxType === 'withholding' && t.taxRateId.startsWith('NGN-v'))
+                        ? 'Payment withholding is a separate tax asset.'
+                        : undefined
+                    }
                   />
                   <KpiCard
                     label="Net Tax Liability"

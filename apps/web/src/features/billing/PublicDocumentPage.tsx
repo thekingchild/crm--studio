@@ -1122,6 +1122,11 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                       <span className="muted">{p.paymentDate}</span>
                       <span className="sp" />
                       <strong>{formatMoney(p.amountMinor, p.currency)}</strong>
+                      {!!p.withheldMinor && (
+                        <small>
+                          {formatMoney(p.withheldMinor, p.currency)} withheld {p.status === 'refunded' ? '(reversed)' : ''}
+                        </small>
+                      )}
                       {p.receiptHtmlUrl && (
                         <>
                           <a href={`/p/receipt/${token}/${p.id}`} className="btn btn-secondary btn-sm pub-no-print">

@@ -30,10 +30,10 @@ export const REPORT_LEDGER_METRICS: Record<ReportType, Readonly<Record<string, M
   tax_summary: {
     taxable: { sources: ['invoice'], unit: 'money' },
     vat: { sources: ['invoice'], unit: 'money' },
-    withholding: { sources: ['invoice'], unit: 'money' },
+    withholding: { sources: ['invoice', 'payment'], unit: 'money' },
     liability: { sources: ['invoice'], unit: 'money' },
-    rate: { sources: ['invoice'], unit: 'money' },
-    rate_base: { sources: ['invoice'], unit: 'money' },
+    rate: { sources: ['invoice', 'payment'], unit: 'money' },
+    rate_base: { sources: ['invoice', 'payment'], unit: 'money' },
   },
   income_expenses: {
     income: { sources: ['payment'], unit: 'money' },

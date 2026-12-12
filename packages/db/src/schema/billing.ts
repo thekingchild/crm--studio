@@ -158,6 +158,7 @@ export const invoices = pgTable(
       .notNull()
       .references(() => customers.id, { onDelete: 'restrict' }),
     projectId: uuid('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    liveTax: jsonb('live_tax').$type<import('@crm-studio/shared').LiveTax>(),
     invoiceNumber: text('invoice_number').notNull(),
     publicToken: text('public_token').notNull().unique(),
     status: text('status').default('draft').notNull(), // draft | sent | viewed | partially_paid | paid | overdue | void
@@ -287,6 +288,7 @@ export const creditNotes = pgTable(
       .references(() => customers.id, { onDelete: 'restrict' }),
     sourceInvoiceId: uuid('source_invoice_id').references(() => invoices.id, { onDelete: 'set null' }),
     fundingAccount: text('funding_account').$type<'cash' | 'bank'>(),
+    liveTax: jsonb('live_tax').$type<import('@crm-studio/shared').LiveTax>(),
     creditNoteNumber: text('credit_note_number').notNull(),
     publicToken: text('public_token').notNull().unique(),
     status: text('status').default('open').notNull(), // draft | open | partially_applied | closed | void

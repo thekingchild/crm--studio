@@ -1,3 +1,4 @@
+import type { TaxReviews } from '../services/tax-review.js';
 import type { CrmStore } from '../services/crm-store.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { accountingEvents, and, isNull, workspaces, eq, type DbClient } from '@crm-studio/db';
@@ -6,6 +7,9 @@ import { z } from 'zod';
 import type { SettlementService } from '../services/settlements.js';
 import type { BankStatementService } from '../services/bank-statements.js';
 import {
+  taxActionSchema,
+  hasPermission,
+  saveTaxReviewSchema,
   settlementInputSchema,
   settlementCommitSchema,
   statementImportSchema,
@@ -39,6 +43,7 @@ export function createAccountingRoutes(
   platform: PlatformStore,
   statements: BankStatementService,
   settlements: SettlementService,
+  reviews: TaxReviews,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('/accounting/*', createRequireAuth(authService));
@@ -55,6 +60,28 @@ export function createAccountingRoutes(
   const accounts = requirePermission('accounting:accounts');
   const draft = requirePermission('accounting:draft');
   const post = requirePermission('accounting:post');
+
+  router.get('/accounting/tax-reviews', read, async c => {
+    const version = z.coerce.number().int().positive().max(2147483647).optional().parse(c.req.query('version'));
+    c.header('Cache-Control', 'no-store');
+    return c.json(await reviews.read(c.get('auth').workspace, version));
+  });
+  router.post('/accounting/tax-reviews', read, accounts, async c => {
+    const { workspace, user } = c.get('auth');
+    if (c.get('actorType') !== 'user') return c.json({ error: 'Sign in as a staff member to save tax rules' }, 403);
+    const request = saveTaxReviewSchema.parse(await c.req.json());
+    const review = await reviews.save(workspace, user.id, request);
+    return c.json({ postingEnabled: (await reviews.policy(workspace.id)).enabled, review }, 201);
+  });
+  router.post('/accounting/tax-reviews/control', read, async c => {
+    const { workspace, user } = c.get('auth');
+    const input = taxActionSchema.parse(await c.req.json());
+    const permission =
+      input.action === 'submit' ? 'accounting:accounts' : input.action === 'approve' || input.action === 'reject' ? 'finance:approve' : 'workspace:manage';
+    if (c.get('actorType') !== 'user' || (user.role.key !== 'owner' && !hasPermission(user.role.permissions, permission)))
+      return c.json({ error: 'A staff member with ' + permission + ' is required' }, 403);
+    return c.json({ policy: await reviews.change(workspace, user.id, input) });
+  });
 
   const reconcile = requirePermission('accounting:reconcile');
   const payments = requirePermission('payments:read');

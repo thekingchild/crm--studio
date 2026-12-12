@@ -1,5 +1,7 @@
+import { createApp } from '../dist/app.js';
 import { Procurement } from '../dist/services/procurement.js';
-import { supplierStatement } from '@crm-studio/shared';
+import { DrizzleTaxReviewStore, TaxReviews } from '../dist/services/tax-review.js';
+import { sampleTaxReview, supplierStatement } from '@crm-studio/shared';
 // Standalone disposable drill. Never use runtime DATABASE_URL, secrets, queues or email transports.
 import assert from 'node:assert/strict';
 import { paystackReport, paystackPages, flutterwavePages } from './settlement-fixture.mjs';
@@ -465,6 +467,14 @@ try {
   );
   assert.equal(deliveries.filter(d => d.status === 'fulfilled').length, 1);
   assert.equal((await accounting.processEvents(workspace)).posted, 0);
+  const taxReviews = new TaxReviews(new DrizzleTaxReviewStore(db), accounting);
+  const sample = { input: { ...sampleTaxReview, reverse: true, creditBps: 2000 }, baseVersion: 0, requestId: randomUUID() };
+  const [taxA, taxB] = await Promise.all([1, 2].map(() => taxReviews.save(workspace, session.user.id, sample)));
+  assert.deepEqual(taxA, taxB);
+  assert.equal(taxA.result.balanceMinor, 19600000);
+  await assert.rejects(taxReviews.save(workspace, session.user.id, { ...sample, requestId: randomUUID() }), /Version/);
+  assert.equal((await accounting.processEvents(workspace)).posted, 0);
+  const pendingTax = await taxReviews.change(workspace, session.user.id, { action: 'submit', revision: 0, version: 1, reason: 'Review Nigerian policy' });
   const beforeBill = await accounting.chart(workspace, '2026-12-31');
   const balance = (chart, key) => chart.accounts.find(row => row.systemKey === key).balanceMinor;
   const invoiceInput = {
@@ -571,6 +581,8 @@ try {
     assert.equal(recoveredPayout.differenceMinor, 0);
     await restoredSettlements.void(workspaceId, dueReport.id, session.user.id, 'Test correction');
     assert.deepEqual(await restoredSettlements.totals(workspaceId), totals.slice(1));
+    assert.deepEqual(await new DrizzleTaxReviewStore(db).policy(workspaceId), pendingTax);
+    assert.deepEqual(await new DrizzleTaxReviewStore(db).get(workspaceId), taxA);
     const purchases = await restoredCrm.procurementData(workspaceId);
     assert.deepEqual(purchases.suppliers[0], supplier);
     assert.equal(purchases.orders[0].receipts.length, 1);
@@ -588,6 +600,8 @@ try {
   delete legacyArchive.tables.accounting_settings[0].statementPresets;
   delete legacyArchive.tables.bank_statements;
   delete legacyArchive.tables.gateway_settlements;
+  delete legacyArchive.tables.tax_review_versions;
+  delete legacyArchive.tables.tax_policies;
   delete legacyArchive.tables.suppliers;
   delete legacyArchive.tables.purchase_orders;
   for (const row of legacyArchive.tables.expenses) delete row.purchase;
@@ -601,12 +615,74 @@ try {
   assert.deepEqual(await new BankStatementService(new DrizzleAccountingStore(portable.db)).list(workspaceId, 1), []);
   assert.deepEqual(await new BankStatementService(new DrizzleAccountingStore(portable.db)).presets(workspaceId), []);
   assert.deepEqual(await new DrizzleSettlementStore(portable.db).list(workspaceId, 1), []);
+  assert.equal(await new DrizzleTaxReviewStore(portable.db).get(workspaceId), undefined);
   pg('pg_dump', '-U', 'postgres', '-Fc', '-f', '/tmp/drill.dump', 'source');
   pg('pg_restore', '-l', '/tmp/drill.dump');
   pg('pg_restore', '-U', 'postgres', '--single-transaction', '-d', 'dump', '/tmp/drill.dump');
   await cp(join(temp, 'source'), join(temp, 'dump'), { recursive: true });
   const dump = services('dump', key);
   await verify(dump);
+  const ledger = new AccountingService(new DrizzleAccountingStore(dump.db));
+  const restoredRules = new TaxReviews(new DrizzleTaxReviewStore(dump.db), ledger);
+  await restoredRules.change(workspace, bob, { action: 'approve', version: 1, revision: 1, reason: 'Checked mapped accounts' });
+  await restoredRules.change(workspace, session.user.id, { action: 'enable', version: 1, revision: 2, reason: 'Disposable test' });
+  const testApp = createApp({ db: dump.db, env: { ...env, ENCRYPTION_KEY: key, GOTENBERG_URL: 'http://127.0.0.1:1', STORAGE_LOCAL_DIR: join(temp, 'dump') } });
+  let cookie = '';
+  async function submit(path, body, status = 200) {
+    const res = await testApp.request('/api/v1/' + path, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    assert.equal(res.status, status, JSON.stringify(data).slice(0, 300));
+    if (path === 'auth/login') cookie = res.headers.get('set-cookie').split(';')[0];
+    return data;
+  }
+  await submit('auth/login', { email: owner.adminEmail, password: owner.password });
+  const snapshot = () => ledger.chart(workspace, '2099-12-31');
+  const beforeTax = await snapshot();
+  const { invoice: taxInvoice } = await submit(
+    'billing/tax-invoices',
+    {
+      version: 1,
+      customerId: customer.id,
+      requestId: randomUUID(),
+      issueDate: '2026-12-01',
+      dueDate: '2026-12-31',
+      lines: [sampleTaxReview.lines[0]],
+      notes: '',
+    },
+    201,
+  );
+  assert.deepEqual(taxInvoice.allowedPaymentMethods, []);
+  const { payment: taxPayment, invoice: paidInvoice } = await submit(
+    'payments/manual',
+    { invoiceId: taxInvoice.id, method: 'bank_transfer', amountMinor: 10250000, withheldMinor: 500000, paymentDate: '2026-12-02', reference: 'REC-WHT' },
+    201,
+  );
+  assert.equal(paidInvoice.balanceDueMinor, 0);
+  await submit('payments/' + taxPayment.id + '/certificate', { number: 'DEMO-0001', date: '2026-12-03' });
+  assert.deepEqual(await ledger.processEvents(workspace), { posted: 2, failed: 0 });
+  const afterTax = await snapshot();
+  for (const [account, delta] of Object.entries({ bank: 10250000, taxReceivable: 500000, taxPayable: -750000, receivable: 0 })) {
+    assert.equal(balance(afterTax, account) - balance(beforeTax, account), delta, account);
+  }
+  await submit('payments/' + taxPayment.id + '/refund', { amountMinor: 10250000, requestId: randomUUID(), reason: 'Recovery reversal' });
+  const adjustmentPayload = { requestId: randomUUID(), invoiceId: taxInvoice.id, creditBps: 2000, issueDate: '2026-12-04', reason: 'Tax adjustment' };
+  const { creditNote: adjustment } = await submit('billing/tax-credits', adjustmentPayload, 201);
+  assert.equal(adjustment.taxTotalMinor, 150000);
+  await submit('invoices/' + taxInvoice.id + '/void', {}, 409);
+  await submit('credit-notes/' + adjustment.id + '/void', {});
+  assert.deepEqual(await ledger.processEvents(workspace), { posted: 3, failed: 0 });
+  assert.ok((await new DrizzleAccountingStore(dump.db).taxAccountIds(workspaceId)).has(taxInvoice.liveTax.rules.whtAccountId));
+  await submit('invoices/' + taxInvoice.id + '/void', {});
+  assert.deepEqual(await ledger.processEvents(workspace), { posted: 1, failed: 0 });
+  const undone = await snapshot();
+  for (const account of ['bank', 'taxReceivable', 'taxPayable', 'receivable', 'revenue']) {
+    assert.equal(balance(undone, account), balance(beforeTax, account), account);
+  }
+
   assert.ok(await dump.backup.getRunArchive(workspaceId, local.id));
   console.log(
     'Recovery verified',

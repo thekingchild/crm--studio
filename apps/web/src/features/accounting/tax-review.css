@@ -1,0 +1,154 @@
+.tax-review,
+.tax-review fieldset,
+.tax-review .accounting-editor {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.tax-review fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.tax-review h2,
+.tax-review h3,
+.tax-review p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.tax-review p,
+.tax-review small {
+  color: var(--text-3);
+}
+.tax-review h2 {
+  font-size: 18px;
+}
+.tax-review h3 {
+  font-size: 15px;
+}
+.tax-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+.tax-review .tax-header p {
+  margin-top: 5px;
+}
+.tax-review .field,
+.tax-review .input {
+  min-width: 0;
+  width: 100%;
+}
+.tax-review textarea.input {
+  min-height: 60px;
+}
+.tax-review .accounting-filters .field {
+  max-width: 210px;
+}
+.tax-fields,
+.tax-line,
+.tax-totals {
+  display: grid;
+  gap: 12px;
+  align-items: center;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.tax-line {
+  grid-template-columns: minmax(0, 1.3fr) repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.tax-line .accounting-actions {
+  align-self: center;
+  justify-content: space-between;
+}
+.tax-totals > div {
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+.tax-totals strong {
+  display: block;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+.tax-review [role='alert'] {
+  color: var(--red);
+}
+.tax-review caption {
+  text-align: left;
+  padding: 12px;
+  font-weight: 600;
+}
+.tax-review td:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 110px;
+}
+.tax-review .accounting-grid {
+  max-width: 100%;
+}
+@media (max-width: 900px) {
+  .tax-line,
+  .tax-fields,
+  .tax-totals {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tax-fields .field:last-child:nth-child(odd) {
+    grid-column: 1/-1;
+  }
+}
+@media (max-width: 580px) {
+  .tax-fields,
+  .tax-line {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tax-totals strong {
+    font-size: 14px;
+  }
+  .tax-review .accounting-filters .field {
+    max-width: none;
+  }
+}
+.tax-print {
+  display: none;
+}
+@media print {
+  body:has(> .tax-print) > :not(.tax-print) {
+    display: none !important;
+  }
+  .tax-print {
+    display: block;
+    color: black;
+    font-size: 10pt;
+    --text-3: #333;
+    --surface: #fff;
+    --surface-2: #eee;
+    --border: #aaa;
+  }
+  .tax-print .accounting-grid {
+    overflow: visible;
+    margin-top: 12px;
+  }
+  .tax-print .accounting-grid td,
+  .tax-print .accounting-grid th {
+    padding: 5px;
+    white-space: normal;
+  }
+  .tax-print table {
+    table-layout: fixed;
+  }
+  .tax-print td,
+  .tax-print th {
+    overflow-wrap: anywhere;
+  }
+  .tax-print tr,
+  .tax-print .accounting-editor {
+    break-inside: avoid;
+  }
+}

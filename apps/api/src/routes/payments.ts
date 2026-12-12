@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { buildCustomerEmailMap, customerMatchesEmail, customerSearchTokens } from '../lib/customer-search.js';
 import { applyListQuery, parseListQuery } from '../lib/pagination.js';
 import {
+  certificateSchema,
   PAYMENT_PROVIDERS,
   approveOfflinePaymentSchema,
   createOfflinePaymentMethodSchema,
@@ -34,6 +35,8 @@ import type { PdfService } from '../services/pdf-service.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handlePaymentError(c: Context, err: unknown) {
+  if (['tax_certificate_number', 'payments_ws_reference_uidx'].includes((err as { cause?: { constraint_name?: string } })?.cause?.constraint_name ?? ''))
+    return c.json({ error: 'This reference has already been recorded' }, 409);
   if (err instanceof FinanceConflict) return financeError(c, err);
   if (err instanceof PaymentError || err instanceof PaymentGatewayError || err instanceof BillingError) {
     return c.json({ error: err.message, code: err.code }, err.status as 400 | 401 | 403 | 404 | 409 | 429 | 500 | 502 | 503);
@@ -145,7 +148,7 @@ export function createPublicPaymentRoutes(paymentService: PaymentService, pdfSer
         webhookEventId: _eventId,
         ...payment
       } = res.payment;
-      const { internalNotes: _internalNotes, ...invoice } = res.invoice;
+      const { internalNotes: _internalNotes, liveTax: _liveTax, ...invoice } = res.invoice;
       return c.json({ payment, invoice, unappliedCapture: res.payment.metadata.unappliedCapture === true });
     } catch (err) {
       return handlePaymentError(c, err);
@@ -335,6 +338,15 @@ export function createPaymentRoutes(
     return c.json({ activities, notifications });
   });
 
+  router.post('/payments/:id/certificate', requirePermission('payments:write'), requirePermission('payments:read'), async c => {
+    try {
+      const { workspace, user } = c.get('auth');
+      const { number, date } = certificateSchema.parse(await c.req.json());
+      return c.json(await paymentService.certificate(workspace.id, z.string().uuid().parse(c.req.param('id')), user.id, number, date));
+    } catch (err) {
+      return handlePaymentError(c, err);
+    }
+  });
   router.post('/payments/manual', requirePermission('payments:write'), async c => {
     try {
       const { user, workspace } = c.get('auth');

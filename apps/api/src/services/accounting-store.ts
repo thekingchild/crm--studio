@@ -59,6 +59,7 @@ interface AgingBalance {
 }
 
 export interface AccountingStore {
+  taxAccountIds(workspaceId: string): Promise<Set<string>>;
   statements(workspaceId: string, page: number): Promise<StatementSummary[]>;
   read(workspaceId: string, mode?: AccountingLoad): Promise<AccountingState>;
   change<T>(workspaceId: string, mutate: (state: AccountingState) => T, mode?: AccountingLoad): Promise<T>;
@@ -72,6 +73,13 @@ export interface AccountingStore {
 export class DrizzleAccountingStore implements AccountingStore {
   constructor(private readonly db: DbClient) {}
 
+  async taxAccountIds(workspaceId: string) {
+    const rows = await this.db.execute<{ id: string }>(sql`
+      select distinct mapping.id from invoices i
+      cross join lateral (values (i.live_tax#>>'{rules,vatAccountId}'),(i.live_tax#>>'{rules,whtAccountId}')) mapping(id)
+      where i.workspace_id=${workspaceId}::uuid and i.live_tax is not null`);
+    return new Set(rows.map(r => r.id));
+  }
   statements(workspaceId: string, page: number) {
     const { id, accountId, currency, from, to, openingMinor, closingMinor, importedBy, importedAt, source, fingerprint, sourceHash, status, version } =
       bankStatements;
@@ -480,6 +488,11 @@ function copyState(state: AccountingState): AccountingState {
 }
 
 export class MemoryAccountingStore implements AccountingStore {
+  async taxAccountIds(workspaceId: string) {
+    const state = await this.read(workspaceId);
+    return new Set([...state.events.values()].flatMap(e => e.effects.filter(l => l.account.startsWith('tax:')).map(l => l.account.slice(4))));
+  }
+
   private readonly states = new Map<string, AccountingState>();
 
   async statements(workspaceId: string, page: number) {

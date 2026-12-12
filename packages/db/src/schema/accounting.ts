@@ -147,3 +147,24 @@ export const gatewaySettlements = pgTable(
     index('gateway_movement_keys_idx').using('gin', t.movementKeys),
   ],
 );
+
+export const taxReviewVersions = pgTable(
+  'tax_review_versions',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    requestId: uuid('request_id').notNull(),
+    snapshot: jsonb('snapshot').$type<import('@crm-studio/shared').TaxReviewVersion>().notNull(),
+  },
+  t => [uniqueIndex('tax_review_version_uidx').on(t.workspaceId, t.version), uniqueIndex('tax_review_request_uidx').on(t.workspaceId, t.requestId)],
+);
+
+export const taxPolicies = pgTable('tax_policies', {
+  workspaceId: uuid('workspace_id')
+    .primaryKey()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  revision: integer('revision').notNull(),
+  policy: jsonb('policy').$type<import('@crm-studio/shared').TaxPolicy>().notNull(),
+});
