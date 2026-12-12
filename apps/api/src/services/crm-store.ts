@@ -128,6 +128,7 @@ function recordVendorPayment(
       existing.amountMinor !== input.amountMinor ||
       existing.reference !== input.reference ||
       existing.method !== input.method ||
+      existing.settlementRateMicros !== input.settlementRateMicros ||
       existing.postingDate !== input.postingDate
     ) {
       throw new ExpenseWorkflowError(409, 'This payment request ID is already in use');
@@ -2084,6 +2085,7 @@ export class DrizzleCrmStore implements CrmStore {
       decisions: e.decisions,
       dueOn: e.dueOn,
       vendorPayments: e.vendorPayments,
+      bookedExchangeRateMicros: e.bookedExchangeRateMicros,
       categoryId: e.categoryId,
       customerId: e.customerId,
       projectId: e.projectId,
@@ -2516,6 +2518,56 @@ export class DrizzleCrmStore implements CrmStore {
 
 /** Deterministic in-memory CrmStore for fast API integration testing. */
 export class MemoryCrmStore implements CrmStore {
+  fx?: { store: import('./accounting-store.js').MemoryAccountingStore; currencies: import('./billing-store.js').BillingStore['listCurrencies'] };
+  private async foreignRate(ws: string, currency: string) {
+    if (!this.fx || currency === (await this.pmStore.getBootstrap(ws, '')).workspace.defaultCurrency) return null;
+    const rate = (await this.fx.currencies(ws)).find(row => row.code === currency)?.exchangeRateMicros;
+    if (!rate) throw new ExpenseWorkflowError(409, 'Configure an exchange rate for this expense currency before approval or payment.');
+    return rate;
+  }
+  private captureExpense(e: ExpenseDto & { workspaceId: string }, payment?: ExpenseVendorPaymentInput) {
+    if (!e.bookedExchangeRateMicros || !this.fx) return;
+    const cash = (payment?.method ?? e.paymentMode) === 'cash' ? 'cash' : 'bank';
+    const before = e.amountMinor - (e.vendorPayments ?? []).reduce((sum, p) => sum + p.amountMinor, 0);
+    const after = before - (payment?.amountMinor ?? 0);
+    const effects = payment
+      ? [
+          { account: 'payable', amount: String(payment.amountMinor), balanceBefore: String(-before), balanceAfter: String(-after) },
+          {
+            account: cash,
+            amount: String(-payment.amountMinor),
+            ...(payment.settlementRateMicros
+              ? { rateMicros: String(payment.settlementRateMicros), allocationId: payment.requestId }
+              : { balanceBefore: String(before), balanceAfter: String(after) }),
+          },
+        ]
+      : e.status === 'reimbursed'
+        ? [
+            { account: 'reimbursement', amount: String(e.amountMinor) },
+            { account: cash, amount: String(-e.amountMinor) },
+          ]
+        : [
+            { account: 'expense', amount: String(e.amountMinor - e.taxAmountMinor) },
+            { account: 'taxReceivable', amount: String(e.taxAmountMinor) },
+            { account: e.reimbursable ? 'reimbursement' : e.paymentMode === 'accounts_payable' ? 'payable' : cash, amount: String(-e.amountMinor) },
+          ];
+    this.fx.store.enqueue({
+      id: randomUUID(),
+      workspaceId: e.workspaceId,
+      sourceId: e.id,
+      sourceType: 'expense',
+      voucher: payment?.reference || e.reference || 'EXP-' + e.id,
+      currency: e.currency,
+      postingDate: payment?.postingDate ?? (e.status === 'reimbursed' ? new Date().toISOString().slice(0, 10) : e.expenseDate),
+      exchangeRateMicros: String(e.bookedExchangeRateMicros),
+      effects,
+      createdAt: new Date().toISOString(),
+      processedAt: null,
+      effectivePostingDate: null,
+      error: null,
+    });
+  }
+
   private groups: Array<CustomerGroupDto & { workspaceId: string }> = [];
   private custs: Array<CustomerDto & { workspaceId: string }> = [];
   private contactsList: Array<ContactDto & { workspaceId: string; portalPasswordHash: string | null }> = [];
@@ -3452,6 +3504,10 @@ export class MemoryCrmStore implements CrmStore {
       customFields: input.customFields ?? {},
       createdAt: new Date().toISOString(),
     };
+    if (e.status === 'approved' && !input.historicalImport) {
+      Object.assign(e, { bookedExchangeRateMicros: await this.foreignRate(workspaceId, e.currency) });
+      this.captureExpense(e);
+    }
     this.expList.unshift(e);
     return this.stripMemExpense(e);
   }
@@ -3510,7 +3566,9 @@ export class MemoryCrmStore implements CrmStore {
   async recordExpenseVendorPayment(workspaceId: string, expenseId: string, actorId: string, input: ExpenseVendorPaymentInput) {
     const expense = this.expList.find(row => row.workspaceId === workspaceId && row.id === expenseId);
     if (!expense) return null;
-    expense.vendorPayments = recordVendorPayment(expense, actorId, input);
+    const history = recordVendorPayment(expense, actorId, input);
+    if (history !== expense.vendorPayments) this.captureExpense(expense, input);
+    expense.vendorPayments = history;
     return this.stripMemExpense(expense);
   }
 
@@ -3527,6 +3585,7 @@ export class MemoryCrmStore implements CrmStore {
     const members = (await this.directory?.(workspaceId)) ?? [];
     const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
     if (!e) return null;
+    const rate = status === 'approved' ? await this.foreignRate(workspaceId, e.currency) : null;
     const decision = expenseDecision(
       e,
       actorId,
@@ -3540,6 +3599,8 @@ export class MemoryCrmStore implements CrmStore {
     );
     if (!decision) return { expense: this.stripMemExpense(e), changed: false };
     Object.assign(e, decision);
+    if (decision.status === 'approved') e.bookedExchangeRateMicros = rate;
+    if (decision.status === 'approved' || decision.status === 'reimbursed') this.captureExpense(e);
     if (decision.status === 'approved') {
       e.approvedById = actorId;
       e.approvedAt = decision.decisions.at(-1)!.at;

@@ -1,3 +1,4 @@
+import type { AccountingEvent, MemoryAccountingStore } from './accounting-store.js';
 import { MemoryFinanceStore, type FinanceStore } from '@crm-studio/db';
 import { governedDiscount, authorizeDocument, checkPublicPricing, checkOccurrence, PendingOccurrence } from './finance-approvals.js';
 import { billableExpensePrice } from './billing-helpers.js';
@@ -68,53 +69,57 @@ import {
 
 type Scoped<T> = T & { workspaceId: string };
 
+function balanceEffect(account: string, before: number, after: number) {
+  return { account, amount: String(after - before), balanceBefore: String(before), balanceAfter: String(after) };
+}
+type DocumentRecord = Scoped<InvoiceDto | CreditNoteDto>;
 export class MemoryBillingStore implements BillingStore {
-  taxLedger?: import('./accounting-store.js').MemoryAccountingStore;
-  private async taxEvent(ws: string, sourceType: string, sourceId: string, voucher: string, postingDate: string, legs: [string, number][]) {
-    if (!this.taxLedger) return;
-    const id = randomUUID();
-    await this.taxLedger.change(ws, state => {
-      state.events.set(id, {
-        id,
-        workspaceId: ws,
-        sourceId,
-        sourceType,
-        voucher,
-        postingDate,
-        currency: 'NGN',
-        exchangeRateMicros: null,
-        effects: legs.map(([account, amount]) => ({ account, amount: String(amount) })),
-        createdAt: new Date().toISOString(),
-        processedAt: null,
-        effectivePostingDate: null,
-        error: null,
-      });
-    });
+  ledger?: MemoryAccountingStore;
+  private stagedEvents?: AccountingEvent[];
+  private async capture(doc: DocumentRecord, sourceType: string, sourceId: string, voucher: string, postingDate: string, effects: AccountingEvent['effects']) {
+    if (!this.ledger) return;
+    const event: AccountingEvent = {
+      id: randomUUID(),
+      workspaceId: doc.workspaceId,
+      sourceId,
+      sourceType,
+      voucher,
+      postingDate,
+      currency: doc.currency,
+      exchangeRateMicros: String(doc.exchangeRateMicros),
+      effects,
+      createdAt: new Date().toISOString(),
+      processedAt: null,
+      effectivePostingDate: null,
+      error: null,
+    };
+    if (!doc.liveTax && doc.currency === (await this.getWorkspaceInfo(doc.workspaceId)).defaultCurrency) return;
+    if (this.stagedEvents) this.stagedEvents.push(event);
+    else this.ledger.enqueue(event);
   }
-  private async recordTaxDocument(doc: Scoped<InvoiceDto | CreditNoteDto>, sign: number) {
-    if (!doc.liveTax) return;
+  private async recordDocument(doc: DocumentRecord, previous?: DocumentRecord, voiding = false) {
     const invoice = 'invoiceNumber' in doc;
-    const total = sign * doc.totalMinor,
-      tax = sign * doc.taxTotalMinor,
-      account = 'tax:' + doc.liveTax.rules.vatAccountId;
-    await this.taxEvent(
-      doc.workspaceId,
+    const active = (d?: DocumentRecord) => (d && d.status !== 'draft' && d.status !== 'void' ? d : undefined);
+    const prior = active(voiding ? doc : previous);
+    const current = voiding ? undefined : active(doc);
+    const total = (current?.totalMinor ?? 0) - (prior?.totalMinor ?? 0);
+    const tax = (current?.taxTotalMinor ?? 0) - (prior?.taxTotalMinor ?? 0);
+    if (!total && !tax) return;
+    const taxAccount = doc.liveTax ? 'tax:' + doc.liveTax.rules.vatAccountId : 'taxPayable';
+    const balance = (d?: DocumentRecord) => (d ? ('invoiceNumber' in d ? d.balanceDueMinor : -d.remainingMinor) : 0);
+    const effects = [
+      balanceEffect(invoice ? 'receivable' : 'customerCredit', balance(prior), balance(current)),
+      { account: invoice ? 'revenue' : (doc.fundingAccount ?? 'return'), amount: String(invoice ? tax - total : total - tax) },
+      { account: taxAccount, amount: String(invoice ? -tax : tax) },
+    ];
+    if (invoice && doc.liveTax) effects.push({ account: 'tax:' + doc.liveTax.rules.whtAccountId, amount: '0' });
+    await this.capture(
+      doc,
       invoice ? 'invoice' : 'credit_note',
       doc.id,
       invoice ? doc.invoiceNumber : doc.creditNoteNumber,
-      sign === 1 ? doc.issueDate : todayIso(),
-      invoice
-        ? [
-            ['receivable', total],
-            ['revenue', tax - total],
-            [account, -tax],
-            ['tax:' + doc.liveTax.rules.whtAccountId, 0],
-          ]
-        : [
-            ['return', total - tax],
-            [account, tax],
-            ['customerCredit', -total],
-          ],
+      prior ? todayIso() : doc.issueDate,
+      effects,
     );
   }
   private numbering = new Map<string, Scoped<Omit<DocumentNumberingConfigDto, 'preview'>>>();
@@ -153,11 +158,15 @@ export class MemoryBillingStore implements BillingStore {
   }
 
   cloneForPaymentBatch() {
-    return Object.assign(new MemoryBillingStore(this.crmStore, this.pmStore), this, structuredClone(this.capturePaymentBatchState()));
+    const staged = new MemoryBillingStore(this.crmStore, this.pmStore);
+    Object.assign(staged, this, structuredClone(this.capturePaymentBatchState()));
+    staged.stagedEvents = [];
+    return staged;
   }
 
   commitPaymentBatch(staged: MemoryBillingStore) {
     Object.assign(this, staged.capturePaymentBatchState());
+    for (const event of staged.stagedEvents ?? []) this.ledger?.enqueue(event);
   }
 
   setOfflineMethodsProvider(fn: (workspaceId: string, currency: string) => Promise<OfflinePaymentMethodDto[]>): void {
@@ -715,7 +724,7 @@ export class MemoryBillingStore implements BillingStore {
     if (input.liveTax && this.invoicesList.some(r => r.workspaceId === workspaceId && r.liveTax?.requestId === input.liveTax!.requestId))
       throw new BillingError(409, 'TAX_DUPLICATE', 'This tax document is already recorded');
     this.invoicesList.unshift(inv);
-    await this.recordTaxDocument(inv, 1);
+    await this.recordDocument(inv);
     const { workspaceId: _w, ...dto } = inv;
     return dto;
   }
@@ -796,6 +805,7 @@ export class MemoryBillingStore implements BillingStore {
                 ? 'viewed'
                 : 'sent';
 
+    const priorDocument = { ...found };
     Object.assign(found, {
       projectId: patch.projectId !== undefined ? patch.projectId : found.projectId,
       issueDate: patch.issueDate ?? found.issueDate,
@@ -825,6 +835,7 @@ export class MemoryBillingStore implements BillingStore {
       updatedAt: new Date().toISOString(),
     });
 
+    await this.recordDocument(found, priorDocument);
     const { workspaceId: _w, ...dto } = found;
     return dto;
   }
@@ -834,7 +845,10 @@ export class MemoryBillingStore implements BillingStore {
     if (!found) return null;
     if (found.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Cannot send a void invoice');
     const now = new Date().toISOString();
-    if (found.status === 'draft') found.status = 'sent';
+    if (found.status === 'draft') {
+      found.status = 'sent';
+      await this.recordDocument(found);
+    }
     found.sentAt = found.sentAt ?? now;
     found.pdfVersion += 1;
     found.updatedAt = now;
@@ -852,7 +866,7 @@ export class MemoryBillingStore implements BillingStore {
       throw new BillingError(400, 'INVOICE_HAS_PAYMENTS', 'Cannot void an invoice with recorded payments or credit allocations');
     }
     const now = new Date().toISOString();
-    if (found.liveTax && found.status !== 'void') await this.recordTaxDocument(found, -1);
+    await this.recordDocument(found, undefined, true);
     found.status = 'void';
     found.balanceDueMinor = 0;
     found.voidedAt = now;
@@ -1718,7 +1732,7 @@ export class MemoryBillingStore implements BillingStore {
     )
       throw new BillingError(409, 'TAX_DUPLICATE', 'This tax document is already recorded');
     this.creditNotesList.unshift(cn);
-    await this.recordTaxDocument(cn, 1);
+    await this.recordDocument(cn);
     return this.attachCreditNoteRelations(cn, customer.companyName);
   }
 
@@ -1782,6 +1796,7 @@ export class MemoryBillingStore implements BillingStore {
     });
     if (cn.pdfVersion !== version) throw new BillingError(409, 'CREDIT_NOTE_CHANGED', 'Credit note changed during this operation. Refresh it and retry.');
     const now = new Date().toISOString();
+    const priorDocument = { ...cn };
     cn.issueDate = input.issueDate ?? cn.issueDate;
     cn.currency = currency;
     cn.exchangeRateMicros = exchangeRateMicros;
@@ -1803,6 +1818,7 @@ export class MemoryBillingStore implements BillingStore {
     cn.items = lineDtos;
     cn.pdfVersion += 1;
     cn.updatedAt = now;
+    await this.recordDocument(cn, priorDocument);
     return this.attachCreditNoteRelations(cn);
   }
 
@@ -1814,7 +1830,7 @@ export class MemoryBillingStore implements BillingStore {
     if (found.creditsAppliedMinor > 0 || found.refundedMinor > 0) {
       throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot void a credit note that has allocations or refunds');
     }
-    if (found.liveTax && found.status !== 'void') await this.recordTaxDocument(found, -1);
+    await this.recordDocument(found, undefined, true);
     found.status = 'void';
     found.remainingMinor = 0;
     found.pdfVersion += 1;
@@ -1845,9 +1861,6 @@ export class MemoryBillingStore implements BillingStore {
     }
     if (cn.currency !== inv.currency) {
       throw new BillingError(400, 'CURRENCY_MISMATCH', 'Credit note and invoice currencies must match');
-    }
-    if (!input.historicalImport && cn.exchangeRateMicros !== inv.exchangeRateMicros) {
-      throw new BillingError(409, 'EXCHANGE_RATE_MISMATCH', 'The invoice and credit note have different booked exchange rates');
     }
     if (input.amountMinor <= 0 || input.amountMinor > cn.remainingMinor) {
       throw new BillingError(400, 'EXCEEDS_CREDIT_BALANCE', 'Allocation exceeds credit note remaining balance');
@@ -1887,10 +1900,18 @@ export class MemoryBillingStore implements BillingStore {
     inv.pdfVersion += 1;
     inv.updatedAt = now;
 
-    if (inv.liveTax || cn.liveTax)
-      await this.taxEvent(workspaceId, 'credit_note', cn.id, cn.creditNoteNumber, todayIso(), [
-        ['customerCredit', input.amountMinor],
-        ['receivable', -input.amountMinor],
+    if (!input.historicalImport)
+      await this.capture(cn, 'credit_note', cn.id, cn.creditNoteNumber + ' · allocation', todayIso(), [
+        {
+          ...balanceEffect('customerCredit', -cn.remainingMinor - input.amountMinor, -cn.remainingMinor),
+          rateMicros: String(cn.exchangeRateMicros),
+          allocationId: alloc.id,
+        },
+        {
+          ...balanceEffect('receivable', inv.balanceDueMinor + input.amountMinor, inv.balanceDueMinor),
+          rateMicros: String(inv.exchangeRateMicros),
+          invoiceId: inv.id,
+        },
       ]);
     const { workspaceId: _aw, ...allocDto } = alloc;
     const { workspaceId: _iw, ...invDto } = inv;
@@ -1964,6 +1985,10 @@ export class MemoryBillingStore implements BillingStore {
     cn.status = cn.remainingMinor === 0 ? 'closed' : 'partially_applied';
     cn.pdfVersion += 1;
     cn.updatedAt = now;
+    await this.capture(cn, 'credit_note', cn.id, cn.creditNoteNumber + ' · refund', refund.refundDate, [
+      balanceEffect('customerCredit', -cn.remainingMinor - input.amountMinor, -cn.remainingMinor),
+      balanceEffect(input.paymentMode === 'cash' ? 'cash' : 'bank', cn.remainingMinor + input.amountMinor, cn.remainingMinor),
+    ]);
 
     const { workspaceId: _rw, ...refundDto } = refund;
     return {
@@ -2403,13 +2428,16 @@ export class MemoryBillingStore implements BillingStore {
     found.pdfVersion += 1;
     found.updatedAt = now;
 
-    if (found.liveTax && opts?.metadata?.paymentId) {
+    if (opts?.metadata?.paymentId) {
       const m = opts.metadata;
-      const deduction = Math.sign(deltaAmountPaidMinor) * Number(m.withheldMinor ?? 0);
-      await this.taxEvent(workspaceId, 'payment', String(m.paymentId), String(m.reference), String(m.paymentDate), [
-        [String(m.cashAccount), deltaAmountPaidMinor - deduction],
-        ['tax:' + found.liveTax.rules.whtAccountId, deduction],
-        ['receivable', -deltaAmountPaidMinor],
+      const delta = deltaAmountPaidMinor;
+      const deduction = Math.sign(delta) * Number(m.withheldMinor ?? 0);
+      const before = m.settlementRateMicros ? Number(m.receiptRemaining) : -(nextBalance + delta);
+      const cash = balanceEffect(String(m.cashAccount), before, before + delta - deduction);
+      await this.capture(found, 'payment', String(m.paymentId), String(m.receiptNumber ?? m.reference), String(m.paymentDate), [
+        m.settlementRateMicros ? { ...cash, rateMicros: String(m.settlementRateMicros), invoiceId } : cash,
+        balanceEffect('receivable', nextBalance + delta, nextBalance),
+        ...(found.liveTax ? [{ account: 'tax:' + found.liveTax.rules.whtAccountId, amount: String(deduction) }] : []),
       ]);
     }
     const { workspaceId: _w, ...dto } = found;

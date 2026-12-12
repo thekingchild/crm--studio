@@ -1,3 +1,4 @@
+import { ForeignExchange } from './ForeignExchange.js';
 import { useState, type FormEvent, type ReactElement } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, ChevronDown, ChevronRight, Download, Folder, Plus } from 'lucide-react';
@@ -661,6 +662,19 @@ function JournalDetail({ id, chart, canPost, onClose }: { id: string; chart: Cha
                         <tr key={index}>
                           <td>
                             {account?.number} {account?.name}
+                            {line.transactionCurrency && line.transactionMinor !== undefined && (
+                              <small>
+                                {' '}
+                                · {line.transactionCurrency} {formatMoney(line.transactionMinor, line.transactionCurrency)}
+                              </small>
+                            )}
+                            {line.revaluation && (
+                              <small>
+                                {' '}
+                                · {formatMoney(line.revaluation.nativeMinor, line.revaluation.currency)} carried at{' '}
+                                {formatMoney(line.revaluation.carryingMinor, journal.currency)}
+                              </small>
+                            )}
                           </td>
                           <td>{formatMoney(line.debitMinor, journal.currency)}</td>
                           <td>{formatMoney(line.creditMinor, journal.currency)}</td>
@@ -889,6 +903,7 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
             ['journals', 'Journals'],
             ['reports', 'Financial Reports'],
             ['tax', 'Tax & withholding'],
+            ['fx', 'Foreign exchange'],
             ['periods', 'Period close'],
             ...(canSettle ? [['settlements', 'Settlements'] as const] : []),
             ...(can('accounting:reconcile') ? [['statements', 'Bank reconciliation'] as const] : []),
@@ -929,6 +944,7 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
           )}
           {tab === 'ledger' && <Ledger chart={chart.data} params={params} go={go} can={can} />}
           {tab === 'journals' && <Journals chart={chart.data} go={go} canDraft={can('accounting:draft')} />}
+          {tab === 'fx' && <ForeignExchange base={chart.data.currency} canPost={can('accounting:post')} view={id => go('accounting', { tab, journal: id })} />}
           {tab === 'reports' && <FinancialReports chart={chart.data} params={params} go={go} />}
           {tab === 'settlements' &&
             (canSettle ? <GatewaySettlements go={go} id={params.settlement} /> : <p role="alert">You need payment and bank reconciliation access.</p>)}

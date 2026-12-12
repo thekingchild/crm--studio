@@ -288,6 +288,7 @@ export const createExpenseSchema = z.object({
 export const updateExpenseSchema = partialSchema(createExpenseSchema);
 
 export const expenseVendorPaymentSchema = z.object({
+  settlementRateMicros: z.number().int().positive().optional(),
   requestId: z.string().uuid(),
   amountMinor: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   postingDate: z.iso.date(),
@@ -484,6 +485,7 @@ export interface ExpenseCategoryDto {
 }
 
 export interface ExpenseDto {
+  bookedExchangeRateMicros?: number | null;
   purchase?: import('./procurement.js').PurchaseLink | null;
   approval?: ExpenseApproval | null;
   decisions?: ExpenseDecisionDto[];

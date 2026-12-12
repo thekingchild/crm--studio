@@ -36,6 +36,8 @@ import {
   computeUpcomingRunDates,
   expandRecurringPlaceholders,
   formatMoney,
+  formatFxRate,
+  statementMinor,
   fromMinorUnits,
   toMinorUnits,
   type CreditNoteDto,
@@ -230,6 +232,7 @@ export function InvoicesPage({
 
   // Apply / Refund credit state
   const [allocInvoiceId, setAllocInvoiceId] = useState('');
+  const allocationTarget = allInvoices.find(i => i.id === allocInvoiceId);
   const [allocAmountMajor, setAllocAmountMajor] = useState('');
   const [refundAmountMajor, setRefundAmountMajor] = useState('');
   const [refundMode, setRefundMode] = useState('bank_transfer');
@@ -578,7 +581,7 @@ export function InvoicesPage({
   function submitApplyCredit(e: FormEvent) {
     e.preventDefault();
     if (!applyModalCredit || !allocInvoiceId) return;
-    const amt = toMinorUnits(Number(allocAmountMajor) || 0, applyModalCredit.currency);
+    const amt = statementMinor(allocAmountMajor, applyModalCredit.currency) ?? 0;
     if (amt <= 0) return;
     mut.applyCreditNote.mutate(
       { id: applyModalCredit.id, body: { invoiceId: allocInvoiceId, amountMinor: amt } },
@@ -589,7 +592,7 @@ export function InvoicesPage({
   function submitRefundCredit(e: FormEvent) {
     e.preventDefault();
     if (!refundModalCredit) return;
-    const amt = toMinorUnits(Number(refundAmountMajor) || 0, refundModalCredit.currency);
+    const amt = statementMinor(refundAmountMajor, refundModalCredit.currency) ?? 0;
     if (amt <= 0) return;
     mut.refundCreditNote.mutate(
       { id: refundModalCredit.id, body: { amountMinor: amt, paymentMode: refundMode, reference: refundRef.trim() } },
@@ -2602,6 +2605,12 @@ export function InvoicesPage({
                 />
               </div>
               <div className="field">
+                {allocationTarget && applyModalCredit.currency !== data.workspace.defaultCurrency && (
+                  <p className="muted">
+                    Rates in {data.workspace.defaultCurrency} per {applyModalCredit.currency} · Invoice {formatFxRate(allocationTarget.exchangeRateMicros)} ·
+                    Credit {formatFxRate(applyModalCredit.exchangeRateMicros)}. Any rate difference posts as a realized gain or loss.
+                  </p>
+                )}
                 <label className="label">Amount to Apply ({applyModalCredit.currency})</label>
                 <input
                   type="number"

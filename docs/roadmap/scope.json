@@ -1,5 +1,5 @@
 {
-  "include": ["FIN01", "FIN02", "FIN03", "FIN04", "FIN05", "FIN06", "FIN07", "FIN08", "FIN09"],
+  "include": ["FIN01", "FIN02", "FIN03", "FIN04", "FIN05", "FIN06", "FIN07", "FIN08", "FIN09", "FIN10"],
   "defer": {
     "BAK04": "Revisit if owners need to manage S3 credentials without deployment access.",
     "BAK06": "Select when a dedicated hosted test bucket is available.",
@@ -17,6 +17,7 @@
     "FIN06": "phase-three-checks.md · Separate discount, credit and refund controls passed API, MCP and Chrome checks. PostgreSQL restored a review and ran one occurrence across competing scans. A simulated uncertain refund was submitted once.",
     "FIN07": "phase-three-checks.md · API and Chrome verified partial delivery, variance review and payment. PostgreSQL verified a single accrual, concurrent retries and restored supplier history.",
     "FIN09": "phase-three-checks.md · Period review, permission checks, saved balances, competing posts, late captures and repeat closing passed across API, Chrome and disposable PostgreSQL checks.",
+    "FIN10": "phase-three-checks.md · Cross-rate allocations, supplier payments, partial refunds, precisely rounded splits, corrected revaluation and automatic reversal verified in memory and PostgreSQL.",
     "BAK01": "phase-one-checks.md · Browser passed unavailable, configured, disconnected and failed-query cases.",
     "BAK02": "phase-one-checks.md · API retry fencing and redaction tests, failed retention and disposable PostgreSQL missing-file recovery passed.",
     "OPS01": "phase-one-checks.md · Staff-only health page, stale observations and bounded checks passed locally.",

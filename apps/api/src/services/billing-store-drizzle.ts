@@ -2750,9 +2750,6 @@ export class DrizzleBillingStore implements BillingStore {
         throw new BillingError(400, 'INVOICE_NOT_PAYABLE', 'Cannot apply credit to a paid or void invoice');
       if (cn.customerId !== inv.customerId) throw new BillingError(400, 'CUSTOMER_MISMATCH', 'Credit note and invoice must belong to the same customer');
       if (cn.currency !== inv.currency) throw new BillingError(400, 'CURRENCY_MISMATCH', 'Credit note and invoice currencies must match');
-      if (!input.historicalImport && cn.exchangeRateMicros !== inv.exchangeRateMicros) {
-        throw new BillingError(409, 'EXCHANGE_RATE_MISMATCH', 'The invoice and credit note have different booked exchange rates');
-      }
       if (input.amountMinor <= 0 || input.amountMinor > cn.remainingMinor) {
         throw new BillingError(400, 'EXCEEDS_CREDIT_BALANCE', 'Allocation exceeds credit note remaining balance');
       }

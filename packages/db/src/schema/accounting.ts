@@ -76,7 +76,17 @@ export const accountingEvents = pgTable(
     postingDate: date('posting_date').notNull(),
     currency: text('currency').notNull(),
     exchangeRateMicros: text('exchange_rate_micros'),
-    effects: jsonb('effects').notNull().$type<Array<{ account: string; amount: string; balanceBefore?: string; balanceAfter?: string }>>(),
+    effects: jsonb('effects').notNull().$type<
+      Array<{
+        account: string;
+        amount: string;
+        rateMicros?: string;
+        allocationId?: string;
+        invoiceId?: string;
+        balanceBefore?: string;
+        balanceAfter?: string;
+      }>
+    >(),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
     processedAt: timestamp('processed_at', { withTimezone: true, mode: 'string' }),
     effectivePostingDate: date('effective_posting_date'),

@@ -224,6 +224,10 @@ For an existing workspace, choose a cutover date and reconcile the receivables, 
 
 To track an approved supplier invoice as payable, select **Vendor bill (pay later)** when recording the expense and enter the supplier and due date. Record actual payments on the bill as they occur. Payables aging uses outstanding bills and their recorded partial payments. Receivables aging reports the current invoice balances.
 
+### Foreign exchange review
+
+Apply 0039 with posting workers and writes paused. Deploy the corresponding API and worker together. Verify the document, payment and ledger currencies, booked rates and source of closing rates. In **Accounting → Foreign exchange**, review settlements and open balances, then preview and post any required adjustment before period close. Each adjustment already includes the next-day reversal. Confirm the journal pair in the ledger. The [FX guide](roadmap/phase-three-checks.md#fin10--foreign-exchange) covers calculation examples, exclusions, rounding and rollback.
+
 ### Closing and reopening an accounting period
 
 Apply migration 0038 before upgrading the API. Grant `accounting:read` and `accounting:post` to closing staff. Review `accounting:reopen` separately. Check the posting queue, then run **Accounting → Period close → Run checklist** for the inclusive last day. Resolve blocking items and document any outstanding payments or open statements. Save the close and use **View snapshot → Export snapshot** to retain the reviewed trial balance.

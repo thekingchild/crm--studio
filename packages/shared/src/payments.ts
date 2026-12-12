@@ -147,6 +147,7 @@ export const reportOfflinePaymentSchema = z.object({
 });
 
 export const recordManualPaymentSchema = z.object({
+  settlementRateMicros: z.number().int().positive().optional(),
   withheldMinor: z.number().int().nonnegative().optional(),
   invoiceId: z.string().uuid(),
   offlineMethodId: z.string().uuid().nullable().optional(),
@@ -310,6 +311,7 @@ export const lumpSumAllocationSchema = z.object({
 });
 
 export const recordLumpSumPaymentSchema = z.object({
+  settlementRateMicros: z.number().int().positive().optional(),
   customerId: z.string().uuid(),
   method: z.enum(PAYMENT_METHODS),
   offlineMethodId: z.string().uuid().nullable().optional(),

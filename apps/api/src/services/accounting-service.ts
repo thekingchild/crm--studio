@@ -1,6 +1,7 @@
+import { FxError, fxAccount, translateEvent, previewFx, revaluationPair } from './foreign-exchange.js';
 import { randomUUID } from 'node:crypto';
 import { periodStatus } from './period-close.js';
-import { periodBlocker, type PeriodCommand, type PeriodDecision, getCurrencyDecimals } from '@crm-studio/shared';
+import { periodBlocker, type PeriodCommand, type PeriodDecision, type FxQuery, type FxPost } from '@crm-studio/shared';
 import type {
   AccountingAccountDto,
   AccountingAccountInput,
@@ -200,7 +201,7 @@ export class AccountingService {
             state.events.set(event.id, { ...event, error: null, effectivePostingDate, processedAt: new Date().toISOString() });
             posted++;
           } catch (error) {
-            if (!(error instanceof AccountingError)) throw error;
+            if (!(error instanceof AccountingError || error instanceof FxError)) throw error;
             state.events.set(event.id, { ...event, error: error.message });
             failed++;
           }
@@ -218,44 +219,33 @@ export class AccountingService {
     // Late source transactions are posted in the first open period. Keep the original date in the journal memo.
     const postingDate =
       closedThrough && event.postingDate <= closedThrough ? new Date(Date.parse(closedThrough) + 86_400_000).toISOString().slice(0, 10) : event.postingDate;
-    const convert = (amount: bigint) => {
-      if (currency === event.currency) return amount;
-      if (!event.exchangeRateMicros || !/^\d+$/.test(event.exchangeRateMicros) || BigInt(event.exchangeRateMicros) <= 0n) {
-        throw new AccountingError(409, `Missing booked exchange rate for ${event.currency}`);
-      }
-      const denominator = 1_000_000n * 10n ** BigInt(getCurrencyDecimals(event.currency));
-      const scaled = (amount < 0n ? -amount : amount) * BigInt(event.exchangeRateMicros) * 10n ** BigInt(getCurrencyDecimals(currency));
-      return (amount < 0n ? -1n : 1n) * ((scaled + denominator / 2n) / denominator);
-    };
+    const { legs, realizedMinor } = translateEvent(event, currency);
     const mappings = new Map([...state.accounts.values()].flatMap(row => (row.systemKey ? [[row.systemKey, row.id] as const] : [])));
     const lines: AccountingLineDto[] = [];
     let originalBalance = 0n;
     let baseBalance = 0;
-    for (const effect of event.effects) {
-      const amount = BigInt(effect.amount);
-      originalBalance += amount;
-      let baseAmount = convert(amount);
-      if (effect.balanceBefore !== undefined && effect.balanceAfter !== undefined) {
-        const before = BigInt(effect.balanceBefore);
-        const after = BigInt(effect.balanceAfter);
-        if (after - before !== amount) throw new AccountingError(409, 'Source balance change does not match its posting amount');
-        baseAmount = convert(after) - convert(before);
-      }
-      const converted = Number(baseAmount);
+    for (const { effect, amount, value: converted } of legs) {
+      originalBalance += BigInt(amount);
       const accountId = effect.account.startsWith('tax:') ? effect.account.slice(4) : mappings.get(effect.account);
       if (!accountId) throw new AccountingError(409, `Missing posting account for ${effect.account}`);
-      if (!Number.isSafeInteger(converted) || !Number.isSafeInteger(Number(amount)))
-        throw new AccountingError(409, 'Posting amount exceeds the supported range');
       if (!converted) continue;
       baseBalance = add(baseBalance, converted);
       lines.push({
         accountId,
         debitMinor: Math.max(0, converted),
         creditMinor: Math.max(0, -converted),
-        ...(event.currency === currency ? {} : { transactionCurrency: event.currency, transactionMinor: Math.abs(Number(amount)) }),
+        ...(event.currency === currency ? {} : { transactionCurrency: event.currency, transactionMinor: Math.abs(amount) }),
       });
     }
     if (originalBalance !== 0n) throw new AccountingError(409, 'Source transaction did not balance');
+    if (realizedMinor) {
+      lines.push({
+        accountId: fxAccount(state, event.workspaceId, 'realizedFx'),
+        debitMinor: Math.max(-realizedMinor, 0),
+        creditMinor: Math.max(realizedMinor, 0),
+      });
+      baseBalance = add(baseBalance, -realizedMinor);
+    }
     if (!lines.length) return postingDate;
     if (baseBalance) {
       const rounding = mappings.get('rounding');
@@ -296,6 +286,30 @@ export class AccountingService {
         voucher,
         error,
       }));
+  }
+
+  async fxPreview(ws: AccountingWorkspace, input: FxQuery) {
+    const state = await this.store.read(ws.id, { fx: input });
+    return previewFx(state, input, state.settings?.currency ?? ws.defaultCurrency);
+  }
+  async revalue(ws: AccountingWorkspace, actor: string, input: FxPost) {
+    const { token, reason, ...query } = input;
+    return this.store.change(
+      ws.id,
+      state => {
+        const settings = initialize(state, ws.id, ws.defaultCurrency);
+        assertOpen(state, input.through);
+        const preview = previewFx(state, query, settings.currency);
+        if (preview.token !== token) throw new AccountingError(409, 'The foreign balance changed. Preview it again.');
+        const pair = revaluationPair(state, ws.id, actor, preview, reason);
+        for (const j of [pair.journal, pair.reversal]) {
+          validateLines(state, j.lines, settings.currency);
+          state.journals.set(j.id, j);
+        }
+        return { journal: journalDto(pair.journal), reversal: journalDto(pair.reversal) };
+      },
+      { fx: query },
+    );
   }
 
   async initializeTaxAccounts(ws: AccountingWorkspace) {

@@ -3,6 +3,8 @@ import { CheckCircle2, Download, Edit3, FileCheck2, FileSpreadsheet, Paperclip, 
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   supplierKey,
+  parseFxRate,
+  formatFxRate,
   computeExpenseTax,
   EXPENSE_PAYMENT_MODES,
   EXPENSE_RECURRING_FREQUENCIES,
@@ -284,7 +286,15 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
   });
 
   const vendorPaymentMutation = useMutation({
-    mutationFn: (input: { expenseId: string; requestId: string; postingDate: string; amountMinor: number; reference: string; method: string }) => {
+    mutationFn: (input: {
+      settlementRateMicros?: number;
+      expenseId: string;
+      requestId: string;
+      postingDate: string;
+      amountMinor: number;
+      reference: string;
+      method: string;
+    }) => {
       const { expenseId, ...payment } = input;
       return apiFetch(`/api/v1/expenses/${expenseId}/vendor-payments`, { method: 'POST', body: JSON.stringify(payment) });
     },
@@ -1149,7 +1159,13 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
             onSubmit={event => {
               event.preventDefault();
               const form = new FormData(event.currentTarget);
+              const rate = parseFxRate(String(form.get('settlementRate') ?? ''));
+              if (vendorPayment.expense.currency !== defaultCurrency && !rate) {
+                toast('Enter a positive rate with up to six decimal places.');
+                return;
+              }
               vendorPaymentMutation.mutate({
+                ...(rate ? { settlementRateMicros: rate } : {}),
                 expenseId: vendorPayment.expense.id,
                 requestId: vendorPayment.requestId,
                 postingDate: vendorPayment.postingDate,
@@ -1170,6 +1186,17 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                 <span className="label">Amount ({vendorPayment.expense.currency} minor units)</span>
                 <input name="amount" className="input" type="number" min="1" step="1" required />
               </label>
+              {vendorPayment.expense.currency !== defaultCurrency && (
+                <label className="field">
+                  <span className="label">
+                    Settlement rate ({defaultCurrency} per {vendorPayment.expense.currency})
+                  </span>
+                  <input name="settlementRate" className="input" inputMode="decimal" required placeholder="Up to 6 decimal places" />
+                  {vendorPayment.expense.bookedExchangeRateMicros && (
+                    <small>Bill booked at {formatFxRate(vendorPayment.expense.bookedExchangeRateMicros)}</small>
+                  )}
+                </label>
+              )}
               <label className="field">
                 <span className="label">Posting date</span>
                 <DatePicker

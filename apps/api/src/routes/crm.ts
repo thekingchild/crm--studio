@@ -1,3 +1,4 @@
+import { fxMinor } from '@crm-studio/shared';
 import { Procurement } from '../services/procurement.js';
 import { orderDecisionSchema, purchaseOrderSchema, receiptSchema, supplierInvoiceSchema, supplierSchema } from '@crm-studio/shared';
 import { expenseInbox, candidates, reviewers } from '../services/expense-approvals.js';
@@ -731,6 +732,15 @@ export function createCrmRoutes(
     const { workspace, user } = c.get('auth');
     try {
       const input = expenseVendorPaymentSchema.parse(await c.req.json());
+      if (input.settlementRateMicros) {
+        const bill = await crmStore.getExpense(workspace.id, c.req.param('id'));
+        if (
+          bill &&
+          (bill.currency === workspace.defaultCurrency ||
+            !Number.isSafeInteger(Number(fxMinor(BigInt(input.amountMinor), BigInt(input.settlementRateMicros), bill.currency, workspace.defaultCurrency))))
+        )
+          return c.json({ error: 'Check the foreign bill amount and settlement rate.' }, 400);
+      }
       const expense = await crmStore.recordExpenseVendorPayment(workspace.id, c.req.param('id'), user.id, input);
       return expense ? c.json({ expense }, 201) : c.json({ error: 'Expense not found' }, 404);
     } catch (error) {

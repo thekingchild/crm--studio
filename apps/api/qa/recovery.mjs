@@ -499,6 +499,48 @@ try {
   assert.equal(balance(afterBill, 'expense') - balance(beforeBill, 'expense'), 12000);
   assert.equal(balance(afterBill, 'payable') - balance(beforeBill, 'payable'), -7500);
 
+  const [fxInvoice] = await db
+    .insert(invoices)
+    .values({
+      workspaceId,
+      customerId: customer.id,
+      invoiceNumber: 'FX-RESTORE',
+      publicToken: randomUUID(),
+      currency: 'USD',
+      exchangeRateMicros: 1500000000,
+      issueDate: '2026-08-01',
+      dueDate: '2026-09-01',
+      status: 'sent',
+      totalMinor: 10000,
+      balanceDueMinor: 10000,
+    })
+    .returning();
+  const fxReceipt = await repo.createPayment({
+    workspaceId,
+    invoiceId: fxInvoice.id,
+    customerId: customer.id,
+    status: 'pending',
+    provider: 'manual',
+    method: 'bank_transfer',
+    currency: 'USD',
+    amountMinor: 4000,
+    paymentDate: '2026-08-15',
+    reference: 'FX-RECEIPT',
+    metadata: { settlementRateMicros: 1600000000 },
+  });
+  await repo.applyPaymentMutation(workspaceId, fxReceipt, { status: 'succeeded' });
+  assert.deepEqual(await accounting.processEvents(workspace), { posted: 2, failed: 0 });
+  const rateCheck = { currency: 'USD', through: '2026-08-31', rateMicros: 1550000000 };
+  const fxReview = await accounting.fxPreview(workspace, rateCheck);
+  assert.equal(fxReview.positions[0].adjustmentMinor, 300000);
+  assert.equal(fxReview.movements[0].realizedMinor, 400000);
+  const valuePeriod = () => accounting.revalue(workspace, session.user.id, { ...rateCheck, reason: 'Review before backup', token: fxReview.token });
+  const valuations = await Promise.allSettled([valuePeriod(), valuePeriod()]);
+  assert.equal(valuations.filter(v => v.status === 'fulfilled').length, 1);
+  const valued = await accounting.fxPreview(workspace, rateCheck);
+  assert.equal(valued.positions[0].adjustmentMinor, 0);
+  assert.equal(valued.history.length, 1);
+
   const january = await accounting.previewPeriod(workspace, input.to, true);
   assert.equal(january.snapshot.signedStatements, 1);
   const januaryClose = await accounting.decidePeriod(workspace, session.user, {
@@ -601,7 +643,14 @@ try {
     const recoveredLedger = new AccountingService(new DrizzleAccountingStore(db));
     assert.deepEqual((await recoveredLedger.periods(workspace)).history, [januaryClose.decision]);
     assert.deepEqual(await recoveredLedger.periodSnapshot(workspace, 1), january.snapshot);
-    assert.equal(journals.length, 8);
+    assert.equal(journals.length, 12);
+    const fxResult = await recoveredLedger.fxPreview(workspace, rateCheck);
+    assert.deepEqual(fxResult.positions, valued.positions);
+    assert.deepEqual(fxResult.movements, valued.movements);
+    assert.deepEqual(fxResult.history, valued.history);
+    const reversedFx = await recoveredLedger.fxPreview(workspace, { ...rateCheck, through: valued.reversalDate });
+    assert.equal(reversedFx.positions[0].previousMinor, 0);
+    assert.equal(reversedFx.history.length, 2);
     for (const field of ['debitMinor', 'creditMinor'])
       assert.equal(
         journals.find(j => j.sourceId === invoice.id).lines.reduce((sum, line) => sum + line[field], 0),

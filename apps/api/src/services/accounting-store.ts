@@ -19,7 +19,7 @@ import {
   workspaces,
   type DbClient,
 } from '@crm-studio/db';
-import type { AccountingLedgerDto, AccountingLedgerFilter, AccountingLedgerRow, StatementSummary } from '@crm-studio/shared';
+import type { FxQuery, AccountingLedgerDto, AccountingLedgerFilter, AccountingLedgerRow, StatementSummary } from '@crm-studio/shared';
 
 export type AccountRecord = typeof accountingAccounts.$inferSelect;
 export type AccountingEvent = typeof accountingEvents.$inferSelect;
@@ -33,7 +33,15 @@ export const LEDGER_EXPORT_LIMIT = 10_000;
 export type StatementRecord = typeof bankStatements.$inferSelect;
 type StatementLoad = { statementId: string } | { statementImport: Pick<StatementSummary, 'accountId' | 'from' | 'to' | 'fingerprint' | 'sourceHash'> };
 export type AccountingLoad =
-  PeriodLoad | StatementLoad | 'full' | 'configuration' | 'posting' | 'accountUsage' | { requestId: string } | { journalId: string; includeReversal?: boolean };
+  | { fx: FxQuery }
+  | PeriodLoad
+  | StatementLoad
+  | 'full'
+  | 'configuration'
+  | 'posting'
+  | 'accountUsage'
+  | { requestId: string }
+  | { journalId: string; includeReversal?: boolean };
 
 export interface AccountingState {
   periodReview?: PeriodReview;
@@ -98,6 +106,34 @@ export class DrizzleAccountingStore implements AccountingStore {
   }
 
   private async load(db: Pick<DbClient, 'select' | 'execute'>, workspaceId: string, mode: AccountingLoad): Promise<AccountingState> {
+    if (typeof mode === 'object' && 'fx' in mode) {
+      const { currency, through } = mode.fx;
+      const state = await this.load(db, workspaceId, 'configuration');
+      const e = accountingEvents,
+        j = accountingJournals;
+      const sources = db
+        .select({ id: e.id })
+        .from(e)
+        .where(and(eq(e.workspaceId, workspaceId), eq(e.currency, currency), lte(e.postingDate, through)));
+      const events = await db
+        .select()
+        .from(e)
+        .where(and(eq(e.workspaceId, workspaceId), eq(e.currency, currency), lte(e.postingDate, through)));
+      const journals = await db
+        .select()
+        .from(j)
+        .where(
+          and(
+            eq(j.workspaceId, workspaceId),
+            lte(j.postingDate, through),
+            eq(j.status, 'posted'),
+            or(sql`${j.id} in (${sources})`, eq(j.sourceType, 'fx_revaluation'), eq(j.sourceType, 'fx_reversal')),
+          ),
+        );
+      state.events = new Map(events.map(row => [row.id, row]));
+      state.journals = new Map(journals.map(row => [row.id, row]));
+      return state;
+    }
     if (typeof mode === 'object' && 'period' in mode) {
       const state = await this.load(db, workspaceId, 'configuration');
       state.periodReview = await databasePeriod(db, workspaceId, state, mode);
@@ -511,6 +547,14 @@ export class MemoryAccountingStore implements AccountingStore {
   }
 
   private readonly states = new Map<string, AccountingState>();
+  enqueue(event: AccountingEvent) {
+    let state = this.states.get(event.workspaceId);
+    if (!state) {
+      state = { settings: null, events: new Map(), accounts: new Map(), journals: new Map(), statements: new Map() };
+      this.states.set(event.workspaceId, state);
+    }
+    state.events.set(event.id, event);
+  }
 
   async statements(workspaceId: string, page: number) {
     const state = await this.read(workspaceId);

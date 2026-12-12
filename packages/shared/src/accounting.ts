@@ -61,6 +61,7 @@ export interface AccountingAccountDto extends AccountingAccountInput {
   currencyBalanceMinor: number | null;
 }
 export interface AccountingLineDto {
+  revaluation?: { currency: string; rateMicros: number; nativeMinor: number; carryingMinor: number };
   accountId: string;
   debitMinor: number;
   creditMinor: number;

@@ -6,6 +6,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileTypeFromBuffer } from 'file-type';
 import {
   withholdingFor,
+  fxMinor,
   type WithholdingReceipt,
   DEFAULT_GATEWAY_CURRENCIES,
   PAYMENT_PROVIDERS,
@@ -573,6 +574,8 @@ export class PaymentService {
         ...activity.metadata,
         withheldMinor,
         reference: previous.reference,
+        settlementRateMicros: previous.metadata.settlementRateMicros,
+        receiptRemaining: Number(previous.metadata.settlementOffsetMinor ?? 0) + (delta < 0 ? previous.amountMinor - previous.refundedMinor : 0),
         paymentDate: delta < 0 ? todayIso() : previous.paymentDate,
         cashAccount: previous.method === 'cash' ? 'cash' : ['paystack', 'flutterwave'].includes(previous.provider) ? 'clearing' : 'bank',
       },
@@ -1772,6 +1775,9 @@ export class PaymentService {
     workspaceId: string,
     actorId: string,
     input: {
+      settlementRateMicros?: number;
+      ledgerCurrency?: string;
+      settlementOffsetMinor?: number;
       withheldMinor?: number;
       invoiceId: string;
       offlineMethodId?: string | null;
@@ -1790,6 +1796,26 @@ export class PaymentService {
     const invoice = await this.billingStore.getInvoice(workspaceId, input.invoiceId);
     if (!invoice) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
     if (invoice.status === 'void') throw new PaymentError(400, 'INVOICE_VOID', 'Cannot record payment on a void invoice');
+    const rate = input.settlementRateMicros;
+    if (rate !== undefined) {
+      if (
+        !input.ledgerCurrency ||
+        input.ledgerCurrency === invoice.currency ||
+        invoice.liveTax ||
+        input.historicalImportId ||
+        !Number.isSafeInteger(rate) ||
+        rate <= 0
+      )
+        throw new PaymentError(400, 'INVALID_SETTLEMENT_RATE', 'Choose a foreign invoice and a positive settlement rate.');
+      if (
+        !z.iso.date().safeParse(input.paymentDate || todayIso()).success ||
+        (input.paymentDate || todayIso()) < invoice.issueDate ||
+        invoice.status === 'draft'
+      )
+        throw new PaymentError(400, 'INVALID_FX_DATE', 'Choose an issued invoice and a payment date on or after issue.');
+      const cash = fxMinor(BigInt(input.amountMinor), BigInt(rate), invoice.currency, input.ledgerCurrency);
+      if (!Number.isSafeInteger(Number(cash))) throw new PaymentError(400, 'FX_AMOUNT_RANGE', 'Converted payment is too large.');
+    }
     const withheldMinor = input.withheldMinor ?? 0;
     const grossMinor = input.amountMinor + withheldMinor;
     const taxable = invoice.liveTax?.eligibleMinor && invoice.liveTax.rules.whtBps;
@@ -1842,6 +1868,9 @@ export class PaymentService {
       payerEmail: input.payerEmail?.trim() || customer?.email || '',
       paymentDate: input.paymentDate || todayIso(),
       notes: input.notes ?? '',
+      ...(rate
+        ? { metadata: { settlementRateMicros: rate, settlementOffsetMinor: input.settlementOffsetMinor ?? 0, bookedRateMicros: invoice.exchangeRateMicros } }
+        : {}),
       ...(withholding ? { metadata: { withholding } } : {}),
       ...(importReference
         ? { metadata: { historicalImport: true, historicalImportId: input.historicalImportId, legacyReference: input.reference ?? null } }
@@ -1873,7 +1902,7 @@ export class PaymentService {
   async recordLumpSumPayment(
     workspaceId: string,
     actorId: string,
-    input: RecordLumpSumPaymentInput,
+    input: RecordLumpSumPaymentInput & { ledgerCurrency?: string },
     appUrl: string,
     canIssueCredit: boolean,
   ): Promise<LumpSumPaymentResultDto> {
@@ -1884,7 +1913,7 @@ export class PaymentService {
   private async settleLumpSumPayment(
     workspaceId: string,
     actorId: string,
-    input: RecordLumpSumPaymentInput,
+    input: RecordLumpSumPaymentInput & { ledgerCurrency?: string },
     appUrl: string,
     canIssueCredit: boolean,
   ): Promise<LumpSumPaymentResultDto> {
@@ -1892,6 +1921,13 @@ export class PaymentService {
     if (!customer) throw new PaymentError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
 
     const currency = input.currency.toUpperCase();
+    if (
+      input.settlementRateMicros &&
+      (!input.ledgerCurrency ||
+        input.ledgerCurrency === currency ||
+        !Number.isSafeInteger(Number(fxMinor(BigInt(input.totalAmountMinor), BigInt(input.settlementRateMicros), currency, input.ledgerCurrency))))
+    )
+      throw new PaymentError(400, 'INVALID_SETTLEMENT_RATE', 'Check the foreign currency, total and settlement rate.');
     const customerInvoices = await this.billingStore.listInvoices(workspaceId, { customerId: input.customerId });
     const invoiceMap = new Map(customerInvoices.map(inv => [inv.id, inv]));
 
@@ -1963,6 +1999,7 @@ export class PaymentService {
       excessMinor > 0
         ? await this.billingStore.createCreditNote(workspaceId, actorId, {
             customerId: input.customerId,
+            exchangeRateMicros: input.settlementRateMicros,
             overpayment: { input, allocations: targetAllocations.map(a => ({ ...a, version: invoiceMap.get(a.invoiceId)!.pdfVersion })) },
             fundingAccount: input.method === 'cash' ? 'cash' : 'bank',
             currency,
@@ -1985,6 +2022,8 @@ export class PaymentService {
           })
         : null;
 
+    // Allocate rounded increments of one receipt. Refunds use the same interval.
+    let settlementOffsetMinor = excessMinor;
     for (let i = 0; i < targetAllocations.length; i++) {
       const alloc = targetAllocations[i]!;
       const refSuffix = targetAllocations.length > 1 ? `${baseRef}-${i + 1}` : baseRef;
@@ -1995,6 +2034,9 @@ export class PaymentService {
         actorId,
         {
           invoiceId: alloc.invoiceId,
+          settlementOffsetMinor,
+          settlementRateMicros: input.settlementRateMicros,
+          ledgerCurrency: input.ledgerCurrency,
           offlineMethodId: input.offlineMethodId ?? null,
           method: input.method,
           amountMinor: alloc.amountMinor,
@@ -2007,6 +2049,7 @@ export class PaymentService {
         },
         appUrl,
       );
+      settlementOffsetMinor += alloc.amountMinor;
       settledPayments.push(res.payment);
       updatedInvoices.push(res.invoice);
     }

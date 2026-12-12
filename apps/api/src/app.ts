@@ -455,7 +455,9 @@ export function createApp(deps: AppDependencies) {
   };
   const accountingStore = deps.db ? new DrizzleAccountingStore(deps.db) : new MemoryAccountingStore(paymentRepo);
   const accountingService = new AccountingService(accountingStore, billingStore, crmStore);
-  if (billingStore instanceof MemoryBillingStore && accountingStore instanceof MemoryAccountingStore) billingStore.taxLedger = accountingStore;
+  if (crmStore instanceof MemoryCrmStore && accountingStore instanceof MemoryAccountingStore)
+    crmStore.fx = { store: accountingStore, currencies: ws => billingStore.listCurrencies(ws) };
+  if (billingStore instanceof MemoryBillingStore && accountingStore instanceof MemoryAccountingStore) billingStore.ledger = accountingStore;
   const taxReviews = new TaxReviews(deps.db ? new DrizzleTaxReviewStore(deps.db) : new MemoryTaxReviewStore(), accountingService);
   const reportService = deps.reportService ?? new ReportService(billingStore, paymentService, crmStore, pmStore, engagementStore);
   const realtimeBus = deps.realtimeBus ?? new RealtimeEventBus();

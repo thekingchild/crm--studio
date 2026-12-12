@@ -351,7 +351,7 @@ export function createPaymentRoutes(
     try {
       const { user, workspace } = c.get('auth');
       const body = recordManualPaymentSchema.parse(await c.req.json());
-      const res = await paymentService.recordManualPayment(workspace.id, user.id, body, env.APP_URL);
+      const res = await paymentService.recordManualPayment(workspace.id, user.id, { ...body, ledgerCurrency: workspace.defaultCurrency }, env.APP_URL);
       if (notificationService && res.payment.status === 'succeeded') {
         await notificationService.notifyPaymentReceipt(workspace.id, res.payment.id);
       }
@@ -403,7 +403,9 @@ export function createPaymentRoutes(
       const { user, workspace } = c.get('auth');
       const body = recordLumpSumPaymentSchema.parse(await c.req.json());
       const canIssueCredit = user.role.key === 'owner' || hasPermission(user.role.permissions, 'credit_notes:write');
-      const res = await runFinanceCommand(c, body, () => paymentService.recordLumpSumPayment(workspace.id, user.id, body, env.APP_URL, canIssueCredit));
+      const res = await runFinanceCommand(c, body, () =>
+        paymentService.recordLumpSumPayment(workspace.id, user.id, { ...body, ledgerCurrency: workspace.defaultCurrency }, env.APP_URL, canIssueCredit),
+      );
       const deliveryFailed = () => console.warn('[crm-studio/payments] Post-settlement delivery failed for batch', res.batchId);
       for (let i = 0; i < res.payments.length; i++) {
         const pay = res.payments[i]!;

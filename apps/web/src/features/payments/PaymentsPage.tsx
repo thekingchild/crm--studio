@@ -3,6 +3,9 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   formatMoney,
+  formatFxRate,
+  parseFxRate,
+  fxMinor,
   toCsv,
   statementMinor,
   withholdingFor,
@@ -50,11 +53,19 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
 
+  const base = useAuth().session?.workspace.defaultCurrency;
+  const foreign = !!base && !!selectedInv && currency !== base;
+  const [settlementRate, setSettlementRate] = useState('');
+  const rate = parseFxRate(settlementRate);
   const taxable = Boolean(selectedInv?.liveTax?.eligibleMinor && selectedInv.liveTax.rules.whtBps);
-  const amt = taxable ? (statementMinor(amountMajor, currency) ?? 0) : toMinorUnits(Number(amountMajor) || 0, currency);
+  const amt = taxable || foreign ? (statementMinor(amountMajor, currency) ?? 0) : toMinorUnits(Number(amountMajor) || 0, currency);
+  const receipt = foreign && rate && amt > 0 ? Number(fxMinor(BigInt(amt), BigInt(rate), currency, base)) : 0;
+  const booked = foreign && amt > 0 ? Number(fxMinor(BigInt(amt), BigInt(selectedInv.exchangeRateMicros), currency, base)) : 0;
+  const invalidRate = foreign && (!rate || !Number.isSafeInteger(receipt) || !Number.isSafeInteger(booked) || amt <= 0 || amt > selectedInv.balanceDueMinor);
   const withheld = selectedInv ? withholdingFor(selectedInv, amt) : 0;
   function handleSelectInvoice(nextId: string) {
     setInvoiceId(nextId);
+    setSettlementRate('');
     const inv = payableInvoices.find(i => i.id === nextId);
     if (inv) {
       setAmountMajor(String(fromMinorUnits(inv.balanceDueMinor, inv.currency)));
@@ -63,7 +74,7 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (!invoiceId || !selectedInv) return;
+    if (!invoiceId || !selectedInv || invalidRate) return;
     if (taxable && (amt > selectedInv.balanceDueMinor || amt <= withheld)) return;
     if (amt <= 0) return;
     mut.recordManualPayment.mutate(
@@ -73,6 +84,7 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
         method: taxable ? 'bank_transfer' : method,
         amountMinor: amt - withheld,
         ...(taxable ? { withheldMinor: withheld } : {}),
+        ...(foreign ? { settlementRateMicros: rate } : {}),
         paymentDate,
         reference: reference.trim(),
         notes: notes.trim(),
@@ -146,6 +158,34 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
               <DatePicker value={paymentDate} onChange={setPaymentDate} required />
             </div>
           </div>
+          {foreign && (
+            <div className="field">
+              <label>
+                <span className="label">
+                  Settlement rate ({base} per {currency})
+                </span>
+                <input
+                  className="input"
+                  inputMode="decimal"
+                  required
+                  placeholder="Enter actual rate"
+                  value={settlementRate}
+                  onChange={e => setSettlementRate(e.target.value)}
+                />
+              </label>
+              <small>
+                Invoice booked at {formatFxRate(selectedInv.exchangeRateMicros)} {base} per {currency}. Enter up to six decimal places.
+              </small>
+              {settlementRate &&
+                (invalidRate ? (
+                  <small role="alert">Check the settlement rate and amount against the invoice.</small>
+                ) : (
+                  <strong>
+                    Receipt {formatMoney(receipt, base)} · Exchange {receipt >= booked ? 'gain' : 'loss'} {formatMoney(Math.abs(receipt - booked), base)}
+                  </strong>
+                ))}
+            </div>
+          )}
           {taxable && (
             <div>
               {amt > withheld && amt <= selectedInv!.balanceDueMinor ? (
@@ -177,7 +217,7 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
           <button type="button" className="btn btn-secondary" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={mut.recordManualPayment.isPending || !invoiceId}>
+          <button type="submit" className="btn btn-primary" disabled={mut.recordManualPayment.isPending || !invoiceId || invalidRate}>
             <CheckCircle2 size={14} /> Record & Issue Receipt
           </button>
         </div>
@@ -187,7 +227,7 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
 }
 
 export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { invoices: InvoiceDto[]; defaultCustomerId?: string; onClose: () => void }) {
-  const { can } = useAuth();
+  const { can, session } = useAuth();
   const canIssueCredit = can('credit_notes:write');
   const customersQuery = useCustomers();
   const customers = customersQuery.data?.customers ?? [];
@@ -204,6 +244,10 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
   const [currency, setCurrency] = useState(() => currenciesForCustomer[0] || selectedCustObj?.currency || 'NGN');
 
   const activeCurrency = currenciesForCustomer.includes(currency) ? currency : currenciesForCustomer[0] || selectedCustObj?.currency || 'NGN';
+  const base = session?.workspace.defaultCurrency;
+  const foreign = !!base && base !== activeCurrency;
+  const [batchRate, setBatchRate] = useState('');
+  const rate = parseFxRate(batchRate);
   const openInvoices = customerOpenAll.filter(i => i.currency === activeCurrency);
 
   const offlineQuery = useOfflinePaymentMethods(activeCurrency);
@@ -220,6 +264,7 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
 
   function handleCustomerChange(nextId: string) {
     setCustomerId(nextId);
+    setBatchRate('');
     setAllocMajors({});
     const nextOpen = payable.filter(i => i.customerId === nextId);
     const nextCust = customers.find(c => c.id === nextId);
@@ -227,7 +272,7 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
   }
 
   function autoAllocateFifo() {
-    let remainingMinor = toMinorUnits(Number(totalAmountMajor) || 0, activeCurrency);
+    let remainingMinor = statementMinor(totalAmountMajor, activeCurrency) ?? 0;
     if (remainingMinor <= 0) {
       remainingMinor = openInvoices.reduce((s, inv) => s + inv.balanceDueMinor, 0);
       setTotalAmountMajor(String(fromMinorUnits(remainingMinor, activeCurrency)));
@@ -244,20 +289,21 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
     setAllocMajors(nextMap);
   }
 
-  const totalMinor = toMinorUnits(Math.max(0, Number(totalAmountMajor) || 0), activeCurrency);
+  const totalMinor = Math.max(0, statementMinor(totalAmountMajor, activeCurrency) ?? 0);
   const allocationsMinor = openInvoices
     .map(inv => ({
       invoiceId: inv.id,
-      amountMinor: Math.min(inv.balanceDueMinor, toMinorUnits(Math.max(0, Number(allocMajors[inv.id]) || 0), activeCurrency)),
+      amountMinor: Math.min(inv.balanceDueMinor, Math.max(0, statementMinor(allocMajors[inv.id] ?? '', activeCurrency) ?? 0)),
     }))
     .filter(a => a.amountMinor > 0);
   const totalAllocatedMinor = allocationsMinor.reduce((s, a) => s + a.amountMinor, 0);
   const excessMinor = Math.max(0, totalMinor - totalAllocatedMinor);
   const overAllocated = totalAllocatedMinor > totalMinor;
+  const invalidAllocations = openInvoices.some(inv => allocMajors[inv.id] && statementMinor(allocMajors[inv.id]!, activeCurrency) === null);
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (!customerId || totalMinor <= 0 || overAllocated) return;
+    if (!customerId || totalMinor <= 0 || overAllocated || invalidAllocations || (foreign && !rate)) return;
     mut.recordLumpSumPayment.mutate(
       {
         customerId,
@@ -265,6 +311,7 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
         offlineMethodId: offlineMethodId || null,
         totalAmountMinor: totalMinor,
         currency: activeCurrency,
+        ...(foreign && rate ? { settlementRateMicros: rate } : {}),
         paymentDate,
         reference: reference.trim(),
         payerName: selectedCustObj?.companyName || '',
@@ -317,6 +364,7 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
                     value={activeCurrency}
                     onChange={e => {
                       setCurrency(e.target.value);
+                      setBatchRate('');
                       setAllocMajors({});
                     }}
                   >
@@ -362,6 +410,23 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
             </div>
           </div>
 
+          {foreign && (
+            <label className="field">
+              <span className="label">
+                Settlement rate ({base} per {activeCurrency})
+              </span>
+              <input
+                required
+                className="input"
+                inputMode="decimal"
+                value={batchRate}
+                onChange={e => setBatchRate(e.target.value)}
+                placeholder="Up to 6 decimal places"
+              />
+              <small>One receipt rate applies to every allocation and any overpayment credit.</small>
+            </label>
+          )}
+          {invalidAllocations && <p role="alert">Check the number of decimal places on each allocation.</p>}
           {/* Open Invoices Allocation Table */}
           <div className="panel" style={{ padding: 12, background: 'var(--surface-2)' }}>
             <div className="row" style={{ gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
@@ -440,7 +505,15 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={mut.recordLumpSumPayment.isPending || !customerId || totalMinor <= 0 || overAllocated || (excessMinor > 0 && !createCreditForOverpayment)}
+            disabled={
+              mut.recordLumpSumPayment.isPending ||
+              invalidAllocations ||
+              (foreign && !rate) ||
+              !customerId ||
+              totalMinor <= 0 ||
+              overAllocated ||
+              (excessMinor > 0 && !createCreditForOverpayment)
+            }
           >
             <CheckCircle2 size={14} /> Settle &amp; Issue Receipts
           </button>

@@ -195,24 +195,63 @@ Older archives retain their existing lock without fabricating historical balance
 
 [API tests](../../apps/api/src/period-close.test.ts) cover stale reviews, access, exceptions and offsetting errors. [Chrome](../../apps/api/qa/browser.mjs) checked desktop and mobile review, restricted reopening and CSV export. [PostgreSQL recovery](../../apps/api/qa/recovery.mjs) exercised concurrent posting and close, duplicate requests, a late processor event, reopening, reversal, repeat close and restored snapshots.
 
+## FIN10 · Foreign exchange
+
+### Settlement and review
+
+Use **Record Payment**, the lump-sum payment form or **Expenses → Record vendor payment**. For foreign balances enter the actual rate in base currency per unit of the document currency. Use up to six decimal places. For example, enter `1600` when one USD settles for NGN 1,600. The document and payment retain the same native currency. A credit from the same customer and currency may have a different booked rate. Compare both rates before applying it.
+
+1. Open **Accounting → Foreign exchange**, choose the foreign currency and the inclusive date, and enter the closing rate. Resolve posting errors first. **Preview revaluation** shows open balances and the latest 100 allocations. Expand a settlement to check the source amount, both rates, realized result, rounding and journal.
+2. Compare each account's native balance with the supporting documents. Review the proposed debits and credits. Positive amounts are debits on the control account and gains in profit or loss. Negative amounts are credits on the control account and losses.
+3. Enter the source of the rate and the reason. **Post revaluation and reversal** posts both journals together. The second journal exactly reverses the first on the following calendar day. Check **Revaluation history** and the period trial balance before closing. A changed balance requires a new preview. A rate correction on an open date posts only the difference. A repeat at the same rate and balance needs no entry.
+4. To correct a receipt, use the existing refund approval and reversal workflow, then record the correct receipt. A complete refund returns the original base cash and exchange effect even after several partial refunds. Avoid another payment if only the closing rate was wrong.
+
+### Calculation policy and worked checks
+
+The design uses transaction rates, closing rates for monetary balances and profit or loss for exchange differences. See [IAS 21, paragraphs 21, 23 and 28](https://www.ifrs.org/content/dam/ifrs/publications/pdf-standards/english/2024/issued/part-a/ias-21-the-effects-of-changes-in-foreign-exchange-rates.pdf?bypass=on#page=9). The following are synthetic checks for business review. Confirm the source of rates, the monetary classification of customer credits, account mapping and the next-day reversal policy before production use.
+
+| Transaction                                          | Native due | Base result in NGN                                                               |
+| ---------------------------------------------------- | ---------: | -------------------------------------------------------------------------------- |
+| Invoice USD 100 at 1,500                             |    USD 100 | Receivable 150,000                                                               |
+| Receive USD 40 at 1,600                              |     USD 60 | Bank 64,000, release 60,000, gain 4,000                                          |
+| Receive USD 10 at 1,400                              |     USD 50 | Bank 14,000, release 15,000, loss 1,000                                          |
+| Apply USD 10 credit booked at 1,550                  |     USD 40 | Clear customer credit 15,500, release 15,000, gain 500                           |
+| Reverse the first receipt in USD 12.34 and USD 27.66 |     USD 80 | Return 64,000 and reverse the 4,000 gain. Receivable 120,000                     |
+| Revalue at 1,600                                     |     USD 80 | Receivable 128,000, unrealized gain 8,000                                        |
+| Correct to 1,550 on the same date                    |     USD 80 | Reduce receivable and gain by 4,000. Both reversals restore 120,000 the next day |
+
+For a USD 10 supplier bill at 1,600, paying USD 5 at 1,650 releases NGN 8,000 against NGN 8,250 cash. The loss is NGN 250. NGN 8,000 remains payable. In a separate rounding check, two one-cent allocations of a single receipt at 0.5 together contribute one base cent.
+
+All calculations use integer minor units, currency scales and millionths for rates. Translation rounds halves away from zero. The booked release is the difference of the translated balances before and after allocation. Each split receipt uses a cumulative interval, starting after any funded excess. Refunds release the original interval in reverse. The realized result compares the settling interval translated at the two rates. Any remaining imbalance goes to **Foreign Exchange Rounding**. A movement that rounds to zero still contributes its native amount to the review. Income accounts for net realized and unrealized gains or losses are created when first needed, starting at 4300 and 4301 and skipping occupied numbers.
+
+### Scope and rollout
+
+Revaluation groups automatically posted receivables, customer credits, supplier payables and staff reimbursements by control account and currency. It excludes manual opening journals, bank balances, gateway clearing and transactions without source events. No rate feed is connected. Existing gateway flows, credit refunds and older integrations that omit a settlement rate keep their booked-rate behavior. No third-currency conversion is performed. Use a separate review for any balances outside this scope.
+
+Apply migration 0039 and upgrade the API and worker together with writes paused. The migration updates capture triggers for new events. It leaves existing journals and prior snapshots intact. Preserve the database and files before upgrading. Do not process new rate-bearing events with an older posting service. To roll back, stop writes, reconcile all activity since cutover and restore a matching application and backup.
+
+`POST /api/v1/accounting/fx/preview` accepts `currency`, `through` and `rateMicros` with `accounting:read`. Posting to `/api/v1/accounting/fx/revalue` also needs the returned `token`, a nonempty `reason`, and a signed-in staff member with `accounting:post`. A stale preview, pending posting, closed period or unchanged balance prevents posting. New manual, batch and supplier payment requests can carry `settlementRateMicros`.
+
+The [API checks](../../apps/api/src/foreign-exchange.test.ts) exercise both stores, receipt and credit rates, partial refunds, split rounding, vendor retries, permissions, stale previews and period locks. Run the PostgreSQL variant with `SUPPLEMENT_TEST_DATABASE_URL` pointing to an empty migrated disposable database. [Chrome](../../apps/api/qa/browser.mjs) checks desktop and mobile review and journal access. The [recovery drill](../../apps/api/qa/recovery.mjs) races two posts and compares restored calculations and reversals.
+
 ## Rollout and limits
 
-Apply additive migrations 0029 through 0038 before serving the updated API. Settlements also require `payments:read`. Review grants for both `accounting:read` and `accounting:reconcile`. Owners have access. Existing custom roles and API keys need explicit grants. The new permission does not authorize journal posting. Imported references can contain sensitive data. Limit backup access accordingly.
+Apply migrations 0029 through 0039 before serving the updated API. Settlements also require `payments:read`. Review grants for both `accounting:read` and `accounting:reconcile`. Owners have access. Existing custom roles and API keys need explicit grants. The new permission does not authorize journal posting. Imported references can contain sensitive data. Limit backup access accordingly.
 
-Use non-overlapping periods with up to 10,000 posted bank lines each. Only postings dated within the statement period can be matched. The operating bank uses the accounting base currency. This workflow has no automatic adjustments, cross-period matching, external calls or new background jobs. FIN04 awaits separate provider verification. FIN08 production activation awaits reviewed examples. FIN10 through FIN12 remain outside this batch.
+Use non-overlapping periods with up to 10,000 posted bank lines each. Only postings dated within the statement period can be matched. The operating bank uses the accounting base currency. This workflow has no automatic adjustments, cross-period matching, external calls or new background jobs. FIN04 awaits separate provider verification. FIN08 production activation awaits reviewed examples. FIN11 and FIN12 remain outside this batch.
 
 Before upgrading, keep a verified workspace archive, its encryption key or migration passphrase, and a database dump. To roll back, stop new reviews and revert the application together. Keep the additive tables and a current dump for review history. An older application may omit the new tables from portable backups. Use the matching pre-upgrade backup for full database rollback only after accounting for subsequent writes.
 
 ## Local verification
 
-On 12 December 2026, workspace typechecking, tests, lint, the production build and formatting passed. All ten [bank statement tests](../../apps/api/src/bank-statements.test.ts), thirteen [settlement tests](../../apps/api/src/settlements.test.ts) and five planner tests passed. The latest disposable PostgreSQL run applied 39 migrations. The browser and PostgreSQL checks used synthetic data. The database drill removed its fixtures. No production migrations, external bank connections, deployment or hosted CI were run.
+On 12 December 2026, workspace typechecking, tests, lint, the production build and formatting passed. All ten [bank statement tests](../../apps/api/src/bank-statements.test.ts), thirteen [settlement tests](../../apps/api/src/settlements.test.ts) and five planner tests passed. The latest disposable PostgreSQL run applied 40 migrations. The browser and PostgreSQL checks used synthetic data. The database drill removed its fixtures. No production migrations, external bank connections, deployment or hosted CI were run.
 
 ## Reproduce locally
 
 Run the [repository checks](README.md#implementation-and-release-checks) and the following with the [QA prerequisites](phase-one-checks.md) installed. Only the drill applies migrations to disposable databases.
 
 ```sh
-pnpm --filter @crm-studio/api exec vitest run src/bank-statements.test.ts src/settlements.test.ts src/expense-approvals.test.ts src/finance-approvals.test.ts src/procurement.test.ts src/tax-review.test.ts src/period-close.test.ts src/payments.test.ts src/mcp.test.ts
+pnpm --filter @crm-studio/api exec vitest run src/bank-statements.test.ts src/settlements.test.ts src/expense-approvals.test.ts src/finance-approvals.test.ts src/procurement.test.ts src/tax-review.test.ts src/period-close.test.ts src/foreign-exchange.test.ts src/payments.test.ts src/mcp.test.ts
 pnpm --filter @crm-studio/shared exec vitest run src/tax-review.test.ts
 CHROME_CHANNEL=chrome node apps/api/qa/browser.mjs
 node apps/api/qa/recovery.mjs

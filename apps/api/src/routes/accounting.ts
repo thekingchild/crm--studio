@@ -1,3 +1,4 @@
+import { FxError } from '../services/foreign-exchange.js';
 import type { TaxReviews } from '../services/tax-review.js';
 import type { CrmStore } from '../services/crm-store.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -8,6 +9,8 @@ import type { SettlementService } from '../services/settlements.js';
 import type { BankStatementService } from '../services/bank-statements.js';
 import {
   periodDecisionSchema,
+  fxPostSchema,
+  fxQuerySchema,
   closingDateSchema,
   type PeriodSnapshot,
   taxActionSchema,
@@ -54,7 +57,7 @@ export function createAccountingRoutes(
 
   router.onError((err, c) => {
     if (err instanceof AccountingError) return c.json({ error: err.message }, err.status);
-    if (err instanceof PeriodRangeError || err instanceof AccountingLedgerQueryError) return c.json({ error: err.message }, 409);
+    if (err instanceof FxError || err instanceof PeriodRangeError || err instanceof AccountingLedgerQueryError) return c.json({ error: err.message }, 409);
     if (err instanceof z.ZodError || err instanceof SyntaxError)
       return c.json({ error: err instanceof z.ZodError ? err.issues[0]?.message : 'Invalid JSON' }, 400);
     throw err;
@@ -215,6 +218,26 @@ export function createAccountingRoutes(
       }),
     };
   }
+  router.post('/accounting/fx/preview', read, async c => {
+    const query = fxQuerySchema.parse(await c.req.json());
+    return c.json(await accounting.fxPreview(c.get('auth').workspace, query));
+  });
+  router.post('/accounting/fx/revalue', read, post, async c => {
+    if (c.get('actorType') !== 'user') return c.json({ error: 'Staff sign-in required' }, 403);
+    const { workspace, user } = c.get('auth');
+    const input = fxPostSchema.parse(await c.req.json());
+    const pair = await accounting.revalue(workspace, user.id, input);
+    await platform.recordAuditLog({
+      workspaceId: workspace.id,
+      actorId: user.id,
+      actorType: 'user',
+      verb: 'accounting:revalue',
+      entityType: 'accounting_journal',
+      entityId: pair.journal.id,
+      metadataJson: { ...input, reversalId: pair.reversal.id },
+    });
+    return c.json(pair, 201);
+  });
   router.get('/accounting/period-lock', read, async c => {
     c.header('Cache-Control', 'no-store');
     return c.json(await accounting.periods(c.get('auth').workspace));

@@ -697,6 +697,43 @@ try {
   await period.getByText('All periods are open', { exact: true }).waitFor();
   await page.reload();
   await period.getByText('Reviewed the month', { exact: true }).waitFor();
+  step = 'review USD receipts, revalue and verify the reversal';
+  await page.setViewportSize({ width: 1366, height: 900 });
+  const { invoice: foreign } = await request(context, 'invoices', {
+    customerId: customer.id,
+    status: 'sent',
+    currency: 'USD',
+    exchangeRateMicros: 1500000000,
+    items: [{ name: 'FX services', quantity: 1, unitPriceMinor: 10000 }],
+  });
+  await page.goto('/invoices');
+  await page.getByRole('row').filter({ hasText: foreign.invoiceNumber }).first().click();
+  await page.locator('button').filter({ hasText: 'Record Payment' }).last().click();
+  const modal = page.locator('form.fx-modal');
+  await modal.locator('input[type=number]').fill('40');
+  await modal.getByLabel(/Settlement rate/).fill('1600');
+  await modal.getByText(/Exchange gain ₦4,000.00/).waitFor();
+  await button('Record & Issue Receipt').click();
+  await modal.waitFor({ state: 'hidden' });
+  await page.goto('/accounting?tab=fx');
+  const exchange = page.locator('.fx-review');
+  await exchange.getByLabel(/Closing rate/).fill('1550');
+  await button('Preview revaluation').click();
+  await exchange.getByText(/Gain ₦4,000.00/).click();
+  await exchange.getByText('Booked at 1500').waitFor();
+  await exchange.getByText('₦3,000.00', { exact: true }).first().waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await fitsMobile());
+  await exchange.getByLabel('Rate source and reason').fill('Test rate for outstanding receivables');
+  await button('Post revaluation and reversal').click();
+  await exchange.getByText('No adjustment needed.').waitFor();
+  await exchange.getByText('Revaluation history').waitFor();
+  await exchange.getByRole('button', { name: 'View journal' }).last().click();
+  await page
+    .getByRole('dialog', { name: 'Journal entry' })
+    .getByText(/Test rate for outstanding/)
+    .waitFor();
+  await page.goto('/accounting');
   await requester.client.close();
   await finance.client.close();
   await page.setViewportSize({ width: 1366, height: 900 });
