@@ -224,6 +224,20 @@ For an existing workspace, choose a cutover date and reconcile the receivables, 
 
 To track an approved supplier invoice as payable, select **Vendor bill (pay later)** when recording the expense and enter the supplier and due date. Record actual payments on the bill as they occur. Payables aging uses outstanding bills and their recorded partial payments. Receivables aging reports the current invoice balances.
 
+### Configure expense approvals
+
+Apply migration 0032 and update the API and web app together. In **Expenses → Approval inbox → Configure policy**, a workspace manager can set amount bands and sequential reviewers. Use the [expense review guide](roadmap/phase-three-checks.md#fin05--expense-approvals) for currency rules, escalation and rollback. Keep the worker running for overdue in-app reminders.
+
+Under `/api/v1/expenses`, `GET /approvals` returns eligible reviews, active approvers and the latest policy. Reviewers need `expenses:read` and `expenses:approve`. Managers with `workspace:manage` save the current version and replacement bands with `PUT /approvals/policy`. The [shared schema](../packages/shared/src/expense-approvals.ts) uses inclusive integer minor units. Each step has a user or role ID.
+
+For a governed approval or rejection, send the current `expense.approval.token` as `reviewToken` to `POST /:id/status` or MCP `update_expense_status`. Include `rejectionReason` for a rejection. For delegation, send `reviewToken`, `delegateId` and `reason` to `POST /:id/delegate`. After a conflict, refresh the inbox and check the saved decision before trying again. Only a returned status of `approved` completes approval.
+
+### Require review for discounts, credit issuance and refunds
+
+Apply migrations 0033 and 0034 and roll out the API, web app and worker together. Grant `finance:approve` to reviewers. A workspace manager can enable each action and currency separately in **Finance approvals**. See the [review and execution guide](roadmap/phase-three-checks.md#fin06--financial-approvals) for scheduled invoices, conversions and rollback.
+
+Under `/api/v1/finance-approvals`, use `GET` for the inbox, `GET /:id/details` for the saved transaction breakdown, `PUT /policies/:action` for versioned bands and `POST /:id/decision` with the current token, decision and any rejection reason. A decision cannot move funds. After approval, repeat the original operation under the same identity and permissions. Include the request ID in `X-Finance-Approval` on supported web actions to reject stale retries. Use the original payment refund request ID for reconciliation. If the processor response is uncertain, check the gateway and reconcile the existing record before taking further action.
+
 ### Reconcile the operating bank
 
 After migrations 0029 and 0030, grant reviewers both `accounting:read` and `accounting:reconcile`. Open **Accounting → Bank reconciliation** to preview a CSV or a supported Wallet or Savings XLSX, download rejected rows and stage a validated statement. Use the [review workflow and rollback notes](roadmap/phase-three-checks.md) before sign-off. No statement action posts a journal or moves funds.

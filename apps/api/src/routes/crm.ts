@@ -1,4 +1,5 @@
-import { SalesConflict, digest, ensure } from '../services/sales-rules.js';
+import { expenseInbox } from '../services/expense-approvals.js';
+import { can, SalesConflict, digest, ensure } from '../services/sales-rules.js';
 import { randomUUID } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
@@ -13,6 +14,8 @@ import {
   createExpenseCategorySchema,
   createExpenseSchema,
   expenseStatusPermission,
+  expensePolicySchema,
+  delegateExpenseSchema,
   expenseVendorPaymentSchema,
   hasPermission,
   createLeadSchema,
@@ -571,6 +574,40 @@ export function createCrmRoutes(
     return c.json({ expenses: items, meta });
   });
 
+  router.get('/expenses/approvals', requirePermission('expenses:read'), async c => {
+    const { workspace, user } = c.get('auth');
+    const manager = can(user, 'workspace:manage');
+    if (!manager && !can(user, 'expenses:approve')) return c.json({ error: 'Approval permission required' }, 403);
+    const [policy, members, expenses] = await Promise.all([
+      crmStore.getExpensePolicy(workspace.id),
+      authService.listMembers(workspace.id),
+      crmStore.listExpenses(workspace.id, { status: 'submitted' }),
+    ]);
+    return c.json(expenseInbox(policy, members, expenses, user.id, manager));
+  });
+
+  router.put('/expenses/approvals/policy', requirePermission('workspace:manage'), async c => {
+    try {
+      const { workspace, user } = c.get('auth');
+      const policy = expensePolicySchema.parse(await c.req.json());
+      return c.json({ policy: await crmStore.saveExpensePolicy(workspace.id, user.id, policy) });
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
+  router.post('/expenses/:id/delegate', requirePermission('expenses:approve'), requirePermission('expenses:read'), async c => {
+    try {
+      const { workspace, user } = c.get('auth');
+      const { reviewToken, delegateId, reason } = delegateExpenseSchema.parse(await c.req.json());
+      const result = await crmStore.updateExpenseStatus(workspace.id, c.req.param('id'), user.id, 'submitted', reason, reviewToken, delegateId);
+      if (!result) return c.json({ error: 'Expense not found' }, 404);
+      return c.json({ expense: result.expense });
+    } catch (err) {
+      return handleCrmError(c, err);
+    }
+  });
+
   router.get('/expenses/:id', requirePermission('expenses:read'), async c => {
     const { workspace } = c.get('auth');
     const expense = await crmStore.getExpense(workspace.id, c.req.param('id'));
@@ -602,7 +639,7 @@ export function createCrmRoutes(
       if (body.status !== undefined && body.status !== existing.status) return c.json({ error: 'Use the expense approval action to change status' }, 400);
       if (existing.status === 'approved' || existing.status === 'reimbursed') return c.json({ error: 'Posted expenses cannot be edited' }, 409);
       delete body.status;
-      const expense = await crmStore.updateExpense(workspace.id, c.req.param('id'), body);
+      const expense = await crmStore.updateExpense(workspace.id, c.req.param('id'), body, c.get('auth').user.id);
       if (!expense) return c.json({ error: 'Expense not found' }, 404);
       return c.json({ expense });
     } catch (err) {
@@ -617,12 +654,12 @@ export function createCrmRoutes(
       if (user.role.key !== 'owner' && !hasPermission(user.role.permissions, expenseStatusPermission(body.status))) {
         return c.json({ error: 'Missing permission for this expense action' }, 403);
       }
-      const outcome = await crmStore.updateExpenseStatus(workspace.id, c.req.param('id'), user.id, body.status, body.rejectionReason);
+      const outcome = await crmStore.updateExpenseStatus(workspace.id, c.req.param('id'), user.id, body.status, body.rejectionReason, body.reviewToken);
       if (!outcome) return c.json({ error: 'Expense not found' }, 404);
       const { expense, changed } = outcome;
       if (changed && body.status === 'submitted') {
         onAutomationEvent?.(workspace.id, 'expense.submitted', expense as unknown as Record<string, unknown>);
-      } else if (changed && body.status === 'approved') {
+      } else if (changed && expense.status === 'approved') {
         onAutomationEvent?.(workspace.id, 'expense.approved', expense as unknown as Record<string, unknown>);
       }
       return c.json({ expense });
@@ -676,7 +713,16 @@ export function createCrmRoutes(
       }
       const storageKey = `expense-receipts/${workspace.id}/${exp.id}-${randomUUID()}`;
       await storageService.putObject(storageKey, bytes, mimeType);
-      const updated = await crmStore.attachExpenseReceipt(workspace.id, exp.id, { fileName, storageKey, mimeType });
+      const updated = await crmStore
+        .attachExpenseReceipt(workspace.id, exp.id, { fileName, storageKey, mimeType, actorId: c.get('auth').user.id })
+        .catch(async err => {
+          await storageService.deleteObject(storageKey);
+          throw err;
+        });
+      if (!updated) {
+        await storageService.deleteObject(storageKey);
+        return c.json({ error: 'Expense not found' }, 404);
+      }
       return c.json({ expense: updated });
     } catch (err) {
       return handleCrmError(c, err);

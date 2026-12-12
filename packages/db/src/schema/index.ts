@@ -8,3 +8,4 @@ export * from './operations.js';
 export * from './payments.js';
 export * from './platform.js';
 export * from './pm.js';
+export * from './finance-approvals.js';

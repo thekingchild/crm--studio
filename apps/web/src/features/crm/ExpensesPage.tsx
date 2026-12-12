@@ -7,7 +7,8 @@ import {
   EXPENSE_RECURRING_FREQUENCIES,
   EXPENSE_STATUSES,
   formatMoney,
-  toMinorUnits,
+  statementMinor,
+  getCurrencyDecimals,
   type CustomerDto,
   type ExpenseCategoryDto,
   type ExpenseDto,
@@ -22,25 +23,10 @@ import { SearchableSelect } from '../../components/SearchableSelect.js';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { queryKeys } from '../../lib/queryKeys.js';
+import { ExpenseDetails } from './ExpenseDetails.js';
+import { STATUS_META, PAYMENT_LABELS, ViewExpenseButton } from './expenseUi.js';
+import { ExpenseApprovals, expenseAmount } from './ExpenseApprovals.js';
 import { useAuth } from '../auth/AuthContext.js';
-
-const STATUS_META: Record<ExpenseStatus, { label: string; cls: string }> = {
-  draft: { label: 'Draft', cls: '' },
-  submitted: { label: 'Submitted', cls: 'amber' },
-  approved: { label: 'Approved', cls: 'blue' },
-  rejected: { label: 'Rejected', cls: 'red' },
-  reimbursed: { label: 'Reimbursed', cls: 'green' },
-};
-
-const PAYMENT_LABELS: Record<string, string> = {
-  bank_transfer: 'Bank Transfer',
-  corporate_card: 'Corporate Card',
-  cash: 'Cash / Petty Cash',
-  mobile_money: 'Mobile Money',
-  cheque: 'Cheque',
-  other: 'Other',
-  accounts_payable: 'Vendor bill (pay later)',
-};
 
 interface ExpenseFormState {
   title: string;
@@ -104,6 +90,8 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
   const defaultCurrency = data.workspace.defaultCurrency || 'NGN';
 
   // Filters
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [inbox, setInbox] = useState(() => (canApprove || can('workspace:manage')) && new URLSearchParams(window.location.search).get('review') === '1');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
@@ -122,7 +110,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
   const [uploadTargetId, setUploadTargetId] = useState<string | null>(null);
 
   const expensesQuery = useQuery({
-    queryKey: ['crm', 'expenses', statusFilter, categoryFilter, billableOnly],
+    queryKey: [...queryKeys.crm.expenses, 'list', statusFilter, categoryFilter, billableOnly],
     queryFn: () => {
       const qs = new URLSearchParams();
       if (statusFilter) qs.set('status', statusFilter);
@@ -163,8 +151,12 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
     );
   }, [expenses, search, custMap, sourceExpenseId]);
 
+  const currencies = [...new Set(expenses.map(e => e.currency))];
+  const [selectedCurrency, selectCurrency] = useState(defaultCurrency);
+  const summaryCurrency = currencies.includes(selectedCurrency) ? selectedCurrency : (currencies[0] ?? defaultCurrency);
   // Live KPI metrics
   const kpis = useMemo(() => {
+    let entries = 0;
     let totalMinor = 0;
     let unbilledMinor = 0;
     let pendingMinor = 0;
@@ -172,28 +164,29 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
     let reimbursableMinor = 0;
     let taxMinor = 0;
     for (const e of expenses) {
-      if (e.status === 'rejected') continue;
+      if (e.status === 'rejected' || e.currency !== summaryCurrency) continue;
+      entries++;
       totalMinor += e.amountMinor;
       taxMinor += e.taxAmountMinor ?? 0;
-      if (e.isBillable && !e.billedInvoiceId) unbilledMinor += e.amountMinor;
+      if (e.isBillable && e.customerId && !e.billedInvoiceId && (e.status === 'approved' || e.status === 'reimbursed')) unbilledMinor += e.amountMinor;
       if (e.status === 'submitted') {
         pendingMinor += e.amountMinor;
         pendingCount += 1;
       }
-      if (e.reimbursable && e.status !== 'reimbursed') reimbursableMinor += e.amountMinor;
+      if (e.reimbursable && e.status === 'approved') reimbursableMinor += e.amountMinor;
     }
-    return { totalMinor, unbilledMinor, pendingMinor, pendingCount, reimbursableMinor, taxMinor };
-  }, [expenses]);
+    return { entries, totalMinor, unbilledMinor, pendingMinor, pendingCount, reimbursableMinor, taxMinor };
+  }, [expenses, summaryCurrency]);
 
   // Live tax & billable preview for form
   const formPreview = useMemo(() => {
-    const rawMinor = toMinorUnits(Number(form.amount) || 0);
+    const rawMinor = statementMinor(form.amount, form.currency) ?? 0;
     const rateBps = Math.round((Number(form.taxRatePct) || 0) * 100);
     const calc = computeExpenseTax(rawMinor, rateBps, form.taxInclusive);
     const markupBps = Math.round((Number(form.markupPct) || 0) * 100);
     const billableTotalMinor = calc.totalMinor + Math.round((calc.totalMinor * markupBps) / 10_000);
     return { ...calc, billableTotalMinor };
-  }, [form.amount, form.taxRatePct, form.taxInclusive, form.markupPct]);
+  }, [form.amount, form.currency, form.taxRatePct, form.taxInclusive, form.markupPct]);
 
   async function uploadReceiptFile(expenseId: string, file: File) {
     const fd = new FormData();
@@ -211,7 +204,9 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
 
   const saveMut = useMutation({
     mutationFn: async () => {
-      const amountMinor = toMinorUnits(Number(form.amount) || 0);
+      const amountMinor = statementMinor(form.amount, form.currency);
+      if (amountMinor === null) throw new Error('Enter a valid amount for ' + form.currency);
+      const submitAfterUpload = !editingId && pendingReceiptFile && form.status === 'submitted';
       if (amountMinor <= 0) throw new Error('Amount must be greater than zero');
       const payload = {
         title: form.title.trim(),
@@ -228,7 +223,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
         paymentMode: form.paymentMode,
         dueOn: form.paymentMode === 'accounts_payable' ? form.dueOn : null,
         reference: form.reference.trim(),
-        status: form.status,
+        status: submitAfterUpload ? 'draft' : form.status,
         isBillable: form.isBillable,
         reimbursable: form.reimbursable,
         markupBps: Math.round((Number(form.markupPct) || 0) * 100),
@@ -251,13 +246,33 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
         saved = res.expense;
       }
       if (pendingReceiptFile) {
-        await uploadReceiptFile(saved.id, pendingReceiptFile);
+        try {
+          await uploadReceiptFile(saved.id, pendingReceiptFile);
+          if (submitAfterUpload) {
+            const result = await apiFetch<{ expense: ExpenseDto }>(`/api/v1/expenses/${saved.id}/status`, {
+              method: 'POST',
+              body: JSON.stringify({ status: 'submitted' }),
+            });
+            saved = result.expense;
+          }
+        } catch (error) {
+          setEditingId(saved.id);
+          setForm(f => ({ ...f, status: saved.status }));
+          void qc.invalidateQueries({ queryKey: queryKeys.crm.expenses });
+          throw new Error('Expense saved as ' + saved.status + '. ' + (error instanceof Error ? error.message : 'Check the receipt and submit again.'));
+        }
       }
       return saved;
     },
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['crm', 'expenses'] });
-      toast(editingId ? 'Expense updated' : 'Expense recorded');
+    onSuccess: saved => {
+      void qc.invalidateQueries({ queryKey: queryKeys.crm.expenses });
+      toast(
+        editingId && form.status === 'submitted' && saved.status === 'draft'
+          ? 'Saved as draft. Submit again for approval.'
+          : editingId
+            ? 'Expense updated'
+            : 'Expense recorded',
+      );
       setShowForm(false);
       setEditingId(null);
       setPendingReceiptFile(null);
@@ -272,7 +287,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
       return apiFetch(`/api/v1/expenses/${expenseId}/vendor-payments`, { method: 'POST', body: JSON.stringify(payment) });
     },
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['crm', 'expenses'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.crm.expenses });
       void qc.invalidateQueries({ queryKey: ['accounting'] });
       setVendorPayment(null);
       toast('Vendor payment recorded');
@@ -286,7 +301,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
         body: JSON.stringify({ status, rejectionReason }),
       }),
     onSuccess: res => {
-      void qc.invalidateQueries({ queryKey: ['crm', 'expenses'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.crm.expenses });
       toast(`Expense marked as ${STATUS_META[res.expense.status].label}`);
     },
     onError: (err: Error) => toast(err.message),
@@ -299,7 +314,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
         body: JSON.stringify({}),
       }),
     onSuccess: res => {
-      void qc.invalidateQueries({ queryKey: ['crm', 'expenses'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.crm.expenses });
       toast(`Converted to draft invoice ${res.invoice.invoiceNumber}`);
     },
     onError: (err: Error) => toast(err.message),
@@ -308,7 +323,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
   const deleteMut = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/expenses/${id}`, { method: 'DELETE' }),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['crm', 'expenses'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.crm.expenses });
       toast('Expense deleted');
     },
     onError: (err: Error) => toast(err.message),
@@ -334,7 +349,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
       categoryId: e.categoryId ?? '',
       customerId: e.customerId ?? '',
       projectId: e.projectId ?? '',
-      amount: (e.amountMinor / 100).toFixed(2),
+      amount: expenseAmount(e.amountMinor - (e.taxInclusive ? 0 : e.taxAmountMinor), e.currency),
       currency: e.currency || defaultCurrency,
       taxName: e.taxName ?? 'VAT',
       taxRatePct: ((e.taxRateBps ?? 0) / 100).toString(),
@@ -379,7 +394,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
       e.status ?? 'submitted',
       e.paymentMode,
       e.currency,
-      (e.amountMinor / 100).toFixed(2),
+      expenseAmount(e.amountMinor, e.currency),
       ((e.taxAmountMinor ?? 0) / 100).toFixed(2),
       e.isBillable ? 'Yes' : 'No',
       e.reimbursable ? 'Yes' : 'No',
@@ -400,6 +415,16 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
     saveMut.mutate();
   }
 
+  const details = detailId && (
+    <ExpenseDetails id={detailId} data={data} categoryNames={catMap} customerNames={custMap} projectNames={projMap} close={() => setDetailId(null)} />
+  );
+  if (inbox)
+    return (
+      <>
+        <ExpenseApprovals data={data} close={() => setInbox(false)} view={setDetailId} />
+        {details}
+      </>
+    );
   return (
     <div className="page">
       <div className="page-head">
@@ -413,16 +438,9 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
           <button type="button" className="btn btn-secondary btn-sm" onClick={exportCsv} disabled={filtered.length === 0}>
             <Download size={13} /> Export CSV
           </button>
-          {canApprove && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => {
-                setSourceExpenseId(undefined);
-                setStatusFilter(statusFilter === 'submitted' ? '' : 'submitted');
-              }}
-            >
-              {statusFilter === 'submitted' ? 'All expenses' : 'Approval inbox'}
+          {(canApprove || can('workspace:manage')) && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setInbox(true)}>
+              Approval inbox
             </button>
           )}
           {canWrite && (
@@ -456,22 +474,32 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
         </div>
       )}
 
+      {currencies.length > 1 && (
+        <label className="row" style={{ gap: 8 }}>
+          Summary currency
+          <select className="input" style={{ width: 100 }} value={summaryCurrency} onChange={e => selectCurrency(e.target.value)}>
+            {currencies.map(c => (
+              <option key={c}>{c}</option>
+            ))}
+          </select>
+        </label>
+      )}
       {/* KPI Strip */}
       <div className="kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, marginBottom: 14 }}>
         <div className="panel" style={{ padding: 14 }}>
           <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>
             Total Recorded Spend
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(kpis.totalMinor, defaultCurrency)}</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(kpis.totalMinor, summaryCurrency)}</div>
           <div className="faint" style={{ fontSize: 11.5 }}>
-            {expenses.length} entries
+            {kpis.entries} entries · {summaryCurrency}
           </div>
         </div>
         <div className="panel" style={{ padding: 14 }}>
           <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>
             Billable Unbilled
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--accent)' }}>{formatMoney(kpis.unbilledMinor, defaultCurrency)}</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--accent)' }}>{formatMoney(kpis.unbilledMinor, summaryCurrency)}</div>
           <div className="faint" style={{ fontSize: 11.5 }}>
             Ready to invoice
           </div>
@@ -480,7 +508,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
           <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>
             Pending Approval
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--amber)' }}>{formatMoney(kpis.pendingMinor, defaultCurrency)}</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--amber)' }}>{formatMoney(kpis.pendingMinor, summaryCurrency)}</div>
           <div className="faint" style={{ fontSize: 11.5 }}>
             {kpis.pendingCount} awaiting review
           </div>
@@ -489,7 +517,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
           <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>
             Reimbursable Due
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(kpis.reimbursableMinor, defaultCurrency)}</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(kpis.reimbursableMinor, summaryCurrency)}</div>
           <div className="faint" style={{ fontSize: 11.5 }}>
             Staff out-of-pocket
           </div>
@@ -498,7 +526,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
           <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', fontWeight: 600 }}>
             Reclaimable Tax
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>{formatMoney(kpis.taxMinor, defaultCurrency)}</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>{formatMoney(kpis.taxMinor, summaryCurrency)}</div>
           <div className="faint" style={{ fontSize: 11.5 }}>
             Input VAT / GST
           </div>
@@ -540,6 +568,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
             </button>
           </div>
 
+          {editingId && form.status === 'submitted' && <p>Saving changes returns this expense to draft. Submit it again to restart approval.</p>}
           <div className="grid3" style={{ gap: 10 }}>
             <div className="field">
               <label className="label">Expense Title *</label>
@@ -575,17 +604,30 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
 
           <div className="grid3" style={{ gap: 10, marginTop: 10 }}>
             <div className="field">
-              <label className="label">Amount ({form.currency}) *</label>
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                className="input"
-                required
-                placeholder="0.00"
-                value={form.amount}
-                onChange={e => setForm(p => ({ ...p, amount: e.target.value }))}
-              />
+              <label className="label">Amount and currency *</label>
+              <div className="row" style={{ gap: 6 }}>
+                <input
+                  className="input"
+                  aria-label="Expense currency"
+                  style={{ width: 78 }}
+                  required
+                  maxLength={3}
+                  pattern="[A-Z]{3}"
+                  value={form.currency}
+                  onChange={e => setForm(p => ({ ...p, currency: e.target.value.toUpperCase() }))}
+                />
+                <input
+                  type="number"
+                  aria-label="Expense amount"
+                  step={10 ** -getCurrencyDecimals(form.currency)}
+                  min={10 ** -getCurrencyDecimals(form.currency)}
+                  className="input"
+                  required
+                  placeholder="0.00"
+                  value={form.amount}
+                  onChange={e => setForm(p => ({ ...p, amount: e.target.value }))}
+                />
+              </div>
             </div>
             <div className="field">
               <label className="label">Tax Rate (%) &amp; Name</label>
@@ -833,8 +875,12 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
           if (!f || !targetId) return;
           try {
             await uploadReceiptFile(targetId, f);
-            void qc.invalidateQueries({ queryKey: ['crm', 'expenses'] });
-            toast('Receipt uploaded');
+            void qc.invalidateQueries({ queryKey: queryKeys.crm.expenses });
+            toast(
+              expenses.some(exp => exp.id === targetId && exp.approval && exp.status === 'submitted')
+                ? 'Receipt uploaded. Submit the draft again for approval.'
+                : 'Receipt uploaded',
+            );
           } catch (err) {
             toast(err instanceof Error ? err.message : 'Upload failed');
           }
@@ -902,6 +948,11 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                     </td>
                     <td>
                       <span className={`badge ${stMeta.cls}`}>{stMeta.label}</span>
+                      {exp.approval && st === 'submitted' && (
+                        <div className="faint">
+                          Step {exp.approval.approvedBy.length + 1} of {exp.approval.band.steps.length} · v{exp.approval.version}
+                        </div>
+                      )}
                     </td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                       <div style={{ fontWeight: 700 }}>{formatMoney(exp.amountMinor, exp.currency)}</div>
@@ -920,9 +971,9 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                           className="btn btn-ghost btn-sm"
                           title={exp.receiptFileName || 'Download receipt'}
                         >
-                          <Paperclip size={13} /> View
+                          <Paperclip size={13} /> Receipt
                         </a>
-                      ) : canWrite ? (
+                      ) : canWrite && !(exp.approval && (st === 'approved' || st === 'reimbursed')) ? (
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
@@ -944,7 +995,16 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                           <ul>
                             {exp.decisions?.map((decision, index) => (
                               <li key={index}>
-                                {STATUS_META[decision.to].label} · {new Date(decision.at).toLocaleString()}
+                                {decision.action === 'step'
+                                  ? 'Step approved'
+                                  : decision.action === 'delegated'
+                                    ? 'Delegated to ' + (data.members.find(m => m.id === decision.delegateId)?.name ?? 'former member')
+                                    : decision.action === 'reset'
+                                      ? 'Returned to draft'
+                                      : STATUS_META[decision.to].label}
+                                {decision.policyVersion ? ' · v' + decision.policyVersion : ''}
+                                {decision.step ? ' · Step ' + decision.step : ''} · {data.members.find(m => m.id === decision.actorId)?.name ?? 'Former member'}{' '}
+                                · {new Date(decision.at).toLocaleString()}
                                 {decision.reason ? ` · ${decision.reason}` : ''}
                               </li>
                             ))}
@@ -952,6 +1012,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                         </details>
                       )}
                       <div className="row" style={{ gap: 4, justifyContent: 'flex-end' }}>
+                        <ViewExpenseButton onClick={() => setDetailId(exp.id)} />
                         {canWrite && (st === 'draft' || st === 'rejected') && (
                           <button
                             type="button"
@@ -962,32 +1023,40 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                             <Send size={12} /> Submit
                           </button>
                         )}
-                        {canApprove && st === 'submitted' && session?.user.id !== exp.userId && (
-                          <>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              style={{ color: 'var(--green)' }}
-                              onClick={() => statusMut.mutate({ id: exp.id, status: 'approved' })}
-                              title="Approve expense"
-                            >
-                              <CheckCircle2 size={12} /> Approve
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              style={{ color: 'var(--red)' }}
-                              onClick={() => {
-                                const reason = window.prompt('Rejection reason')?.trim();
-                                if (!reason) return;
-                                statusMut.mutate({ id: exp.id, status: 'rejected', rejectionReason: reason });
-                              }}
-                              title="Reject expense"
-                            >
-                              <XCircle size={12} />
-                            </button>
-                          </>
-                        )}
+                        {canApprove &&
+                          !exp.approval &&
+                          st === 'submitted' &&
+                          session?.user.id !== exp.userId &&
+                          session?.user.id !==
+                            exp.decisions
+                              ?.slice()
+                              .reverse()
+                              .find(d => d.to === 'submitted')?.actorId && (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                style={{ color: 'var(--green)' }}
+                                onClick={() => statusMut.mutate({ id: exp.id, status: 'approved' })}
+                                title="Approve expense"
+                              >
+                                <CheckCircle2 size={12} /> Approve
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                style={{ color: 'var(--red)' }}
+                                onClick={() => {
+                                  const reason = window.prompt('Rejection reason')?.trim();
+                                  if (!reason) return;
+                                  statusMut.mutate({ id: exp.id, status: 'rejected', rejectionReason: reason });
+                                }}
+                                title="Reject expense"
+                              >
+                                <XCircle size={12} />
+                              </button>
+                            </>
+                          )}
                         {canReimburse && st === 'approved' && exp.reimbursable && (
                           <button
                             type="button"
@@ -1049,6 +1118,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
           </table>
         </div>
       )}
+      {details}
       {vendorPayment && (
         <div className="modal-wrap">
           <div className="scrim" onClick={() => setVendorPayment(null)} />

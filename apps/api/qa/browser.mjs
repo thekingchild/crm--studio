@@ -376,8 +376,154 @@ try {
     await client.close();
   }
 
-  step = 'restricted staff';
+  step = 'configure sequential expense reviews';
   const { roles } = await request(context, 'roles');
+  const admin = roles.find(r => r.key === 'admin');
+  async function expenseReviewer(name) {
+    const email = name + '@example.test';
+    const { temporaryPassword, member } = await request(context, 'members/invite', { email, name, roleId: admin.id });
+    const client = await browser.newContext({ baseURL });
+    await request(client, 'auth/login', { email, password: temporaryPassword });
+    return { client, member };
+  }
+  const requester = await expenseReviewer('Requester');
+  const finance = await expenseReviewer('Finance');
+  await page.goto('/expenses');
+  await button('Approval inbox').click();
+  await button('Configure policy').click();
+  await button('Add band').click();
+  await page.getByLabel('Step 1', { exact: false }).selectOption({ label: 'Example Owner · Owner' });
+  await button('Add step').click();
+  await page.getByLabel('Step 2', { exact: false }).selectOption('role/' + admin.id);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button('Save policy').focus();
+  await page.keyboard.press('Enter');
+  await page.getByText('No expenses need your review.').waitFor();
+  const { expense: claim } = await request(requester.client, 'expenses', {
+    title: 'Site transport',
+    vendor: 'Sample Transport',
+    reference: 'TR-405',
+    notes: 'Client site visit with the installation team',
+    reimbursable: true,
+    taxName: 'VAT',
+    taxRateBps: 750,
+    currency: 'NGN',
+    amountMinor: 450000,
+    expenseDate: '2026-12-01',
+  });
+  step = 'inspect an expense without changing its status';
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await page.reload();
+  const viewExpense = page.getByRole('row').filter({ hasText: 'Site transport' }).getByRole('button', { name: 'View', exact: true });
+  await viewExpense.click();
+  const detail = page.getByRole('dialog', { name: 'Expense details' });
+  await detail.getByText('Client site visit with the installation team').waitFor();
+  await detail.getByText('TR-405', { exact: true }).waitFor();
+  await detail.getByText('No receipt attached').waitFor();
+  await detail.getByText('₦337.50', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await detail.waitFor({ state: 'hidden' });
+  assert.ok(await viewExpense.evaluate(el => document.activeElement === el));
+  assert.equal((await request(context, 'expenses/' + claim.id)).expense.status, 'submitted');
+  step = 'inspect the attached receipt as the submitter';
+  const claimPath = 'expenses/' + claim.id;
+  const receipt = { fileName: 'transport.pdf', mimeType: 'application/pdf', dataBase64: Buffer.from('%PDF-1.4\n%fixture').toString('base64') };
+  const attached = await request(requester.client, claimPath + '/receipt', receipt);
+  assert.equal(attached.expense.status, 'draft');
+  await request(requester.client, claimPath + '/status', { status: 'submitted' });
+  const submitterPage = await requester.client.newPage();
+  submitterPage.setDefaultTimeout(10000);
+  await submitterPage.goto('/expenses');
+  await submitterPage.getByRole('button', { name: 'View', exact: true }).click();
+  const readOnly = submitterPage.getByRole('dialog', { name: 'Expense details' });
+  const attachment = readOnly.getByRole('link', { name: 'View receipt · transport.pdf' });
+  await attachment.waitFor();
+  assert.equal(await attachment.getAttribute('href'), '/api/v1/' + claimPath + '/receipt');
+  assert.equal(await readOnly.getByRole('button', { name: /Approve|Reject|Delegate/ }).count(), 0);
+  await submitterPage.close();
+  step = 'approve from the expense details at phone width';
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button('Approval inbox').click();
+  await page.getByText('Step 1 of 2 · v1').waitFor();
+  await button('Toggle theme').click();
+  assert.ok(
+    await page
+      .locator('.expense-review')
+      .first()
+      .evaluate(el => el.scrollWidth <= el.clientWidth + 1),
+  );
+  await button('View').click();
+  await detail.getByText('Sample Transport', { exact: true }).waitFor();
+  await detail.getByRole('link', { name: 'View receipt · transport.pdf' }).waitFor();
+  assert.ok(await detail.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await detail.getByRole('button', { name: 'Approve step' }).click();
+  await detail.waitFor({ state: 'hidden' });
+  await page.getByText('No expenses need your review.').waitFor();
+  const pending = await request(finance.client, 'expenses/approvals');
+  assert.equal(pending.items[0].expense.status, 'submitted');
+  const finalReview = await request(finance.client, 'expenses/' + claim.id + '/status', {
+    status: 'approved',
+    reviewToken: pending.items[0].expense.approval.token,
+  });
+  assert.equal(finalReview.expense.status, 'approved');
+  await button('All expenses').click();
+  await viewExpense.click();
+  await detail.getByText('Approval history', { exact: true }).waitFor();
+  await detail.getByText('Step approved', { exact: true }).waitFor();
+  assert.equal(await detail.getByRole('button', { name: 'Approve step' }).count(), 0);
+  await detail.getByRole('button', { name: 'Close' }).click();
+  step = 'configure credit review and execute once as the original requester';
+  await page.goto('/finance-approvals');
+  await button('Credit issuance · Off').click();
+  await button('Add band').click();
+  await page.getByLabel('Step 1', { exact: false }).selectOption({ label: 'Example Owner · Owner' });
+  await button('Save policy').click();
+  await button('Credit issuance · v1').waitFor();
+  const creditInput = {
+    customerId: customer.id,
+    currency: 'NGN',
+    reason: 'Revised transport charge',
+    items: [{ name: 'Transport', description: 'Return journey', quantity: 1, unitPriceMinor: 4500 }],
+  };
+  const held = await requester.client.request.post('/api/v1/credit-notes', { data: creditInput });
+  assert.equal(held.status(), 409);
+  assert.equal((await held.json()).code, 'FINANCE_APPROVAL_REQUIRED');
+  await button('Refresh').click();
+  await page.getByText('Revised transport charge', { exact: true }).waitFor();
+  step = 'view credit details on mobile and approve inside the dialog';
+  const viewCredit = button('View');
+  await viewCredit.click();
+  const transaction = page.getByRole('dialog', { name: 'Transaction details' });
+  await transaction.getByText('Return journey', { exact: true }).waitFor();
+  await transaction.getByText('1 × ₦45.00', { exact: true }).waitFor();
+  assert.ok(await transaction.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await page.keyboard.press('Escape');
+  await transaction.waitFor({ state: 'hidden' });
+  assert.ok(await viewCredit.evaluate(el => document.activeElement === el));
+  assert.equal((await request(context, 'finance-approvals')).requests[0].status, 'pending');
+  await viewCredit.click();
+  await transaction.getByRole('button', { name: 'Approve step' }).click();
+  await transaction.waitFor({ state: 'hidden' });
+  await page.getByText('Approved', { exact: true }).waitFor();
+  assert.equal(await button('Execute approved action').count(), 0);
+  const requesterPage = await requester.client.newPage();
+  requesterPage.setDefaultTimeout(10000);
+  await requesterPage.goto('/finance-approvals');
+  await requesterPage.getByRole('button', { name: 'Execute approved action' }).click();
+  await requesterPage.getByRole('button', { name: 'Confirm execution' }).click();
+  await requesterPage.getByText('No matching requests.').waitFor();
+  await requesterPage.getByLabel('Filter requests').selectOption('all');
+  await requesterPage.getByText('Approval used', { exact: true }).waitFor();
+  await requesterPage.getByRole('button', { name: 'View', exact: true }).click();
+  const history = requesterPage.getByRole('dialog', { name: 'Transaction details' });
+  await history.getByText('Return journey', { exact: true }).waitFor();
+  assert.equal(await history.getByRole('button', { name: 'Approve step' }).count(), 0);
+  await history.getByRole('button', { name: 'Close' }).click();
+  assert.equal((await request(context, 'credit-notes')).creditNotes.filter(note => note.reason === creditInput.reason).length, 1);
+  await requester.client.close();
+  await finance.client.close();
+  await page.setViewportSize({ width: 1366, height: 900 });
+  step = 'restricted staff';
   const email = 'staff@example.test';
   const { temporaryPassword } = await request(context, 'members/invite', { email, name: 'Example Staff', roleId: roles.find(r => r.key === 'member').id });
   const staff = await browser.newContext({ baseURL });

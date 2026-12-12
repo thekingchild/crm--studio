@@ -41,6 +41,7 @@ export class BillingError extends Error {
 }
 
 export interface CreateInvoiceInput {
+  conversionSource?: { id: string; pdfVersion: number };
   customerId: string;
   projectId?: string | null;
   issueDate?: string;
@@ -91,6 +92,7 @@ export interface UpdateInvoiceInput {
 }
 
 export interface CreateEstimateInput {
+  conversionSource?: { id: string; pdfVersion: number };
   customerId: string;
   projectId?: string | null;
   issueDate?: string;
@@ -118,6 +120,10 @@ export interface CreateEstimateInput {
 export interface CreateCreditNoteInput {
   customerId: string;
   fundingAccount?: 'cash' | 'bank';
+  overpayment?: {
+    input: import('@crm-studio/shared').RecordLumpSumPaymentInput;
+    allocations: { invoiceId: string; amountMinor: number; version: number }[];
+  };
   sourceInvoiceId?: string | null;
   issueDate?: string;
   currency?: string;
@@ -188,6 +194,7 @@ export interface DocumentRenderEnvelope {
 }
 
 export interface BillingStore {
+  readonly finance: import('@crm-studio/db').FinanceStore;
   // 3.1 Numbering & Branding
   listNumberingConfigs(workspaceId: string): Promise<DocumentNumberingConfigDto[]>;
   updateNumberingConfig(
@@ -264,7 +271,7 @@ export interface BillingStore {
   listInvoices(workspaceId: string, filters?: { customerId?: string; projectId?: string; status?: string }): Promise<InvoiceDto[]>;
   getInvoice(workspaceId: string, invoiceId: string): Promise<InvoiceDto | null>;
   createInvoice(workspaceId: string, actorId: string | null, input: CreateInvoiceInput): Promise<InvoiceDto>;
-  updateInvoice(workspaceId: string, invoiceId: string, patch: UpdateInvoiceInput): Promise<InvoiceDto | null>;
+  updateInvoice(workspaceId: string, invoiceId: string, patch: UpdateInvoiceInput, actorId?: string): Promise<InvoiceDto | null>;
   sendInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null>;
   voidInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null>;
   duplicateInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null>;
@@ -276,6 +283,7 @@ export interface BillingStore {
     scheduleId: string,
     patch: Partial<CreateRecurringInvoiceInput> & { status?: RecurringStatus },
     includeAutoSend?: boolean,
+    actorId?: string,
   ): Promise<RecurringInvoiceDto | null>;
   deleteRecurringInvoice(workspaceId: string, scheduleId: string): Promise<boolean>;
   listInvoicesByRecurringSchedule(
@@ -291,7 +299,7 @@ export interface BillingStore {
   listEstimates(workspaceId: string, filters?: { customerId?: string; status?: string }): Promise<EstimateDto[]>;
   getEstimate(workspaceId: string, estimateId: string): Promise<EstimateDto | null>;
   createEstimate(workspaceId: string, actorId: string | null, input: CreateEstimateInput): Promise<EstimateDto>;
-  updateEstimate(workspaceId: string, estimateId: string, patch: Partial<CreateEstimateInput>): Promise<EstimateDto | null>;
+  updateEstimate(workspaceId: string, estimateId: string, patch: Partial<CreateEstimateInput>, actorId?: string): Promise<EstimateDto | null>;
   sendEstimate(workspaceId: string, estimateId: string, actorId: string | null): Promise<EstimateDto | null>;
   expireEstimate(workspaceId: string, estimateId: string): Promise<EstimateDto | null>;
   duplicateEstimate(workspaceId: string, estimateId: string, actorId: string | null): Promise<EstimateDto | null>;

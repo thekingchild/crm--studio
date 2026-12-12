@@ -1,3 +1,5 @@
+import { DrizzleFinanceStore, type FinanceStore } from '@crm-studio/db';
+import { governedDiscount, authorizeDocument, checkPublicPricing, checkOccurrence, PendingOccurrence } from './finance-approvals.js';
 import { billableExpensePrice } from './billing-helpers.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -132,6 +134,7 @@ export class DrizzleBillingStore implements BillingStore {
     private readonly db: DbClient,
     private readonly crmStore: CrmStore,
     private readonly pmStore: PmStore,
+    readonly finance: FinanceStore = new DrizzleFinanceStore(db),
   ) {}
 
   setOfflineMethodsProvider(fn: (workspaceId: string, currency: string) => Promise<OfflinePaymentMethodDto[]>): void {
@@ -993,7 +996,12 @@ export class DrizzleBillingStore implements BillingStore {
     return this.mapInvoiceRow(r, itemsMap.get(r.id) ?? [], cust?.companyName);
   }
 
-  async createInvoice(workspaceId: string, actorId: string | null, input: CreateInvoiceInput): Promise<InvoiceDto> {
+  async createInvoice(
+    workspaceId: string,
+    actorId: string | null,
+    input: CreateInvoiceInput,
+    occurrence?: Parameters<typeof checkOccurrence>[1],
+  ): Promise<InvoiceDto> {
     const customer = await this.crmStore.getCustomerById(workspaceId, input.customerId);
     if (!customer) throw new BillingError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
 
@@ -1078,6 +1086,18 @@ export class DrizzleBillingStore implements BillingStore {
       adjustmentMinor: input.adjustmentMinor,
       idGenerator: () => randomUUID(),
     });
+    if (occurrence) await checkOccurrence(this.finance, occurrence, input.items ?? [], totals);
+    else
+      await authorizeDocument(this.finance, workspaceId, actorId, {
+        type: 'invoice',
+        customerId: customer.id,
+        currency: currency,
+        input: input,
+        totals,
+        lines: lineDtos,
+        description: lineDtos.map(l => l.name).join(', '),
+        resolved: { issueDate, exchangeRateMicros, dueDate },
+      });
 
     const invoiceNumber =
       input.documentNumberOverride?.trim() ||
@@ -1212,7 +1232,7 @@ export class DrizzleBillingStore implements BillingStore {
     );
   }
 
-  async updateInvoice(workspaceId: string, invoiceId: string, patch: UpdateInvoiceInput): Promise<InvoiceDto | null> {
+  async updateInvoice(workspaceId: string, invoiceId: string, patch: UpdateInvoiceInput, actorId?: string): Promise<InvoiceDto | null> {
     const existing = await this.getInvoice(workspaceId, invoiceId);
     if (!existing) return null;
     if (existing.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Voided invoices cannot be edited');
@@ -1255,6 +1275,17 @@ export class DrizzleBillingStore implements BillingStore {
       discountTiming: patch.discountTiming ?? existing.discountTiming,
       adjustmentMinor: patch.adjustmentMinor ?? existing.adjustmentMinor,
       idGenerator: () => randomUUID(),
+    });
+    await authorizeDocument(this.finance, workspaceId, actorId ?? null, {
+      type: 'invoice',
+      customerId: existing.customerId,
+      currency: nextCurrency,
+      input: patch,
+      totals,
+      lines: lineDtos,
+      description: lineDtos.map(l => l.name).join(', '),
+      resolved: { nextRate },
+      prior: existing,
     });
 
     const balanceDueMinor = totals.totalMinor - existing.amountPaidMinor - existing.creditsAppliedMinor;
@@ -1502,11 +1533,13 @@ export class DrizzleBillingStore implements BillingStore {
     scheduleId: string,
     patch: Partial<CreateRecurringInvoiceInput> & { status?: RecurringStatus },
     includeAutoSend = true,
+    actorId?: string,
   ): Promise<RecurringInvoiceDto | null> {
     if (!includeAutoSend && patch.autoSend) throw new BillingError(403, 'FORBIDDEN', 'Automatic delivery requires the invoice send permission.');
     const [r] = await this.db
       .update(recurringInvoices)
       .set({
+        editedById: actorId,
         ...(patch.customerId !== undefined ? { customerId: patch.customerId } : {}),
         ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
         ...(patch.title !== undefined ? { title: patch.title } : {}),
@@ -1678,23 +1711,34 @@ export class DrizzleBillingStore implements BillingStore {
           name: expandRecurringPlaceholders(item.name, issueDate, freq, rec.intervalCount),
           description: expandRecurringPlaceholders(item.description ?? '', issueDate, freq, rec.intervalCount),
         }));
-        const inv = await store.createInvoice(rec.workspaceId, null, {
-          customerId: rec.customerId,
-          projectId: rec.projectId,
-          issueDate,
-          dueDate,
-          currency: rec.currency,
-          discountType: rec.discountType as DiscountType,
-          discountValue: rec.discountValue,
-          discountTiming: rec.discountTiming as DiscountTiming,
-          adjustmentMinor: rec.adjustmentMinor,
-          notes: expandRecurringPlaceholders(rec.notes || '', issueDate, freq, rec.intervalCount),
-          terms: expandRecurringPlaceholders(rec.terms || '', issueDate, freq, rec.intervalCount),
-          templateKey: rec.templateKey as PdfTemplateKey,
-          items: expandedItems,
-          status: rec.autoSend ? 'sent' : 'draft',
-          recurringScheduleId: rec.id,
-        });
+        const inv = await store
+          .createInvoice(
+            rec.workspaceId,
+            null,
+            {
+              customerId: rec.customerId,
+              projectId: rec.projectId,
+              issueDate,
+              dueDate,
+              currency: rec.currency,
+              discountType: rec.discountType as DiscountType,
+              discountValue: rec.discountValue,
+              discountTiming: rec.discountTiming as DiscountTiming,
+              adjustmentMinor: rec.adjustmentMinor,
+              notes: expandRecurringPlaceholders(rec.notes || '', issueDate, freq, rec.intervalCount),
+              terms: expandRecurringPlaceholders(rec.terms || '', issueDate, freq, rec.intervalCount),
+              templateKey: rec.templateKey as PdfTemplateKey,
+              items: expandedItems,
+              status: rec.autoSend ? 'sent' : 'draft',
+              recurringScheduleId: rec.id,
+            },
+            rec,
+          )
+          .catch(err => {
+            if (err instanceof PendingOccurrence) return null;
+            throw err;
+          });
+        if (!inv) return null;
 
         const nextCount = rec.occurrencesGenerated + 1;
         const nextDate = advanceRecurringDate(rec.nextRunDate, rec.frequency as RecurringFrequency, rec.intervalCount);
@@ -1926,6 +1970,16 @@ export class DrizzleBillingStore implements BillingStore {
       adjustmentMinor: input.adjustmentMinor,
       idGenerator: () => randomUUID(),
     });
+    await authorizeDocument(this.finance, workspaceId, actorId, {
+      type: 'estimate',
+      customerId: customer.id,
+      currency: currency,
+      input: input,
+      totals,
+      lines: lineDtos,
+      description: lineDtos.map(l => l.name).join(', '),
+      resolved: { issueDate, exchangeRateMicros, expiryDate },
+    });
 
     const estimateNumber =
       input.documentNumberOverride?.trim() ||
@@ -1976,7 +2030,7 @@ export class DrizzleBillingStore implements BillingStore {
     return this.mapEstimateRow(row, lineDtos, customer.companyName);
   }
 
-  async updateEstimate(workspaceId: string, estimateId: string, patch: Partial<CreateEstimateInput>): Promise<EstimateDto | null> {
+  async updateEstimate(workspaceId: string, estimateId: string, patch: Partial<CreateEstimateInput>, actorId?: string): Promise<EstimateDto | null> {
     const existing = await this.getEstimate(workspaceId, estimateId);
     if (!existing) return null;
     if (existing.status === 'invoiced') throw new BillingError(400, 'ESTIMATE_INVOICED', 'Converted estimates cannot be edited');
@@ -2007,6 +2061,17 @@ export class DrizzleBillingStore implements BillingStore {
       adjustmentMinor: patch.adjustmentMinor ?? existing.adjustmentMinor,
       idGenerator: () => randomUUID(),
     });
+    await authorizeDocument(this.finance, workspaceId, actorId ?? null, {
+      type: 'estimate',
+      customerId: existing.customerId,
+      currency: patch.currency?.toUpperCase() ?? existing.currency,
+      input: patch,
+      totals,
+      lines: lineDtos,
+      description: lineDtos.map(l => l.name).join(', '),
+      resolved: undefined,
+      prior: existing,
+    });
 
     const [updated] = await this.db
       .update(estimates)
@@ -2036,10 +2101,10 @@ export class DrizzleBillingStore implements BillingStore {
         pdfCacheKey: null,
         updatedAt: new Date(),
       })
-      .where(and(eq(estimates.id, estimateId), eq(estimates.workspaceId, workspaceId)))
+      .where(and(eq(estimates.id, estimateId), eq(estimates.workspaceId, workspaceId), eq(estimates.pdfVersion, existing.pdfVersion)))
       .returning();
 
-    if (!updated) return null;
+    if (!updated) throw new BillingError(409, 'ESTIMATE_CHANGED', 'Estimate changed. Refresh and retry.');
     await this.replaceLineItems(workspaceId, 'estimate', estimateId, lineDtos);
     return this.mapEstimateRow(updated, lineDtos, existing.customerName);
   }
@@ -2140,6 +2205,12 @@ export class DrizzleBillingStore implements BillingStore {
 
     let projectId = est.projectId;
     if (opts?.createProject && !projectId) {
+      if (await governedDiscount(this.finance, workspaceId, est, selectedItems))
+        throw new BillingError(
+          409,
+          'DISCOUNT_REVIEW',
+          'Convert the discounted estimate separately from project creation so staff can review the invoice first.',
+        );
       const cust = await this.crmStore.getCustomerById(workspaceId, est.customerId);
       const [firstUser] = await this.db.select({ id: users.id }).from(users).where(eq(users.workspaceId, workspaceId)).limit(1);
       const ownerId = actorId || firstUser?.id || randomUUID();
@@ -2228,9 +2299,9 @@ export class DrizzleBillingStore implements BillingStore {
       const paymentSchedule: PaymentScheduleItemDto[] =
         depositMinor > 0
           ? [
-              { id: randomUUID(), label: 'Deposit Due on Acceptance', dueDate: issueDate, amountMinor: depositMinor, status: 'pending' },
+              { label: 'Deposit Due on Acceptance', dueDate: issueDate, amountMinor: depositMinor, status: 'pending' },
               ...(est.totalMinor - depositMinor > 0
-                ? [{ id: randomUUID(), label: 'Final Balance', dueDate, amountMinor: est.totalMinor - depositMinor, status: 'pending' as const }]
+                ? [{ label: 'Final Balance', dueDate, amountMinor: est.totalMinor - depositMinor, status: 'pending' as const }]
                 : []),
             ]
           : [];
@@ -2247,6 +2318,7 @@ export class DrizzleBillingStore implements BillingStore {
         discountTiming: est.discountTiming,
         adjustmentMinor: est.adjustmentMinor,
         paymentSchedule,
+        conversionSource: { id: est.id, pdfVersion: est.pdfVersion },
         notes: est.notes,
         terms: est.terms,
         internalNotes: `Converted from Estimate ${est.estimateNumber}`,
@@ -2418,6 +2490,18 @@ export class DrizzleBillingStore implements BillingStore {
       adjustmentMinor: input.adjustmentMinor,
       idGenerator: () => randomUUID(),
     });
+    await authorizeDocument(this.finance, workspaceId, actorId, {
+      type: 'credit note',
+      customerId: customer.id,
+      currency,
+      input,
+      overpayment: input.overpayment,
+      totals,
+      lines: lineDtos,
+      description: input.reason || lineDtos.map(l => l.name).join(', '),
+      resolved: { issueDate, exchangeRateMicros },
+      issueCredit: (input.status ?? 'open') === 'open',
+    });
 
     const creditNoteNumber =
       input.documentNumberOverride?.trim() ||
@@ -2522,6 +2606,18 @@ export class DrizzleBillingStore implements BillingStore {
       discountTiming: input.discountTiming ?? existing.discountTiming,
       adjustmentMinor: input.adjustmentMinor ?? existing.adjustmentMinor,
       idGenerator: () => randomUUID(),
+    });
+    await authorizeDocument(this.finance, workspaceId, _actorId, {
+      type: 'credit note',
+      customerId: existing.customerId,
+      currency: currency,
+      input: input,
+      totals,
+      lines: lineDtos,
+      description: input.reason || lineDtos.map(l => l.name).join(', '),
+      resolved: { exchangeRateMicros },
+      prior: existing,
+      issueCredit: (input.status ?? existing.status) === 'open',
     });
 
     const nextStatus = input.status ?? existing.status;
@@ -2682,20 +2778,50 @@ export class DrizzleBillingStore implements BillingStore {
     actorId: string | null,
     input: { amountMinor: number; refundDate?: string; paymentMode: string; reference?: string; notes?: string },
   ): Promise<{ creditNote: CreditNoteDto; refund: CreditRefundDto }> {
+    const cn = await this.getCreditNote(workspaceId, creditNoteId);
+    if (!cn) throw new BillingError(404, 'CREDIT_NOTE_NOT_FOUND', 'Credit note not found');
+    if (cn.status === 'void' || cn.status === 'closed' || cn.status === 'draft')
+      throw new BillingError(400, 'CREDIT_NOTE_UNAVAILABLE', 'Credit note cannot be refunded');
+    if (input.amountMinor <= 0 || input.amountMinor > cn.remainingMinor) {
+      throw new BillingError(400, 'EXCEEDS_CREDIT_BALANCE', 'Refund exceeds remaining credit balance');
+    }
+
+    const version = cn.pdfVersion;
+    await this.finance.authorize(
+      workspaceId,
+      actorId,
+      {
+        action: 'refund',
+        operation: 'Credit note refund',
+        customerId: cn.customerId,
+        currency: cn.currency,
+        amountMinor: input.amountMinor,
+        documentId: cn.id,
+        documentVersion: String(version),
+        documentTotalMinor: cn.totalMinor,
+        description: cn.creditNoteNumber + ' · ' + input.paymentMode + ' · ' + (input.reference || input.notes || ''),
+      },
+      { input, remaining: cn.remainingMinor, refundDate: input.refundDate || todayIso() },
+      {
+        details: () => ({
+          reference: input.reference || cn.creditNoteNumber,
+          method: input.paymentMode,
+          date: input.refundDate || todayIso(),
+          notes: input.notes,
+          availableMinor: cn.remainingMinor,
+          invoiceId: cn.sourceInvoiceId,
+        }),
+      },
+    );
     const refundRow = await this.db.transaction(async tx => {
-      const [cn] = await tx
+      const [locked] = await tx
         .select()
         .from(creditNotes)
         .where(and(eq(creditNotes.id, creditNoteId), eq(creditNotes.workspaceId, workspaceId)))
         .for('update')
         .limit(1);
-      if (!cn) throw new BillingError(404, 'CREDIT_NOTE_NOT_FOUND', 'Credit note not found');
-      if (cn.status === 'void' || cn.status === 'closed' || cn.status === 'draft')
-        throw new BillingError(400, 'CREDIT_NOTE_UNAVAILABLE', 'Credit note cannot be refunded');
-      if (input.amountMinor <= 0 || input.amountMinor > cn.remainingMinor) {
-        throw new BillingError(400, 'EXCEEDS_CREDIT_BALANCE', 'Refund exceeds remaining credit balance');
-      }
-
+      if (!locked || locked.pdfVersion !== version || locked.remainingMinor !== cn.remainingMinor || locked.status !== cn.status)
+        throw new BillingError(409, 'CREDIT_NOTE_CHANGED', 'Credit changed. Refresh and retry.');
       const [rf] = await tx
         .insert(creditRefunds)
         .values({
@@ -2933,6 +3059,7 @@ export class DrizzleBillingStore implements BillingStore {
         adjustmentMinor: est.adjustmentMinor,
         idGenerator: () => randomUUID(),
       });
+      await checkPublicPricing(this.finance, row, est.items, lineDtos, totals);
       await this.replaceLineItems(row.workspaceId, 'estimate', row.id, lineDtos);
       totalsPatch = {
         subtotalMinor: totals.subtotalMinor,
@@ -2972,7 +3099,8 @@ export class DrizzleBillingStore implements BillingStore {
     let convertedProjectId: string | null = null;
     const effectiveTotal = typeof totalsPatch.totalMinor === 'number' ? totalsPatch.totalMinor : est.totalMinor;
     const depositMinor = computeEstimateDepositMinor(effectiveTotal, est.depositType, est.depositValue);
-    if (est.autoConvertToInvoice || depositMinor > 0) {
+    // A signature accepts this estimate. A governed invoice still needs a staff request.
+    if ((est.autoConvertToInvoice || depositMinor > 0) && !(await governedDiscount(this.finance, row.workspaceId, est, est.items))) {
       const conv = await this.convertEstimateToInvoice(row.workspaceId, row.id, null, {
         createProject: est.autoCreateProject,
         mode: 'full',

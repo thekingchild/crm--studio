@@ -1,3 +1,4 @@
+import { discountAmount, financePricing } from '@crm-studio/db';
 import {
   computeDocumentTotals,
   formatMoney,
@@ -162,7 +163,7 @@ export interface EngagementStore {
   listProposals(workspaceId: string, filters?: { customerId?: string; status?: string }): Promise<ProposalDto[]>;
   getProposal(workspaceId: string, proposalId: string): Promise<ProposalDto | null>;
   createProposal(workspaceId: string, actorId: string | null, input: CreateProposalInput): Promise<ProposalDto>;
-  updateProposal(workspaceId: string, proposalId: string, patch: Partial<CreateProposalInput>): Promise<ProposalDto | null>;
+  updateProposal(workspaceId: string, proposalId: string, patch: Partial<CreateProposalInput>, actorId?: string): Promise<ProposalDto | null>;
   deleteProposal(workspaceId: string, proposalId: string): Promise<boolean>;
   sendProposal(workspaceId: string, proposalId: string, actorId: string | null): Promise<ProposalDto | null>;
   duplicateProposal(workspaceId: string, proposalId: string, actorId: string | null): Promise<ProposalDto | null>;
@@ -297,6 +298,8 @@ export function calculateProposalTotals(
   taxRates: TaxRateDto[],
   opts: { discountType: DiscountType; discountValue: number; discountTiming: DiscountTiming; adjustmentMinor: number },
 ): {
+  pricing: ReturnType<typeof financePricing>;
+  discountIncludingLines: number;
   subtotalMinor: number;
   discountMinor: number;
   taxTotalMinor: number;
@@ -329,6 +332,8 @@ export function calculateProposalTotals(
   });
 
   return {
+    pricing: financePricing(calc, items),
+    discountIncludingLines: discountAmount(calc, items),
     subtotalMinor: calc.subtotalMinor,
     discountMinor: calc.discountMinor,
     taxTotalMinor: calc.taxTotalMinor,

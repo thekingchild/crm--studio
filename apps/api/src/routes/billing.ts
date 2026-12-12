@@ -1,3 +1,5 @@
+import { FinanceConflict } from '@crm-studio/db';
+import { runFinanceCommand, financeError } from '../services/finance-approvals.js';
 import { randomUUID } from 'node:crypto';
 import { fileTypeFromBuffer } from 'file-type';
 import { Hono, type Context } from 'hono';
@@ -57,6 +59,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const STATEMENT_HTML_CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' https: data:; frame-ancestors 'self'";
 
 function handleBillingError(c: Context, err: unknown) {
+  if (err instanceof FinanceConflict) return financeError(c, err);
   if (err instanceof BillingError) {
     return c.json({ error: err.message, code: err.code }, err.status as 400 | 404 | 409 | 500);
   }
@@ -761,7 +764,7 @@ export function createBillingRoutes(
       if (body.importExpenseIds.length && user.role.key !== 'owner' && !hasPermission(user.role.permissions, 'expenses:read')) {
         return c.json({ error: 'Permission to read expenses is required for rebilling' }, 403);
       }
-      const invoice = await billingStore.createInvoice(workspace.id, user.id, body);
+      const invoice = await runFinanceCommand(c, body, () => billingStore.createInvoice(workspace.id, user.id, body));
       await webhookDispatcher?.emit(workspace.id, 'invoice.created', {
         invoiceId: invoice.id,
         invoiceNumber: invoice.invoiceNumber,
@@ -793,7 +796,7 @@ export function createBillingRoutes(
     try {
       const { workspace } = c.get('auth');
       const body = updateInvoiceSchema.parse(await c.req.json());
-      const invoice = await billingStore.updateInvoice(workspace.id, c.req.param('id'), body);
+      const invoice = await runFinanceCommand(c, body, () => billingStore.updateInvoice(workspace.id, c.req.param('id'), body, c.get('auth').user.id));
       if (!invoice) return c.json({ error: 'Invoice not found' }, 404);
       await webhookDispatcher?.emit(workspace.id, 'invoice.updated', {
         invoiceId: invoice.id,
@@ -959,7 +962,7 @@ export function createBillingRoutes(
       const { user, workspace } = c.get('auth');
       const body = updateRecurringInvoiceSchema.parse(await c.req.json());
       const canSend = user.role.key === 'owner' || hasPermission(user.role.permissions, 'invoices:send');
-      const schedule = await billingStore.updateRecurringInvoice(workspace.id, c.req.param('id'), body, canSend);
+      const schedule = await billingStore.updateRecurringInvoice(workspace.id, c.req.param('id'), body, canSend, user.id);
       if (!schedule) return c.json({ error: 'Recurring schedule not found' }, 404);
       return c.json({ schedule });
     } catch (err) {
@@ -1071,7 +1074,7 @@ export function createBillingRoutes(
     try {
       const { user, workspace } = c.get('auth');
       const body = createEstimateSchema.parse(await c.req.json());
-      const estimate = await billingStore.createEstimate(workspace.id, user.id, body);
+      const estimate = await runFinanceCommand(c, body, () => billingStore.createEstimate(workspace.id, user.id, body));
       await webhookDispatcher?.emit(workspace.id, 'estimate.created', {
         estimateId: estimate.id,
         estimateNumber: estimate.estimateNumber,
@@ -1093,7 +1096,7 @@ export function createBillingRoutes(
     try {
       const { workspace } = c.get('auth');
       const body = updateEstimateSchema.parse(await c.req.json());
-      const estimate = await billingStore.updateEstimate(workspace.id, c.req.param('id'), body);
+      const estimate = await runFinanceCommand(c, body, () => billingStore.updateEstimate(workspace.id, c.req.param('id'), body, c.get('auth').user.id));
       if (!estimate) return c.json({ error: 'Estimate not found' }, 404);
       await webhookDispatcher?.emit(workspace.id, 'estimate.updated', {
         estimateId: estimate.id,
@@ -1270,7 +1273,7 @@ export function createBillingRoutes(
     try {
       const { user, workspace } = c.get('auth');
       const body = createCreditNoteSchema.parse(await c.req.json());
-      const creditNote = await billingStore.createCreditNote(workspace.id, user.id, body);
+      const creditNote = await runFinanceCommand(c, body, () => billingStore.createCreditNote(workspace.id, user.id, body));
       await webhookDispatcher?.emit(workspace.id, 'credit_note.created', {
         creditNoteId: creditNote.id,
         creditNoteNumber: creditNote.creditNoteNumber,
@@ -1291,7 +1294,7 @@ export function createBillingRoutes(
     try {
       const { user, workspace } = c.get('auth');
       const body = updateCreditNoteSchema.parse(await c.req.json());
-      const creditNote = await billingStore.updateCreditNote(workspace.id, c.req.param('id'), user.id, body);
+      const creditNote = await runFinanceCommand(c, body, () => billingStore.updateCreditNote(workspace.id, c.req.param('id'), user.id, body));
       if (!creditNote) return c.json({ error: 'Credit note not found' }, 404);
       return c.json({ creditNote });
     } catch (err) {
@@ -1362,7 +1365,7 @@ export function createBillingRoutes(
     try {
       const { user, workspace } = c.get('auth');
       const body = refundCreditNoteSchema.parse(await c.req.json());
-      const res = await billingStore.refundCreditNote(workspace.id, c.req.param('id'), user.id, body);
+      const res = await runFinanceCommand(c, body, () => billingStore.refundCreditNote(workspace.id, c.req.param('id'), user.id, body));
       return c.json(res, 201);
     } catch (err) {
       return handleBillingError(c, err);

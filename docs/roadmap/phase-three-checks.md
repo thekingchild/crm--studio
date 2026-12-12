@@ -1,4 +1,4 @@
-# Phase 3 · Bank reconciliation
+# Phase 3 · Bank reconciliation and expense approvals
 
 The first batch covers one operating bank account, CSV statements in the ledger currency and the Wallet and Savings XLSX export in NGN. It started on main at 72b8f94 with Node 24.14.0 and pnpm 10.32.1. Existing finance roadmap edits, audit PDFs and supplementary validation notes are unrelated.
 
@@ -75,24 +75,69 @@ For native Paystack responses add `--payout-id` with the payout ID, then pass th
 
 The [settlement tests](../../apps/api/src/settlements.test.ts) cover retry races, workspace isolation, permissions, safe integer precision, mixed currencies, both fee payers, duplicate references, void history and late refunds. The mobile browser journey checks missing and reordered Paystack pages, duplicate recognition across formats, the Flutterwave due-date warning, bank sign-off and currency totals. The PostgreSQL drill links two invoices to one NGN payout, checks repeated imports and restores both payment links through portable backups and a dump. A legacy archive without the settlement table restores an empty history.
 
+## FIN05 · Expense approvals
+
+Work started on main at 978ff26. Only the expense workflow is selected. Existing roadmap edits, audit reports and supplementary notes were left alone.
+
+### FIN05.1 · Configure and submit
+
+Open **Expenses → Approval inbox → Configure policy** with `workspace:manage`. Add a zero minimum for each currency, then higher minimums as needed. For example, choose a finance role from NGN 0 and a named reviewer followed by finance from NGN 100.00. A total of 9,999 kobo uses the first band. Exactly 10,000 kobo including tax uses the second. No exchange rate is applied. Unconfigured currencies and legacy submissions keep the single independent reviewer path.
+
+Each save creates a workspace version. The expense keeps its selected band, version, submitter and current deadline. Roles resolve against current active members with expense read and approval access. Each reviewer must be independent of the creator, submitter and previous approvers. A reviewer reserved by a later step cannot consume an earlier role slot. If the full sequence cannot be staffed, keep the expense in draft and check memberships.
+
+### FIN05.2 · Review and escalate
+
+Choose **View** in the expense list or **Approval inbox** to inspect amounts, tax, linked records, notes, receipt and decision history. Closing the window leaves the status unchanged. Eligible reviewers can act inside the window or use the shortcuts in the inbox. Enter a reason to reject or delegate. Delegation retains the original deadline. Managers can reassign an unavailable reviewer to an eligible colleague. The signed accounting worker checks overdue reviews every minute. It sends an in-app notice once per assignment to current reviewers and workspace managers who can read expenses. It never approves an expense automatically.
+
+Saving a submitted expense or changing its receipt under a policy returns it to draft. Resubmit to apply the latest policy from step one. Rejections and earlier decisions remain in history. Posted amounts stay locked. An intermediate approval keeps the status submitted and cannot trigger reimbursement, vendor payment, invoicing or a final approval event.
+
+### FIN05.3 · Verification and rollback
+
+The [API regression](../../apps/api/src/expense-approvals.test.ts) covers inclusive thresholds, version conflicts, changed permissions, delegation, concurrent decisions, stale tokens, editing, resubmission and billing gates. The [browser journey](../../apps/api/qa/browser.mjs) saves a policy by keyboard, reviews at phone width and completes approval with a different account. The [PostgreSQL drill](../../apps/api/qa/recovery.mjs) races two decisions and two reminder runs, checks that no intermediate journal posts, restores the pending step through portable and dump recovery and completes it after restore. A legacy archive omits the new table and snapshot column.
+
+To disable new policies, save an empty set of bands. Finish pending reviews or return them to draft before downgrading. Stop writes and the accounting scheduler during rollback. An older API cannot enforce pending steps. Keep a current dump with the version and decision history. No extra queue needs draining.
+
+## FIN06 · Financial approvals
+
+### Set up independent policies
+
+Apply migrations 0033 and 0034. Update the API, worker and web app together. In **Finance approvals**, managers with `workspace:manage` can configure **Discounts**, **Credit issuance** and **Refunds** separately. Each starts off. Grant `finance:approve` to the appropriate reviewers in existing workspaces. Grant transaction permissions separately. Start each covered currency at zero and add inclusive minimums and sequential reviewers as needed. Currencies without a band keep their existing behavior.
+
+The amount is the combined selected line and document discount, the issued credit total including overpayment credit, or the requested refund. For example, a NGN 5.00 line discount and a NGN 2.50 document discount require review against 750 kobo. Credit note refunds and payment refunds share the refund policy. Opening a draft credit requires the credit policy.
+
+### Review and execute
+
+1. Submit the transaction normally. A request awaiting review returns HTTP 409 and `FINANCE_APPROVAL_REQUIRED`. In **Finance approvals → Awaiting my review**, choose **View**. The window shows the submitted amounts, customer, references and review history. Depending on the request, it also shows item quantities and prices, discounts, tax, invoice allocations or the balance before and after a refund. Earlier requests without saved details show their original summary. Close the window without changing the request, or decide inside it.
+2. Choose **Approve step** or give a reason and **Reject**. The requester and prior reviewers cannot approve. If no eligible reviewer remains, restore reviewer access or correct the policy and resubmit. Saving a new policy version invalidates outstanding requests for that action.
+3. After the last step, the requester can choose **My submissions → Execute approved action → Confirm execution** for supported web actions. For MCP, duplication and conversion, repeat the exact original operation. Changing the amount, currency, customer, source version or other bound terms requires a new review. A changed default date may also require resubmission.
+4. Check the source record for the result. **Approval used** means the authorization was claimed. If an operation fails after that point, check the source before requesting another approval. An uncertain gateway result requires reconciliation in Payments. Keep the original refund request ID and never create a replacement while its result is unknown.
+
+A customer who changes reviewed pricing must ask the sender to update it. A customer can accept unchanged pricing. Convert a governed discounted estimate manually after acceptance. Convert discounted documents one at a time and create projects separately. A recurring discount waits for its own review on each due date. The last editor, or the original creator for an unedited schedule, is the requester. A rejected occurrence stays blocked until the schedule or policy changes. Subsequent scans execute an approved occurrence once.
+
+### Verification and rollback
+
+The [API checks](../../apps/api/src/finance-approvals.test.ts) cover concurrent execution, stale versions, overpayments, customer selections, proposal discounts and recurring edits. [MCP](../../apps/api/src/mcp.test.ts) repeats a credit after review. The [payment test](../../apps/api/src/payments.test.ts) simulates a lost Paystack response and counts submissions. [Chrome](../../apps/api/qa/browser.mjs) uses separate requester and reviewer sessions. The [database drill](../../apps/api/qa/recovery.mjs) restores policies and an approved occurrence, then races two worker scans.
+
+Pause scheduled work and transaction writes before rollback. Review outstanding requests and reconcile processor outcomes. Saving empty bands removes the review requirement for that action, including any waiting schedules. Older releases cannot enforce these policies. Preserve a current dump and restrict archive access because requests can contain original transaction details.
+
 ## Rollout and limits
 
-Apply additive migrations 0029 through 0031 before serving the updated API. Settlements also require `payments:read`. Review grants for both `accounting:read` and `accounting:reconcile`. Owners have access. Existing custom roles and API keys need explicit grants. The new permission does not authorize journal posting. Imported references can contain sensitive data. Limit backup access accordingly.
+Apply additive migrations 0029 through 0034 before serving the updated API. Settlements also require `payments:read`. Review grants for both `accounting:read` and `accounting:reconcile`. Owners have access. Existing custom roles and API keys need explicit grants. The new permission does not authorize journal posting. Imported references can contain sensitive data. Limit backup access accordingly.
 
-Use non-overlapping periods with up to 10,000 posted bank lines each. Only postings dated within the statement period can be matched. The operating bank uses the accounting base currency. This workflow has no automatic adjustments, cross-period matching, external calls or new background jobs. FIN04 awaits separate provider verification. FIN05 through FIN12 remain outside this batch.
+Use non-overlapping periods with up to 10,000 posted bank lines each. Only postings dated within the statement period can be matched. The operating bank uses the accounting base currency. This workflow has no automatic adjustments, cross-period matching, external calls or new background jobs. FIN04 awaits separate provider verification. FIN07 through FIN12 remain outside this batch.
 
 Before upgrading, keep a verified workspace archive, its encryption key or migration passphrase, and a database dump. To roll back, stop new reviews and revert the application together. Keep the additive tables and a current dump for review history. An older application may omit the new tables from portable backups. Use the matching pre-upgrade backup for full database rollback only after accounting for subsequent writes.
 
 ## Local verification
 
-On 12 December 2026, workspace typechecking, tests, lint, the production build and formatting passed. All ten [bank statement tests](../../apps/api/src/bank-statements.test.ts), thirteen [settlement tests](../../apps/api/src/settlements.test.ts) and five planner tests passed. The latest disposable PostgreSQL run applied 32 migrations. The browser and PostgreSQL checks used synthetic data. The database drill removed its fixtures. No production migrations, external bank connections, deployment or hosted CI were run.
+On 12 December 2026, workspace typechecking, tests, lint, the production build and formatting passed. All ten [bank statement tests](../../apps/api/src/bank-statements.test.ts), thirteen [settlement tests](../../apps/api/src/settlements.test.ts) and five planner tests passed. The latest disposable PostgreSQL run applied 35 migrations. The browser and PostgreSQL checks used synthetic data. The database drill removed its fixtures. No production migrations, external bank connections, deployment or hosted CI were run.
 
 ## Reproduce locally
 
 Run the [repository checks](README.md#implementation-and-release-checks) and the following with the [QA prerequisites](phase-one-checks.md) installed. Only the drill applies migrations to disposable databases.
 
 ```sh
-pnpm --filter @crm-studio/api exec vitest run src/bank-statements.test.ts src/settlements.test.ts
+pnpm --filter @crm-studio/api exec vitest run src/bank-statements.test.ts src/settlements.test.ts src/expense-approvals.test.ts src/finance-approvals.test.ts src/payments.test.ts src/mcp.test.ts
 CHROME_CHANNEL=chrome node apps/api/qa/browser.mjs
 node apps/api/qa/recovery.mjs
 ```

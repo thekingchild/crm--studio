@@ -1,3 +1,4 @@
+import { governedDiscount, authorizeDocument, checkPublicPricing } from './finance-approvals.js';
 import { randomUUID } from 'node:crypto';
 import {
   formatMoney,
@@ -29,6 +30,7 @@ import {
   buildDefaultContractBodyHtml,
   buildDefaultProposalBlocks,
   calculateProposalTotals,
+  extractPricingItemsFromBlocks,
   computeContractCertificateHash,
   computeContractDocumentHash,
   computeProposalDocumentHash,
@@ -262,7 +264,17 @@ export class MemoryEngagementStore implements EngagementStore {
     const discountTiming = input.discountTiming ?? 'before_tax';
     const adjustmentMinor = input.adjustmentMinor ?? 0;
     const blocks = sanitizeProposalBlocks(structuredClone(input.blocks));
-    const totals = calculateProposalTotals(blocks, taxRates, { discountType, discountValue, discountTiming, adjustmentMinor });
+    const { pricing, ...totals } = calculateProposalTotals(blocks, taxRates, { discountType, discountValue, discountTiming, adjustmentMinor });
+    await authorizeDocument(this.billingStore.finance, workspaceId, _actorId, {
+      type: 'proposal',
+      pricing,
+      customerId: input.customerId,
+      currency,
+      input,
+      totals,
+      description: input.title,
+      resolved: { issueDate, expiryDate },
+    });
     const proposalNumber = await this.billingStore.allocateDocumentNumber(workspaceId, 'proposal', {
       clientCode: detail.customer.code,
     });
@@ -331,7 +343,7 @@ export class MemoryEngagementStore implements EngagementStore {
     return structuredClone(dto);
   }
 
-  async updateProposal(workspaceId: string, proposalId: string, patch: Partial<CreateProposalInput>): Promise<ProposalDto | null> {
+  async updateProposal(workspaceId: string, proposalId: string, patch: Partial<CreateProposalInput>, actorId?: string): Promise<ProposalDto | null> {
     const existing = this.proposalsList.find(p => p.workspaceId === workspaceId && p.id === proposalId);
     if (!existing) return null;
     const row = structuredClone(existing);
@@ -353,11 +365,21 @@ export class MemoryEngagementStore implements EngagementStore {
     if (patch.blocks !== undefined) row.blocks = sanitizeProposalBlocks(structuredClone(patch.blocks));
 
     const taxRates = await this.billingStore.listTaxRates(workspaceId);
-    const totals = calculateProposalTotals(row.blocks, taxRates, {
+    const { pricing, ...totals } = calculateProposalTotals(row.blocks, taxRates, {
       discountType: row.discountType,
       discountValue: row.discountValue,
       discountTiming: row.discountTiming,
       adjustmentMinor: row.adjustmentMinor,
+    });
+    await authorizeDocument(this.billingStore.finance, workspaceId, actorId ?? null, {
+      type: 'proposal',
+      pricing,
+      customerId: existing.customerId,
+      currency: row.currency,
+      input: patch,
+      totals,
+      description: patch.title ?? existing.title,
+      prior: existing,
     });
     row.subtotalMinor = totals.subtotalMinor;
     row.discountMinor = totals.discountMinor;
@@ -444,6 +466,15 @@ export class MemoryEngagementStore implements EngagementStore {
     let invoice: InvoiceDto | null = null;
     let contract: ContractDto | null = null;
 
+    const needsEstimate = input.createEstimate && !row.convertedEstimateId;
+    const needsInvoice = input.createInvoice && !row.convertedInvoiceId;
+    if (
+      (needsEstimate || needsInvoice) &&
+      ((needsInvoice && needsEstimate) || (input.createProject && !row.convertedProjectId)) &&
+      (await governedDiscount(this.billingStore.finance, workspaceId, row, lineItems))
+    ) {
+      throw new EngagementError(409, 'DISCOUNT_REVIEW', 'Convert one discounted document at a time, separately from project creation.');
+    }
     if (input.createProject && !row.convertedProjectId) {
       const pName = input.projectName?.trim() || row.title;
       const pKey = (input.projectKey?.trim() || makeProjectKey(pName)).toUpperCase();
@@ -475,6 +506,7 @@ export class MemoryEngagementStore implements EngagementStore {
 
     if (input.createEstimate && !row.convertedEstimateId) {
       estimate = await this.billingStore.createEstimate(workspaceId, actorId, {
+        conversionSource: { id: row.id, pdfVersion: row.pdfVersion },
         customerId: row.customerId,
         projectId,
         currency: row.currency,
@@ -508,6 +540,7 @@ export class MemoryEngagementStore implements EngagementStore {
     if (input.createInvoice && !row.convertedInvoiceId) {
       const issueDate = todayIso();
       invoice = await this.billingStore.createInvoice(workspaceId, actorId, {
+        conversionSource: { id: row.id, pdfVersion: row.pdfVersion },
         customerId: row.customerId,
         projectId,
         issueDate,
@@ -655,6 +688,13 @@ export class MemoryEngagementStore implements EngagementStore {
         discountTiming: row.discountTiming,
         adjustmentMinor: row.adjustmentMinor,
       });
+      await checkPublicPricing(
+        this.billingStore.finance,
+        row,
+        extractPricingItemsFromBlocks(existing.blocks),
+        extractPricingItemsFromBlocks(row.blocks),
+        totals,
+      );
       row.subtotalMinor = totals.subtotalMinor;
       row.discountMinor = totals.discountMinor;
       row.taxTotalMinor = totals.taxTotalMinor;

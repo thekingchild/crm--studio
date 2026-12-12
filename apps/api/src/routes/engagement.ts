@@ -1,3 +1,5 @@
+import { FinanceConflict } from '@crm-studio/db';
+import { runFinanceCommand, financeError } from '../services/finance-approvals.js';
 import { Hono, type Context } from 'hono';
 import { buildCustomerEmailMap, customerMatchesEmail, customerSearchTokens } from '../lib/customer-search.js';
 import { applyListQuery, parseListQuery } from '../lib/pagination.js';
@@ -27,6 +29,7 @@ import type { PdfService } from '../services/pdf-service.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handleEngagementError(c: Context, err: unknown) {
+  if (err instanceof FinanceConflict) return financeError(c, err);
   if (err instanceof EngagementError) {
     return c.json({ error: err.message, code: err.code }, err.status as 400 | 401 | 403 | 404 | 409 | 500);
   }
@@ -122,7 +125,7 @@ export function createEngagementRoutes(
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid proposal payload' }, 400);
     const auth = c.get('auth');
     try {
-      const proposal = await store.createProposal(auth.workspace.id, auth.user.id, parsed.data);
+      const proposal = await runFinanceCommand(c, parsed.data, () => store.createProposal(auth.workspace.id, auth.user.id, parsed.data));
       await webhookDispatcher?.emit(auth.workspace.id, 'proposal.created', {
         proposalId: proposal.id,
         proposalNumber: proposal.proposalNumber,
@@ -142,7 +145,7 @@ export function createEngagementRoutes(
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid proposal update' }, 400);
     const auth = c.get('auth');
     try {
-      const proposal = await store.updateProposal(auth.workspace.id, c.req.param('id'), parsed.data);
+      const proposal = await runFinanceCommand(c, parsed.data, () => store.updateProposal(auth.workspace.id, c.req.param('id'), parsed.data, auth.user.id));
       if (!proposal) return c.json({ error: 'Proposal not found' }, 404);
       return c.json({ proposal });
     } catch (err) {

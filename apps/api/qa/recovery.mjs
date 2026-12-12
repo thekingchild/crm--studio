@@ -21,6 +21,7 @@ import { DrizzlePaymentRepository } from '../dist/services/payment-repo.js';
 import { AccountingService } from '../dist/services/accounting-service.js';
 import { DrizzleAccountingStore } from '../dist/services/accounting-store.js';
 import { DrizzlePmStore } from '../dist/services/pm-store.js';
+import { DrizzleBillingStore } from '../dist/services/billing-store.js';
 import { DrizzleCrmStore } from '../dist/services/crm-store.js';
 import { DrizzleSalesStore, activityChanges } from '../dist/services/sales-store.js';
 import { AuthService } from '../dist/services/auth-service.js';
@@ -116,7 +117,7 @@ try {
   assert.equal((await source.store.getWorkspaceById(workspaceId)).name, owner.workspaceName);
   const { db, backup, storage } = source;
   const [customer] = await db.insert(customers).values({ workspaceId, companyName: 'Sample Customer' }).returning();
-  const crm = new DrizzleCrmStore(db, new DrizzlePmStore(db), key);
+  const crm = new DrizzleCrmStore(db, new DrizzlePmStore(db), key, ws => source.auth.listMembers(ws));
   const sales = new DrizzleSalesStore(db);
   const boot = await crm.getPipelineBootstrap(workspaceId);
   const pipelineId = await crm.salesTransaction(workspaceId, tx => tx.createPipeline(workspaceId, 'Renewals'));
@@ -354,6 +355,88 @@ try {
     ],
   );
   assert.equal((await repo.listPayments(workspaceId)).length, 3);
+  const adminRole = (await source.store.listRoles(workspaceId)).find(role => role.key === 'admin');
+  async function reviewer(name) {
+    const email = name + '@example.test';
+    const { temporaryPassword, member } = await source.auth.inviteMember(workspaceId, { email, name, roleId: adminRole.id }, session.user);
+    await source.auth.login({ email, password: temporaryPassword });
+    return member.id;
+  }
+  const alice = await reviewer('Alice'),
+    bob = await reviewer('Bob');
+  const rule = {
+    currency: 'NGN',
+    fromMinor: 0,
+    reviewHours: 1,
+    steps: [
+      { kind: 'role', id: adminRole.id },
+      { kind: 'user', id: bob },
+    ],
+  };
+  const policy = await crm.saveExpensePolicy(workspaceId, session.user.id, { version: 0, bands: [rule] });
+  const claim = await crm.createExpense(workspaceId, session.user.id, {
+    title: 'Courier',
+    amountMinor: 500,
+    currency: 'NGN',
+    expenseDate: '2026-05-04',
+    paymentMode: 'cash',
+    notes: '',
+    reference: '',
+    isBillable: false,
+  });
+  const approve = () => crm.updateExpenseStatus(workspaceId, claim.id, alice, 'approved', '', claim.approval.token);
+  const attempts = await Promise.allSettled([approve(), approve()]);
+  assert.equal(attempts.filter(a => a.status === 'fulfilled').length, 1);
+  assert.equal(attempts.find(a => a.status === 'rejected').reason.status, 409);
+  const overdue = new Date(Date.now() + 7200000);
+  const reminders = await Promise.all([crm.remindExpenseApprovals(overdue), crm.remindExpenseApprovals(overdue)]);
+  assert.equal(reminders[0] + reminders[1], 2);
+  const waiting = await crm.getExpense(workspaceId, claim.id);
+  assert.equal(waiting.status, 'submitted');
+  assert.deepEqual(waiting.approval.approvedBy, [alice]);
+  assert.equal(waiting.approval.remindedAt, overdue.toISOString());
+  assert.equal((await accounting.processEvents(workspace)).posted, 0);
+  // Import the worker handler without starting queues or cron tasks.
+  process.env.NODE_ENV = 'test';
+  const { processRecurringScanJob } = await import('../../worker/dist/index.js');
+  const billing = new DrizzleBillingStore(db, crm, new DrizzlePmStore(db));
+  const discountPolicy = await billing.finance.savePolicy(workspaceId, session.user.id, 'discount', {
+    version: 0,
+    bands: [{ ...rule, steps: [{ kind: 'user', id: alice }] }],
+  });
+  const date = '2026-03-10';
+  const schedule = await billing.createRecurringInvoice(workspaceId, session.user.id, {
+    customerId: customer.id,
+    title: 'Recovery check',
+    nextRunDate: date,
+    frequency: 'monthly',
+    currency: 'NGN',
+    maxOccurrences: 1,
+    discountType: 'fixed',
+    discountValue: 200,
+    items: [{ name: 'Services', quantity: 1, unitPriceMinor: 10000 }],
+  });
+  await billing.updateRecurringInvoice(workspaceId, schedule.id, { title: 'Edited schedule' }, true, bob);
+  const scan = db => processRecurringScanJob(db, 'http://localhost', date);
+  assert.equal((await scan(db)).invoicesGenerated, 0);
+  assert.equal((await billing.runDueRecurringInvoices(workspaceId, date)).generated.length, 0);
+  const requests = await billing.finance.list(workspaceId);
+  assert.equal(requests.length, 1);
+  const [request] = requests;
+  assert.equal(request.documentId, schedule.id);
+  assert.equal(request.approval.submitterId, bob);
+  assert.equal(request.documentTotalMinor, 9800);
+  assert.equal(request.details.pricing.discountMinor, 200);
+  assert.equal(request.details.pricing.lines[0].name, 'Services');
+  const { revision } = await billing.finance.get(workspaceId, request.id);
+  const reviewed = {
+    ...request,
+    status: 'approved',
+    approval: { ...request.approval, approvedBy: [alice] },
+    decisions: [{ actorId: alice, at: new Date().toISOString(), decision: 'approve' }],
+  };
+  assert.deepEqual((await Promise.all([1, 2].map(() => billing.finance.replace(workspaceId, revision, reviewed)))).sort(), [false, true]);
+
   const settings = {
     enabled: false,
     destination: 'local',
@@ -401,7 +484,18 @@ try {
     assert.equal(login.session.user.role.key, 'owner');
     const [file] = await db.select().from(files);
     assert.equal(digest(await storage.getObject(file.storageKey)), digest(attachment));
-    const restoredCrm = new DrizzleCrmStore(db, new DrizzlePmStore(db), secret);
+    const restoredCrm = new DrizzleCrmStore(db, new DrizzlePmStore(db), secret, ws => auth.listMembers(ws));
+    assert.deepEqual(await restoredCrm.getExpensePolicy(workspaceId), policy);
+    assert.deepEqual((await restoredCrm.getExpense(workspaceId, claim.id)).approval, waiting.approval);
+    const final = await restoredCrm.updateExpenseStatus(workspaceId, claim.id, bob, 'approved', '', waiting.approval.token);
+    assert.equal(final.expense.status, 'approved');
+    await assert.rejects(restoredCrm.updateExpense(workspaceId, claim.id, { amountMinor: 25 }), /Posted expenses/);
+    const restoredBilling = new DrizzleBillingStore(db, restoredCrm, new DrizzlePmStore(db));
+    assert.deepEqual(await restoredBilling.finance.policy(workspaceId, 'discount'), discountPolicy);
+    assert.deepEqual(await restoredBilling.finance.list(workspaceId), [reviewed]);
+    const scans = await Promise.all([scan(db), scan(db)]);
+    assert.equal(scans[0].invoicesGenerated + scans[1].invoicesGenerated, 1);
+    assert.equal((await restoredBilling.finance.get(workspaceId, request.id)).request.status, 'consumed');
     const restoredSales = new DrizzleSalesStore(db);
     assert.equal((await restoredSales.list(workspaceId, { customerId: first.customer.id }))[0].id, activityId);
     assert.equal((await restoredCrm.salesEntry(workspaceId, 'target:drill')).target.amountMinor, 50000);
@@ -438,6 +532,11 @@ try {
   delete legacyArchive.tables.accounting_settings[0].statementPresets;
   delete legacyArchive.tables.bank_statements;
   delete legacyArchive.tables.gateway_settlements;
+  delete legacyArchive.tables.expense_approval_policies;
+  delete legacyArchive.tables.finance_approval_policies;
+  for (const row of legacyArchive.tables.recurring_invoices) delete row.editedById;
+  delete legacyArchive.tables.finance_approval_requests;
+  for (const row of legacyArchive.tables.expenses) delete row.approval;
   legacyArchive.manifest.checksumSha256 = digest(JSON.stringify({ tables: legacyArchive.tables, files: legacyArchive.files }));
   await portable.backup.restoreArchive(Buffer.from(JSON.stringify(legacyArchive)), { targetWorkspaceId: workspaceId, migrationPassphrase });
   assert.deepEqual(await new BankStatementService(new DrizzleAccountingStore(portable.db)).list(workspaceId, 1), []);

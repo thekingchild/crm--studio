@@ -1,3 +1,4 @@
+import { FinanceConflict, financeCommand } from '@crm-studio/db';
 import { PaymentMutationConflictError, type UpdateStoredPaymentInput } from './payment-repo.js';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -1410,6 +1411,34 @@ export class PaymentService {
       submittedAt: new Date().toISOString(),
     };
     const provider = payment.provider;
+    const approveRefund = () =>
+      this.billingStore.finance.authorize(
+        workspaceId,
+        actorId,
+        {
+          action: 'refund',
+          operation: 'Payment refund',
+          customerId: payment.customerId,
+          currency: payment.currency,
+          amountMinor,
+          documentId: payment.id,
+          documentVersion: payment.updatedAt,
+          documentTotalMinor: payment.amountMinor,
+          description: [provider, payment.reference, reason].filter(Boolean).join(' · '),
+        },
+        {
+          requestId,
+          reason,
+          provider,
+          capture: payment.providerTransactionId,
+          invoiceId: payment.invoiceId,
+          refundedMinor: payment.refundedMinor,
+          revision: payment.metadata.refundRevision,
+        },
+        {
+          details: () => ({ reference: payment.reference, reason, method: payment.method, provider, invoiceId: payment.invoiceId, availableMinor: remaining }),
+        },
+      );
     if (provider === 'paystack' || provider === 'flutterwave') {
       const minimum = provider === 'flutterwave' ? flutterwaveRefundMinimumMinor(payment.currency) : 0;
       if (amountMinor < minimum) {
@@ -1420,6 +1449,7 @@ export class PaymentService {
       const credentials = this.toCredentials(config);
       if (!payment.providerTransactionId)
         throw new PaymentError(409, 'CAPTURE_ID_REQUIRED', 'Reconcile the original payment before requesting a gateway refund');
+      await approveRefund();
       const reserved = await this.repo.updateRefundState(workspaceId, payment, { metadata: refundMetadata(payment, intent) });
       if (!reserved) {
         const current = await this.repo.getPayment(workspaceId, paymentId);
@@ -1451,6 +1481,7 @@ export class PaymentService {
       return this.recordRefundOutcome(workspaceId, paymentId, requestId, outcome);
     }
 
+    await approveRefund();
     const completed: RefundIntent = { ...intent, status: 'processed' };
     const refundedMinor = payment.refundedMinor + amountMinor;
     const result = await this.updatePaymentAndInvoice(
@@ -1864,10 +1895,37 @@ export class PaymentService {
       throw new PaymentError(403, 'CREDIT_NOTE_PERMISSION_REQUIRED', 'credit_notes:write is required to issue credit for an overpayment.');
     }
 
+    if (!excessMinor && financeCommand.getStore()?.expectedId) throw new FinanceConflict('The credit amount changed. Review the allocation.');
     const batchId = `LUMP-${randomBytes(4).toString('hex').toUpperCase()}`;
     const baseRef = input.reference?.trim() || batchId;
     const settledPayments: PaymentDto[] = [];
     const updatedInvoices: InvoiceDto[] = [];
+
+    const overpaymentCreditNote =
+      excessMinor > 0
+        ? await this.billingStore.createCreditNote(workspaceId, actorId, {
+            customerId: input.customerId,
+            overpayment: { input, allocations: targetAllocations.map(a => ({ ...a, version: invoiceMap.get(a.invoiceId)!.pdfVersion })) },
+            fundingAccount: input.method === 'cash' ? 'cash' : 'bank',
+            currency,
+            issueDate: input.paymentDate || todayIso(),
+            reason: `Overpayment credit from lump-sum payment ${baseRef}`,
+            notes: input.notes?.trim() ? `${input.notes.trim()} (Batch ${batchId})` : `Unallocated payment excess (${batchId})`,
+            status: 'open',
+            items: [
+              {
+                itemType: 'item',
+                name: `Account Overpayment Credit (${baseRef})`,
+                description: `Excess payment recorded on ${input.paymentDate || todayIso()}`,
+                quantity: 1,
+                unit: 'credit',
+                unitPriceMinor: excessMinor,
+                discountBps: 0,
+                taxRateIds: [],
+              },
+            ],
+          })
+        : null;
 
     for (let i = 0; i < targetAllocations.length; i++) {
       const alloc = targetAllocations[i]!;
@@ -1894,31 +1952,6 @@ export class PaymentService {
       settledPayments.push(res.payment);
       updatedInvoices.push(res.invoice);
     }
-
-    const overpaymentCreditNote =
-      excessMinor > 0
-        ? await this.billingStore.createCreditNote(workspaceId, actorId, {
-            customerId: input.customerId,
-            fundingAccount: input.method === 'cash' ? 'cash' : 'bank',
-            currency,
-            issueDate: input.paymentDate || todayIso(),
-            reason: `Overpayment credit from lump-sum payment ${baseRef}`,
-            notes: input.notes?.trim() ? `${input.notes.trim()} (Batch ${batchId})` : `Unallocated payment excess (${batchId})`,
-            status: 'open',
-            items: [
-              {
-                itemType: 'item',
-                name: `Account Overpayment Credit (${baseRef})`,
-                description: `Excess payment recorded on ${input.paymentDate || todayIso()}`,
-                quantity: 1,
-                unit: 'credit',
-                unitPriceMinor: excessMinor,
-                discountBps: 0,
-                taxRateIds: [],
-              },
-            ],
-          })
-        : null;
 
     return {
       batchId,

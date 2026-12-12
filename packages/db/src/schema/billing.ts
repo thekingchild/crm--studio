@@ -139,6 +139,7 @@ export const recurringInvoices = pgTable(
     itemsJson: jsonb('items_json').$type<DocumentLineItemInput[]>().default([]).notNull(),
     lastGeneratedInvoiceId: uuid('last_generated_invoice_id').references((): AnyPgColumn => invoices.id, { onDelete: 'set null' }),
     lastRunAt: timestamp('last_run_at', { withTimezone: true }),
+    editedById: uuid('edited_by_id').references(() => users.id, { onDelete: 'set null' }),
     createdById: uuid('created_by_id').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),

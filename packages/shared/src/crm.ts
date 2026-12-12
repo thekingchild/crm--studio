@@ -1,3 +1,4 @@
+import type { ExpenseApproval } from './expense-approvals.js';
 import { z } from 'zod';
 import { partialSchema } from './zod-helpers.js';
 
@@ -53,10 +54,11 @@ export function computeExpenseTax(amountMinor: number, taxRateBps = 0, taxInclus
   const bps = Math.max(0, Math.round(taxRateBps));
   if (bps === 0) return { netMinor: amt, taxAmountMinor: 0, totalMinor: amt };
   if (taxInclusive) {
-    const netMinor = Math.round((amt * 10_000) / (10_000 + bps));
+    const divisor = 10000n + BigInt(bps);
+    const netMinor = Number((BigInt(amt) * 10000n + divisor / 2n) / divisor);
     return { netMinor, taxAmountMinor: amt - netMinor, totalMinor: amt };
   }
-  const taxAmountMinor = Math.round((amt * bps) / 10_000);
+  const taxAmountMinor = Number((BigInt(amt) * BigInt(bps) + 5000n) / 10000n);
   return { netMinor: amt, taxAmountMinor, totalMinor: amt + taxAmountMinor };
 }
 
@@ -260,7 +262,12 @@ export const createExpenseSchema = z.object({
   title: z.string().trim().min(1, 'Expense title is required').max(160),
   notes: z.string().max(4000).optional().default(''),
   amountMinor: z.number().int().min(1, 'Amount must be greater than zero'),
-  currency: z.string().trim().length(3).optional().default('NGN'),
+  currency: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z]{3}$/)
+    .optional()
+    .default('NGN'),
   expenseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expense date must be YYYY-MM-DD'),
   paymentMode: z.string().max(60).optional().default('bank_transfer'),
   dueOn: z.iso.date().nullable().optional(),
@@ -294,6 +301,10 @@ export interface ExpenseVendorPaymentDto extends ExpenseVendorPaymentInput {
 }
 
 export interface ExpenseDecisionDto {
+  action?: 'step' | 'delegated' | 'reset' | 'submitted' | 'approved' | 'rejected';
+  step?: number;
+  policyVersion?: number;
+  delegateId?: string;
   from: ExpenseStatus;
   to: ExpenseStatus;
   actorId: string;
@@ -308,6 +319,7 @@ export function expenseStatusPermission(status: ExpenseStatus) {
 }
 
 export const updateExpenseStatusSchema = z.object({
+  reviewToken: z.string().uuid().optional(),
   status: z.enum(EXPENSE_STATUSES),
   rejectionReason: z.string().max(500).optional().default(''),
 });
@@ -471,6 +483,7 @@ export interface ExpenseCategoryDto {
 }
 
 export interface ExpenseDto {
+  approval?: ExpenseApproval | null;
   decisions?: ExpenseDecisionDto[];
   dueOn?: string | null;
   vendorPayments?: ExpenseVendorPaymentDto[];

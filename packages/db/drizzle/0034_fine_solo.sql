@@ -1,0 +1,2 @@
+ALTER TABLE "recurring_invoices" ADD COLUMN "edited_by_id" uuid;--> statement-breakpoint
+ALTER TABLE "recurring_invoices" ADD CONSTRAINT "recurring_invoices_edited_by_id_users_id_fk" FOREIGN KEY ("edited_by_id") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;

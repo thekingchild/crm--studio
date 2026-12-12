@@ -69,6 +69,7 @@ describe('Phase 7.3 — Native MCP Server (/mcp Streamable HTTP, Tools, Resource
           'invoices:read',
           'estimates:read',
           'estimates:write',
+          'credit_notes:write',
           'reports:read',
           'accounting:read',
           'accounting:draft',
@@ -134,6 +135,48 @@ describe('Phase 7.3 — Native MCP Server (/mcp Streamable HTTP, Tools, Resource
     const overdueResourceJson = JSON.parse((overdueRes.contents[0] as { text: string }).text) as { count: number };
     expect(overdueResourceJson.count).toBe(1);
 
+    const ownerRoles = (await (await app.request('/api/v1/roles', { headers: { cookie } })).json()) as { roles: { id: string; key: string }[] };
+    const adminRole = ownerRoles.roles.find(r => r.key === 'admin')!;
+    const reviewEmail = 'mcp-review@example.test';
+    const { temporaryPassword, member } = (await (
+      await app.request('/api/v1/members/invite', {
+        method: 'POST',
+        headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'MCP reviewer', roleId: adminRole.id, email: reviewEmail }),
+      })
+    ).json()) as { temporaryPassword: string; member: { id: string } };
+    const login = await app.request('/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: reviewEmail, password: temporaryPassword }),
+    });
+    const reviewerCookie = login.headers.get('set-cookie')!.split(';')[0]!;
+    const approvalPath = '/api/v1/finance-approvals';
+    const policyResult = await app.request(approvalPath + '/policies/credit', {
+      method: 'PUT',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ version: 0, bands: [{ currency: 'NGN', fromMinor: 0, reviewHours: 24, steps: [{ kind: 'user', id: member.id }] }] }),
+    });
+    expect(policyResult.status).toBe(200);
+    const issueCredit = () =>
+      client.callTool({
+        name: 'create_credit_note',
+        arguments: { customerId: customer.id, currency: 'NGN', items: [{ name: 'Credit', quantity: 1, unitPriceMinor: 3500 }] },
+      });
+    expect((await issueCredit()).isError).toBe(true);
+    const { requests } = (await (await app.request(approvalPath, { headers: { cookie: reviewerCookie } })).json()) as {
+      requests: { id: string; approval: { token: string } }[];
+    };
+    expect(requests).toHaveLength(1);
+    const detail = await app.request(approvalPath + '/' + requests[0]!.id + '/details', { headers: { cookie: reviewerCookie } });
+    expect(await detail.json()).toMatchObject({ details: { pricing: { lines: [{ name: 'Credit', netMinor: 3500 }] } } });
+    const approval = await app.request(approvalPath + '/' + requests[0]!.id + '/decision', {
+      method: 'POST',
+      headers: { cookie: reviewerCookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ decision: 'approve', token: requests[0]!.approval.token }),
+    });
+    expect(approval.status).toBe(200);
+    expect((await issueCredit()).isError).not.toBe(true);
     // Create a draft estimate via MCP tool
     const estToolRes = await client.callTool({
       name: 'create_estimate',

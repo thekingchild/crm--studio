@@ -1,3 +1,4 @@
+import { governedDiscount, authorizeDocument, checkPublicPricing } from './finance-approvals.js';
 import {
   and,
   asc,
@@ -60,6 +61,7 @@ import {
   buildDefaultContractBodyHtml,
   buildDefaultProposalBlocks,
   calculateProposalTotals,
+  extractPricingItemsFromBlocks,
   computeContractCertificateHash,
   computeContractDocumentHash,
   computeProposalDocumentHash,
@@ -465,7 +467,17 @@ export class DrizzleEngagementStore implements EngagementStore {
     const discountTiming = input.discountTiming ?? 'before_tax';
     const adjustmentMinor = input.adjustmentMinor ?? 0;
     const safeBlocks = sanitizeProposalBlocks(input.blocks);
-    const totals = calculateProposalTotals(safeBlocks, taxRates, { discountType, discountValue, discountTiming, adjustmentMinor });
+    const { pricing, ...totals } = calculateProposalTotals(safeBlocks, taxRates, { discountType, discountValue, discountTiming, adjustmentMinor });
+    await authorizeDocument(this.billingStore.finance, workspaceId, actorId, {
+      type: 'proposal',
+      pricing,
+      customerId: input.customerId,
+      currency,
+      input,
+      totals,
+      description: input.title,
+      resolved: { issueDate, expiryDate },
+    });
     const proposalNumber = await this.billingStore.allocateDocumentNumber(workspaceId, 'proposal', {
       clientCode: detail.customer.code,
     });
@@ -515,7 +527,7 @@ export class DrizzleEngagementStore implements EngagementStore {
     return this.mapProposal(row, detail.customer.companyName);
   }
 
-  async updateProposal(workspaceId: string, proposalId: string, patch: Partial<CreateProposalInput>): Promise<ProposalDto | null> {
+  async updateProposal(workspaceId: string, proposalId: string, patch: Partial<CreateProposalInput>, actorId?: string): Promise<ProposalDto | null> {
     const [existing] = await this.db
       .select()
       .from(proposals)
@@ -534,7 +546,17 @@ export class DrizzleEngagementStore implements EngagementStore {
     const discountTiming = (patch.discountTiming ?? existing.discountTiming) as DiscountTiming;
     const adjustmentMinor = patch.adjustmentMinor ?? existing.adjustmentMinor;
     const taxRates = await this.billingStore.listTaxRates(workspaceId);
-    const totals = calculateProposalTotals(nextBlocks, taxRates, { discountType, discountValue, discountTiming, adjustmentMinor });
+    const { pricing, ...totals } = calculateProposalTotals(nextBlocks, taxRates, { discountType, discountValue, discountTiming, adjustmentMinor });
+    await authorizeDocument(this.billingStore.finance, workspaceId, actorId ?? null, {
+      type: 'proposal',
+      pricing,
+      customerId: existing.customerId,
+      currency: nextCurrency,
+      input: patch,
+      totals,
+      description: patch.title ?? existing.title,
+      prior: existing,
+    });
     const documentHash = computeProposalDocumentHash({
       proposalNumber: existing.proposalNumber,
       title: nextTitle,
@@ -656,6 +678,15 @@ export class DrizzleEngagementStore implements EngagementStore {
     let invoice: InvoiceDto | null = null;
     let contract: ContractDto | null = null;
 
+    const needsEstimate = input.createEstimate && !existing.convertedEstimateId;
+    const needsInvoice = input.createInvoice && !existing.convertedInvoiceId;
+    if (
+      (needsEstimate || needsInvoice) &&
+      ((needsInvoice && needsEstimate) || (input.createProject && !existing.convertedProjectId)) &&
+      (await governedDiscount(this.billingStore.finance, workspaceId, existing, lineItems))
+    ) {
+      throw new EngagementError(409, 'DISCOUNT_REVIEW', 'Convert one discounted document at a time, separately from project creation.');
+    }
     if (input.createProject && !convertedProjectId) {
       const pName = input.projectName?.trim() || existing.title;
       const pKey = (input.projectKey?.trim() || makeProjectKey(pName)).toUpperCase();
@@ -684,6 +715,7 @@ export class DrizzleEngagementStore implements EngagementStore {
 
     if (input.createEstimate && !convertedEstimateId) {
       estimate = await this.billingStore.createEstimate(workspaceId, actorId, {
+        conversionSource: { id: existing.id, pdfVersion: existing.pdfVersion },
         customerId: existing.customerId,
         projectId,
         currency: existing.currency,
@@ -717,6 +749,7 @@ export class DrizzleEngagementStore implements EngagementStore {
     if (input.createInvoice && !convertedInvoiceId) {
       const issueDate = todayIso();
       invoice = await this.billingStore.createInvoice(workspaceId, actorId, {
+        conversionSource: { id: existing.id, pdfVersion: existing.pdfVersion },
         customerId: existing.customerId,
         projectId,
         issueDate,
@@ -890,6 +923,13 @@ export class DrizzleEngagementStore implements EngagementStore {
         discountTiming: row.discountTiming as DiscountTiming,
         adjustmentMinor: row.adjustmentMinor,
       });
+      await checkPublicPricing(
+        this.billingStore.finance,
+        row,
+        extractPricingItemsFromBlocks(row.blocksJson ?? []),
+        extractPricingItemsFromBlocks(nextBlocks),
+        totals,
+      );
       subtotalMinor = totals.subtotalMinor;
       discountMinor = totals.discountMinor;
       taxTotalMinor = totals.taxTotalMinor;

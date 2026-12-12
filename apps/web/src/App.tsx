@@ -89,6 +89,7 @@ const CustomersPage = lazy(() => import('./features/crm/CustomersPage.js').then(
 const Customer360Page = lazy(() => import('./features/crm/CustomersPage.js').then(m => ({ default: m.Customer360Page })));
 const LeadsPage = lazy(() => import('./features/crm/LeadsPage.js').then(m => ({ default: m.LeadsPage })));
 const CampaignsPage = lazy(() => import('./features/campaigns/CampaignsPage.js').then(m => ({ default: m.CampaignsPage })));
+const FinanceApprovalsPage = lazy(() => import('./features/billing/FinanceApprovalsPage.js'));
 const ExpensesPage = lazy(() => import('./features/crm/ExpensesPage.js').then(m => ({ default: m.ExpensesPage })));
 const ContractsPage = lazy(() => import('./features/engagement/ContractsPage.js').then(m => ({ default: m.ContractsPage })));
 const ProposalsPage = lazy(() => import('./features/engagement/ProposalsPage.js').then(m => ({ default: m.ProposalsPage })));
@@ -139,6 +140,7 @@ const ROUTE_TITLES: Record<string, string> = {
   invoices: 'Invoices & Credits',
   payments: 'Payments',
   expenses: 'Expenses',
+  financeApprovals: 'Finance approvals',
   helpdesk: 'Helpdesk',
   kb: 'Knowledge Base',
   reports: 'Reports & Analytics',
@@ -160,6 +162,15 @@ function WorkspaceShell({
 }) {
   const { session, logout, can } = useAuth();
   useWorkspaceCustomCode('workspace', Boolean(session));
+  const showFinanceApprovals =
+    can('finance:approve') ||
+    can('workspace:manage') ||
+    can('invoices:write') ||
+    can('estimates:write') ||
+    can('proposals:write') ||
+    can('credit_notes:write') ||
+    can('credit_notes:apply') ||
+    can('payments:refund');
   const bootQuery = useWorkspaceBootstrap(Boolean(session));
   const unreadQuery = useUnreadNotificationCount();
   const reminders = useReminders();
@@ -304,7 +315,7 @@ function WorkspaceShell({
             {myOpenCount > 0 && <span className="ct">{myOpenCount}</span>}
           </button>
 
-          {(can('customers:read') || can('leads:read') || can('campaigns:read') || can('invoices:read') || can('payments:read')) && (
+          {(showFinanceApprovals || can('customers:read') || can('leads:read') || can('campaigns:read') || can('invoices:read') || can('payments:read')) && (
             <div className="sgroup">
               <div className="sgroup-h">CRM & Sales</div>
               {can('customers:read') && (
@@ -353,6 +364,12 @@ function WorkspaceShell({
                 <button type="button" className={`sitem ${nav.route === 'payments' ? 'on' : ''}`} onClick={() => go('payments')}>
                   <CreditCard size={16} />
                   <span className="trunc">Payments</span>
+                </button>
+              )}
+              {showFinanceApprovals && (
+                <button type="button" className={`sitem ${nav.route === 'financeApprovals' ? 'on' : ''}`} onClick={() => go('financeApprovals')}>
+                  <CircleCheck size={16} />
+                  <span className="trunc">Finance approvals</span>
                 </button>
               )}
               {can('expenses:read') && (
@@ -745,6 +762,7 @@ function WorkspaceShell({
                 />
               )}
               {nav.route === 'campaigns' && <CampaignsPage initialTab={nav.params.tab} />}
+              {nav.route === 'financeApprovals' && showFinanceApprovals && <FinanceApprovalsPage data={data} />}
               {nav.route === 'expenses' && <ExpensesPage data={data} initialExpenseId={nav.params.id} />}
               {nav.route === 'proposals' && <ProposalsPage data={data} initialProposalId={nav.params.id} onNavigate={go} />}
               {nav.route === 'contracts' && <ContractsPage data={data} initialId={nav.params.id} />}

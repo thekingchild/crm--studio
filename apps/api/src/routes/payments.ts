@@ -1,3 +1,5 @@
+import { FinanceConflict } from '@crm-studio/db';
+import { runFinanceCommand, financeError } from '../services/finance-approvals.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { buildCustomerEmailMap, customerMatchesEmail, customerSearchTokens } from '../lib/customer-search.js';
@@ -32,6 +34,7 @@ import type { PdfService } from '../services/pdf-service.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handlePaymentError(c: Context, err: unknown) {
+  if (err instanceof FinanceConflict) return financeError(c, err);
   if (err instanceof PaymentError || err instanceof PaymentGatewayError || err instanceof BillingError) {
     return c.json({ error: err.message, code: err.code }, err.status as 400 | 401 | 403 | 404 | 409 | 429 | 500 | 502 | 503);
   }
@@ -388,7 +391,7 @@ export function createPaymentRoutes(
       const { user, workspace } = c.get('auth');
       const body = recordLumpSumPaymentSchema.parse(await c.req.json());
       const canIssueCredit = user.role.key === 'owner' || hasPermission(user.role.permissions, 'credit_notes:write');
-      const res = await paymentService.recordLumpSumPayment(workspace.id, user.id, body, env.APP_URL, canIssueCredit);
+      const res = await runFinanceCommand(c, body, () => paymentService.recordLumpSumPayment(workspace.id, user.id, body, env.APP_URL, canIssueCredit));
       const deliveryFailed = () => console.warn('[crm-studio/payments] Post-settlement delivery failed for batch', res.batchId);
       for (let i = 0; i < res.payments.length; i++) {
         const pay = res.payments[i]!;
@@ -528,7 +531,7 @@ export function createPaymentRoutes(
     try {
       const { user, workspace } = c.get('auth');
       const body = refundPaymentSchema.parse(await c.req.json().catch(() => ({})));
-      const res = await paymentService.refundPayment(workspace.id, c.req.param('id'), user.id, body, env.APP_URL);
+      const res = await runFinanceCommand(c, body, () => paymentService.refundPayment(workspace.id, c.req.param('id'), user.id, body, env.APP_URL));
       if (res.refundApplied)
         await webhookDispatcher?.emit(workspace.id, 'payment.refunded', {
           paymentId: res.payment.id,

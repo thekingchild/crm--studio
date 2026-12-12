@@ -1,3 +1,4 @@
+import { financeRoutes } from './routes/finance-approvals.js';
 import { createSalesRoutes } from './routes/sales.js';
 import { MemorySalesStore, DrizzleSalesStore } from './services/sales-store.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -384,7 +385,7 @@ export function createApp(deps: AppDependencies) {
       db.transaction(tx => {
         const batchPm = new DrizzlePmStore(tx);
         const batchCrm = new DrizzleCrmStore(tx, batchPm, deps.env.ENCRYPTION_KEY);
-        return work(makePaymentService(new DrizzlePaymentRepository(tx), new DrizzleBillingStore(tx, batchCrm, batchPm), batchCrm));
+        return work(makePaymentService(new DrizzlePaymentRepository(tx), new DrizzleBillingStore(tx, batchCrm, batchPm, billingStore.finance), batchCrm));
       });
   } else if (paymentRepo instanceof MemoryPaymentRepository && billingStore instanceof MemoryBillingStore) {
     runPaymentBatch = async work => {
@@ -597,7 +598,7 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/portal', createPortalRoutes(portalService, deps.env, securityService, platformStore, statementService, pdfService, realtimeBus));
   app.route('/api/v1/auth', createPublicAuthAccessRoutes(securityService, deps.env));
   app.route('/api/v1/auth', createFreshInstallRestoreRoutes(authService, backupService, deps.env.ENCRYPTION_KEY));
-  app.route('/api/v1/auth', createInternalAccountingRoutes(deps.db, accountingService, deps.env.ENCRYPTION_KEY));
+  app.route('/api/v1/auth', createInternalAccountingRoutes(deps.db, accountingService, deps.env.ENCRYPTION_KEY, crmStore));
   app.route('/api/v1/auth', createInternalLogRetentionRoutes(logRetentionService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalCampaignRoutes(campaignService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalMigrationRoutes(authService, migrationService, deps.env.ENCRYPTION_KEY));
@@ -628,6 +629,7 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1', createSecurityAdminRoutes(authService, securityService, deps.env));
   app.route('/api/v1', createMemberRoutes(authService, notificationService, deps.env));
   app.route('/api/v1', createPmRoutes(authService, pmStore, webhookDispatcher));
+  app.route('/api/v1', financeRoutes(authService, billingStore.finance, crmStore));
   app.route('/api/v1', createCrmRoutes(authService, crmStore, webhookDispatcher, storageService, billingStore, onAutomationEvent));
   app.route(
     '/api/v1',

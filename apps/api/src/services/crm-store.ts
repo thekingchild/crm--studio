@@ -11,6 +11,8 @@ import {
   customFieldDefinitions,
   desc,
   eq,
+  expenseApprovalPolicies,
+  notifications,
   expenseCategories,
   expenses,
   inArray,
@@ -45,6 +47,7 @@ import {
   type CustomFieldType,
   type ExpenseCategoryDto,
   type ExpenseDto,
+  type ExpensePolicy,
   type ExpenseRecurringFrequency,
   type ExpenseStatus,
   type ExpenseVendorPaymentInput,
@@ -59,6 +62,8 @@ import {
 } from '@crm-studio/shared';
 import { decryptSecret, encryptSecret, generateOpaqueToken } from '../lib/crypto.js';
 import { can, digest, assignLead, ensure, stageState, type PipelineChange, type Directory } from './sales-rules.js';
+import { expenseDecision, ExpenseWorkflowError, reminderRecipients, resetReview, startApproval, validatePolicy } from './expense-approvals.js';
+export { ExpenseWorkflowError } from './expense-approvals.js';
 import { DrizzlePmStore, type PmStore } from './pm-store.js';
 
 export interface Customer360Payload {
@@ -81,27 +86,16 @@ export interface PipelineBootstrapPayload {
 
 type CampaignContact = Pick<ContactDto, 'id' | 'customerId' | 'firstName' | 'lastName' | 'email' | 'emailOptIn'>;
 
-export class ExpenseWorkflowError extends Error {
-  constructor(
-    public readonly status: 400 | 403 | 409,
-    message: string,
-  ) {
-    super(message);
-  }
+const emptyPolicy: ExpensePolicy = { version: 0, bands: [] };
+function reminder(workspaceId: string, recipientId: string, expense: ExpenseDto) {
+  return { workspaceId, recipientId, kind: 'update', title: 'Expense review overdue', body: expense.title, entityType: 'expense', entityId: expense.id };
 }
 
-function expenseDecision(expense: { status: string; userId: string | null; reimbursable: boolean }, actorId: string, to: ExpenseStatus, reason: string) {
-  const from = expense.status as ExpenseStatus;
-  if (from === to) return null;
-  if ((to === 'approved' || to === 'rejected') && expense.userId === actorId)
-    throw new ExpenseWorkflowError(403, 'A requester cannot decide their own expense');
-  if (to === 'rejected' && !reason.trim()) throw new ExpenseWorkflowError(400, 'A rejection reason is required');
-  const allowed =
-    (to === 'submitted' && (from === 'draft' || from === 'rejected')) ||
-    ((to === 'approved' || to === 'rejected') && from === 'submitted') ||
-    (to === 'reimbursed' && from === 'approved' && expense.reimbursable);
-  if (!allowed) throw new ExpenseWorkflowError(409, 'This expense status transition is not allowed');
-  return { from, to, actorId, at: new Date().toISOString(), reason: reason.trim() || undefined };
+function expenseTotals(amount: number, bps: number, inclusive: boolean) {
+  const totals = computeExpenseTax(amount, bps, inclusive);
+  if (!Number.isSafeInteger(amount) || amount < 1 || !Number.isSafeInteger(totals.totalMinor))
+    throw new ExpenseWorkflowError(400, 'Expense amount is outside the supported range');
+  return totals;
 }
 
 function validateVendorBill(expense: { paymentMode: string; vendor?: string; dueOn?: string | null; expenseDate: string; reimbursable?: boolean }) {
@@ -301,6 +295,9 @@ export interface CrmStore {
 
   listExpenseCategories(workspaceId: string): Promise<ExpenseCategoryDto[]>;
   createExpenseCategory(workspaceId: string, input: { name: string; color: string }): Promise<ExpenseCategoryDto>;
+  getExpensePolicy(workspaceId: string): Promise<ExpensePolicy>;
+  saveExpensePolicy(workspaceId: string, actorId: string, policy: ExpensePolicy): Promise<ExpensePolicy>;
+  remindExpenseApprovals(now?: Date): Promise<number>;
   listExpenses(workspaceId: string, filters?: { projectId?: string; customerId?: string; status?: ExpenseStatus }): Promise<ExpenseDto[]>;
   getExpense(workspaceId: string, expenseId: string): Promise<ExpenseDto | null>;
   createExpense(
@@ -362,6 +359,7 @@ export interface CrmStore {
       receiptFileName: string | null;
       customFields: Record<string, unknown>;
     }>,
+    actorId?: string,
   ): Promise<ExpenseDto | null>;
   recordExpenseVendorPayment(workspaceId: string, expenseId: string, actorId: string, input: ExpenseVendorPaymentInput): Promise<ExpenseDto | null>;
   updateExpenseStatus(
@@ -370,8 +368,14 @@ export interface CrmStore {
     actorId: string,
     status: ExpenseStatus,
     rejectionReason?: string,
+    reviewToken?: string,
+    delegateId?: string,
   ): Promise<{ expense: ExpenseDto; changed: boolean } | null>;
-  attachExpenseReceipt(workspaceId: string, expenseId: string, receipt: { fileName: string; storageKey: string; mimeType: string }): Promise<ExpenseDto | null>;
+  attachExpenseReceipt(
+    workspaceId: string,
+    expenseId: string,
+    receipt: { fileName: string; storageKey: string; mimeType: string; actorId?: string },
+  ): Promise<ExpenseDto | null>;
   getExpenseReceiptMeta(workspaceId: string, expenseId: string): Promise<{ fileName: string; storageKey: string; mimeType: string } | null>;
   deleteExpense(workspaceId: string, expenseId: string): Promise<boolean>;
 
@@ -2022,6 +2026,7 @@ export class DrizzleCrmStore implements CrmStore {
   private mapExpenseRow(e: typeof expenses.$inferSelect): ExpenseDto {
     return {
       id: e.id,
+      approval: e.approval,
       decisions: e.decisions,
       dueOn: e.dueOn,
       vendorPayments: e.vendorPayments,
@@ -2056,6 +2061,57 @@ export class DrizzleCrmStore implements CrmStore {
       customFields: e.customFieldsJson ?? {},
       createdAt: e.createdAt.toISOString(),
     };
+  }
+
+  async getExpensePolicy(workspaceId: string, db: Pick<DbClient, 'select'> = this.db): Promise<ExpensePolicy> {
+    const p = expenseApprovalPolicies;
+    const [row] = await db.select({ version: p.version, bands: p.bands }).from(p).where(eq(p.workspaceId, workspaceId)).orderBy(desc(p.version)).limit(1);
+    return row ?? emptyPolicy;
+  }
+
+  async saveExpensePolicy(workspaceId: string, actorId: string, policy: ExpensePolicy) {
+    validatePolicy(policy, (await this.directory?.(workspaceId)) ?? []);
+    const current = await this.getExpensePolicy(workspaceId);
+    if (current.version !== policy.version) throw new ExpenseWorkflowError(409, 'Policy changed. Reload before saving.');
+    const next = { bands: policy.bands, version: policy.version + 1 };
+    const [saved] = await this.db
+      .insert(expenseApprovalPolicies)
+      .values({ ...next, workspaceId, createdBy: actorId })
+      .onConflictDoNothing()
+      .returning();
+    if (!saved) throw new ExpenseWorkflowError(409, 'Policy changed. Reload before saving.');
+    return next;
+  }
+
+  async remindExpenseApprovals(now = new Date()) {
+    const iso = now.toISOString();
+    const due = and(eq(expenses.status, 'submitted'), sql`${expenses.approval}->>'dueAt' <= ${iso} and ${expenses.approval}->>'remindedAt' is null`);
+    const work = await this.db.selectDistinct({ id: expenses.workspaceId }).from(expenses).where(due).limit(30);
+    let count = 0;
+    for (const { id } of work) {
+      const members = (await this.directory?.(id)) ?? [];
+      count += await this.db.transaction(async tx => {
+        const rows = await tx
+          .select()
+          .from(expenses)
+          .where(and(eq(expenses.workspaceId, id), due))
+          .limit(100)
+          .for('update', { skipLocked: true });
+        let sent = 0;
+        for (const row of rows) {
+          const recipients = reminderRecipients(row, members);
+          if (!recipients.length) continue;
+          await tx.insert(notifications).values(recipients.map(user => reminder(id, user, this.mapExpenseRow(row))));
+          await tx
+            .update(expenses)
+            .set({ approval: { ...row.approval!, remindedAt: iso } })
+            .where(eq(expenses.id, row.id));
+          sent += recipients.length;
+        }
+        return sent;
+      });
+    }
+    return count;
   }
 
   async listExpenses(workspaceId: string, filters?: { projectId?: string; customerId?: string; status?: ExpenseStatus }): Promise<ExpenseDto[]> {
@@ -2111,7 +2167,11 @@ export class DrizzleCrmStore implements CrmStore {
     },
   ): Promise<ExpenseDto> {
     validateVendorBill(input);
-    const taxCalc = computeExpenseTax(input.amountMinor, input.taxRateBps ?? 0, Boolean(input.taxInclusive));
+    const taxCalc = expenseTotals(input.amountMinor, input.taxRateBps ?? 0, Boolean(input.taxInclusive));
+    const policy = (input.status ?? 'submitted') === 'submitted' ? await this.getExpensePolicy(workspaceId) : emptyPolicy;
+    const approval = policy.bands.length
+      ? startApproval(policy, (await this.directory?.(workspaceId)) ?? [], userId, userId, input.currency, taxCalc.totalMinor)
+      : null;
     const [e] = await this.db
       .insert(expenses)
       .values({
@@ -2134,6 +2194,7 @@ export class DrizzleCrmStore implements CrmStore {
         dueOn: input.paymentMode === 'accounts_payable' ? input.dueOn : null,
         paymentMode: input.paymentMode,
         reference: input.reference,
+        approval,
         status: input.status ?? 'submitted',
         historicalImport: Boolean(input.historicalImport),
         isBillable: input.isBillable,
@@ -2177,41 +2238,46 @@ export class DrizzleCrmStore implements CrmStore {
       receiptFileName: string | null;
       customFields: Record<string, unknown>;
     }>,
+    actorId?: string,
   ): Promise<ExpenseDto | null> {
-    const [existing] = await this.db
-      .select()
-      .from(expenses)
-      .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId)))
-      .limit(1);
-    if (!existing) return null;
+    return this.db.transaction(async tx => {
+      const [existing] = await tx
+        .select()
+        .from(expenses)
+        .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId)))
+        .limit(1)
+        .for('update');
+      if (!existing) return null;
 
-    const { customFields, ...rest } = patch;
-    if (patch.status !== undefined) throw new ExpenseWorkflowError(400, 'Use the expense approval action to change status');
-    if (
-      (existing.status === 'approved' || existing.status === 'reimbursed') &&
-      (customFields !== undefined || Object.keys(rest).some(key => key !== 'billedInvoiceId'))
-    ) {
-      throw new ExpenseWorkflowError(409, 'Posted expenses cannot be edited');
-    }
-    validateVendorBill({ ...existing, ...patch });
-    const nextAmount = patch.amountMinor ?? existing.amountMinor;
-    const nextBps = patch.taxRateBps ?? existing.taxRateBps;
-    const nextIncl = patch.taxInclusive ?? existing.taxInclusive;
-    const recalcTax = patch.amountMinor !== undefined || patch.taxRateBps !== undefined || patch.taxInclusive !== undefined;
-    const taxCalc = recalcTax ? computeExpenseTax(nextAmount, nextBps, nextIncl) : null;
+      const { customFields, ...rest } = patch;
+      if (patch.status !== undefined) throw new ExpenseWorkflowError(400, 'Use the expense approval action to change status');
+      if (
+        (existing.status === 'approved' || existing.status === 'reimbursed') &&
+        (customFields !== undefined || Object.keys(rest).some(key => key !== 'billedInvoiceId'))
+      ) {
+        throw new ExpenseWorkflowError(409, 'Posted expenses cannot be edited');
+      }
+      validateVendorBill({ ...existing, ...patch });
+      const nextAmount = patch.amountMinor ?? existing.amountMinor - (existing.taxInclusive ? 0 : existing.taxAmountMinor);
+      const nextBps = patch.taxRateBps ?? existing.taxRateBps;
+      const nextIncl = patch.taxInclusive ?? existing.taxInclusive;
+      const recalcTax = patch.amountMinor !== undefined || patch.taxRateBps !== undefined || patch.taxInclusive !== undefined;
+      const taxCalc = recalcTax ? expenseTotals(nextAmount, nextBps, nextIncl) : null;
 
-    const [updated] = await this.db
-      .update(expenses)
-      .set({
-        ...rest,
-        ...(rest.currency ? { currency: rest.currency.toUpperCase() } : {}),
-        ...(taxCalc ? { amountMinor: taxCalc.totalMinor, taxAmountMinor: taxCalc.taxAmountMinor } : {}),
-        ...(customFields !== undefined ? { customFieldsJson: customFields } : {}),
-        updatedAt: new Date(),
-      })
-      .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId), eq(expenses.status, existing.status)))
-      .returning();
-    return updated ? this.mapExpenseRow(updated) : null;
+      const [updated] = await tx
+        .update(expenses)
+        .set({
+          ...rest,
+          ...(Object.keys(patch).length ? resetReview(existing, actorId) : {}),
+          ...(rest.currency ? { currency: rest.currency.toUpperCase() } : {}),
+          ...(taxCalc ? { amountMinor: taxCalc.totalMinor, taxAmountMinor: taxCalc.taxAmountMinor } : {}),
+          ...(customFields !== undefined ? { customFieldsJson: customFields } : {}),
+          updatedAt: new Date(),
+        })
+        .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId), eq(expenses.status, existing.status)))
+        .returning();
+      return updated ? this.mapExpenseRow(updated) : null;
+    });
   }
 
   async recordExpenseVendorPayment(workspaceId: string, expenseId: string, actorId: string, input: ExpenseVendorPaymentInput) {
@@ -2232,20 +2298,22 @@ export class DrizzleCrmStore implements CrmStore {
     actorId: string,
     status: ExpenseStatus,
     rejectionReason = '',
+    reviewToken?: string,
+    delegateId?: string,
   ): Promise<{ expense: ExpenseDto; changed: boolean } | null> {
+    const members = (await this.directory?.(workspaceId)) ?? [];
     const scope = and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId));
     return this.db.transaction(async tx => {
       const [current] = await tx.select().from(expenses).where(scope).for('update').limit(1);
       if (!current) return null;
-      const decision = expenseDecision(current, actorId, status, rejectionReason);
+      const policy = status === 'submitted' && !delegateId ? await this.getExpensePolicy(workspaceId, tx) : emptyPolicy;
+      const decision = expenseDecision(current, actorId, status, rejectionReason, policy, members, reviewToken, delegateId);
       if (!decision) return { expense: this.mapExpenseRow(current), changed: false };
       const [updated] = await tx
         .update(expenses)
         .set({
-          status,
-          decisions: [...current.decisions, decision],
-          ...(status === 'approved' ? { approvedById: actorId, approvedAt: new Date() } : {}),
-          rejectionReason: status === 'rejected' ? rejectionReason.trim() : '',
+          ...decision,
+          ...(decision.status === 'approved' ? { approvedById: actorId, approvedAt: new Date() } : {}),
           updatedAt: new Date(),
         })
         .where(scope)
@@ -2257,19 +2325,30 @@ export class DrizzleCrmStore implements CrmStore {
   async attachExpenseReceipt(
     workspaceId: string,
     expenseId: string,
-    receipt: { fileName: string; storageKey: string; mimeType: string },
+    receipt: { fileName: string; storageKey: string; mimeType: string; actorId?: string },
   ): Promise<ExpenseDto | null> {
-    const [updated] = await this.db
-      .update(expenses)
-      .set({
-        receiptFileName: receipt.fileName,
-        receiptStorageKey: receipt.storageKey,
-        receiptMimeType: receipt.mimeType,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId)))
-      .returning();
-    return updated ? this.mapExpenseRow(updated) : null;
+    return this.db.transaction(async tx => {
+      const [current] = await tx
+        .select()
+        .from(expenses)
+        .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId)))
+        .limit(1)
+        .for('update');
+      if (!current) return null;
+      if (current.approval && ['approved', 'reimbursed'].includes(current.status)) throw new ExpenseWorkflowError(409, 'Posted expenses cannot be edited');
+      const [updated] = await tx
+        .update(expenses)
+        .set({
+          ...(current.approval ? resetReview(current, receipt.actorId) : {}),
+          receiptFileName: receipt.fileName,
+          receiptStorageKey: receipt.storageKey,
+          receiptMimeType: receipt.mimeType,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId)))
+        .returning();
+      return updated ? this.mapExpenseRow(updated) : null;
+    });
   }
 
   async getExpenseReceiptMeta(workspaceId: string, expenseId: string): Promise<{ fileName: string; storageKey: string; mimeType: string } | null> {
@@ -2360,7 +2439,14 @@ export class DrizzleCrmStore implements CrmStore {
     const updated = await this.db
       .update(expenses)
       .set({ billedInvoiceId: invoiceId, updatedAt: new Date() })
-      .where(and(eq(expenses.workspaceId, workspaceId), inArray(expenses.id, expenseIds), isNull(expenses.billedInvoiceId)))
+      .where(
+        and(
+          eq(expenses.workspaceId, workspaceId),
+          inArray(expenses.id, expenseIds),
+          inArray(expenses.status, ['approved', 'reimbursed']),
+          isNull(expenses.billedInvoiceId),
+        ),
+      )
       .returning();
     return updated.map(e => this.mapExpenseRow(e));
   }
@@ -3149,7 +3235,35 @@ export class MemoryCrmStore implements CrmStore {
 
   private stripMemExpense(e: ExpenseDto & { workspaceId: string; receiptStorageKey?: string | null; receiptMimeType?: string | null }): ExpenseDto {
     const { workspaceId: _w, receiptStorageKey, receiptMimeType: _m, ...dto } = e;
-    return { ...dto, receiptUrl: receiptStorageKey ? `/api/v1/expenses/${e.id}/receipt` : null };
+    return structuredClone({ ...dto, receiptUrl: receiptStorageKey ? `/api/v1/expenses/${e.id}/receipt` : null });
+  }
+
+  private policies = new Map<string, ExpensePolicy>();
+  async getExpensePolicy(workspaceId: string) {
+    return structuredClone(this.policies.get(workspaceId) ?? emptyPolicy);
+  }
+  async saveExpensePolicy(workspaceId: string, _actorId: string, policy: ExpensePolicy) {
+    validatePolicy(policy, (await this.directory?.(workspaceId)) ?? []);
+    if ((this.policies.get(workspaceId)?.version ?? 0) !== policy.version) throw new ExpenseWorkflowError(409, 'Policy changed. Reload before saving.');
+    const next = { bands: policy.bands, version: policy.version + 1 };
+    this.policies.set(workspaceId, structuredClone(next));
+    return next;
+  }
+  async remindExpenseApprovals(now = new Date()) {
+    const iso = now.toISOString();
+    let sent = 0;
+    for (const ws of new Set(this.expList.map(e => e.workspaceId))) {
+      const members = (await this.directory?.(ws)) ?? [];
+      for (const e of this.expList) {
+        if (e.workspaceId !== ws || e.status !== 'submitted' || !e.approval || e.approval.remindedAt || e.approval.dueAt > iso) continue;
+        const recipients = reminderRecipients(e, members);
+        if (!recipients.length) continue;
+        e.approval = { ...e.approval, remindedAt: iso };
+        for (const id of recipients) await this.pmStore.createNotification(reminder(ws, id, e));
+        sent += recipients.length;
+      }
+    }
+    return sent;
   }
 
   async listExpenses(workspaceId: string, filters?: { projectId?: string; customerId?: string; status?: ExpenseStatus }) {
@@ -3199,8 +3313,9 @@ export class MemoryCrmStore implements CrmStore {
       customFields?: Record<string, unknown>;
     },
   ) {
+    const members = (await this.directory?.(workspaceId)) ?? [];
     validateVendorBill(input);
-    const taxCalc = computeExpenseTax(input.amountMinor, input.taxRateBps ?? 0, Boolean(input.taxInclusive));
+    const taxCalc = expenseTotals(input.amountMinor, input.taxRateBps ?? 0, Boolean(input.taxInclusive));
     const e = {
       id: randomUUID(),
       workspaceId,
@@ -3223,6 +3338,10 @@ export class MemoryCrmStore implements CrmStore {
       vendorPayments: [],
       paymentMode: input.paymentMode,
       reference: input.reference,
+      approval:
+        (input.status ?? 'submitted') === 'submitted'
+          ? startApproval(this.policies.get(workspaceId) ?? emptyPolicy, members, userId, userId, input.currency, taxCalc.totalMinor)
+          : null,
       status: input.status ?? ('submitted' as ExpenseStatus),
       isBillable: input.isBillable,
       reimbursable: Boolean(input.reimbursable),
@@ -3271,6 +3390,7 @@ export class MemoryCrmStore implements CrmStore {
       receiptFileName: string | null;
       customFields: Record<string, unknown>;
     }>,
+    actorId?: string,
   ) {
     const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
     if (!e) return null;
@@ -3279,10 +3399,12 @@ export class MemoryCrmStore implements CrmStore {
       throw new ExpenseWorkflowError(409, 'Posted expenses cannot be edited');
     }
     const recalcTax = patch.amountMinor !== undefined || patch.taxRateBps !== undefined || patch.taxInclusive !== undefined;
-    Object.assign(e, patch);
+    validateVendorBill({ ...e, ...patch });
+    const base = patch.amountMinor ?? e.amountMinor - (e.taxInclusive ? 0 : e.taxAmountMinor);
+    const calc = recalcTax ? expenseTotals(base, patch.taxRateBps ?? e.taxRateBps, patch.taxInclusive ?? e.taxInclusive) : null;
+    Object.assign(e, patch, Object.keys(patch).length ? resetReview(e, actorId) : {});
     if (patch.currency) e.currency = patch.currency.toUpperCase();
-    if (recalcTax) {
-      const calc = computeExpenseTax(e.amountMinor, e.taxRateBps, e.taxInclusive);
+    if (calc) {
       e.amountMinor = calc.totalMinor;
       e.taxAmountMinor = calc.taxAmountMinor;
     }
@@ -3296,24 +3418,33 @@ export class MemoryCrmStore implements CrmStore {
     return this.stripMemExpense(expense);
   }
 
-  async updateExpenseStatus(workspaceId: string, expenseId: string, actorId: string, status: ExpenseStatus, rejectionReason = '') {
+  async updateExpenseStatus(
+    workspaceId: string,
+    expenseId: string,
+    actorId: string,
+    status: ExpenseStatus,
+    rejectionReason = '',
+    reviewToken?: string,
+    delegateId?: string,
+  ) {
+    const members = (await this.directory?.(workspaceId)) ?? [];
     const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
     if (!e) return null;
-    const decision = expenseDecision(e, actorId, status, rejectionReason);
+    const decision = expenseDecision(e, actorId, status, rejectionReason, this.policies.get(workspaceId) ?? emptyPolicy, members, reviewToken, delegateId);
     if (!decision) return { expense: this.stripMemExpense(e), changed: false };
-    e.status = status;
-    e.decisions = [...(e.decisions ?? []), decision];
-    if (status === 'approved') {
+    Object.assign(e, decision);
+    if (decision.status === 'approved') {
       e.approvedById = actorId;
-      e.approvedAt = decision.at;
+      e.approvedAt = decision.decisions.at(-1)!.at;
     }
-    e.rejectionReason = status === 'rejected' ? rejectionReason.trim() : '';
     return { expense: this.stripMemExpense(e), changed: true };
   }
 
-  async attachExpenseReceipt(workspaceId: string, expenseId: string, receipt: { fileName: string; storageKey: string; mimeType: string }) {
+  async attachExpenseReceipt(workspaceId: string, expenseId: string, receipt: { fileName: string; storageKey: string; mimeType: string; actorId?: string }) {
     const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
     if (!e) return null;
+    if (e.approval && ['approved', 'reimbursed'].includes(e.status)) throw new ExpenseWorkflowError(409, 'Posted expenses cannot be edited');
+    if (e.approval) Object.assign(e, resetReview(e, receipt.actorId));
     e.receiptFileName = receipt.fileName;
     e.receiptStorageKey = receipt.storageKey;
     e.receiptMimeType = receipt.mimeType;
@@ -3376,7 +3507,7 @@ export class MemoryCrmStore implements CrmStore {
     const idSet = new Set(expenseIds);
     const billed: ExpenseDto[] = [];
     for (const exp of this.expList) {
-      if (exp.workspaceId === workspaceId && idSet.has(exp.id) && !exp.billedInvoiceId) {
+      if (exp.workspaceId === workspaceId && idSet.has(exp.id) && ['approved', 'reimbursed'].includes(exp.status) && !exp.billedInvoiceId) {
         exp.billedInvoiceId = invoiceId;
         const { workspaceId: _w, ...dto } = exp;
         billed.push(dto);

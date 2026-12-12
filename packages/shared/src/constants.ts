@@ -57,6 +57,7 @@ export const PERMISSIONS = [
   'payments:refund',
   'expenses:read',
   'expenses:write',
+  'finance:approve',
   'expenses:approve',
   'expenses:reimburse',
   'expenses:delete',
@@ -197,6 +198,13 @@ export const PERMISSION_CATALOG: PermissionCatalogEntry[] = [
   { key: 'credit_notes:write', group: 'Billing & Invoicing', label: 'Create & Edit Credit Notes', description: 'Issue new credit notes' },
   { key: 'credit_notes:apply', group: 'Billing & Invoicing', label: 'Apply Credit Notes', description: 'Apply credit balances against open invoices' },
   { key: 'credit_notes:delete', group: 'Billing & Invoicing', label: 'Delete Credit Notes', description: 'Remove draft credit notes' },
+  {
+    key: 'finance:approve',
+    group: 'Billing & Invoicing',
+    label: 'Review financial transactions',
+    description: 'Approve or reject discounts, customer credits and refunds',
+    risk: 'elevated',
+  },
   // Payments & Expenses
   { key: 'payments:read', group: 'Payments & Expenses', label: 'View Payments & Receipts', description: 'View payment ledger and download receipts' },
   { key: 'payments:write', group: 'Payments & Expenses', label: 'Record Payments', description: 'Record manual payments and manage offline bank accounts' },

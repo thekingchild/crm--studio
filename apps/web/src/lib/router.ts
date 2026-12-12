@@ -20,6 +20,7 @@ const STATIC_ROUTE_TO_PATH: Record<string, string> = {
   leads: '/leads',
   campaigns: '/campaigns',
   expenses: '/expenses',
+  financeApprovals: '/finance-approvals',
   proposals: '/proposals',
   contracts: '/contracts',
   estimates: '/estimates',

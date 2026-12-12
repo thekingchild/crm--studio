@@ -1,3 +1,4 @@
+import { DrizzleFinanceStore, recurringApproval } from '@crm-studio/db';
 import { assertSafeOutboundUrl, requestPublicUrl } from '@crm-studio/shared/node-outbound';
 import { createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -653,6 +654,7 @@ export async function processRecurringScanJob(
         adjustmentMinor: rec.adjustmentMinor ?? 0,
       });
 
+      if (!(await recurringApproval(new DrizzleFinanceStore(tx), rec, rawItems, totals))) return null;
       const issueDate = rec.nextRunDate;
       const invoiceNumber = await allocateInvoiceNumberInWorker(tx, rec.workspaceId, recipient.code, issueDate);
       const [currencyConfig] = await tx

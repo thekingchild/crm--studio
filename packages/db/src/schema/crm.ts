@@ -1,4 +1,4 @@
-import type { SalesEntry, ExpenseDecisionDto, ExpenseVendorPaymentDto } from '@crm-studio/shared';
+import type { SalesEntry, ExpenseBand, ExpenseApproval, ExpenseDecisionDto, ExpenseVendorPaymentDto } from '@crm-studio/shared';
 import { bigint, boolean, date, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { invoices } from './billing.js';
 import { users, workspaces } from './core.js';
@@ -293,6 +293,20 @@ export const expenseCategories = pgTable(
   table => [index('expense_categories_workspace_idx').on(table.workspaceId)],
 );
 
+export const expenseApprovalPolicies = pgTable(
+  'expense_approval_policies',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    bands: jsonb('bands').$type<ExpenseBand[]>().notNull(),
+    createdBy: uuid('created_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [uniqueIndex('expense_policy_version_idx').on(table.workspaceId, table.version)],
+);
+
 export const expenses = pgTable(
   'expenses',
   {
@@ -329,6 +343,7 @@ export const expenses = pgTable(
     receiptFileName: text('receipt_file_name'),
     receiptStorageKey: text('receipt_storage_key'),
     receiptMimeType: text('receipt_mime_type'),
+    approval: jsonb('approval_json').$type<ExpenseApproval>(),
     decisions: jsonb('decisions_json').$type<ExpenseDecisionDto[]>().notNull().default([]),
     historicalImport: boolean('historical_import').notNull().default(false),
     approvedById: uuid('approved_by_id').references(() => users.id, { onDelete: 'set null' }),

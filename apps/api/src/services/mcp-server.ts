@@ -1011,7 +1011,11 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
         title: z.string().min(1),
         vendor: z.string().optional(),
         amountMinor: z.number().int().positive(),
-        currency: z.string().optional(),
+        currency: z
+          .string()
+          .trim()
+          .regex(/^[a-zA-Z]{3}$/)
+          .optional(),
         taxRateBps: z.number().int().min(0).max(10000).optional(),
         taxInclusive: z.boolean().optional(),
         expenseDate: z.string().optional(),
@@ -1056,13 +1060,14 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
         expenseId: z.string().uuid(),
         status: z.enum(EXPENSE_STATUSES),
         rejectionReason: z.string().max(500).optional(),
+        reviewToken: z.string().uuid().optional().describe('Use the current expense.approval.token when approving or rejecting a policy step'),
       },
     },
     async args => {
       const denied = checkScope(expenseStatusPermission(args.status));
       if (denied) return errorText(denied);
       const outcome = await deps.crmStore
-        .updateExpenseStatus(actor.workspaceId, args.expenseId, actor.actorId, args.status as ExpenseStatus, args.rejectionReason)
+        .updateExpenseStatus(actor.workspaceId, args.expenseId, actor.actorId, args.status as ExpenseStatus, args.rejectionReason, args.reviewToken)
         .catch(err => {
           if (err instanceof ExpenseWorkflowError) return err;
           throw err;

@@ -1,3 +1,4 @@
+import type { CrmStore } from '../services/crm-store.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { accountingEvents, and, isNull, workspaces, eq, type DbClient } from '@crm-studio/db';
 import { Hono } from 'hono';
@@ -247,7 +248,7 @@ export function createAccountingRoutes(
   return router;
 }
 
-export function createInternalAccountingRoutes(db: DbClient | undefined, accounting: AccountingService, encryptionKey: string) {
+export function createInternalAccountingRoutes(db: DbClient | undefined, accounting: AccountingService, encryptionKey: string, crm: CrmStore) {
   const router = new Hono();
   router.post('/internal/accounting/process', async c => {
     const timestamp = c.req.header('x-crm-worker-ts') ?? '';
@@ -270,7 +271,8 @@ export function createInternalAccountingRoutes(db: DbClient | undefined, account
       posted += result.posted;
       failed += result.failed;
     }
-    return c.json({ posted, failed });
+    const reminders = await crm.remindExpenseApprovals();
+    return c.json({ posted, failed, reminders });
   });
   return router;
 }

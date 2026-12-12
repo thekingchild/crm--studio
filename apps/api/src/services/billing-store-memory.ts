@@ -1,3 +1,5 @@
+import { MemoryFinanceStore, type FinanceStore } from '@crm-studio/db';
+import { governedDiscount, authorizeDocument, checkPublicPricing, checkOccurrence, PendingOccurrence } from './finance-approvals.js';
 import { billableExpensePrice } from './billing-helpers.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -75,7 +77,7 @@ export class MemoryBillingStore implements BillingStore {
   private catalog: Array<Scoped<CatalogItemDto>> = [];
   private invoicesList: Array<Scoped<InvoiceDto>> = [];
   private readonly recurringInFlight = new Set<string>();
-  private recurringList: Array<Scoped<RecurringInvoiceDto>> = [];
+  private recurringList: Array<Scoped<RecurringInvoiceDto> & { createdById: string; editedById?: string; updatedAt?: string }> = [];
   private estimatesList: Array<Scoped<EstimateDto>> = [];
   private creditNotesList: Array<Scoped<CreditNoteDto>> = [];
   private allocations: Array<Scoped<CreditAllocationDto>> = [];
@@ -87,6 +89,7 @@ export class MemoryBillingStore implements BillingStore {
   constructor(
     private readonly crmStore: CrmStore,
     private readonly pmStore: PmStore,
+    readonly finance: FinanceStore = new MemoryFinanceStore(),
   ) {}
 
   capturePaymentBatchState() {
@@ -513,7 +516,12 @@ export class MemoryBillingStore implements BillingStore {
     return { ...dto, customerName: cust?.companyName ?? dto.customerName };
   }
 
-  async createInvoice(workspaceId: string, _actorId: string | null, input: CreateInvoiceInput): Promise<InvoiceDto> {
+  async createInvoice(
+    workspaceId: string,
+    _actorId: string | null,
+    input: CreateInvoiceInput,
+    occurrence?: Parameters<typeof checkOccurrence>[1],
+  ): Promise<InvoiceDto> {
     const customer = await this.crmStore.getCustomerById(workspaceId, input.customerId);
     if (!customer) throw new BillingError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
 
@@ -586,6 +594,18 @@ export class MemoryBillingStore implements BillingStore {
       adjustmentMinor: input.adjustmentMinor,
       idGenerator: () => randomUUID(),
     });
+    if (occurrence) await checkOccurrence(this.finance, occurrence, input.items ?? [], totals);
+    else
+      await authorizeDocument(this.finance, workspaceId, _actorId, {
+        type: 'invoice',
+        customerId: customer.id,
+        currency: currency,
+        input: input,
+        totals,
+        lines: lineDtos,
+        description: lineDtos.map(l => l.name).join(', '),
+        resolved: { issueDate, exchangeRateMicros, dueDate },
+      });
 
     const invoiceNumber =
       input.documentNumberOverride?.trim() ||
@@ -647,7 +667,7 @@ export class MemoryBillingStore implements BillingStore {
     return dto;
   }
 
-  async updateInvoice(workspaceId: string, invoiceId: string, patch: UpdateInvoiceInput): Promise<InvoiceDto | null> {
+  async updateInvoice(workspaceId: string, invoiceId: string, patch: UpdateInvoiceInput, actorId?: string): Promise<InvoiceDto | null> {
     const found = this.invoicesList.find(i => i.id === invoiceId && i.workspaceId === workspaceId);
     if (!found) return null;
     if (found.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Voided invoices cannot be edited');
@@ -691,6 +711,17 @@ export class MemoryBillingStore implements BillingStore {
       discountTiming: patch.discountTiming ?? found.discountTiming,
       adjustmentMinor: patch.adjustmentMinor ?? found.adjustmentMinor,
       idGenerator: () => randomUUID(),
+    });
+    await authorizeDocument(this.finance, workspaceId, actorId ?? null, {
+      type: 'invoice',
+      customerId: found.customerId,
+      currency: nextCurrency,
+      input: patch,
+      totals,
+      lines: lineDtos,
+      description: lineDtos.map(l => l.name).join(', '),
+      resolved: { nextRate },
+      prior: found,
     });
 
     if (found.pdfVersion !== version) throw new BillingError(409, 'INVOICE_CHANGED', 'Invoice changed during this operation. Refresh it and retry.');
@@ -817,7 +848,8 @@ export class MemoryBillingStore implements BillingStore {
     const customer = await this.crmStore.getCustomerById(workspaceId, input.customerId);
     if (!customer) throw new BillingError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
     const branding = await this.getBillingBranding(workspaceId);
-    const row: Scoped<RecurringInvoiceDto> = {
+    const row: Scoped<RecurringInvoiceDto> & { createdById: string } = {
+      createdById: _actorId,
       id: randomUUID(),
       workspaceId,
       customerId: customer.id,
@@ -856,6 +888,7 @@ export class MemoryBillingStore implements BillingStore {
     scheduleId: string,
     patch: Partial<CreateRecurringInvoiceInput> & { status?: RecurringStatus },
     includeAutoSend = true,
+    actorId?: string,
   ): Promise<RecurringInvoiceDto | null> {
     if (!includeAutoSend && patch.autoSend) throw new BillingError(403, 'FORBIDDEN', 'Automatic delivery requires the invoice send permission.');
     const found = this.recurringList.find(r => r.id === scheduleId && r.workspaceId === workspaceId);
@@ -867,6 +900,8 @@ export class MemoryBillingStore implements BillingStore {
     if (!includeAutoSend && found.autoSend) return null;
     Object.assign(found, {
       ...patch,
+      editedById: actorId ?? found.editedById,
+      updatedAt: new Date().toISOString(),
       ...(patch.currency ? { currency: patch.currency.toUpperCase() } : {}),
     });
     const { workspaceId: _w, ...dto } = found;
@@ -962,23 +997,32 @@ export class MemoryBillingStore implements BillingStore {
           name: expandRecurringPlaceholders(item.name, issueDate, freq, rec.intervalCount),
           description: expandRecurringPlaceholders(item.description ?? '', issueDate, freq, rec.intervalCount),
         }));
-        const inv = await this.createInvoice(rec.workspaceId, null, {
-          customerId: rec.customerId,
-          projectId: rec.projectId,
-          issueDate,
-          dueDate,
-          currency: rec.currency,
-          discountType: rec.discountType,
-          discountValue: rec.discountValue,
-          discountTiming: rec.discountTiming,
-          adjustmentMinor: rec.adjustmentMinor,
-          notes: expandRecurringPlaceholders(rec.notes || '', issueDate, freq, rec.intervalCount),
-          terms: expandRecurringPlaceholders(rec.terms || '', issueDate, freq, rec.intervalCount),
-          templateKey: rec.templateKey,
-          items: expandedItems,
-          status: rec.autoSend ? 'sent' : 'draft',
-          recurringScheduleId: rec.id,
+        const inv = await this.createInvoice(
+          rec.workspaceId,
+          null,
+          {
+            customerId: rec.customerId,
+            projectId: rec.projectId,
+            issueDate,
+            dueDate,
+            currency: rec.currency,
+            discountType: rec.discountType,
+            discountValue: rec.discountValue,
+            discountTiming: rec.discountTiming,
+            adjustmentMinor: rec.adjustmentMinor,
+            notes: expandRecurringPlaceholders(rec.notes || '', issueDate, freq, rec.intervalCount),
+            terms: expandRecurringPlaceholders(rec.terms || '', issueDate, freq, rec.intervalCount),
+            templateKey: rec.templateKey,
+            items: expandedItems,
+            status: rec.autoSend ? 'sent' : 'draft',
+            recurringScheduleId: rec.id,
+          },
+          rec,
+        ).catch(err => {
+          if (err instanceof PendingOccurrence) return null;
+          throw err;
         });
+        if (!inv) continue;
 
         rec.occurrencesGenerated += 1;
         rec.lastGeneratedInvoiceId = inv.id;
@@ -1096,6 +1140,16 @@ export class MemoryBillingStore implements BillingStore {
       adjustmentMinor: input.adjustmentMinor,
       idGenerator: () => randomUUID(),
     });
+    await authorizeDocument(this.finance, workspaceId, _actorId, {
+      type: 'estimate',
+      customerId: customer.id,
+      currency: currency,
+      input: input,
+      totals,
+      lines: lineDtos,
+      description: lineDtos.map(l => l.name).join(', '),
+      resolved: { issueDate, exchangeRateMicros, expiryDate },
+    });
 
     const estimateNumber =
       input.documentNumberOverride?.trim() ||
@@ -1162,11 +1216,12 @@ export class MemoryBillingStore implements BillingStore {
     return dto;
   }
 
-  async updateEstimate(workspaceId: string, estimateId: string, patch: Partial<CreateEstimateInput>): Promise<EstimateDto | null> {
+  async updateEstimate(workspaceId: string, estimateId: string, patch: Partial<CreateEstimateInput>, actorId?: string): Promise<EstimateDto | null> {
     const found = this.estimatesList.find(e => e.id === estimateId && e.workspaceId === workspaceId);
     if (!found) return null;
     if (found.status === 'invoiced') throw new BillingError(400, 'ESTIMATE_INVOICED', 'Converted estimates cannot be edited');
 
+    const version = found.pdfVersion;
     const taxes = await this.ensureTaxDefaults(workspaceId);
     const itemsInput: DocumentLineItemInput[] = patch.items
       ? patch.items
@@ -1193,6 +1248,19 @@ export class MemoryBillingStore implements BillingStore {
       adjustmentMinor: patch.adjustmentMinor ?? found.adjustmentMinor,
       idGenerator: () => randomUUID(),
     });
+    if (found.pdfVersion !== version) throw new BillingError(409, 'ESTIMATE_CHANGED', 'Estimate changed. Refresh and retry.');
+    await authorizeDocument(this.finance, workspaceId, actorId ?? null, {
+      type: 'estimate',
+      customerId: found.customerId,
+      currency: patch.currency?.toUpperCase() ?? found.currency,
+      input: patch,
+      totals,
+      lines: lineDtos,
+      description: lineDtos.map(l => l.name).join(', '),
+      resolved: undefined,
+      prior: found,
+    });
+    if (found.pdfVersion !== version) throw new BillingError(409, 'ESTIMATE_CHANGED', 'Estimate changed. Refresh and retry.');
 
     const nextDepositType = patch.depositType ?? found.depositType;
     const nextDepositValue = patch.depositValue ?? found.depositValue;
@@ -1320,6 +1388,12 @@ export class MemoryBillingStore implements BillingStore {
 
     let projectId = found.projectId;
     if (opts?.createProject && !projectId) {
+      if (await governedDiscount(this.finance, workspaceId, found, selectedItems))
+        throw new BillingError(
+          409,
+          'DISCOUNT_REVIEW',
+          'Convert the discounted estimate separately from project creation so staff can review the invoice first.',
+        );
       const cust = await this.crmStore.getCustomerById(workspaceId, found.customerId);
       const boot = await this.pmStore.getBootstrap(workspaceId, '');
       const ownerId = actorId || boot.members[0]?.id || randomUUID();
@@ -1410,9 +1484,9 @@ export class MemoryBillingStore implements BillingStore {
       const paymentSchedule: PaymentScheduleItemDto[] =
         depositMinor > 0
           ? [
-              { id: randomUUID(), label: 'Deposit Due on Acceptance', dueDate: issueDate, amountMinor: depositMinor, status: 'pending' },
+              { label: 'Deposit Due on Acceptance', dueDate: issueDate, amountMinor: depositMinor, status: 'pending' },
               ...(found.totalMinor - depositMinor > 0
-                ? [{ id: randomUUID(), label: 'Final Balance', dueDate, amountMinor: found.totalMinor - depositMinor, status: 'pending' as const }]
+                ? [{ label: 'Final Balance', dueDate, amountMinor: found.totalMinor - depositMinor, status: 'pending' as const }]
                 : []),
             ]
           : [];
@@ -1429,6 +1503,7 @@ export class MemoryBillingStore implements BillingStore {
         discountTiming: found.discountTiming,
         adjustmentMinor: found.adjustmentMinor,
         paymentSchedule,
+        conversionSource: { id: found.id, pdfVersion: found.pdfVersion },
         notes: found.notes,
         terms: found.terms,
         internalNotes: `Converted from Estimate ${found.estimateNumber}`,
@@ -1511,6 +1586,18 @@ export class MemoryBillingStore implements BillingStore {
       discountTiming: input.discountTiming,
       adjustmentMinor: input.adjustmentMinor,
       idGenerator: () => randomUUID(),
+    });
+    await authorizeDocument(this.finance, workspaceId, _actorId, {
+      type: 'credit note',
+      customerId: customer.id,
+      currency,
+      input,
+      overpayment: input.overpayment,
+      totals,
+      lines: lineDtos,
+      description: input.reason || lineDtos.map(l => l.name).join(', '),
+      resolved: { issueDate, exchangeRateMicros },
+      issueCredit: (input.status ?? 'open') === 'open',
     });
 
     const creditNoteNumber =
@@ -1608,6 +1695,18 @@ export class MemoryBillingStore implements BillingStore {
       discountTiming: input.discountTiming ?? cn.discountTiming,
       adjustmentMinor: input.adjustmentMinor ?? cn.adjustmentMinor,
       idGenerator: () => randomUUID(),
+    });
+    await authorizeDocument(this.finance, workspaceId, _actorId, {
+      type: 'credit note',
+      customerId: cn.customerId,
+      currency: currency,
+      input: input,
+      totals,
+      lines: lineDtos,
+      description: input.reason || lineDtos.map(l => l.name).join(', '),
+      resolved: { exchangeRateMicros },
+      prior: cn,
+      issueCredit: (input.status ?? cn.status) === 'open',
     });
     if (cn.pdfVersion !== version) throw new BillingError(409, 'CREDIT_NOTE_CHANGED', 'Credit note changed during this operation. Refresh it and retry.');
     const now = new Date().toISOString();
@@ -1737,6 +1836,34 @@ export class MemoryBillingStore implements BillingStore {
       throw new BillingError(400, 'EXCEEDS_CREDIT_BALANCE', 'Refund exceeds remaining credit balance');
     }
 
+    const version = cn.pdfVersion;
+    await this.finance.authorize(
+      workspaceId,
+      _actorId,
+      {
+        action: 'refund',
+        operation: 'Credit note refund',
+        customerId: cn.customerId,
+        currency: cn.currency,
+        amountMinor: input.amountMinor,
+        documentId: cn.id,
+        documentVersion: String(version),
+        documentTotalMinor: cn.totalMinor,
+        description: cn.creditNoteNumber + ' · ' + input.paymentMode + ' · ' + (input.reference || input.notes || ''),
+      },
+      { input, remaining: cn.remainingMinor, refundDate: input.refundDate || todayIso() },
+      {
+        details: () => ({
+          reference: input.reference || cn.creditNoteNumber,
+          method: input.paymentMode,
+          date: input.refundDate || todayIso(),
+          notes: input.notes,
+          availableMinor: cn.remainingMinor,
+          invoiceId: cn.sourceInvoiceId,
+        }),
+      },
+    );
+    if (cn.pdfVersion !== version) throw new BillingError(409, 'CREDIT_NOTE_CHANGED', 'Credit changed. Refresh and retry.');
     const now = new Date().toISOString();
     const refund: Scoped<CreditRefundDto> = {
       id: randomUUID(),
@@ -1894,6 +2021,7 @@ export class MemoryBillingStore implements BillingStore {
         adjustmentMinor: est.adjustmentMinor,
         idGenerator: () => randomUUID(),
       });
+      await checkPublicPricing(this.finance, est, est.items, lineDtos, totals);
       est.items = lineDtos;
       est.subtotalMinor = totals.subtotalMinor;
       est.discountMinor = totals.discountMinor;
@@ -1915,7 +2043,8 @@ export class MemoryBillingStore implements BillingStore {
 
     let convertedInvoice: InvoiceDto | null = null;
     let convertedProjectId: string | null = null;
-    if (est.autoConvertToInvoice || est.depositMinor > 0) {
+    // A signature accepts this estimate. A governed invoice still needs a staff request.
+    if ((est.autoConvertToInvoice || est.depositMinor > 0) && !(await governedDiscount(this.finance, est.workspaceId, est, est.items))) {
       const conv = await this.convertEstimateToInvoice(est.workspaceId, est.id, null, {
         createProject: est.autoCreateProject,
         mode: 'full',

@@ -1,0 +1,154 @@
+.expense-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-content: start;
+}
+.expense-review .panel {
+  padding: 18px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.expense-review h2,
+.expense-review legend {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+}
+.expense-review .review-heading,
+.expense-review .review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.expense-review .review-heading {
+  justify-content: space-between;
+}
+.expense-review .review-actions {
+  align-items: end;
+  margin-top: 12px;
+}
+.expense-review .review-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr));
+  gap: 12px;
+}
+.expense-review label {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  min-width: 0;
+  flex: 1 1 210px;
+}
+.expense-review .input {
+  width: 100%;
+  min-width: 0;
+}
+.expense-review [role='alert'] {
+  color: var(--red);
+  margin-top: 10px;
+}
+
+.expense-details {
+  margin: auto;
+  width: min(720px, calc(100vw - 24px));
+  max-width: 100%;
+  max-height: 90dvh;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.expense-details::backdrop {
+  background: var(--overlay);
+}
+.expense-details > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 12px 18px;
+}
+.expense-details > header h2 {
+  font-size: 14px;
+  margin: 0 auto 0 0;
+}
+.expense-details > .expense-review,
+.expense-details > p {
+  padding: 18px;
+}
+.expense-details section + section {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+.expense-details h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.expense-details dl,
+.expense-details .expense-amounts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin: 16px 0;
+}
+.expense-details .expense-amounts {
+  padding: 14px;
+  background: var(--surface-2);
+  border-radius: var(--r-lg);
+  align-items: center;
+}
+.expense-details .expense-amounts span,
+.expense-details dt,
+.expense-details time {
+  display: block;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.expense-details .expense-amounts strong {
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+}
+.expense-details .expense-amounts div:first-child strong {
+  font-size: 22px;
+  color: var(--accent);
+}
+.expense-details dd {
+  margin: 2px 0 0;
+  font-weight: 500;
+}
+.expense-details .expense-notes {
+  white-space: pre-wrap;
+}
+.expense-details a.btn {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  padding-block: 6px;
+}
+.expense-details ol {
+  margin: 8px 0 0;
+  padding-left: 20px;
+}
+.expense-details .expense-decision {
+  margin-top: 10px;
+}
+@media (max-width: 560px) {
+  .expense-details dl,
+  .expense-details .expense-amounts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .expense-details .expense-amounts div:first-child {
+    grid-column: 1/-1;
+  }
+}

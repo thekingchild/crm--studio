@@ -540,9 +540,45 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
 
       refundResponseUnavailable = true;
       const unresolvedRequestId = randomUUID();
+      // Approval cannot call the processor. A timeout after the explicit
+      // retry leaves a single unresolved intent for reconciliation.
+      const approvalPath = '/api/v1/finance-approvals';
+      const staffRoles = (await (await app.request('/api/v1/roles', { headers: refundHeaders })).json()) as { roles: { key: string; id: string }[] };
+      const reviewerEmail = 'review@kora.test';
+      const invited = (await (
+        await app.request('/api/v1/members/invite', {
+          method: 'POST',
+          headers: refundHeaders,
+          body: JSON.stringify({ email: reviewerEmail, name: 'Payment reviewer', roleId: staffRoles.roles.find(r => r.key === 'admin')!.id }),
+        })
+      ).json()) as { member: { id: string }; temporaryPassword: string };
+      const reviewerLogin = await app.request('/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: reviewerEmail, password: invited.temporaryPassword }),
+      });
+      const configureRefund = (version: number, bands: unknown[]) =>
+        app.request(approvalPath + '/policies/refund', { method: 'PUT', headers: refundHeaders, body: JSON.stringify({ version, bands }) });
+      expect((await configureRefund(0, [{ currency: 'NGN', fromMinor: 0, reviewHours: 24, steps: [{ kind: 'user', id: invited.member.id }] }])).status).toBe(
+        200,
+      );
+      expect((await postRefund(unresolvedRequestId)).status).toBe(409);
+      const inbox = (await (await app.request(approvalPath, { headers: refundHeaders })).json()) as { requests: { id: string; approval: { token: string } }[] };
+      const review = inbox.requests[0]!;
+      const accepted = await app.request(approvalPath + '/' + review.id + '/decision', {
+        method: 'POST',
+        headers: { ...refundHeaders, cookie: cookieOf(reviewerLogin) },
+        body: JSON.stringify({ token: review.approval.token, decision: 'approve' }),
+      });
+      expect(accepted.status).toBe(200);
+      expect(gatewayCalls.filter(call => call.url === 'https://api.paystack.co/refund')).toHaveLength(1);
       const unresolved = await postRefund(unresolvedRequestId);
       expect(unresolved.status).toBe(202);
       expect(await unresolved.json()).toMatchObject({ refund: { status: 'unknown' }, payment: { refundedMinor: 2_000_000 } });
+      expect((await postRefund(unresolvedRequestId)).status).toBe(202);
+      expect((await postRefund(randomUUID())).status).toBe(409);
+      expect(gatewayCalls.filter(call => call.url === 'https://api.paystack.co/refund')).toHaveLength(2);
+      expect((await configureRefund(1, [])).status).toBe(200);
       const savedPayment = await paymentRepo.getPayment(setupBody.workspace.id, pskFinalData.payment.id);
       const pending = savedPayment!.metadata.refundIntents as Record<string, { submittedAt: string }>;
       pending[unresolvedRequestId]!.submittedAt = new Date(Date.now() - 60_000).toISOString();

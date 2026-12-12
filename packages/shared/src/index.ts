@@ -20,3 +20,5 @@ export * from './sla.js';
 export * from './sales.js';
 export * from './bank-statements.js';
 export * from './settlements.js';
+export * from './expense-approvals.js';
+export * from './finance-approvals.js';
