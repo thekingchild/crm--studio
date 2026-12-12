@@ -1,0 +1,132 @@
+# CRM Studio implementation roadmap
+
+Use this backlog to give a coding agent a bounded assignment. The six phases group **75 selectable tasks** around the 1.6.0 feature set. Version numbers are suggestions. A phase can ship in parts, and later phases can start as soon as their selected dependencies are met.
+
+**First recommendation** · Start with [BAK01](01-reliability.md#bak01-explain-unavailable-backup-destinations). An administrator should be able to tell why S3 is grey, what to configure and whether a test has run. This improvement works with the current deployment settings. The credential editor, hosted recovery drill and gateway test can be scheduled separately.
+
+## Choose an outcome
+
+| Phase | Open the task list                                                 | First useful result                                                       | Defer until needed                                             |
+| ----- | ------------------------------------------------------------------ | ------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| 1     | [Reliability and administration](01-reliability.md) · 14           | Explain S3, diagnose failed backups, monitor health and exercise recovery | Workspace-managed keys, job controls, external provider trials |
+| 2     | [CRM and sales](02-sales.md) · 8                                   | Give staff a next action and a chronological customer history             | Multiple pipelines, scoring and forecasts                      |
+| 3     | [Finance and approvals](03-finance.md) · 12                        | Reconcile one bank account from CSV                                       | Extra formats, procurement, tax, FX, budgets and assets        |
+| 4     | [Conversations and automation](04-communications.md) · 8           | Assign conversations or simulate a workflow safely                        | Extra channels, branching, visual editing and approvals        |
+| 5     | [Reporting, access, portal and subscriptions](05-business.md) · 21 | Choose one track such as customer billing self-service                    | Enterprise identity, domains and automatic collections         |
+| 6     | [Usability, mobile and assisted work](06-productivity.md) · 12     | Protect drafts and improve keyboard and mobile use                        | Offline storage, push and AI                                   |
+
+## Select the work
+
+The [scope file](scope.json) contains a proposed first batch. The [planner](plan.mjs) only reads files and prints a work order. It never starts implementation, changes CRM settings or deploys anything. Run from the repository root with Node.
+
+```sh
+node docs/roadmap/plan.mjs --list
+node docs/roadmap/plan.mjs
+```
+
+Use the following rules for each batch.
+
+1. Put exact task IDs in `include`, in priority order. The planner adds required ancestors and deduplicates them. Unselected work stays out of scope unless required by a selected task. Review the resolved work order before giving it to an agent.
+2. Add a reason and review trigger under `defer` to postpone a task even when another task needs it. Only dependent goals become **HELD**. The planner skips prerequisites that serve only a held goal. Select one separately if it remains useful.
+3. Use `blocked` for an active task that cannot proceed. Record the missing input, work already completed and exact resume step. Continue independent work. **WAITING** means a prerequisite can still be completed in this batch.
+4. Use `done` only after verification. Provide a short reference to the evidence, such as a test name and a reviewed change or local handoff file. Keep prerequisite evidence when switching batches. A task can have only one of these three recorded states.
+5. To resume, remove its defer or block entry and include the task or its dependent goal. Rerun the planner. To pause a partly implemented feature, preserve the branch or working changes, record the remaining subtasks and keep incomplete paths disabled. Never remove user work to defer a task.
+
+Only **READY** tasks can start. Use the first one for a single-task assignment. The tool checks IDs, dependencies and state consistency. It cannot verify evidence or authorize external operations. Use a separate JSON file for a different batch and pass its path as the first argument.
+
+### Suggested selections
+
+Replace the `include` array with one row below. Remove any corresponding deferrals when ready. Combine rows if useful.
+
+| Goal                         | Include                                   | Result                                                                     |
+| ---------------------------- | ----------------------------------------- | -------------------------------------------------------------------------- |
+| Quick S3 explanation         | `["BAK01"]`                               | No new credential storage                                                  |
+| Recommended first batch      | `["BAK01","BAK02","OPS01","QA01","QA02"]` | Backup diagnostics, retries, health view and regression checks             |
+| In-app S3 setup              | `["BAK05"]`                               | Adds BAK01 and BAK04 automatically. Schedule BAK06 for hosted verification |
+| Sales team                   | `["CRM01","CRM02","CRM04","CRM08"]`       | Includes pipeline management through CRM03                                 |
+| Finance team                 | `["FIN02","FIN04","FIN05"]`               | Includes CSV import, matching, gateway settlements and approvals           |
+| Service desk                 | `["MSG02","MSG04","AUT01"]`               | Email inbox, agent actions and workflow simulation                         |
+| Reporting                    | `["REP03","REP04"]`                       | Custom reports, delivery and dashboards                                    |
+| Portal without subscriptions | `["POR01","POR02","POR04"]`               | Contact access, statements and approvals                                   |
+| Invoice-based subscriptions  | `["SUB01","SUB02","SUB05"]`               | No automatic charging                                                      |
+| Usability only               | `["UX01","UX02","UX03"]`                  | Clear controls, flexible tables and recoverable drafts                     |
+
+### Worked deferral
+
+Save this example as a separate scope file to try it. It requests sales forecasts and follow-ups while postponing the opportunity model.
+
+```json
+{
+  "include": ["CRM06", "CRM01"],
+  "defer": { "CRM04": "Revisit when the sales team needs repeat deals." },
+  "blocked": {},
+  "done": {}
+}
+```
+
+CRM06 is held. CRM01 is ready. CRM03 stays out because its only purpose in this selection was to support CRM04. Removing the deferral brings CRM03, CRM04 and CRM06 back in order.
+
+## Prompts for a coding agent
+
+**Plan only**
+
+> Read AGENTS.md, AGENT.md and docs/roadmap/README.md. Run node docs/roadmap/plan.mjs and inspect the current implementation of the selected tasks. Report the first ready task, existing behavior, expected file changes, risks, tests and any prerequisites added by the planner. Do not change files.
+
+**Implement one task**
+
+> Follow docs/roadmap/README.md and the repository instructions. Implement only the first READY task in docs/roadmap/scope.json after resolving dependencies with node docs/roadmap/plan.mjs. Work through that task's bullets in order. Keep existing behavior for unselected features. Run the task checks and repository checks, record evidence and update its status. Report changes, remaining limitations and the next ready ID. Stop after this task.
+
+**Complete the selected batch**
+
+> Follow docs/roadmap/README.md. Process READY tasks in planner order, one at a time. Rerun the planner after each status change. If a task is blocked, record the exact blocker and continue unrelated tasks. Do not implement deferred work or expand scope. Finish with the evidence, selected phase exit checks, outstanding blockers, rollback notes and the next decision. Do not publish, deploy or use live services.
+
+**Defer and resume**
+
+> Defer BAK04 until workspace-managed credentials are needed. Preserve any in-progress work and progress notes. Show the revised work order and continue the remaining selected tasks. When I later request in-app S3 setup, remove that deferral, select BAK05 and resume from the recorded evidence.
+
+## Phase 0 · Preflight for every assignment
+
+- Read [AGENTS.md](../../AGENTS.md), [AGENT.md](../../AGENT.md), the selected card and the relevant [operations instructions](../OPERATIONS.md). Record the actual checkout, local changes, runtime version if relevant and selected provider or workflow. Preserve unrelated edits.
+- Inspect routes, UI, stores, schemas, tests and migration history. Verify existing behavior before adding anything. If it already meets the check, document the evidence and close the task without duplicating it.
+- Identify a reproducible example, permitted and denied roles, data affected, rollback path and any external dependency. Use disposable services, synthetic records and fake transports by default. Record external acceptance separately from fixture results.
+- Treat each card's bullets as numbered subtasks, for example FIN02.1, FIN02.2 and FIN02.3. For multi-provider or multi-screen work, name the selected variants and record exclusions. Keep partial work in the handoff. A parent task stays open until its selected checks pass.
+
+## Implementation and release checks
+
+Apply these steps to each selected change. Deferring a feature never waives the checks required for work that ships.
+
+1. **Specify behavior.** Add a failing regression test or a before-state reproduction. Define empty, unavailable, loading, success, invalid, denied and retry states as applicable.
+2. **Implement the data path.** Reuse shared Zod contracts, ESM imports ending in .js and existing services. Implement store changes in both Drizzle and Memory. Use integer minor units and [money helpers](../../packages/shared/src/money.ts). Generate schema migrations with `pnpm db:generate` and include new workspace data in [backup and restore](../../apps/api/src/services/backup-service.ts). Test existing archives, fresh install and upgrade. Preserve old reads during rollout.
+3. **Enforce access and retries.** Scope by workspace, customer and contact as appropriate. Enforce permissions at the server across UI, API, workers and MCP. Preserve sanitization, outbound URL controls and secret protection. Test duplicate requests, worker restart and concurrency for side effects.
+4. **Finish the user path.** Use existing theme tokens and responsive components. Check keyboard, mobile, light and dark modes. Explain unavailable actions. Update relevant API, settings and operating instructions. A deferred integration must leave its existing fallback usable.
+5. **Verify.** Run focused tests, then the checks below. Rebuild affected workspace libraries before downstream tests. Include PostgreSQL integration evidence for persistence changes. Distinguish failed, skipped, blocked and passed checks. Test the planner when editing this backlog.
+6. **Prepare rollback.** State how to disable the change, drain or cancel new jobs, preserve access to prior archives and restore compatible data. Rehearse on disposable data for migration or recovery changes. Keep production restore, real money movement, external sends and publication outside a planning assignment.
+7. **Close the batch.** Compare the selected phase exit criteria with evidence from the same candidate. Report deferred IDs, unverified providers and residual risks. Perform a focused access and data review for sensitive changes. Follow project release procedures only when release is requested.
+
+```sh
+# After changing packages, rebuild affected libraries first
+pnpm build
+pnpm typecheck && pnpm test && pnpm lint && pnpm build
+pnpm format:check
+
+# Roadmap checks
+node docs/roadmap/plan.test.mjs
+node docs/roadmap/plan.mjs
+```
+
+## Handoff for the next agent
+
+Keep this information in the task report or a linked work log. Store a concise evidence reference or blocker in the active scope file. Never include secrets, customer records or live access links.
+
+```text
+Task ID and selected variants
+Checkout and changed files
+Completed subtasks and remaining steps
+Behavior before and after
+Tests and results, including skips
+Migration, backup compatibility and rollback
+Deferred or blocked IDs, reasons and review triggers
+Next READY task
+```
+
+To extend the plan, use a numbered phase file, a unique level-three heading with an uppercase prefix and two digits, a Needs line listing space-separated prerequisite IDs or none, and a final bullet beginning with Verify. Rerun the planner tests after changes.

@@ -1,0 +1,10 @@
+{
+  "include": ["BAK01", "BAK02", "OPS01", "QA01", "QA02"],
+  "defer": {
+    "BAK04": "Revisit if owners need to manage S3 credentials without deployment access.",
+    "BAK06": "Select when a dedicated hosted test bucket is available.",
+    "PAY01": "Select when an eligible sandbox refund can be exercised."
+  },
+  "blocked": {},
+  "done": {}
+}

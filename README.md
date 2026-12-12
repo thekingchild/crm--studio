@@ -60,6 +60,7 @@ pnpm build
 
 ## Documentation & Guides
 
+- [AI implementation roadmap](docs/roadmap/README.md) lists phased tasks, acceptance checks and instructions for selecting or deferring features.
 - **AI Agent Handbook**: [AGENT.md](AGENT.md) (and [AGENTS.md](AGENTS.md)) — Complete technical guide for AI coding agents & MCP integrations.
 - **Operations, Backup & Restore Runbook**: [docs/OPERATIONS.md](docs/OPERATIONS.md) — Production installation, upgrades, portable archives, PostgreSQL dumps & disaster recovery.
 - **System Architecture**: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Topology, API route map, BullMQ queues & database schema overview.
