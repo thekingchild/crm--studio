@@ -6,6 +6,8 @@ Use this backlog to give a coding agent a bounded assignment. The six phases gro
 
 **Phase 2** · See the [sales workflow and verification guide](phase-two-checks.md) for all eight CRM tasks, access requirements, migration notes and local checks.
 
+**Phase 3** · The [bank reconciliation guide](phase-three-checks.md) covers CSV and Wallet or Savings XLSX imports, reviewer decisions, permissions and recovery checks for FIN01 through FIN03.
+
 ## Choose an outcome
 
 | Phase | Open the task list                                                 | First useful result                                                       | Defer until needed                                             |

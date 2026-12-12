@@ -224,6 +224,14 @@ For an existing workspace, choose a cutover date and reconcile the receivables, 
 
 To track an approved supplier invoice as payable, select **Vendor bill (pay later)** when recording the expense and enter the supplier and due date. Record actual payments on the bill as they occur. Payables aging uses outstanding bills and their recorded partial payments. Receivables aging reports the current invoice balances.
 
+### Reconcile the operating bank
+
+After migrations 0029 and 0030, grant reviewers both `accounting:read` and `accounting:reconcile`. Open **Accounting → Bank reconciliation** to preview a CSV or a supported Wallet or Savings XLSX, download rejected rows and stage a validated statement. Use the [review workflow and rollback notes](roadmap/phase-three-checks.md) before sign-off. No statement action posts a journal or moves funds.
+
+The API root is `/api/v1/accounting/statements`. Use `GET` to list statements by page and `GET /:id` for details. Send the [import fields](../packages/shared/src/bank-statements.ts) to `POST /preview`, then send the same fields with the returned fingerprint to `POST` at the root. Use `POST /:id/review` with the current version and action. After a conflict, reload the statement and check the saved decisions before retrying.
+
+For an NGN workbook, supply `format` set to `xlsx`, the base64 content in `xlsx`, `accountId`, `currency` set to `NGN`, `sheet` set to `wallet` or `savings`, and `dateBasis` set to `value` or `transaction`. The workbook provides dates and balances. Use `GET /presets`, `POST /presets` with a name and mapping, and `DELETE /presets/:id` under the same API root to manage shared mappings. See the [supported format and verification checks](roadmap/phase-three-checks.md#fin03--wallet-and-savings-workbooks).
+
 ### Connect an accounting agent
 
 Give a reporting agent an API key scoped to `accounting:read`. Use `list_accounts` to find numbered accounts, `get_general_ledger` and `get_accounting_report` to report by period, and `get_transaction_journals` to reconcile a billing or expense record with its posted journals. Pair this scope with the applicable billing read scopes to look up the source records.

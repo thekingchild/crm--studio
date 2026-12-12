@@ -1,5 +1,6 @@
 // Exercise the built application with a new in-memory API and synthetic identities per run.
 import assert from 'node:assert/strict';
+import { walletWorkbook } from './statement-fixture.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,6 +14,8 @@ import { loadEnv } from '../dist/config/env.js';
 
 const dir = await mkdtemp(join(tmpdir(), 'crm-browser-'));
 const api = createApp({
+  // All synthetic staff and portal journeys share one loopback address.
+  rateLimitDefaultPerMin: 600,
   env: loadEnv({ NODE_ENV: 'test', STORAGE_LOCAL_DIR: dir, GOTENBERG_URL: 'http://127.0.0.1:1' }),
   pdfRenderer: async () => Buffer.from('%PDF-1.4\n%fixture'),
 });
@@ -202,6 +205,102 @@ try {
   await page.reload();
   await row.getByText('paid', { exact: true }).waitFor();
 
+  step = 'bank statement validation and import';
+  const { accounts } = await request(context, 'accounting/accounts');
+  const bankAccount = accounts.find(account => account.systemKey === 'bank');
+  const { journal } = await request(context, 'accounting/journals', {
+    requestId: randomUUID(),
+    postingDate: '2026-01-10',
+    memo: 'QA-1',
+    lines: [
+      { accountId: bankAccount.id, debitMinor: 25000 },
+      { accountId: accounts.find(account => account.systemKey === 'cash').id, creditMinor: 25000 },
+    ],
+  });
+  await request(context, 'accounting/journals/' + journal.id + '/post', {});
+  await page.goto('/accounting');
+  await button('Bank reconciliation').click();
+  await button('Import file').click();
+  await page.getByLabel('Start date').fill('2026-01-01');
+  await page.getByLabel('End date').fill('2026-01-31');
+  await page.getByLabel('Opening balance').fill('0');
+  await page.getByLabel('Closing balance').fill('250');
+  const upload = currency =>
+    page.getByLabel('CSV file').setInputFiles({
+      name: 'bank.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('Date,Reference,Debit,Credit,Currency\n2026-01-10,QA-1,,250,' + currency),
+    });
+  await upload('USD');
+  await button('Preview statement').click();
+  const download = page.waitForEvent('download');
+  await button('Download rejected rows').click();
+  assert.equal((await download).suggestedFilename(), 'rejected-statement-rows.csv');
+  assert.equal(await button('Import statement').count(), 0);
+  await upload('NGN');
+  await button('Toggle theme').click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button('Preview statement').focus();
+  await page.keyboard.press('Enter');
+  await button('Import statement').click();
+  await page.getByText('2026-01-01 – 2026-01-31', { exact: true }).waitFor();
+  step = 'manual bank reconciliation';
+  const fitsMobile = () => page.locator('.accounting-page').evaluate(el => el.scrollWidth <= el.clientWidth + 1);
+  assert.ok(await fitsMobile(), 'Statement list should fit a mobile screen');
+  await button('Review').click();
+  await button('Confirm match').click();
+  await button('Sign off reconciliation').waitFor();
+  assert.ok(await fitsMobile(), 'Review should fit a mobile screen');
+  await button('Sign off reconciliation').click();
+  await page.getByText(/Signed off by/).waitFor();
+  await page.reload();
+  await button('Review').click();
+  await page.getByText(/Signed off by/).waitFor();
+  await page.setViewportSize({ width: 1366, height: 900 });
+
+  step = 'XLSX mapping and overlap warning';
+  await button('All statements').click();
+  await button('Import file').click();
+  await page.getByLabel('File format').selectOption('xlsx');
+  await page.getByLabel('Account sheet').selectOption('savings');
+  await page.getByLabel('Use date from').selectOption('transaction');
+  await page.getByText('Save mapping for this workspace', { exact: true }).click();
+  await page.getByLabel('Preset name').fill('Monthly savings');
+  await button('Save preset').click();
+  await page.getByText('Workspace preset saved.').waitFor();
+  await page.reload();
+  await button('Import file').click();
+  await page.getByLabel('Workspace preset').selectOption({ label: 'Monthly savings · XLSX' });
+  assert.equal(await page.getByLabel('Account sheet').inputValue(), 'savings');
+  assert.equal(await page.getByLabel('Use date from').inputValue(), 'transaction');
+  await page.getByLabel('XLSX workbook').setInputFiles({
+    name: 'check.xlsx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    buffer: walletWorkbook({ savings: true, balance: '--' }),
+  });
+  await button('Preview statement').click();
+  const issues = page.waitForEvent('download');
+  await button('Download balance issues').click();
+  assert.equal((await issues).suggestedFilename(), 'statement-balance-issues.csv');
+  assert.equal(await button('Import statement').count(), 0);
+  const chooseWorkbook = () =>
+    page.getByLabel('XLSX workbook').setInputFiles({
+      name: 'example.xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: walletWorkbook({ savings: true }),
+    });
+  await chooseWorkbook();
+  await button('Preview statement').click();
+  await page.getByText('000000000000000000000001', { exact: true }).waitFor();
+  await button('Import statement').click();
+  await page.getByText('2026-12-01 – 2026-12-31', { exact: true }).waitFor();
+  await button('Import file').click();
+  await page.getByLabel('Workspace preset').selectOption({ label: 'Monthly savings · XLSX' });
+  await chooseWorkbook();
+  await button('Preview statement').click();
+  await button('View existing statement').waitFor();
+  assert.equal(await button('Import statement').count(), 0);
+
   step = 'two separate portal accounts';
   const other = await request(context, 'customers', { companyName: 'Sample Beta', currency: 'NGN' });
   for (const account of [customer, other.customer]) {
@@ -229,7 +328,7 @@ try {
   const { temporaryPassword } = await request(context, 'members/invite', { email, name: 'Example Staff', roleId: roles.find(r => r.key === 'member').id });
   const staff = await browser.newContext({ baseURL });
   await request(staff, 'auth/login', { email, password: temporaryPassword });
-  for (const path of ['backups', 'system/health']) assert.equal((await staff.request.get('/api/v1/' + path)).status(), 403);
+  for (const path of ['backups', 'system/health', 'accounting/statements']) assert.equal((await staff.request.get('/api/v1/' + path)).status(), 403);
   assert.equal((await staff.request.post('/api/v1/backups/run', { data: { retryLastRunAt: new Date().toISOString() } })).status(), 403);
   const staffPage = await staff.newPage();
   await staffPage.goto('/settings/backup');

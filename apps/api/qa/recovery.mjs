@@ -1,5 +1,6 @@
 // Standalone disposable drill. Never use runtime DATABASE_URL, secrets, queues or email transports.
 import assert from 'node:assert/strict';
+import { walletWorkbook } from './statement-fixture.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -9,9 +10,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { gunzipSync } from 'node:zlib';
-import { accountingJournals, createDb, customers, files, invoices, runMigrations } from '@crm-studio/db';
+import { accountingJournals, createDb, customers, files, invoices, payments, runMigrations } from '@crm-studio/db';
 import { loadEnv } from '../dist/config/env.js';
 import { decryptSecret } from '../dist/lib/crypto.js';
+import { BankStatementService } from '../dist/services/bank-statements.js';
+import { DrizzlePaymentRepository } from '../dist/services/payment-repo.js';
 import { AccountingService } from '../dist/services/accounting-service.js';
 import { DrizzleAccountingStore } from '../dist/services/accounting-store.js';
 import { DrizzlePmStore } from '../dist/services/pm-store.js';
@@ -193,20 +196,88 @@ try {
   assert.equal((await crm.getCustomerById(workspaceId, first.customer.id)).companyName, first.customer.companyName);
   assert.equal((await sales.list(workspaceId, { id: reviewId }))[0].customerId, customer.id);
   assert.equal(await crm.salesEntry(workspaceId, 'merge:' + customer.id), undefined);
-  await db.insert(invoices).values({
-    workspaceId,
-    customerId: customer.id,
-    invoiceNumber: 'QA-1',
-    publicToken: randomUUID(),
-    status: 'sent',
-    currency: 'NGN',
-    issueDate: '2026-01-01',
-    dueDate: '2026-02-01',
-    totalMinor: 25000,
-    balanceDueMinor: 25000,
-  });
+  const [invoice] = await db
+    .insert(invoices)
+    .values({
+      workspaceId,
+      customerId: customer.id,
+      invoiceNumber: 'QA-1',
+      publicToken: randomUUID(),
+      status: 'sent',
+      currency: 'NGN',
+      issueDate: '2026-01-01',
+      dueDate: '2026-02-01',
+      totalMinor: 25000,
+      balanceDueMinor: 25000,
+    })
+    .returning();
   const accounting = new AccountingService(new DrizzleAccountingStore(db));
   assert.equal((await accounting.processEvents({ id: workspaceId, defaultCurrency: 'NGN' })).posted, 1);
+  const workspace = { id: workspaceId, defaultCurrency: 'NGN' };
+  const statements = new BankStatementService(new DrizzleAccountingStore(db));
+  const { accounts } = await accounting.chart(workspace, '2026-01-31');
+  const bank = accounts.find(a => a.systemKey === 'bank');
+  const input = {
+    accountId: bank.id,
+    currency: 'NGN',
+    from: '2026-01-01',
+    to: '2026-01-31',
+    opening: '0',
+    closing: '250',
+    delimiter: ',',
+    dateFormat: 'YYYY-MM-DD',
+    columns: { date: 'Date', reference: 'Reference', debit: 'Debit', credit: 'Credit', currency: 'Currency' },
+    csv: 'Date,Reference,Debit,Credit,Currency\n2026-01-10,QA-1,,250,NGN',
+  };
+  const preview = await statements.preview(workspaceId, input);
+  const commit = () => statements.commit(workspaceId, session.user.id, { ...input, fingerprint: preview.fingerprint });
+  const [batch, retry] = await Promise.all([commit(), commit()]);
+  assert.equal(batch.id, retry.id);
+  assert.equal((await statements.list(workspaceId, 1)).length, 1);
+  assert.equal((await statements.detail(workspaceId, batch.id)).ledger.length, 0);
+  const [pending] = await db
+    .insert(payments)
+    .values({
+      workspaceId,
+      invoiceId: invoice.id,
+      customerId: customer.id,
+      status: 'pending',
+      provider: 'manual',
+      method: 'bank_transfer',
+      currency: 'NGN',
+      amountMinor: 25000,
+      paymentDate: '2026-01-10',
+      reference: 'QA-1',
+    })
+    .returning();
+  const repo = new DrizzlePaymentRepository(db);
+  await repo.applyPaymentMutation(workspaceId, await repo.getPayment(workspaceId, pending.id), { status: 'succeeded' });
+  assert.equal((await accounting.processEvents(workspace)).posted, 1);
+  const review = await statements.detail(workspaceId, batch.id);
+  const match = () =>
+    statements.review(workspaceId, session.user.id, batch.id, {
+      version: 1,
+      action: { kind: 'match', lineId: batch.lines[0].id, ledgerId: review.ledger[0].id, amountMinor: 25000 },
+    });
+  const decisions = await Promise.allSettled([match(), match()]);
+  assert.equal(decisions.filter(d => d.status === 'fulfilled').length, 1);
+  assert.equal(decisions.find(d => d.status === 'rejected').reason.status, 409);
+  const signed = await statements.review(workspaceId, session.user.id, batch.id, { version: 2, action: { kind: 'sign' } });
+  assert.equal(signed.differenceMinor, 0);
+  assert.equal(signed.statement.status, 'signed');
+  const trial = await accounting.report(workspace, 'trial_balance', input.from, input.to);
+  assert.equal(trial.rows.find(r => r.accountId === bank.id).debitMinor, 25000);
+  assert.equal(trial.rows.at(-1).debitMinor, trial.rows.at(-1).creditMinor);
+  const mapping = { format: 'xlsx', sheet: 'wallet', dateBasis: 'value' };
+  const preset = { name: 'Wallet fixture', mapping };
+  const savedPresets = await statements.changePreset(workspaceId, preset);
+  const workbook = { accountId: bank.id, currency: 'NGN', ...mapping, xlsx: walletWorkbook({ savings: true }).toString('base64') };
+  const checked = await statements.preview(workspaceId, workbook);
+  const wallet = await statements.commit(workspaceId, session.user.id, { ...workbook, fingerprint: checked.fingerprint });
+  assert.equal(wallet.source, 'wallet-value');
+  const overlap = await statements.preview(workspaceId, { ...workbook, sheet: 'savings' });
+  assert.equal(overlap.overlap.id, wallet.id);
+  assert.equal(overlap.overlap.repeat, false);
   const settings = {
     enabled: false,
     destination: 'local',
@@ -259,8 +330,18 @@ try {
     assert.equal((await restoredSales.list(workspaceId, { customerId: first.customer.id }))[0].id, activityId);
     assert.equal((await restoredCrm.salesEntry(workspaceId, 'target:drill')).target.amountMinor, 50000);
     assert.ok((await restoredCrm.getPipelineBootstrap(workspaceId)).pipelines.some(p => p.id === pipelineId));
+    const restoredStatements = new BankStatementService(new DrizzleAccountingStore(db));
+    assert.deepEqual(await restoredStatements.presets(workspaceId), savedPresets);
+    const [restoredWallet, restoredBatch] = await restoredStatements.list(workspaceId, 1);
+    assert.equal(restoredWallet.source, 'wallet-value');
+    assert.equal(restoredWallet.id, wallet.id);
+    assert.equal(restoredBatch.fingerprint, batch.fingerprint);
     const journals = await db.select().from(accountingJournals);
-    assert.equal(journals.length, 1);
+    const recovered = await new BankStatementService(new DrizzleAccountingStore(db)).detail(workspaceId, batch.id);
+    assert.equal(recovered.statement.status, 'signed');
+    assert.deepEqual(recovered.history, signed.history);
+    assert.equal(recovered.differenceMinor, 0);
+    assert.equal(journals.length, 2);
     for (const field of ['debitMinor', 'creditMinor'])
       assert.equal(
         journals[0].lines.reduce((sum, line) => sum + line[field], 0),
@@ -270,6 +351,12 @@ try {
   await verify(portable);
   await portable.backup.restoreArchive(Buffer.from(JSON.stringify(legacyArchive)), { targetWorkspaceId: workspaceId, migrationPassphrase });
   await verify(portable);
+  delete legacyArchive.tables.accounting_settings[0].statementPresets;
+  delete legacyArchive.tables.bank_statements;
+  legacyArchive.manifest.checksumSha256 = digest(JSON.stringify({ tables: legacyArchive.tables, files: legacyArchive.files }));
+  await portable.backup.restoreArchive(Buffer.from(JSON.stringify(legacyArchive)), { targetWorkspaceId: workspaceId, migrationPassphrase });
+  assert.deepEqual(await new BankStatementService(new DrizzleAccountingStore(portable.db)).list(workspaceId, 1), []);
+  assert.deepEqual(await new BankStatementService(new DrizzleAccountingStore(portable.db)).presets(workspaceId), []);
   pg('pg_dump', '-U', 'postgres', '-Fc', '-f', '/tmp/drill.dump', 'source');
   pg('pg_restore', '-l', '/tmp/drill.dump');
   pg('pg_restore', '-U', 'postgres', '--single-transaction', '-d', 'dump', '/tmp/drill.dump');

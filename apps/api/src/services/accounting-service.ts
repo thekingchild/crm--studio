@@ -84,7 +84,7 @@ function totals(lines: readonly AccountingLineDto[]) {
 
 function initialize(state: AccountingState, workspaceId: string, currency: string) {
   if (state.settings) return state.settings;
-  state.settings = { workspaceId, currency, closedThrough: null };
+  state.settings = { workspaceId, currency, closedThrough: null, statementPresets: [] };
   const ids = new Map<string, string>();
   const groups = new Set(starterChart.map(row => row[3]));
   for (const [number, name, accountClass, parent, systemKey] of starterChart) {
@@ -538,7 +538,7 @@ export class AccountingService {
             throw new AccountingPeriodPendingError();
           }
           state.settings = { ...existing, closedThrough: through };
-          return state.settings;
+          return { workspaceId: workspace.id, currency: existing.currency, closedThrough: through };
         },
         'configuration',
       );
@@ -718,66 +718,70 @@ export class AccountingService {
         throw error;
       }
     }
-    const voucher = filters.voucher?.toLowerCase();
-    let openingMinor = 0;
-    let debitMinor = 0;
-    let creditMinor = 0;
-    let filteredDebitMinor = 0;
-    let filteredCreditMinor = 0;
-    let totalRows = 0;
-    const rows: AccountingLedgerRow[] = [];
-    for (const journal of postedJournals(state, filters.to)) {
-      for (const [index, line] of journal.lines.entries()) {
-        if (!accounts.has(line.accountId)) continue;
-        if (journal.postingDate < filters.from) {
-          openingMinor = add(openingMinor, line.debitMinor - line.creditMinor);
-          continue;
-        }
-        debitMinor = add(debitMinor, line.debitMinor);
-        creditMinor = add(creditMinor, line.creditMinor);
-        if ((voucher && !journal.voucher.toLowerCase().includes(voucher)) || (filters.sourceType && journal.sourceType !== filters.sourceType)) continue;
-        filteredDebitMinor = add(filteredDebitMinor, line.debitMinor);
-        filteredCreditMinor = add(filteredCreditMinor, line.creditMinor);
-        totalRows++;
-        if (allRows && totalRows > LEDGER_EXPORT_LIMIT) {
-          throw new AccountingError(409, 'Select an account or reduce the date range to export up to 10,000 ledger lines.');
-        }
-        if (!allRows && (totalRows <= (filters.page - 1) * LEDGER_PAGE_SIZE || rows.length >= LEDGER_PAGE_SIZE)) continue;
-        const account = state.accounts.get(line.accountId);
-        rows.push({
-          ...line,
-          id: `${journal.id}:${index}`,
-          journalId: journal.id,
-          postingDate: journal.postingDate,
-          accountNumber: account?.number ?? '',
-          accountName: account?.name ?? '',
-          balanceMinor: add(openingMinor, debitMinor - creditMinor),
-          voucher: journal.voucher,
-          sourceType: journal.sourceType,
-          sourceId: journal.sourceId,
-          memo: journal.memo,
-          offsetAccounts: [
-            ...new Set(
-              journal.lines
-                .filter(other => Boolean(other.debitMinor) !== Boolean(line.debitMinor))
-                .map(other => state.accounts.get(other.accountId)?.number ?? ''),
-            ),
-          ],
-        });
-      }
-    }
-    return {
-      currency: state.settings!.currency,
-      openingMinor,
-      debitMinor,
-      creditMinor,
-      closingMinor: add(openingMinor, debitMinor - creditMinor),
-      filteredDebitMinor,
-      filteredCreditMinor,
-      totalRows,
-      page: filters.page,
-      pageSize: LEDGER_PAGE_SIZE,
-      rows,
-    };
+    return memoryLedger(state, accounts, filters, allRows);
   }
+}
+
+export function memoryLedger(state: AccountingState, accounts: Set<string>, filters: AccountingLedgerFilter, allRows: boolean): AccountingLedgerDto {
+  const voucher = filters.voucher?.toLowerCase();
+  let openingMinor = 0;
+  let debitMinor = 0;
+  let creditMinor = 0;
+  let filteredDebitMinor = 0;
+  let filteredCreditMinor = 0;
+  let totalRows = 0;
+  const rows: AccountingLedgerRow[] = [];
+  for (const journal of postedJournals(state, filters.to)) {
+    for (const [index, line] of journal.lines.entries()) {
+      if (!accounts.has(line.accountId)) continue;
+      if (journal.postingDate < filters.from) {
+        openingMinor = add(openingMinor, line.debitMinor - line.creditMinor);
+        continue;
+      }
+      debitMinor = add(debitMinor, line.debitMinor);
+      creditMinor = add(creditMinor, line.creditMinor);
+      if ((voucher && !journal.voucher.toLowerCase().includes(voucher)) || (filters.sourceType && journal.sourceType !== filters.sourceType)) continue;
+      filteredDebitMinor = add(filteredDebitMinor, line.debitMinor);
+      filteredCreditMinor = add(filteredCreditMinor, line.creditMinor);
+      totalRows++;
+      if (allRows && totalRows > LEDGER_EXPORT_LIMIT) {
+        throw new AccountingError(409, 'Select an account or reduce the date range to export up to 10,000 ledger lines.');
+      }
+      if (!allRows && (totalRows <= (filters.page - 1) * LEDGER_PAGE_SIZE || rows.length >= LEDGER_PAGE_SIZE)) continue;
+      const account = state.accounts.get(line.accountId);
+      rows.push({
+        ...line,
+        id: `${journal.id}:${index}`,
+        journalId: journal.id,
+        postingDate: journal.postingDate,
+        accountNumber: account?.number ?? '',
+        accountName: account?.name ?? '',
+        balanceMinor: add(openingMinor, debitMinor - creditMinor),
+        voucher: journal.voucher,
+        sourceType: journal.sourceType,
+        sourceId: journal.sourceId,
+        memo: journal.memo,
+        offsetAccounts: [
+          ...new Set(
+            journal.lines
+              .filter(other => Boolean(other.debitMinor) !== Boolean(line.debitMinor))
+              .map(other => state.accounts.get(other.accountId)?.number ?? ''),
+          ),
+        ],
+      });
+    }
+  }
+  return {
+    currency: state.settings!.currency,
+    openingMinor,
+    debitMinor,
+    creditMinor,
+    closingMinor: add(openingMinor, debitMinor - creditMinor),
+    filteredDebitMinor,
+    filteredCreditMinor,
+    totalRows,
+    page: filters.page,
+    pageSize: LEDGER_PAGE_SIZE,
+    rows,
+  };
 }

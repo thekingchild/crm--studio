@@ -3,6 +3,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import {
   activityLogs,
   accountingAccounts,
+  bankStatements,
   accountingEvents,
   accountingJournals,
   accountingSettings,
@@ -217,6 +218,7 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'expense_categories', table: expenseCategories, scope: 'workspace_id' },
   { name: 'accounting_settings', table: accountingSettings, scope: 'workspace_id' },
   { name: 'accounting_accounts', table: accountingAccounts, scope: 'workspace_id' },
+  { name: 'bank_statements', table: bankStatements, scope: 'workspace_id' },
   { name: 'accounting_journals', table: accountingJournals, scope: 'workspace_id' },
   { name: 'accounting_events', table: accountingEvents, scope: 'workspace_id' },
   { name: 'document_numbering_configs', table: documentNumberingConfigs, scope: 'workspace_id' },

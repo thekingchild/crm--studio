@@ -204,6 +204,20 @@
       "when": 1797061363588,
       "tag": "0028_skinny_lord_hawal",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797063377311,
+      "tag": "0029_ambiguous_ser_duncan",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1797065124402,
+      "tag": "0030_powerful_doomsday",
+      "breakpoints": true
     }
   ]
 }

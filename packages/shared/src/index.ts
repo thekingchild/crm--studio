@@ -18,3 +18,4 @@ export * from './pm.js';
 export * from './report-ledgers.js';
 export * from './sla.js';
 export * from './sales.js';
+export * from './bank-statements.js';

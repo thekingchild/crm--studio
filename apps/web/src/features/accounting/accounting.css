@@ -119,3 +119,42 @@
 .accounting-report-account {
   max-width: none;
 }
+
+.accounting-page > *,
+.statement-fields,
+.statement-fields .field {
+  min-width: 0;
+}
+.statement-fields {
+  display: grid;
+  gap: 16px;
+  justify-items: start;
+  border: 0;
+  padding: 0;
+}
+.statement-fields summary {
+  cursor: pointer;
+  color: var(--accent);
+  margin-bottom: 8px;
+}
+.statement-fields > *,
+.statement-fields input {
+  max-width: 100%;
+}
+.statement-preview {
+  overflow: auto;
+  max-height: 340px;
+}
+.statement-review {
+  overflow-wrap: anywhere;
+}
+.statement-review .field,
+.statement-review .statement-fields,
+.statement-review select {
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+}
+.statement-review .accounting-filters .field {
+  width: auto;
+}

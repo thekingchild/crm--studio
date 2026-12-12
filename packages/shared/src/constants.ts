@@ -76,6 +76,7 @@ export const PERMISSIONS = [
   'accounting:accounts',
   'accounting:draft',
   'accounting:post',
+  'accounting:reconcile',
   'api_keys:manage',
   'webhooks:manage',
   'migrations:run',
@@ -95,6 +96,13 @@ export const PERMISSION_CATALOG: PermissionCatalogEntry[] = [
   { key: 'accounting:accounts', group: 'Accounting', label: 'Manage Accounts', description: 'Create, edit and archive accounts', risk: 'elevated' },
   { key: 'accounting:draft', group: 'Accounting', label: 'Draft Journals', description: 'Prepare balanced draft journal entries' },
   { key: 'accounting:post', group: 'Accounting', label: 'Post Journals', description: 'Post and reverse journals and manage period locks', risk: 'elevated' },
+  {
+    key: 'accounting:reconcile',
+    group: 'Accounting',
+    label: 'Reconcile Bank Statements',
+    description: 'Import, review and sign off bank statements',
+    risk: 'elevated',
+  },
 
   // Workspace & Administration
   {
@@ -319,6 +327,7 @@ export const CUSTOM_ROLE_PRESETS: Array<{ name: string; description: string; per
       'accounting:accounts',
       'accounting:draft',
       'accounting:post',
+      'accounting:reconcile',
     ],
   },
   {

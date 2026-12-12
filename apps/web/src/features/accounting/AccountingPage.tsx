@@ -14,6 +14,7 @@ import {
 } from '@crm-studio/shared';
 import { apiFetch } from '../../lib/api.js';
 import { useToast } from '../../components/ui.js';
+import { BankStatements } from './BankStatements.js';
 import './accounting.css';
 
 type Chart = { accounts: AccountingAccountDto[]; currency: string; closedThrough: string | null };
@@ -882,6 +883,7 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
             ['ledger', 'General Ledger'],
             ['journals', 'Journals'],
             ['reports', 'Financial Reports'],
+            ...(can('accounting:reconcile') ? [['statements', 'Bank reconciliation'] as const] : []),
           ] as const
         ).map(([id, label]) => (
           <button
@@ -918,6 +920,12 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
           {tab === 'ledger' && <Ledger chart={chart.data} params={params} go={go} can={can} />}
           {tab === 'journals' && <Journals chart={chart.data} go={go} canDraft={can('accounting:draft')} />}
           {tab === 'reports' && <FinancialReports chart={chart.data} params={params} go={go} />}
+          {tab === 'statements' &&
+            (can('accounting:reconcile') ? (
+              <BankStatements accounts={chart.data.accounts} currency={chart.data.currency} />
+            ) : (
+              <p role="alert">You need bank reconciliation access.</p>
+            ))}
           {form && <AccountForm settings={chart.data} data={form} onClose={() => setForm(null)} />}
           {params.journal && (
             <JournalDetail

@@ -3,6 +3,9 @@ import {
   accountingEvents,
   accountingJournals,
   accountingSettings,
+  bankStatements,
+  gte,
+  ne,
   and,
   desc,
   eq,
@@ -13,7 +16,7 @@ import {
   workspaces,
   type DbClient,
 } from '@crm-studio/db';
-import type { AccountingLedgerDto, AccountingLedgerFilter, AccountingLedgerRow } from '@crm-studio/shared';
+import type { AccountingLedgerDto, AccountingLedgerFilter, AccountingLedgerRow, StatementSummary } from '@crm-studio/shared';
 
 export type AccountRecord = typeof accountingAccounts.$inferSelect;
 export type AccountingEvent = typeof accountingEvents.$inferSelect;
@@ -24,13 +27,18 @@ export class AccountingLedgerQueryError extends Error {}
 export const LEDGER_PAGE_SIZE = 75;
 export const LEDGER_EXPORT_LIMIT = 10_000;
 
-export type AccountingLoad = 'full' | 'configuration' | 'posting' | 'accountUsage' | { requestId: string } | { journalId: string; includeReversal?: boolean };
+export type StatementRecord = typeof bankStatements.$inferSelect;
+type StatementLoad = { statementId: string } | { statementImport: Pick<StatementSummary, 'accountId' | 'from' | 'to' | 'fingerprint' | 'sourceHash'> };
+export type AccountingLoad =
+  StatementLoad | 'full' | 'configuration' | 'posting' | 'accountUsage' | { requestId: string } | { journalId: string; includeReversal?: boolean };
 
 export interface AccountingState {
   settings: AccountingSettings | null;
   events: Map<string, AccountingEvent>;
   accounts: Map<string, AccountRecord>;
   journals: Map<string, JournalRecord>;
+  bankLedger?: AccountingLedgerDto;
+  statements: Map<string, StatementRecord>;
   accountUsage?: Map<string, boolean>;
 }
 
@@ -51,6 +59,7 @@ interface AgingBalance {
 }
 
 export interface AccountingStore {
+  statements(workspaceId: string, page: number): Promise<StatementSummary[]>;
   read(workspaceId: string, mode?: AccountingLoad): Promise<AccountingState>;
   change<T>(workspaceId: string, mutate: (state: AccountingState) => T, mode?: AccountingLoad): Promise<T>;
   queryLedger?(workspaceId: string, currency: string, accounts: Set<string>, filters: AccountingLedgerFilter, allRows: boolean): Promise<AccountingLedgerDto>;
@@ -63,7 +72,55 @@ export interface AccountingStore {
 export class DrizzleAccountingStore implements AccountingStore {
   constructor(private readonly db: DbClient) {}
 
+  statements(workspaceId: string, page: number) {
+    const { id, accountId, currency, from, to, openingMinor, closingMinor, importedBy, importedAt, source, fingerprint, sourceHash, status, version } =
+      bankStatements;
+    return this.db
+      .select({ id, accountId, currency, from, to, openingMinor, closingMinor, importedBy, importedAt, source, fingerprint, sourceHash, status, version })
+      .from(bankStatements)
+      .where(eq(bankStatements.workspaceId, workspaceId))
+      .orderBy(desc(from), desc(id))
+      .limit(50)
+      .offset((page - 1) * 50);
+  }
+
   private async load(db: Pick<DbClient, 'select' | 'execute'>, workspaceId: string, mode: AccountingLoad): Promise<AccountingState> {
+    if (typeof mode === 'object' && ('statementId' in mode || 'statementImport' in mode)) {
+      const t = bankStatements;
+      const filter =
+        'statementId' in mode
+          ? eq(t.id, mode.statementId)
+          : and(
+              eq(t.accountId, mode.statementImport.accountId),
+              or(
+                eq(t.fingerprint, mode.statementImport.fingerprint),
+                and(
+                  ne(t.status, 'void'),
+                  or(eq(t.sourceHash, mode.statementImport.sourceHash), and(lte(t.from, mode.statementImport.to), gte(t.to, mode.statementImport.from))),
+                ),
+              ),
+            );
+      const records = await db
+        .select()
+        .from(t)
+        .where(and(eq(t.workspaceId, workspaceId), filter))
+        .limit(2);
+      const state = await this.load(db, workspaceId, 'configuration');
+      state.statements = new Map(records.map(row => [row.id, row]));
+      const statement = records[0];
+      if (statement && 'statementId' in mode) {
+        // Re-read posted lines inside the same accounting lock as the review decision.
+        state.bankLedger = await this.queryLedger(
+          workspaceId,
+          statement.currency,
+          new Set([statement.accountId]),
+          { from: statement.from, to: statement.to, page: 1 },
+          true,
+          db,
+        );
+      }
+      return state;
+    }
     const pending = db
       .select()
       .from(accountingEvents)
@@ -97,6 +154,7 @@ export class DrizzleAccountingStore implements AccountingStore {
         : undefined,
     ]);
     return {
+      statements: new Map(),
       accounts: new Map(accounts.map(row => [row.id, row])),
       journals: new Map(journals.map(row => [row.id, row])),
       settings: settings[0] ?? null,
@@ -135,6 +193,15 @@ export class DrizzleAccountingStore implements AccountingStore {
           if (pending) throw new AccountingPeriodPendingError();
         }
         await tx.insert(accountingSettings).values(state.settings).onConflictDoUpdate({ target: accountingSettings.workspaceId, set: state.settings });
+      }
+      for (const row of state.statements.values()) {
+        const old = previous.statements.get(row.id);
+        if (!old) await tx.insert(bankStatements).values(row);
+        else if (old !== row)
+          await tx
+            .update(bankStatements)
+            .set({ status: row.status, version: row.version, history: row.history })
+            .where(and(eq(bankStatements.workspaceId, workspaceId), eq(bankStatements.id, row.id)));
       }
       const newAccounts = [...state.accounts.values()].filter(row => !previous.accounts.has(row.id));
       if (newAccounts.length) await tx.insert(accountingAccounts).values(newAccounts);
@@ -298,15 +365,13 @@ export class DrizzleAccountingStore implements AccountingStore {
     accounts: Set<string>,
     filters: AccountingLedgerFilter,
     allRows: boolean,
+    transaction?: Pick<DbClient, 'execute'>,
   ): Promise<AccountingLedgerDto> {
     type Totals = 'openingMinor' | 'debitMinor' | 'creditMinor' | 'filteredDebitMinor' | 'filteredCreditMinor' | 'totalRows';
     type Row = Omit<AccountingLedgerRow, 'balanceMinor'> & { balanceMinor: string };
     let result: (Record<Totals, string> & { rows: Row[] }) | undefined;
     try {
-      [result] = await this.db.transaction(
-        async tx => {
-          await tx.execute(sql`set local statement_timeout = '15s'`);
-          return tx.execute<Record<Totals, string> & { rows: Row[] }>(sql`
+      const query = sql`
           with scope as (
             select value::uuid as id from jsonb_array_elements_text(${JSON.stringify([...accounts])}::jsonb)
           ), movements as (
@@ -359,10 +424,17 @@ export class DrizzleAccountingStore implements AccountingStore {
               ) opposite
             ) offsets on true
           ), '[]'::jsonb) as rows from totals
-        `);
-        },
-        { accessMode: 'read only' },
-      );
+        `;
+      const run = (tx: Pick<DbClient, 'execute'>) => tx.execute<Record<Totals, string> & { rows: Row[] }>(query);
+      [result] = transaction
+        ? await run(transaction)
+        : await this.db.transaction(
+            async tx => {
+              await tx.execute(sql`set local statement_timeout = '15s'`);
+              return run(tx);
+            },
+            { accessMode: 'read only' },
+          );
     } catch (error) {
       const cause = error instanceof Error ? (error.cause ?? error) : error;
       if ((cause as { code?: string } | null)?.code === '57014') {
@@ -398,19 +470,33 @@ function ledgerInteger(value: string) {
 }
 
 function copyState(state: AccountingState): AccountingState {
-  return { ...state, accounts: new Map(state.accounts), journals: new Map(state.journals), events: new Map(state.events) };
+  return {
+    ...state,
+    statements: new Map(state.statements),
+    accounts: new Map(state.accounts),
+    journals: new Map(state.journals),
+    events: new Map(state.events),
+  };
 }
 
 export class MemoryAccountingStore implements AccountingStore {
   private readonly states = new Map<string, AccountingState>();
 
+  async statements(workspaceId: string, page: number) {
+    const state = await this.read(workspaceId);
+    return [...state.statements.values()]
+      .sort((a, b) => b.from.localeCompare(a.from) || b.id.localeCompare(a.id))
+      .slice((page - 1) * 50, page * 50)
+      .map(({ workspaceId: _workspaceId, lines: _lines, history: _history, ...summary }) => summary);
+  }
+
   async read(workspaceId: string): Promise<AccountingState> {
     const state = this.states.get(workspaceId);
-    return state ? copyState(state) : { accounts: new Map(), journals: new Map(), events: new Map(), settings: null };
+    return state ? copyState(state) : { statements: new Map(), accounts: new Map(), journals: new Map(), events: new Map(), settings: null };
   }
 
   async change<T>(workspaceId: string, mutate: (state: AccountingState) => T): Promise<T> {
-    const current = this.states.get(workspaceId) ?? { accounts: new Map(), journals: new Map(), events: new Map(), settings: null };
+    const current = this.states.get(workspaceId) ?? { statements: new Map(), accounts: new Map(), journals: new Map(), events: new Map(), settings: null };
     const state = copyState(current);
     const result = mutate(state);
     this.states.set(workspaceId, state);

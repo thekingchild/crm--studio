@@ -1,0 +1,2 @@
+ALTER TABLE "accounting_settings" ADD COLUMN "statement_presets" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
+ALTER TABLE "bank_statements" ADD COLUMN "source" text DEFAULT 'csv' NOT NULL;

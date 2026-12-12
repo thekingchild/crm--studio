@@ -1,5 +1,5 @@
-import { date, index, jsonb, pgTable, text, boolean, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import type { AccountingLineDto } from '@crm-studio/shared';
+import { bigint, integer, date, index, jsonb, pgTable, text, boolean, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import type { AccountingLineDto, ReviewEvent, StatementLine, StatementSummary, StatementPreset } from '@crm-studio/shared';
 import { workspaces } from './core.js';
 
 export const accountingAccounts = pgTable(
@@ -59,6 +59,7 @@ export const accountingSettings = pgTable('accounting_settings', {
     .references(() => workspaces.id, { onDelete: 'cascade' }),
   currency: text('currency').notNull(),
   closedThrough: date('closed_through'),
+  statementPresets: jsonb('statement_presets').notNull().default([]).$type<StatementPreset[]>(),
 });
 
 export const accountingEvents = pgTable(
@@ -83,5 +84,36 @@ export const accountingEvents = pgTable(
   table => [
     index('accounting_events_pending_idx').on(table.workspaceId, table.processedAt, table.createdAt),
     index('accounting_events_source_idx').on(table.workspaceId, table.sourceType, table.sourceId),
+  ],
+);
+
+export const bankStatements = pgTable(
+  'bank_statements',
+  {
+    id: uuid('id').primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accountingAccounts.id),
+    currency: text('currency').notNull(),
+    from: date('period_start').notNull(),
+    to: date('period_end').notNull(),
+    openingMinor: bigint('opening_minor', { mode: 'number' }).notNull(),
+    closingMinor: bigint('closing_minor', { mode: 'number' }).notNull(),
+    source: text('source').notNull().default('csv').$type<StatementSummary['source']>(),
+    sourceHash: text('source_hash').notNull(),
+    fingerprint: text('fingerprint').notNull(),
+    importedAt: timestamp('imported_at', { withTimezone: true, mode: 'string' }).notNull(),
+    importedBy: uuid('imported_by').notNull(),
+    status: text('status').notNull().$type<StatementSummary['status']>(),
+    version: integer('version').notNull(),
+    lines: jsonb('lines').notNull().$type<StatementLine[]>(),
+    history: jsonb('history').notNull().$type<ReviewEvent[]>(),
+  },
+  table => [
+    uniqueIndex('bank_statement_fingerprint_uidx').on(table.workspaceId, table.accountId, table.fingerprint),
+    index('bank_statement_period_idx').on(table.workspaceId, table.accountId, table.from, table.to),
   ],
 );

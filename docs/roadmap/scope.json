@@ -1,5 +1,5 @@
 {
-  "include": ["CRM01", "CRM02", "CRM03", "CRM04", "CRM05", "CRM06", "CRM07", "CRM08"],
+  "include": ["FIN01", "FIN02", "FIN03"],
   "defer": {
     "BAK04": "Revisit if owners need to manage S3 credentials without deployment access.",
     "BAK06": "Select when a dedicated hosted test bucket is available.",
@@ -7,6 +7,9 @@
   },
   "blocked": {},
   "done": {
+    "FIN01": "phase-three-checks.md · CSV staging, retry and rejection checks passed in API, Chrome and disposable PostgreSQL recovery.",
+    "FIN02": "phase-three-checks.md · Split and grouped review, stale decisions, sign-off, trial balance and signed-history recovery passed.",
+    "FIN03": "phase-three-checks.md · NGN Wallet and Savings XLSX, CSV equivalence, overlap warnings, workspace presets and recovery passed.",
     "BAK01": "phase-one-checks.md · Browser passed unavailable, configured, disconnected and failed-query cases.",
     "BAK02": "phase-one-checks.md · API retry fencing and redaction tests, failed retention and disposable PostgreSQL missing-file recovery passed.",
     "OPS01": "phase-one-checks.md · Staff-only health page, stale observations and bounded checks passed locally.",

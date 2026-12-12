@@ -2,7 +2,17 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { accountingEvents, and, isNull, workspaces, eq, type DbClient } from '@crm-studio/db';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { ACCOUNTING_REPORT_TYPES, accountingAccountSchema, accountingJournalSchema, accountingLedgerFilterSchema } from '@crm-studio/shared';
+import type { BankStatementService } from '../services/bank-statements.js';
+import {
+  statementImportSchema,
+  statementPresetSchema,
+  statementCommitSchema,
+  statementReviewSchema,
+  ACCOUNTING_REPORT_TYPES,
+  accountingAccountSchema,
+  accountingJournalSchema,
+  accountingLedgerFilterSchema,
+} from '@crm-studio/shared';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import { AccountingError, type AccountingService } from '../services/accounting-service.js';
 import { AccountingLedgerQueryError } from '../services/accounting-store.js';
@@ -19,7 +29,7 @@ function csvCell(value: string | number | null | undefined) {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
-export function createAccountingRoutes(authService: AuthService, accounting: AccountingService, platform: PlatformStore) {
+export function createAccountingRoutes(authService: AuthService, accounting: AccountingService, platform: PlatformStore, statements: BankStatementService) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('/accounting/*', createRequireAuth(authService));
 
@@ -35,6 +45,42 @@ export function createAccountingRoutes(authService: AuthService, accounting: Acc
   const accounts = requirePermission('accounting:accounts');
   const draft = requirePermission('accounting:draft');
   const post = requirePermission('accounting:post');
+
+  const reconcile = requirePermission('accounting:reconcile');
+  router.get('/accounting/statements', read, reconcile, async c => {
+    const page = z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(100000)
+      .parse(c.req.query('page') ?? 1);
+    return c.json({ statements: await statements.list(c.get('auth').workspace.id, page) });
+  });
+  router.post('/accounting/statements/preview', read, reconcile, async c => {
+    return c.json(await statements.preview(c.get('auth').workspace.id, statementImportSchema.parse(await c.req.json())));
+  });
+  router.post('/accounting/statements', read, reconcile, async c => {
+    const { workspace, user } = c.get('auth');
+    return c.json({ statement: await statements.commit(workspace.id, c.get('apiKey')?.id ?? user.id, statementCommitSchema.parse(await c.req.json())) });
+  });
+
+  router.get('/accounting/statements/presets', read, reconcile, async c => c.json({ presets: await statements.presets(c.get('auth').workspace.id) }));
+  router.post('/accounting/statements/presets', read, reconcile, async c =>
+    c.json({ presets: await statements.changePreset(c.get('auth').workspace.id, statementPresetSchema.parse(await c.req.json())) }, 201),
+  );
+  router.delete('/accounting/statements/presets/:id', read, reconcile, async c =>
+    c.json({ presets: await statements.changePreset(c.get('auth').workspace.id, uuid.parse(c.req.param('id'))) }),
+  );
+
+  router.get('/accounting/statements/:id', read, reconcile, async c => {
+    return c.json(await statements.detail(c.get('auth').workspace.id, uuid.parse(c.req.param('id'))));
+  });
+  router.post('/accounting/statements/:id/review', read, reconcile, async c => {
+    const { workspace, user } = c.get('auth');
+    return c.json(
+      await statements.review(workspace.id, c.get('apiKey')?.id ?? user.id, uuid.parse(c.req.param('id')), statementReviewSchema.parse(await c.req.json())),
+    );
+  });
 
   router.get('/accounting/accounts', read, async c => {
     const { workspace } = c.get('auth');

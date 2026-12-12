@@ -3,6 +3,7 @@ import { MemorySalesStore, DrizzleSalesStore } from './services/sales-store.js';
 import { isDeepStrictEqual } from 'node:util';
 import { createAccountingRoutes, createInternalAccountingRoutes } from './routes/accounting.js';
 import { AccountingService } from './services/accounting-service.js';
+import { BankStatementService } from './services/bank-statements.js';
 import { DrizzleAccountingStore, MemoryAccountingStore } from './services/accounting-store.js';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -448,7 +449,8 @@ export function createApp(deps: AppDependencies) {
   const onAutomationEvent = (workspaceId: string, trigger: string, payload: Record<string, unknown>) => {
     return automationService.dispatch(workspaceId, trigger, payload).then(() => undefined);
   };
-  const accountingService = new AccountingService(deps.db ? new DrizzleAccountingStore(deps.db) : new MemoryAccountingStore(), billingStore, crmStore);
+  const accountingStore = deps.db ? new DrizzleAccountingStore(deps.db) : new MemoryAccountingStore();
+  const accountingService = new AccountingService(accountingStore, billingStore, crmStore);
   const reportService = deps.reportService ?? new ReportService(billingStore, paymentService, crmStore, pmStore, engagementStore);
   const realtimeBus = deps.realtimeBus ?? new RealtimeEventBus();
   const portalService =
@@ -650,7 +652,7 @@ export function createApp(deps: AppDependencies) {
   );
   app.route('/api/v1', createAutomationRoutes(authService, automationService));
   app.route('/api/v1', createCustomCodeRoutes(authService, authStore, deps.env));
-  app.route('/api/v1', createAccountingRoutes(authService, accountingService, platformStore));
+  app.route('/api/v1', createAccountingRoutes(authService, accountingService, platformStore, new BankStatementService(accountingStore)));
   app.route('/api/v1', createReportRoutes(authService, reportService, pdfService));
   app.route('/api/v1', createDashboardRoutes(authService, dashboardService));
   app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env, platformStore));

@@ -123,6 +123,8 @@ const IDEMPOTENCY_EXCLUDED_PREFIXES = [
   '/api/v1/api-keys',
   '/api/v1/members/invite',
   '/api/v1/webhooks/endpoints',
+  // Preview must reflect current overlaps and must not persist uncommitted bank data.
+  '/api/v1/accounting/statements/preview',
 ];
 
 const IDEMPOTENCY_EXCLUDED_SUBSTRINGS = ['/portal/impersonate', '/portal/magic-link'];
