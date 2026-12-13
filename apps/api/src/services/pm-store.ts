@@ -40,6 +40,7 @@ import type {
 
 export interface PmStore {
   listTeamsForUser(workspaceId: string, userId: string): Promise<{ id: string; name: string; isMember: boolean }[]>;
+  setTeamMembers(ws: string, teamId: string, ids: string[]): Promise<boolean>;
   teamMemberIds(workspaceId: string, teamId: string): Promise<string[]>;
   getBootstrap(workspaceId: string, userId: string): Promise<WorkspaceBootstrapPayload>;
   updateWorkspace(
@@ -230,6 +231,26 @@ export class DrizzlePmStore implements PmStore {
       .leftJoin(teamMembers, and(eq(teamMembers.teamId, teams.id), eq(teamMembers.userId, userId)))
       .where(eq(teams.workspaceId, workspaceId))
       .orderBy(asc(teams.name));
+  }
+  async setTeamMembers(ws: string, teamId: string, ids: string[]) {
+    return this.db.transaction(async tx => {
+      const [team] = await tx
+        .select({ id: teams.id })
+        .from(teams)
+        .where(and(eq(teams.id, teamId), eq(teams.workspaceId, ws)))
+        .for('update');
+      if (!team) return false;
+      if (ids.length) {
+        const staff = await tx
+          .select({ id: users.id })
+          .from(users)
+          .where(and(eq(users.workspaceId, ws), eq(users.status, 'active'), inArray(users.id, ids)));
+        if (staff.length !== ids.length) return false;
+      }
+      await tx.delete(teamMembers).where(eq(teamMembers.teamId, teamId));
+      if (ids.length) await tx.insert(teamMembers).values(ids.map(userId => ({ teamId, userId })));
+      return true;
+    });
   }
   async teamMemberIds(workspaceId: string, teamId: string) {
     const rows = await this.db
@@ -1046,6 +1067,14 @@ export class MemoryPmStore implements PmStore {
       .filter(t => t.workspaceId === workspaceId)
       .map(t => ({ id: t.id, name: t.name, isMember: t.memberIds.includes(userId) }))
       .sort((a, b) => a.name.localeCompare(b.name));
+  }
+  async setTeamMembers(ws: string, teamId: string, ids: string[]) {
+    const team = this.teamsList.find(t => t.workspaceId === ws && t.id === teamId);
+    if (!team) return false;
+    const meta = await this.resolveAuthMeta?.(ws);
+    if (meta && ids.some(id => !meta.members.some(m => m.id === id && m.status === 'active'))) return false;
+    team.memberIds = [...ids];
+    return true;
   }
   async teamMemberIds(workspaceId: string, teamId: string) {
     return this.teamsList.find(t => t.workspaceId === workspaceId && t.id === teamId)?.memberIds ?? [];

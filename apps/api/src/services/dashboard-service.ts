@@ -1,3 +1,4 @@
+import { recordAccess } from '../services/record-access.js';
 import {
   computeDocumentTotals,
   convertMinorUnits,
@@ -155,7 +156,7 @@ export class DashboardService {
     const onlySection = rawSection && VALID_SECTIONS.has(rawSection as DashboardSectionKey) ? (rawSection as DashboardSectionKey) : null;
 
     const wsId = auth.workspace.id;
-    const perms = auth.user.role.permissions;
+    const perms = recordAccess(wsId) ? auth.user.role.permissions.filter(p => p === 'customers:read') : auth.user.role.permissions;
     const isOwner = auth.user.role.key === 'owner';
     const can = (p: Permission) => isOwner || hasPermission(perms, p);
     const canAny = (list: Permission[]) => isOwner || hasAnyPermission(perms, list);

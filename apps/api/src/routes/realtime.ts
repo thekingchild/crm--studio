@@ -1,3 +1,4 @@
+import { recordAccess } from '../services/record-access.js';
 import { Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
@@ -5,7 +6,7 @@ import { streamSSE } from 'hono/streaming';
 import { hasPermission } from '@crm-studio/shared';
 import { createRequireAuth, extractSessionToken, SESSION_COOKIE_NAME, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
-import { inferRealtimeChannel, type RealtimeEventBus } from '../services/realtime-bus.js';
+import { inferRealtimeChannel, type RealtimeWorkspaceEvent, type RealtimeEventBus } from '../services/realtime-bus.js';
 
 /**
  * Middleware that automatically publishes workspace-scoped real-time SSE invalidation events
@@ -21,7 +22,8 @@ export function createRealtimeBroadcastMiddleware(authService: AuthService, bus:
     const channel = inferRealtimeChannel(c.req.path);
     if (!channel) return;
     // A workspace-wide refresh signal must not reveal private report IDs.
-    const path = channel === 'dashboard' ? '/api/v1/dashboard' : c.req.path;
+    const accessChange = /^\/api\/v1\/(roles|record-access|members|teams)(\/|$)/.test(c.req.path);
+    const path = accessChange ? '/api/v1/record-access' : channel === 'dashboard' ? '/api/v1/dashboard' : c.req.path;
 
     const token = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'), c.req.header('x-api-key'));
     if (!token) return;
@@ -64,6 +66,13 @@ export function createRealtimeRoutes(authService: AuthService, bus: RealtimeEven
   router.get('/events/stream', c => {
     const { workspace, user } = c.get('auth');
     const canReadTickets = user.role.key === 'owner' || hasPermission(user.role.permissions, 'tickets:read');
+    const restricted = !!recordAccess();
+    const safeEvent = (event: RealtimeWorkspaceEvent) => {
+      const accessChange = event.path === '/api/v1/record-access';
+      return accessChange || event.channel === 'crm' || restricted
+        ? { ...event, action: 'refresh', path: accessChange ? event.path : '/api/v1/' + event.channel, actorId: null }
+        : event;
+    };
     const lastEventId = c.req.header('last-event-id')?.trim() || c.req.query('lastEventId')?.trim() || '';
 
     c.header('X-Accel-Buffering', 'no');
@@ -106,7 +115,7 @@ export function createRealtimeRoutes(authService: AuthService, bus: RealtimeEven
           await stream.writeSSE({
             id: missed.id,
             event: 'update',
-            data: JSON.stringify(missed),
+            data: JSON.stringify(safeEvent(missed)),
           });
         }
       }
@@ -117,7 +126,7 @@ export function createRealtimeRoutes(authService: AuthService, bus: RealtimeEven
           .writeSSE({
             id: evt.id,
             event: 'update',
-            data: JSON.stringify(evt),
+            data: JSON.stringify(safeEvent(evt)),
           })
           .catch(cleanup);
       });

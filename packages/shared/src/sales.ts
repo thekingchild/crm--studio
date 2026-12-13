@@ -244,6 +244,7 @@ export type SalesEntry =
   | { kind: 'submission'; leadId: string; fingerprint: string };
 export type EntriesOf<K extends SalesEntry['kind']> = Extract<SalesEntry, { kind: K }>;
 export interface SalesOverview {
+  access?: import('./record-access.js').RoleAccess;
   people: { id: string; name: string; leads: boolean; customers: boolean }[];
   teams: { id: string; name: string }[];
   deals: Opportunity[];

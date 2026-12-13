@@ -6,6 +6,8 @@ import type { AuthService } from '../services/auth-service.js';
 export const SESSION_COOKIE_NAME = 'crm_studio_session';
 
 export interface AuthContextVariables {
+  // The same authenticated identity must drive record scoping and route permissions.
+  requestIdentity?: { session: AuthSessionPayload; apiKey?: AuthContextVariables['apiKey'] } | null;
   auditChange?: AuditChange;
   restoredWorkspace?: string;
   auth: AuthSessionPayload;
@@ -37,26 +39,17 @@ export function createRequireAuth(authService: AuthService) {
       return c.json({ error: 'Authentication required', code: 'UNAUTHENTICATED' }, 401);
     }
 
-    if (token.startsWith('crm_live_')) {
-      const resolved = await authService.resolveApiKeySession(token);
-      if (!resolved) {
-        return c.json({ error: 'API key invalid, expired, or revoked', code: 'API_KEY_INVALID' }, 401);
-      }
-      c.set('auth', resolved.session);
-      c.set('sessionToken', token);
-      c.set('actorType', 'api_key');
-      c.set('apiKey', resolved.apiKey);
-      await next();
-      return;
-    }
-
-    const session = await authService.resolveSession(token);
-    if (!session) {
-      return c.json({ error: 'Session expired or invalid', code: 'SESSION_INVALID' }, 401);
-    }
-    c.set('auth', session);
+    const key = token.startsWith('crm_live_');
+    const cached = c.get('requestIdentity');
+    const identity = cached !== undefined ? cached : key ? await authService.resolveApiKeySession(token) : await authService.resolveStaffRequest(token);
+    if (!identity)
+      return key
+        ? c.json({ error: 'API key invalid, expired, or revoked', code: 'API_KEY_INVALID' }, 401)
+        : c.json({ error: 'Session expired or invalid', code: 'SESSION_INVALID' }, 401);
+    c.set('auth', identity.session);
     c.set('sessionToken', token);
-    c.set('actorType', 'user');
+    c.set('actorType', key ? 'api_key' : 'user');
+    if ('apiKey' in identity) c.set('apiKey', identity.apiKey);
     await next();
   });
 }

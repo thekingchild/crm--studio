@@ -1,3 +1,4 @@
+import { recordAccess, deniedFields } from '../services/record-access.js';
 import { fxMinor } from '@crm-studio/shared';
 import { Procurement } from '../services/procurement.js';
 import { orderDecisionSchema, purchaseOrderSchema, receiptSchema, supplierInvoiceSchema, supplierSchema } from '@crm-studio/shared';
@@ -195,7 +196,7 @@ export function createCrmRoutes(
     const { items, meta } = applyListQuery(all, parseListQuery(c), {
       searchFields: r => [
         r.companyName,
-        ...aliases.filter(a => a.survivorId === r.id).flatMap(a => a.aliases),
+        ...(recordAccess() ? [] : aliases.filter(a => a.survivorId === r.id).flatMap(a => a.aliases)),
         r.code,
         r.email,
         ...(r.contactEmails ?? []),
@@ -227,7 +228,9 @@ export function createCrmRoutes(
   router.post('/customers', requirePermission('customers:write'), async c => {
     try {
       const { user, workspace } = c.get('auth');
-      const body = createCustomerSchema.parse(await c.req.json());
+      const raw = await c.req.json();
+      if (deniedFields(raw)) return c.json({ error: 'A customer field is restricted.' }, 403);
+      const body = createCustomerSchema.parse(raw);
       const customer = await crmStore.createCustomer(workspace.id, user.id, body);
       await webhookDispatcher?.emit(workspace.id, 'customer.created', {
         customerId: customer.id,
@@ -246,7 +249,9 @@ export function createCrmRoutes(
   router.patch('/customers/:id', requirePermission('customers:write'), async c => {
     try {
       const { workspace } = c.get('auth');
-      const body = updateCustomerSchema.parse(await c.req.json());
+      const raw = await c.req.json();
+      if (deniedFields(raw)) return c.json({ error: 'A customer field is restricted.' }, 403);
+      const body = updateCustomerSchema.parse(raw);
       ensure(!(await crmStore.salesEntry(workspace.id, 'merge:' + c.req.param('id'))), 'Edit the surviving customer instead');
       const customer = await crmStore.updateCustomer(workspace.id, c.req.param('id'), body);
       if (!customer) return c.json({ error: 'Customer not found' }, 404);
@@ -430,7 +435,8 @@ export function createCrmRoutes(
   // Leads & Sales Pipeline
   router.get('/leads/pipeline', requirePermission('leads:read'), async c => {
     const { workspace } = c.get('auth');
-    return c.json(await crmStore.getPipelineBootstrap(workspace.id));
+    const pipeline = await crmStore.getPipelineBootstrap(workspace.id);
+    return c.json(recordAccess() ? { ...pipeline, leads: [], forms: [] } : pipeline);
   });
 
   router.post('/lead-stages', requirePermission('leads:write'), async c => {

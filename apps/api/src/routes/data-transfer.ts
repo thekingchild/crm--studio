@@ -1,3 +1,4 @@
+import { recordAccess } from '../services/record-access.js';
 import { parse as parseCsvSync } from 'csv-parse/sync';
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -135,9 +136,13 @@ export function createDataTransferRoutes(authService: AuthService, crmStore: Crm
 
     if (entity === 'customers') {
       const rows = await crmStore.listCustomers(workspace.id);
+      const fields = recordAccess()?.rule.fields;
+      const columns = (['companyName', 'code', 'email', 'phone', 'whatsappPhone', 'website', 'currency', 'taxId', 'status', 'createdAt'] as const).filter(
+        k => !fields || !(k in fields) || fields[k as keyof typeof fields] !== 'hidden',
+      );
       csv = toCsv(
-        ['companyName', 'code', 'email', 'phone', 'whatsappPhone', 'website', 'currency', 'taxId', 'status', 'createdAt'],
-        rows.map(r => [r.companyName, r.code, r.email, r.phone, r.whatsappPhone, r.website, r.currency, r.taxId, r.status, r.createdAt]),
+        columns,
+        rows.map(row => columns.map(k => row[k])),
       );
     } else if (entity === 'leads') {
       const pipeline = await crmStore.getPipelineBootstrap(workspace.id);

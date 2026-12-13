@@ -1,3 +1,4 @@
+import { recordAccess } from '../services/record-access.js';
 import { createMiddleware } from 'hono/factory';
 import type { Redis } from 'ioredis';
 import { RateLimiterMemory, RateLimiterRedis, RateLimiterRes } from 'rate-limiter-flexible';
@@ -122,6 +123,7 @@ const IDEMPOTENCY_EXCLUDED_PREFIXES = [
   '/api/v1/portal/impersonation/',
   '/api/v1/api-keys',
   '/api/v1/security-audit/',
+  '/api/v1/record-access',
   '/api/v1/members/invite',
   '/api/v1/webhooks/endpoints',
   // Preview must reflect current overlaps and must not persist uncommitted bank data.
@@ -216,6 +218,9 @@ export function createIdempotencyMiddleware(platformStore: PlatformStore, authSe
 
     const existing = await platformStore.getIdempotencyRecord(workspaceId, scopedKey, method, reqPath);
     if (existing) {
+      // A customer or its owner can have moved to another team since this response was cached.
+      if (recordAccess())
+        return c.json({ error: 'Review the original operation before retrying with current record access.', code: 'IDEMPOTENCY_CONFLICT' }, 409);
       if (existing.requestHash !== requestHash) {
         return c.json(
           {

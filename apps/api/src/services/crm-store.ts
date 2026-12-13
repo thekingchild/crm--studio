@@ -1,3 +1,4 @@
+import { allowsOwner, deniedFields, maskCustomer, recordAccess, scopedSales } from './record-access.js';
 import { validPaymentBank } from './payment-mapping.js';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -74,6 +75,13 @@ import { expenseDecision, ExpenseWorkflowError, reminderRecipients, resetReview,
 export { ExpenseWorkflowError } from './expense-approvals.js';
 import { DrizzlePmStore, type PmStore } from './pm-store.js';
 
+function ownerCondition(ws: string) {
+  const owners = recordAccess(ws)?.customerOwners;
+  return owners ? inArray(customers.ownerId, [...owners]) : undefined;
+}
+function customerOnly(customer: CustomerDto): Customer360Payload {
+  return { customer, contacts: [], vaultItems: [], projects: [], expenses: [], activity: [] };
+}
 export interface Customer360Payload {
   customer: CustomerDto;
   contacts: ContactDto[];
@@ -576,15 +584,19 @@ export class DrizzleCrmStore implements CrmStore {
       .orderBy(customers.id)
       .for('update');
   }
-  async salesEntry(ws: string, key: string) {
+  async salesEntry(ws: string, key: string): Promise<SalesEntry | undefined> {
     const [row] = await this.db
       .select()
       .from(salesEntries)
       .where(and(eq(salesEntries.workspaceId, ws), eq(salesEntries.key, key)));
-    return row?.data;
+    return row?.data && recordAccess(ws) ? (await scopedSales(this, ws, [row.data]))[0] : row?.data;
   }
   async allSalesEntries(ws: string) {
-    return (await this.db.select({ data: salesEntries.data }).from(salesEntries).where(eq(salesEntries.workspaceId, ws))).map(r => r.data);
+    return scopedSales(
+      this,
+      ws,
+      (await this.db.select({ data: salesEntries.data }).from(salesEntries).where(eq(salesEntries.workspaceId, ws))).map(r => r.data),
+    );
   }
   async saveSalesEntry(workspaceId: string, key: string, data: SalesEntry) {
     await this.db
@@ -671,8 +683,20 @@ export class DrizzleCrmStore implements CrmStore {
   }
 
   async listCustomers(workspaceId: string): Promise<CustomerDto[]> {
+    if (recordAccess(workspaceId)) {
+      const rows = await this.db
+        .select()
+        .from(customers)
+        .where(and(eq(customers.workspaceId, workspaceId), ownerCondition(workspaceId)))
+        .orderBy(desc(customers.createdAt));
+      return rows.map(c => this.mapCustomerRow(c, 0, 0));
+    }
     const [custRows, contactRows, projRows] = await Promise.all([
-      this.db.select().from(customers).where(eq(customers.workspaceId, workspaceId)).orderBy(desc(customers.createdAt)),
+      this.db
+        .select()
+        .from(customers)
+        .where(and(eq(customers.workspaceId, workspaceId), ownerCondition(workspaceId)))
+        .orderBy(desc(customers.createdAt)),
       this.db
         .select({
           customerId: contacts.customerId,
@@ -749,8 +773,9 @@ export class DrizzleCrmStore implements CrmStore {
     for (const [k, v] of Object.entries(rawCf)) {
       if (k !== '__joinedDate') cf[k] = v;
     }
-    return {
+    return maskCustomer({
       id: c.id,
+      ownerId: c.ownerId,
       type: c.type as CustomerType,
       companyName: c.companyName,
       code: c.code,
@@ -772,10 +797,14 @@ export class DrizzleCrmStore implements CrmStore {
       contactEmails,
       contactNames,
       createdAt: c.createdAt.toISOString(),
-    };
+    });
   }
 
   async getCustomer360(workspaceId: string, customerId: string): Promise<Customer360Payload | null> {
+    if (recordAccess(workspaceId)) {
+      const customer = await this.getCustomerById(workspaceId, customerId);
+      return customer ? customerOnly(customer) : null;
+    }
     const [[custRow], contactRows, vaultRows, projRows, expRows, actRows] = await Promise.all([
       this.db
         .select()
@@ -871,6 +900,7 @@ export class DrizzleCrmStore implements CrmStore {
       .insert(customers)
       .values({
         workspaceId,
+        ownerId: actorId || null,
         type: input.type ?? 'company',
         companyName: input.companyName,
         code: input.code || makeCode(input.companyName),
@@ -905,12 +935,13 @@ export class DrizzleCrmStore implements CrmStore {
   }
 
   async updateCustomer(workspaceId: string, customerId: string, patch: Partial<CustomerDto>): Promise<CustomerDto | null> {
+    if (deniedFields(patch)) return null;
     let nextCustomFields: Record<string, unknown> | undefined;
     if (patch.customFields !== undefined) {
       const [existing] = await this.db
         .select({ customFieldsJson: customers.customFieldsJson })
         .from(customers)
-        .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
+        .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId), ownerCondition(workspaceId)))
         .limit(1);
       if (!existing) return null;
       nextCustomFields = {
@@ -930,6 +961,7 @@ export class DrizzleCrmStore implements CrmStore {
     const [c] = await this.db
       .update(customers)
       .set({
+        ...(patch.ownerId !== undefined ? { ownerId: patch.ownerId } : {}),
         ...(patch.type !== undefined ? { type: patch.type } : {}),
         ...(patch.companyName !== undefined ? { companyName: patch.companyName } : {}),
         ...(patch.code !== undefined ? { code: patch.code } : {}),
@@ -948,7 +980,7 @@ export class DrizzleCrmStore implements CrmStore {
         ...(nextCustomFields !== undefined ? { customFieldsJson: nextCustomFields } : {}),
         updatedAt: new Date(),
       })
-      .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
+      .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId), ownerCondition(workspaceId)))
       .returning();
     if (!c) return null;
     const [cRows, pRows] = await Promise.all([
@@ -967,7 +999,7 @@ export class DrizzleCrmStore implements CrmStore {
   async deleteCustomer(workspaceId: string, customerId: string): Promise<boolean> {
     const del = await this.db
       .delete(customers)
-      .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
+      .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId), ownerCondition(workspaceId)))
       .returning({ id: customers.id });
     return del.length > 0;
   }
@@ -976,7 +1008,7 @@ export class DrizzleCrmStore implements CrmStore {
     const [cust] = await this.db
       .select({ id: customers.id })
       .from(customers)
-      .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
+      .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId), ownerCondition(workspaceId)))
       .limit(1);
     if (!cust) return null;
 
@@ -1212,7 +1244,7 @@ export class DrizzleCrmStore implements CrmStore {
     const [cust] = await this.db
       .select({ id: customers.id })
       .from(customers)
-      .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
+      .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId), ownerCondition(workspaceId)))
       .limit(1);
     if (!cust) return null;
 
@@ -2484,11 +2516,19 @@ export class DrizzleCrmStore implements CrmStore {
   }
 
   async getCustomerById(workspaceId: string, customerId: string): Promise<CustomerDto | null> {
+    if (recordAccess(workspaceId)) {
+      const [row] = await this.db
+        .select()
+        .from(customers)
+        .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId), ownerCondition(workspaceId)))
+        .limit(1);
+      return row ? this.mapCustomerRow(row, 0, 0) : null;
+    }
     const [[c], contactRows] = await Promise.all([
       this.db
         .select()
         .from(customers)
-        .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId)))
+        .where(and(eq(customers.id, customerId), eq(customers.workspaceId, workspaceId), ownerCondition(workspaceId)))
         .limit(1),
       this.db
         .select({ email: contacts.email, firstName: contacts.firstName, lastName: contacts.lastName })
@@ -2694,11 +2734,12 @@ export class MemoryCrmStore implements CrmStore {
     return run;
   }
   async lockCustomers(_ws: string, _ids: string[]) {}
-  async salesEntry(ws: string, key: string) {
-    return structuredClone(this.salesData.get(ws + ':' + key));
+  async salesEntry(ws: string, key: string): Promise<SalesEntry | undefined> {
+    const row = structuredClone(this.salesData.get(ws + ':' + key));
+    return row && recordAccess(ws) ? (await scopedSales(this, ws, [row]))[0] : row;
   }
   async allSalesEntries(ws: string) {
-    return structuredClone([...this.salesData].filter(([key]) => key.startsWith(ws + ':')).map(([, data]) => data));
+    return scopedSales(this, ws, structuredClone([...this.salesData].filter(([key]) => key.startsWith(ws + ':')).map(([, data]) => data)));
   }
   async saveSalesEntry(ws: string, key: string, data: SalesEntry) {
     this.salesData.set(ws + ':' + key, structuredClone(data));
@@ -2760,20 +2801,21 @@ export class MemoryCrmStore implements CrmStore {
   }
 
   async listCustomers(workspaceId: string) {
-    const boot = await this.pmStore.getBootstrap(workspaceId, '');
+    const boot = recordAccess(workspaceId) ? null : await this.pmStore.getBootstrap(workspaceId, '');
     return this.custs
-      .filter(c => c.workspaceId === workspaceId)
+      .filter(c => c.workspaceId === workspaceId && allowsOwner(recordAccess(workspaceId)?.customerOwners, c.ownerId))
       .map(({ workspaceId: _w, ...c }) => {
+        if (!boot) return maskCustomer(c);
         const cts = this.contactsList.filter(ct => ct.workspaceId === workspaceId && ct.customerId === c.id);
         const contactEmails = Array.from(new Set(cts.map(ct => (ct.email || '').trim().toLowerCase()).filter(Boolean)));
         const contactNames = Array.from(new Set(cts.map(ct => `${ct.firstName || ''} ${ct.lastName || ''}`.trim()).filter(Boolean)));
-        return {
+        return maskCustomer({
           ...c,
           contactCount: cts.length,
           projectCount: boot.projects.filter(p => p.customerId === c.id).length,
           contactEmails,
           contactNames,
-        };
+        });
       });
   }
 
@@ -2799,6 +2841,7 @@ export class MemoryCrmStore implements CrmStore {
     const list = await this.listCustomers(workspaceId);
     const customer = list.find(c => c.id === customerId);
     if (!customer) return null;
+    if (recordAccess(workspaceId)) return customerOnly(customer);
     const boot = await this.pmStore.getBootstrap(workspaceId, '');
     return {
       customer,
@@ -2822,6 +2865,7 @@ export class MemoryCrmStore implements CrmStore {
     const c = {
       id: randomUUID(),
       workspaceId,
+      ownerId: _actorId || null,
       type: input.type ?? ('company' as CustomerType),
       companyName: input.companyName,
       code: input.code || makeCode(input.companyName),
@@ -2844,20 +2888,22 @@ export class MemoryCrmStore implements CrmStore {
     };
     this.custs.unshift(c);
     const { workspaceId: _w, ...dto } = c;
-    return dto;
+    return maskCustomer(dto);
   }
 
   async updateCustomer(workspaceId: string, customerId: string, patch: Partial<CustomerDto>) {
     const c = this.custs.find(x => x.id === customerId && x.workspaceId === workspaceId);
-    if (!c) return null;
+    if (!c || deniedFields(patch) || !allowsOwner(recordAccess(workspaceId)?.customerOwners, c.ownerId)) return null;
     Object.assign(c, patch);
     const { workspaceId: _w, ...dto } = c;
-    return dto;
+    return maskCustomer(dto);
   }
 
   async deleteCustomer(workspaceId: string, customerId: string) {
     const before = this.custs.length;
-    this.custs = this.custs.filter(c => !(c.id === customerId && c.workspaceId === workspaceId));
+    this.custs = this.custs.filter(
+      c => !(c.id === customerId && c.workspaceId === workspaceId && allowsOwner(recordAccess(workspaceId)?.customerOwners, c.ownerId)),
+    );
     return this.custs.length < before;
   }
 
@@ -3706,12 +3752,12 @@ export class MemoryCrmStore implements CrmStore {
 
   async getCustomerById(workspaceId: string, customerId: string): Promise<CustomerDto | null> {
     const found = this.custs.find(c => c.id === customerId && c.workspaceId === workspaceId);
-    if (!found) return null;
+    if (!found || !allowsOwner(recordAccess(workspaceId)?.customerOwners, found.ownerId)) return null;
     const { workspaceId: _w, ...dto } = found;
     const cts = this.contactsList.filter(ct => ct.workspaceId === workspaceId && ct.customerId === customerId);
     const contactEmails = Array.from(new Set(cts.map(ct => (ct.email || '').trim().toLowerCase()).filter(Boolean)));
     const contactNames = Array.from(new Set(cts.map(ct => `${ct.firstName || ''} ${ct.lastName || ''}`.trim()).filter(Boolean)));
-    return { ...dto, contactCount: cts.length, contactEmails, contactNames };
+    return maskCustomer({ ...dto, contactCount: cts.length, contactEmails, contactNames });
   }
 
   async markTimeEntriesBilled(workspaceId: string, entryIds: string[], invoiceId: string): Promise<TimeEntryDto[]> {

@@ -16,6 +16,8 @@ const CHANNEL_QUERY_PREFIXES: Record<RealtimeUpdateEvent['channel'], ReadonlyArr
   dashboard: [queryKeys.reports.all],
   pm: [queryKeys.workspace.bootstrap, queryKeys.workspace.taskComments(), queryKeys.notifications.all],
   crm: [
+    ['sales'],
+    ['global-search'],
     queryKeys.crm.customers,
     queryKeys.crm.customer360(),
     queryKeys.crm.leadsPipeline,
@@ -50,11 +52,16 @@ export function useRealtimeSync(enabled: boolean): { connected: boolean; lastEve
     let hasConnectedOnce = false;
     const es = new EventSource('/api/v1/events/stream', { withCredentials: true });
 
+    const refreshAccess = () => {
+      void qc.invalidateQueries({ queryKey: ['record-access'] });
+      for (const key of ['crm-customers', 'crm-customer-360', 'crm-leads-pipeline', 'sales', 'global-search', 'dashboard'])
+        void qc.resetQueries({ queryKey: [key] });
+    };
     const onConnected = () => {
       setConnected(true);
       // On reconnect after a drop, refresh active queries so missed events are reconciled
       if (hasConnectedOnce) {
-        void qc.resetQueries({ queryKey: ['dashboard'] });
+        refreshAccess();
         void qc.invalidateQueries({ queryKey: queryKeys.workspace.bootstrap });
         void qc.invalidateQueries({ queryKey: queryKeys.helpdesk.all });
         void qc.invalidateQueries({ queryKey: queryKeys.notifications.all });
@@ -66,6 +73,11 @@ export function useRealtimeSync(enabled: boolean): { connected: boolean; lastEve
       try {
         const evt = JSON.parse(String(e.data)) as RealtimeUpdateEvent;
         setLastEventAt(evt.timestamp);
+        if (evt.path === '/api/v1/record-access') {
+          refreshAccess();
+          void qc.invalidateQueries({ queryKey: queryKeys.workspace.bootstrap });
+          return;
+        }
         if (evt.channel === 'dashboard' || /^\/api\/v1\/(members|teams)(?:\/|$)/.test(evt.path)) {
           void qc.resetQueries({ queryKey: ['dashboard'] });
           if (evt.channel === 'dashboard') void qc.invalidateQueries({ queryKey: queryKeys.workspace.bootstrap });

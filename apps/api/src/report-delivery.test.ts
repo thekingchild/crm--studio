@@ -303,3 +303,18 @@ it('publishes the validated schedule input and staff-only download in the API sp
   expect(put.requestBody.content['application/json'].schema.properties.config.properties.format.enum).toEqual(['xlsx', 'csv', 'pdf']);
   expect(paths[saved + 'download'].get.security).toEqual([{ sessionCookie: [] }]);
 });
+
+it('rechecks CRM restrictions for scheduled recipients and previously delivered links', async () => {
+  const f = await fixture();
+  await f.save();
+  vi.setSystemTime(due);
+  await f.tick();
+  const link = f.link(f.email);
+  expect((await f.request(link, undefined, f.reader)).status).toBe(200);
+  await f.call('record-access', { revision: 0, rules: { [f.role.id]: { customers: 'own', opportunities: 'own', fields: {} } }, departments: {} }, 'PUT');
+  expect((await f.request(link, undefined, f.reader)).status).toBe(403);
+  vi.setSystemTime(new Date('2026-01-06T08:00:00Z'));
+  await f.tick();
+  expect((await f.details()).schedule.last.statuses).toMatchObject({ [f.user.id]: 'sent', [f.member.id]: 'skipped' });
+  expect(f.send.mock.calls.filter(([, mail]) => mail.to === f.email)).toHaveLength(1);
+});

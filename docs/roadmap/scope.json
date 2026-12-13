@@ -1,5 +1,5 @@
 {
-  "include": ["SEC01"],
+  "include": ["SEC02"],
   "defer": {
     "MSG03": "Deferred from Phase 4 at the user's request. Revisit when two-way WhatsApp is requested.",
     "AUT03": "Deferred from Phase 4 at the user's request. Revisit when a visual drag-and-drop workflow editor is requested.",
@@ -11,6 +11,7 @@
     "FIN04": "phase-three-checks.md · Native response imports, published examples and offline checks passed. Run check-settlement.mjs on redacted Paystack and Flutterwave sandbox captures and verify dashboard net and fee fields separately."
   },
   "done": {
+    "SEC02": "phase-five-checks.md · Verified customer and opportunity access in memory, PostgreSQL and Chromium, including field controls, team removal, exports, realtime, keys, MCP, report delivery and archive recovery.",
     "SEC01": "phase-five-checks.md · Verified redaction, isolation, signed checkpoints, tamper detection, owner retention, concurrent PostgreSQL writes and browser export.",
     "BAK04": "phase-one-checks.md · Verified encrypted workspace connections, isolation, activation races, rotation, scheduled runs, retention, legacy archives and recovery.",
     "BAK05": "phase-one-checks.md · Verified owner-only S3 setup, failed and stale drafts, keyboard and mobile activation, credential reuse and stored archive validation in Chrome.",

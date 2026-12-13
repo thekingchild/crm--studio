@@ -1,3 +1,4 @@
+import { recordAccess } from '../services/record-access.js';
 import { Hono } from 'hono';
 import { formatMoney, hasAnyPermission, hasPermission } from '@crm-studio/shared';
 import { customerSearchTokens, type CustomerEmailInfo } from '../lib/customer-search.js';
@@ -45,7 +46,7 @@ export function createSearchRoutes(deps: {
     const { user, workspace } = c.get('auth');
     const q = (c.req.query('q') ?? '').trim();
     const limit = Math.min(15, Math.max(1, Number.parseInt(c.req.query('limit') || '6', 10) || 6));
-    const perms = user.role.permissions;
+    const perms = recordAccess() ? user.role.permissions.filter(p => p === 'customers:read') : user.role.permissions;
 
     const canReadProjects = hasPermission(perms, 'projects:read');
     const canReadTasks = hasPermission(perms, 'tasks:read');

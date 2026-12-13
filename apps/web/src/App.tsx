@@ -87,6 +87,7 @@ const EstimatesPage = lazy(() => import('./features/billing/EstimatesPage.js').t
 const InvoicesPage = lazy(() => import('./features/billing/InvoicesPage.js').then(m => ({ default: m.InvoicesPage })));
 const PublicDocumentPage = lazy(() => import('./features/billing/PublicDocumentPage.js').then(m => ({ default: m.PublicDocumentPage })));
 const CustomersPage = lazy(() => import('./features/crm/CustomersPage.js').then(m => ({ default: m.CustomersPage })));
+const CrmWorkspace = lazy(() => import('./features/crm/CustomersPage.js').then(m => ({ default: m.CrmWorkspace })));
 const Customer360Page = lazy(() => import('./features/crm/CustomersPage.js').then(m => ({ default: m.Customer360Page })));
 const LeadsPage = lazy(() => import('./features/crm/LeadsPage.js').then(m => ({ default: m.LeadsPage })));
 const CampaignsPage = lazy(() => import('./features/campaigns/CampaignsPage.js').then(m => ({ default: m.CampaignsPage })));
@@ -855,7 +856,14 @@ function matchPublicRoute(
 
 function AppRouter() {
   const publicRoute = matchPublicRoute(window.location.pathname);
-  const { loading, session } = useAuth();
+  const { loading, session, logout } = useAuth();
+  const checkAccess = !!session && session.user.role.key !== 'owner' && !publicRoute;
+  const access = useQuery({
+    queryKey: ['record-access', session?.workspace.id, session?.user.id, session?.user.role.id],
+    enabled: checkAccess,
+    queryFn: () => apiFetch<{ rule: import('@crm-studio/shared').RoleAccess | null }>('/api/v1/record-access/me'),
+    gcTime: 0,
+  });
   const [theme, setTheme] = useState<ThemeMode>('light');
   const [accent, setAccent] = useState<AccentKey>('indigo');
   const [density, setDensity] = useState<UserDensity>('comfortable');
@@ -959,7 +967,7 @@ function AppRouter() {
     );
   }
 
-  if (loading) {
+  if (loading || (checkAccess && access.isPending)) {
     return (
       <div className="auth" style={{ alignItems: 'center', justifyContent: 'center' }}>
         <span className="muted">Loading {APP_NAME}…</span>
@@ -967,6 +975,24 @@ function AppRouter() {
     );
   }
 
+  if (checkAccess && access.isError)
+    return (
+      <div className="page">
+        Unable to load access settings.{' '}
+        <button className="btn btn-primary" onClick={() => void access.refetch()}>
+          Retry
+        </button>{' '}
+        <button className="btn btn-secondary" onClick={() => void logout()}>
+          Sign out
+        </button>
+      </div>
+    );
+  if (checkAccess && access.data?.rule)
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <CrmWorkspace key={JSON.stringify(access.data.rule)} rule={access.data.rule} />
+      </Suspense>
+    );
   return session ? (
     <WorkspaceShell theme={theme} accent={accent} onChangeTheme={setTheme} onChangeAccent={setAccent} onApplyAppearance={applyAppearance} />
   ) : (

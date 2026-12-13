@@ -369,6 +369,7 @@ export interface CustomerVaultItemDto {
 }
 
 export interface CustomerDto {
+  ownerId?: string | null;
   id: string;
   type: CustomerType;
   companyName: string;

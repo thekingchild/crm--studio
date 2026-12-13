@@ -27,6 +27,7 @@ export const auditResources = [
   's3',
   'security',
   'audit',
+  'record_access',
   'ledger',
   'tax',
 ] as const;
@@ -35,6 +36,7 @@ export const auditResources = [
 const values = z.object({
   permissions: z.array(z.enum(PERMISSIONS)).optional(),
   roleId: z.uuid().optional(),
+  ownerId: z.uuid().nullable().optional(),
   enabled: z.boolean().optional(),
   status: z.enum(['created', 'updated', 'deleted', 'revoked', 'restored', 'pending', 'approved', 'rejected', 'submitted', 'draft', 'reimbursed']).optional(),
   decision: z.enum(['approve', 'reject']).optional(),

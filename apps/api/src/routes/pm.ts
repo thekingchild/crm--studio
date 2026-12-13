@@ -1,3 +1,4 @@
+import { recordAccess } from '../services/record-access.js';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import {
@@ -35,6 +36,7 @@ export function createPmRoutes(authService: AuthService, pmStore: PmStore, webho
     try {
       const { user, workspace } = c.get('auth');
       const data = await pmStore.getBootstrap(workspace.id, user.id);
+      if (recordAccess()) return c.json({ ...data, projects: [], tasks: [], files: [], activity: [], notifications: [] });
       const canReadProjects = user.role.key === 'owner' || hasPermission(user.role.permissions, 'projects:read');
       const canReadTasks = user.role.key === 'owner' || hasPermission(user.role.permissions, 'tasks:read');
       return c.json({

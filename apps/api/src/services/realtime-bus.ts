@@ -175,6 +175,8 @@ export function inferRealtimeChannel(apiPath: string): RealtimeChannel | null {
   }
   if (
     apiPath.startsWith('/api/v1/customers') ||
+    apiPath.startsWith('/api/v1/record-access') ||
+    apiPath.startsWith('/api/v1/sales/') ||
     apiPath.startsWith('/api/v1/leads') ||
     apiPath.startsWith('/api/v1/expenses') ||
     apiPath.startsWith('/api/v1/time-entries') ||

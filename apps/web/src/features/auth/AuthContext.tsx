@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { hasPermission, type AuthSessionPayload, type AuthWorkspaceSummary, type Permission } from '@crm-studio/shared';
 import { ApiClientError, apiFetch } from '../../lib/api.js';
@@ -63,13 +64,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
+  const queryClient = useQueryClient();
   const logout = useCallback(async () => {
     try {
       await apiFetch('/api/v1/auth/logout', { method: 'POST' });
     } finally {
       setSession(null);
+      queryClient.clear();
     }
-  }, []);
+  }, [queryClient]);
 
   const can = useCallback(
     (permission: Permission) => {

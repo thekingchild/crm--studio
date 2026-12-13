@@ -1,3 +1,4 @@
+import { RecordAccessPanel } from '../platform/RecordAccessPanel.js';
 import { ReminderList } from '../crm/Activities.js';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { QRCodeSVG } from 'qrcode.react';
@@ -1367,6 +1368,7 @@ export function SettingsPage({
           >
             {sec === 'access' && <SecurityAccessSettingsSection />}
 
+            {sec === 'roles' && session?.user.role.key === 'owner' && <RecordAccessPanel />}
             {sec === 'roles' && <RolesSettingsSection />}
 
             {sec === 'billing' && <BillingSettingsSection />}

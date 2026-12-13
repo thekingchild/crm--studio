@@ -27,10 +27,10 @@ export function Opportunities({ leadId, customerId, defaultCurrency }: { leadId?
   const [create, setCreate] = useState(false);
   const [currency, setCurrency] = useState(defaultCurrency);
   const linkId = customerId ?? boot?.leads.find(l => l.id === leadId)?.convertedCustomerId;
-  const projects = useWorkspaceBootstrap(!!(create && linkId && can('projects:read')));
+  const projects = useWorkspaceBootstrap(!!(create && !data?.access && linkId && can('projects:read')));
   const proposals = useQuery({
     queryKey: ['sales', 'proposals', session?.user.id, linkId],
-    enabled: !!(create && linkId && can('proposals:read')),
+    enabled: !!(create && !data?.access && linkId && can('proposals:read')),
     queryFn: () => apiFetch<{ proposals: ProposalDto[] }>('/api/v1/proposals?customerId=' + linkId),
   });
   if (!boot || !data || !can('leads:read')) return null;
@@ -57,7 +57,7 @@ export function Opportunities({ leadId, customerId, defaultCurrency }: { leadId?
     <section className="sales panel">
       <div className="sales-row sales-split">
         <h3>Opportunities ({deals.length})</h3>
-        {can('leads:write') && (
+        {!data.access?.fields.valueMinor && can('leads:write') && (
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => setCreate(!create)}>
             {create ? 'Cancel' : 'New opportunity'}
           </button>
@@ -114,7 +114,7 @@ export function Opportunities({ leadId, customerId, defaultCurrency }: { leadId?
               Opportunity value
               <input className="input" name="amount" type="number" min={0} step="any" required />
             </label>
-            {linkId && can('projects:read') && (
+            {!data.access && linkId && can('projects:read') && (
               <label>
                 Project
                 <select className="input" name="project">
@@ -129,7 +129,7 @@ export function Opportunities({ leadId, customerId, defaultCurrency }: { leadId?
                 </select>
               </label>
             )}
-            {linkId && can('proposals:read') && (
+            {!data.access && linkId && can('proposals:read') && (
               <label>
                 Proposal
                 <select className="input" name="proposal">
@@ -168,7 +168,7 @@ function Deal({ deal: d, boot }: { deal: Opportunity; boot: PipelineResponse }) 
     <article className="sales sales-item" id={'deal-' + d.id}>
       <div>
         <strong>
-          {d.name} · {formatMoney(d.valueMinor, d.currency)} {d.currency}
+          {d.name} · {d.valueMinor == null ? 'Value hidden' : formatMoney(d.valueMinor, d.currency) + ' ' + d.currency}
         </strong>
         <div className="muted">
           {data?.people.find(p => p.id === d.ownerId)?.name} · {d.status} · {stages.find(s => s.id === d.stageId)?.name} ·{' '}
@@ -188,11 +188,11 @@ function Deal({ deal: d, boot }: { deal: Opportunity; boot: PipelineResponse }) 
           {d.proposalId && <a href={'/proposals?id=' + d.proposalId}>Proposal</a>}
         </div>
       </div>
-      {can('leads:write') && (
+      {!(data?.access?.fields.lossReason && d.status === 'lost') && can('leads:write') && (
         <div className="sales-row">
           <select aria-label={'Next stage for ' + d.name} className="input" value={stageId} onChange={e => setStage(e.target.value)}>
             {stages
-              .filter(s => !d.closedAt || (!s.isWon && !s.isLost))
+              .filter(s => (!data?.access?.fields.lossReason || !s.isLost) && (!d.closedAt || (!s.isWon && !s.isLost)))
               .map(s => (
                 <option value={s.id} key={s.id}>
                   {s.name}
@@ -206,7 +206,13 @@ function Deal({ deal: d, boot }: { deal: Opportunity; boot: PipelineResponse }) 
             type="button"
             className="btn btn-secondary btn-sm"
             disabled={save.isPending || (action === 'lose' && !reason.trim()) || (action === 'advance' && stageId === d.stageId)}
-            onClick={() => save.mutate({ path: 'deals/' + d.id, method: 'PATCH', body: { version: d.version, stageId, action, lossReason: reason } })}
+            onClick={() =>
+              save.mutate({
+                path: 'deals/' + d.id,
+                method: 'PATCH',
+                body: { version: d.version, stageId, action, ...(action === 'lose' ? { lossReason: reason } : {}) },
+              })
+            }
           >
             {action[0]!.toUpperCase() + action.slice(1)}
           </button>
@@ -234,6 +240,7 @@ export function Forecast({ boot, defaultCurrency }: { boot: PipelineResponse; de
     currency,
     amountMinor: 0,
   };
+  if (data.access?.fields.valueMinor === 'hidden') return <p>Forecast unavailable because opportunity values are hidden.</p>;
   const report = forecast(data.deals, boot.stages, target);
   const money = (n: number) => formatMoney(n, currency);
   const pct = (n: number | null) => (n === null ? '—' : (100 * n).toFixed(1) + '%');

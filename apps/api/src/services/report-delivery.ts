@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import cron from 'cron-parser';
-import { reportScheduleSchema, type ReportSchedule, type ReportScheduleDetails, type ReportDeliveryStatus } from '@crm-studio/shared';
+import { readRecordPolicy, reportScheduleSchema, type ReportSchedule, type ReportScheduleDetails, type ReportDeliveryStatus } from '@crm-studio/shared';
 import type { Role, User } from '@crm-studio/db';
 import { encryptSecret, decryptSecret } from '../lib/crypto.js';
 import type { AuthStore } from './auth-store.js';
@@ -48,12 +48,19 @@ export class ReportDelivery {
     private appUrl: string,
   ) {}
 
+  private async restricted(ws: string, roleId: string) {
+    const workspace = await this.auth.getWorkspaceById(ws);
+    return !workspace || Boolean(readRecordPolicy(workspace.settingsJson).rules[roleId]);
+  }
   private async eligible(report: StoredReport) {
     const { workspaceId: ws, teamId, ownerId } = report;
     const [users, roles, members] = await Promise.all([this.auth.listUsers(ws), this.auth.listRoles(ws), teamId ? this.pm.teamMemberIds(ws, teamId) : []]);
     const allowed = new Set([ownerId, ...members]);
     const byId = new Map(roles.map(r => [r.id, r]));
-    return users.filter(user => allowed.has(user.id) && permitted(ws, user, byId.get(user.roleId)));
+    const workspace = await this.auth.getWorkspaceById(ws);
+    if (!workspace) return [];
+    const { rules } = readRecordPolicy(workspace.settingsJson);
+    return users.filter(user => !rules[user.roleId] && allowed.has(user.id) && permitted(ws, user, byId.get(user.roleId)));
   }
 
   async details(report: StoredReport): Promise<ReportScheduleDetails> {
@@ -101,7 +108,8 @@ export class ReportDelivery {
     const [report] = await this.saved.list(row.workspaceId, row.reportId);
     if (!report || report.revision !== row.revision || row.config.paused) return;
     const owner = await this.auth.getUserById(report.ownerId);
-    if (owner && permitted(row.workspaceId, owner, await this.auth.getRoleById(owner.roleId))) return report;
+    if (owner && !(await this.restricted(row.workspaceId, owner.roleId)) && permitted(row.workspaceId, owner, await this.auth.getRoleById(owner.roleId)))
+      return report;
   }
 
   private async recipient(row: ScheduleRow, id: string) {
@@ -110,7 +118,8 @@ export class ReportDelivery {
     if (!report) return;
     if (id !== report.ownerId && (!report.teamId || !(await this.pm.teamMemberIds(row.workspaceId, report.teamId)).includes(id))) return;
     const user = await this.auth.getUserById(id);
-    if (user && permitted(row.workspaceId, user, await this.auth.getRoleById(user.roleId))) return user;
+    if (user && !(await this.restricted(row.workspaceId, user.roleId)) && permitted(row.workspaceId, user, await this.auth.getRoleById(user.roleId)))
+      return user;
   }
 
   private linkId(row: ScheduleRow, id: string) {

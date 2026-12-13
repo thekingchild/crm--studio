@@ -23,6 +23,8 @@ import { Redis } from 'ioredis';
 import { checkDbHealth, createDb, workspaces, type DbClient } from '@crm-studio/db';
 import { checkGotenbergHealth } from '@crm-studio/pdf-templates';
 import { boundedCheck, systemHealth } from './services/system-health.js';
+import { recordAccessMiddleware } from './services/record-access.js';
+import { recordAccessRoutes } from './routes/record-access.js';
 import { createRequireAuth, requirePermission } from './middleware/auth.js';
 import { WORKER_HEARTBEAT_KEY, APP_DESCRIPTION, APP_NAME, APP_VERSION, parseQueueRedisUrl } from '@crm-studio/shared';
 import type { Env } from './config/env.js';
@@ -613,6 +615,9 @@ export function createApp(deps: AppDependencies) {
   app.use('/api/v1/*', rateLimitMiddleware);
   app.use('/mcp', rateLimitMiddleware);
   app.use('/mcp/*', rateLimitMiddleware);
+  const records = recordAccessMiddleware(authService, pmStore);
+  app.use('/api/v1/*', records);
+  app.use('/mcp', records);
   app.use('/api/v1/*', createIdempotencyMiddleware(platformStore, authService, portalService));
   const securityAudit =
     deps.securityAudit ??
@@ -621,6 +626,7 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/security-audit', securityAuditRoutes(authService, securityAudit));
   app.use('/api/v1/*', createRealtimeBroadcastMiddleware(authService, realtimeBus));
 
+  app.route('/api/v1/record-access', recordAccessRoutes(authService, pmStore, crmStore));
   // Native Streamable HTTP MCP Server (/mcp)
   app.route(
     '/mcp',

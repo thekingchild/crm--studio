@@ -1,3 +1,4 @@
+import { allowsOwner, maskDeal, recordAccess, deniedFields } from '../services/record-access.js';
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -149,16 +150,18 @@ export function createSalesRoutes(deps: SalesDependencies) {
     const rules = all.find(r => r.kind === 'rules');
     const boot = manager(user) || (can(user, 'projects:read') && deals(all).some(d => d.deal.projectId)) ? await pm.getBootstrap(ws, user.id) : null;
     const visibleProjects = new Set(boot?.projects.filter(p => !p.isPrivate || p.memberIds.includes(user.id)).map(p => p.id));
+    const access = recordAccess(ws);
     const result: SalesOverview = {
+      ...(access ? { access: access.rule } : {}),
       people: await people(ws),
       teams: manager(user) && boot ? boot.teams.map(({ id, name }) => ({ id, name })) : [],
       deals: deals(all)
         .map(r => r.deal)
         .filter(d => canViewDeal(user, d))
         .map(d => ({
-          ...d,
-          projectId: d.projectId && can(user, 'projects:read') && visibleProjects.has(d.projectId) ? d.projectId : null,
-          proposalId: can(user, 'proposals:read') ? d.proposalId : null,
+          ...maskDeal(d),
+          projectId: !access && d.projectId && can(user, 'projects:read') && visibleProjects.has(d.projectId) ? d.projectId : null,
+          proposalId: !access && can(user, 'proposals:read') ? d.proposalId : null,
         })),
       targets: lead
         ? all
@@ -171,7 +174,7 @@ export function createSalesRoutes(deps: SalesDependencies) {
         .map(r => r.view)
         .filter(v => can(user, v.entity === 'leads' ? 'leads:read' : 'customers:read') && (v.scope === 'team' || v.userId === user.id)),
       labels: all.filter(r => r.kind === 'labels').filter(r => read(user, r.entity === 'leads')),
-      aliases: customerMergePermissions.every(p => can(user, p)) ? all.filter(r => r.kind === 'merge') : [],
+      aliases: !access && customerMergePermissions.every(p => can(user, p)) ? all.filter(r => r.kind === 'merge') : [],
       routing: lead && rules ? { ...rules.rule, routes: manager(user) ? rules.rule.routes : [] } : defaultRouting,
       assignments: lead ? all.filter(r => r.kind === 'assignment') : [],
     };
@@ -232,7 +235,12 @@ export function createSalesRoutes(deps: SalesDependencies) {
       user,
       workspace: { id: ws },
     } = c.get('auth');
-    const data = dealSchema.parse(await c.req.json());
+    const raw = await c.req.json();
+    const access = recordAccess(ws);
+    if (access?.rule.fields.lossReason && raw && Object.hasOwn(raw, 'lossReason')) return c.json({ error: 'Loss reason is restricted' }, 403);
+    const data = dealSchema.parse(raw);
+    if (access && (access.rule.fields.valueMinor || !allowsOwner(access.dealOwners, data.ownerId) || data.leadId || data.projectId || data.proposalId))
+      return c.json({ error: 'Opportunity field or owner unavailable' }, 403);
     if ((!manager(user) && data.ownerId !== user.id) || (data.customerId && !can(user, 'customers:read'))) return c.json({ error: 'Access denied' }, 403);
     const deal = await crm.salesTransaction(ws, async tx => {
       const b = await tx.getPipelineBootstrap(ws);
@@ -278,19 +286,22 @@ export function createSalesRoutes(deps: SalesDependencies) {
       await tx.saveSalesEntry(ws, key(deal.id), { kind: 'deal', deal });
       return deal;
     });
-    return c.json({ deal }, 201);
+    return c.json({ deal: maskDeal(deal) }, 201);
   });
   router.patch('/deals/:id', ...leadWrite, async c => {
     const {
       user,
       workspace: { id: ws },
     } = c.get('auth');
-    const input = transitionSchema.parse(await c.req.json());
+    const raw = await c.req.json();
+    if (deniedFields(raw)) return c.json({ error: 'Opportunity field is restricted' }, 403);
+    const input = transitionSchema.parse(raw);
     const id = uuid.parse(c.req.param('id'));
     await crm.salesTransaction(ws, async tx => {
       const r = await tx.salesEntry(ws, key(id));
       ensure(r?.kind === 'deal' && canViewDeal(user, r.deal) && r.deal.version === input.version, 'Deal unavailable or changed');
       const deal = r.deal;
+      ensure(!recordAccess(ws)?.rule.fields.lossReason || (input.action !== 'lose' && !deal.lossReason), 'Loss reason is restricted');
       const boot = await tx.getPipelineBootstrap(ws);
       const stage = boot.stages.find(s => s.id === input.stageId && s.pipelineId === deal.pipelineId);
       const status = input.action === 'win' ? 'won' : input.action === 'lose' ? 'lost' : 'qualified';

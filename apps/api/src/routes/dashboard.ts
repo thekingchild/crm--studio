@@ -1,3 +1,4 @@
+import { recordAccess } from '../services/record-access.js';
 import { z } from 'zod';
 import { layoutCommandSchema, templateSchema } from '@crm-studio/shared';
 import type { DashboardLayoutService } from '../services/dashboard-layouts.js';
@@ -41,6 +42,10 @@ export function createDashboardRoutes(authService: AuthService, dashboardService
         to: c.req.query('to'),
         section: c.req.query('section'),
       });
+      if (recordAccess() && summary.crm) {
+        const { totalCustomers, activeCustomers, newCustomersInRange } = summary.crm;
+        return c.json({ summary: { ...summary, crm: { totalCustomers, activeCustomers, newCustomersInRange } } });
+      }
       return c.json({ summary });
     } catch (err) {
       if (err instanceof DashboardError) {

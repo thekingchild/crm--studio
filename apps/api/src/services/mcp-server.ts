@@ -1,3 +1,5 @@
+import { recordAccess, deniedFields } from './record-access.js';
+import type { AuthContextVariables } from '../middleware/auth.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { Hono } from 'hono';
@@ -104,7 +106,7 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
     });
   };
 
-  if (deps.accountingService) {
+  if (!recordAccess() && deps.accountingService) {
     const accounting = deps.accountingService;
     const workspaceForAccounting = async () => {
       const workspace = await deps.authService.getWorkspaceRaw(actor.workspaceId);
@@ -274,19 +276,20 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       if (!resolvedId) return errorText('Either customerId or email is required.');
       const detail = await deps.crmStore.getCustomer360(actor.workspaceId, resolvedId);
       if (!detail) return errorText(`Customer ${resolvedId} not found.`);
-      const recentInvoices = hasPermission(actor.scopes, 'invoices:read')
-        ? (await deps.billingStore.listInvoices(actor.workspaceId, { customerId: resolvedId })).slice(0, 20).map(inv => ({
-            id: inv.id,
-            invoiceNumber: inv.invoiceNumber,
-            status: inv.status,
-            currency: inv.currency,
-            totalMinor: inv.totalMinor,
-            balanceDueMinor: inv.balanceDueMinor,
-            issueDate: inv.issueDate,
-            dueDate: inv.dueDate,
-            publicUrl: `${baseUrl}/p/invoice/${inv.publicToken}`,
-          }))
-        : undefined;
+      const recentInvoices =
+        !recordAccess() && hasPermission(actor.scopes, 'invoices:read')
+          ? (await deps.billingStore.listInvoices(actor.workspaceId, { customerId: resolvedId })).slice(0, 20).map(inv => ({
+              id: inv.id,
+              invoiceNumber: inv.invoiceNumber,
+              status: inv.status,
+              currency: inv.currency,
+              totalMinor: inv.totalMinor,
+              balanceDueMinor: inv.balanceDueMinor,
+              issueDate: inv.issueDate,
+              dueDate: inv.dueDate,
+              publicUrl: `${baseUrl}/p/invoice/${inv.publicToken}`,
+            }))
+          : undefined;
       await audit('mcp:get_customer_360', 'customer', resolvedId, matchedByEmail ? { matchedByEmail } : undefined);
       return jsonText({
         ...detail,
@@ -314,11 +317,14 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
     async args => {
       const denied = checkScope('customers:write');
       if (denied) return errorText(denied);
+      if (deniedFields(args) || (args.vatNumber !== undefined && recordAccess()?.rule.fields.taxId)) return errorText('Restricted customer field.');
       const customer = await deps.crmStore.createCustomer(actor.workspaceId, actor.actorId, args);
       await audit('mcp:create_customer', 'customer', customer.id, { companyName: customer.companyName });
       return jsonText({ customer });
     },
   );
+
+  if (recordAccess()) return server;
 
   // 4. list_invoices
   server.registerTool(
@@ -1372,7 +1378,7 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
 }
 
 export function createMcpRoutes(deps: McpRouteDeps) {
-  const router = new Hono();
+  const router = new Hono<{ Variables: AuthContextVariables }>();
 
   router.all('/', async c => {
     const token = extractSessionToken(undefined, c.req.header('authorization'), c.req.header('x-api-key'));
@@ -1387,8 +1393,9 @@ export function createMcpRoutes(deps: McpRouteDeps) {
       );
     }
 
-    const resolved = await deps.authService.resolveApiKeySession(token);
-    if (!resolved) {
+    const cached = c.get('requestIdentity');
+    const resolved = cached === undefined ? await deps.authService.resolveApiKeySession(token) : cached;
+    if (!resolved?.apiKey) {
       return c.json(
         {
           jsonrpc: '2.0',

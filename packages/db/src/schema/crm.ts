@@ -35,6 +35,7 @@ export const customers = pgTable(
     workspaceId: uuid('workspace_id')
       .notNull()
       .references(() => workspaces.id, { onDelete: 'cascade' }),
+    ownerId: uuid('owner_id').references(() => users.id, { onDelete: 'set null' }),
     type: text('type').default('company').notNull(), // company | individual
     companyName: text('company_name').notNull(),
     code: text('code').default('').notNull(),

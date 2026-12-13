@@ -1,4 +1,6 @@
 import {
+  readRecordPolicy,
+  type RecordPolicy,
   DEFAULT_ROLE_PERMISSIONS,
   normalizeUserPreferences,
   PERMISSIONS,
@@ -115,6 +117,8 @@ export class AuthService {
 
   async resolveApiKeySession(plainTextKey: string): Promise<{
     session: AuthSessionPayload;
+    policy: RecordPolicy;
+    roleId: string | null;
     apiKey: { id: string; name: string; keyPrefix: string; scopes: Permission[]; rateLimitPerMin: number };
   } | null> {
     if (!this.apiKeyResolver || !plainTextKey.startsWith('crm_live_')) return null;
@@ -123,12 +127,24 @@ export class AuthService {
     const ws = await this.store.getWorkspaceById(resolved.workspaceId);
     if (!ws) return null;
     const creator = resolved.createdById ? await this.store.getUserById(resolved.createdById) : null;
+    let scopes = resolved.scopes;
+    const policy = readRecordPolicy(ws.settingsJson);
+    if (Object.keys(policy.rules).length) {
+      if (!creator || creator.workspaceId !== ws.id || creator.status !== 'active') return null;
+      if (policy.rules[creator.roleId]) {
+        const role = await this.store.getRoleById(creator.roleId);
+        if (!role || role.workspaceId !== ws.id) return null;
+        scopes = scopes.filter(p => role.permissions.includes(p));
+      }
+    }
     return {
+      policy,
+      roleId: creator?.roleId ?? null,
       apiKey: {
         id: resolved.id,
         name: resolved.name,
         keyPrefix: resolved.keyPrefix,
-        scopes: resolved.scopes,
+        scopes,
         rateLimitPerMin: resolved.rateLimitPerMin,
       },
       session: {
@@ -146,7 +162,7 @@ export class AuthService {
             id: `api_key_${resolved.id}`,
             key: 'api_key',
             name: 'Scoped API Key',
-            permissions: resolved.scopes,
+            permissions: scopes,
           },
         },
         workspace: toWorkspaceSummary(ws),
@@ -311,6 +327,10 @@ export class AuthService {
   }
 
   async resolveSession(sessionToken: string): Promise<AuthSessionPayload | null> {
+    return (await this.resolveStaffRequest(sessionToken))?.session ?? null;
+  }
+
+  async resolveStaffRequest(sessionToken: string) {
     if (!sessionToken) return null;
     const session = await this.store.getSessionByTokenHash(sha256Hex(sessionToken));
     if (!session) return null;
@@ -326,8 +346,9 @@ export class AuthService {
     if (!role || !ws) return null;
 
     return {
-      user: toUserSummary(user, role),
-      workspace: toWorkspaceSummary(ws),
+      session: { user: toUserSummary(user, role), workspace: toWorkspaceSummary(ws) },
+      roleId: role.id,
+      policy: readRecordPolicy(ws.settingsJson),
     };
   }
 
