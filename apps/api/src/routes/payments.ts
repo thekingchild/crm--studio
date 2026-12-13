@@ -245,6 +245,7 @@ export function createPaymentRoutes(
       if (!provider) return c.json({ error: 'Unsupported payment provider' }, 400);
       const body = upsertPaymentGatewaySchema.parse(await c.req.json());
       const gateway = await paymentService.upsertGatewayConfig(workspace.id, provider, body, env.APP_URL);
+      c.set('auditChange', { action: 'integration', resource: 'gateway', resourceId: gateway.id, after: { enabled: gateway.enabled, provider } });
       return c.json({ gateway });
     } catch (err) {
       return handlePaymentError(c, err);
@@ -481,6 +482,8 @@ export function createPaymentRoutes(
       const { user, workspace } = c.get('auth');
       const body = approveOfflinePaymentSchema.parse(await c.req.json().catch(() => ({})));
       const res = await paymentService.approveOfflinePayment(workspace.id, c.req.param('id'), user.id, body.notes, env.APP_URL);
+      c.set('auditChange', { action: 'approval', resource: 'payment', resourceId: res.payment.id, after: { decision: 'approve' } });
+
       if (notificationService && res.payment.status === 'succeeded') {
         await notificationService.notifyPaymentReceipt(workspace.id, res.payment.id);
       }
@@ -532,6 +535,8 @@ export function createPaymentRoutes(
       const { user, workspace } = c.get('auth');
       const body = rejectOfflinePaymentSchema.parse(await c.req.json());
       const res = await paymentService.rejectOfflinePayment(workspace.id, c.req.param('id'), user.id, body.reason);
+      c.set('auditChange', { action: 'approval', resource: 'payment', resourceId: res.payment.id, after: { decision: 'reject' } });
+
       await webhookDispatcher?.emit(workspace.id, 'payment.rejected', {
         paymentId: res.payment.id,
         invoiceId: res.payment.invoiceId,

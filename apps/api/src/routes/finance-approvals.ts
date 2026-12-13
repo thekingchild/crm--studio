@@ -113,6 +113,13 @@ export function financeRoutes(auth: AuthService, store: FinanceStore, crm: CrmSt
       else a.dueAt = new Date(Date.now() + a.band.reviewHours * 3600000).toISOString();
     }
     if (!(await store.replace(ws, row.revision, r))) throw new FinanceConflict('Another reviewer already decided. Refresh the inbox.');
+    c.set('auditChange', {
+      action: 'approval',
+      resource: 'finance',
+      resourceId: c.req.param('id'),
+      before: { status: 'pending' },
+      after: { status: r.status, decision: input.decision },
+    });
     return c.json({ request: { ...r, command: undefined, details: undefined } });
   });
   return router;

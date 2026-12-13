@@ -33,6 +33,17 @@
   flex-direction: column;
   max-height: 86vh;
 }
+dialog.api-scope-editor {
+  position: fixed;
+  width: min(720px, calc(100vw - 24px));
+  margin: auto;
+  padding: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+dialog.api-scope-editor::backdrop {
+  background: var(--overlay);
+}
 .modal.enter {
   animation: modalIn 0.26s var(--ease) both;
 }

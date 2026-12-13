@@ -87,6 +87,7 @@ export function createLogManagementRoutes(authService: AuthService, logService: 
       rawCat as LogRetentionCategory,
       Number.isFinite(olderThanDays) ? olderThanDays : undefined,
     );
+    c.set('auditChange', { action: 'export', resource: 'logs', after: { format: 'gzip', count: rowCount } });
     return new Response(new Uint8Array(bytes), {
       status: 200,
       headers: {

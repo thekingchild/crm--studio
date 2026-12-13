@@ -1,8 +1,12 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  auditQuerySchema,
+  auditRetentionSchema,
+  auditCheckpointSchema,
   APP_DESCRIPTION,
   APP_NAME,
+  updateApiKeyScopesSchema,
   PERMISSIONS,
   layoutCommandSchema,
   backupS3DraftSchema,
@@ -14,6 +18,21 @@ import {
 import type { Env } from '../config/env.js';
 
 export function buildOpenApiSpec(appUrl: string) {
+  const auditParams = Object.entries(auditQuerySchema.shape).map(([name, schema]) => ({ name, in: 'query', schema: z.toJSONSchema(schema, { io: 'input' }) }));
+  const auditOperation = (summary: string, schema?: z.ZodType) => ({
+    summary,
+    tags: ['Platform & Webhooks'],
+    description: 'Requires a workspace manager staff session. Retention requires the owner.',
+    ...(schema
+      ? { requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(schema, { io: 'input' }) } } } }
+      : { parameters: auditParams }),
+    responses: {
+      '200': { description: 'Verified workspace result' },
+      '400': { description: 'Invalid request' },
+      '403': { description: 'Insufficient access' },
+      '409': { description: 'Integrity failure or stale retention request' },
+    },
+  });
   const baseUrl = appUrl.replace(/\/+$/, '');
   return {
     openapi: '3.1.0',
@@ -539,6 +558,18 @@ export function buildOpenApiSpec(appUrl: string) {
         },
       },
       '/api/v1/api-keys/{id}': {
+        patch: {
+          tags: ['Platform & Webhooks'],
+          summary: 'Replace active API key scopes without rotating the secret',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+          requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(updateApiKeyScopesSchema, { io: 'input' }) } } },
+          responses: {
+            '200': { description: 'Updated API key metadata without the secret' },
+            '400': { description: 'Invalid ID or scopes' },
+            '403': { description: 'Requires api_keys:manage and each requested scope' },
+            '404': { description: 'Active API key not found' },
+          },
+        },
         delete: {
           tags: ['Platform & Webhooks'],
           summary: 'Revoke an API key',
@@ -556,6 +587,14 @@ export function buildOpenApiSpec(appUrl: string) {
       },
       '/api/v1/webhooks/deliveries': {
         get: { tags: ['Platform & Webhooks'], summary: 'List outgoing webhook delivery logs', responses: { '200': { description: 'Deliveries list' } } },
+      },
+      '/api/v1/security-audit/events': { get: auditOperation('Filter verified events, 50 per page') },
+      '/api/v1/security-audit/export': { get: auditOperation('Download up to 1,000 filtered events and the signed checkpoint as JSON') },
+      '/api/v1/security-audit/verify': {
+        post: auditOperation('Check the chain against a saved checkpoint or null', z.strictObject({ checkpoint: auditCheckpointSchema.nullable() })),
+      },
+      '/api/v1/security-audit/retention': {
+        post: auditOperation('Preview by cutoff, then confirm with PRUNE and the current checkpoint', auditRetentionSchema),
       },
       '/api/v1/audit-logs': {
         get: {

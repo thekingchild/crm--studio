@@ -1,11 +1,13 @@
 import { getCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
-import { hasAnyPermission, hasPermission, type AuthSessionPayload, type Permission } from '@crm-studio/shared';
+import { hasAnyPermission, hasPermission, type AuditChange, type AuthSessionPayload, type Permission } from '@crm-studio/shared';
 import type { AuthService } from '../services/auth-service.js';
 
 export const SESSION_COOKIE_NAME = 'crm_studio_session';
 
 export interface AuthContextVariables {
+  auditChange?: AuditChange;
+  restoredWorkspace?: string;
   auth: AuthSessionPayload;
   sessionToken: string;
   actorType: 'user' | 'api_key' | 'mcp_agent';

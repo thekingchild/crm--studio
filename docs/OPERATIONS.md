@@ -328,3 +328,23 @@ Portable restores pause schedules and discard temporary downloads. After a datab
 Deploy the API before the web app. Staff can save personal views in **Home → Customize**. Role managers can publish built-in widget defaults from the same editor. To undo a role change, choose **Manage role templates → Clear template**. Staff can return to their default without deleting saved layouts.
 
 REP04 uses existing user preferences and workspace settings. Both restore paths preserve them. No extra database migration or queue is needed. Keep the events stream working so access changes reach open dashboards. See the [dashboard guide](roadmap/phase-five-checks.md#rep04--dashboard-layouts) for widget dates, access checks and rollback.
+
+## Change API key permissions
+
+Open **Settings → API, Webhooks & MCP → API Keys**. Find the integration by name and prefix, choose **Edit scopes**, adjust the selected permissions and choose **Save scopes**. Cancel discards the draft. New requests use the updated permissions with the same secret, expiry and rate limit. If the secret was exposed, revoke the key.
+
+The API accepts `PATCH /api/v1/api-keys/{id}` with the complete desired list, for example `{"scopes":["customers:read","invoices:read"]}`. The key must be active in the current workspace. You need `api_keys:manage` and every permission you assign. At least one scope is required. The audit log records the resulting scopes. To undo a change, edit the key again and restore the previous selection.
+
+Reusing an idempotency key after a scope change can return HTTP 409. This also applies to cached API key requests made before this upgrade, which lack scope information. Verify the original write before retrying with a new idempotency key.
+
+## Security audit and recovery
+
+Apply migration `0047` before starting the updated API. Set a stable random `AUDIT_SIGNING_KEY` on every API replica before first use. Keep it in a secret manager outside the database. If omitted, the API derives a separate signing key from `ENCRYPTION_KEY`. Preserve the original key material when restoring. Changing it without a migration stops verification and appends.
+
+1. Open **Settings → Logs & Retention → Security audit** in a staff session with `workspace:manage`. Use the filters and **Export filtered JSON** to download up to 1,000 events from the current cursor. Continue to the next batch if offered. An export records its own event after reading the selected history.
+2. Choose **Save checkpoint** after significant changes and before a database backup. Keep dated copies on separately administered, write-protected storage. The signed checkpoint covers the workspace chain at capture time. It does not authenticate an independently edited JSON export. Protect exported files separately.
+3. After recovery, verify against the saved file using the file picker. The API checks the entire retained chain and compares the saved position. A local check alone cannot detect replacement of both records and checkpoint with a consistent earlier backup. Investigate any unexpected mismatch before resuming privileged work. Preserve both copies, check the signing configuration and compare with an isolated known-good restore. Never reset the checkpoint to clear an error.
+4. History stays indefinitely by default. Ordinary log cleanup never touches it. Only the owner can preview and confirm permanent removal of a contiguous prefix older than a UTC cutoff. The last 24 hours are protected. Export first, review the count across **all** filters, and confirm only if retention policy allows it. A concurrent append requires a new preview. Pruning preserves the boundary digest and writes a signed retention event with actor, cutoff, count and sequence range. Save a new checkpoint afterward. Older checkpoints predating the retained boundary can no longer be compared.
+5. PostgreSQL dumps include both audit tables. Portable archives deliberately leave installation evidence in place. A fresh installation starts its own history with a setup restore event. To roll back the application, preserve both tables and the signing secret, suspend privileged operations, and verify against the last saved checkpoint on upgrade. Older releases do not record these events.
+
+Alert on `security_audit_append_failed` and `X-Audit-Status: failed`. The HTTP audit writer runs after the business operation. An unavailable audit store blocks delivery of covered HTTP exports. A completed mutation can survive a failed append or process interruption. Reconcile the affected resource using the request ID and independent records before deciding whether to retry. Verification checks recorded events and cannot establish that every operation was recorded.

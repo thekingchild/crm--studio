@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Bot, Check, Copy, ExternalLink, Eye, KeyRound, Plus, RefreshCw, Send, Trash2, Webhook, X } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { Activity, Bot, Check, Copy, ExternalLink, Eye, KeyRound, Pencil, Plus, RefreshCw, Send, Trash2, Webhook, X } from 'lucide-react';
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import {
   PERMISSIONS,
   WEBHOOK_EVENT_GROUPS,
@@ -60,7 +60,8 @@ export function DeveloperSettingsSection() {
   // API Key creation state
   const [keyName, setKeyName] = useState('');
   const [rateLimit, setRateLimit] = useState(120);
-  const [selectedScopes, setSelectedScopes] = useState<Permission[]>(PRESET_SCOPES['AI Agent / MCP Read & Billing']!);
+  const [selectedScopes, setSelectedScopes] = useState<Permission[]>(() => PRESET_SCOPES['AI Agent / MCP Read & Billing']!.filter(can));
+  const [editingKey, setEditingKey] = useState<ApiKeyDto | null>(null);
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
 
   // Webhook creation state
@@ -84,7 +85,7 @@ export function DeveloperSettingsSection() {
   const keysQuery = useQuery({
     queryKey: ['platform', 'api-keys'],
     queryFn: () => apiFetch<{ apiKeys: ApiKeyDto[] }>('/api/v1/api-keys'),
-    enabled: canManage,
+    enabled: canManageKeys,
   });
 
   const webhooksQuery = useQuery({
@@ -181,10 +182,6 @@ export function DeveloperSettingsSection() {
     toast(`${label} copied`);
   }
 
-  function toggleScope(scope: Permission) {
-    setSelectedScopes(prev => (prev.includes(scope) ? prev.filter(s => s !== scope) : [...prev, scope]));
-  }
-
   function toggleEvent(ev: WebhookEventType) {
     setWhEvents(prev => (prev.includes(ev) ? prev.filter(e => e !== ev) : [...prev, ev]));
   }
@@ -261,9 +258,11 @@ export function DeveloperSettingsSection() {
       </div>
 
       <div className="tabs" style={{ marginBottom: 18 }}>
-        <button type="button" className={`tab ${tab === 'keys' ? 'on' : ''}`} onClick={() => setTab('keys')}>
-          <KeyRound size={13} /> API Keys
-        </button>
+        {canManageKeys && (
+          <button type="button" className={`tab ${tab === 'keys' ? 'on' : ''}`} onClick={() => setTab('keys')}>
+            <KeyRound size={13} /> API Keys
+          </button>
+        )}
         <button type="button" className={`tab ${tab === 'webhooks' ? 'on' : ''}`} onClick={() => setTab('webhooks')}>
           <Webhook size={13} /> Outgoing Webhooks
         </button>
@@ -275,7 +274,8 @@ export function DeveloperSettingsSection() {
         </button>
       </div>
 
-      {tab === 'keys' && (
+      {editingKey && canManageKeys && <ScopeEditor apiKey={editingKey} close={() => setEditingKey(null)} />}
+      {canManageKeys && tab === 'keys' && (
         <div className="stack">
           {revealedKey && (
             <section className="panel" style={{ borderColor: 'var(--green)' }}>
@@ -322,34 +322,7 @@ export function DeveloperSettingsSection() {
                 </div>
               </div>
 
-              <div className="col" style={{ gap: 6 }}>
-                <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                  <span className="label" style={{ margin: 0 }}>
-                    Quick presets:
-                  </span>
-                  {Object.entries(PRESET_SCOPES).map(([label, scopes]) => (
-                    <button key={label} type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedScopes(scopes)}>
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-                  {PERMISSIONS.map(scope => {
-                    const active = selectedScopes.includes(scope);
-                    return (
-                      <button
-                        key={scope}
-                        type="button"
-                        onClick={() => toggleScope(scope)}
-                        className={`badge ${active ? 'green' : ''}`}
-                        style={{ cursor: 'pointer', border: '1px solid var(--border)' }}
-                      >
-                        {active && <Check size={11} />} {scope}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              <ScopePicker selected={selectedScopes} onChange={setSelectedScopes} />
 
               <div>
                 <button type="submit" className="btn btn-primary" disabled={createKeyMut.isPending || selectedScopes.length === 0}>
@@ -382,31 +355,43 @@ export function DeveloperSettingsSection() {
                   </tr>
                 </thead>
                 <tbody>
-                  {keysQuery.data?.apiKeys.map(k => (
-                    <tr key={k.id}>
-                      <td style={{ paddingLeft: 14, fontWeight: 500 }}>{k.name}</td>
-                      <td style={{ textAlign: 'left' }}>
-                        <code>{k.keyPrefix}…</code>
-                      </td>
-                      <td style={{ textAlign: 'left' }}>
-                        <span className="faint" style={{ fontSize: 12 }}>
-                          {k.scopes.slice(0, 3).join(', ')}
-                          {k.scopes.length > 3 ? ` +${k.scopes.length - 3}` : ''}
-                        </span>
-                      </td>
-                      <td>{k.rateLimitPerMin}</td>
-                      <td>
-                        <span className={`badge ${k.revokedAt ? 'red' : 'green'}`}>{k.revokedAt ? 'Revoked' : 'Active'}</span>
-                      </td>
-                      <td>
-                        {!k.revokedAt && (
-                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => revokeKeyMut.mutate(k.id)}>
-                            <Trash2 size={12} /> Revoke
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {keysQuery.data?.apiKeys.map(k => {
+                    const expired = !!k.expiresAt && Date.parse(k.expiresAt) <= Date.now();
+                    return (
+                      <tr key={k.id}>
+                        <td style={{ paddingLeft: 14, fontWeight: 500 }}>{k.name}</td>
+                        <td style={{ textAlign: 'left' }}>
+                          <code>{k.keyPrefix}…</code>
+                        </td>
+                        <td style={{ textAlign: 'left' }}>
+                          <span className="faint" style={{ fontSize: 12 }}>
+                            {k.scopes.slice(0, 3).join(', ')}
+                            {k.scopes.length > 3 ? ` +${k.scopes.length - 3}` : ''}
+                          </span>
+                        </td>
+                        <td>{k.rateLimitPerMin}</td>
+                        <td>
+                          <span className={`badge ${k.revokedAt || expired ? 'red' : 'green'}`}>
+                            {k.revokedAt ? 'Revoked' : expired ? 'Expired' : 'Active'}
+                          </span>
+                        </td>
+                        <td>
+                          <div className="row" style={{ gap: 6, justifyContent: 'center', flexWrap: 'wrap' }}>
+                            {!k.revokedAt && !expired && (
+                              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditingKey(k)}>
+                                <Pencil size={12} /> Edit scopes
+                              </button>
+                            )}
+                            {!k.revokedAt && (
+                              <button type="button" className="btn btn-secondary btn-sm" onClick={() => revokeKeyMut.mutate(k.id)}>
+                                <Trash2 size={12} /> Revoke
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             )}
@@ -758,5 +743,101 @@ export function DeveloperSettingsSection() {
         </div>
       )}
     </>
+  );
+}
+
+function ScopePicker({ selected, onChange }: { selected: Permission[]; onChange: (scopes: Permission[]) => void }) {
+  const { can } = useAuth();
+  return (
+    <div className="col" style={{ gap: 6 }}>
+      <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+        <span className="label" style={{ margin: 0 }}>
+          Quick presets:
+        </span>
+        {Object.entries(PRESET_SCOPES).map(([label, scopes]) => (
+          <button key={label} type="button" className="btn btn-secondary btn-sm" onClick={() => onChange(scopes.filter(can))}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+        {PERMISSIONS.map(scope => {
+          const active = selected.includes(scope);
+          return (
+            <button
+              key={scope}
+              type="button"
+              aria-pressed={active}
+              disabled={!can(scope) && !active}
+              onClick={() => onChange(active ? selected.filter(s => s !== scope) : [...selected, scope])}
+              className={`badge ${active ? 'green' : ''}`}
+              style={{ cursor: !active && !can(scope) ? 'not-allowed' : 'pointer', border: '1px solid var(--border)' }}
+            >
+              {active && <Check size={11} />} {scope}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function ScopeEditor({ apiKey, close }: { apiKey: ApiKeyDto; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [scopes, setScopes] = useState(apiKey.scopes);
+  const { can } = useAuth();
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const save = useMutation({
+    mutationFn: () =>
+      apiFetch<{ apiKey: ApiKeyDto }>('/api/v1/api-keys/' + apiKey.id, {
+        method: 'PATCH',
+        body: JSON.stringify({ scopes }),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['platform', 'api-keys'] });
+      void qc.invalidateQueries({ queryKey: ['platform', 'audit-logs'] });
+      toast('Scopes updated. Your existing API key still works.');
+      close();
+    },
+  });
+  useLayoutEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  const unchanged = scopes.length === apiKey.scopes.length && scopes.every(scope => apiKey.scopes.includes(scope));
+  const invalid = scopes.length === 0 || !scopes.every(can);
+  return (
+    <dialog ref={dialog} className="modal lg api-scope-editor" aria-labelledby="scope-title" onCancel={e => (save.isPending ? e.preventDefault() : close())}>
+      <div className="modal-h">
+        <h2 id="scope-title">Edit API key scopes</h2>
+      </div>
+      <div className="modal-b">
+        <div>
+          <strong>{apiKey.name}</strong> <code>{apiKey.keyPrefix}…</code>
+          <p>Changes apply to new requests. Integrations keep using the same key.</p>
+        </div>
+        <fieldset disabled={save.isPending} style={{ border: 0, padding: 0, minWidth: 0 }}>
+          <ScopePicker selected={scopes} onChange={setScopes} />
+        </fieldset>
+      </div>
+      <div className="modal-f" style={{ flexWrap: 'wrap' }}>
+        {save.isError && (
+          <div role="alert" style={{ width: '100%' }}>
+            {save.error.message}
+          </div>
+        )}
+        <span className="sp" aria-live="polite">
+          {invalid ? 'Select at least one scope and only permissions you hold.' : scopes.length + ' selected'}
+        </span>
+        <button type="button" className="btn btn-secondary" disabled={save.isPending} onClick={close}>
+          Cancel
+        </button>
+        <button type="button" className="btn btn-primary" disabled={unchanged || invalid || save.isPending} onClick={() => save.mutate()}>
+          {save.isPending ? 'Saving…' : 'Save scopes'}
+        </button>
+      </div>
+    </dialog>
   );
 }

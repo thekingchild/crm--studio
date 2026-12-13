@@ -273,6 +273,8 @@ export function createSecurityAdminRoutes(authService: AuthService, securityServ
         return c.json({ error: 'Only the workspace owner can change Google authentication settings.', code: 'FORBIDDEN' }, 403);
       }
       const settings = await securityService.updateSecuritySettings(workspace.id, body, env.APP_URL);
+      c.set('auditChange', { action: 'integration', resource: 'security', resourceId: workspace.id, after: { status: 'updated' } });
+
       return c.json({ settings });
     } catch (err) {
       return handleSecError(c, err);

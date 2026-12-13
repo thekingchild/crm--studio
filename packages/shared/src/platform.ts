@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { Permission } from './constants.js';
+import { PERMISSIONS, type Permission } from './constants.js';
 
 // ============================================================
 // Phase 7.2 — Scoped API Keys, Idempotency & Outgoing Webhooks
@@ -208,6 +208,10 @@ export interface BackupRestoreResultDto {
   secretsReencrypted: number;
   warnings: string[];
 }
+
+export const updateApiKeyScopesSchema = z.strictObject({
+  scopes: z.array(z.enum(PERMISSIONS)).min(1, 'Select at least one permission scope'),
+});
 
 export interface ApiKeyDto {
   id: string;

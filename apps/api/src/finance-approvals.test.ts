@@ -197,4 +197,7 @@ it('separates discounts, credit issuance and refunds and consumes each exact app
   await decide(edited, reviewer.session, 403);
   await request(base + '/policies/discount', 'PUT', { ...rule, version: 1 });
   await decide(edited, reviewer.session, 409);
+  const audit = await (await request('security-audit/events?resource=finance')).json();
+  expect(audit.events).toContainEqual(expect.objectContaining({ action: 'approval', after: expect.objectContaining({ decision: 'approve' }) }));
+  expect(JSON.stringify(audit)).not.toContain(edited.approval.token);
 });

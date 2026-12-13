@@ -208,6 +208,11 @@ export function createDataTransferRoutes(authService: AuthService, crmStore: Crm
       return c.json({ error: `Unsupported export entity "${entity}". Use customers, leads, catalog, expenses, or invoices.` }, 400);
     }
 
+    c.set('auditChange', {
+      action: 'export',
+      resource: 'data',
+      after: { format: 'csv', dataset: entity as 'customers' | 'leads' | 'catalog' | 'expenses' | 'invoices' },
+    });
     return new Response(csv, {
       status: 200,
       headers: {

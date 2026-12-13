@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { createMiddleware } from 'hono/factory';
 import { routePath } from 'hono/route';
 
+declare module 'hono' {
+  interface ContextVariableMap {
+    correlationId: string;
+  }
+}
+
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 export interface StructuredLogEntry {
@@ -41,7 +47,8 @@ export function writeStructuredLog(level: LogLevel, message: string, fields: Rec
 
 export function createStructuredRequestLogger(service = 'crm-studio/api') {
   return createMiddleware(async (c, next) => {
-    const requestId = c.req.header('x-request-id') || randomUUID();
+    const requestId = randomUUID();
+    c.set('correlationId', requestId);
     c.header('X-Request-Id', requestId);
     const start = performance.now();
     await next();

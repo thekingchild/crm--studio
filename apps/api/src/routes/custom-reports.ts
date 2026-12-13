@@ -97,6 +97,7 @@ export function customReportRoutes(reports: ReportService, store: SavedReportSto
     const id = c.req.param('id');
     const file = z.uuid().safeParse(id).success && (await delivery.download(workspace.id, id, user.id, c.req.query('link') ?? ''));
     if (!file) return c.json({ error: 'Report unavailable or link expired.' }, 404);
+    c.set('auditChange', { action: 'export', resource: 'custom_report', resourceId: id, after: { format: file.format } });
     c.header('Content-Type', exportTypes[file.format]);
     c.header('Content-Disposition', `attachment; filename="collections_${id}.${file.format}"`);
     return c.body(new Uint8Array(file.bytes));
@@ -157,6 +158,7 @@ export function customReportRoutes(reports: ReportService, store: SavedReportSto
       const format = action.slice('export.'.length) as keyof typeof exportTypes;
       try {
         const { filename, bytes } = await exportCustomReport(report, custom, format, workspace, pdf, definition?.name);
+        c.set('auditChange', { action: 'export', resource: 'custom_report', resourceId: definition?.id, after: { format } });
         c.header('Content-Type', exportTypes[format]);
         if (format !== 'html') c.header('Content-Disposition', `attachment; filename="${filename}"`);
         return c.body(new Uint8Array(bytes));

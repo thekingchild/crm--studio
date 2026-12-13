@@ -409,6 +409,7 @@ export function createHelpdeskRoutes(
     const { workspace } = c.get('auth');
     try {
       const config = await helpdeskStore.saveEmailPipingConfig(workspace.id, parsed.data);
+      c.set('auditChange', { action: 'integration', resource: 'email_piping', after: { enabled: config.enabled } });
       return c.json({ config });
     } catch (error) {
       return handleHelpdeskError(c, error);

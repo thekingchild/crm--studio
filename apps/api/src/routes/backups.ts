@@ -96,6 +96,7 @@ export function createBackupRoutes(authService: AuthService, backupService: Back
           if (!parsed.success) throw new BackupS3Error('Test the connection before activation.');
           result = await backupService.s3.activate(workspace.id, user.id, parsed.data.draft, parsed.data.testId);
         }
+        if (action === 'activate') c.set('auditChange', { action: 'integration', resource: 's3', after: { status: 'updated' } });
         await audit(true);
         return c.json(result);
       } catch (err) {
@@ -117,6 +118,7 @@ export function createBackupRoutes(authService: AuthService, backupService: Back
       const { workspace } = c.get('auth');
       const body = updateBackupSettingsSchema.parse(await c.req.json());
       const settings = await backupService.updateSettings(workspace.id, body);
+      c.set('auditChange', { action: 'integration', resource: 'backup', after: { enabled: settings.enabled } });
       return c.json({ settings });
     } catch (err) {
       if (err instanceof z.ZodError) {
@@ -166,6 +168,7 @@ export function createBackupRoutes(authService: AuthService, backupService: Back
     try {
       const found = await backupService.getRunArchive(workspace.id, c.req.param('id'));
       if (!found) return c.json({ error: 'Backup archive not found' }, 404);
+      c.set('auditChange', { action: 'export', resource: 'backup', resourceId: found.run.id, after: { format: 'gzip' } });
       return new Response(Buffer.from(found.bytes), {
         headers: {
           'Content-Type': 'application/gzip',
@@ -216,7 +219,14 @@ export function createBackupRoutes(authService: AuthService, backupService: Back
     if (user.role.key !== 'owner' || c.get('actorType') !== 'user') return c.json({ error: 'An owner session is required to restore a workspace' }, 403);
     try {
       const { bytes, migrationPassphrase } = await extractWorkspaceArchive(c);
-      return c.json(await backupService.restoreArchive(bytes, { migrationPassphrase, targetWorkspaceId: workspace.id }));
+      const result = await backupService.restoreArchive(bytes, { migrationPassphrase, targetWorkspaceId: workspace.id });
+      c.set('auditChange', {
+        action: 'restore',
+        resource: 'workspace',
+        resourceId: result.workspaceId,
+        after: { status: 'restored', count: result.totalRowsRestored },
+      });
+      return c.json(result);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : 'Backup restore failed' }, 400);
     }
@@ -236,7 +246,7 @@ export function createBackupRoutes(authService: AuthService, backupService: Back
  * enabling direct migration onto a brand-new CRM Studio installation!
  */
 export function createFreshInstallRestoreRoutes(authService: AuthService, backupService: BackupService, encryptionKey?: string) {
-  const router = new Hono();
+  const router = new Hono<{ Variables: AuthContextVariables }>();
 
   router.post('/setup/restore/validate', async c => {
     const status = await authService.getSetupStatus();
@@ -260,6 +270,14 @@ export function createFreshInstallRestoreRoutes(authService: AuthService, backup
     try {
       const { bytes, migrationPassphrase } = await extractArchiveFromRequest(c);
       const result = await backupService.restoreArchive(bytes, { migrationPassphrase });
+      c.set('restoredWorkspace', result.workspaceId);
+      c.set('auditChange', {
+        action: 'restore',
+        resource: 'workspace',
+        resourceId: result.workspaceId,
+        after: { status: 'restored', count: result.totalRowsRestored },
+      });
+
       return c.json(result, 201);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : 'Restore failed' }, 400);

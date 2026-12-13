@@ -92,6 +92,14 @@ export function createAutomationRoutes(authService: AuthService, automationServi
     const status = await automationService.flows?.decide(workspace.id, c.req.param('id'), user.id, parsed.data);
     if (status === 403) return c.json({ error: 'Only the assigned independent reviewer can decide' }, 403);
     if (status !== 200) return c.json({ error: 'Request expired, already decided or changed. Refresh the run.' }, 409);
+    c.set('auditChange', {
+      action: 'approval',
+      resource: 'workflow',
+      resourceId: c.req.param('id'),
+      before: { status: 'pending' },
+      after: { decision: parsed.data.decision },
+    });
+
     return c.json({ ok: true });
   });
   router.get('/automations/executions', requireAnyPermission('workspace:manage', 'workflows:approve'), async c => {

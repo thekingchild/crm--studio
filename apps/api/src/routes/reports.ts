@@ -120,6 +120,7 @@ export function createReportRoutes(
       to: c.req.query('to'),
       asOfDate: c.req.query('asOfDate'),
     });
+    c.set('auditChange', { action: 'export', resource: 'report', after: { format: 'csv', dataset: rawType } });
     return new Response(csv, {
       status: 200,
       headers: {
@@ -139,6 +140,7 @@ export function createReportRoutes(
       asOfDate: c.req.query('asOfDate'),
     });
     c.header('Cache-Control', 'no-store');
+    c.set('auditChange', { action: 'export', resource: 'report', after: { format: 'html', dataset: rawType } });
     return c.html(pdfService.renderReportHtml(input));
   });
 
@@ -156,6 +158,7 @@ export function createReportRoutes(
       const body = new Uint8Array(bytes.byteLength);
       body.set(bytes);
       const disp = c.req.query('disposition') === 'inline' ? 'inline' : 'attachment';
+      c.set('auditChange', { action: 'export', resource: 'report', after: { format: 'pdf', dataset: rawType } });
       return new Response(body, {
         status: 200,
         headers: {

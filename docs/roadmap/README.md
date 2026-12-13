@@ -10,7 +10,7 @@ Use this backlog to give a coding agent a bounded assignment. The six phases gro
 
 **Phase 4** · The [shared inbox and workflow guide](phase-four-checks.md) covers MSG01, MSG02, MSG04, AUT01, AUT02 and AUT04. It includes two-way email, scheduling, conversation conversion, workflow simulation, approval policies and recovery.
 
-**Phase 5** · The [reporting guide](phase-five-checks.md) inventories the existing reports and covers REP01 receivables and collection time plus REP02 custom reports, team sharing, exports, REP03 scheduled delivery and REP04 dashboard layouts.
+**Phase 5** · The [reporting guide](phase-five-checks.md) inventories the existing reports and covers REP01 receivables and collection time plus REP02 custom reports, team sharing, exports, REP03 scheduled delivery and REP04 dashboard layouts. The [security audit guide](phase-five-checks.md#sec01--security-audit) covers SEC01 verification and retention.
 
 ## Choose an outcome
 

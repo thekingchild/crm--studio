@@ -146,6 +146,8 @@ export function createCrmRoutes(
       orderDecisionSchema.parse(await c.req.json()),
       await authService.listMembers(workspace.id),
     );
+    c.set('auditChange', { action: 'approval', resource: 'order', resourceId: order.id, before: { status: 'submitted' }, after: { status: order.status } });
+
     return c.json({ order });
   });
   purchasing.post('/orders/:id/receipts', requirePermission('expenses:write'), async c => {
@@ -717,6 +719,8 @@ export function createCrmRoutes(
       );
       if (!outcome) return c.json({ error: 'Expense not found' }, 404);
       const { expense, changed } = outcome;
+      if (changed) c.set('auditChange', { action: 'approval', resource: 'expense', resourceId: expense.id, after: { status: expense.status } });
+
       if (changed && body.status === 'submitted') {
         onAutomationEvent?.(workspace.id, 'expense.submitted', expense as unknown as Record<string, unknown>);
       } else if (changed && expense.status === 'approved') {

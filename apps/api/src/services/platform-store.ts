@@ -93,6 +93,7 @@ export interface PlatformStore {
   // API Keys
   listApiKeys(workspaceId: string): Promise<ApiKeyDto[]>;
   createApiKey(workspaceId: string, createdById: string | null, input: CreateApiKeyInput): Promise<CreateApiKeyResponseDto>;
+  updateApiKeyScopes(workspaceId: string, apiKeyId: string, scopes: Permission[]): Promise<ApiKeyDto | null>;
   revokeApiKey(workspaceId: string, apiKeyId: string): Promise<boolean>;
   resolveApiKey(plainTextKey: string): Promise<ResolvedApiKeyContext | null>;
 
@@ -186,6 +187,15 @@ export class MemoryPlatformStore implements PlatformStore {
     this.keys.set(record.id, record);
     const { keyHash: _h, ...dto } = record;
     return { apiKey: dto, plainTextKey };
+  }
+
+  async updateApiKeyScopes(workspaceId: string, apiKeyId: string, scopes: Permission[]): Promise<ApiKeyDto | null> {
+    const key = this.keys.get(apiKeyId);
+    if (!key || key.workspaceId !== workspaceId || key.revokedAt || (key.expiresAt && Date.parse(key.expiresAt) <= Date.now())) return null;
+    key.scopes = [...new Set(scopes)];
+    key.updatedAt = new Date().toISOString();
+    const { keyHash: _hash, ...dto } = key;
+    return dto;
   }
 
   async revokeApiKey(workspaceId: string, apiKeyId: string): Promise<boolean> {
@@ -499,6 +509,22 @@ export class DrizzlePlatformStore implements PlatformStore {
       })
       .returning();
     return { apiKey: this.toApiKeyDto(row!), plainTextKey };
+  }
+
+  async updateApiKeyScopes(workspaceId: string, apiKeyId: string, scopes: Permission[]): Promise<ApiKeyDto | null> {
+    const [row] = await this.db
+      .update(apiKeys)
+      .set({ scopes: [...new Set(scopes)], updatedAt: new Date() })
+      .where(
+        and(
+          eq(apiKeys.workspaceId, workspaceId),
+          eq(apiKeys.id, apiKeyId),
+          isNull(apiKeys.revokedAt),
+          sql`(${apiKeys.expiresAt} IS NULL OR ${apiKeys.expiresAt} > now())`,
+        ),
+      )
+      .returning();
+    return row ? this.toApiKeyDto(row) : null;
   }
 
   async revokeApiKey(workspaceId: string, apiKeyId: string): Promise<boolean> {

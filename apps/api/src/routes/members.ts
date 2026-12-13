@@ -46,6 +46,12 @@ export function createMemberRoutes(authService: AuthService, notificationService
       const { workspace, user: inviter } = c.get('auth');
       const body = inviteMemberSchema.parse(await c.req.json());
       const result = await authService.inviteMember(workspace.id, body, inviter);
+      c.set('auditChange', {
+        action: 'privilege',
+        resource: 'member',
+        resourceId: result.member.id,
+        after: { roleId: result.member.role.id, status: 'created' },
+      });
       const { resetToken } = await authService.requestPasswordReset(result.member.email);
       const appBase = (env?.APP_URL ?? 'http://localhost:5173').replace(/\/$/, '');
       const setupUrl = resetToken ? `${appBase}/reset-password?token=${encodeURIComponent(resetToken)}` : `${appBase}/login`;
@@ -88,7 +94,9 @@ export function createMemberRoutes(authService: AuthService, notificationService
       const { workspace, user } = c.get('auth');
       const memberId = c.req.param('id');
       const body = updateMemberRoleSchema.parse(await c.req.json());
+      const previous = (await authService.listMembers(workspace.id)).find(m => m.id === memberId)?.role.id;
       const member = await authService.updateMemberRole(workspace.id, memberId, body.roleId, user);
+      c.set('auditChange', { action: 'privilege', resource: 'member', resourceId: member.id, before: { roleId: previous }, after: { roleId: member.role.id } });
       return c.json({ member });
     } catch (err) {
       return handleRouteError(c, err);
@@ -110,6 +118,7 @@ export function createMemberRoutes(authService: AuthService, notificationService
       const { workspace, user } = c.get('auth');
       const body = createRoleSchema.parse(await c.req.json());
       const role = await authService.createRole(workspace.id, body, user);
+      c.set('auditChange', { action: 'privilege', resource: 'role', resourceId: role.id, after: { permissions: role.permissions, status: 'created' } });
       return c.json({ role }, 201);
     } catch (err) {
       return handleRouteError(c, err);
@@ -121,7 +130,15 @@ export function createMemberRoutes(authService: AuthService, notificationService
       const { workspace, user } = c.get('auth');
       const roleId = c.req.param('id');
       const body = updateRolePermissionsSchema.parse(await c.req.json());
+      const previous = (await authService.listRoles(workspace.id)).find(r => r.id === roleId)?.permissions;
       const role = await authService.updateRolePermissions(workspace.id, roleId, body, user);
+      c.set('auditChange', {
+        action: 'privilege',
+        resource: 'role',
+        resourceId: role.id,
+        before: { permissions: previous },
+        after: { permissions: role.permissions },
+      });
       return c.json({ role });
     } catch (err) {
       return handleRouteError(c, err);
@@ -134,7 +151,16 @@ export function createMemberRoutes(authService: AuthService, notificationService
       const roleId = c.req.param('id');
       const rawBody = await c.req.json().catch(() => ({}));
       const body = deleteRoleSchema.parse(rawBody ?? {});
+      const previous = (await authService.listRoles(workspace.id)).find(r => r.id === roleId)?.permissions;
       const result = await authService.deleteRole(workspace.id, roleId, body.reassignRoleId, user);
+      if (result.deleted)
+        c.set('auditChange', {
+          action: 'privilege',
+          resource: 'role',
+          resourceId: roleId,
+          before: { permissions: previous },
+          after: { status: 'deleted', roleId: body.reassignRoleId, count: result.reassignedMembers },
+        });
       return c.json({ ok: result.deleted, reassignedMembers: result.reassignedMembers });
     } catch (err) {
       return handleRouteError(c, err);

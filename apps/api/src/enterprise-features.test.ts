@@ -254,6 +254,8 @@ describe('Enterprise Features — Backup/Restore, Public Docs & PDF Templates, W
     const loginData = (await loginRes.json()) as { workspace: { name: string }; user: { email: string } };
     expect(loginData.workspace.name).toBe('Migrate Source Workspace');
     expect(loginData.user.email).toBe('founder@migrate.test');
+    const audit = await targetApp.request('/api/v1/security-audit/events', { headers: { cookie: loginRes.headers.get('set-cookie')!.split(';')[0]! } });
+    expect(await audit.json()).toMatchObject({ events: [{ action: 'restore', channel: 'setup', after: { status: 'restored' } }] });
   });
 
   it('3. Logo Upload, Distinct PDF Template Previews, Fixed CSP Print View, & Public Receipt JSON', async () => {

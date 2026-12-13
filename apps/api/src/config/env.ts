@@ -31,6 +31,7 @@ const envSchema = z.object({
   S3_PUBLIC_BASE_URL: z.string().optional(),
   MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(200).default(25),
   AUTO_MIGRATE: booleanEnv.optional(),
+  AUDIT_SIGNING_KEY: z.preprocess(value => (value === '' ? undefined : value), z.string().trim().min(32).optional()),
   SESSION_SECRET: z.string().default('dev-session-secret-change-in-production'),
   ENCRYPTION_KEY: z.string().default('dev-encryption-key-change-in-production'),
   GOOGLE_CLIENT_ID: z.string().optional(),
@@ -56,7 +57,7 @@ const WEAK_SECRET_PATTERNS = [/changeme/i, /replace-with/i, /^dev-/i, /example/i
 export function assertProductionSecrets(env: Env): void {
   if (env.NODE_ENV !== 'production') return;
 
-  const check = (name: 'SESSION_SECRET' | 'ENCRYPTION_KEY', val: string) => {
+  const check = (name: 'SESSION_SECRET' | 'ENCRYPTION_KEY' | 'AUDIT_SIGNING_KEY', val: string) => {
     if (!val || val.trim().length < 32) {
       throw new Error(`[crm-studio/security] ${name} must be at least 32 characters in production. Generate with: openssl rand -hex 32`);
     }
@@ -71,4 +72,5 @@ export function assertProductionSecrets(env: Env): void {
 
   check('SESSION_SECRET', env.SESSION_SECRET);
   check('ENCRYPTION_KEY', env.ENCRYPTION_KEY);
+  if (env.AUDIT_SIGNING_KEY) check('AUDIT_SIGNING_KEY', env.AUDIT_SIGNING_KEY);
 }

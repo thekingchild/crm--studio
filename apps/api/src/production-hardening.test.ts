@@ -484,6 +484,8 @@ describe('Production Readiness Hardening', () => {
     const guestCookie = extractCookie(guestLogin);
 
     expect((await prodApp.request('/api/v1/data/export/customers', { headers: { cookie: guestCookie } })).status).toBe(403);
+    expect((await prodApp.request('/api/v1/security-audit/events', { headers: { cookie: guestCookie } })).status).toBe(403);
+    expect((await prodApp.request('/api/v1/security-audit/export', { headers: { cookie: guestCookie } })).status).toBe(403);
     expect((await prodApp.request('/api/v1/audit-logs', { headers: { cookie: guestCookie } })).status).toBe(403);
     expect(
       (

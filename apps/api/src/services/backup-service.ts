@@ -293,6 +293,7 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'kb_articles', table: kbArticles, scope: 'workspace_id' },
   { name: 'kb_article_votes', table: kbArticleVotes, scope: 'workspace_id' },
   { name: 'notifications', table: notifications, scope: 'workspace_id' },
+  // security_audit_events and security_audit_checkpoints stay on the installation. A portable restore must never replace its own evidence.
   { name: 'activity_logs', table: activityLogs, scope: 'workspace_id' },
   { name: 'webhook_endpoints', table: webhookEndpoints, scope: 'workspace_id' },
   { name: 'webhook_deliveries', table: webhookDeliveries, scope: 'workspace_id' },

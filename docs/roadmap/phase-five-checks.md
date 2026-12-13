@@ -163,3 +163,24 @@ Staff with `roles:manage` can use **Manage role templates** to publish the built
 - [PostgreSQL recovery](../../apps/api/qa/recovery.mjs) checks competing saves, workspace isolation, profile updates, role templates and both restore paths.
 
 On December 13, 2026, the local implementation on `main` (base `6bc922d`, Node 24.14.0) passed 19 focused tests and the workspace typecheck, tests, lint and production build. Eight optional finance database cases were skipped without `SUPPLEMENT_TEST_DATABASE_URL`. Chrome verified drag and keyboard ordering, width changes, custom issue dates, reload, a theme switch, the 390-pixel layout and reset. Deleting a report and revoking finance access removed its figures while the page stayed open. Publishing a role template preserved the selected personal layout. PostgreSQL 16 passed the upgrade and both restore paths with 47 migrations. All data and accounts were synthetic.
+
+## SEC01 · Security audit
+
+[Operating and recovery procedure](../OPERATIONS.md#security-audit-and-recovery) · [Contracts](../../packages/shared/src/security-audit.ts) · [Verification and retention](../../apps/api/src/services/security-audit.ts)
+
+The installation starts recording after migration 0047. Existing activity logs remain separate. Each workspace has its own ordered SHA-256 chain, signed head and retention boundary. PostgreSQL serializes appends and pruning per workspace and commits both tables together. Verification reads batches of 500 and checks the full retained chain even when filters are narrow. A long history can delay concurrent appends during verification.
+
+| Action      | Selected successful operations                                                                                               |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Privilege   | Invite, member role assignment, role creation, permissions and deletion, API key creation, scope change and revocation       |
+| Restore     | Owner workspace restore and initial setup restore                                                                            |
+| Export      | Data CSV, reports, custom and scheduled report downloads, ledger CSV, backup downloads, log archives and security audit JSON |
+| Approval    | Finance and workflow decisions, purchase orders, expense status including MCP, offline payment decisions and tax approvals   |
+| Integration | Email, WhatsApp, helpdesk email piping, gateway, webhook endpoint, backup settings, S3 activation and access settings        |
+| Retention   | Owner-confirmed prefix deletion and checkpoint advance                                                                       |
+
+Actor IDs identify the staff member or API key. Initial setup uses a null actor. The server supplies the correlation UUID returned as `X-Request-Id`. Allowlisted values include permissions, role IDs, status, decision, enablement, provider, format, dataset, counts and retention boundary. Unavailable values are omitted or null. Before values reflect the last observed state and can be stale during concurrent business edits. No historical backfill, failed-request logging, raw content, URLs, tokens or credentials enter the new chain.
+
+Authenticated workspace managers use `GET /api/v1/security-audit/events` (50) and `/export` (1,000) with optional `actorId`, `channel`, `action`, `resource`, `resourceId`, `correlationId`, UTC `from` and `to`, and exclusive `beforeSequence` from `next`. API keys cannot read this history. POST `/verify` with `{"checkpoint":null}` or the saved object as the checkpoint value. POST `/retention` as owner with a UTC `cutoff` for preview. Repeat with the same cutoff, returned checkpoint and `"confirm":"PRUNE"` for deletion.
+
+Local verification used base `fdb4f47` with the API scope editor, Node 24.22.3 and PostgreSQL 16.16. A fresh database applied 48 migrations twice without duplication. An existing 0046 database upgraded successfully. [Regression tests](../../apps/api/src/security-audit.test.ts) cover redaction, workspace isolation, filtered export, access checks, stale confirmation, prefix removal, tampering, rollback and concurrent writes. Set `AUDIT_TEST_DATABASE_URL` to a migrated disposable database for the PostgreSQL case. Restore, approval, platform and guest checks ran alongside it (24 tests). Headless Chromium checked filtering, checkpoint download and comparison, JSON export and a 390-pixel retention preview. No production data, external checkpoint storage or live integration was used.

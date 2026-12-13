@@ -121,6 +121,7 @@ const IDEMPOTENCY_EXCLUDED_PREFIXES = [
   '/api/v1/portal/auth/',
   '/api/v1/portal/impersonation/',
   '/api/v1/api-keys',
+  '/api/v1/security-audit/',
   '/api/v1/members/invite',
   '/api/v1/webhooks/endpoints',
   // Preview must reflect current overlaps and must not persist uncommitted bank data.
@@ -168,12 +169,15 @@ export function createIdempotencyMiddleware(platformStore: PlatformStore, authSe
 
     let workspaceId: string | null = null;
     let actorScope: string | null = null;
+    let scopeFingerprint = '';
 
     if (staffOrApiToken.startsWith('crm_live_')) {
       const resolved = await authService.resolveApiKeySession(staffOrApiToken);
       if (resolved) {
         workspaceId = resolved.session.workspace.id;
         actorScope = `api_key:${resolved.apiKey.id}`;
+        // Keep the same idempotency slot so a permission change cannot replay old data or repeat a write.
+        scopeFingerprint = JSON.stringify([...resolved.apiKey.scopes].sort());
       }
     } else if (reqPath.startsWith('/api/v1/portal/')) {
       const portalToken = portalCookieMatch?.[1] || bearerToken;
@@ -208,14 +212,14 @@ export function createIdempotencyMiddleware(platformStore: PlatformStore, authSe
       .clone()
       .text()
       .catch(() => '');
-    const requestHash = sha256Hex(`${method}:${reqPath}:${rawBody}`);
+    const requestHash = sha256Hex(`${method}:${reqPath}:${scopeFingerprint}${rawBody}`);
 
     const existing = await platformStore.getIdempotencyRecord(workspaceId, scopedKey, method, reqPath);
     if (existing) {
       if (existing.requestHash !== requestHash) {
         return c.json(
           {
-            error: 'Idempotency-Key was already used with a different request payload.',
+            error: 'Idempotency-Key was already used with a different request payload or API key scope set.',
             code: 'IDEMPOTENCY_CONFLICT',
           },
           409,

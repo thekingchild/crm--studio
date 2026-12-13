@@ -1,3 +1,4 @@
+import { SecurityAuditPanel } from './SecurityAuditPanel.js';
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Database, Download, Eye, HardDrive, RefreshCw, Save, Trash2 } from 'lucide-react';
@@ -79,6 +80,8 @@ export function LogRetentionSettingsSection() {
           <RefreshCw size={13} /> Refresh Stats
         </button>
       </div>
+
+      <SecurityAuditPanel />
 
       {notice && (
         <div

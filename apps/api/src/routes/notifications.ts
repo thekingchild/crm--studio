@@ -138,7 +138,16 @@ export function createNotificationRoutes(authService: AuthService, notificationS
     if (user.role.key !== 'owner' || c.get('actorType') !== 'user') {
       return c.json({ error: 'Only the workspace owner can change the email provider.', code: 'FORBIDDEN' }, 403);
     }
+    const previous = await notificationService.getEmailConfig(workspace.id);
     const config = await notificationService.saveEmailConfig(workspace.id, parsed.data);
+    c.set('auditChange', {
+      action: 'integration',
+      resource: 'email',
+      resourceId: config.id,
+      before: { enabled: previous.enabled },
+      after: { enabled: config.enabled },
+    });
+
     return c.json({ config });
   });
 
@@ -154,7 +163,16 @@ export function createNotificationRoutes(authService: AuthService, notificationS
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid WhatsApp config' }, 400);
     const { workspace } = c.get('auth');
     try {
+      const previous = await notificationService.getWhatsappConfig(workspace.id);
       const config = await notificationService.saveWhatsappConfig(workspace.id, parsed.data);
+      c.set('auditChange', {
+        action: 'integration',
+        resource: 'whatsapp',
+        resourceId: config.id,
+        before: { enabled: previous.enabled },
+        after: { enabled: config.enabled },
+      });
+
       return c.json({ config });
     } catch (err) {
       return handleNotifError(c, err);

@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { PERMISSIONS, WEBHOOK_EVENT_TYPES, type Permission, type WebhookEventType } from '@crm-studio/shared';
+import { PERMISSIONS, WEBHOOK_EVENT_TYPES, updateApiKeyScopesSchema, type WebhookEventType } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 import { validateWebhookUrlSyntax } from '../lib/ssrf.js';
 import { createRequireAuth, requireAnyPermission, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
@@ -8,12 +8,11 @@ import type { AuthService } from '../services/auth-service.js';
 import type { PlatformStore } from '../services/platform-store.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
-const permissionEnum = z.enum(PERMISSIONS);
 const webhookEventEnum = z.enum(WEBHOOK_EVENT_TYPES);
 
 const createApiKeySchema = z.object({
   name: z.string().trim().min(2, 'Key name must be at least 2 characters').max(80),
-  scopes: z.array(permissionEnum).min(1, 'Select at least one permission scope'),
+  ...updateApiKeyScopesSchema.shape,
   rateLimitPerMin: z.coerce.number().int().min(10).max(6000).optional(),
   expiresAt: z.string().datetime().nullable().optional(),
 });
@@ -33,6 +32,17 @@ const updateWebhookSchema = z.object({
   description: z.string().trim().max(300).optional(),
   isActive: z.boolean().optional(),
 });
+
+function scopeGrantError(auth: AuthContextVariables['auth'], scopes: string[]) {
+  if (auth.user.role.key === 'owner') return null;
+  const held = new Set<string>(auth.user.role.permissions);
+  const disallowed = scopes.filter(scope => !held.has(scope));
+  if (!disallowed.length) return null;
+  return {
+    error: `Cannot grant API key scopes you do not hold: ${disallowed.slice(0, 5).join(', ')}`,
+    code: 'PRIVILEGE_ESCALATION_DENIED',
+  };
+}
 
 export function createPlatformRoutes(authService: AuthService, platformStore: PlatformStore, webhookDispatcher: WebhookDispatcher, env?: Env) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
@@ -59,22 +69,11 @@ export function createPlatformRoutes(authService: AuthService, platformStore: Pl
     if (!parsed.success) {
       return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid API key payload', code: 'VALIDATION_ERROR' }, 400);
     }
-    if (auth.user.role.key !== 'owner') {
-      const held = new Set<string>(auth.user.role.permissions);
-      const disallowed = parsed.data.scopes.filter(scope => !held.has(scope));
-      if (disallowed.length > 0) {
-        return c.json(
-          {
-            error: `Cannot mint API key with scopes you do not hold: ${disallowed.slice(0, 5).join(', ')}`,
-            code: 'PRIVILEGE_ESCALATION_DENIED',
-          },
-          403,
-        );
-      }
-    }
+    const error = scopeGrantError(auth, parsed.data.scopes);
+    if (error) return c.json(error, 403);
     const created = await platformStore.createApiKey(auth.workspace.id, auth.user.id, {
       name: parsed.data.name,
-      scopes: parsed.data.scopes as Permission[],
+      scopes: parsed.data.scopes,
       rateLimitPerMin: parsed.data.rateLimitPerMin,
       expiresAt: parsed.data.expiresAt ?? null,
     });
@@ -85,14 +84,52 @@ export function createPlatformRoutes(authService: AuthService, platformStore: Pl
       verb: 'created api key',
       entityType: 'api_key',
       entityId: created.apiKey.id,
-      metadataJson: { name: created.apiKey.name, keyPrefix: created.apiKey.keyPrefix, scopes: created.apiKey.scopes },
+      metadataJson: { scopes: created.apiKey.scopes },
+    });
+    c.set('auditChange', {
+      action: 'privilege',
+      resource: 'api_key',
+      resourceId: created.apiKey.id,
+      after: { permissions: created.apiKey.scopes, status: 'created' },
     });
     return c.json(created, 201);
+  });
+
+  router.patch('/api-keys/:id', requirePermission('api_keys:manage'), async c => {
+    const auth = c.get('auth');
+    const id = c.req.param('id');
+    const parsed = updateApiKeyScopesSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success || !z.uuid().safeParse(id).success) {
+      return c.json({ error: parsed.error?.issues[0]?.message ?? 'Invalid API key ID', code: 'VALIDATION_ERROR' }, 400);
+    }
+    const error = scopeGrantError(auth, parsed.data.scopes);
+    if (error) return c.json(error, 403);
+    const previous = (await platformStore.listApiKeys(auth.workspace.id)).find(k => k.id === id)?.scopes;
+    const apiKey = await platformStore.updateApiKeyScopes(auth.workspace.id, id, parsed.data.scopes);
+    if (!apiKey) return c.json({ error: 'Active API key not found', code: 'NOT_FOUND' }, 404);
+    await platformStore.recordAuditLog({
+      workspaceId: auth.workspace.id,
+      actorId: auth.user.id,
+      actorType: c.get('actorType') ?? 'user',
+      verb: 'updated api key scopes',
+      entityType: 'api_key',
+      entityId: id,
+      metadataJson: { scopes: apiKey.scopes },
+    });
+    c.set('auditChange', {
+      action: 'privilege',
+      resource: 'api_key',
+      resourceId: id,
+      before: { permissions: previous },
+      after: { permissions: apiKey.scopes },
+    });
+    return c.json({ apiKey });
   });
 
   router.delete('/api-keys/:id', requirePermission('api_keys:manage'), async c => {
     const auth = c.get('auth');
     const id = c.req.param('id');
+    const previous = (await platformStore.listApiKeys(auth.workspace.id)).find(k => k.id === id)?.scopes;
     const revoked = await platformStore.revokeApiKey(auth.workspace.id, id);
     if (!revoked) return c.json({ error: 'API key not found', code: 'NOT_FOUND' }, 404);
     await platformStore.recordAuditLog({
@@ -103,6 +140,7 @@ export function createPlatformRoutes(authService: AuthService, platformStore: Pl
       entityType: 'api_key',
       entityId: id,
     });
+    c.set('auditChange', { action: 'privilege', resource: 'api_key', resourceId: id, before: { permissions: previous }, after: { status: 'revoked' } });
     return c.json({ ok: true });
   });
 
@@ -137,8 +175,15 @@ export function createPlatformRoutes(authService: AuthService, platformStore: Pl
       verb: 'created webhook endpoint',
       entityType: 'webhook_endpoint',
       entityId: created.endpoint.id,
-      metadataJson: { name: created.endpoint.name, url: created.endpoint.url, events: created.endpoint.events },
+      metadataJson: { events: created.endpoint.events },
     });
+    c.set('auditChange', {
+      action: 'integration',
+      resource: 'webhook',
+      resourceId: created.endpoint.id,
+      after: { status: 'created', enabled: created.endpoint.isActive },
+    });
+
     return c.json(created, 201);
   });
 
@@ -159,6 +204,7 @@ export function createPlatformRoutes(authService: AuthService, platformStore: Pl
       events: parsed.data.events as WebhookEventType[] | undefined,
     });
     if (!updated) return c.json({ error: 'Webhook endpoint not found', code: 'NOT_FOUND' }, 404);
+    c.set('auditChange', { action: 'integration', resource: 'webhook', resourceId: updated.id, after: { status: 'updated', enabled: updated.isActive } });
     return c.json({ endpoint: updated });
   });
 
@@ -166,6 +212,8 @@ export function createPlatformRoutes(authService: AuthService, platformStore: Pl
     const auth = c.get('auth');
     const deleted = await platformStore.deleteWebhookEndpoint(auth.workspace.id, c.req.param('id'));
     if (!deleted) return c.json({ error: 'Webhook endpoint not found', code: 'NOT_FOUND' }, 404);
+    c.set('auditChange', { action: 'integration', resource: 'webhook', resourceId: c.req.param('id'), after: { status: 'deleted' } });
+
     return c.json({ ok: true });
   });
 

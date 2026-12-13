@@ -293,6 +293,15 @@ describe('Security Remediations Regression Suite (P0 & P1)', () => {
       }),
     });
     expect(validKey.status).toBe(201);
+    const { apiKey } = (await validKey.json()) as { apiKey: { id: string } };
+    const update = (scopes: string[]) =>
+      app.request('/api/v1/api-keys/' + apiKey.id, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', cookie: mgr.cookie },
+        body: JSON.stringify({ scopes }),
+      });
+    expect((await update(['backups:manage'])).status).toBe(403);
+    expect((await update(['members:manage', 'customers:read'])).status).toBe(200);
   });
 
   it('SEC-02: blocks HTML/SVG payment proofs & SVG logos and serves valid proofs as sandboxed attachments', async () => {

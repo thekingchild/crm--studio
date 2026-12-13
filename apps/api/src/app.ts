@@ -28,6 +28,8 @@ import { WORKER_HEARTBEAT_KEY, APP_DESCRIPTION, APP_NAME, APP_VERSION, parseQueu
 import type { Env } from './config/env.js';
 import { createStructuredRequestLogger } from './lib/logger.js';
 import { createIdempotencyMiddleware, createRateLimitMiddleware } from './middleware/platform.js';
+import { captureAudit, securityAuditRoutes } from './routes/security-audit.js';
+import { DrizzleAuditStore, MemoryAuditStore, SecurityAudit } from './services/security-audit.js';
 import { createAuthBruteForceMiddleware, createCsrfProtectionMiddleware, createSecurityHeadersMiddleware } from './middleware/security.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { internalWorkflowRoutes, createAutomationRoutes, createCustomCodeRoutes, createPublicCustomCodeRoutes } from './routes/automations.js';
@@ -131,6 +133,7 @@ export interface AppDependencies {
   pdfService?: PdfService;
   pdfRenderer?: PdfRendererFn;
   platformStore?: PlatformStore;
+  securityAudit?: SecurityAudit;
   webhookDispatcher?: WebhookDispatcher;
   webhookQueueDispatcher?: WebhookQueueDispatcher;
   webhookFetchImpl?: typeof fetch;
@@ -611,12 +614,18 @@ export function createApp(deps: AppDependencies) {
   app.use('/mcp', rateLimitMiddleware);
   app.use('/mcp/*', rateLimitMiddleware);
   app.use('/api/v1/*', createIdempotencyMiddleware(platformStore, authService, portalService));
+  const securityAudit =
+    deps.securityAudit ??
+    new SecurityAudit(deps.db ? new DrizzleAuditStore(deps.db) : new MemoryAuditStore(), deps.env.AUDIT_SIGNING_KEY ?? deps.env.ENCRYPTION_KEY);
+  app.use('/api/v1/*', captureAudit(securityAudit));
+  app.route('/api/v1/security-audit', securityAuditRoutes(authService, securityAudit));
   app.use('/api/v1/*', createRealtimeBroadcastMiddleware(authService, realtimeBus));
 
   // Native Streamable HTTP MCP Server (/mcp)
   app.route(
     '/mcp',
     createMcpRoutes({
+      securityAudit,
       env: deps.env,
       authService,
       platformStore,

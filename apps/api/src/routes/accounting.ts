@@ -172,7 +172,10 @@ export function createAccountingRoutes(
       input.action === 'submit' ? 'accounting:accounts' : input.action === 'approve' || input.action === 'reject' ? 'finance:approve' : 'workspace:manage';
     if (c.get('actorType') !== 'user' || (user.role.key !== 'owner' && !hasPermission(user.role.permissions, permission)))
       return c.json({ error: 'A staff member with ' + permission + ' is required' }, 403);
-    return c.json({ policy: await reviews.change(workspace, user.id, input) });
+    const policy = await reviews.change(workspace, user.id, input);
+    if (input.action === 'approve' || input.action === 'reject')
+      c.set('auditChange', { action: 'approval', resource: 'tax', after: { decision: input.action } });
+    return c.json({ policy });
   });
 
   const reconcile = requirePermission('accounting:reconcile');
@@ -420,6 +423,7 @@ export function createAccountingRoutes(
       ['', '', 'Period totals', '', '', ledger.debitMinor, ledger.creditMinor, '', ledger.currency],
       ['', '', 'Closing', '', '', '', '', ledger.closingMinor, ledger.currency],
     ];
+    c.set('auditChange', { action: 'export', resource: 'ledger', after: { format: 'csv' } });
     return new Response(rows.map(row => row.map(csvCell).join(',')).join('\r\n'), {
       headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="general-ledger.csv"', 'Cache-Control': 'no-store' },
     });

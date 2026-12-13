@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import type { CreateApiKeyResponseDto } from '@crm-studio/shared';
+import { MemoryPlatformStore } from './services/platform-store.js';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { verifyWebhookSignature } from './services/webhook-dispatcher.js';
@@ -39,6 +41,55 @@ describe('Phase 7.2 — REST API v1, Scoped API Keys, Idempotency, Rate Limit, O
     const html = await docsRes.text();
     expect(html).toContain('@scalar/api-reference');
     expect(html).toContain('/api/openapi.json');
+  });
+
+  it('changes scopes on the same secret, preserving key metadata and preventing stale response replay', async () => {
+    const platformStore = new MemoryPlatformStore();
+    const app = createApp({ env: loadEnv({ NODE_ENV: 'test' }), platformStore });
+    const { cookie } = await setupWorkspace(app);
+    const headers = { cookie, 'content-type': 'application/json' };
+    const created = await app.request('/api/v1/api-keys', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'Sync', scopes: ['customers:write'], rateLimitPerMin: 50, expiresAt: '2099-01-01T00:00:00.000Z' }),
+    });
+    const { apiKey, plainTextKey } = (await created.json()) as CreateApiKeyResponseDto;
+    const path = '/api/v1/api-keys/' + apiKey.id;
+    const keyHeaders = { 'x-api-key': plainTextKey, 'content-type': 'application/json' };
+    const edit = (body: unknown, target = path) => app.request(target, { method: 'PATCH', headers, body: JSON.stringify(body) });
+    const read = () => app.request('/api/v1/customers', { headers: keyHeaders });
+    const write = (id: string) =>
+      app.request('/api/v1/customers', {
+        method: 'POST',
+        headers: { ...keyHeaders, 'idempotency-key': id },
+        body: JSON.stringify({ companyName: 'Scope Test', currency: 'NGN' }),
+      });
+    expect((await read()).status).toBe(403);
+    expect((await write('customer-create')).status).toBe(201);
+    const change = { scopes: ['customers:read'] };
+    expect((await app.request(path, { method: 'PATCH', headers: keyHeaders, body: JSON.stringify(change) })).status).toBe(403);
+    expect((await edit({ scopes: [] })).status).toBe(400);
+    expect((await edit({ scopes: ['unknown'] })).status).toBe(400);
+    expect((await edit({ ...change, rateLimitPerMin: 6000 })).status).toBe(400);
+    const foreign = await platformStore.createApiKey('other', null, { name: 'Foreign', scopes: ['customers:write'] });
+    expect((await edit(change, '/api/v1/api-keys/' + foreign.apiKey.id)).status).toBe(404);
+    const expired = await platformStore.createApiKey(apiKey.workspaceId, null, { name: 'Old', scopes: ['customers:write'], expiresAt: '2000-01-01T00:00:00Z' });
+    expect((await edit(change, '/api/v1/api-keys/' + expired.apiKey.id)).status).toBe(404);
+
+    const saved = await edit({ scopes: ['customers:read', 'customers:read'] });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({ apiKey: { ...apiKey, ...change, lastUsedAt: expect.any(String), updatedAt: expect.any(String) } });
+    expect((await read()).status).toBe(200);
+    expect((await write('customer-create-2')).status).toBe(403);
+    expect((await write('customer-create')).status).toBe(409);
+    const logs = await platformStore.listAuditLogs(apiKey.workspaceId, { entityType: 'api_key', limit: 10 });
+    expect(logs).toContainEqual(
+      expect.objectContaining({ entityId: apiKey.id, verb: 'updated api key scopes', metadataJson: expect.objectContaining(change) }),
+    );
+    expect(JSON.stringify(logs)).not.toContain(plainTextKey);
+    await app.request(path, { method: 'DELETE', headers });
+    expect((await edit(change)).status).toBe(404);
+    expect((await read()).status).toBe(401);
   });
 
   it('authenticates scoped API keys, enforces RBAC scopes, supports Idempotency-Key replay/conflict, and enforces rate limits', async () => {

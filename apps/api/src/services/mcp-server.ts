@@ -36,6 +36,7 @@ import type { PmStore } from './pm-store.js';
 import type { ReportService } from './report-service.js';
 
 export interface McpRouteDeps {
+  securityAudit: import('./security-audit.js').SecurityAudit;
   env: Env;
   authService: AuthService;
   platformStore: PlatformStore;
@@ -53,6 +54,7 @@ export interface McpRouteDeps {
 }
 
 interface McpActorContext {
+  correlationId: string;
   workspaceId: string;
   actorId: string;
   apiKeyId: string;
@@ -641,7 +643,7 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
 
       const publicUrl = `${baseUrl}/p/${pathSegment}/${token}`;
       const pdfUrl = `${baseUrl}/api/v1/public/${pathSegment}/${token}/pdf`;
-      await audit('mcp:get_public_url', args.documentType, args.documentId, { documentNumber: docNumber, publicUrl });
+      await audit('mcp:get_public_url', args.documentType, args.documentId, { documentNumber: docNumber });
       return jsonText({ documentType: args.documentType, documentId: args.documentId, documentNumber: docNumber, publicUrl, pdfUrl });
     },
   );
@@ -1091,7 +1093,13 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       if (outcome instanceof ExpenseWorkflowError) return errorText(outcome.message);
       if (!outcome) return errorText(`Expense ${args.expenseId} not found.`);
       const { expense, changed } = outcome;
-      if (changed) await audit('mcp:update_expense_status', 'expense', expense.id, { status: expense.status });
+      if (changed) {
+        await deps.securityAudit.append(
+          { workspaceId: actor.workspaceId, actorId: actor.apiKeyId, channel: 'mcp', correlationId: actor.correlationId },
+          { action: 'approval', resource: 'expense', resourceId: expense.id, after: { status: expense.status } },
+        );
+        await audit('mcp:update_expense_status', 'expense', expense.id, { status: expense.status });
+      }
       return jsonText({ expense });
     },
   );
@@ -1392,6 +1400,7 @@ export function createMcpRoutes(deps: McpRouteDeps) {
     }
 
     const server = createScopedMcpServer(deps, {
+      correlationId: c.get('correlationId'),
       workspaceId: resolved.session.workspace.id,
       actorId: resolved.session.user.id,
       apiKeyId: resolved.apiKey.id,
