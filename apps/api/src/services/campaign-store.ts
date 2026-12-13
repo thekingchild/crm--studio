@@ -239,6 +239,11 @@ interface MemUnsubRow extends CampaignUnsubscribeDto {
 }
 
 export class MemoryCampaignStore implements CampaignStore {
+  // Internal, live records for the synchronous memory rotation transaction.
+  rotationRows(ws: string) {
+    return { sender: this.senders.filter(r => r.workspaceId === ws) };
+  }
+
   private senders: MemSenderRow[] = [];
   private templates: MemTemplateRow[] = [];
   private campaigns: MemCampaignRow[] = [];

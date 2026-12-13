@@ -42,11 +42,18 @@ export const backupS3DraftSchema = z.discriminatedUnion('mode', [
 ]);
 export type BackupS3Draft = z.infer<typeof backupS3DraftSchema>;
 export const backupS3ActivationSchema = z.strictObject({ draft: backupS3DraftSchema, testId: z.uuid() });
+export const backupRotationSchema = z.strictObject({
+  action: z.enum(['rollback', 'retire']),
+  version: z.uuid(),
+  targetId: z.string().regex(/^[a-f0-9]{24}$/),
+  confirmed: z.literal(true),
+});
+export type BackupRotation = z.infer<typeof backupRotationSchema>;
 export interface BackupS3Status {
   version: string | null;
   mode: 'deployment' | 'workspace' | 'disconnected';
   deploymentAvailable: boolean;
   activeId: string | null;
   verifiedAt: string | null;
-  targets: { id: string; location: BackupS3Location; verifiedAt: string }[];
+  targets: { id: string; location: BackupS3Location; verifiedAt: string; rotation?: 'cutover' | 'rolled_back' | 'retired' }[];
 }

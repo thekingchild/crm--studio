@@ -118,6 +118,8 @@ export function createRateLimitMiddleware(authService: AuthService, opts: RateLi
 }
 
 const IDEMPOTENCY_EXCLUDED_PREFIXES = [
+  '/api/v1/credential-rotations',
+  '/api/v1/backups/s3',
   '/api/v1/privacy',
   '/api/v1/auth/',
   '/api/v1/portal/auth/',

@@ -11,6 +11,7 @@ const defaults: BackupS3Location = { bucket: '', prefix: 'crm-studio', region: '
 type Props = { close: () => void; saved: () => void };
 export function BackupS3Dialog({ close, saved }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [lastTarget, setLastTarget] = useState<string>();
   const { session } = useAuth();
   const status = useQuery({
     queryKey: ['backup-s3', session?.workspace.id, session?.user.id],
@@ -45,20 +46,30 @@ export function BackupS3Dialog({ close, saved }: Props) {
           </button>
         </div>
       ) : (
-        <S3Form status={status.data} reload={() => void status.refetch()} close={close} saved={saved} />
+        <S3Form
+          status={status.data}
+          initialId={lastTarget}
+          reload={id => {
+            setLastTarget(id);
+            void status.refetch();
+          }}
+          close={close}
+          saved={saved}
+        />
       )}
     </dialog>
   );
 }
 
-function S3Form({ status, close, saved, reload }: Props & { status: BackupS3Status; reload: () => void }) {
+function S3Form({ status, close, saved, reload, initialId }: Props & { status: BackupS3Status; initialId?: string; reload: (id?: string) => void }) {
   const active = status.targets.find(t => t.id === status.activeId);
-  const [source, setSource] = useState(active?.id ?? 'new');
-  const [location, setLocation] = useState(active?.location ?? defaults);
+  const initial = status.targets.find(t => t.id === initialId) ?? active;
+  const [source, setSource] = useState(initial?.id ?? 'new');
+  const [location, setLocation] = useState(initial?.location ?? defaults);
   const [accessKeyId, setAccess] = useState('');
   const [secretAccessKey, setSecret] = useState('');
   const [tested, setTested] = useState<{ testId: string; verifiedAt: string } | null>(null);
-  const [busy, setBusy] = useState<'test' | 'activate' | null>(null);
+  const [busy, setBusy] = useState<'test' | 'activate' | 'rollback' | 'retire' | null>(null);
   const [error, setError] = useState('');
   const selected = status.targets.find(t => t.id === source);
   const deployment = source === 'deployment';
@@ -73,6 +84,31 @@ function S3Form({ status, close, saved, reload }: Props & { status: BackupS3Stat
     setAccess('');
     setSecret('');
     reset();
+  }
+  const rolledBack = selected?.rotation === 'rolled_back';
+  const restoreLabel = rolledBack ? 'Restore replacement' : 'Roll back keys';
+  const retireLabel = rolledBack ? 'Retire replacement' : 'Retire previous keys';
+  async function rotate(action: 'rollback' | 'retire') {
+    if (!selected || !status.version) return;
+    const target = selected.location.bucket + '/' + selected.location.prefix;
+    const prompt =
+      action === 'rollback'
+        ? restoreLabel + ' for ' + target + '? We will test the saved keys before switching.'
+        : retireLabel +
+          ' for ' +
+          target +
+          '? This permanently removes the fallback from this connection after testing the current keys. Revoke unused keys separately at your storage provider.';
+    if (!window.confirm(prompt)) return;
+    reset();
+    setBusy(action);
+    try {
+      await apiFetch(path + '/rotation', { method: 'POST', body: JSON.stringify({ action, version: status.version, targetId: selected.id, confirmed: true }) });
+      reload(source);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update the saved keys. Reload settings to check their status.');
+    } finally {
+      setBusy(null);
+    }
   }
   async function submit() {
     const pair = accessKeyId || secretAccessKey;
@@ -162,6 +198,25 @@ function S3Form({ status, close, saved, reload }: Props & { status: BackupS3Stat
             {status.deploymentAvailable && <option value="deployment">Deployment S3 defaults</option>}
           </select>
         </label>
+        {selected?.rotation && (
+          <div className="s3-summary">
+            <strong>{selected.rotation === 'retired' ? 'Fallback keys removed' : rolledBack ? 'Original keys restored' : 'Replacement keys in use'}</strong>
+            {selected.rotation !== 'retired' && (
+              <>
+                <span>Keep both pairs valid until you verify access to existing archives. Retire the unused pair here to finish rotation.</span>
+                <div className="s3-pair">
+                  <button type="button" className="btn btn-secondary" onClick={() => void rotate('rollback')}>
+                    {busy === 'rollback' ? 'Testing…' : restoreLabel}
+                  </button>
+                  <button type="button" className="btn btn-secondary" onClick={() => void rotate('retire')}>
+                    {busy === 'retire' ? 'Testing…' : retireLabel}
+                  </button>
+                </div>
+              </>
+            )}
+            <span className="muted">Revoke unused keys separately at your storage provider.</span>
+          </div>
+        )}
         {!deployment && (
           <>
             <div className="s3-pair">
@@ -219,7 +274,7 @@ function S3Form({ status, close, saved, reload }: Props & { status: BackupS3Stat
             </div>
             <span className="muted">
               {reuse
-                ? 'Leave both fields empty to keep the saved keys. Enter both to rotate them.'
+                ? 'Leave both fields empty to keep the saved keys. Enter both to rotate them. Finish any open rotation first.'
                 : 'Use a dedicated key pair with write, read and delete access to this prefix.'}{' '}
               Keys are encrypted on the server and never shown again.
             </span>
@@ -238,7 +293,7 @@ function S3Form({ status, close, saved, reload }: Props & { status: BackupS3Stat
         {error ? (
           <div role="alert">
             {error}{' '}
-            <button type="button" className="btn btn-ghost btn-sm" onClick={reload}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => reload(source)}>
               Reload settings
             </button>
           </div>
@@ -252,7 +307,7 @@ function S3Form({ status, close, saved, reload }: Props & { status: BackupS3Stat
         )}
       </div>
       <div className="modal-f">
-        <button type="button" className="btn btn-secondary" onClick={close} disabled={busy === 'activate'}>
+        <button type="button" className="btn btn-secondary" onClick={close} disabled={!!busy}>
           Cancel
         </button>
         <span className="sp" />

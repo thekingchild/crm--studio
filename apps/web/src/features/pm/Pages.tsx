@@ -70,6 +70,7 @@ const DeveloperSettingsSection = lazy(() => import('../platform/DeveloperSetting
 const CustomFieldsSettingsSection = lazy(() => import('../platform/CustomFieldsSettingsSection.js').then(m => ({ default: m.CustomFieldsSettingsSection })));
 const AutomationsSettingsSection = lazy(() => import('../platform/AutomationsSettingsSection.js').then(m => ({ default: m.AutomationsSettingsSection })));
 const DepartmentsSettingsPanel = lazy(() => import('../helpdesk/DepartmentsSettingsPanel.js').then(m => ({ default: m.DepartmentsSettingsPanel })));
+const CredentialSettings = lazy(() => import('../platform/CredentialSettings.js'));
 const PrivacySettings = lazy(() => import('../platform/PrivacySettings.js'));
 const LogRetentionSettingsSection = lazy(() => import('../platform/LogRetentionSettingsSection.js').then(m => ({ default: m.LogRetentionSettingsSection })));
 const CustomCodeSettingsSection = lazy(() => import('../platform/CustomCodeSettingsSection.js').then(m => ({ default: m.CustomCodeSettingsSection })));
@@ -915,6 +916,7 @@ export type SettingsSectionKey =
   | 'health'
   | 'backup'
   | 'logs'
+  | 'credentials'
   | 'privacy'
   | 'data'
   | 'migration';
@@ -936,6 +938,7 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionKey>([
   'health',
   'backup',
   'logs',
+  'credentials',
   'privacy',
   'data',
   'migration',
@@ -1141,6 +1144,11 @@ export function SettingsPage({
         <button type="button" className={`sitem ${sec === 'backup' ? 'on' : ''}`} onClick={() => setSec('backup')}>
           <DatabaseBackup size={15} /> Backup &amp; Restore
         </button>
+        {session?.user.role.key === 'owner' && (
+          <button type="button" className={`sitem ${sec === 'credentials' ? 'on' : ''}`} onClick={() => setSec('credentials')}>
+            <ShieldCheck size={15} /> Credential rotation
+          </button>
+        )}
         {canReviewPrivacy && (
           <button type="button" className={`sitem ${sec === 'privacy' ? 'on' : ''}`} onClick={() => setSec('privacy')}>
             <ShieldCheck size={15} />
@@ -1409,6 +1417,8 @@ export function SettingsPage({
             {sec === 'health' && (can('workspace:manage') ? <SystemHealthSection /> : <p>Workspace management permission required.</p>)}
             {sec === 'backup' && <BackupRestoreSection />}
 
+            {sec === 'credentials' &&
+              (session?.user.role.key === 'owner' ? <CredentialSettings /> : <p role="alert">Only the workspace owner can rotate credentials.</p>)}
             {sec === 'privacy' && (canReviewPrivacy ? <PrivacySettings /> : <p role="alert">Privacy requests require owner or administrator access.</p>)}
             {sec === 'logs' && <LogRetentionSettingsSection />}
 

@@ -9,6 +9,7 @@ export interface AuthContextVariables {
   // The same authenticated identity must drive record scoping and route permissions.
   requestIdentity?: { session: AuthSessionPayload; apiKey?: AuthContextVariables['apiKey'] } | null;
   auditChange?: AuditChange;
+  failedRotation?: boolean;
   restoredWorkspace?: string;
   auth: AuthSessionPayload;
   sessionToken: string;

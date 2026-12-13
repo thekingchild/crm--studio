@@ -114,7 +114,14 @@ Sign in as the workspace owner and open **Settings → Backup & Restore → Sche
 3. Select **Test connection**. The server writes, reads, compares and deletes a temporary object. Select **Activate S3** within ten minutes. Changes to the draft require a new test. Activation selects S3 for both manual and scheduled backups. Save any separate schedule edits with **Save Scheduler & Retention Settings**.
 4. Create a full backup. In **Restore / Migrate**, validate the stored archive with its migration passphrase. A failed S3 write leaves the configured destination in place. Pause the schedule or explicitly select another destination if needed.
 
-**Rotation and rollback**. Reopen the current connection. Leave both key fields blank to keep them, or enter both replacement values to rotate. Ensure the new pair can read older objects before revoking the old one. To change buckets, keep the original bucket accessible for historic downloads and pruning. Select a previous connection, test it and activate it to switch back. Restoring an older archive in place preserves the receiving installation’s connection history.
+**Rotate workspace keys for the same bucket and folder**
+
+1. Issue a dedicated replacement pair at the provider. Leave the original pair valid. Reopen the current connection, keep the endpoint, bucket and prefix, and enter both replacement values. Leaving both fields empty reuses the saved pair.
+2. Select **Test connection** and **Activate S3**. Failed tests preserve the current pair. After activation, CRM Studio retains one encrypted fallback for that destination. Wait for running backups to finish before switching.
+3. Create a backup and validate access to an older archive. The temporary object test cannot establish access to historical objects. If needed, choose **Roll back keys**. Choose **Restore replacement** to switch forward again. Each switch tests the selected keys before saving.
+4. After verification, choose **Retire previous keys** or, following rollback, **Retire replacement**. This tests the retained pair and removes the fallback from this connection. Finish this step before another rotation. **Revoke unused keys at the storage provider separately** after checking any other connections that use them. Old database dumps can contain encrypted keys.
+
+Changing the endpoint, bucket or folder selects a separate destination. Keep the original destination accessible for historic downloads and pruning. Select a previous connection, test it and activate it to switch back. Restoring an older archive in place preserves the receiving installation’s connection history.
 
 **Recovery**. Keep the key pair, provider details, migration passphrase and server encryption key in a separate secure location. Portable archives exclude S3 credentials even when encrypted secrets are included. After server loss, retrieve the archive directly from the bucket and use the initial Setup screen. Reconnect S3 and validate a new backup. A PostgreSQL dump retains encrypted connections and requires the original `ENCRYPTION_KEY`.
 
@@ -336,6 +343,31 @@ Open **Settings → API, Webhooks & MCP → API Keys**. Find the integration by 
 The API accepts `PATCH /api/v1/api-keys/{id}` with the complete desired list, for example `{"scopes":["customers:read","invoices:read"]}`. The key must be active in the current workspace. You need `api_keys:manage` and every permission you assign. At least one scope is required. The audit log records the resulting scopes. To undo a change, edit the key again and restore the previous selection.
 
 Reusing an idempotency key after a scope change can return HTTP 409. This also applies to cached API key requests made before this upgrade, which lack scope information. Verify the original write before retrying with a new idempotency key.
+
+## Rotate integration credentials
+
+Open **Settings → Credential rotation** at `/settings/credentials` with a workspace owner session. For backup keys, use [Configure S3](#store-portable-archives-off-site). For a new provider, configure the connection first.
+
+1. Keep the old credential valid. Prepare the replacement in the provider console or your secret manager. For shared secrets, arrange for the other side to accept both values during the change. Preserve a working owner session and an independent sign-in method when changing authentication settings.
+2. Select a connection. Enter only the values to replace. Always change both SES keys together. Confirm that the intended provider or client is ready. Select **Test replacement**. Check the verification details below before approving a test. The saved connection stays active.
+3. Select **Activate replacement** within ten minutes from the same form. Closing the form loses the draft. Choose **Cancel test** to clear an outstanding approval and start again. If the connection was edited separately, reload it and verify which credential is active before discarding obsolete recovery data.
+4. Verify the integration end to end. Check callbacks, any queued deliveries, and existing clients. Use **Roll back** while the old credential works. **Restore replacement** switches forward again. Both options repeat the applicable checks.
+5. Select **Retire fallback** only after verifying the pair or value to keep. This removes recovery data for this connection. Revoke the unused credential at its provider, including any copies used by other clients, after verifying that they have migrated. Older database dumps may contain encrypted copies. A failed provider check preserves the current credential and any existing fallback.
+
+### Verification by provider
+
+- **Payments and WhatsApp.** Paystack and Flutterwave use a read-only balance request. Meta checks the configured phone ID. Confirm account identity, mode and callback verification with the provider. Do not rotate the public application identity using this form.
+- **Mail.** SMTP verifies authentication over TLS. IMAP checks the mailbox over TLS. SES checks account access, Resend reads domains and Postmark checks the server. These probes send no email. Restricted send-only keys can fail the read check. Preserve least privilege and keep the old connection until a supported check succeeds.
+- **Webhooks.** Outbound endpoints receive a signed `webhook.test` on each check. Require signature verification at the receiver. Use a fresh signing secret of at least 32 characters. The receiver must return HTTP 2xx. Inbound shared secrets, WhatsApp verification and app secrets, payment webhook and encryption secrets, Google OAuth and Turnstile require independent provider verification. CRM checks encrypted storage for these values. A successful storage check alone cannot confirm a callback, sign-in or challenge.
+- **API and MCP.** Prepare a new key in a secret manager using `crm_live_` followed by 24 random bytes encoded as 32 base64url characters. Use a unique value for each client. CRM checks the key format and hash. Activation keeps the key ID, expiry, scopes and rate limit. Only the active key authenticates. Coordinate switching with client configuration, then verify a permitted request. For uninterrupted overlap, issue a separate key and revoke the original after migration. To edit permissions alone, use the existing API scope editor.
+
+Portable archives omit rotation approvals and fallback credentials. After a restore verify each active connection, revoke superseded credentials and initiate any unfinished rotation again. Deployment credentials stay under deployment secret management.
+
+## Owner security alerts
+
+Active owners receive in-app notifications by default. Each owner can change **My Profile → Notifications → Workspace security alerts** and save notification preferences. Check the inbox for policy or factor recovery changes, new elevated permissions, failed credential checks and repeated staff sign-in failures. The threshold is five invalid password or authenticator attempts across known staff accounts in one workspace within ten minutes.
+
+Matching alerts are grouped for ten minutes. Review the security audit for individual changes and rejected credential probes. Sign-in alerts contain no staff identifiers. Alert delivery is best effort. Check server logs for `security_alert_unavailable` if delivery fails.
 
 ## Security audit and recovery
 

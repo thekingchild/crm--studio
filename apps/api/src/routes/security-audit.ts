@@ -1,3 +1,4 @@
+import type { OwnerAlerts } from '../services/owner-alerts.js';
 import { Hono, type Context } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { auditCheckpointSchema, auditQuerySchema, auditRetentionSchema } from '@crm-studio/shared';
@@ -18,19 +19,22 @@ function actor(c: Context<Env>): AuditActor {
 }
 
 // Only server-selected fields from completed operations enter the chain. No body or header capture.
-export function captureAudit(audit: SecurityAudit) {
+export function captureAudit(audit: SecurityAudit, alerts?: OwnerAlerts) {
   return createMiddleware<Env>(async (c, next) => {
     await next();
+    const failed = c.get('failedRotation');
     const change = c.get('auditChange');
-    if (!change || !c.res.ok) return;
+    if (!change || (!c.res.ok && !failed)) return;
+    const source = actor(c);
     try {
-      await audit.append(actor(c), change);
+      await audit.append(source, change);
     } catch {
       writeStructuredLog('error', 'security_audit_append_failed', { requestId: c.get('correlationId'), action: change.action, resource: change.resource });
       // Withhold exports. Other writes have already committed, so do not encourage duplicate retries.
       if (change.action === 'export') c.res = c.json({ error: 'Audit unavailable. Export withheld.' }, 503);
       else c.header('X-Audit-Status', 'failed');
     }
+    await alerts?.afterChange(source.workspaceId, change);
   });
 }
 

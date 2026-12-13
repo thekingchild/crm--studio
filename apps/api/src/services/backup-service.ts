@@ -388,6 +388,8 @@ function transformArchiveWorkspaceSettings(
   if (!settingsJson || typeof settingsJson !== 'object') return {};
   const clone = JSON.parse(JSON.stringify(settingsJson)) as Record<string, unknown>;
   stripBackupS3(clone);
+  delete clone.ownerAlertWindow;
+  delete clone.credentialRotations;
   const backupObj = clone.backup as Record<string, unknown> | undefined;
   if (backupObj && typeof backupObj === 'object') {
     if (backupObj.lastError) backupObj.lastError = safeFailure(String(backupObj.lastError));

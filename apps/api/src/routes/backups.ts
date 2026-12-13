@@ -3,7 +3,7 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { BackupS3Error } from '../services/backup-s3.js';
 import type { PlatformStore } from '../services/platform-store.js';
-import { backupS3DraftSchema, backupS3ActivationSchema, updateBackupSettingsSchema } from '@crm-studio/shared';
+import { backupRotationSchema, backupS3DraftSchema, backupS3ActivationSchema, updateBackupSettingsSchema } from '@crm-studio/shared';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import { BackupCreationError, BackupLeaseUnavailable, type BackupService } from '../services/backup-service.js';
@@ -71,7 +71,7 @@ export function createBackupRoutes(authService: AuthService, backupService: Back
     await next();
   });
   router.get('/backups/s3', async c => c.json(await backupService.s3.status(c.get('auth').workspace.id)));
-  for (const action of ['test', 'activate'] as const) {
+  for (const action of ['test', 'activate', 'rotation'] as const) {
     router.post('/backups/s3/' + action, async c => {
       const { user, workspace } = c.get('auth');
       const audit = async (success: boolean) =>
@@ -91,6 +91,11 @@ export function createBackupRoutes(authService: AuthService, backupService: Back
           const parsed = z.strictObject({ draft: backupS3DraftSchema }).safeParse(body);
           if (!parsed.success) throw new BackupS3Error('Check the bucket, region, prefix and credential pair.');
           result = await backupService.s3.test(workspace.id, user.id, parsed.data.draft);
+        } else if (action === 'rotation') {
+          const parsed = backupRotationSchema.safeParse(body);
+          if (!parsed.success) throw new BackupS3Error('Select a saved destination and confirm the rotation action.');
+          result = await backupService.s3.rotate(workspace.id, parsed.data);
+          c.set('auditChange', { action: 'integration', resource: 's3', after: { status: parsed.data.action === 'rollback' ? 'restored' : 'retired' } });
         } else {
           const parsed = backupS3ActivationSchema.safeParse(body);
           if (!parsed.success) throw new BackupS3Error('Test the connection before activation.');
@@ -100,6 +105,10 @@ export function createBackupRoutes(authService: AuthService, backupService: Back
         await audit(true);
         return c.json(result);
       } catch (err) {
+        if (err instanceof BackupS3Error && err.status === 502) {
+          c.set('failedRotation', true);
+          c.set('auditChange', { action: 'integration', resource: 's3', after: { status: 'rejected' } });
+        }
         await audit(false);
         if (err instanceof BackupS3Error) return c.json({ error: err.message }, err.status);
         return c.json({ error: 'S3 configuration unavailable. Reload the settings and try again.' }, 500);

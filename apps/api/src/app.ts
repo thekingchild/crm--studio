@@ -1,3 +1,7 @@
+import { credentialRoutes } from './routes/credential-rotation.js';
+import { CredentialStore } from './services/credential-store.js';
+import { CredentialRotation } from './services/credential-rotation.js';
+import { OwnerAlerts } from './services/owner-alerts.js';
 import { privacyRoutes } from './routes/privacy.js';
 import { DrizzlePrivacyStore, MemoryPrivacyStore } from './services/privacy-store.js';
 import { staffConnection } from './services/sign-in.js';
@@ -628,7 +632,8 @@ export function createApp(deps: AppDependencies) {
   const securityAudit =
     deps.securityAudit ??
     new SecurityAudit(deps.db ? new DrizzleAuditStore(deps.db) : new MemoryAuditStore(), deps.env.AUDIT_SIGNING_KEY ?? deps.env.ENCRYPTION_KEY);
-  app.use('/api/v1/*', captureAudit(securityAudit));
+  const ownerAlerts = new OwnerAlerts(authStore, pmStore, deps.db);
+  app.use('/api/v1/*', captureAudit(securityAudit, ownerAlerts));
   const privacyStore = deps.db
     ? new DrizzlePrivacyStore(deps.db)
     : crmStore instanceof MemoryCrmStore &&
@@ -638,6 +643,8 @@ export function createApp(deps: AppDependencies) {
       ? new MemoryPrivacyStore(authStore, crmStore, billingStore, campaignStore, engagementStore, securityService)
       : undefined;
   app.route('/api/v1/privacy', privacyRoutes(authService, privacyStore, deps.env.ENCRYPTION_KEY));
+  const credentialStore = new CredentialStore(authStore, { notificationStore, campaignStore, helpdeskStore, platformStore, paymentRepo }, deps.db);
+  app.route('/api/v1/credential-rotations', credentialRoutes(authService, new CredentialRotation(credentialStore, deps.env.ENCRYPTION_KEY)));
   app.route('/api/v1/security-audit', securityAuditRoutes(authService, securityAudit));
   app.use('/api/v1/*', createRealtimeBroadcastMiddleware(authService, realtimeBus));
 
@@ -719,7 +726,7 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/auth', createInternalCampaignRoutes(campaignService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalMigrationRoutes(authService, migrationService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalNotificationRoutes(notificationService, deps.env.ENCRYPTION_KEY));
-  app.route('/api/v1/auth', createAuthRoutes(authService, deps.env, notificationService, securityService));
+  app.route('/api/v1/auth', createAuthRoutes(authService, deps.env, notificationService, securityService, ownerAlerts));
   app.get('/api/v1/system/health', createRequireAuth(authService), requirePermission('workspace:manage'), async c => {
     if (c.get('actorType') !== 'user') return c.json({ error: 'Staff session required' }, 403);
     const workspaceId = c.get('auth').workspace.id;

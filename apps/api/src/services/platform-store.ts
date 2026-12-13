@@ -153,6 +153,15 @@ function isUuid(v: string | null | undefined): boolean {
 }
 
 export class MemoryPlatformStore implements PlatformStore {
+  hasKeyHash(hash: string) {
+    return [...this.keys.values()].some(row => row.keyHash === hash);
+  }
+
+  // Internal, live records for the synchronous memory rotation transaction.
+  rotationRows(ws: string) {
+    return { webhook: [...this.endpoints.values()].filter(r => r.workspaceId === ws), api_key: [...this.keys.values()].filter(r => r.workspaceId === ws) };
+  }
+
   private readonly keys = new Map<string, ApiKeyDto & { keyHash: string }>();
   private readonly idempotency = new Map<string, StoredIdempotencyRecord>();
   private readonly endpoints = new Map<string, WebhookEndpointWithSecret>();

@@ -321,6 +321,7 @@ export interface UserNotificationPrefsDto {
   emailInvoicePaid: boolean;
   emailTickets: boolean;
   dailyDigest: boolean;
+  securityAlerts: boolean;
   inAppSounds: boolean;
 }
 
@@ -367,6 +368,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferencesDto = {
     emailInvoicePaid: true,
     emailTickets: true,
     dailyDigest: false,
+    securityAlerts: true,
     inAppSounds: false,
   },
   dashboardWidgets: {
@@ -406,6 +408,7 @@ export function normalizeUserPreferences(raw?: Record<string, unknown> | null): 
       emailInvoicePaid: typeof notifSrc.emailInvoicePaid === 'boolean' ? notifSrc.emailInvoicePaid : DEFAULT_USER_PREFERENCES.notifications.emailInvoicePaid,
       emailTickets: typeof notifSrc.emailTickets === 'boolean' ? notifSrc.emailTickets : DEFAULT_USER_PREFERENCES.notifications.emailTickets,
       dailyDigest: typeof notifSrc.dailyDigest === 'boolean' ? notifSrc.dailyDigest : DEFAULT_USER_PREFERENCES.notifications.dailyDigest,
+      securityAlerts: typeof notifSrc.securityAlerts === 'boolean' ? notifSrc.securityAlerts : DEFAULT_USER_PREFERENCES.notifications.securityAlerts,
       inAppSounds: typeof notifSrc.inAppSounds === 'boolean' ? notifSrc.inAppSounds : DEFAULT_USER_PREFERENCES.notifications.inAppSounds,
     },
     dashboardWidgets: {
@@ -438,6 +441,7 @@ export const userPreferencesPatchSchema = z.object({
       emailInvoicePaid: z.boolean().optional(),
       emailTickets: z.boolean().optional(),
       dailyDigest: z.boolean().optional(),
+      securityAlerts: z.boolean().optional(),
       inAppSounds: z.boolean().optional(),
     })
     .optional(),

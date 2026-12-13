@@ -280,6 +280,14 @@ function mapLogRow(r: NotificationDeliveryLogRow): DeliveryLogWithPayload {
 }
 
 export class MemoryNotificationStore implements NotificationStore {
+  // Internal, live records for the synchronous memory rotation transaction.
+  rotationRows(ws: string) {
+    return {
+      email: [...this.emailConfigs.values()].filter(r => r.workspaceId === ws),
+      whatsapp: [...this.whatsappConfigs.values()].filter(r => r.workspaceId === ws),
+    };
+  }
+
   private readonly whatsappLocks = new Map<string, Promise<void>>();
 
   async withWhatsappSendLock<T>(workspaceId: string, run: (store: NotificationStore) => Promise<T>): Promise<T> {

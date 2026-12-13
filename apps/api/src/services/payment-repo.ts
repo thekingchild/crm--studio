@@ -228,6 +228,11 @@ export interface PaymentRepository {
 // --- In-Memory Implementation (tests & standalone mode) ---
 
 export class MemoryPaymentRepository implements PaymentRepository {
+  // Internal, live records for the synchronous memory rotation transaction.
+  rotationRows(ws: string) {
+    return { gateway: [...this.gateways.values()].filter(r => r.workspaceId === ws) };
+  }
+
   private gateways = new Map<string, StoredGatewayConfig>();
   private offlineMethods: Array<OfflinePaymentMethodDto & { workspaceId: string }> = [];
   private paymentsList: StoredPayment[] = [];

@@ -721,28 +721,35 @@ export function UserProfilePage({
                     ['emailInvoicePaid', 'Payments & Billing Events', 'Notify when clients pay invoices or upload offline payment proofs.'],
                     ['emailTickets', 'Support Tickets & Escalations', 'Alert on new client support tickets, replies, or SLA warnings.'],
                     ['dailyDigest', 'Daily Morning Digest', 'One concise morning summary of open tasks, overdue invoices, and follow-ups.'],
+                    [
+                      'securityAlerts',
+                      'Workspace security alerts',
+                      'Receive in-app alerts for policy changes, privileged access, failed sign-ins and failed credential rotations.',
+                    ],
                     ['inAppSounds', 'Subtle In-App Sound Cues', 'Play a quiet notification tone for incoming real-time updates.'],
                   ] as const
-                ).map(([key, label, desc]) => (
-                  <label key={key} className="panel row" style={{ padding: '12px 14px', gap: 12, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={prefs.notifications[key]}
-                      onChange={e =>
-                        setPrefs(p => ({
-                          ...p,
-                          notifications: { ...p.notifications, [key]: e.target.checked },
-                        }))
-                      }
-                    />
-                    <span className="col grow" style={{ gap: 2 }}>
-                      <strong style={{ fontSize: 13.5 }}>{label}</strong>
-                      <span className="muted" style={{ fontSize: 12 }}>
-                        {desc}
+                )
+                  .filter(([key]) => key !== 'securityAlerts' || session.user.role.key === 'owner')
+                  .map(([key, label, desc]) => (
+                    <label key={key} className="panel row" style={{ padding: '12px 14px', gap: 12, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={prefs.notifications[key]}
+                        onChange={e =>
+                          setPrefs(p => ({
+                            ...p,
+                            notifications: { ...p.notifications, [key]: e.target.checked },
+                          }))
+                        }
+                      />
+                      <span className="col grow" style={{ gap: 2 }}>
+                        <strong style={{ fontSize: 13.5 }}>{label}</strong>
+                        <span className="muted" style={{ fontSize: 12 }}>
+                          {desc}
+                        </span>
                       </span>
-                    </span>
-                  </label>
-                ))}
+                    </label>
+                  ))}
               </div>
 
               <div style={{ marginTop: 18 }}>

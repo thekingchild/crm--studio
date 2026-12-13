@@ -1,3 +1,4 @@
+import type { OwnerAlerts } from '../services/owner-alerts.js';
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
@@ -33,7 +34,13 @@ function handleRouteError(c: Context, err: unknown) {
   return c.json({ error: 'Internal server error', code: 'INTERNAL_ERROR' }, 500);
 }
 
-export function createAuthRoutes(authService: AuthService, env: Env, notificationService?: NotificationService, securityService?: SecurityAccessService) {
+export function createAuthRoutes(
+  authService: AuthService,
+  env: Env,
+  notificationService?: NotificationService,
+  securityService?: SecurityAccessService,
+  alerts?: OwnerAlerts,
+) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
   const requireStaffSession = createMiddleware<{ Variables: AuthContextVariables }>(async (c, next) => {
@@ -76,8 +83,10 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
   });
 
   router.post('/login', async c => {
+    let email: string | undefined;
     try {
       const body = loginSchema.parse(await c.req.json());
+      email = body.email;
       const clientIp = extractTrustedClientIp(c);
       if (securityService) {
         await securityService.assertTurnstileVerified('staffLogin', body.turnstileToken, 'staff_login', clientIp);
@@ -89,6 +98,7 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
       writeSessionCookie(c, result.sessionToken, result.expiresAt);
       return c.json(result.session);
     } catch (err) {
+      if (email && err instanceof AuthError && ['INVALID_CREDENTIALS', 'INVALID_TOTP', 'TOTP_REPLAYED'].includes(err.code)) await alerts?.failedSignIn(email);
       return handleRouteError(c, err);
     }
   });

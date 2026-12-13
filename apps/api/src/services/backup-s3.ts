@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import { backupS3CredentialsSchema, type BackupS3Draft, type BackupS3Location, type BackupS3Status } from '@crm-studio/shared';
+import { backupS3CredentialsSchema, type BackupRotation, type BackupS3Draft, type BackupS3Location, type BackupS3Status } from '@crm-studio/shared';
 import { encryptSecret, decryptSecret } from '../lib/crypto.js';
 import { validateWebhookUrlSyntax } from '../lib/ssrf.js';
 import type { AuthStore } from './auth-store.js';
@@ -13,7 +13,7 @@ export interface BackupStorage {
   approvedEndpoint?: string;
 }
 type Settings = Record<string, unknown>;
-type Target = BackupS3Status['targets'][number] & { credentialsEnc: string };
+type Target = BackupS3Status['targets'][number] & { credentialsEnc: string; previousEnc?: string; previousLocation?: BackupS3Location };
 type State = {
   version: string | null;
   active: string | null;
@@ -96,6 +96,10 @@ export class BackupS3 {
     if (url.port || validateWebhookUrlSyntax(url.origin, { requireHttps: true })) throw invalid;
     return url.origin;
   }
+  private assertIdle(settings: Settings) {
+    const lease = (settings.backup as { leaseUntil?: string } | undefined)?.leaseUntil;
+    if (lease && Date.parse(lease) > Date.now()) throw new BackupS3Error('Wait for the running backup to finish and try again.', 409);
+  }
   private open(target: Target) {
     const endpoint = this.endpoint(target.location);
     const credentials = backupS3CredentialsSchema.parse(JSON.parse(decryptSecret(target.credentialsEnc, this.key)));
@@ -137,7 +141,7 @@ export class BackupS3 {
       activeId: state.active === disconnected ? null : state.active,
       deploymentAvailable: Boolean(this.deployment?.s3),
       verifiedAt: state.verifiedAt ?? null,
-      targets: state.targets.map(({ id, location, verifiedAt }) => ({ id, location, verifiedAt })),
+      targets: state.targets.map(({ id, location, verifiedAt, rotation }) => ({ id, location, verifiedAt, rotation })),
     };
   }
   identity(settings: Settings) {
@@ -172,7 +176,13 @@ export class BackupS3 {
     if (!draft.credentials && (!previous || previous.location.endpoint !== location.endpoint))
       throw new BackupS3Error('Enter both access keys for a new provider.');
     const credentialsEnc = draft.credentials ? encryptSecret(JSON.stringify(draft.credentials), this.key) : previous!.credentialsEnc;
-    return { id, location, credentialsEnc, verifiedAt: '' };
+    const existing = state.targets.find(t => t.id === id);
+    if (!existing) return { id, location, credentialsEnc, verifiedAt: '' };
+    if (existing.credentialsEnc === credentialsEnc || decryptSecret(existing.credentialsEnc, this.key) === decryptSecret(credentialsEnc, this.key)) {
+      return { ...existing, location };
+    }
+    if (existing.previousEnc) throw new BackupS3Error('Finish the previous rotation for this destination before replacing its keys again.', 409);
+    return { id, location, credentialsEnc, verifiedAt: '', previousEnc: existing.credentialsEnc, previousLocation: existing.location, rotation: 'cutover' };
   }
   private proof(workspaceId: string, userId: string, id: string, draft: BackupS3Draft) {
     return createHmac('sha256', this.key)
@@ -207,6 +217,7 @@ export class BackupS3 {
   async activate(workspaceId: string, userId: string, draft: BackupS3Draft, testId: string) {
     const ws = await this.store.updateWorkspaceSettings(workspaceId, current => {
       const state = read(current);
+      this.assertIdle(current);
       const pending = state.pending;
       if (
         !pending?.at ||
@@ -220,6 +231,51 @@ export class BackupS3 {
       if (target) targets.unshift({ ...target, verifiedAt: pending.at });
       const backupS3: State = { version: randomUUID(), active: target?.id ?? null, targets, verifiedAt: pending.at };
       return { ...current, backupS3, backup: { ...(current.backup as Settings), destination: 's3' } };
+    });
+    if (!ws) stale();
+    return this.status(workspaceId);
+  }
+
+  async rotate(workspaceId: string, input: BackupRotation) {
+    const select = (settings: Settings) => {
+      const state = read(settings);
+      this.assertIdle(settings);
+      const target = state.targets.find(t => t.id === input.targetId);
+      if (!target?.previousEnc || !target.previousLocation || input.version !== state.version) stale();
+      return { state, target, previousEnc: target.previousEnc, previousLocation: target.previousLocation };
+    };
+    const before = select(await this.settings(workspaceId));
+    // Test the pair that would remain in service, even when removing a fallback.
+    const candidate = input.action === 'rollback' ? { ...before.target, credentialsEnc: before.previousEnc, location: before.previousLocation } : before.target;
+    try {
+      const { service, prefix } = this.open(candidate);
+      await probe(service, prefix, workspaceId);
+    } catch {
+      throw new BackupS3Error('The connection test failed. The current keys and rollback option are unchanged.', 502);
+    }
+    const verifiedAt = new Date().toISOString();
+    const ws = await this.store.updateWorkspaceSettings(workspaceId, current => {
+      const { state, target, previousEnc, previousLocation } = select(current);
+      const updated: Target =
+        input.action === 'rollback'
+          ? {
+              ...target,
+              credentialsEnc: previousEnc,
+              location: previousLocation,
+              previousEnc: target.credentialsEnc,
+              previousLocation: target.location,
+              rotation: target.rotation === 'rolled_back' ? 'cutover' : 'rolled_back',
+              verifiedAt,
+            }
+          : { id: target.id, credentialsEnc: target.credentialsEnc, location: target.location, rotation: 'retired', verifiedAt };
+      const backupS3: State = {
+        ...state,
+        version: randomUUID(),
+        pending: undefined,
+        targets: state.targets.map(t => (t.id === target.id ? updated : t)),
+        verifiedAt: state.active === target.id ? verifiedAt : state.verifiedAt,
+      };
+      return { ...current, backupS3 };
     });
     if (!ws) stale();
     return this.status(workspaceId);

@@ -1,3 +1,4 @@
+import { rotationKinds } from './credential-rotation.js';
 import { z } from 'zod';
 import { PERMISSIONS } from './constants.js';
 import { REPORT_TYPES } from './operations.js';
@@ -25,6 +26,7 @@ export const auditResources = [
   'gateway',
   'webhook',
   's3',
+  'credential_rotation',
   'security',
   'audit',
   'record_access',
@@ -38,11 +40,14 @@ export const auditResources = [
 
 // Strip unknown properties at every boundary. No free-form strings, user content or opaque metadata.
 const values = z.object({
+  credentialKind: z.enum(rotationKinds).optional(),
   permissions: z.array(z.enum(PERMISSIONS)).optional(),
   roleId: z.uuid().optional(),
   ownerId: z.uuid().nullable().optional(),
   enabled: z.boolean().optional(),
-  status: z.enum(['created', 'updated', 'deleted', 'revoked', 'restored', 'pending', 'approved', 'rejected', 'submitted', 'draft', 'reimbursed']).optional(),
+  status: z
+    .enum(['created', 'updated', 'deleted', 'revoked', 'retired', 'restored', 'pending', 'approved', 'rejected', 'submitted', 'draft', 'reimbursed'])
+    .optional(),
   decision: z.enum(['approve', 'reject']).optional(),
   format: z.enum(['csv', 'html', 'pdf', 'xlsx', 'gzip', 'json']).optional(),
   dataset: z.enum([...REPORT_TYPES, 'customers', 'leads', 'catalog', 'expenses', 'invoices']).optional(),

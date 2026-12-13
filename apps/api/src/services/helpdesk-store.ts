@@ -990,6 +990,11 @@ interface MemoryDeptRecord extends Omit<TicketDepartmentDto, 'hasImapPassword' |
 }
 
 export class MemoryHelpdeskStore extends BaseHelpdeskStore {
+  // Internal, live records for the synchronous memory rotation transaction.
+  rotationRows(ws: string) {
+    return { department: this.departments.get(ws) ?? [], piping: [...this.piping.values()].filter(r => r.workspaceId === ws) };
+  }
+
   private readonly departments = new Map<string, MemoryDeptRecord[]>();
   private readonly slaPoliciesMap = new Map<string, SlaPolicyDto[]>();
   private readonly slaContractsMap = new Map<string, SlaContractDto[]>();
