@@ -33,7 +33,7 @@ async function request(context, path, data, method = data ? 'POST' : 'GET') {
 try {
   browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || undefined });
   const context = await browser.newContext({ baseURL, viewport: { width: 1366, height: 900 } });
-  await request(context, 'auth/setup', {
+  const { user } = await request(context, 'auth/setup', {
     workspaceName: 'Synthetic QA',
     adminName: 'Example Owner',
     adminEmail: 'owner@example.test',
@@ -79,7 +79,7 @@ try {
     dueDate: '2024-04-01',
     currency: 'NGN',
     status: 'sent',
-    items: [{ name: 'Work', quantity: 1, unitPriceMinor: 12345 }],
+    items: [{ name: 'Work', quantity: 1, unitPriceMinor: 18000000 }],
   });
   const { role } = await request(context, 'roles', { name: 'Analyst', permissions: ['reports:read', 'invoices:read', 'payments:read'] });
   const email = 'analyst@example.test';
@@ -125,12 +125,12 @@ try {
   await field('March issued date range').selectOption('custom');
   await field('March issued from').fill('2024-03-01');
   await field('March issued through').fill('2024-03-31');
-  await table.getByText(/123\.45/).waitFor();
+  await table.getByText(/180,000\.00/).waitFor();
   await field('Layout name').fill('Month end');
   await button('Save layout').click();
   await button('Customize').waitFor();
   await page.reload();
-  await table.getByText(/123\.45/).waitFor();
+  await table.getByText(/180,000\.00/).waitFor();
   await restricted.first().getByText('NGN · Last 30 days').waitFor();
   await restricted.last().getByText('NGN · Current balance').waitFor();
   assert.match(await grid.locator('[data-widget=metrics]').getAttribute('class'), /span-third/);
@@ -157,7 +157,7 @@ try {
   await button('Customize').waitFor();
   assert.equal(await field('Dashboard layout').inputValue(), '');
   await field('Dashboard layout').selectOption(selected);
-  await table.getByText(/123\.45/).waitFor();
+  await table.getByText(/180,000\.00/).waitFor();
   await request(reader, 'reports/custom/saved/' + report.id + '?revision=' + report.revision, undefined, 'DELETE');
   await table.waitFor({ state: 'detached' });
   await restricted.getByText('Outstanding receivables').waitFor();
@@ -165,13 +165,55 @@ try {
   await request(context, 'roles/' + role.id, { permissions: ['reports:read'] }, 'PATCH');
   await restricted.getByText('Outstanding receivables').waitFor({ state: 'detached' });
   await button('Customize').waitFor();
-  assert.doesNotMatch(await grid.innerText(), /123\.45|Outstanding receivables|Invoice Status|Net collections/i);
+  assert.doesNotMatch(await grid.innerText(), /180,000\.00|Outstanding receivables|Invoice Status|Net collections/i);
+  assert.equal(await grid.locator('.today-action').count(), 0);
   await button('Customize').click();
   assert.equal(await field('Invoice status width').count(), 0);
   await page.getByText('Key figures are restricted for this role.').waitFor();
   const { pipeline, stages } = await request(context, 'leads/pipeline');
-  await request(context, 'leads', { name: 'Prospect', currency: 'NGN', valueMinor: 98000000, stageId: stages[0].id, pipelineId: pipeline.id });
+  const { lead } = await request(context, 'leads', { name: 'Prospect', currency: 'NGN', valueMinor: 98000000, stageId: stages[0].id, pipelineId: pipeline.id });
   const today = new Date().toISOString().slice(0, 10);
+  await request(context, 'sales/activities', {
+    leadId: lead.id,
+    customerId: null,
+    ownerId: user.id,
+    title: 'Schedule discovery',
+    kind: 'follow-up',
+    status: 'open',
+    dueAt: '2024-06-02T09:00:00.000Z',
+    timezone: 'UTC',
+    reminderMinutes: null,
+    outcome: '',
+  });
+  const { project } = await request(context, 'projects', { key: 'DASH', name: 'Site launch' });
+  for (const assigneeId of [user.id, null]) await request(context, 'tasks', { projectId: project.id, title: 'Check brief', assigneeId, dueDate: '2024-05-30' });
+  for (const [dueDate, unitPriceMinor] of [
+    ['2024-04-20', 25000000],
+    ['2099-01-01', 32000000],
+  ]) {
+    await request(context, 'invoices', {
+      customerId: customer.id,
+      issueDate: '2024-04-15',
+      dueDate,
+      currency: 'NGN',
+      status: 'sent',
+      items: [{ name: 'Design', quantity: 1, unitPriceMinor }],
+    });
+  }
+  await owner.goto('/');
+  const mine = owner.getByRole('region', { name: 'My work', exact: true });
+  const team = owner.getByRole('region', { name: 'Team work', exact: true });
+  await team.getByText('2 overdue invoices').waitFor();
+  await team.getByText('₦430,000.00 NGN').waitFor();
+  await cards.nth(1).getByText('₦750,000.00').waitFor();
+  assert.deepEqual(await mine.locator('a').evaluateAll(links => links.map(a => a.pathname)), ['/my-tasks', '/leads']);
+  assert.deepEqual(await team.locator('a').evaluateAll(links => links.map(a => a.pathname)), ['/invoices', '/tasks']);
+  await capture(owner, 'today');
+  await owner.getByRole('button', { name: '7D', exact: true }).click();
+  await cards.first().getByText('NGN · Last 7 days').waitFor();
+  await team.getByText('₦430,000.00 NGN').waitFor();
+  await team.getByRole('link', { name: /Review invoices/ }).press('Enter');
+  await owner.waitForURL('**/invoices');
   const { invoice } = await request(context, 'invoices', {
     customerId: customer.id,
     issueDate: today,
@@ -181,6 +223,18 @@ try {
     items: [{ name: 'Maintenance', quantity: 1, unitPriceMinor: 55000000 }],
   });
   await request(context, 'payments/manual', { invoiceId: invoice.id, method: 'cash', amountMinor: 55000000, reference: 'QA-receipt' });
+  await request(context, 'sales/activities', {
+    leadId: lead.id,
+    customerId: null,
+    ownerId: null,
+    title: 'Assign a call',
+    kind: 'call',
+    status: 'open',
+    dueAt: '2024-07-01T09:00:00.000Z',
+    timezone: 'UTC',
+    reminderMinutes: null,
+    outcome: '',
+  });
   await request(context, 'expenses', { title: 'Hosting', expenseDate: today, amountMinor: 8000000, currency: 'NGN' });
   await request(context, 'invoices', {
     customerId: customer.id,
@@ -188,23 +242,25 @@ try {
     dueDate: '2024-05-31',
     currency: 'NGN',
     status: 'sent',
-    items: [{ name: 'Large project', quantity: 1, unitPriceMinor: 123456789000000 }],
+    items: [{ name: 'Large project', quantity: 1, unitPriceMinor: 123456789012345 - 75000000 }],
   });
   await owner.goto('/');
-  await owner.getByText('2 overdue invoices').waitFor();
+  await team.getByText('3 overdue invoices').waitFor();
   await cards.nth(1).getByText('₦1,234,567,890,123.45').waitFor();
   assert.deepEqual(await cards.locator('.figure-value').allTextContents(), ['₦550,000.00', '₦1,234,567,890,123.45', '₦980,000.00', '₦470,000.00', '1']);
   const checkCards = async () => {
     assert.ok(await cards.locator('.figure-value').evaluateAll(nodes => nodes.every(n => n.clientHeight <= parseFloat(getComputedStyle(n).lineHeight) + 1)));
     assert.deepEqual(
       await owner
-        .locator('.staff-dashboard,.staff-dashboard .ph,.figure-card,.figure-value,.dashboard-alert')
+        .locator('.staff-dashboard,.staff-dashboard .ph,.figure-card,.figure-value,.today-action,.today-group')
         .evaluateAll(nodes => nodes.filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.className)),
       [],
     );
   };
   await checkCards();
   await capture(owner, 'busy');
+  await team.locator('summary').press('Enter');
+  await team.getByRole('link', { name: /Review follow-ups/ }).waitFor();
   // A successful partial response must not turn missing values into zeroes.
   await owner.route('**/dashboard/summary?*', async route => {
     const response = await route.fetch();
@@ -253,7 +309,7 @@ try {
   await grid.getByText('Workspace Snapshot', { exact: true }).waitFor();
   assert.equal(await grid.locator('.dashboard-cell').count(), 1);
   console.log(
-    'Dashboard passed: owner figures, source links, large amounts, role restrictions, keyboard, drag, width, dates, save/reload, narrow layouts, reset, live deletion, permission removal and role template publication.',
+    'Dashboard passed: personal and team alerts, overdue balances, owner figures, source links, large amounts, role restrictions, keyboard, drag, width, dates, save/reload, narrow layouts, reset, live deletion, permission removal and role template publication.',
   );
 } finally {
   await browser?.close();

@@ -1,22 +1,11 @@
+import { useLocale } from '../../components/Localization.js';
+import { TodayPanel } from './TodayPanel.js';
 import { KeyFigures } from './KeyFigures.js';
 import { QueryState, accessReason } from '../../components/InteractionState.js';
 import { LayoutEditor, layoutPath, widgetNames, rangeOptions } from './LayoutEditor.js';
 import './dashboard.css';
 import { useQuery } from '@tanstack/react-query';
-import {
-  AlertCircle,
-  AlertTriangle,
-  ArrowRight,
-  BarChart3,
-  Clock,
-  FileText,
-  LifeBuoy,
-  Plus,
-  Receipt,
-  SlidersHorizontal,
-  TrendingUp,
-  Users,
-} from 'lucide-react';
+import { BarChart3, Clock, FileText, LifeBuoy, Plus, Receipt, SlidersHorizontal, TrendingUp, Users } from 'lucide-react';
 import { Fragment, useState } from 'react';
 import {
   formatMoney,
@@ -63,6 +52,7 @@ const fresh = { retry: false, gcTime: 0, staleTime: 0, refetchOnWindowFocus: 'al
 export function StaffDashboardPage(props: DashboardProps) {
   const { session } = useAuth();
   const { data, onNavigate, onOpenModal } = props;
+  const { plural } = useLocale();
   const { updateTask } = usePmMutations();
   const { toast } = useToast();
   const layouts = useQuery({
@@ -139,8 +129,13 @@ export function StaffDashboardPage(props: DashboardProps) {
           <p style={{ marginTop: 4 }}>
             {data.workspace.name}
             {can('tasks:read') &&
-              ` · ${data.tasks.filter(t => !t.isArchived && t.assigneeId === session.user.id && t.status !== 'done').length} open tasks assigned to you`}
-            {can('projects:read') && ` · ${data.projects.filter(p => !p.isArchived).length} active projects`}
+              ' · ' +
+                plural(
+                  data.tasks.filter(t => !t.isArchived && t.assigneeId === session.user.id && t.status !== 'done').length,
+                  '{count} open task assigned to you',
+                  '{count} open tasks assigned to you',
+                )}
+            {can('projects:read') && ' · ' + plural(data.projects.filter(p => !p.isArchived).length, '{count} active project', '{count} active projects')}
           </p>
         </div>
 
@@ -361,11 +356,17 @@ function BuiltInPanel(props: PanelProps) {
   const query = useQuery({
     ...fresh,
     queryKey: ['dashboard', 'summary', session?.workspace.id, session?.user.id, role, qs.toString()],
+    refetchInterval: widget.id === 'attention' ? 60_000 : false,
     queryFn: ({ signal }) => apiFetch<{ summary: StaffDashboardSummaryDto }>('/api/v1/dashboard/summary?' + qs, { signal }),
   });
   const summary = query.data?.summary;
-  const valid = !!summary && Array.isArray(summary.indicators) && Array.isArray(summary.unavailable) && (!section || !summary.unavailable.includes(section));
-  const label = widget.id === 'metrics' ? 'key figures' : widget.id === 'attention' ? 'urgent work' : 'dashboard widget';
+  const valid =
+    !!summary &&
+    Array.isArray(summary.indicators) &&
+    Array.isArray(summary.unavailable) &&
+    (widget.id !== 'attention' || (typeof summary.today === 'string' && Array.isArray(summary.actionCenter))) &&
+    (!section || !summary.unavailable.includes(section));
+  const label = widget.id === 'metrics' ? 'key figures' : widget.id === 'attention' ? 'today’s work' : 'dashboard widget';
   return (
     <QueryState label={label} query={query} valid={valid}>
       {valid && query.isSuccess && <PanelContent {...props} summary={summary} retry={() => void query.refetch()} />}
@@ -392,50 +393,7 @@ function PanelContent({
   const { finance: activeFinance, crm: activeCrm, projects: activeProjectsSection, helpdesk: activeHelpdesk, currency } = summary;
   const matches = (date: string | null) =>
     !widget.dates || summary.range.key === 'all' || (!!date && date.slice(0, 10) >= summary.range.from && date.slice(0, 10) <= summary.range.to);
-  if (widget.id === 'attention') {
-    const incomplete = summary.unavailable.some(section => section !== 'campaigns');
-    return (
-      <section aria-label="Urgent work">
-        <div className="dashboard-heading">
-          <h2 className="sec">Urgent work</h2>
-          {!summary.actionCenter.length && !incomplete && <span>No current alerts</span>}
-          {incomplete && (
-            <span role="alert">
-              Some alerts are unavailable.{' '}
-              <button type="button" className="link" onClick={retry}>
-                Retry alerts
-              </button>
-            </span>
-          )}
-        </div>
-        <div className="dashboard-alerts">
-          {summary.actionCenter.map(item => {
-            const Icon = item.severity === 'danger' ? AlertCircle : AlertTriangle;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className="dashboard-alert"
-                data-severity={item.severity}
-                onClick={() => onNavigate(item.route, item.routeParams)}
-              >
-                <Icon size={16} aria-hidden />
-                <div className="col grow" style={{ gap: 1, minWidth: 0 }}>
-                  <strong className="trunc" style={{ fontSize: 12.5 }}>
-                    {item.title}
-                  </strong>
-                  <span className="muted trunc" style={{ fontSize: 11.5 }}>
-                    {item.subtitle}
-                  </span>
-                </div>
-                <ArrowRight size={14} style={{ color: 'var(--text-3)', flexShrink: 0 }} />
-              </button>
-            );
-          })}
-        </div>
-      </section>
-    );
-  }
+  if (widget.id === 'attention') return <TodayPanel summary={summary} role={role} onNavigate={onNavigate} retry={retry} />;
   if (widget.id === 'metrics') return <KeyFigures summary={summary} role={role} onNavigate={onNavigate} retry={retry} />;
   if (widget.id === 'revenue' && activeFinance)
     return (
@@ -570,7 +528,7 @@ function PanelContent({
     const meId = session?.user.id;
     const activeTasks = data.tasks.filter(t => !t.isArchived && matches(t.dueDate));
     const myOpenTasks = activeTasks.filter(t => t.assigneeId === meId && t.status !== 'done');
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = summary.today;
     const filteredTasks = (() => {
       const open = activeTasks.filter(t => t.status !== 'done');
       if (taskTab === 'mine') return open.filter(t => t.assigneeId === meId);

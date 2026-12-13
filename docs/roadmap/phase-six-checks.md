@@ -140,7 +140,7 @@ Verified locally on `main` at `6c715f6` with Node 24.14.0 and pnpm 10.32.1. Exis
 
 ### DASH01.1 · Priorities and layouts
 
-The default Home view puts **Urgent work** first, then **Key figures** and supporting charts and lists. Previously all indicators competed for space and net profit appeared only in the revenue panel. Owners now see the following five cards in order.
+The default Home view puts urgent work first, then **Key figures** and supporting charts and lists. Previously all indicators competed for space and net profit appeared only in the revenue panel. Owners now see the following five cards in order.
 
 | Figure                  | Basis                                                        | Source                |
 | ----------------------- | ------------------------------------------------------------ | --------------------- |
@@ -150,7 +150,7 @@ The default Home view puts **Urgent work** first, then **Key figures** and suppo
 | Net profit              | Net collections less expenses dated in the period            | Payments and Expenses |
 | Active customers        | Current customers with active status                         | Customers             |
 
-Home uses the first five permitted measures. For example, a guest sees active projects and open tasks. **More figures** opens the secondary measures. Existing templates, hidden widgets, personal layouts, widths, widget dates and saved reports retain their settings. The layout editor still calls the urgent widget **Action center**.
+Home uses the first five permitted measures. For example, a guest sees active projects and open tasks. **More figures** opens the secondary measures. Existing templates, hidden widgets, personal layouts, widths, widget dates and saved reports retain their settings. DASH02 renames the existing **Action center** widget to **Today**.
 
 ### DASH01.2 · Access and recovery
 
@@ -163,3 +163,25 @@ Source links open the relevant module. Filtered destinations follow in DASH03, c
 - [API tests](../../apps/api/src/dashboard-layouts.test.ts) cover role changes, partial finance permissions and recovery from a failed pipeline read. [Web tests](../../apps/web/src/features/dashboard/KeyFigures.test.tsx) check guest priorities, permission changes arriving in either order, zero, losses and unavailable data.
 - Run `CHROME_CHANNEL=chrome node apps/api/qa/dashboard.mjs` after building. Set `DASHBOARD_SCREENSHOTS=output/playwright/dash01` to retain the [Chrome journey](../../apps/api/qa/dashboard.mjs) captures. Checked empty, busy and restricted Home views at 1366 × 900 and narrow layouts at 390 × 844, including dark mode, a 70-character first name and a ₦1,234,567,890,123.45 balance.
 - Checked ₦550,000 received, ₦80,000 in expenses, ₦470,000 profit, ₦980,000 pipeline and one active customer. Verified keyboard access to secondary figures and Customers, retry after a simulated finance outage, a saved one-third-width widget with a 30-day period, live permission removal, report deletion and role template changes.
+
+## DASH02 · Today
+
+Implemented on `main` after checkpoint `0b11ab4` with Node 24.14.0 and pnpm 10.32.1. The prior action center showed up to six alerts and omitted scheduled lead work. [Today](../../apps/web/src/features/dashboard/TodayPanel.tsx) uses the same `attention` widget, preserving its layout position, width and visibility.
+
+### DASH02.1 · Responsibilities
+
+- **My work** shows assigned overdue tasks, lead activities due today or earlier and assigned tickets needing attention. **Team work** shows other permitted assignments, unassigned work and shared queues. A record appears in only one group.
+- Invoices and tasks become overdue after their due date in the workspace timezone. Signed, active and expiring contracts ending today through day 30 use the same calendar. Changing the dashboard reporting period leaves these alerts current.
+- CRM01 activities use their scheduled timezone and owner. A matching activity supersedes the lead's older follow-up field, even after completion or cancellation. Closed leads and customer-only activities stay out. A support ticket with two missed deadlines counts once, under the earliest outstanding deadline. A finished first response or paused resolution does not create a new breach. Other urgent tickets and pending client registrations remain available.
+
+### DASH02.2 · Order and access
+
+The [summary](../../apps/api/src/services/dashboard-service.ts) returns grouped counts, earliest dates and [totals by original currency](../../apps/api/src/services/today-actions.ts). Overdue work comes first, then pending reviews, urgent tickets and same-day follow-ups, then upcoming renewals. The dashboard breaks ties by date and stable group ID. It displays two rows per group initially. Expand the remaining alerts with the keyboard or pointer.
+
+The server checks the source permissions before returning an alert. Payment proof review requires both `payments:read` and `payments:approve`. The browser rechecks role access while layouts refresh. Today links to existing screens. Approvals, messages and other changes require the existing review steps. A failed section offers retry and suppresses the all-clear message. DASH03 will carry filters into the destination lists.
+
+### DASH02.3 · Verification and rollback
+
+- [API tests](../../apps/api/src/dashboard-layouts.test.ts) passed with the in-memory stores and the opt-in lead schedule check on a disposable PostgreSQL 16 database. The latter uses `DASHBOARD_TEST_DATABASE_URL` pointing to an empty migrated test database. Covered Lagos midnight, a partial payment, excluded paid invoices, duplicate reminders, completed work, access removal, separate NGN and USD amounts, contract expiry and support deadlines. The proof, support and contract cases use mock records.
+- [Web tests](../../apps/web/src/features/dashboard/TodayPanel.test.tsx) cover revoked permissions and partial outages. The [Chrome journey](../../apps/api/qa/dashboard.mjs) checked two overdue invoices of ₦180,000 and ₦250,000 against ₦750,000 outstanding including a ₦320,000 future invoice. Verified the seven-day switch, keyboard navigation, additional alerts, live access removal, saved layouts and narrow dark mode. Reproduce after building with `CHROME_CHANNEL=chrome DASHBOARD_SCREENSHOTS=output/playwright/dash02 node apps/api/qa/dashboard.mjs`.
+- Deploy the API first. Roll back the web app before the API. The [sales stores](../../apps/api/src/services/sales-store.ts) only read existing records. No new table, migration, backup change or worker job is required. All records were synthetic. No provider, approval or outbound communication was needed.

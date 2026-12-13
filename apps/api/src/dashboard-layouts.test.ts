@@ -1,5 +1,10 @@
 import { expect, it, vi } from 'vitest';
 import { MemoryCrmStore } from './services/crm-store.js';
+import { createDb, type DbClient } from '@crm-studio/db';
+import type { ContractDto, HelpdeskTicketDto, PaymentDto, StaffDashboardSummaryDto } from '@crm-studio/shared';
+import { MemoryHelpdeskStore } from './services/helpdesk-store.js';
+import { MemoryEngagementStore } from './services/engagement-store-memory.js';
+import { PaymentService } from './services/payment-service.js';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 const path = 'dashboard/layouts';
@@ -16,8 +21,8 @@ const widgets = [
   { id: 'snapshot', width: 'half' },
 ];
 const first = { op: 'save', name: 'Review', version: null, id: null, widgets };
-async function fixture() {
-  const app = createApp({ env: loadEnv({ NODE_ENV: 'test' }) });
+async function fixture(db?: DbClient, timezone = 'UTC') {
+  const app = createApp({ db, env: loadEnv({ NODE_ENV: 'test' }) });
   let cookie = '';
   function request(path: string, body?: unknown, auth = cookie, method = body ? 'POST' : 'GET') {
     return app.request('/api/v1/' + path, { method, body: JSON.stringify(body), headers: { cookie: auth, 'content-type': 'application/json' } });
@@ -33,9 +38,10 @@ async function fixture() {
     adminName: 'Owner',
     adminEmail: 'owner@example.test',
     password: 'StrongPassword1!',
-    timezone: 'UTC',
+    timezone,
     defaultCurrency: 'NGN',
   });
+  const { user } = await setup.json();
   cookie = setup.headers.get('set-cookie')!.split(';')[0]!;
 
   const { role } = await send('roles', { name: 'Reviewer', permissions: ['reports:read', 'invoices:read', 'payments:read'] });
@@ -45,7 +51,8 @@ async function fixture() {
   const reader = login.headers.get('set-cookie')!.split(';')[0]!;
   const read = () => send(path, undefined, reader);
   const put = (data: unknown) => send(path, data, reader, 'PUT');
-  return { app, request, send, reader, role, read, put };
+  const summary = async (auth?: string): Promise<StaffDashboardSummaryDto> => (await send('dashboard/summary?range=7d', undefined, auth)).summary;
+  return { app, request, send, reader, role, read, put, user, summary };
 }
 it('versions personal layouts, retains profile settings and leaves overrides intact on template changes', async () => {
   const { read, put, request, send, reader, role } = await fixture();
@@ -179,5 +186,146 @@ it('distinguishes a failed pipeline read from an empty workspace and recovers on
     expect(retry.summary.crm.pipelineValueMinor).toBe(0);
   } finally {
     pipeline.mockRestore();
+  }
+});
+
+it('keeps current overdue balances apart from future and paid invoices across a workspace midnight', async () => {
+  const { send, summary, reader, role } = await fixture(undefined, 'Africa/Lagos');
+  const { customer } = await send('customers', { companyName: 'Today QA' });
+  const invoice = async (dueDate: string, amount: number) =>
+    (
+      await send('invoices', {
+        customerId: customer.id,
+        issueDate: '2025-03-01',
+        dueDate,
+        currency: 'NGN',
+        status: 'sent',
+        items: [{ name: 'Design', quantity: 1, unitPriceMinor: amount }],
+      })
+    ).invoice;
+  const first = await invoice('2025-03-10', 18_000_000);
+  await invoice('2025-03-15', 25_000_000);
+  await invoice('2025-03-16', 32_000_000);
+  const paid = await invoice('2025-03-12', 44000);
+  await send('payments/manual', { invoiceId: paid.id, amountMinor: 44000, method: 'cash', reference: 'receipt' });
+  const now = new Date('2025-03-15T23:00:00Z');
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(now);
+    const data = await summary();
+    expect(data.finance).toMatchObject({ outstandingArMinor: 75_000_000, overdueArMinor: 43_000_000, overdueCount: 2 });
+    expect(data.actionCenter).toMatchObject([
+      { id: 'finance-overdue-invoices', count: 2, scope: 'team', date: '2025-03-10', amounts: [{ currency: 'NGN', amountMinor: 43_000_000 }] },
+    ]);
+    vi.setSystemTime(new Date('2025-03-15T22:59:59Z'));
+    expect((await summary()).actionCenter[0]?.count).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+  await send('payments/manual', { invoiceId: first.id, amountMinor: 12_000_000, method: 'cash', reference: 'partial' });
+  expect((await summary(reader)).actionCenter[0]?.amounts).toEqual([{ currency: 'NGN', amountMinor: 63_000_000 }]);
+  await send('roles/' + role.id, { permissions: ['payments:read'] }, undefined, 'PATCH');
+  expect((await summary(reader)).actionCenter).toEqual([]);
+});
+
+async function leadAlerts(db?: DbClient) {
+  const { send, user, summary, role, reader, read } = await fixture(db);
+  const { pipeline, stages } = await send('leads/pipeline');
+  const dueAt = '2020-01-01T00:30:00.000Z';
+  const { lead } = await send('leads', { stageId: stages[0].id, pipelineId: pipeline.id, name: 'Follow up', nextFollowUpAt: dueAt });
+  const input = {
+    kind: 'follow-up',
+    title: 'Contact lead',
+    ownerId: user.id,
+    timezone: 'America/Los_Angeles',
+    dueAt,
+    status: 'open',
+    reminderMinutes: null,
+    outcome: '',
+  };
+  const { id } = await send('sales/activities', { ...input, leadId: lead.id, customerId: null });
+  expect((await summary()).actionCenter).toMatchObject([{ count: 1, scope: 'mine', date: '2019-12-31', route: 'leads' }]);
+  expect((await summary(reader)).actionCenter).toEqual([]);
+  await send('roles/' + role.id, { permissions: ['leads:read'] }, undefined, 'PATCH');
+  expect((await read()).available).toContain('attention');
+  expect((await summary(reader)).actionCenter).toMatchObject([{ count: 1, scope: 'team' }]);
+  await send('sales/activities/' + id, { ...input, version: 1, status: 'completed' }, undefined, 'PATCH');
+  expect((await summary()).actionCenter).toEqual([]);
+}
+it('uses CRM01 owners and excludes a duplicate legacy reminder after completion', () => leadAlerts());
+const database = process.env.DASHBOARD_TEST_DATABASE_URL;
+it.runIf(database)('reads the same lead schedule from a disposable migrated PostgreSQL database', async () => {
+  const { db, queryClient } = createDb(database!);
+  try {
+    await leadAlerts(db);
+  } finally {
+    await queryClient.end();
+  }
+});
+
+it('sorts urgent work by date, preserves currencies and shows a breached ticket only once', async () => {
+  const { send, summary, user, reader, role } = await fixture();
+  const { project } = await send('projects', { name: 'Work', key: 'DUE' });
+  for (const [title, assigneeId, status] of [
+    ['Personal', user.id, 'todo'],
+    ['Unassigned', null, 'review'],
+    ['Done', user.id, 'done'],
+  ]) {
+    await send('tasks', { projectId: project.id, title, assigneeId, status, dueDate: '2020-01-01' });
+  }
+  const ticket = {
+    id: 'breach',
+    priority: 'urgent',
+    status: 'open',
+    assignedToId: user.id,
+    slaFirstResponseDueAt: '2021-05-01T01:00:00Z',
+    slaResolutionDueAt: '2021-05-02T02:00:00Z',
+    createdAt: '2021-04-30T00:00:00Z',
+  };
+  const tickets = vi
+    .spyOn(MemoryHelpdeskStore.prototype, 'listTickets')
+    .mockResolvedValue([
+      ticket,
+      { ...ticket, id: 'closed', status: 'closed' },
+      { ...ticket, id: 'paused', priority: 'low', firstResponseAt: ticket.slaFirstResponseDueAt, slaPausedAt: ticket.createdAt },
+    ] as HelpdeskTicketDto[]);
+  const pending = { id: 'ngn', createdAt: ticket.createdAt, status: 'pending_verification', currency: 'NGN', amountMinor: 12000 };
+  const proofs = vi
+    .spyOn(PaymentService.prototype, 'listPayments')
+    .mockResolvedValue([
+      pending,
+      { ...pending, id: 'usd', currency: 'USD', amountMinor: 345 },
+      { ...pending, id: 'rejected', status: 'rejected' },
+    ] as PaymentDto[]);
+  const endDate = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const contract = { id: 'expiring', status: 'signed', endDate, currency: 'USD', valueMinor: 2345 };
+  const contracts = vi
+    .spyOn(MemoryEngagementStore.prototype, 'listContracts')
+    .mockResolvedValue([
+      contract,
+      { ...contract, id: 'ended', status: 'terminated' },
+      { ...contract, id: 'stale', status: 'expiring_soon', endDate: '2001-01-01' },
+    ] as ContractDto[]);
+  try {
+    const data = await summary();
+    expect(data.unavailable).toEqual([]);
+    expect(data.actionCenter.map(a => a.route)).toEqual(['mytasks', 'tasks', 'helpdesk', 'payments', 'contracts']);
+    expect(data.actionCenter.map(a => a.scope)).toEqual(['mine', 'team', 'mine', 'team', 'team']);
+    expect(data.actionCenter[2]).toMatchObject({ count: 1, date: '2021-05-01' });
+    expect(data.actionCenter[3]).toMatchObject({
+      count: 2,
+      amounts: [
+        { currency: 'NGN', amountMinor: 12000 },
+        { currency: 'USD', amountMinor: 345 },
+      ],
+    });
+    expect(data.actionCenter[4]).toMatchObject({ count: 1, date: endDate, amounts: [{ currency: 'USD', amountMinor: 2345 }] });
+    expect((await summary(reader)).actionCenter).toEqual([]);
+    await send('roles/' + role.id, { permissions: ['payments:approve'] }, undefined, 'PATCH');
+    expect((await summary(reader)).actionCenter).toEqual([]);
+  } finally {
+    tickets.mockRestore();
+    proofs.mockRestore();
+    contracts.mockRestore();
   }
 });

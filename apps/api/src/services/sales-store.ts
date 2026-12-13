@@ -26,7 +26,10 @@ function dto({ workspaceId: _workspaceId, ...row }: Row, targetName: string): Sa
   };
 }
 
+export type LeadScheduleEntry = Pick<Row, 'id' | 'ownerId' | 'dueAt' | 'timezone' | 'status'> & { leadId: string };
+
 export interface SalesStore {
+  leadSchedule(workspaceId: string): Promise<LeadScheduleEntry[]>;
   list(workspaceId: string, filter: Filter): Promise<SalesActivityDto[]>;
   create(workspaceId: string, createdBy: string, target: Target, changes: Changes): Promise<string>;
   update(workspaceId: string, id: string, version: number, changes: Changes): Promise<boolean>;
@@ -35,6 +38,15 @@ export interface SalesStore {
 // Keep the source lead as the authority for activity access after conversion.
 export class DrizzleSalesStore implements SalesStore {
   constructor(private db: DbClient) {}
+  async leadSchedule(workspaceId: string) {
+    const a = salesActivities;
+    // Include closed activities only when they supersede a legacy follow-up date.
+    return this.db
+      .select({ id: a.id, leadId: leads.id, ownerId: a.ownerId, dueAt: a.dueAt, timezone: a.timezone, status: a.status })
+      .from(a)
+      .innerJoin(leads, and(eq(a.leadId, leads.id), eq(leads.workspaceId, workspaceId)))
+      .where(and(eq(a.workspaceId, workspaceId), eq(leads.status, 'open'), or(eq(a.status, 'open'), eq(a.dueAt, leads.nextFollowUpAt))));
+  }
   async list(workspaceId: string, filter: Filter) {
     const a = salesActivities;
     const rows = await this.db
@@ -79,6 +91,17 @@ export class MemorySalesStore implements SalesStore {
     return this.crm instanceof MemoryCrmStore ? this.crm.activityRows : this.fallback;
   }
   constructor(private crm: CrmStore) {}
+  async leadSchedule(workspaceId: string) {
+    const rows = [...this.rows.values()].filter(row => row.workspaceId === workspaceId && row.leadId);
+    if (!rows.length) return [];
+    const leads = new Map((await this.crm.getPipelineBootstrap(workspaceId)).leads.map(lead => [lead.id, lead]));
+    return rows.flatMap(({ id, leadId, ownerId, dueAt, timezone, status }) => {
+      if (!leadId) return [];
+      const lead = leads.get(leadId);
+      if (lead?.status !== 'open' || (status !== 'open' && Date.parse(lead.nextFollowUpAt ?? '') !== dueAt.getTime())) return [];
+      return [{ id, leadId, ownerId, dueAt, timezone, status }];
+    });
+  }
   async list(workspaceId: string, filter: Filter) {
     const candidates = [...this.rows.values()].filter(
       r =>

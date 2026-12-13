@@ -1,3 +1,5 @@
+import { TodayActions, compareActions } from './today-actions.js';
+import type { SalesStore } from './sales-store.js';
 import { todayIso } from './billing-helpers.js';
 import { recordAccess } from '../services/record-access.js';
 import {
@@ -6,6 +8,8 @@ import {
   contributesToMrr,
   convertMinorUnits,
   dashboardIndicators,
+  dashboardActionPermissions,
+  localDay,
   hasAnyPermission,
   hasPermission,
   TASK_PRIORITY_META,
@@ -138,6 +142,7 @@ export class DashboardService {
     private readonly pmStore: PmStore,
     private readonly engagementStore: EngagementStore,
     private readonly helpdeskStore: HelpdeskStore,
+    private readonly sales: SalesStore,
     private readonly securityService?: SecurityAccessService,
     private readonly campaignStore?: CampaignStore,
   ) {}
@@ -157,7 +162,7 @@ export class DashboardService {
     const canAny = (list: Permission[]) => isOwner || hasAnyPermission(perms, list);
 
     const showFinance = canAny(['invoices:read', 'payments:read', 'expenses:read']);
-    const showCrm = canAny(['customers:read', 'leads:read']);
+    const showCrm = canAny(['customers:read', 'leads:read', 'client_registrations:manage']);
     const showEngagement = canAny(['proposals:read', 'estimates:read', 'contracts:read']);
     const showProjects = canAny(['projects:read', 'tasks:read']);
     const showHelpdesk = can('tickets:read');
@@ -191,17 +196,18 @@ export class DashboardService {
     };
 
     const custMap = new Map(customers.map(c => [c.id, c.companyName]));
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const now = new Date();
+    const todayStr = localDay(now, auth.workspace.timezone);
     const actionCenter: StaffDashboardActionItem[] = [];
 
     // A failed read must not produce zero totals or a false all-clear. Publish alerts
     // only once their source has finished, keeping other sections usable on failure.
     const unavailable: DashboardSectionKey[] = [];
-    async function read<T>(section: DashboardSectionKey, load: (alerts: StaffDashboardActionItem[]) => Promise<T>) {
-      const alerts: StaffDashboardActionItem[] = [];
+    async function read<T>(section: DashboardSectionKey, load: (alerts: TodayActions) => Promise<T>) {
+      const alerts = new TodayActions(auth.user.id, now, auth.user.timezone || auth.workspace.timezone);
       try {
         const result = await load(alerts);
-        actionCenter.push(...alerts);
+        actionCenter.push(...alerts.items.filter(item => dashboardActionPermissions[item.route].every(can)));
         return result;
       } catch {
         unavailable.push(section);
@@ -223,13 +229,11 @@ export class DashboardService {
       wantCampaigns ? read('campaigns', () => this.buildCampaignsSection(wsId, range)) : undefined,
     ]);
 
-    const severityRank = { danger: 0, warning: 1, info: 2, success: 3 };
-    actionCenter.sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
-
     return {
       range: { key: range.key, label: range.label, from: range.from, to: range.to },
       currency,
-      generatedAt: new Date().toISOString(),
+      generatedAt: now.toISOString(),
+      today: todayStr,
       indicators: dashboardIndicators(can),
       unavailable,
       modules: {
@@ -240,7 +244,7 @@ export class DashboardService {
         helpdesk: showHelpdesk,
         campaigns: showCampaigns,
       },
-      actionCenter: actionCenter.slice(0, 6),
+      actionCenter: actionCenter.sort(compareActions),
       ...(finance ? { finance } : {}),
       ...(crm ? { crm } : {}),
       ...(engagement ? { engagement } : {}),
@@ -317,7 +321,7 @@ export class DashboardService {
     custMap: Map<string, string>,
     todayStr: string,
     can: (p: Permission) => boolean,
-    actionCenter: StaffDashboardActionItem[],
+    alerts: TodayActions,
     filterDueDates: boolean,
   ): Promise<StaffDashboardFinanceSection> {
     const canInv = can('invoices:read');
@@ -342,7 +346,7 @@ export class DashboardService {
     let invoicedMinor = 0;
     let outstandingArMinor = 0;
     let overdueArMinor = 0;
-    let overdueCount = 0;
+    const overdue: typeof invoices = [];
 
     const invStatusBuckets = new Map<string, { count: number; amountMinor: number }>();
 
@@ -363,7 +367,7 @@ export class DashboardService {
         outstandingArMinor += balBase;
         if (inv.dueDate < todayStr) {
           overdueArMinor += balBase;
-          overdueCount += 1;
+          overdue.push(inv);
         }
       }
 
@@ -446,27 +450,38 @@ export class DashboardService {
         status: p.status,
       }));
 
-    if (overdueCount > 0 && can('invoices:read')) {
-      actionCenter.push({
+    alerts.group(
+      {
         id: 'finance-overdue-invoices',
         severity: 'danger',
         category: 'billing',
-        title: `${overdueCount} overdue invoice${overdueCount === 1 ? '' : 's'}`,
-        subtitle: `Follow up on unpaid receivables (${currency})`,
         route: 'invoices',
-      });
-    }
+        noun: 'overdue invoice',
+        dateLabel: 'Due',
+        subtitle: 'Review invoices',
+      },
+      overdue.map(i => ({ id: i.id, date: i.dueDate, amount: { currency: i.currency, amountMinor: i.balanceDueMinor } })),
+    );
 
-    const pendingOfflineProofs = payments.filter(p => p.status === 'pending_verification').length;
-    if (pendingOfflineProofs > 0 && can('payments:approve')) {
-      actionCenter.push({
-        id: 'finance-pending-proofs',
-        severity: 'warning',
-        category: 'billing',
-        title: `${pendingOfflineProofs} offline payment proof${pendingOfflineProofs === 1 ? '' : 's'} awaiting approval`,
-        subtitle: 'Verify transfer proofs to mark invoices paid',
-        route: 'payments',
-      });
+    if (canPay && can('payments:approve')) {
+      alerts.group(
+        {
+          id: 'finance-pending-proofs',
+          severity: 'warning',
+          category: 'billing',
+          route: 'payments',
+          noun: 'pending payment proof',
+          dateLabel: 'Submitted',
+          subtitle: 'Review proofs',
+        },
+        payments
+          .filter(p => p.status === 'pending_verification')
+          .map(p => ({
+            id: p.id,
+            date: alerts.day(p.createdAt),
+            amount: { currency: p.currency, amountMinor: p.amountMinor },
+          })),
+      );
     }
 
     const collectionRatePct = invoicedMinor > 0 ? Math.min(100, Math.round((netCollectedMinor / invoicedMinor) * 100)) : 0;
@@ -476,7 +491,7 @@ export class DashboardService {
       invoicedMinor,
       outstandingArMinor,
       overdueArMinor,
-      overdueCount,
+      overdueCount: overdue.length,
       mrrMinor,
       expensesMinor,
       ...(canPay && canExp ? { netProfitMinor: netCollectedMinor - expensesMinor } : {}),
@@ -506,11 +521,12 @@ export class DashboardService {
     toBaseMinor: (minor: number, src?: string | null) => number,
     customers: Awaited<ReturnType<CrmStore['listCustomers']>>,
     can: (p: Permission) => boolean,
-    actionCenter: StaffDashboardActionItem[],
+    alerts: TodayActions,
   ): Promise<StaffDashboardCrmSection> {
-    const [pipeline, pendingRegs] = await Promise.all([
+    const [pipeline, pendingRegs, activities] = await Promise.all([
       can('leads:read') ? this.crmStore.getPipelineBootstrap(wsId) : Promise.resolve(null),
       can('client_registrations:manage') && this.securityService ? this.securityService.listClientRegistrations(wsId, 'pending') : Promise.resolve([]),
+      can('leads:read') ? this.sales.leadSchedule(wsId) : Promise.resolve([]),
     ]);
 
     const stages = pipeline?.stages ?? [];
@@ -565,17 +581,20 @@ export class DashboardService {
         };
       });
 
-    if (pendingRegs.length > 0) {
-      actionCenter.push({
+    alerts.followUps(allLeads, activities);
+    alerts.group(
+      {
         id: 'crm-pending-client-regs',
         severity: 'warning',
         category: 'crm',
-        title: `${pendingRegs.length} client registration${pendingRegs.length === 1 ? '' : 's'} pending approval`,
-        subtitle: 'Review new client portal applications',
         route: 'settings',
         routeParams: { section: 'access' },
-      });
-    }
+        noun: 'pending client registration',
+        dateLabel: 'Submitted',
+        subtitle: 'Review applications',
+      },
+      pendingRegs.map(r => ({ id: r.id, date: alerts.day(r.createdAt) })),
+    );
 
     return {
       totalCustomers: customers.length,
@@ -600,7 +619,7 @@ export class DashboardService {
     custMap: Map<string, string>,
     todayStr: string,
     can: (p: Permission) => boolean,
-    actionCenter: StaffDashboardActionItem[],
+    alerts: TodayActions,
   ): Promise<StaffDashboardEngagementSection> {
     const [proposals, estimates, contracts] = await Promise.all([
       can('proposals:read') ? this.engagementStore.listProposals(wsId) : Promise.resolve([]),
@@ -614,22 +633,8 @@ export class DashboardService {
     const openEstimates = estimates.filter(e => ['sent', 'viewed'].includes(e.status) && inRange(e.issueDate, range)).length;
     const activeContracts = contracts.filter(c => ['signed', 'active', 'expiring_soon'].includes(c.status)).length;
 
-    const in30Days = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
-    const expiringContractsCount = contracts.filter(
-      c => c.status === 'expiring_soon' || (['signed', 'active'].includes(c.status) && c.endDate && c.endDate >= todayStr && c.endDate <= in30Days),
-    ).length;
+    const expiringContractsCount = alerts.contracts(contracts, todayStr);
     const pendingSignatures = contracts.filter(c => ['sent', 'viewed'].includes(c.status) && inRange(c.startDate || c.createdAt, range)).length;
-
-    if (expiringContractsCount > 0 && can('contracts:read')) {
-      actionCenter.push({
-        id: 'engagement-expiring-contracts',
-        severity: 'warning',
-        category: 'engagement',
-        title: `${expiringContractsCount} contract${expiringContractsCount === 1 ? '' : 's'} expiring within 30 days`,
-        subtitle: 'Prepare renewals or reach out to stakeholders',
-        route: 'contracts',
-      });
-    }
 
     const recentDocuments: StaffDashboardEngagementSection['recentDocuments'] = [
       ...openProposalsList.slice(0, 3).map(p => ({
@@ -691,7 +696,7 @@ export class DashboardService {
     range: ResolvedDashboardRange,
     boot: Awaited<ReturnType<PmStore['getBootstrap']>>,
     todayStr: string,
-    actionCenter: StaffDashboardActionItem[],
+    alerts: TodayActions,
     can: (p: Permission) => boolean,
   ): Promise<StaffDashboardProjectsSection> {
     const activeProjects = can('projects:read') ? boot.projects.filter(p => !p.isArchived) : [];
@@ -705,7 +710,7 @@ export class DashboardService {
     const openTasks = activeTasks.filter(t => t.status !== 'done');
     const myOpenTasks = openTasks.filter(t => t.assigneeId === userId);
     const overdueTasks = openTasks.filter(t => t.dueDate && t.dueDate.slice(0, 10) < todayStr);
-    const myOverdueTasks = myOpenTasks.filter(t => t.dueDate && t.dueDate.slice(0, 10) < todayStr);
+    alerts.tasks(overdueTasks);
     const completedInRange = activeTasks.filter(t => t.status === 'done' && inRange(t.updatedAt, range)).length;
     const totalDoneInRange = tasksInRange.filter(t => t.status === 'done').length;
 
@@ -766,17 +771,6 @@ export class DashboardService {
         assigneeId: t.assigneeId,
       }));
 
-    if (myOverdueTasks.length > 0) {
-      actionCenter.push({
-        id: 'pm-my-overdue-tasks',
-        severity: 'warning',
-        category: 'projects',
-        title: `${myOverdueTasks.length} of your tasks ${myOverdueTasks.length === 1 ? 'is' : 'are'} past due`,
-        subtitle: myOverdueTasks[0]!.title,
-        route: 'mytasks',
-      });
-    }
-
     return {
       activeProjects: activeProjects.length,
       onTrackProjects: activeProjects.filter(p => p.status === 'ontrack' || p.status === 'active').length,
@@ -808,14 +802,13 @@ export class DashboardService {
     wsId: string,
     range: ResolvedDashboardRange,
     custMap: Map<string, string>,
-    actionCenter: StaffDashboardActionItem[],
+    alerts: TodayActions,
   ): Promise<StaffDashboardHelpdeskSection> {
     const tickets = await this.helpdeskStore.listTickets(wsId);
     const open = tickets.filter(t => t.status !== 'closed');
     const urgent = open.filter(t => t.priority === 'urgent');
     const unassigned = open.filter(t => !t.assignedToId);
-    const nowIso = new Date().toISOString();
-    const slaBreached = open.filter(t => t.slaBreached || (t.slaResolutionDueAt && t.slaResolutionDueAt < nowIso)).length;
+    const slaBreached = alerts.support(open);
 
     const ticketsInRange = tickets.filter(t => inRange(t.createdAt, range) || inRange(t.updatedAt, range));
     const createdInRange = tickets.filter(t => inRange(t.createdAt, range)).length;
@@ -831,20 +824,6 @@ export class DashboardService {
 
     const counts = new Map<string, number>();
     for (const t of ticketsInRange) counts.set(t.status, (counts.get(t.status) ?? 0) + 1);
-
-    if (urgent.length > 0 || slaBreached > 0) {
-      actionCenter.push({
-        id: 'helpdesk-urgent',
-        severity: 'danger',
-        category: 'helpdesk',
-        title:
-          slaBreached > 0
-            ? `${slaBreached} ticket SLA breach${slaBreached === 1 ? '' : 'es'}`
-            : `${urgent.length} urgent support ticket${urgent.length === 1 ? '' : 's'}`,
-        subtitle: open[0]?.subject ?? 'Review helpdesk queue',
-        route: 'helpdesk',
-      });
-    }
 
     const recentSource = open.filter(t => inRange(t.updatedAt, range));
     const recentList = recentSource.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5);

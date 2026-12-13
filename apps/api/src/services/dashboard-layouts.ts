@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  dashboardActionPermissions,
   dashboardIndicators,
   dashboardWidgets,
   defaultWidget,
@@ -28,7 +29,7 @@ function availableFor(role: Role) {
   const documents = has('proposals:read') || has('estimates:read') || has('contracts:read');
   const metrics = dashboardIndicators(has).length > 0;
   const available: Record<BuiltInWidget, boolean> = {
-    attention: invoice || tasks || has('contracts:read') || has('tickets:read') || has('payments:approve') || has('client_registrations:manage'),
+    attention: Object.values(dashboardActionPermissions).some(permissions => permissions.every(has)),
     metrics,
     snapshot: true,
     revenue,

@@ -15,6 +15,7 @@
     "FIN04": "phase-three-checks.md · Native response imports, published examples and offline checks passed. Run check-settlement.mjs on redacted Paystack and Flutterwave sandbox captures and verify dashboard net and fee fields separately."
   },
   "done": {
+    "DASH02": "phase-six-checks.md · Verified personal and team alerts, ₦430,000 overdue of ₦750,000 outstanding, original currencies, midnight, duplicates, completion and permission changes in API, PostgreSQL 16 and Chrome checks.",
     "DASH01": "phase-six-checks.md · Verified owner and limited-role figures, current and period labels, source links, unavailable data and retry, large balances, dark mode and saved layouts in API, web and Chrome checks.",
     "UX04": "phase-six-checks.md · French staff pilot. Verified profile persistence, localized navigation and forms, NGN and XOF entry, Chrome mobile accessibility, statement totals in print and on screen, and PostgreSQL 16 portal isolation.",
     "UX03": "phase-six-checks.md · Private invoice, proposal and shared inbox recovery. Verified competing tabs, validation, expired sessions, no delivery, PostgreSQL 16 upgrade, archive restore and seven-day purge.",

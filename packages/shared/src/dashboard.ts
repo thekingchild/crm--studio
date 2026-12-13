@@ -24,13 +24,30 @@ export type DashboardIndicator = ReturnType<typeof dashboardIndicators>[number];
 export type DashboardRangeKey = '7d' | '30d' | '90d' | 'mtd' | 'ytd' | '12m' | 'all' | 'custom';
 export type DashboardSectionKey = 'finance' | 'crm' | 'engagement' | 'projects' | 'helpdesk' | 'campaigns';
 
+// Payment review requires access to the queue as well as the approval permission.
+export const dashboardActionPermissions = {
+  invoices: ['invoices:read'],
+  payments: ['payments:read', 'payments:approve'],
+  leads: ['leads:read'],
+  tasks: ['tasks:read'],
+  mytasks: ['tasks:read'],
+  helpdesk: ['tickets:read'],
+  contracts: ['contracts:read'],
+  settings: ['client_registrations:manage'],
+} satisfies Record<string, Permission[]>;
+
 export interface StaffDashboardActionItem {
+  scope: 'mine' | 'team';
+  count: number;
+  date: string;
+  dateLabel: 'Due' | 'Submitted' | 'Expires' | 'Opened';
+  amounts: Array<{ currency: string; amountMinor: number }>;
   id: string;
   severity: 'info' | 'warning' | 'danger' | 'success';
   category: 'billing' | 'crm' | 'projects' | 'engagement' | 'helpdesk';
   title: string;
   subtitle: string;
-  route: string;
+  route: keyof typeof dashboardActionPermissions;
   routeParams?: Record<string, string>;
 }
 
@@ -230,6 +247,7 @@ export interface StaffDashboardSummaryDto {
   };
   currency: string;
   generatedAt: string;
+  today: string;
   indicators: DashboardIndicator[];
   unavailable: DashboardSectionKey[];
   modules: {

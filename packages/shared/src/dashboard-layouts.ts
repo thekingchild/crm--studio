@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { CollectionMeasure } from './custom-reports.js';
 
 export const widgetLabels = {
-  attention: 'Action center',
+  attention: 'Today',
   metrics: 'Key figures',
   revenue: 'Revenue, collections & expenses',
   invoices: 'Invoice status',

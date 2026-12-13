@@ -581,9 +581,10 @@ export function createApp(deps: AppDependencies) {
       deps.googleCodeExchanger,
       deps.googleIdTokenVerifier,
     );
+  const sales = deps.db ? new DrizzleSalesStore(deps.db) : new MemorySalesStore(crmStore);
   const dashboardService =
     deps.dashboardService ??
-    new DashboardService(billingStore, paymentService, crmStore, pmStore, engagementStore, helpdeskStore, securityService, campaignStore);
+    new DashboardService(billingStore, paymentService, crmStore, pmStore, engagementStore, helpdeskStore, sales, securityService, campaignStore);
   const statementService = new StatementService(billingStore, paymentService, crmStore, pmStore);
   const migrationRepo = deps.migrationRepo ?? (deps.db ? new DrizzleMigrationRepository(deps.db) : new MemoryMigrationRepository());
   const migrationService =
@@ -699,7 +700,7 @@ export function createApp(deps: AppDependencies) {
       engagement: engagementStore,
       notifications: notificationStore,
       helpdesk: helpdeskStore,
-      sales: deps.db ? new DrizzleSalesStore(deps.db) : new MemorySalesStore(crmStore),
+      sales,
     }),
   );
   app.route('/api/v1', createSearchRoutes({ authService, pmStore, crmStore, billingStore, engagementStore, helpdeskStore }));

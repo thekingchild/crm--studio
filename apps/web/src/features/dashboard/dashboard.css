@@ -196,34 +196,93 @@
   grid-column: 1/-1;
   margin-bottom: -6px;
 }
-.dashboard-alerts,
+.today-groups,
 .figure-grid,
 .figure-breakdown {
   display: grid;
   gap: 10px;
   grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
 }
-.dashboard-alert {
+.today-groups {
+  grid-template-columns: repeat(auto-fit, minmax(min(385px, 100%), 1fr));
+}
+.today-group {
+  min-width: 0;
+  container-type: inline-size;
+}
+.today-group h3 {
   display: flex;
+  gap: 6px;
   align-items: center;
-  gap: 10px;
-  padding: var(--card-pad) 13px;
-  border-radius: var(--r);
-  border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--border));
-  background: var(--amber-soft);
-  text-align: left;
+  background: var(--surface-2);
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  margin: 0;
+  padding: 6px 12px;
+}
+.today-group ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.today-action {
+  display: grid;
+  align-items: center;
+  grid-template-columns: auto 1fr auto;
+  gap: 4px 10px;
+  border-top: 1px solid var(--divider);
+  padding: var(--card-pad) 12px;
+  font-size: var(--fs-sm);
+}
+.today-action > svg {
+  color: var(--accent);
+}
+.today-action[data-severity='danger'] > svg {
+  color: var(--red);
+}
+.today-action[data-severity='warning'] > svg {
   color: var(--amber);
 }
-.dashboard-alert[data-severity='danger'] {
-  color: var(--red);
-  background: var(--red-soft);
-  border-color: color-mix(in srgb, var(--red) 45%, var(--border));
+.today-action:hover,
+.today-group summary:hover {
+  background: var(--surface-2);
 }
-.dashboard-alert:hover {
-  border-color: currentColor;
+.today-title,
+.today-link {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 10px;
 }
-.dashboard-alert .col {
-  color: var(--text);
+.today-amount {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.today-date {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+.today-link,
+.today-group summary {
+  color: var(--accent);
+  font-weight: 500;
+  font-size: var(--fs-xs);
+  gap: 4px;
+}
+.today-group summary {
+  padding: 7px 12px;
+  cursor: pointer;
+  border-top: 1px solid var(--divider);
+}
+@container (max-width: 460px) {
+  .today-action {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .today-link {
+    grid-column: 2;
+  }
 }
 .figure-grid {
   grid-template-columns: repeat(auto-fit, minmax(min(174px, 100%), 1fr));

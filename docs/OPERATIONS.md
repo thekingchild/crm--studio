@@ -334,6 +334,8 @@ Portable restores pause schedules and discard temporary downloads. After a datab
 
 Deploy the API before the web app. Staff can save personal views in **Home → Customize**. Role managers can publish built-in widget defaults from the same editor. To undo a role change, choose **Manage role templates → Clear template**. Staff can return to their default without deleting saved layouts.
 
+On **Home → Today**, review **My work** for your assignments and **Team work** for shared queues and other visible assignments. Expand additional alerts in each group. Today refreshes every minute while visible. Review proofs in Payments and contact customers from the existing record screens. For deadlines, currency totals and access requirements see the [Today guide](roadmap/phase-six-checks.md#dash02--today).
+
 On **Home**, expand **More figures** to see secondary metrics. A restricted card requires a role review. For unavailable data, retry the affected figures or alerts. A source failure can leave other sections usable. See [Staff Home priorities](roadmap/phase-six-checks.md#dash01--staff-home-priorities) for the time basis, source permissions and rollout order.
 
 REP04 uses existing user preferences and workspace settings. Both restore paths preserve them. No extra database migration or queue is needed. Keep the events stream working so access changes reach open dashboards. See the [dashboard guide](roadmap/phase-five-checks.md#rep04--dashboard-layouts) for widget dates, access checks and rollback.
