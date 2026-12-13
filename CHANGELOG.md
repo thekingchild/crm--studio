@@ -3,6 +3,29 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] — 2026-12-13
+
+### Added
+
+- Owners can configure and test S3 backups, diagnose failed runs, and check service and worker health. The repository includes browser and recovery rehearsals.
+- Sales teams can track customer activity, manage opportunities across pipelines, assign follow-ups, and review forecasts.
+- Finance teams can reconcile bank statements and gateway reports, review expenses and financial approvals, manage purchase orders and supplier bills, and close or reopen accounting periods. New tools cover foreign exchange, budgets, cash forecasts, fixed assets, and payment channel mapping.
+- The shared inbox supports two-way email, scheduled replies, and conversation follow-up. Teams can simulate versioned workflows, review approvals, and schedule custom collections reports.
+- Client portal controls cover individual access, statements, billing, and milestone reviews. Invoice subscriptions support plan changes, proration, renewal recovery, signed events, and revenue reporting by currency.
+- Staff Home adds personal and team priorities, configurable layouts, and links to underlying records. The installable app supports encrypted offline task titles, optional task alerts, and public link branding. Selected workflows include French translations.
+- Optional assistants support task suggestions, customer summaries, reviewed inbox drafts, local invoice and receipt extraction, collections questions, and overdue invoice review.
+
+### Security
+
+- Owners can edit API key scopes, verify signed audit history, restrict customer and opportunity access by role and field, set staff sign-in policies, review privacy requests, and rotate integration credentials.
+- Updated the spreadsheet export dependency `fflate` to 0.8.3 to address [GHSA-px8p-9vwx-vf98](https://github.com/advisories/GHSA-px8p-9vwx-vf98).
+
+### Upgrade and rollout
+
+Follow the [v1.7.0 upgrade guide](docs/OPERATIONS.md#upgrading-to-v170) before applying migrations `0027` through `0054`. Keep automatic collection off until provider checks and customer authorization are complete.
+
+Hosted S3 recovery, Flutterwave refunds, and gateway settlement field matching still need provider verification. Live Nigerian tax posting requires business rules and reviewer sign-off. See the [roadmap status](docs/roadmap/scope.json) for deferred work and outstanding checks.
+
 ## [1.6.0] — 2026-12-12
 
 ### Added

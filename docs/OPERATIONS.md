@@ -4,6 +4,14 @@ This runbook covers production installation, upgrades, automated/manual backups,
 
 ---
 
+## Upgrading to v1.7.0
+
+1. Pause scheduled billing, outbound delivery, and writes. Verify a PostgreSQL dump and a portable archive with uploads. Preserve the current `ENCRYPTION_KEY`, migration passphrase, and any existing audit signing key outside the database.
+2. Review the [audit signing configuration](#security-audit-and-recovery) before first use. Keep `PAYSTACK_RENEWALS=false`. Check [staff sign-in recovery](#staff-sign-in-policy-and-recovery) before enabling network or authenticator requirements.
+3. Upgrade the web, API, and worker from the same tag. Rebuild the API image for [local document extraction](#invoice-and-receipt-extraction). With the old workers stopped, apply migrations `0027` through `0054` from v1.6.0. Use the API's automatic migration on startup or run `pnpm db:migrate` before starting the services.
+4. Verify `/health/ready` and confirm `/api/v1/meta` reports `1.7.0`. Check staff and portal access, save an audit checkpoint, reconcile account balances, and review outstanding invoices and [renewal holds](#deploy-renewal-recovery) before resuming scheduled work.
+5. If rollback is necessary, stop writes and workers, preserve the upgraded data and audit history, and restore the verified pre-upgrade database and uploads in isolation with the matching application version and keys. Reconcile payments and deliveries since the backup before returning to service.
+
 ## Upgrading to v1.6.0
 
 1. Verify a PostgreSQL backup and a portable workspace archive before upgrading. Safeguard the current `ENCRYPTION_KEY` and any migration passphrase.
@@ -85,7 +93,7 @@ docker compose -f deploy/docker-compose.yml exec -T postgres \
 
 # 2. Pull the release tag
 git fetch --tags
-git checkout v1.0.0
+git checkout v1.7.0
 
 # 3. Rebuild & restart services (AUTO_MIGRATE=true applies Drizzle migrations automatically on API boot)
 docker compose -f deploy/docker-compose.yml up -d --build

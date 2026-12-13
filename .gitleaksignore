@@ -6,3 +6,7 @@ c7d0dcf8d4ffa4a65b1785485a0d6cc9919590b3:apps/api/src/production-hardening.test.
 44534d9585b2cc19ca5bba238e619deb7de08b43:apps/api/src/payments.test.ts:generic-api-key:242
 0e263f3947fe618ccaf6c5f5b3f00ed6d7c8acec:.env.example:generic-api-key:13
 0e263f3947fe618ccaf6c5f5b3f00ed6d7c8acec:.env.example:generic-api-key:14
+# Synthetic email-pipe fixture and MemoryAuthStore test encryption key.
+36a120d67e335473962dff824090d0bb83454f7f:apps/api/src/communication-assistant.test.ts:generic-api-key:17
+36a120d67e335473962dff824090d0bb83454f7f:apps/api/src/communication-assistant.test.ts:generic-api-key:38
+72b8f944cc2af593f2bdff42547dc83707d6a670:apps/api/src/phase-two.test.ts:generic-api-key:25
