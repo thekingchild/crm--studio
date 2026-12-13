@@ -1,3 +1,7 @@
+import './components/branding.css';
+import { SafeHtml } from './components/SafeHtml.js';
+import type { PublicBranding } from '@crm-studio/shared';
+import { AppAvailability } from './components/AppAvailability.js';
 import { ModalSurface } from './components/ModalSurface.js';
 import { useLocale, StaffLocalization } from './components/Localization.js';
 import { confirmEditorExit } from './components/EditorDraft.js';
@@ -218,11 +222,12 @@ function WorkspaceShell({
     return () => window.removeEventListener('popstate', onPopState);
   }, [nav]);
 
+  const brand = useSiteBranding();
   // Keep browser tab title accurate for deep links & history
   useEffect(() => {
     const label = ROUTE_TITLES[nav.route] ?? (nav.route === 'project' ? 'Project' : APP_NAME);
-    document.title = `${t(label)} — ${APP_NAME}`;
-  }, [nav.route, t]);
+    document.title = `${t(label)} — ${brand?.browserTitle || APP_NAME}`;
+  }, [nav.route, t, brand]);
 
   const go = useCallback((route: string, params: Record<string, string> = {}) => {
     if (!confirmEditorExit()) return;
@@ -299,7 +304,13 @@ function WorkspaceShell({
         <div className="side-top">
           <div className="row" style={{ gap: 2 }}>
             <button type="button" className="ws grow" onClick={() => go('home')}>
-              <img src="/favicon.svg" alt="" width={22} height={22} style={{ borderRadius: 5 }} />
+              <img
+                src={brand?.logoUrl || brand?.faviconUrl || '/favicon.svg'}
+                alt=""
+                width={22}
+                height={22}
+                style={{ borderRadius: 5, objectFit: 'contain' }}
+              />
               <span className="ws-name trunc">{data?.workspace.name || session.workspace.name || APP_NAME}</span>
             </button>
             {!collapsed && (
@@ -951,6 +962,11 @@ function matchPublicRoute(
   return { kind: 'billing', docType, token };
 }
 
+function useSiteBranding() {
+  return useQuery<PublicBranding>({ queryKey: ['site-branding'], queryFn: () => apiFetch('/api/v1/public/site-branding'), staleTime: 60000, retry: false })
+    .data;
+}
+
 function AppRouter() {
   const publicRoute = matchPublicRoute(window.location.pathname);
   const { loading, session, logout } = useAuth();
@@ -1021,6 +1037,23 @@ function AppRouter() {
   }, [isStandalonePublic]);
 
   useWorkspaceCustomCode('public', isStandalonePublic);
+  const brand = useSiteBranding();
+  const standalone = !!publicRoute || !session || enroll || (checkAccess && !!access.data?.rule);
+  useEffect(() => {
+    if (!brand) return;
+    const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (icon) {
+      icon.removeAttribute('type');
+      icon.href = brand.faviconUrl || '/favicon.svg';
+    }
+    if (standalone) document.title = brand.browserTitle;
+  }, [brand, standalone]);
+  const intro =
+    isStandalonePublic && brand?.shareHtml ? (
+      <aside className="shared-intro">
+        <SafeHtml html={brand.shareHtml} />
+      </aside>
+    ) : null;
 
   const effectiveTheme: 'light' | 'dark' = theme === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : theme;
 
@@ -1034,6 +1067,7 @@ function AppRouter() {
   if (publicRoute?.kind === 'kb') {
     return (
       <Suspense fallback={<PageLoader />}>
+        {intro}
         <PublicKbPage initialSlug={publicRoute.slug} />
       </Suspense>
     );
@@ -1041,6 +1075,7 @@ function AppRouter() {
   if (publicRoute?.kind === 'proposal') {
     return (
       <Suspense fallback={<PageLoader />}>
+        {intro}
         <PublicProposalPage token={publicRoute.token} />
       </Suspense>
     );
@@ -1048,6 +1083,7 @@ function AppRouter() {
   if (publicRoute?.kind === 'contract') {
     return (
       <Suspense fallback={<PageLoader />}>
+        {intro}
         <PublicContractPage token={publicRoute.token} />
       </Suspense>
     );
@@ -1055,6 +1091,7 @@ function AppRouter() {
   if (publicRoute?.kind === 'receipt') {
     return (
       <Suspense fallback={<PageLoader />}>
+        {intro}
         <PublicReceiptPage invoiceToken={publicRoute.invoiceToken} paymentId={publicRoute.paymentId} />
       </Suspense>
     );
@@ -1062,6 +1099,7 @@ function AppRouter() {
   if (publicRoute?.kind === 'billing') {
     return (
       <Suspense fallback={<PageLoader />}>
+        {intro}
         <PublicDocumentPage docType={publicRoute.docType} token={publicRoute.token} />
       </Suspense>
     );
@@ -1123,7 +1161,9 @@ export function App() {
   return (
     <ToastProvider>
       <AuthProvider>
-        <AppRouter />
+        <AppAvailability>
+          <AppRouter />
+        </AppAvailability>
       </AuthProvider>
     </ToastProvider>
   );

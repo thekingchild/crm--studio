@@ -1,3 +1,6 @@
+import { previewHead, publicBranding } from './services/site-branding.js';
+import { pushRoutes } from './routes/task-push.js';
+import { taskPush } from './services/task-push.js';
 import { DashboardGoalsService } from './services/dashboard-goals.js';
 import { editorDraftRoutes } from './routes/editor-drafts.js';
 import { DrizzleEditorDraftStore, MemoryEditorDraftStore } from './services/editor-drafts.js';
@@ -152,6 +155,7 @@ export interface AppDependencies {
   webhookDispatcher?: WebhookDispatcher;
   webhookQueueDispatcher?: WebhookQueueDispatcher;
   webhookFetchImpl?: typeof fetch;
+  pushRequest?: typeof import('./lib/ssrf.js').requestPublicUrl;
   securityFetchImpl?: typeof fetch;
   googleCodeExchanger?: GoogleCodeExchangerFn;
   googleIdTokenVerifier?: GoogleIdTokenVerifierFn;
@@ -401,7 +405,8 @@ export function createApp(deps: AppDependencies) {
       ? new DrizzleCrmStore(deps.db, pmStore, deps.env.ENCRYPTION_KEY, ws => authService.listMembers(ws))
       : new MemoryCrmStore(pmStore, deps.env.ENCRYPTION_KEY, ws => authService.listMembers(ws)));
 
-  const billingStore = deps.billingStore ?? (deps.db ? new DrizzleBillingStore(deps.db, crmStore, pmStore) : new MemoryBillingStore(crmStore, pmStore));
+  const billingStore =
+    deps.billingStore ?? (deps.db ? new DrizzleBillingStore(deps.db, crmStore, pmStore) : new MemoryBillingStore(crmStore, pmStore, undefined, authStore));
   const campaignStore = deps.campaignStore ?? (deps.db ? new DrizzleCampaignStore(deps.db) : new MemoryCampaignStore());
   const fileStore = deps.fileStore ?? (deps.db ? new DrizzleFileStore(deps.db) : new MemoryFileStore());
   const pdfService = deps.pdfService ?? new PdfService(deps.env, deps.pdfRenderer, storageService);
@@ -713,6 +718,13 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/webhooks', createNotificationWebhookRoutes(notificationService));
   app.route('/api/v1/webhooks', createHelpdeskWebhookRoutes(helpdeskStore, notificationService, webhookDispatcher, realtimeBus));
   app.route('/api/v1/webhooks', createPaymentWebhookRoutes(paymentService, deps.env, webhookDispatcher));
+  // Never resolve a document, track a view or publish the requested URL to link crawlers.
+  const readBranding = async () => {
+    const ws = await authStore.getFirstWorkspace();
+    return publicBranding(ws?.id ?? '', ws ? await billingStore.getBillingBranding(ws.id) : {}, deps.env.APP_NAME);
+  };
+  app.get('/api/v1/public/site-branding', async c => c.json(await readBranding()));
+  app.get('/api/v1/public/site-branding/head', async c => c.html(previewHead(await readBranding(), deps.env.APP_URL)));
   app.route('/api/v1/public', createPublicCrmRoutes(crmStore, securityService, webhookDispatcher));
   app.route('/api/v1/public', createPublicCustomCodeRoutes(authStore, authService, portalService, deps.env));
   app.route('/api/v1/public', createPublicKbRoutes(helpdeskStore));
@@ -745,6 +757,8 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/auth', createInternalCampaignRoutes(campaignService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalMigrationRoutes(authService, migrationService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalNotificationRoutes(notificationService, deps.env.ENCRYPTION_KEY));
+  const push = taskPush(deps.env, authStore, pmStore, deps.pushRequest);
+  app.route('/api/v1/auth', pushRoutes(authService, authStore, push, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createAuthRoutes(authService, deps.env, notificationService, securityService, ownerAlerts));
   app.get('/api/v1/system/health', createRequireAuth(authService), requirePermission('workspace:manage'), async c => {
     if (c.get('actorType') !== 'user') return c.json({ error: 'Staff session required' }, 403);
@@ -770,7 +784,7 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1', createLogManagementRoutes(authService, logRetentionService, platformStore, privacyStore));
   app.route('/api/v1', createSecurityAdminRoutes(authService, securityService, deps.env));
   app.route('/api/v1', createMemberRoutes(authService, notificationService, deps.env));
-  app.route('/api/v1', createPmRoutes(authService, pmStore, webhookDispatcher));
+  app.route('/api/v1', createPmRoutes(authService, pmStore, webhookDispatcher, push));
   app.route('/api/v1', financeRoutes(authService, billingStore.finance, crmStore));
   app.route('/api/v1', createCrmRoutes(authService, crmStore, webhookDispatcher, storageService, billingStore, onAutomationEvent, portalService));
   app.route(

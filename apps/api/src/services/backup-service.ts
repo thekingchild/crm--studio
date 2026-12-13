@@ -1,3 +1,4 @@
+import { brandImageType, uploadedBrandImage } from './site-branding.js';
 import { z } from 'zod';
 import { readPrivacy, erasedIds, redactSubject, restorePrivacy } from './privacy-redaction.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -504,6 +505,21 @@ function listArchiveObjects(tables: BackupArchivePayload['tables'], workspaceId:
       const reference = references.get(key) ?? { mime: typeof mime === 'string' ? mime : 'application/octet-stream', rows: [] };
       reference.rows.push({ row, field: descriptor.key });
       references.set(key, reference);
+    }
+  }
+  for (const ws of tables.workspaces ?? []) {
+    const branding = (ws.settingsJson as Record<string, unknown> | undefined)?.billingBranding;
+    for (const row of [ws, branding as Record<string, unknown> | undefined]) {
+      for (const field of ['logoUrl', 'faviconUrl']) {
+        if (!row) continue;
+        const url = uploadedBrandImage(row[field], workspaceId);
+        if (!url) continue;
+        const key = url.slice('/api/v1/public/'.length);
+        const mime = key.endsWith('.jpg') ? 'image/jpeg' : key.endsWith('.webp') ? 'image/webp' : 'image/png';
+        const ref = references.get(key) ?? { mime, rows: [] };
+        ref.rows.push({ row, field });
+        references.set(key, ref);
+      }
     }
   }
   return references;
@@ -1018,27 +1034,6 @@ export class BackupService {
           },
           { isolationLevel: 'repeatable read', accessMode: 'read only' },
         );
-
-        if (includeFiles) {
-          let totalFileBytes = 0;
-          for (const [key, reference] of listArchiveObjects(tablesData, workspaceId)) {
-            failure = backupFailures.attachment;
-            const bytes = await this.storage.getObject(key);
-            if (!bytes) throw new Error('A required attachment is missing. Existing backups were retained.');
-            failure = backupFailures.size;
-            if (bytes.byteLength > MAX_SINGLE_FILE_BYTES || totalFileBytes + bytes.byteLength > MAX_TOTAL_FILES_BYTES) {
-              throw new Error('Required attachments exceed the archive limits. Existing backups were retained.');
-            }
-            failure = backupFailures.creation;
-            totalFileBytes += bytes.byteLength;
-            fileEntries.push({
-              storageKey: key,
-              mimeType: reference.mime,
-              sizeBytes: bytes.byteLength,
-              contentBase64: Buffer.from(bytes).toString('base64'),
-            });
-          }
-        }
       } else {
         // Memory mode backup (for unit/integration tests without live Postgres)
         const [wsRoles, wsUsers] = await Promise.all([this.authStore.listRoles(workspaceId), this.authStore.listUsers(workspaceId)]);
@@ -1072,6 +1067,26 @@ export class BackupService {
         tableCounts.users = tablesData.users.length;
       }
 
+      if (includeFiles) {
+        let totalFileBytes = 0;
+        for (const [key, reference] of listArchiveObjects(tablesData, workspaceId)) {
+          failure = backupFailures.attachment;
+          const bytes = await this.storage.getObject(key);
+          if (!bytes) throw new Error('A required attachment is missing. Existing backups were retained.');
+          failure = backupFailures.size;
+          if (bytes.byteLength > MAX_SINGLE_FILE_BYTES || totalFileBytes + bytes.byteLength > MAX_TOTAL_FILES_BYTES) {
+            throw new Error('Required attachments exceed the archive limits. Existing backups were retained.');
+          }
+          failure = backupFailures.creation;
+          totalFileBytes += bytes.byteLength;
+          fileEntries.push({
+            storageKey: key,
+            mimeType: reference.mime,
+            sizeBytes: bytes.byteLength,
+            contentBase64: Buffer.from(bytes).toString('base64'),
+          });
+        }
+      }
       const totalRows = Object.values(tableCounts).reduce((sum, n) => sum + n, 0);
       const now = new Date();
       const manifest: BackupArchiveManifest = {
@@ -1442,9 +1457,17 @@ export class BackupService {
           }
           key = `${proofPrefix}${invoiceId}/${randomUUID()}`;
         }
+        const image = entry.storageKey.startsWith('logos/');
+        if (image) {
+          const favicon = entry.storageKey.includes('/favicon-');
+          const detected = await brandImageType(bytes, favicon);
+          if (!detected || detected.mime !== reference.mime) throw new Error('Invalid archived branding image.');
+          const imageOwner = this.db ? sourceId : (opts.targetWorkspaceId ?? sourceId);
+          key = `logos/${imageOwner}/${favicon ? 'favicon' : 'logo'}-${randomUUID()}.${detected.ext}`;
+        }
         staged.push(key);
         await this.storage.putObject(key, bytes, reference.mime);
-        for (const { row, field } of reference.rows) row[field] = key;
+        for (const { row, field } of reference.rows) row[field] = image ? '/api/v1/public/' + key : key;
         filesRestored++;
       }
 
@@ -1452,6 +1475,13 @@ export class BackupService {
       // Same-workspace restores can reuse scoped uploads; cross-workspace and fresh restores need embedded bytes.
       const embedded = new Set(staged);
       let unavailable = 0;
+      if (opts.targetWorkspaceId !== sourceId) {
+        for (const [key, ref] of references) {
+          if (!key.startsWith('logos/')) continue;
+          for (const { row, field } of ref.rows) row[field] = null;
+          unavailable++;
+        }
+      }
       for (const descriptor of ARCHIVE_FILE_COLUMNS) {
         for (const row of archive.tables[descriptor.table] ?? []) {
           const key = row[descriptor.key];
@@ -1561,6 +1591,7 @@ export class BackupService {
           if (opts.targetWorkspaceId && !targetWs) throw new Error('Target workspace is no longer available.');
           if (!targetWs) {
             targetWs = await this.authStore.createWorkspace({
+              restoredId: sourceId,
               name: String(wsData.name ?? 'Restored Workspace'),
               slug: String(wsData.slug ?? 'restored-workspace'),
               defaultCurrency: String(wsData.defaultCurrency ?? 'NGN'),

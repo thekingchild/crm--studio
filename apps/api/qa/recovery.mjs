@@ -33,7 +33,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { gunzipSync } from 'node:zlib';
 import { emailPipingConfigs, accountingJournals, createDb, customers, files, invoices, payments, runMigrations } from '@crm-studio/db';
 import { loadEnv } from '../dist/config/env.js';
-import { decryptSecret } from '../dist/lib/crypto.js';
+import { decryptSecret, encryptSecret } from '../dist/lib/crypto.js';
 import { BankStatementService } from '../dist/services/bank-statements.js';
 import { DrizzlePaymentRepository } from '../dist/services/payment-repo.js';
 import { AccountingService } from '../dist/services/accounting-service.js';
@@ -145,6 +145,10 @@ try {
 
   assert.equal((await source.store.getWorkspaceById(workspaceId)).name, owner.workspaceName);
   const { db, backup, storage } = source;
+  const [legacySession] = await source.store.listUserSessions(session.user.id);
+  assert.equal(legacySession.pushEndpointEnc, null);
+  const pushEndpointEnc = encryptSecret('https://fcm.googleapis.com/fcm/send/synthetic', key);
+  assert.equal(await source.store.setSessionPush(legacySession, { pushEndpointEnc, pushEndpointHash: digest('synthetic') }), true);
   const library = new DrizzleSavedReportStore(db);
   const reportDefinition = {
     name: 'Recovery report',
@@ -900,6 +904,8 @@ try {
   await storage.putObject(storageKey, attachment);
   const local = await backup.createBackup(workspaceId, { trigger: 'manual', retryLastRunAt: lastRunAt });
   const legacyArchive = JSON.parse(gunzipSync((await backup.getRunArchive(workspaceId, local.id)).bytes));
+  assert.equal(legacyArchive.tables.sessions, undefined);
+  assert.equal(JSON.stringify(legacyArchive).includes(pushEndpointEnc), false);
   delete legacyArchive.manifest.checksumVersion;
   legacyArchive.manifest.checksumSha256 = digest(JSON.stringify({ tables: legacyArchive.tables, files: legacyArchive.files }));
   assert.ok(backup.validateArchive(Buffer.from(JSON.stringify(legacyArchive)), migrationPassphrase).valid);
@@ -929,6 +935,7 @@ try {
   assert.equal(JSON.parse(gunzipSync(bytes)).tables.workspaces[0].settingsJson.backupS3, undefined);
   const portable = services('portable', randomUUID());
   await portable.backup.restoreArchive(bytes, { migrationPassphrase });
+  assert.deepEqual(await portable.store.listUserSessions(session.user.id), []);
   assert.equal((await portable.backup.s3.status(workspaceId)).mode, 'disconnected');
   assert.equal((await portable.backup.getSettings(workspaceId)).s3Available, false);
   const corrupt = JSON.parse(gunzipSync(bytes));

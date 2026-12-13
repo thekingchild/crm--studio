@@ -234,9 +234,11 @@ export function useBillingMutations() {
       onError,
     }),
     updateBranding: useMutation({
-      mutationFn: (body: Partial<BillingBrandingDto>) => apiFetch('/api/v1/billing/branding', { method: 'PATCH', body: JSON.stringify(body) }),
+      mutationFn: (body: Partial<BillingBrandingDto>) =>
+        apiFetch<{ branding: BillingBrandingDto }>('/api/v1/billing/branding', { method: 'PATCH', body: JSON.stringify(body) }),
       onSuccess: () => {
         invalidateAll();
+        void qc.invalidateQueries({ queryKey: ['site-branding'] });
         toast('PDF & branding settings saved');
       },
       onError,

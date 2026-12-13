@@ -1,3 +1,6 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { RichTextEditor } from '../../components/RichTextEditor.js';
+import { SafeHtml } from '../../components/SafeHtml.js';
 import { Check, Coins, Eye, FileText, Hash, Palette, Plus, Trash2, Upload } from 'lucide-react';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
@@ -44,6 +47,7 @@ export function BillingSettingsSection() {
   const [subTab, setSubTab] = useState<'numbering' | 'pdf' | 'taxes' | 'currencies'>('numbering');
   const [selectedDocType, setSelectedDocType] = useState<DocumentType>('invoice');
   const [sampleClientCode, setSampleClientCode] = useState('ACME');
+  const queryClient = useQueryClient();
   const [logoUploading, setLogoUploading] = useState(false);
   const [previewTemplate, setPreviewTemplate] = useState<PdfTemplateKey | null>(null);
 
@@ -107,12 +111,16 @@ export function BillingSettingsSection() {
   function saveBranding(e: FormEvent) {
     e.preventDefault();
     if (!branding) return;
-    mut.updateBranding.mutate(branding);
+    mut.updateBranding.mutate(branding, { onSuccess: res => setBranding(res.branding) });
   }
 
-  async function handleLogoUpload(e: ChangeEvent<HTMLInputElement>) {
+  async function handleImageUpload(e: ChangeEvent<HTMLInputElement>, kind: 'logo' | 'favicon') {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (kind === 'favicon' && file.size > 256 * 1024) {
+      toast('Favicon must be 256 KB or smaller');
+      return;
+    }
     if (file.size > 2 * 1024 * 1024) {
       toast('Logo file must be 2 MB or smaller');
       return;
@@ -121,14 +129,17 @@ export function BillingSettingsSection() {
     try {
       const fd = new FormData();
       fd.append('file', file);
-      const res = await apiFetch<{ logoUrl: string; branding: BillingBrandingDto }>('/api/v1/billing/branding/logo', {
+      const res = await apiFetch<{ branding: BillingBrandingDto }>('/api/v1/billing/branding/' + kind, {
         method: 'POST',
         body: fd,
       });
-      setBranding(res.branding);
-      toast('Workspace logo uploaded');
+      const field = kind === 'favicon' ? 'faviconUrl' : 'logoUrl';
+      setBranding(prev => prev && { ...prev, [field]: res.branding[field] });
+      void queryClient.invalidateQueries({ queryKey: ['site-branding'] });
+      void numberingQuery.refetch();
+      toast(kind === 'favicon' ? 'Favicon uploaded' : 'Company logo uploaded');
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Unable to upload logo');
+      toast(err instanceof Error ? err.message : 'Unable to upload image');
     } finally {
       setLogoUploading(false);
       e.target.value = '';
@@ -333,6 +344,102 @@ export function BillingSettingsSection() {
 
       {subTab === 'pdf' && branding && (
         <form onSubmit={saveBranding} className="col" style={{ gap: 14 }}>
+          <section className="panel col" style={{ gap: 14, padding: 18 }}>
+            <strong>Application and shared links</strong>
+            <label className="field">
+              <span className="label">Application browser title</span>
+              <input
+                className="input"
+                maxLength={80}
+                value={branding.browserTitle ?? ''}
+                placeholder="Use application default"
+                disabled={!canManage}
+                onChange={e => setBranding({ ...branding, browserTitle: e.target.value })}
+              />
+            </label>
+            <div className="muted">Image uploads take effect immediately. Save to apply text changes or remove an image.</div>
+            {(['logo', 'favicon'] as const).map(kind => {
+              const icon = kind === 'favicon';
+              const field = icon ? 'faviconUrl' : 'logoUrl';
+              const url = branding[field];
+              const label = icon ? 'Favicon' : 'Company logo';
+              return (
+                <div className="field" key={kind}>
+                  <strong className="label">{label}</strong>
+                  <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
+                    {url && <img src={toSameOriginApiUrl(url)} alt={label} style={{ maxHeight: 48, maxWidth: 160, objectFit: 'contain' }} />}
+                    {!icon && (
+                      <input
+                        className="input grow"
+                        style={{ minWidth: 120 }}
+                        aria-label="Logo URL"
+                        value={url ?? ''}
+                        disabled={!canManage}
+                        placeholder="Logo URL for documents"
+                        onChange={e => setBranding({ ...branding, logoUrl: e.target.value || null })}
+                      />
+                    )}
+                    {canManage && (
+                      <>
+                        <label className="btn btn-secondary btn-sm brand-upload">
+                          <Upload size={13} /> Upload {label.toLowerCase()}
+                          <input
+                            aria-label={'Upload ' + label.toLowerCase()}
+                            type="file"
+                            disabled={logoUploading || mut.updateBranding.isPending}
+                            accept={icon ? 'image/png' : 'image/png,image/jpeg,image/webp'}
+                            onChange={e => void handleImageUpload(e, kind)}
+                          />
+                        </label>
+                        {url && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={logoUploading}
+                            onClick={() => setBranding({ ...branding, [field]: null })}
+                          >
+                            Remove {label.toLowerCase()}
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                  <small className="muted">
+                    {icon ? 'Square PNG, 16–1024 px, up to 256 KB.' : 'Upload a PNG, JPEG or WebP up to 2 MB for documents, the workspace and link previews.'}
+                  </small>
+                </div>
+              );
+            })}
+            <div className="field">
+              <strong className="label">Public link introduction</strong>
+              <p className="muted">
+                Shown on shared documents and knowledge base pages. Link previews use the first 200 characters as plain text. Anyone can read this. Leave out
+                private details.
+              </p>
+              {canManage ? (
+                <RichTextEditor
+                  value={branding.shareHtml ?? ''}
+                  onChange={shareHtml => setBranding(prev => prev && { ...prev, shareHtml })}
+                  showMergeFields={false}
+                  minHeight={100}
+                />
+              ) : (
+                <SafeHtml html={branding.shareHtml ?? ''} />
+              )}
+              <small className="muted">{branding.shareHtml?.length ?? 0} / 4000 characters including formatting</small>
+            </div>
+            {canManage && (
+              <div>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={mut.updateBranding.isPending || logoUploading || (branding.shareHtml?.length ?? 0) > 4000}
+                >
+                  Save branding
+                </button>
+              </div>
+            )}
+          </section>
           <div className="panel" style={{ padding: 16 }}>
             <strong style={{ display: 'block', marginBottom: 10 }}>Default PDF Print Template</strong>
             <div className="grid2" style={{ gap: 10 }}>
@@ -402,41 +509,6 @@ export function BillingSettingsSection() {
                 </div>
               </div>
               <div className="field">
-                <label className="label">Workspace Logo (Public Links &amp; PDFs)</label>
-                <div className="col" style={{ gap: 8 }}>
-                  {branding.logoUrl && (
-                    <div className="row" style={{ gap: 10, padding: 8, borderRadius: 8, background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
-                      <img
-                        src={toSameOriginApiUrl(branding.logoUrl)}
-                        alt="Workspace logo"
-                        style={{ maxHeight: 40, maxWidth: 160, objectFit: 'contain', display: 'block' }}
-                      />
-                      <span className="sp" />
-                      {canManage && (
-                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setBranding({ ...branding, logoUrl: null })}>
-                          Remove
-                        </button>
-                      )}
-                    </div>
-                  )}
-                  <div className="row" style={{ gap: 8 }}>
-                    <input
-                      className="input grow"
-                      value={branding.logoUrl ?? ''}
-                      onChange={e => setBranding({ ...branding, logoUrl: e.target.value || null })}
-                      placeholder="https://... or upload image"
-                      disabled={!canManage}
-                    />
-                    {canManage && (
-                      <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer', flexShrink: 0 }}>
-                        <Upload size={13} /> {logoUploading ? 'Uploading…' : 'Upload'}
-                        <input type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={handleLogoUpload} />
-                      </label>
-                    )}
-                  </div>
-                </div>
-              </div>
-              <div className="field">
                 <label className="label">Company VAT / TIN</label>
                 <input
                   className="input"
@@ -494,7 +566,11 @@ export function BillingSettingsSection() {
 
             {canManage && (
               <div style={{ marginTop: 14 }}>
-                <button type="submit" className="btn btn-primary" disabled={mut.updateBranding.isPending}>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={mut.updateBranding.isPending || logoUploading || (branding.shareHtml?.length ?? 0) > 4000}
+                >
                   Save PDF & Branding Settings
                 </button>
               </div>

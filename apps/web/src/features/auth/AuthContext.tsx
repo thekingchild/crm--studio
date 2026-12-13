@@ -1,3 +1,6 @@
+import { purgeTaskCopies } from '../../lib/taskCopy.js';
+import { disconnectPush, sessionChannel } from '../../lib/device.js';
+import { useToast } from '../../components/ui.js';
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { hasPermission, type AuthSessionPayload, type AuthWorkspaceSummary, type Permission } from '@crm-studio/shared';
@@ -47,6 +50,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSession(me);
       } catch (err) {
         if (err instanceof ApiClientError && err.status === 401) {
+          purgeTaskCopies(true);
           setSession(null);
         } else {
           throw err;
@@ -65,6 +69,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   useEffect(() => {
     if (!session) return;
     let stopped = false;
@@ -76,14 +81,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const next = await apiFetch<AuthSessionPayload>('/api/v1/auth/me');
         if (stopped) return;
         if (
+          next.workspace.id !== session.workspace.id ||
           next.user.id !== session.user.id ||
           next.user.role.id !== session.user.role.id ||
           next.signIn?.enrollmentRequired !== session.signIn?.enrollmentRequired
         )
           queryClient.clear();
+        if (next.workspace.id !== session.workspace.id || next.user.id !== session.user.id) purgeTaskCopies(true);
         if (JSON.stringify(session) !== JSON.stringify(next)) setSession(next);
       } catch (e) {
         if (!stopped && e instanceof ApiClientError && e.status === 401) {
+          purgeTaskCopies(true);
           setSession(null);
           queryClient.clear();
         }
@@ -107,11 +115,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     try {
       await apiFetch('/api/v1/auth/logout', { method: 'POST' });
-    } finally {
-      setSession(null);
-      queryClient.clear();
+    } catch {
+      toast(
+        session?.user.prefs?.locale === 'fr-FR'
+          ? 'Déconnexion non confirmée. Vérifiez votre connexion et réessayez.'
+          : 'Sign-out was not confirmed. Check your connection and try again.',
+      );
+      return;
     }
-  }, [queryClient]);
+    purgeTaskCopies(true);
+    sessionChannel?.postMessage('staff');
+    void disconnectPush().catch(() => {});
+    setSession(null);
+    queryClient.clear();
+  }, [queryClient, session, toast]);
 
   const can = useCallback(
     (permission: Permission) => {

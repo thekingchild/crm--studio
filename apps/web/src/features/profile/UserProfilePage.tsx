@@ -1,3 +1,4 @@
+import { TaskPush } from './TaskPush.js';
 import { translate } from '@crm-studio/shared';
 import { useLocale } from '../../components/Localization.js';
 import { QRCodeSVG } from 'qrcode.react';
@@ -731,6 +732,7 @@ export function UserProfilePage({
             <form onSubmit={saveNotifications}>
               <h1>{t('Personal Notification Preferences')}</h1>
               <p className="lead">{t('Control which workspace events trigger email updates and in-app alerts for your account.')}</p>
+              <TaskPush />
 
               <div className="col" style={{ gap: 10, maxWidth: 580 }}>
                 {(

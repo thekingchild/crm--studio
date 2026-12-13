@@ -113,7 +113,7 @@ export function useEditorDraft<T extends EditorData>(target: string | null, data
   const [state, set] = useState<State>({ phase: 'loading', baseline: '', copy: null });
   const { phase, copy, baseline } = state;
   const dirty = !!path && baseline !== text;
-  const source = data.kind === 'email' ? null : (data.sourceUpdatedAt ?? null);
+  const source = 'sourceUpdatedAt' in data ? (data.sourceUpdatedAt ?? null) : null;
 
   async function load(slot: Slot, mode: 'open' | 'conflict' | 'retry') {
     try {
@@ -126,7 +126,8 @@ export function useEditorDraft<T extends EditorData>(target: string | null, data
       }
       const draft = result.draft;
       if (draft && (draft.data.kind !== data.kind || !editorDataSchema.safeParse(draft.data).success)) throw Error();
-      const changed = draft && draft.data.kind !== 'email' && ((draft.data.sourceUpdatedAt ?? null) !== source || result.source !== source);
+      const changed =
+        draft && draft.data.kind !== 'email' && draft.data.kind !== 'task' && ((draft.data.sourceUpdatedAt ?? null) !== source || result.source !== source);
       const conflict = mode === 'conflict' || (mode === 'retry' && slot.revision !== null && slot.revision !== draft?.revision);
       const offer = !!draft && (mode === 'open' || slot.revision === null);
       slot.revision = draft?.revision ?? null;

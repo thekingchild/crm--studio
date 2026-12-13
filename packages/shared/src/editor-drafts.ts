@@ -53,6 +53,7 @@ const credentials =
   /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\b(?:crm_live_|sk_live_|sk_test_)[\w-]{10,}|\bBearer\s+[\w.-]{12,}|\b(?:password|api[_ -]?key|client[_ -]?secret|access[_ -]?token|smtp[_ -]?pass(?:word)?)\s*[:=]\s*\S+/i;
 export const editorDataSchema = z
   .discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('task'), version: z.literal(1), title: z.string().trim().min(1).max(200) }),
     z.strictObject({
       kind: z.literal('invoice'),
       ...documentFields,
@@ -96,3 +97,9 @@ export interface EditorDraft {
 }
 export const writeEditorDraft = z.strictObject({ revision: z.uuid().nullable(), data: editorDataSchema });
 export const discardEditorDraft = z.strictObject({ revision: z.uuid() });
+
+export type TaskTitle = Extract<EditorData, { kind: 'task' }>;
+export interface TaskRecovery {
+  deviceKey: string;
+  draft: (EditorDraft & { data: TaskTitle }) | null;
+}

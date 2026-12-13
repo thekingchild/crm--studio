@@ -44,6 +44,7 @@ import type { ReviewAction, ReviewContact, ReviewVersion } from './project-revie
 
 type ReviewHead = Pick<ReviewVersion, 'projectId' | 'milestoneId' | 'customerId' | 'reviewerId' | 'reviewerHash' | 'status'>;
 export interface PmStore {
+  canSeeProject(workspaceId: string, projectId: string, userId: string): Promise<boolean>;
   reviewHeads(ws: string, projectIds: string[]): Promise<ReviewHead[]>;
   withProjectReviews<T>(
     ws: string,
@@ -274,6 +275,14 @@ export class DrizzlePmStore implements PmStore {
       .innerJoin(teams, eq(teams.id, teamMembers.teamId))
       .where(and(eq(teams.workspaceId, workspaceId), eq(teams.id, teamId)));
     return rows.map(row => row.id);
+  }
+  async canSeeProject(workspaceId: string, projectId: string, userId: string) {
+    const [row] = await this.db
+      .select({ private: projects.isPrivate, member: projectMembers.userId })
+      .from(projects)
+      .leftJoin(projectMembers, and(eq(projectMembers.projectId, projects.id), eq(projectMembers.userId, userId)))
+      .where(and(eq(projects.workspaceId, workspaceId), eq(projects.id, projectId)));
+    return !!row && (!row.private || !!row.member);
   }
   async getBootstrap(workspaceId: string, userId: string): Promise<WorkspaceBootstrapPayload> {
     const [[ws], memberRows, roleRows, teamRows, projectRows, milestoneRows, taskRows, subtaskRows, commentRows, fileRows, activityRows, notifRows] =
@@ -1170,6 +1179,9 @@ export class MemoryPmStore implements PmStore {
   }
   async teamMemberIds(workspaceId: string, teamId: string) {
     return this.teamsList.find(t => t.workspaceId === workspaceId && t.id === teamId)?.memberIds ?? [];
+  }
+  async canSeeProject(workspaceId: string, projectId: string, userId: string) {
+    return this.projectsList.some(p => p.workspaceId === workspaceId && p.id === projectId && (!p.isPrivate || p.memberIds.includes(userId)));
   }
   async getBootstrap(workspaceId: string, userId: string): Promise<WorkspaceBootstrapPayload> {
     const resolved = this.resolveAuthMeta ? await this.resolveAuthMeta(workspaceId) : null;

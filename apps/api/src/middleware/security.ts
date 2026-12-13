@@ -25,6 +25,9 @@ export function extractTrustedClientIp(c: Context): string | undefined {
 export function createSecurityHeadersMiddleware(env: Env) {
   return createMiddleware(async (c, next) => {
     await next();
+    if ((c.req.path.startsWith('/api/') || c.req.path === '/mcp') && !c.res.headers.get('cache-control')?.includes('no-store')) {
+      c.header('Cache-Control', 'private, no-store');
+    }
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
     c.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');

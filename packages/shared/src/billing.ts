@@ -120,7 +120,17 @@ export interface DocumentNumberingConfigDto {
 
 // --- PDF & Billing Branding Settings ---
 
+export interface PublicBranding {
+  browserTitle: string;
+  faviconUrl: string | null;
+  logoUrl: string | null;
+  shareHtml: string;
+  description: string;
+}
 export const billingBrandingSchema = z.object({
+  browserTitle: z.string().trim().max(80).optional(),
+  faviconUrl: z.string().max(240).nullable().optional(),
+  shareHtml: z.string().max(4000).optional(),
   defaultTemplate: z.enum(PDF_TEMPLATES).default('studio_minimal'),
   paperSize: z.enum(PAPER_SIZES).default('A4'),
   brandColor: z.string().max(24).default('#4b5bd6'),

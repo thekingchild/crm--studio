@@ -70,6 +70,8 @@ export const sessions = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     tokenHash: text('token_hash').notNull().unique(),
+    pushEndpointEnc: text('push_endpoint_enc'),
+    pushEndpointHash: text('push_endpoint_hash').unique(),
     ipAddress: text('ip_address'),
     userAgent: text('user_agent'),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),

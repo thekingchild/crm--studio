@@ -8,6 +8,19 @@ import { dashboardChartsFr } from './dashboard-charts-fr.js';
 
 export const french: Readonly<Record<string, string>> = {
   ...dashboardGoalsFr,
+  'Task alerts on this device': 'Alertes de tâches sur cet appareil',
+  'Get a private alert when someone creates a task for you. Signing out turns alerts off.':
+    'Recevez une alerte privée quand une personne vous attribue une nouvelle tâche. La déconnexion désactive les alertes.',
+  'Turn on alerts': 'Activer les alertes',
+  'Turn off alerts': 'Désactiver les alertes',
+  'Alerts are on for this session.': 'Les alertes sont activées pour cette session.',
+  'Install the app or use a browser that supports push notifications.':
+    'Installez l’application ou utilisez un navigateur compatible avec les notifications push.',
+  'Task access is required.': 'L’accès aux tâches est requis.',
+  'Push notifications are disabled on this server.': 'Les notifications push sont désactivées sur ce serveur.',
+  'Allow notifications in your browser settings.': 'Autorisez les notifications dans les paramètres du navigateur.',
+  'Unable to update alerts. Check your connection and try again.': 'Impossible de modifier les alertes. Vérifiez votre connexion et réessayez.',
+  'Checking alerts…': 'Vérification des alertes…',
   ...dashboardFr,
   ...dashboardWorkloadFr,
   ...dashboardControlsFr,

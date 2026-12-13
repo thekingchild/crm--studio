@@ -1,3 +1,4 @@
+import type { TaskPush } from '../services/task-push.js';
 import { recordAccess } from '../services/record-access.js';
 import { visibleProjects } from '../services/visible-projects.js';
 import { Hono, type Context } from 'hono';
@@ -27,7 +28,7 @@ function handlePmError(c: Context, err: unknown) {
   return c.json({ error: 'Internal server error', code: 'INTERNAL_ERROR' }, 500);
 }
 
-export function createPmRoutes(authService: AuthService, pmStore: PmStore, webhookDispatcher?: WebhookDispatcher) {
+export function createPmRoutes(authService: AuthService, pmStore: PmStore, webhookDispatcher?: WebhookDispatcher, push?: TaskPush) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
 
@@ -123,6 +124,11 @@ export function createPmRoutes(authService: AuthService, pmStore: PmStore, webho
         title: task.title,
         projectId: task.projectId,
       });
+      if (task.assigneeId && task.assigneeId !== user.id) {
+        void push?.assigned(workspace.id, task.projectId, task.assigneeId).catch(() => {
+          /* Delivery is best effort. */
+        });
+      }
       return c.json({ task }, 201);
     } catch (err) {
       return handlePmError(c, err);

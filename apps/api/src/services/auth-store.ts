@@ -32,7 +32,9 @@ export interface PasswordResetRecord {
 export const WORKSPACE_INITIALIZATION_LOCK = 'crm_studio_workspace_initialization';
 export class WorkspaceAlreadyInitializedError extends Error {}
 
+type PushBinding = Pick<Session, 'pushEndpointHash' | 'pushEndpointEnc'>;
 export interface AuthStore {
+  setSessionPush(session: Session, binding: PushBinding): Promise<boolean>;
   // Compare the pending secret and revoke old sessions in the same operation.
   changeFactor(workspaceId: string, userId: string, expectedSecret: string | null, keepTokenHash: string | null): Promise<boolean>;
   saveDashboardLayouts(workspaceId: string, userId: string, expected: string | null, value: PersonalLayouts): Promise<boolean>;
@@ -45,6 +47,7 @@ export interface AuthStore {
     timezone: string;
     brandColor?: string;
     onlyIfEmpty?: boolean;
+    restoredId?: string;
   }): Promise<Workspace>;
   updateWorkspaceSettings(workspaceId: string, updater: (current: Record<string, unknown>) => Record<string, unknown>): Promise<Workspace | null>;
 
@@ -119,11 +122,20 @@ export class DrizzleAuthStore implements AuthStore {
     return ws ?? null;
   }
 
-  async createWorkspace(input: { name: string; slug: string; defaultCurrency: string; timezone: string; brandColor?: string; onlyIfEmpty?: boolean }) {
+  async createWorkspace(input: {
+    name: string;
+    slug: string;
+    defaultCurrency: string;
+    timezone: string;
+    brandColor?: string;
+    onlyIfEmpty?: boolean;
+    restoredId?: string;
+  }) {
     const insert = async (db: Pick<DbClient, 'insert'>) => {
       const [ws] = await db
         .insert(workspaces)
         .values({
+          id: input.restoredId,
           name: input.name,
           slug: input.slug,
           defaultCurrency: input.defaultCurrency,
@@ -325,18 +337,45 @@ export class DrizzleAuthStore implements AuthStore {
   }
 
   async createSession(input: { userId: string; tokenHash: string; ipAddress?: string; userAgent?: string; expiresAt: Date }) {
-    const [session] = await this.db
-      .insert(sessions)
-      .values({
-        userId: input.userId,
-        tokenHash: input.tokenHash,
-        ipAddress: input.ipAddress ?? null,
-        userAgent: input.userAgent ?? null,
-        expiresAt: input.expiresAt,
-      })
-      .returning();
-    if (!session) throw new Error('Failed to create session');
-    return session;
+    // The legacy recovery drill creates its first session before applying migrations.
+    // Drizzle's default INSERT names every column, including opt-in fields absent on old servers.
+    const [row] = await this.db.execute<{ id: string; created_at: Date }>(sql`
+      insert into ${sessions} (user_id, token_hash, ip_address, user_agent, expires_at)
+      values (${input.userId}, ${input.tokenHash}, ${input.ipAddress ?? null}, ${input.userAgent ?? null}, ${input.expiresAt.toISOString()})
+      returning id, created_at
+    `);
+    if (!row) throw new Error('Failed to create session');
+    return {
+      ...input,
+      id: row.id,
+      createdAt: new Date(row.created_at),
+      ipAddress: input.ipAddress ?? null,
+      userAgent: input.userAgent ?? null,
+      pushEndpointEnc: null,
+      pushEndpointHash: null,
+    };
+  }
+
+  async setSessionPush(session: Session, binding: PushBinding) {
+    try {
+      const result = await this.db
+        .update(sessions)
+        .set(binding)
+        .where(
+          and(
+            eq(sessions.id, session.id),
+            eq(sessions.userId, session.userId),
+            gt(sessions.expiresAt, new Date()),
+            session.pushEndpointEnc ? eq(sessions.pushEndpointEnc, session.pushEndpointEnc) : isNull(sessions.pushEndpointEnc),
+          ),
+        )
+        .returning({ id: sessions.id });
+      return result.length === 1;
+    } catch (error) {
+      // A browser subscription cannot be shared between sessions.
+      if ((error as { cause?: { code?: string } }).cause?.code === '23505') return false;
+      throw error;
+    }
   }
 
   async getSessionByTokenHash(tokenHash: string) {
@@ -419,11 +458,19 @@ export class MemoryAuthStore implements AuthStore {
     return this.workspacesList.find(w => w.id === id) ?? null;
   }
 
-  async createWorkspace(input: { name: string; slug: string; defaultCurrency: string; timezone: string; brandColor?: string; onlyIfEmpty?: boolean }) {
+  async createWorkspace(input: {
+    name: string;
+    slug: string;
+    defaultCurrency: string;
+    timezone: string;
+    brandColor?: string;
+    onlyIfEmpty?: boolean;
+    restoredId?: string;
+  }) {
     if (input.onlyIfEmpty && this.workspacesList.length) throw new WorkspaceAlreadyInitializedError();
     const now = new Date();
     const ws: Workspace = {
-      id: randomUUID(),
+      id: input.restoredId ?? randomUUID(),
       name: input.name,
       slug: input.slug,
       brandColor: input.brandColor ?? '#4b5bd6',
@@ -445,6 +492,12 @@ export class MemoryAuthStore implements AuthStore {
     if (!ws) return null;
     const next = updater(ws.settingsJson ?? {});
     if (next === ws.settingsJson) return ws;
+    if (next.billingBranding !== ws.settingsJson.billingBranding) {
+      const branding = next.billingBranding as { logoUrl?: string | null; brandColor?: string; taxId?: string } | undefined;
+      ws.logoUrl = branding?.logoUrl ?? null;
+      ws.brandColor = branding?.brandColor ?? ws.brandColor;
+      ws.taxId = branding?.taxId || null;
+    }
     ws.settingsJson = next;
     ws.updatedAt = new Date();
     return ws;
@@ -597,6 +650,8 @@ export class MemoryAuthStore implements AuthStore {
 
   async createSession(input: { userId: string; tokenHash: string; ipAddress?: string; userAgent?: string; expiresAt: Date }) {
     const session: Session = {
+      pushEndpointEnc: null,
+      pushEndpointHash: null,
       id: randomUUID(),
       userId: input.userId,
       tokenHash: input.tokenHash,
@@ -607,6 +662,16 @@ export class MemoryAuthStore implements AuthStore {
     };
     this.sessionsList.push(session);
     return session;
+  }
+
+  async setSessionPush(session: Session, binding: PushBinding) {
+    const index = this.sessionsList.findIndex(
+      row => row.id === session.id && row.userId === session.userId && row.expiresAt > new Date() && row.pushEndpointEnc === session.pushEndpointEnc,
+    );
+    if (index < 0 || (binding.pushEndpointHash && this.sessionsList.some(row => row.id !== session.id && row.pushEndpointHash === binding.pushEndpointHash)))
+      return false;
+    this.sessionsList[index] = { ...session, ...binding };
+    return true;
   }
 
   async getSessionByTokenHash(tokenHash: string) {

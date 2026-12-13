@@ -1,3 +1,4 @@
+import { brandImageType, cleanIntroduction, uploadedBrandImage } from '../services/site-branding.js';
 import type { EngagementStore } from '../services/engagement-store.js';
 import {
   portalOffersSchema,
@@ -14,7 +15,6 @@ import { taxInvoiceSchema, taxCreditSchema, liveInvoiceTax, liveCreditTax, withh
 import { FinanceConflict } from '@crm-studio/db';
 import { runFinanceCommand, financeError } from '../services/finance-approvals.js';
 import { randomUUID } from 'node:crypto';
-import { fileTypeFromBuffer } from 'file-type';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { renderBillingDocumentHtml } from '@crm-studio/pdf-templates';
@@ -445,6 +445,12 @@ export function createBillingRoutes(
     try {
       const { workspace } = c.get('auth');
       const body = partialSchema(billingBrandingSchema).parse(await c.req.json());
+      if (body.faviconUrl && (!uploadedBrandImage(body.faviconUrl, workspace.id) || !body.faviconUrl.includes('/favicon-')))
+        return c.json({ error: 'Upload a favicon for this workspace.' }, 400);
+      if (body.shareHtml !== undefined) {
+        body.shareHtml = cleanIntroduction(body.shareHtml);
+        if (body.shareHtml.length > 4000) return c.json({ error: 'Shorten the shared introduction.' }, 400);
+      }
       const branding = await billingStore.updateBillingBranding(workspace.id, body);
       return c.json({ branding });
     } catch (err) {
@@ -452,11 +458,11 @@ export function createBillingRoutes(
     }
   });
 
-  // Upload workspace logo image directly into StorageService
-  router.post('/billing/branding/logo', requirePermission('workspace:manage'), async c => {
+  router.on('POST', ['/billing/branding/logo', '/billing/branding/favicon'], requirePermission('workspace:manage'), async c => {
     if (!storageService) return c.json({ error: 'Storage service unavailable' }, 503);
     try {
       const { workspace } = c.get('auth');
+      const favicon = c.req.path.endsWith('/favicon');
       const ct = (c.req.header('content-type') || '').toLowerCase();
       let bytes: Uint8Array;
       let mimeType = 'image/png';
@@ -483,30 +489,19 @@ export function createBillingRoutes(
         if (bytes.byteLength > 2 * 1024 * 1024) return c.json({ error: 'Logo file must be 2 MB or smaller' }, 400);
       }
 
-      const extMap: Record<string, string> = {
-        'image/png': 'png',
-        'image/jpeg': 'jpg',
-        'image/jpg': 'jpg',
-        'image/webp': 'webp',
-      };
-      const normalizedMime = mimeType.toLowerCase().split(';')[0]!.trim();
-      const ext = extMap[normalizedMime];
-      if (!ext) {
-        return c.json({ error: 'Logo must be PNG, JPEG, or WebP (SVG is not permitted).' }, 400);
-      }
-      const detected = await fileTypeFromBuffer(bytes);
-      if (detected && !['image/png', 'image/jpeg', 'image/webp'].includes(detected.mime)) {
-        return c.json({ error: `Detected file signature "${detected.mime}" is not permitted for logos.` }, 400);
-      }
-      const head = Buffer.from(bytes.subarray(0, 512)).toString('utf8').trimStart().toLowerCase();
-      if (head.startsWith('<svg') || head.startsWith('<?xml') || head.startsWith('<!doctype') || head.startsWith('<html') || head.includes('<script')) {
-        return c.json({ error: 'Logo payload contains disallowed active markup (SVG/HTML).' }, 400);
-      }
-      const finalMime = detected?.mime ?? (normalizedMime === 'image/jpg' ? 'image/jpeg' : normalizedMime);
-      const fileName = `logo-${randomUUID().slice(0, 10)}.${ext}`;
+      const expected = mimeType.toLowerCase().split(';')[0]!.trim().replace('image/jpg', 'image/jpeg');
+      const detected = await brandImageType(bytes, favicon);
+      if (!detected || detected.mime !== expected)
+        return c.json({ error: favicon ? 'Use a square PNG, 16–1024 pixels and at most 256 KB.' : 'Upload a valid PNG, JPEG or WebP image.' }, 400);
+      const finalMime = detected.mime;
+      const fileName = `${favicon ? 'favicon' : 'logo'}-${randomUUID()}.${detected.ext}`;
       const storageKey = `logos/${workspace.id}/${fileName}`;
       await storageService.putObject(storageKey, bytes, finalMime);
       const logoUrl = `/api/v1/public/logos/${workspace.id}/${fileName}`;
+      if (favicon) {
+        const branding = await billingStore.updateBillingBranding(workspace.id, { faviconUrl: logoUrl });
+        return c.json({ faviconUrl: logoUrl, branding }, 201);
+      }
       const branding = await billingStore.updateBillingBranding(workspace.id, { logoUrl });
       return c.json({ logoUrl, branding }, 201);
     } catch (err) {

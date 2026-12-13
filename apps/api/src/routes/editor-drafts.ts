@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { writeEditorDraft, discardEditorDraft, type Permission } from '@crm-studio/shared';
@@ -11,11 +12,12 @@ import type { Conversations } from '../services/conversations.js';
 import { can } from '../services/sales-rules.js';
 
 const grants = {
+  task: ['tasks:read', 'tasks:write'],
   invoice: ['invoices:read', 'invoices:write'],
   proposal: ['proposals:read', 'proposals:write'],
   email: ['tickets:read', 'tickets:write', 'customers:read', 'conversations:outbound'],
 } satisfies Record<string, Permission[]>;
-const kind = z.enum(['invoice', 'proposal', 'email']);
+const kind = z.enum(['task', 'invoice', 'proposal', 'email']);
 const uuid = z.uuid();
 export function editorDraftRoutes(
   auth: AuthService,
@@ -38,6 +40,7 @@ export function editorDraftRoutes(
     const target = c.req.param('target');
     if (!editor || (editor === 'email' ? !/^(?:ticket-[a-f0-9-]{36}|out-[a-f0-9]{64})$/.test(target) : target !== 'new' && !uuid.safeParse(target).success))
       return c.json({ error: 'Unknown editor or target.' }, 400);
+    if (editor === 'task' && (target !== 'new' || !owner)) return c.json({ error: 'Reopen New task in your original workspace.' }, 403);
     if (!grants[editor].every(p => can(user, p))) return c.json({ error: 'Editor access required.' }, 403);
     const key = { workspaceId: workspace.id, userId: user.id, editor, target };
     const conflict = () => c.json({ error: 'The recovery copy changed or expired. Compare before continuing.', code: 'DRAFT_CONFLICT' }, 409);
@@ -66,6 +69,14 @@ export function editorDraftRoutes(
       }
     }
     const saved = c.req.method === 'GET' ? await store.read(key) : null;
+    if (editor === 'task' && c.req.method === 'GET') {
+      // The device key is recomputed from the high-entropy staff session, never stored with the copy.
+      const deviceKey = createHmac('sha256', c.get('sessionToken'))
+        .update('crm-task-title:v1:' + owner)
+        .digest('base64');
+      if (saved && (saved.data.kind !== 'task' || !writeEditorDraft.safeParse({ revision: saved.revision, data: saved.data }).success)) return unavailable();
+      return c.json({ draft: saved, deviceKey });
+    }
     if (c.req.method === 'GET' && !saved) return c.json({ draft: null });
     // Keep private content hidden when the recipient or linked customer changed.
     // Its owner can still discard the exact obsolete revision and start again.
@@ -75,7 +86,7 @@ export function editorDraftRoutes(
     const { data, revision } = parsed.data;
     if (data.kind === 'email') {
       if (data.recipient !== recipient) return stale();
-    } else {
+    } else if (data.kind !== 'task') {
       if (data.customerId && !(await crm.getCustomerById(workspace.id, data.customerId))) return stale();
       if (!saved && (data.sourceUpdatedAt ?? null) !== source)
         return c.json({ error: 'The original document has changed. Reopen it before editing.', code: 'DOCUMENT_CHANGED' }, 409);

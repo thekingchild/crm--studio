@@ -1,0 +1,31 @@
+body:has(> #connection-lock) > :not(#connection-lock) {
+  display: none !important;
+}
+#connection-lock {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  overflow-y: auto;
+  place-content: safe center;
+  justify-items: center;
+  text-align: center;
+  padding: 24px;
+  background: var(--bg);
+  color: var(--text);
+}
+.app-update {
+  position: fixed;
+  z-index: 1200;
+  right: 16px;
+  bottom: calc(76px + env(safe-area-inset-bottom));
+  max-width: calc(100vw - 32px);
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  background: var(--surface);
+  box-shadow: 0 6px 28px var(--overlay);
+}
+.app-update .btn,
+#connection-lock .btn {
+  min-height: 44px;
+}

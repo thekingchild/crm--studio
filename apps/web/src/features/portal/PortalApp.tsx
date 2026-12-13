@@ -335,6 +335,10 @@ export function PortalApp({
 
   async function handleLogout() {
     const res = await apiFetch<{ wasImpersonating?: boolean; returnUrl?: string }>('/api/v1/portal/auth/logout', { method: 'POST' }).catch(() => null);
+    if (!res) {
+      toast('Sign-out was not confirmed. Check your connection and try again.');
+      return;
+    }
     setSession(null);
     setDashboard(null);
     setRoute('dashboard');

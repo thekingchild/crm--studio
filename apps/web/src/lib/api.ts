@@ -1,3 +1,5 @@
+import { purgeTaskCopies } from './taskCopy.js';
+import { sessionChannel } from './device.js';
 export class ApiClientError extends Error {
   constructor(
     public readonly status: number,
@@ -10,6 +12,8 @@ export class ApiClientError extends Error {
 }
 
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false && !['GET', 'HEAD'].includes((init.method ?? 'GET').toUpperCase()))
+    throw new ApiClientError(0, 'OFFLINE', 'Reconnect before continuing.');
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has('content-type')) {
     headers.set('content-type', 'application/json');
@@ -38,5 +42,12 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     );
   }
 
+  if (
+    (/^\/api\/v1\/(portal\/)?auth\/(login|setup|google\/(token|totp)|magic-link\/verify|client-register)$/.test(path) && init.method === 'POST') ||
+    path === '/api/v1/portal/auth/logout'
+  ) {
+    if (!path.includes('/portal/')) purgeTaskCopies(true);
+    sessionChannel?.postMessage(path.startsWith('/api/v1/portal/') ? 'portal' : 'staff');
+  }
   return payload as T;
 }

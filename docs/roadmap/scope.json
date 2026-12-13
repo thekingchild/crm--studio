@@ -1,5 +1,5 @@
 {
-  "include": ["DASH01", "DASH02", "DASH03", "DASH04", "DASH05", "DASH06", "DASH07", "DASH08", "DASH09", "DASH10", "DASH11", "DASH12", "MOB01"],
+  "include": ["DASH01", "DASH02", "DASH03", "DASH04", "DASH05", "DASH06", "DASH07", "DASH08", "DASH09", "DASH10", "DASH11", "DASH12", "MOB01", "MOB02"],
   "defer": {
     "POR05": "Deferred at user request. Revisit when portal booking and feedback are requested.",
     "POR06": "Deferred at user request. Revisit when portal branding or custom domains are requested.",
@@ -15,6 +15,8 @@
     "FIN04": "phase-three-checks.md · Native response imports, published examples and offline checks passed. Run check-settlement.mjs on redacted Paystack and Flutterwave sandbox captures and verify dashboard net and fee fields separately."
   },
   "done": {
+    "MOB02": "phase-six-checks.md · Encrypted task title recovery, explicit sync, competing revisions, workspace switching and sign-out passed. Verified branding, shared previews and PostgreSQL 16 image recovery.",
+    "MOB01": "phase-six-checks.md · Chrome installation, offline privacy, updates, shared-device sign-out, simulated task alerts, access revocation and PostgreSQL 16 recovery passed.",
     "DASH12": "phase-six-checks.md · Localized dashboard and record journeys, profile preferences, fallback, NGN and XOF.",
     "DASH11": "phase-six-checks.md · Mobile actions, keyboard return, 200% zoom, axe and Orca checks.",
     "DASH10": "phase-six-checks.md · Monthly workspace targets, permissions, rollover and reconciliation with CRM06 and FIN11.",

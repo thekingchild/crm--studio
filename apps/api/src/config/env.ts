@@ -31,6 +31,13 @@ const envSchema = z.object({
   S3_PUBLIC_BASE_URL: z.string().optional(),
   MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(200).default(25),
   PAYSTACK_RENEWALS: booleanEnv.optional(),
+  VAPID_PRIVATE_KEY: z.preprocess(
+    v => (v === '' ? undefined : v),
+    z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{43}$/)
+      .optional(),
+  ),
   AUTO_MIGRATE: booleanEnv.optional(),
   STAFF_TRUSTED_PROXIES: z.string().optional(),
   AUDIT_SIGNING_KEY: z.preprocess(value => (value === '' ? undefined : value), z.string().trim().min(32).optional()),

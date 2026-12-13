@@ -1,3 +1,4 @@
+import { useTaskTitleRecovery } from './TaskTitleRecovery.js';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Building2, FileSignature, FileSpreadsheet, FileText, FolderKanban, LifeBuoy, Plus, Receipt, Search, TrendingUp, Users, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -192,9 +193,11 @@ function NewTaskModal({ data, defaultProjectId, onClose }: { data: WorkspaceBoot
   const [dueDate, setDueDate] = useState('');
   const [description, setDescription] = useState('');
 
+  const recovery = useTaskTitleRecovery(title, setTitle, mut.createTask.isPending);
+
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (!projectId || !title.trim()) return;
+    if (!navigator.onLine || recovery.busy || mut.createTask.isPending || !projectId || !title.trim()) return;
     mut.createTask.mutate(
       {
         projectId,
@@ -205,7 +208,12 @@ function NewTaskModal({ data, defaultProjectId, onClose }: { data: WorkspaceBoot
         dueDate: dueDate || null,
         description,
       },
-      { onSuccess: () => onClose() },
+      {
+        onSuccess: () => {
+          void recovery.finish();
+          onClose();
+        },
+      },
     );
   }
 
@@ -222,8 +230,18 @@ function NewTaskModal({ data, defaultProjectId, onClose }: { data: WorkspaceBoot
         <div className="modal-b col" style={{ gap: 12 }}>
           <div className="field">
             <label className="label">Title</label>
-            <input className="input" value={title} onChange={e => setTitle(e.target.value)} placeholder="Prepare client proposal deck" required autoFocus />
+            <input
+              className="input"
+              maxLength={200}
+              aria-label="Task title"
+              value={title}
+              onChange={e => setTitle(e.target.value)}
+              placeholder="Prepare client proposal deck"
+              required
+              autoFocus
+            />
           </div>
+          {recovery.panel}
           <div className="grid2" style={{ gap: 10 }}>
             <div className="field">
               <label className="label">Project</label>
@@ -291,7 +309,7 @@ function NewTaskModal({ data, defaultProjectId, onClose }: { data: WorkspaceBoot
           <button type="button" className="btn btn-secondary" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={!projectId || !title.trim() || mut.createTask.isPending}>
+          <button type="submit" className="btn btn-primary" disabled={recovery.busy || !projectId || !title.trim() || mut.createTask.isPending}>
             Create task
           </button>
         </div>

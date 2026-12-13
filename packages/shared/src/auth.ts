@@ -518,3 +518,19 @@ export interface AuthSessionPayload {
   user: AuthUserSummary;
   workspace: AuthWorkspaceSummary;
 }
+
+// Device registration is scoped to the current interactive session.
+export const taskPushSchema = z
+  .object({
+    sessionId: z.string().uuid(),
+    endpoint: z.string().max(2048).url(),
+  })
+  .strict();
+
+export interface TaskPushStatus {
+  sessionId: string;
+  publicKey: string | null;
+  allowed: boolean;
+  endpointHash: string | null;
+  binding: string | null;
+}

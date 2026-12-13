@@ -1,3 +1,4 @@
+import type { AuthStore } from './auth-store.js';
 import { activationEvent, renewalEvent, statusEvent, holdTransition, type SubscriptionEvent } from '@crm-studio/shared';
 import { renewalRecovery, renewalReminderDue, DEFAULT_NOTIFICATION_POLICY, type RenewalConsent } from '@crm-studio/shared';
 import type { RenewalAccount } from './subscriptions.js';
@@ -183,6 +184,7 @@ export class MemoryBillingStore implements BillingStore {
     private readonly crmStore: CrmStore,
     private readonly pmStore: PmStore,
     readonly finance: FinanceStore = new MemoryFinanceStore(),
+    private readonly authStore?: AuthStore,
   ) {}
 
   capturePaymentBatchState() {
@@ -414,6 +416,16 @@ export class MemoryBillingStore implements BillingStore {
   }
 
   async getBillingBranding(workspaceId: string): Promise<BillingBrandingDto> {
+    if (this.authStore) {
+      const ws = await this.authStore.getWorkspaceById(workspaceId);
+      return {
+        ...DEFAULT_BILLING_BRANDING,
+        brandColor: ws?.brandColor ?? DEFAULT_BILLING_BRANDING.brandColor,
+        logoUrl: ws?.logoUrl ?? null,
+        taxId: ws?.taxId ?? '',
+        ...(ws?.settingsJson.billingBranding as Partial<BillingBrandingDto>),
+      };
+    }
     const existing = this.branding.get(workspaceId);
     if (existing) return existing;
     const ws = await this.getWorkspaceInfo(workspaceId);
@@ -428,7 +440,8 @@ export class MemoryBillingStore implements BillingStore {
   async updateBillingBranding(workspaceId: string, patch: Partial<BillingBrandingDto>): Promise<BillingBrandingDto> {
     const current = await this.getBillingBranding(workspaceId);
     const updated: BillingBrandingDto = { ...current, ...patch };
-    this.branding.set(workspaceId, updated);
+    if (this.authStore) await this.authStore.updateWorkspaceSettings(workspaceId, settings => ({ ...settings, billingBranding: updated }));
+    else this.branding.set(workspaceId, updated);
     // Invalidate PDF cache versions for all workspace documents
     for (const inv of this.invoicesList) if (inv.workspaceId === workspaceId) inv.pdfVersion += 1;
     for (const est of this.estimatesList) if (est.workspaceId === workspaceId) est.pdfVersion += 1;
