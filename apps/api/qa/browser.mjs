@@ -914,7 +914,7 @@ try {
   await page.getByRole('row').filter({ hasText: foreign.invoiceNumber }).first().click();
   await page.locator('button').filter({ hasText: 'Record Payment' }).last().click();
   const modal = page.locator('form.fx-modal');
-  await modal.locator('input[type=number]').fill('40');
+  await modal.getByLabel('Amount (USD)', { exact: true }).fill('40');
   await modal.getByLabel(/Settlement rate/).fill('1600');
   await modal.getByText(/Exchange gain ₦4,000.00/).waitFor();
   await button('Record & Issue Receipt').click();
