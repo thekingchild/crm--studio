@@ -406,3 +406,57 @@ The portal decision endpoint `POST /api/v1/portal/projects/:id/reviews/:reviewId
 - In memory and PostgreSQL 16, verify wrong-contact and wrong-customer access, staff API permissions, hidden notes, file integrity, disabled visibility, revocation, replacement and reassignment. Two simultaneous decisions must produce one approval and one conflict. Two simultaneous replacements must produce one pending version and one conflict.
 - After building, run `CHROME_CHANNEL=chrome node apps/api/qa/portal-access.mjs` with the existing QA dependencies. The synthetic staff and client sessions exercise a change request, a replacement, denial of an old download, mobile approval and shared history. File checks use local storage.
 - Before rollout, follow the [operations guide](../OPERATIONS.md#deploy-milestone-reviews). To roll back, pause reviews and take a backup with files. Retain the table and stored versions. The earlier release retains milestone completion dates but cannot show review details or back them up. Restore review archives on a compatible release. Reconcile subsequent decisions, replacements and access changes before reopening the portal.
+
+## SUB01 · Invoice subscriptions
+
+Started on clean main at `9574148` with Node 24.14.0 and pnpm 10.32.1. POR05 and POR06 are deferred. Previously staff could create standalone recurring schedules. There was no plan price history or subscription activation, and advancing from a short month could change the billing day.
+
+### SUB01.1 · Publish terms
+
+Open **Invoices → Recurring → New plan**. Enter the price per term in the selected currency. Choose the interval, number of intervals per term, trial days and either repeated invoicing or a single term. Plan names identify a series within the workspace. **New price version** appends a version. Existing subscriptions retain the original currency, price in integer minor units, trial and cadence.
+
+Each subscription uses one recurring schedule as its identity. The start date plus the trial in calendar days gives the first bill date. Later runs use the original billing day, clamped to the final day of a shorter month. Subscription schedules show history but cannot be changed through standalone schedule editing or deletion. Standalone schedules retain their controls and calendar rules. Existing monthly revenue estimates exclude single-term subscriptions and subscriptions before the first bill date.
+
+### SUB01.2 · Preview and activate
+
+1. Select the plan and choose **New subscription**. Select a customer and start date. Optionally select a signed, active or expiring contract for that customer. The plan currency must match the contract. Billing starts within its date range and stops after its recorded end date, inclusive. Conversion records the source contract and project without modifying the agreement. Later contract edits or termination do not change the schedule.
+2. Use **Preview subscription**. Check the version, amount, dates and existing schedules. A backdated start can create overdue drafts. Confirm conversion for a selected contract, then choose **Activate subscription**. A stale preview requires another review. Each customer, price version and start date may be activated once. Each source contract can be converted only once.
+3. Review drafts under **Invoices** or use **History** on the schedule. The existing worker or a manual scan issues one due term per schedule per scan. Invoices are due in 14 days. Staff handle delivery. This workflow creates no automatic payment or notification. Lifecycle changes, proration, portal controls and provider collections remain separate tasks.
+
+Under `/api/v1/billing`, reading `GET /plans` requires `invoices:read`. Publishing through `POST /plans` also requires `invoices:write`. Include the current `previousPriceId` for a new version. Both `POST /subscriptions/preview` and `POST /subscriptions/activate` additionally require `customers:read`, plus `contracts:read` when supplying a contract. Send the same inputs with the returned `previewToken` and, for conversion, `confirmConversion: true`. A successful activation returns the schedule ID. A duplicate returns 409. Check history before retrying. See the request schemas in `/api/docs`.
+
+### SUB01.3 · Verification and rollback
+
+- [Calendar checks](../../packages/shared/src/subscriptions.test.ts) cover leap dates, short months, multi-week terms and revenue eligibility. [API checks](../../apps/api/src/subscriptions.test.ts) exercise staff and scoped keys, customer isolation, stale terms, simultaneous activation, contract confirmation, price changes and standalone edits. Run `pnpm --filter @crm-studio/api test subscriptions.test.ts` with `SUBSCRIPTION_TEST_DATABASE_URL` set only for an empty, migrated disposable PostgreSQL database to include the worker races and restore tests.
+- In memory and PostgreSQL 16, seven trial days from 24 January 2028 produced no invoice on 30 January. Invoices on 31 January, 29 February and 31 March totaled 37,365 NGN minor units at version 1. Version 2 billed 18,000 once. Repeated workers and a competing manual scan produced exactly one invoice per term. Fresh and upgraded databases reached 51 migrations. Restoring an older archive retained its standalone schedule. Restoring the new archive recovered both prices, history and the 30 April renewal.
+- After building, run `CHROME_CHANNEL=chrome node apps/api/qa/browser.mjs`. The [subscription journey](../../apps/api/qa/subscriptions.mjs) checks keyboard navigation, desktop and 390-pixel layouts, theme switching, conversion confirmation, a second price and restricted staff. All checks use synthetic data.
+- Before rollback, stop the worker and disable manual billing runs and subscription writes. Take a compatible backup and retain migration 0050, including `subscription_prices` and all schedule columns. Older releases can mistake subscriptions for standalone schedules and cannot preserve their terms in portable backups. Keep billing writes and scans suspended on an older release. Restore archives on a compatible version. Compare each schedule's history, generated count and next date against invoices issued since the snapshot before resuming scans.
+
+## SUB02 · Subscription changes
+
+Continued on main at `9574148` with the local SUB01 changes, Node 24.14.0 and pnpm 10.32.1. The starting schedule supported activation and invoice history. It had no way to change the price or stop renewal through the subscription workflow. This batch covers staff-managed billing with synthetic records.
+
+### SUB02.1 · Preview and confirm
+
+In **Invoices → Recurring**, open **Manage subscription** on a subscription. Select a change and choose **Preview change**. Compare the effective date, remaining days, credit, charge, tax and next draft. **Confirm change** saves the calculation and any adjustment reference under **Accepted changes**.
+
+- Upgrade or downgrade to the latest published version of a plan in the same currency. A different billing interval must start at renewal. Switching prices keeps the initial trial date. The chosen version remains fixed even if a newer price is published before renewal.
+- Pause immediately or at renewal. A pause stops future invoices without crediting the current term. Resume keeps a future billing date. After a missed date, billing restarts today and skips missed periods.
+- Cancel immediately to credit unused days, or cancel at renewal to prevent the next invoice. A scheduled cancellation can be withdrawn through **Renewal options** before its effective date. Resume similarly withdraws a scheduled pause. Other changes must wait until the scheduled change takes effect.
+- Choose one more invoice or repeated invoicing within the recorded contract dates. Run overdue schedules before changing an active subscription. A completed term can be renewed through its next billing date. Cancellation is final once effective.
+
+### SUB02.2 · Calculations and access
+
+For an immediate change during a billed term, multiply the difference in prices by the unused UTC calendar days and divide by total term days. Include the effective day and exclude the next billing date. Use zero as the new price for cancellation. Round once to integer minor units, with exact halves rounded away from zero. SUB01 prices have no tax lines. Check the source invoice manually if it was voided, repriced or taxed. Changes before the first invoice, changes at renewal and adjustments rounding to zero create no adjustment document.
+
+Positive adjustments create a draft invoice. Negative adjustments create a draft credit note linked to the term invoice. Check **Invoices** or **Credit notes → Issue draft** and follow existing approval and release procedures. Draft credits are unavailable for application or refund. No money is collected or refunded automatically.
+
+Under `/api/v1/billing/subscriptions/:id/changes`, send the action and timing to `POST /preview`. To confirm, send the same inputs, returned `previewToken` and a new UUID `requestId` to `POST /accept`. Retry an uncertain result with the same body and actor. A stale or conflicting change returns 409. Check history and preview again. Both endpoints require invoice read and write plus customer read access. A positive credit also requires credit note read and write. Reading history with `GET` on the base path requires invoice, customer and credit note read access.
+
+### SUB02.3 · Verification and rollback
+
+- Use the [SUB01 test commands](#sub013--verification-and-rollback) with an empty disposable database. The [subscription tests](../../apps/api/src/subscriptions.test.ts) exercise both stores. From 31 March to 30 April 2028, a 15 April downgrade from 12,455 to 6,000 NGN minor units credited 3,228. Issuing the draft preserved the preview total. An upgrade to 10,001 charged 2,001. A reduction of one minor unit on 29 April produced no credit note. A duplicate confirmation returned the same adjustment.
+- Fresh installation and upgrade from migration 0050 both reached 52 migrations on PostgreSQL 16. The portable archive restored the accepted calculations, retry result and scheduled cancellation. Repeated worker and manual scans produced no invoice for the canceled renewal. Also check a price change at renewal, a missed billing date during a pause, one more invoice and a withdrawn cancellation.
+- The [browser journey](../../apps/api/qa/subscriptions.mjs) passed in desktop and 390-pixel Chrome with synthetic records. It covered cancellation at renewal, history, withdrawal, pause, resume and restricted access. Upgrading before the first invoice changed the next draft to ₦150.00 with no adjustment.
+- Workspace typecheck, tests, lint, build and formatting passed. The two focused API cases passed with PostgreSQL enabled. The competing confirmations with distinct request IDs returned one success and one conflict in each store.
+- Follow the [deployment procedure](../OPERATIONS.md#deploy-subscription-changes). Before rollback, suspend all billing writes and scans and take a backup. Preserve `subscription_changes` and `recurring_invoices.subscription_state`. Restore on a compatible release. Compare pending changes, draft references, issued credits and invoices against any activity after the snapshot before resuming the worker.

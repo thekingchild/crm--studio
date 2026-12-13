@@ -1,3 +1,11 @@
+import type { EngagementStore } from '../services/engagement-store.js';
+import {
+  subscriptionChangeSchema,
+  acceptSubscriptionChangeSchema,
+  publishPriceSchema,
+  subscriptionSchema,
+  activateSubscriptionSchema,
+} from '@crm-studio/shared';
 import { documentToken, portalRender } from '../middleware/portal-documents.js';
 import type { TaxReviews } from '../services/tax-review.js';
 import { AccountingError } from '../services/accounting-service.js';
@@ -311,6 +319,7 @@ export function createPublicBillingRoutes(
 
 export function createBillingRoutes(
   authService: AuthService,
+  engagement: EngagementStore,
   billingStore: BillingStore,
   pdfService: PdfService,
   env: Env,
@@ -1010,6 +1019,74 @@ export function createBillingRoutes(
     }
   });
 
+  router.get('/billing/plans', requirePermission('invoices:read'), async c => {
+    return c.json({ prices: await billingStore.listPrices(c.get('auth').workspace.id) });
+  });
+
+  router.post('/billing/plans', requirePermission('invoices:read'), requirePermission('invoices:write'), async c => {
+    try {
+      const { workspace, user } = c.get('auth');
+      const input = publishPriceSchema.parse(await c.req.json().catch(() => null));
+      return c.json({ price: await billingStore.publishPrice(workspace.id, user.id, input) }, 201);
+    } catch (err) {
+      return handleBillingError(c, err);
+    }
+  });
+
+  for (const action of ['preview', 'activate'] as const) {
+    router.post(
+      '/billing/subscriptions/' + action,
+      requirePermission('invoices:read'),
+      requirePermission('invoices:write'),
+      requirePermission('customers:read'),
+      async c => {
+        try {
+          const { workspace, user } = c.get('auth');
+          const schema = action === 'activate' ? activateSubscriptionSchema : subscriptionSchema;
+          const input = schema.parse(await c.req.json().catch(() => null));
+          if (input.contractId && user.role.key !== 'owner' && !hasPermission(user.role.permissions, 'contracts:read')) {
+            return c.json({ error: 'Contract access required.' }, 403);
+          }
+          const result = await billingStore.reviewSubscription(workspace.id, user.id, input, engagement);
+          return c.json(result, action === 'activate' ? 201 : 200);
+        } catch (err) {
+          return handleBillingError(c, err);
+        }
+      },
+    );
+  }
+
+  const changes = '/billing/subscriptions/:id/changes';
+  router.get(changes, requirePermission('invoices:read'), requirePermission('credit_notes:read'), requirePermission('customers:read'), async c => {
+    try {
+      return c.json({ changes: await billingStore.subscriptionHistory(c.get('auth').workspace.id, z.uuid().parse(c.req.param('id'))) });
+    } catch (err) {
+      return handleBillingError(c, err);
+    }
+  });
+  for (const step of ['preview', 'accept'] as const) {
+    router.post(changes + '/' + step, requirePermission('invoices:read'), requirePermission('invoices:write'), requirePermission('customers:read'), async c => {
+      try {
+        const { workspace, user } = c.get('auth');
+        const schema = step === 'preview' ? subscriptionChangeSchema : acceptSubscriptionChangeSchema;
+        const input = schema.parse(await c.req.json().catch(() => null));
+        const canCredit =
+          user.role.key === 'owner' ||
+          (hasPermission(user.role.permissions, 'credit_notes:write') && hasPermission(user.role.permissions, 'credit_notes:read'));
+        const result = await billingStore.changeSubscription({
+          workspaceId: workspace.id,
+          actorId: user.id,
+          scheduleId: z.uuid().parse(c.req.param('id')),
+          input,
+          canCredit,
+        });
+        return c.json(result);
+      } catch (err) {
+        return handleBillingError(c, err);
+      }
+    });
+  }
+
   router.get('/billing/recurring', requirePermission('invoices:read'), async c => {
     const { workspace } = c.get('auth');
     return c.json({ schedules: await billingStore.listRecurringInvoices(workspace.id) });
@@ -1321,7 +1398,7 @@ export function createBillingRoutes(
     });
     const summary = new Map<string, { issued: number; available: number; applied: number; refunded: number }>();
     for (const note of all) {
-      if (note.status === 'void') continue;
+      if (note.status === 'void' || note.status === 'draft') continue;
       const totals = summary.get(note.currency) ?? { issued: 0, available: 0, applied: 0, refunded: 0 };
       totals.issued += note.totalMinor;
       totals.available += note.remainingMinor;

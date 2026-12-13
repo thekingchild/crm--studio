@@ -1,3 +1,7 @@
+import { acceptChange, calculateChange, replayChange, subscriptionMissing, type ChangeRequest } from './subscription-changes.js';
+import { applyDueSubscription, subscriptionChanges, writeSubscription } from '@crm-studio/db';
+import { duplicateSubscription, newPrice, reviewTerms, stalePrice, subscriptionSchedule } from './subscriptions.js';
+import { subscriptionDate, type PlanPrice, type PublishPrice, type SubscriptionInput, type SubscriptionActivation } from '@crm-studio/shared';
 import { validPaymentBank } from './payment-mapping.js';
 import { taxPolicies } from '@crm-studio/db';
 import { DrizzleFinanceStore, type FinanceStore } from '@crm-studio/db';
@@ -25,6 +29,7 @@ import {
   inArray,
   invoices,
   isNull,
+  or,
   lt,
   lte,
   notifications,
@@ -32,6 +37,7 @@ import {
   portalTickets,
   proposals,
   recurringInvoices,
+  subscriptionPrices,
   sql,
   taxRates,
   timeEntries,
@@ -114,6 +120,10 @@ import {
   type UpdateCreditNoteInput,
   type UpdateInvoiceInput,
 } from './billing-store.js';
+
+function priceDto({ workspaceId: _ws, createdById: _actor, createdAt: _created, ...price }: typeof subscriptionPrices.$inferSelect): PlanPrice {
+  return price;
+}
 
 export class DrizzleBillingStore implements BillingStore {
   private offlineMethodsProvider: ((workspaceId: string, currency: string) => Promise<OfflinePaymentMethodDto[]>) | null = null;
@@ -1463,6 +1473,170 @@ export class DrizzleBillingStore implements BillingStore {
     });
   }
 
+  async listPrices(workspaceId: string) {
+    const rows = await this.db
+      .select()
+      .from(subscriptionPrices)
+      .where(eq(subscriptionPrices.workspaceId, workspaceId))
+      .orderBy(desc(subscriptionPrices.version), asc(subscriptionPrices.name));
+    return rows.map(priceDto);
+  }
+
+  async publishPrice(workspaceId: string, actorId: string, input: PublishPrice) {
+    return this.db.transaction(async tx => {
+      const [latest] = await tx
+        .select()
+        .from(subscriptionPrices)
+        .where(and(eq(subscriptionPrices.workspaceId, workspaceId), eq(subscriptionPrices.name, input.name)))
+        .orderBy(desc(subscriptionPrices.version))
+        .limit(1)
+        .for('update');
+      const price = newPrice(input, latest);
+      const [created] = await tx
+        .insert(subscriptionPrices)
+        .values({ ...price, workspaceId, createdById: actorId })
+        .onConflictDoNothing()
+        .returning();
+      if (!created) stalePrice();
+      return price;
+    });
+  }
+
+  async reviewSubscription(workspaceId: string, actorId: string, input: SubscriptionInput | SubscriptionActivation) {
+    return this.db.transaction(async tx => {
+      // Serialize activation against publication on the selected version, then read the latest committed version.
+      const [price] = await tx
+        .select()
+        .from(subscriptionPrices)
+        .where(and(eq(subscriptionPrices.workspaceId, workspaceId), eq(subscriptionPrices.id, input.priceId)))
+        .for('update');
+      if (!price) throw new BillingError(404, 'UNKNOWN_PRICE', 'Plan price not found.');
+      const [latest] = await tx
+        .select({ id: subscriptionPrices.id })
+        .from(subscriptionPrices)
+        .where(and(eq(subscriptionPrices.workspaceId, workspaceId), eq(subscriptionPrices.name, price.name)))
+        .orderBy(desc(subscriptionPrices.version))
+        .limit(1);
+      if (latest?.id !== price.id) stalePrice();
+      const [customer] = await tx
+        .select({ companyName: customers.companyName })
+        .from(customers)
+        .where(and(eq(customers.workspaceId, workspaceId), eq(customers.id, input.customerId)))
+        .for('share');
+      const [contract] = input.contractId
+        ? await tx
+            .select()
+            .from(contracts)
+            .where(and(eq(contracts.workspaceId, workspaceId), eq(contracts.id, input.contractId), eq(contracts.customerId, input.customerId)))
+            .for('share')
+        : [];
+      const preview = reviewTerms(workspaceId, actorId, input, priceDto(price), customer?.companyName, contract);
+      const [existing] = await tx
+        .select({ id: recurringInvoices.id })
+        .from(recurringInvoices)
+        .where(
+          and(
+            eq(recurringInvoices.workspaceId, workspaceId),
+            or(
+              input.contractId ? eq(recurringInvoices.sourceContractId, input.contractId) : undefined,
+              and(
+                eq(recurringInvoices.customerId, input.customerId),
+                eq(recurringInvoices.subscriptionPriceId, input.priceId),
+                eq(recurringInvoices.subscriptionStartDate, input.startDate),
+              ),
+            ),
+          ),
+        )
+        .limit(1);
+      if (existing) duplicateSubscription();
+      if (!('previewToken' in input)) return preview;
+      const { items, createdAt, ...schedule } = subscriptionSchedule(input, preview, contract?.projectId);
+      const [created] = await tx
+        .insert(recurringInvoices)
+        .values({ ...schedule, workspaceId, itemsJson: items, createdById: actorId, createdAt: new Date(createdAt), sourceContractId: input.contractId })
+        .onConflictDoNothing()
+        .returning({ id: recurringInvoices.id });
+      if (!created) duplicateSubscription();
+      return { ...preview, scheduleId: created.id };
+    });
+  }
+
+  async subscriptionHistory(workspaceId: string, scheduleId: string) {
+    const [schedule] = await this.db
+      .select({ price: recurringInvoices.subscriptionPriceId })
+      .from(recurringInvoices)
+      .where(and(eq(recurringInvoices.workspaceId, workspaceId), eq(recurringInvoices.id, scheduleId)));
+    if (!schedule?.price) subscriptionMissing();
+    const rows = await this.db
+      .select()
+      .from(subscriptionChanges)
+      .where(and(eq(subscriptionChanges.workspaceId, workspaceId), eq(subscriptionChanges.scheduleId, scheduleId)))
+      .orderBy(desc(subscriptionChanges.createdAt));
+    return rows.map(r => r.accepted);
+  }
+
+  async changeSubscription(request: ChangeRequest) {
+    const { workspaceId, scheduleId, input, actorId } = request;
+    return this.db.transaction(async tx => {
+      const [row] = await tx
+        .select()
+        .from(recurringInvoices)
+        .where(and(eq(recurringInvoices.workspaceId, workspaceId), eq(recurringInvoices.id, scheduleId)))
+        .for('update');
+      if (!row?.subscriptionPriceId) subscriptionMissing();
+      if ('requestId' in input) {
+        const [prior] = await tx
+          .select()
+          .from(subscriptionChanges)
+          .where(
+            and(
+              eq(subscriptionChanges.workspaceId, workspaceId),
+              eq(subscriptionChanges.scheduleId, scheduleId),
+              eq(subscriptionChanges.requestId, input.requestId),
+            ),
+          );
+        if (prior) return replayChange(request, prior.accepted);
+      }
+      const [current] = await tx
+        .select()
+        .from(subscriptionPrices)
+        .where(
+          and(eq(subscriptionPrices.workspaceId, workspaceId), eq(subscriptionPrices.id, row.subscriptionState?.currentPriceId ?? row.subscriptionPriceId)),
+        );
+      if (!current) subscriptionMissing();
+      const [target] = input.targetPriceId
+        ? await tx
+            .select()
+            .from(subscriptionPrices)
+            .where(and(eq(subscriptionPrices.workspaceId, workspaceId), eq(subscriptionPrices.id, input.targetPriceId)))
+            .for('share')
+        : [];
+      if (target) {
+        const [latest] = await tx
+          .select({ id: subscriptionPrices.id })
+          .from(subscriptionPrices)
+          .where(and(eq(subscriptionPrices.workspaceId, workspaceId), eq(subscriptionPrices.name, target.name)))
+          .orderBy(desc(subscriptionPrices.version))
+          .limit(1);
+        if (latest?.id !== target.id) stalePrice();
+      }
+      const [source] = row.lastGeneratedInvoiceId
+        ? await tx
+            .select()
+            .from(invoices)
+            .where(and(eq(invoices.workspaceId, workspaceId), eq(invoices.id, row.lastGeneratedInvoiceId)))
+            .for('share')
+        : [];
+      const { preview, patch } = calculateChange(request, row, priceDto(current), target ? priceDto(target) : null, source ?? null);
+      if (!('requestId' in input)) return preview;
+      const store = new DrizzleBillingStore(tx, this.crmStore, this.pmStore);
+      const accepted = await acceptChange(store, request, row, preview, source ?? null);
+      await writeSubscription(tx, row, patch, actorId);
+      await tx.insert(subscriptionChanges).values({ workspaceId, scheduleId, requestId: input.requestId, accepted });
+      return accepted;
+    });
+  }
+
   async listRecurringInvoices(workspaceId: string): Promise<RecurringInvoiceDto[]> {
     const [rows, nameMap] = await Promise.all([
       this.db.select().from(recurringInvoices).where(eq(recurringInvoices.workspaceId, workspaceId)).orderBy(desc(recurringInvoices.createdAt)),
@@ -1470,6 +1644,10 @@ export class DrizzleBillingStore implements BillingStore {
     ]);
     return rows.map(r => ({
       id: r.id,
+      subscriptionPriceId: r.subscriptionPriceId,
+      subscriptionState: r.subscriptionState,
+      subscriptionStartDate: r.subscriptionStartDate,
+      firstBillDate: r.firstBillDate,
       customerId: r.customerId,
       customerName: nameMap.get(r.customerId),
       projectId: r.projectId,
@@ -1597,6 +1775,7 @@ export class DrizzleBillingStore implements BillingStore {
       .where(
         and(
           eq(recurringInvoices.id, scheduleId),
+          isNull(recurringInvoices.subscriptionPriceId),
           eq(recurringInvoices.workspaceId, workspaceId),
           includeAutoSend ? undefined : eq(recurringInvoices.autoSend, false),
         ),
@@ -1637,7 +1816,7 @@ export class DrizzleBillingStore implements BillingStore {
   async deleteRecurringInvoice(workspaceId: string, scheduleId: string): Promise<boolean> {
     const del = await this.db
       .delete(recurringInvoices)
-      .where(and(eq(recurringInvoices.id, scheduleId), eq(recurringInvoices.workspaceId, workspaceId)))
+      .where(and(eq(recurringInvoices.id, scheduleId), eq(recurringInvoices.workspaceId, workspaceId), isNull(recurringInvoices.subscriptionPriceId)))
       .returning({ id: recurringInvoices.id });
     return del.length > 0;
   }
@@ -1719,7 +1898,7 @@ export class DrizzleBillingStore implements BillingStore {
     // The worker uses the same row lock so a manual scan cannot duplicate a scheduled occurrence.
     for (const candidate of dueRows) {
       const invoice = await this.db.transaction(async tx => {
-        const [rec] = await tx
+        const [locked] = await tx
           .select()
           .from(recurringInvoices)
           .where(
@@ -1732,8 +1911,14 @@ export class DrizzleBillingStore implements BillingStore {
             ),
           )
           .for('update', { skipLocked: true });
-        if (!rec || (rec.endDate && rec.nextRunDate > rec.endDate) || (rec.maxOccurrences !== null && rec.occurrencesGenerated >= rec.maxOccurrences))
+        if (
+          !locked ||
+          (locked.endDate && locked.nextRunDate > locked.endDate) ||
+          (locked.maxOccurrences !== null && locked.occurrencesGenerated >= locked.maxOccurrences)
+        )
           return null;
+        const rec = await applyDueSubscription(tx, locked);
+        if (rec.status !== 'active') return null;
         const store = new DrizzleBillingStore(tx, this.crmStore, this.pmStore);
         const issueDate = rec.nextRunDate;
         const dueDate = addDaysIso(issueDate, rec.dueDays);
@@ -1773,7 +1958,9 @@ export class DrizzleBillingStore implements BillingStore {
         if (!inv) return null;
 
         const nextCount = rec.occurrencesGenerated + 1;
-        const nextDate = advanceRecurringDate(rec.nextRunDate, rec.frequency as RecurringFrequency, rec.intervalCount);
+        const nextDate = rec.firstBillDate
+          ? subscriptionDate(rec, nextCount)
+          : advanceRecurringDate(rec.nextRunDate, rec.frequency as RecurringFrequency, rec.intervalCount);
         const completed = (rec.maxOccurrences !== null && nextCount >= rec.maxOccurrences) || (rec.endDate !== null && nextDate > rec.endDate);
 
         await tx

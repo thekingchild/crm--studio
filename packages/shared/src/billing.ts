@@ -392,6 +392,10 @@ export const updateRecurringInvoiceSchema = partialSchema(createRecurringInvoice
 });
 
 export interface RecurringInvoiceDto {
+  subscriptionState?: import('./subscriptions.js').SubscriptionState | null;
+  subscriptionPriceId?: string | null;
+  subscriptionStartDate?: string | null;
+  firstBillDate?: string | null;
   id: string;
   customerId: string;
   customerName?: string;

@@ -2,6 +2,7 @@ export * from './accounting.js';
 export * from './auth.js';
 export * from './automations.js';
 export * from './billing.js';
+export * from './subscriptions.js';
 export * from './campaigns.js';
 export * from './zod-helpers.js';
 export * from './constants.js';

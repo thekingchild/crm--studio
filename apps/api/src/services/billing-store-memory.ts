@@ -1,3 +1,15 @@
+import type { AcceptedSubscriptionChange } from '@crm-studio/shared';
+import { acceptChange, calculateChange, changeConflict, replayChange, subscriptionMissing, type ChangeRequest } from './subscription-changes.js';
+import type { EngagementStore } from './engagement-store.js';
+import { duplicateSubscription, newPrice, reviewTerms, stalePrice, subscriptionSchedule } from './subscriptions.js';
+import {
+  dueSubscriptionChange,
+  subscriptionDate,
+  type PlanPrice,
+  type PublishPrice,
+  type SubscriptionInput,
+  type SubscriptionActivation,
+} from '@crm-studio/shared';
 import { validPaymentBank } from './payment-mapping.js';
 import type { AccountingEvent, MemoryAccountingStore } from './accounting-store.js';
 import { MemoryFinanceStore, type FinanceStore } from '@crm-studio/db';
@@ -924,6 +936,92 @@ export class MemoryBillingStore implements BillingStore {
     });
   }
 
+  private readonly prices = new Map<string, PlanPrice[]>();
+  private readonly convertedContracts = new Map<string, string>();
+
+  async listPrices(workspaceId: string) {
+    return [...(this.prices.get(workspaceId) ?? [])];
+  }
+
+  async publishPrice(workspaceId: string, _actorId: string, input: PublishPrice) {
+    const prices = this.prices.get(workspaceId) ?? [];
+    const price = newPrice(
+      input,
+      prices.find(row => row.name === input.name),
+    );
+    this.prices.set(workspaceId, [price, ...prices]);
+    return price;
+  }
+
+  async reviewSubscription(workspaceId: string, actorId: string, input: SubscriptionInput | SubscriptionActivation, engagement: EngagementStore) {
+    const customer = await this.crmStore.getCustomerById(workspaceId, input.customerId);
+    const contract = input.contractId ? await engagement.getContract(workspaceId, input.contractId) : null;
+    // Keep the final version check, duplicate check and insert synchronous.
+    const prices = this.prices.get(workspaceId) ?? [];
+    const price = prices.find(row => row.id === input.priceId);
+    if (price && prices.find(row => row.name === price.name)?.id !== price.id) stalePrice();
+    const preview = reviewTerms(workspaceId, actorId, input, price, customer?.companyName, contract);
+    const source = workspaceId + '/' + input.contractId;
+    if (
+      (input.contractId && this.convertedContracts.has(source)) ||
+      this.recurringList.some(
+        row =>
+          row.workspaceId === workspaceId &&
+          row.customerId === input.customerId &&
+          row.subscriptionPriceId === input.priceId &&
+          row.subscriptionStartDate === input.startDate,
+      )
+    )
+      duplicateSubscription();
+    if (!('previewToken' in input)) return preview;
+    const schedule = subscriptionSchedule(input, preview, contract?.projectId);
+    this.recurringList.unshift({ ...schedule, workspaceId, createdById: actorId });
+    if (input.contractId) this.convertedContracts.set(source, schedule.id);
+    return { ...preview, scheduleId: schedule.id };
+  }
+
+  private readonly changes = new Map<string, AcceptedSubscriptionChange[]>();
+  private readonly changing = new Map<string, Promise<AcceptedSubscriptionChange>>();
+
+  async subscriptionHistory(workspaceId: string, scheduleId: string) {
+    if (!this.recurringList.some(r => r.workspaceId === workspaceId && r.id === scheduleId && r.subscriptionPriceId)) subscriptionMissing();
+    return this.changes.get(scheduleId) ?? [];
+  }
+
+  async changeSubscription(request: ChangeRequest) {
+    const { workspaceId, scheduleId, input } = request;
+    const row = this.recurringList.find(r => r.workspaceId === workspaceId && r.id === scheduleId);
+    if (!row?.subscriptionPriceId) subscriptionMissing();
+    const history = this.changes.get(scheduleId) ?? [];
+    if ('requestId' in input) {
+      const prior = history.find(change => change.requestId === input.requestId);
+      if (prior) return replayChange(request, prior);
+      const inflight = this.changing.get(scheduleId);
+      if (inflight) return replayChange(request, await inflight);
+    }
+    if (this.recurringInFlight.has(scheduleId)) changeConflict('Billing is in progress. Review again after it finishes.');
+    const prices = this.prices.get(workspaceId) ?? [];
+    const current = prices.find(p => p.id === (row.subscriptionState?.currentPriceId ?? row.subscriptionPriceId));
+    if (!current) subscriptionMissing();
+    const target = prices.find(p => p.id === input.targetPriceId) ?? null;
+    if (target && prices.find(p => p.name === target.name)?.id !== target.id) stalePrice();
+    const source = this.invoicesList.find(inv => inv.workspaceId === workspaceId && inv.id === row.lastGeneratedInvoiceId) ?? null;
+    const { preview, patch } = calculateChange(request, row, current, target, source);
+    if (!('requestId' in input)) return preview;
+    this.recurringInFlight.add(scheduleId);
+    const work = acceptChange(this, request, row, preview, source);
+    this.changing.set(scheduleId, work);
+    try {
+      const accepted = await work;
+      Object.assign(row, patch, { editedById: request.actorId, updatedAt: accepted.acceptedAt });
+      this.changes.set(scheduleId, [accepted, ...history]);
+      return accepted;
+    } finally {
+      this.changing.delete(scheduleId);
+      this.recurringInFlight.delete(scheduleId);
+    }
+  }
+
   async listRecurringInvoices(workspaceId: string): Promise<RecurringInvoiceDto[]> {
     const nameMap = await this.resolveCustomerNameMap(workspaceId);
     return this.recurringList
@@ -979,7 +1077,7 @@ export class MemoryBillingStore implements BillingStore {
   ): Promise<RecurringInvoiceDto | null> {
     if (!includeAutoSend && patch.autoSend) throw new BillingError(403, 'FORBIDDEN', 'Automatic delivery requires the invoice send permission.');
     const found = this.recurringList.find(r => r.id === scheduleId && r.workspaceId === workspaceId);
-    if (!found || (!includeAutoSend && found.autoSend)) return null;
+    if (!found || found.subscriptionPriceId || (!includeAutoSend && found.autoSend)) return null;
     if (patch.customerId && patch.customerId !== found.customerId) {
       const cust = await this.crmStore.getCustomerById(workspaceId, patch.customerId);
       if (cust) found.customerName = cust.companyName;
@@ -997,7 +1095,7 @@ export class MemoryBillingStore implements BillingStore {
 
   async deleteRecurringInvoice(workspaceId: string, scheduleId: string): Promise<boolean> {
     const before = this.recurringList.length;
-    this.recurringList = this.recurringList.filter(r => !(r.id === scheduleId && r.workspaceId === workspaceId));
+    this.recurringList = this.recurringList.filter(r => !(r.id === scheduleId && r.workspaceId === workspaceId && !r.subscriptionPriceId));
     return this.recurringList.length < before;
   }
 
@@ -1076,6 +1174,9 @@ export class MemoryBillingStore implements BillingStore {
 
       this.recurringInFlight.add(rec.id);
       try {
+        const patch = dueSubscriptionChange(rec);
+        if (patch) Object.assign(rec, patch);
+        if (rec.status !== 'active') continue;
         const issueDate = rec.nextRunDate;
         const dueDate = addDaysIso(issueDate, rec.dueDays);
         const freq = rec.frequency as RecurringFrequency;
@@ -1114,7 +1215,9 @@ export class MemoryBillingStore implements BillingStore {
         rec.occurrencesGenerated += 1;
         rec.lastGeneratedInvoiceId = inv.id;
         rec.lastRunAt = new Date().toISOString();
-        const nextDate = advanceRecurringDate(rec.nextRunDate, rec.frequency, rec.intervalCount);
+        const nextDate = rec.firstBillDate
+          ? subscriptionDate(rec, rec.occurrencesGenerated)
+          : advanceRecurringDate(rec.nextRunDate, rec.frequency, rec.intervalCount);
         rec.nextRunDate = nextDate;
 
         if ((rec.maxOccurrences && rec.occurrencesGenerated >= rec.maxOccurrences) || (rec.endDate && nextDate > rec.endDate)) {

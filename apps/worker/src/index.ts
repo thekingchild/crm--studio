@@ -1,3 +1,4 @@
+import { applyDueSubscription } from '@crm-studio/db';
 import { DrizzleFinanceStore, recurringApproval } from '@crm-studio/db';
 import { assertSafeOutboundUrl, requestPublicUrl } from '@crm-studio/shared/node-outbound';
 import { createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
@@ -47,6 +48,7 @@ import {
   REALTIME_REDIS_CHANNEL_PREFIX,
   computeDocumentTotals,
   expandRecurringPlaceholders,
+  subscriptionDate,
   formatDocumentNumber,
   formatMoney,
   getResetPeriodKey,
@@ -602,7 +604,7 @@ export async function processRecurringScanJob(
 
   for (const candidate of due) {
     const result = await db.transaction(async tx => {
-      const [rec] = await tx
+      const [locked] = await tx
         .select()
         .from(recurringInvoices)
         .where(
@@ -614,7 +616,14 @@ export async function processRecurringScanJob(
           ),
         )
         .for('update', { skipLocked: true });
-      if (!rec || (rec.endDate && rec.nextRunDate > rec.endDate) || (rec.maxOccurrences != null && rec.occurrencesGenerated >= rec.maxOccurrences)) return null;
+      if (
+        !locked ||
+        (locked.endDate && locked.nextRunDate > locked.endDate) ||
+        (locked.maxOccurrences != null && locked.occurrencesGenerated >= locked.maxOccurrences)
+      )
+        return null;
+      const rec = await applyDueSubscription(tx, locked);
+      if (rec.status !== 'active') return { stopped: rec.status } as const;
       const recipient = await resolveCustomerRecipient(tx, rec.workspaceId, rec.customerId);
       const wsTaxRates = await tx.select().from(taxRates).where(eq(taxRates.workspaceId, rec.workspaceId));
       const taxMap = new Map(wsTaxRates.map(t => [t.id, t]));
@@ -744,7 +753,9 @@ export async function processRecurringScanJob(
       }
 
       const nextOccurrences = rec.occurrencesGenerated + 1;
-      const nextRunDate = advanceDate(rec.nextRunDate, rec.frequency as RecurringFrequency, rec.intervalCount);
+      const nextRunDate = rec.firstBillDate
+        ? subscriptionDate(rec, nextOccurrences)
+        : advanceDate(rec.nextRunDate, rec.frequency as RecurringFrequency, rec.intervalCount);
       const reachedMax = Boolean(rec.maxOccurrences && nextOccurrences >= rec.maxOccurrences);
       const passedEnd = Boolean(rec.endDate && nextRunDate > rec.endDate);
       const nextStatus = reachedMax || passedEnd ? 'completed' : 'active';
@@ -764,6 +775,10 @@ export async function processRecurringScanJob(
       return { rec, recipient, createdInvoice, dueDate, nextStatus };
     });
     if (!result) continue;
+    if ('stopped' in result) {
+      if (result.stopped === 'completed') completedSchedules += 1;
+      continue;
+    }
     const { rec, recipient, createdInvoice, dueDate, nextStatus } = result;
     invoicesGenerated += 1;
     if (nextStatus === 'completed') completedSchedules += 1;

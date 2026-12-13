@@ -1,6 +1,8 @@
 {
-  "include": ["POR04"],
+  "include": ["SUB02"],
   "defer": {
+    "POR05": "Deferred at user request. Revisit when portal booking and feedback are requested.",
+    "POR06": "Deferred at user request. Revisit when portal branding or custom domains are requested.",
     "POR03": "Deferred at the user’s request. Resume when installment plans are requested.",
     "SEC04": "Deferred at user request. Keycloak OIDC pilot preserved separately on aa8fcf0. Resume with SAML and repeat provider checks.",
     "MSG03": "Deferred from Phase 4 at the user's request. Revisit when two-way WhatsApp is requested.",
@@ -13,6 +15,8 @@
     "FIN04": "phase-three-checks.md · Native response imports, published examples and offline checks passed. Run check-settlement.mjs on redacted Paystack and Flutterwave sandbox captures and verify dashboard net and fee fields separately."
   },
   "done": {
+    "SUB02": "phase-five-checks.md · Verified proration against invoice and credit totals, zero adjustments, concurrent confirmations, cancellation at renewal, pause, resume, PostgreSQL 16 restore and desktop and mobile Chrome.",
+    "SUB01": "phase-five-checks.md · Verified price versions, trial expiry, month-end invoices, explicit contract conversion, concurrent workers and manual scans, PostgreSQL 16 restore and desktop and mobile Chrome.",
     "POR04": "phase-five-checks.md · Verified private file versions, reviewer access, comment visibility, concurrent decisions and replacements, PostgreSQL 16 archive restore and desktop and mobile Chrome.",
     "POR02": "phase-five-checks.md · Reconciled staff and client statements in memory and PostgreSQL 16 for partial payments, overpayments and refunds. Verified currency isolation, queued access changes, restricted downloads and desktop and mobile Chrome.",
     "POR01": "phase-five-checks.md · Verified individual permissions, invitations, session revocation, restricted links and downloads, queued notifications, PostgreSQL restore and desktop and mobile Chrome layouts with synthetic accounts.",

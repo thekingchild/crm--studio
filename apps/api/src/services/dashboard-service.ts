@@ -1,6 +1,7 @@
 import { recordAccess } from '../services/record-access.js';
 import {
   computeDocumentTotals,
+  contributesToMrr,
   convertMinorUnits,
   hasAnyPermission,
   hasPermission,
@@ -385,8 +386,9 @@ export class DashboardService {
 
     const taxLookup = new Map(taxRates.map(t => [t.id, t]));
     let mrrMinor = 0;
+    const mrrDate = new Date().toISOString().slice(0, 10);
     for (const rec of recurring) {
-      if (rec.status !== 'active') continue;
+      if (!contributesToMrr(rec, mrrDate)) continue;
       const calc = computeDocumentTotals({
         items: rec.items.map(it => ({
           quantity: it.quantity,

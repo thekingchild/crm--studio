@@ -765,6 +765,7 @@ export function createApp(deps: AppDependencies) {
     '/api/v1',
     createBillingRoutes(
       authService,
+      engagementStore,
       billingStore,
       pdfService,
       deps.env,

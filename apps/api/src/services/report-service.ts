@@ -1,6 +1,7 @@
 import type { PdfReportRenderInput } from '@crm-studio/pdf-templates';
 import {
   computeDocumentTotals,
+  contributesToMrr,
   convertMinorUnits,
   formatMoney,
   REPORT_LEDGER_METRICS,
@@ -289,8 +290,9 @@ export class ReportService {
 
     const recurringBreakdown: RevenueMrrReportDto['recurringBreakdown'] = [];
     let mrrMinor = 0;
+    const mrrDate = new Date().toISOString().slice(0, 10);
     for (const rec of recurring) {
-      if (rec.status !== 'active') continue;
+      if (!contributesToMrr(rec, mrrDate)) continue;
       const calc = computeDocumentTotals({
         items: rec.items.map(it => ({
           quantity: it.quantity,

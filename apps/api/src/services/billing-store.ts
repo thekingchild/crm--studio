@@ -1,3 +1,4 @@
+import type { SubscriptionStore } from './subscriptions.js';
 import type {
   BillingBrandingDto,
   BillingDocType,
@@ -195,7 +196,7 @@ export interface DocumentRenderEnvelope {
   renderInput: PdfDocumentRenderInput;
 }
 
-export interface BillingStore {
+export interface BillingStore extends SubscriptionStore {
   readonly finance: import('@crm-studio/db').FinanceStore;
   // 3.1 Numbering & Branding
   listNumberingConfigs(workspaceId: string): Promise<DocumentNumberingConfigDto[]>;

@@ -1,0 +1,53 @@
+.subscription-panel {
+  margin-bottom: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.subscription-panel .panel-h {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.subscription-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+  gap: 12px;
+  margin: 12px 0;
+}
+.subscription-fields > * {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: var(--fs-sm);
+}
+.subscription-fields .input {
+  width: 100%;
+  min-width: 0;
+}
+.subscription-quote {
+  display: grid;
+  gap: 6px;
+  background: var(--surface-2);
+  border-radius: var(--r);
+  padding: 14px;
+  margin: 12px 0;
+}
+.subscription-panel [role='alert'] {
+  color: var(--red);
+}
+.subscription-panel summary {
+  cursor: pointer;
+  margin-top: 10px;
+}
+dialog.subscription-change {
+  background: var(--surface);
+  color: var(--text);
+  padding: 0;
+  width: min(620px, calc(100vw - 24px));
+  max-height: 90dvh;
+  margin: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+}
+.subscription-change::backdrop {
+  background: var(--overlay);
+}

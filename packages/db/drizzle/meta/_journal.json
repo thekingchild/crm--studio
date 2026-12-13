@@ -351,6 +351,20 @@
       "when": 1797162797021,
       "tag": "0049_warm_zodiak",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797163831570,
+      "tag": "0050_rare_victor_mancha",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1797164915743,
+      "tag": "0051_medical_gamora",
+      "breakpoints": true
     }
   ]
 }

@@ -478,3 +478,15 @@ Open **Invoices & Payments** in the client portal to check balances separately b
 Take a backup with attachments, apply migration `0049_warm_zodiak` with `pnpm db:migrate` and release the API and web app together. This adds `project_review_versions`. No new worker queue is required. Include files in portable backups and preserve the private `workspaces/<workspace-id>/reviews/` objects alongside database dumps. A database dump alone cannot recover review files.
 
 Check **Projects → Project → Overview → Milestone reviews** with a test customer. Confirm that the designated contact can download the file, another contact cannot, and replacing an approved version reopens the milestone. See the [review workflow and rollback checks](roadmap/phase-five-checks.md#por04--milestone-reviews) before reverting or restoring.
+
+## Deploy invoice subscriptions
+
+Pause recurring scans and staff billing writes. Take a verified backup, apply migration `0050_rare_victor_mancha` with `pnpm db:migrate` and upgrade the API, worker and web app together. The existing daily billing job generates draft invoices. Review and send them through the normal invoice workflow. There is no new queue or gateway configuration.
+
+In **Invoices → Recurring → Subscription plans**, check the currency, first billing date and renewal preview with a test customer. Check for any existing schedule covering the same work before activation. Contract conversion preserves existing schedules and the signed agreement. See the [billing checks and rollback procedure](roadmap/phase-five-checks.md#sub01--invoice-subscriptions) before restoring or reverting.
+
+## Deploy subscription changes
+
+Suspend staff billing writes and both manual and worker scans. Back up the database, apply migration `0051_medical_gamora` with `pnpm db:migrate` and release the API, worker and web app together. Older workers ignore pending changes and can invoice a canceled subscription. Keep scans suspended during a rollback.
+
+Under **Invoices → Recurring → Manage subscription**, preview a change on a test subscription. Compare the accepted calculation with the adjustment in **Invoices** or **Credit notes** before issuing it. The existing recurring job applies scheduled changes before generating the next invoice. See the [subscription change guide](roadmap/phase-five-checks.md#sub02--subscription-changes) for proration, permissions and recovery.

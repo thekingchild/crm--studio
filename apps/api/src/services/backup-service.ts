@@ -92,6 +92,8 @@ import {
   proposals,
   proposalTemplates,
   recurringInvoices,
+  subscriptionPrices,
+  subscriptionChanges,
   roles,
   savedViews,
   reportSchedules,
@@ -259,7 +261,9 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'workspace_currencies', table: workspaceCurrencies, scope: 'workspace_id' },
   { name: 'catalog_items', table: catalogItems, scope: 'workspace_id' },
   { name: 'estimates', table: estimates, scope: 'workspace_id' },
+  { name: 'subscription_prices', table: subscriptionPrices, scope: 'workspace_id' },
   { name: 'recurring_invoices', table: recurringInvoices, scope: 'workspace_id' },
+  { name: 'subscription_changes', table: subscriptionChanges, scope: 'workspace_id' },
   { name: 'invoices', table: invoices, scope: 'workspace_id' },
   { name: 'credit_notes', table: creditNotes, scope: 'workspace_id' },
   { name: 'credit_allocations', table: creditAllocations, scope: 'workspace_id' },
@@ -1341,6 +1345,31 @@ export class BackupService {
       }
     }
 
+    const priceIds = new Set((archive.tables.subscription_prices ?? []).map(price => price.id));
+    for (const schedule of archive.tables.recurring_invoices ?? []) {
+      if (schedule.subscriptionPriceId != null && (!priceIds.has(schedule.subscriptionPriceId) || !schedule.firstBillDate || !schedule.subscriptionStartDate)) {
+        throw new Error('Subscription schedule is missing its workspace price or billing dates.');
+      }
+    }
+
+    const subscriptionIds = new Set((archive.tables.recurring_invoices ?? []).filter(row => row.subscriptionPriceId).map(row => row.id));
+    for (const row of archive.tables.recurring_invoices ?? []) {
+      const state = row.subscriptionState as import('@crm-studio/shared').SubscriptionState | null;
+      if (!state) continue;
+      const pending = state.pending;
+      if (
+        !subscriptionIds.has(row.id) ||
+        (state.currentPriceId && !priceIds.has(state.currentPriceId)) ||
+        (pending &&
+          (pending.effectiveDate !== row.nextRunDate || ((pending.action === 'upgrade' || pending.action === 'downgrade') && !priceIds.has(pending.price?.id))))
+      )
+        throw new Error('Subscription change has no matching price or renewal date.');
+    }
+    for (const change of archive.tables.subscription_changes ?? []) {
+      const accepted = change.accepted as import('@crm-studio/shared').AcceptedSubscriptionChange;
+      if (!subscriptionIds.has(change.scheduleId) || accepted?.scheduleId !== change.scheduleId || accepted.requestId !== change.requestId)
+        throw new Error('Subscription change has no matching workspace schedule.');
+    }
     const passphrase = opts.migrationPassphrase?.trim() || '';
     const secretsCounter = { count: 0 };
     const warnings: string[] = [...validation.warnings];

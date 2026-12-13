@@ -1,3 +1,5 @@
+import { SubscriptionChanges } from './SubscriptionChanges.js';
+import { Subscriptions, billingInterval } from './Subscriptions.js';
 import { BankField } from '../payments/PaymentMapping.js';
 import { TaxInvoiceButton, TaxDocument } from './LiveTaxInvoice.js';
 import {
@@ -34,6 +36,7 @@ import {
   RECURRING_FREQUENCIES,
   RECURRING_PLACEHOLDER_TOKENS,
   computeDocumentTotals,
+  contributesToMrr,
   computeUpcomingRunDates,
   expandRecurringPlaceholders,
   formatMoney,
@@ -115,6 +118,7 @@ export function InvoicesPage({
   const [previewDoc, setPreviewDoc] = useState<{ title: string; htmlUrl: string; pdfUrl: string; filename: string } | null>(null);
   const [editingInvoice, setEditingInvoice] = useState<InvoiceDto | null>(null);
   const [editingRecurring, setEditingRecurring] = useState<RecurringInvoiceDto | null>(null);
+  const [manageId, setManageId] = useState<string | null>(null);
   const [historyRecurringId, setHistoryRecurringId] = useState<string | null>(null);
   const [editingCreditNote, setEditingCreditNote] = useState<CreditNoteDto | null>(null);
   const [sendTarget, setSendTarget] = useState<{
@@ -191,6 +195,7 @@ export function InvoicesPage({
   );
   const allInvoices = allInvoicesQuery.data?.invoices ?? [];
   const schedules = recurringQuery.data?.schedules ?? [];
+  const managed = schedules.find(s => s.id === manageId);
   const visibleSchedules = recurringFilter ? schedules.filter(schedule => schedule.id === recurringFilter) : schedules;
   const creditNotes = creditNotesQuery.data?.creditNotes ?? [];
   const customers = customersQuery.data?.customers ?? [];
@@ -676,7 +681,9 @@ export function InvoicesPage({
   const dueNext7dCount = activeSchedules.filter(s => s.nextRunDate <= recIn7d).length;
   const monthlyFrequency = { weekly: 52 / 12, biweekly: 26 / 12, monthly: 1, quarterly: 1 / 3, yearly: 1 / 12 };
   const recurringMonthlyTotals = new Map<string, number>();
+  const mrrDate = new Date().toISOString().slice(0, 10);
   for (const schedule of activeSchedules) {
+    if (!contributesToMrr(schedule, mrrDate)) continue;
     const monthly = Math.round((scheduleTotal(schedule) * monthlyFrequency[schedule.frequency]) / schedule.intervalCount);
     recurringMonthlyTotals.set(schedule.currency, (recurringMonthlyTotals.get(schedule.currency) ?? 0) + monthly);
   }
@@ -1199,6 +1206,9 @@ export function InvoicesPage({
         </>
       )}
 
+      {managed && <SubscriptionChanges row={managed} close={() => setManageId(null)} />}
+      {tab === 'recurring' && !recurringFilter && <Subscriptions currency={data.workspace.defaultCurrency} />}
+
       {tab === 'recurring' && (
         <section className="panel">
           {recurringFilter && (
@@ -1234,13 +1244,29 @@ export function InvoicesPage({
                   <div className="col record-summary" style={{ gap: 3 }}>
                     <div className="record-labels">
                       <strong>{sc.title}</strong>
-                      <span className={`badge ${sc.status === 'active' ? 'green' : sc.status === 'paused' ? 'amber' : ''}`}>{sc.status}</span>
+                      <span className={`badge ${sc.status === 'active' ? 'green' : sc.status === 'paused' ? 'amber' : ''}`}>
+                        {sc.subscriptionState?.canceledOn ? 'canceled' : sc.status}
+                      </span>
+                      {sc.subscriptionState?.pending && (
+                        <span className="badge amber">
+                          {sc.subscriptionState.pending.action} on {sc.subscriptionState.pending.effectiveDate}
+                        </span>
+                      )}
+                      {sc.subscriptionPriceId && <span className="badge">Subscription · starts {sc.subscriptionStartDate}</span>}
                       {sc.autoSend && <span className="badge">Auto-send</span>}
                       <span style={{ fontSize: 12.5, fontWeight: 600 }}>{taxesQuery.isSuccess ? formatMoney(perRunTotal, sc.currency) : '—'} / cycle</span>
                     </div>
                     <span className="faint" style={{ fontSize: 12 }}>
-                      {sc.customerName} · Every {sc.intervalCount} {sc.frequency} · Next run: <strong>{sc.nextRunDate}</strong> · Net {sc.dueDays}d · Generated:{' '}
-                      {sc.occurrencesGenerated}
+                      {sc.customerName} · {sc.subscriptionPriceId && sc.maxOccurrences === 1 ? 'One term of' : 'Every'}{' '}
+                      {billingInterval(sc.frequency, sc.intervalCount)} ·{' '}
+                      {sc.status === 'completed' ? (
+                        'Complete'
+                      ) : (
+                        <>
+                          Next run: <strong>{sc.nextRunDate}</strong>
+                        </>
+                      )}{' '}
+                      · Net {sc.dueDays}d · Generated: {sc.occurrencesGenerated}
                       {sc.maxOccurrences ? ` / ${sc.maxOccurrences}` : ''}
                       {sc.endDate ? ` · Ends ${sc.endDate}` : ''}
                     </span>
@@ -1249,38 +1275,48 @@ export function InvoicesPage({
                     <button type="button" className="btn btn-secondary btn-sm" onClick={() => setHistoryRecurringId(sc.id)}>
                       <History size={12} /> History ({sc.occurrencesGenerated})
                     </button>
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditRecurringModal(sc)}>
-                      <Pencil size={12} /> Edit
-                    </button>
-                    {sc.status !== 'completed' && (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        disabled={mut.updateRecurring.isPending}
-                        onClick={() => mut.updateRecurring.mutate({ id: sc.id, body: { status: sc.status === 'active' ? 'paused' : 'active' } })}
-                      >
-                        {sc.status === 'active' ? (
-                          <>
-                            <Pause size={12} /> Pause
-                          </>
-                        ) : (
-                          <>
-                            <Play size={12} /> Resume
-                          </>
-                        )}
+                    {sc.subscriptionPriceId && can('customers:read') && (
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => setManageId(sc.id)}>
+                        Manage subscription
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className="ibtn ibtn-xs"
-                      disabled={mut.deleteRecurring.isPending}
-                      onClick={() => {
-                        if (window.confirm('Delete this recurring schedule? Previously generated invoices will be kept.')) mut.deleteRecurring.mutate(sc.id);
-                      }}
-                      title="Delete schedule"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    {!sc.subscriptionPriceId && (
+                      <>
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditRecurringModal(sc)}>
+                          <Pencil size={12} /> Edit
+                        </button>
+                        {sc.status !== 'completed' && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={mut.updateRecurring.isPending}
+                            onClick={() => mut.updateRecurring.mutate({ id: sc.id, body: { status: sc.status === 'active' ? 'paused' : 'active' } })}
+                          >
+                            {sc.status === 'active' ? (
+                              <>
+                                <Pause size={12} /> Pause
+                              </>
+                            ) : (
+                              <>
+                                <Play size={12} /> Resume
+                              </>
+                            )}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="ibtn ibtn-xs"
+                          disabled={mut.deleteRecurring.isPending}
+                          onClick={() => {
+                            if (window.confirm('Delete this recurring schedule? Previously generated invoices will be kept.'))
+                              mut.deleteRecurring.mutate(sc.id);
+                          }}
+                          title="Delete schedule"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </>
+                    )}{' '}
                   </div>
                 </div>
               );
@@ -1417,7 +1453,17 @@ export function InvoicesPage({
                                 <Pencil size={12} /> Edit
                               </button>
                             )}
-                            {cn.status !== 'void' && (
+                            {cn.status === 'draft' && can('credit_notes:write') && (
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                disabled={mut.updateCreditNote.isPending}
+                                onClick={() => mut.updateCreditNote.mutate({ id: cn.id, body: { status: 'open' } })}
+                              >
+                                Issue draft
+                              </button>
+                            )}
+                            {cn.status !== 'draft' && cn.status !== 'void' && (
                               <button
                                 type="button"
                                 className="btn btn-secondary btn-sm"
@@ -1458,7 +1504,7 @@ export function InvoicesPage({
                             <button type="button" className="ibtn ibtn-xs" title="Copy public link" onClick={() => copyLink('credit-note', cn.publicToken)}>
                               <Copy size={13} />
                             </button>
-                            {cn.remainingMinor > 0 && cn.status !== 'void' && (
+                            {cn.remainingMinor > 0 && cn.status !== 'draft' && cn.status !== 'void' && (
                               <>
                                 <button
                                   type="button"

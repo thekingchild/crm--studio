@@ -3,3 +3,4 @@ export * from './client.js';
 export * from './migrate.js';
 export * from './schema/index.js';
 export * from './finance-approvals.js';
+export * from './subscriptions.js';

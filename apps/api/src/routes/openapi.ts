@@ -1,6 +1,11 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  subscriptionChangeSchema,
+  acceptSubscriptionChangeSchema,
+  publishPriceSchema,
+  subscriptionSchema,
+  activateSubscriptionSchema,
   auditQuerySchema,
   auditRetentionSchema,
   auditCheckpointSchema,
@@ -24,6 +29,33 @@ import {
 import type { Env } from '../config/env.js';
 
 export function buildOpenApiSpec(appUrl: string) {
+  const subscriptionOperation = (summary: string, schema?: z.ZodType) => ({
+    summary,
+    tags: ['Billing'],
+    description:
+      'Requires invoices:read. Writes require invoices:write. Preview and activation also require customers:read and, for conversion, contracts:read. Return the preview token unchanged with the same inputs to activate. Only draft invoices are generated.',
+    ...(schema ? { requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(schema, { io: 'input' }) } } } } : {}),
+    responses: {
+      [schema && schema !== subscriptionSchema ? '201' : '200']: { description: summary },
+      '400': { description: 'Invalid terms or unconfirmed conversion' },
+      '403': { description: 'Insufficient access' },
+      '404': { description: 'Source unavailable' },
+      '409': { description: 'Already activated or terms changed' },
+    },
+  });
+  const changeOperation = (summary: string, schema?: z.ZodType) => ({
+    ...subscriptionOperation(summary, schema),
+    description:
+      'Requires invoices:read and customers:read. History requires credit_notes:read. Preview and acceptance require invoices:write. Positive credits also require credit_notes:read and credit_notes:write. Send the preview token and a stable requestId to accept.',
+    parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+    responses: {
+      '200': { description: summary },
+      '400': { description: 'Invalid change' },
+      '403': { description: 'Insufficient access' },
+      '404': { description: 'Unknown subscription or price' },
+      '409': { description: 'Conflicting change or stale preview' },
+    },
+  });
   const auditParams = Object.entries(auditQuerySchema.shape).map(([name, schema]) => ({ name, in: 'query', schema: z.toJSONSchema(schema, { io: 'input' }) }));
   const auditOperation = (summary: string, schema?: z.ZodType) => ({
     summary,
@@ -422,6 +454,15 @@ export function buildOpenApiSpec(appUrl: string) {
           responses: { '201': { description: 'Expense created' } },
         },
       },
+      '/api/v1/billing/plans': {
+        get: subscriptionOperation('List plan price versions'),
+        post: subscriptionOperation('Publish a new plan or price version', publishPriceSchema),
+      },
+      '/api/v1/billing/subscriptions/preview': { post: subscriptionOperation('Review subscription terms', subscriptionSchema) },
+      '/api/v1/billing/subscriptions/activate': { post: subscriptionOperation('Activate one invoice schedule', activateSubscriptionSchema) },
+      '/api/v1/billing/subscriptions/{id}/changes': { get: changeOperation('List accepted changes') },
+      '/api/v1/billing/subscriptions/{id}/changes/preview': { post: changeOperation('Preview a subscription change', subscriptionChangeSchema) },
+      '/api/v1/billing/subscriptions/{id}/changes/accept': { post: changeOperation('Accept a reviewed subscription change', acceptSubscriptionChangeSchema) },
       '/api/v1/invoices': {
         get: { tags: ['Billing'], summary: 'List invoices', responses: { '200': { description: 'Invoices array' } } },
         post: {

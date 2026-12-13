@@ -13,7 +13,16 @@ import {
   uuid,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
-import type { AppliedLineTaxDto, DocumentLineItemInput, InvoicePaymentMethodKey, PaymentScheduleItemDto, TaxBreakdownEntry } from '@crm-studio/shared';
+import type {
+  PlanPrice,
+  SubscriptionState,
+  AcceptedSubscriptionChange,
+  AppliedLineTaxDto,
+  DocumentLineItemInput,
+  InvoicePaymentMethodKey,
+  PaymentScheduleItemDto,
+  TaxBreakdownEntry,
+} from '@crm-studio/shared';
 import { users, workspaces } from './core.js';
 import { customers, expenses, timeEntries } from './crm.js';
 import { projects } from './pm.js';
@@ -107,6 +116,28 @@ export const catalogItems = pgTable(
   table => [index('catalog_items_workspace_idx').on(table.workspaceId)],
 );
 
+// Plan names identify an append-only series of prices within a workspace.
+export const subscriptionPrices = pgTable(
+  'subscription_prices',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    version: integer('version').notNull(),
+    currency: text('currency').notNull(),
+    amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
+    frequency: text('frequency').$type<PlanPrice['frequency']>().notNull(),
+    intervalCount: integer('interval_count').notNull(),
+    trialDays: integer('trial_days').notNull(),
+    renewal: text('renewal').$type<PlanPrice['renewal']>().notNull(),
+    createdById: uuid('created_by_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [uniqueIndex('subscription_price_version').on(table.workspaceId, table.name, table.version)],
+);
+
 export const recurringInvoices = pgTable(
   'recurring_invoices',
   {
@@ -118,6 +149,12 @@ export const recurringInvoices = pgTable(
       .notNull()
       .references(() => customers.id, { onDelete: 'cascade' }),
     projectId: uuid('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    // A subscription shares its schedule's identity. Standalone schedules leave these null.
+    subscriptionState: jsonb('subscription_state').$type<SubscriptionState>(),
+    subscriptionPriceId: uuid('subscription_price_id').references(() => subscriptionPrices.id),
+    subscriptionStartDate: date('subscription_start_date'),
+    firstBillDate: date('first_bill_date'),
+    sourceContractId: uuid('source_contract_id'),
     title: text('title').notNull(),
     frequency: text('frequency').default('monthly').notNull(), // weekly | biweekly | monthly | quarterly | yearly
     intervalCount: integer('interval_count').default(1).notNull(),
@@ -144,7 +181,29 @@ export const recurringInvoices = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  table => [index('recurring_invoices_workspace_idx').on(table.workspaceId), index('recurring_invoices_next_run_idx').on(table.status, table.nextRunDate)],
+  table => [
+    uniqueIndex('subscription_activation').on(table.workspaceId, table.customerId, table.subscriptionPriceId, table.subscriptionStartDate),
+    uniqueIndex('subscription_contract').on(table.workspaceId, table.sourceContractId),
+    index('recurring_invoices_workspace_idx').on(table.workspaceId),
+    index('recurring_invoices_next_run_idx').on(table.status, table.nextRunDate),
+  ],
+);
+
+export const subscriptionChanges = pgTable(
+  'subscription_changes',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    scheduleId: uuid('schedule_id')
+      .notNull()
+      .references(() => recurringInvoices.id, { onDelete: 'cascade' }),
+    requestId: uuid('request_id').notNull(),
+    accepted: jsonb('accepted').$type<AcceptedSubscriptionChange>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  table => [uniqueIndex('subscription_change_request').on(table.workspaceId, table.scheduleId, table.requestId)],
 );
 
 export const invoices = pgTable(

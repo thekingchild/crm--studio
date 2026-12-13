@@ -1,3 +1,4 @@
+import { verifySubscriptions } from './subscriptions.mjs';
 // Exercise the built application with a new in-memory API and synthetic identities per run.
 import assert from 'node:assert/strict';
 import { paystackReport, flutterwaveReport, paystackPages, flutterwavePages } from './settlement-fixture.mjs';
@@ -562,7 +563,11 @@ try {
     const portal = await client.newPage();
     await portal.goto('/portal');
     await portal.getByRole('button', { name: 'Invoices & Payments' }).click();
-    await portal.getByText(account.id === customer.id ? invoice.invoiceNumber : 'No invoices yet.', { exact: true }).waitFor({ timeout: 10000 });
+    await portal
+      .getByRole('heading', { name: 'Invoices', exact: true })
+      .locator('xpath=following-sibling::section[1]')
+      .getByText(account.id === customer.id ? invoice.invoiceNumber : 'No invoices yet.', { exact: true })
+      .waitFor({ timeout: 10000 });
     await client.close();
   }
 
@@ -1135,6 +1140,8 @@ try {
   assert.equal(await reportsPage.getByRole('button', { name: 'Custom reports', exact: true }).count(), 0);
   assert.equal((await reader.request.get('/api/v1/reports/custom/saved')).status(), 403);
   assert.equal((await reader.request.get('/api/v1/reports/collections?from=2024-03-01&to=2024-03-03')).status(), 403);
+  step = 'subscription preview and activation';
+  await verifySubscriptions({ page, context, request, reader });
   await reader.close();
   step = 'restricted staff';
   const email = 'staff@example.test';
