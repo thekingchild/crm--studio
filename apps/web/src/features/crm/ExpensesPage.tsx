@@ -1,8 +1,12 @@
+import { useLocale } from '../../components/Localization.js';
+import { ReadDocumentButton, DocumentFields, correctedValues, documentsPath, type ReviewState } from './DocumentReview.js';
 import { BankField } from '../payments/PaymentMapping.js';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Download, Edit3, FileCheck2, FileSpreadsheet, Paperclip, Plus, Receipt, Repeat, Send, Trash2, Upload, X, XCircle } from 'lucide-react';
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  matchesDocument,
+  documentConfirmationSchema,
   supplierKey,
   parseFxRate,
   formatFxRate,
@@ -87,6 +91,7 @@ function makeEmptyForm(defaultCurrency: string): ExpenseFormState {
 export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootstrapPayload; initialExpenseId?: string }) {
   const { can, session } = useAuth();
   const { toast } = useToast();
+  const { t } = useLocale();
   const qc = useQueryClient();
   const canWrite = can('expenses:write');
   const canApprove = can('expenses:approve');
@@ -109,6 +114,8 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
   const [vendorPayment, setVendorPayment] = useState<{ method?: string; expense: ExpenseDto; requestId: string; postingDate: string } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<ExpenseFormState>(() => makeEmptyForm(defaultCurrency));
+  const [review, setReview] = useState<ReviewState>();
+  const [approval, setApproval] = useState<{ form: ExpenseFormState; review: ReviewState; file: File | null }>();
   const [pendingReceiptFile, setPendingReceiptFile] = useState<File | null>(null);
   const [newCategoryName, setNewCategoryName] = useState('');
   const [showCatAdd, setShowCatAdd] = useState(false);
@@ -137,6 +144,33 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
   });
 
   const expenses = expensesQuery.data?.expenses ?? [];
+  const corrected = review ? correctedValues(review, form.currency, form.amount, form.taxRatePct) : null;
+  const duplicate =
+    !!review &&
+    expenses.some(e => matchesDocument(e, form.vendor, form.reference, form.expenseDate, form.currency, statementMinor(form.amount, form.currency)));
+  const confirmed = !!review && approval?.review === review && approval.form === form && approval.file === pendingReceiptFile;
+  function loadDocument(next: ReviewState) {
+    const { source } = next;
+    const currency = source.currency.value ?? '';
+    setEditingId(null);
+    setPendingReceiptFile(null);
+    setApproval(undefined);
+    setReview(next);
+    setForm({
+      ...makeEmptyForm(defaultCurrency),
+      vendor: source.vendor.value ?? '',
+      title: source.vendor.value ?? '',
+      reference: source.reference.value ?? '',
+      expenseDate: source.date.value ?? '',
+      currency,
+      amount: source.total.value === null ? '' : expenseAmount(source.total.value, currency),
+      taxRatePct: source.rateBps === null ? '' : expenseAmount(source.rateBps, 'USD'),
+      taxInclusive: true,
+      paymentMode: 'other',
+      status: 'draft',
+    });
+    setShowForm(true);
+  }
   const categories = categoriesQuery.data?.categories ?? [];
   const customers = customersQuery.data?.customers ?? [];
   const catMap = useMemo(() => new Map(categories.map(c => [c.id, c.name])), [categories]);
@@ -213,7 +247,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
       const amountMinor = statementMinor(form.amount, form.currency);
       if (amountMinor === null) throw new Error('Enter a valid amount for ' + form.currency);
       if (form.paymentMode === 'accounts_payable' && form.dueOn < form.expenseDate) throw new Error('Choose a payment due date on or after the expense date');
-      const submitAfterUpload = !editingId && pendingReceiptFile && form.status === 'submitted';
+      const submitAfterUpload = !review && !editingId && pendingReceiptFile && form.status === 'submitted';
       if (amountMinor <= 0) throw new Error('Amount must be greater than zero');
       const payload = {
         title: form.title.trim(),
@@ -240,7 +274,19 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
         customFields: form.customFields,
       };
       let saved: ExpenseDto;
-      if (editingId) {
+      if (review && corrected) {
+        if (!confirmed || duplicate) throw new Error(t('Check the document and confirm the draft.'));
+        const input = documentConfirmationSchema.safeParse({
+          token: review.source.token,
+          confirmed: true,
+          lines: corrected.lines,
+          taxMinor: corrected.taxMinor,
+          expense: { ...payload, taxRateBps: corrected.bps },
+        });
+        if (!input.success) throw new Error(t('Check the vendor, date, currency, net lines, tax and total.'));
+        const res = await apiFetch<{ expense: ExpenseDto }>(documentsPath + '/confirm', { method: 'POST', body: JSON.stringify(input.data) });
+        saved = res.expense;
+      } else if (editingId) {
         const res = await apiFetch<{ expense: ExpenseDto }>(`/api/v1/expenses/${editingId}`, {
           method: 'PATCH',
           body: JSON.stringify(payload),
@@ -264,8 +310,9 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
             saved = result.expense;
           }
         } catch (error) {
+          setReview(undefined);
           setEditingId(saved.id);
-          setForm(f => ({ ...f, status: saved.status }));
+          setForm(f => ({ ...f, status: saved.status, notes: saved.notes }));
           void qc.invalidateQueries({ queryKey: queryKeys.crm.expenses });
           throw new Error('Expense saved as ' + saved.status + '. ' + (error instanceof Error ? error.message : 'Check the receipt and submit again.'));
         }
@@ -275,12 +322,16 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
     onSuccess: saved => {
       void qc.invalidateQueries({ queryKey: queryKeys.crm.expenses });
       toast(
-        editingId && form.status === 'submitted' && saved.status === 'draft'
-          ? 'Saved as draft. Submit again for approval.'
-          : editingId
-            ? 'Expense updated'
-            : 'Expense recorded',
+        review
+          ? t('Expense draft saved.')
+          : editingId && form.status === 'submitted' && saved.status === 'draft'
+            ? 'Saved as draft. Submit again for approval.'
+            : editingId
+              ? 'Expense updated'
+              : 'Expense recorded',
       );
+      setReview(undefined);
+      setApproval(undefined);
       setShowForm(false);
       setEditingId(null);
       setPendingReceiptFile(null);
@@ -358,6 +409,8 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
   });
 
   function openEdit(e: ExpenseDto) {
+    setReview(undefined);
+    setApproval(undefined);
     setEditingId(e.id);
     setPendingReceiptFile(null);
     setForm({
@@ -430,7 +483,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
 
   function handleFormSubmit(ev: FormEvent) {
     ev.preventDefault();
-    saveMut.mutate();
+    if (!saveMut.isPending && (!review || (confirmed && corrected?.balanced && !duplicate))) saveMut.mutate();
   }
 
   const details = detailId && (
@@ -466,11 +519,14 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
               <Plus size={13} /> Category
             </button>
           )}
+          {canWrite && can('expenses:read') && !showForm && <ReadDocumentButton loaded={loadDocument} />}
           {canWrite && (
             <button
               type="button"
               className="btn btn-primary btn-sm"
               onClick={() => {
+                setReview(undefined);
+                setApproval(undefined);
                 setEditingId(null);
                 setPendingReceiptFile(null);
                 setForm(makeEmptyForm(defaultCurrency));
@@ -576,16 +632,25 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
       )}
 
       {showForm && (
-        <form onSubmit={handleFormSubmit} className="panel" style={{ padding: 16, marginBottom: 14 }}>
+        <form inert={saveMut.isPending} onSubmit={handleFormSubmit} className="panel" style={{ padding: 16, marginBottom: 14 }}>
           <div className="row" style={{ marginBottom: 12 }}>
             <Receipt size={16} />
             <strong>{editingId ? 'Edit Expense' : 'Record New Expense'}</strong>
             <span className="sp" />
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowForm(false)}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                setReview(undefined);
+                setApproval(undefined);
+                setShowForm(false);
+              }}
+            >
               <X size={14} /> Close
             </button>
           </div>
 
+          {review && <DocumentFields review={review} update={setReview} />}
           {editingId && form.status === 'submitted' && <p>Saving changes returns this expense to draft. Submit it again to restart approval.</p>}
           <div className="grid3" style={{ gap: 10 }}>
             <div className="field">
@@ -602,6 +667,8 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
               <label className="label">Vendor / Merchant</label>
               <input
                 className="input"
+                required={!!review}
+                aria-label="Vendor / Merchant"
                 placeholder="e.g. Amazon Web Services, Figma, Emirates"
                 value={form.vendor}
                 onChange={e => setForm(p => ({ ...p, vendor: e.target.value }))}
@@ -654,7 +721,9 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                   type="number"
                   step="0.01"
                   min="0"
-                  max="100"
+                  max={review ? 50 : 100}
+                  required={!!review}
+                  aria-label="Tax rate"
                   className="input"
                   style={{ width: 90 }}
                   value={form.taxRatePct}
@@ -674,7 +743,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
             style={{ gap: 16, flexWrap: 'wrap', marginTop: 8, padding: '8px 12px', background: 'var(--surface-2)', borderRadius: 8, fontSize: 12.5 }}
           >
             <label className="row" style={{ gap: 6 }}>
-              <input type="checkbox" checked={form.taxInclusive} onChange={e => setForm(p => ({ ...p, taxInclusive: e.target.checked }))} />
+              <input type="checkbox" disabled={!!review} checked={form.taxInclusive} onChange={e => setForm(p => ({ ...p, taxInclusive: e.target.checked }))} />
               Amount includes tax
             </label>
             <span className="muted">
@@ -696,8 +765,13 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
           <div className="grid3" style={{ gap: 10, marginTop: 10 }}>
             <div className="field">
               <label className="label">Payment Method</label>
-              <select className="input" value={form.paymentMode} onChange={e => setForm(p => ({ ...p, paymentMode: e.target.value }))}>
-                {EXPENSE_PAYMENT_MODES.map(m => (
+              <select
+                aria-label="Payment Method"
+                className="input"
+                value={form.paymentMode}
+                onChange={e => setForm(p => ({ ...p, paymentMode: e.target.value }))}
+              >
+                {[...EXPENSE_PAYMENT_MODES, 'accounts_payable'].map(m => (
                   <option key={m} value={m}>
                     {PAYMENT_LABELS[m] ?? m}
                   </option>
@@ -741,7 +815,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
               <label className="label">Initial Status</label>
               <select
                 className="input"
-                disabled={Boolean(editingId)}
+                disabled={Boolean(editingId || review)}
                 value={form.status}
                 onChange={e => setForm(p => ({ ...p, status: e.target.value as ExpenseStatus }))}
               >
@@ -754,60 +828,64 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
             </div>
           </div>
 
-          <div className="grid3" style={{ gap: 10, marginTop: 10 }}>
-            <div className="field">
-              <label className="label">Customer (for client billing)</label>
-              <CustomerSelect
-                customers={customers}
-                value={form.customerId}
-                onChange={val => setForm(p => ({ ...p, customerId: val }))}
-                allowClear
-                clearLabel="Internal / Workspace Expense"
-                placeholder="Internal / Workspace Expense"
-              />
+          {!review && (
+            <div className="grid3" style={{ gap: 10, marginTop: 10 }}>
+              <div className="field">
+                <label className="label">Customer (for client billing)</label>
+                <CustomerSelect
+                  customers={customers}
+                  value={form.customerId}
+                  onChange={val => setForm(p => ({ ...p, customerId: val }))}
+                  allowClear
+                  clearLabel="Internal / Workspace Expense"
+                  placeholder="Internal / Workspace Expense"
+                />
+              </div>
+              <div className="field">
+                <label className="label">Project</label>
+                <SearchableSelect
+                  options={data.projects
+                    .slice()
+                    .sort((a, b) => {
+                      const aMatch = form.customerId && a.customerId === form.customerId ? 0 : 1;
+                      const bMatch = form.customerId && b.customerId === form.customerId ? 0 : 1;
+                      return aMatch - bMatch || a.name.localeCompare(b.name);
+                    })
+                    .map(p => ({
+                      value: p.id,
+                      label: p.name,
+                      subtitle: p.key,
+                      badge: form.customerId && p.customerId === form.customerId ? 'Client project' : undefined,
+                    }))}
+                  value={form.projectId}
+                  onChange={val => setForm(p => ({ ...p, projectId: val }))}
+                  allowClear
+                  clearLabel="No linked project"
+                  placeholder="Search project…"
+                  defaultSort="default"
+                />
+              </div>
+              <div className="field">
+                <label className="label">Recurring Schedule</label>
+                <select className="input" value={form.recurringFrequency} onChange={e => setForm(p => ({ ...p, recurringFrequency: e.target.value }))}>
+                  <option value="">One-time expense</option>
+                  {EXPENSE_RECURRING_FREQUENCIES.map(freq => (
+                    <option key={freq} value={freq}>
+                      {freq.charAt(0).toUpperCase() + freq.slice(1)}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
-            <div className="field">
-              <label className="label">Project</label>
-              <SearchableSelect
-                options={data.projects
-                  .slice()
-                  .sort((a, b) => {
-                    const aMatch = form.customerId && a.customerId === form.customerId ? 0 : 1;
-                    const bMatch = form.customerId && b.customerId === form.customerId ? 0 : 1;
-                    return aMatch - bMatch || a.name.localeCompare(b.name);
-                  })
-                  .map(p => ({
-                    value: p.id,
-                    label: p.name,
-                    subtitle: p.key,
-                    badge: form.customerId && p.customerId === form.customerId ? 'Client project' : undefined,
-                  }))}
-                value={form.projectId}
-                onChange={val => setForm(p => ({ ...p, projectId: val }))}
-                allowClear
-                clearLabel="No linked project"
-                placeholder="Search project…"
-                defaultSort="default"
-              />
-            </div>
-            <div className="field">
-              <label className="label">Recurring Schedule</label>
-              <select className="input" value={form.recurringFrequency} onChange={e => setForm(p => ({ ...p, recurringFrequency: e.target.value }))}>
-                <option value="">One-time expense</option>
-                {EXPENSE_RECURRING_FREQUENCIES.map(freq => (
-                  <option key={freq} value={freq}>
-                    {freq.charAt(0).toUpperCase() + freq.slice(1)}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
+          )}
 
           <div className="row" style={{ gap: 16, flexWrap: 'wrap', marginTop: 10 }}>
-            <label className="row" style={{ gap: 6, fontSize: 13 }}>
-              <input type="checkbox" checked={form.isBillable} onChange={e => setForm(p => ({ ...p, isBillable: e.target.checked }))} />
-              Billable to Customer
-            </label>
+            {!review && (
+              <label className="row" style={{ gap: 6, fontSize: 13 }}>
+                <input type="checkbox" checked={form.isBillable} onChange={e => setForm(p => ({ ...p, isBillable: e.target.checked }))} />
+                Billable to Customer
+              </label>
+            )}
             {form.isBillable && (
               <div className="row" style={{ gap: 6 }}>
                 <span className="faint" style={{ fontSize: 12 }}>
@@ -849,10 +927,29 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
 
           <CustomFieldsInputs entityType="expense" values={form.customFields} onChange={cf => setForm(p => ({ ...p, customFields: cf }))} />
 
+          {review && (
+            <div className="col" style={{ gap: 8, marginTop: 12 }}>
+              {duplicate && <strong role="alert">{t('Possible duplicate. Check existing expenses and vendor bills.')}</strong>}
+              {!corrected?.balanced && <strong role="alert">{t('Reconcile the net lines, tax amount, rate and gross total.')}</strong>}
+              <label>
+                <input
+                  type="checkbox"
+                  disabled={duplicate || !corrected?.balanced}
+                  checked={confirmed}
+                  onChange={e => setApproval(e.target.checked ? { form, review, file: pendingReceiptFile } : undefined)}
+                />{' '}
+                {t('I checked the original, corrected uncertain fields and verified every line.')}
+              </label>
+            </div>
+          )}
           <div className="row" style={{ marginTop: 14 }}>
             <span className="sp" />
-            <button type="submit" className="btn btn-primary btn-sm" disabled={saveMut.isPending}>
-              {saveMut.isPending ? 'Saving…' : editingId ? 'Save Changes' : 'Save Expense'}
+            <button
+              type="submit"
+              className="btn btn-primary btn-sm"
+              disabled={saveMut.isPending || (!!review && (!confirmed || duplicate || !corrected?.balanced))}
+            >
+              {saveMut.isPending ? 'Saving…' : review ? t('Confirm and save draft') : editingId ? 'Save Changes' : 'Save Expense'}
             </button>
           </div>
         </form>

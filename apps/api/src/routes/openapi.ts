@@ -1,6 +1,9 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  communicationSelectionSchema,
+  documentConfirmationSchema,
+  communicationCheckSchema,
   customerDraftSchema,
   confirmCustomerDraftSchema,
   assistantConnectionSchema,
@@ -54,6 +57,24 @@ export function buildOpenApiSpec(appUrl: string) {
       '409': { description: 'Expired, changed or used draft' },
       '429': { description: 'Workspace limit reached' },
       '503': { description: 'Assistant unavailable' },
+    },
+  });
+  const communicationOperation = (summary: string, schema?: z.ZodType) => ({
+    summary,
+    tags: ['Helpdesk'],
+    security: [{ sessionCookie: [] }],
+    description:
+      'Requires staff inbox and outbound email permissions, a valid email recipient and per-action owner opt-in. Proposal drafts also require proposal read, write and send permissions. No operation sends or schedules messages.',
+    parameters: [{ name: 'thread', in: 'path', required: true, schema: { type: 'string' } }],
+    ...(schema ? { requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(schema) } } } } : {}),
+    responses: {
+      '200': { description: summary },
+      '400': { description: 'Invalid selection' },
+      '403': { description: 'Access denied or action disabled' },
+      '404': { description: 'Source unavailable' },
+      '409': { description: 'Check email consent or refresh sources' },
+      '429': { description: 'Workspace limit reached' },
+      '503': { description: 'Draft unavailable' },
     },
   });
   const subscriptionOperation = (summary: string, schema?: z.ZodType) => ({
@@ -400,6 +421,55 @@ export function buildOpenApiSpec(appUrl: string) {
             '502': { description: 'Connection test failed' },
           },
         },
+      },
+      '/api/v1/assistant/documents': {
+        get: {
+          tags: ['CRM'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Check invoice and receipt extraction availability',
+          responses: { '200': { description: 'Owner opt-in state' }, '403': { description: 'Expense read and write grants required' } },
+        },
+      },
+      '/api/v1/assistant/documents/extract': {
+        post: {
+          tags: ['CRM'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Read an invoice or receipt locally for review',
+          description:
+            'Raw PDF, JPEG or PNG, up to 5 MB and five pages. Expense read and write grants and owner opt-in required. Returns proposed fields, confidence, source excerpts, warnings and a ten-minute review token.',
+          requestBody: { required: true, content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } },
+          responses: {
+            '200': { description: 'Review only' },
+            '403': { description: 'Disabled or forbidden' },
+            '409': { description: 'Duplicate document' },
+            '413': { description: 'File too large' },
+            '415': { description: 'Unsupported file' },
+            '422': { description: 'Unreadable document' },
+            '429': { description: 'Reader busy or daily allowance used' },
+            '503': { description: 'Reader unavailable' },
+          },
+        },
+      },
+      '/api/v1/assistant/documents/confirm': {
+        post: {
+          tags: ['CRM'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Save an explicitly confirmed, reconciled expense draft',
+          requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(documentConfirmationSchema, { io: 'input' }) } } },
+          responses: {
+            '201': { description: 'Expense draft saved' },
+            '400': { description: 'Invalid or unbalanced draft' },
+            '403': { description: 'Disabled or forbidden' },
+            '409': { description: 'Duplicate or expired review' },
+          },
+        },
+      },
+      '/api/v1/assistant/communications/{thread}': { get: communicationOperation('List eligible sources and actions for an inbox email') },
+      '/api/v1/assistant/communications/{thread}/draft': {
+        post: communicationOperation('Suggest editable email text with sources and review warnings', communicationSelectionSchema),
+      },
+      '/api/v1/assistant/communications/{thread}/check': {
+        post: communicationOperation('Recheck the selected sources and consent before preview', communicationCheckSchema),
       },
       '/api/v1/assistant/customers/{id}': { get: customerAssistantOperation('List eligible meetings without their notes') },
       '/api/v1/assistant/customers/{id}/draft': {

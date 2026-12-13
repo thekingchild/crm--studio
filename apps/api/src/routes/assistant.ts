@@ -28,19 +28,42 @@ export function assistantRoutes(auth: AuthService, pm: PmStore, connector: Assis
     if (user.role.key !== 'owner') return c.json({ error: 'Owner session required.' }, 403);
     const input = assistantSettingsSchema.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return c.json({ error: 'Choose whether to enable the assistant.' }, 400);
-    const { enabled } = input.data;
+    const { enabled, communication, documentExtraction: documents } = input.data;
+    const resources = { reply: 'reply_suggestions', proposal: 'proposal_drafts', knowledge: 'knowledge_answers' } as const;
     const saved = await auth.updateWorkspaceSettings(workspace.id, current => {
       const state = assistantState(current);
       const customerSummaries = enabled && (input.data.customerSummaries ?? state.customerSummaries);
-      if (state.enabled === enabled && state.customerSummaries === customerSummaries) return current;
-      return { ...current, assistant: { ...state, enabled, customerSummaries, drafts: [], revision: state.revision + 1 } };
+      const documentExtraction = enabled && (documents ?? state.documentExtraction);
+      const communications = new Set(enabled ? state.communications : []);
+      if (communication) {
+        if (communication.enabled) communications.add(communication.kind);
+        else communications.delete(communication.kind);
+      }
+      if (
+        state.enabled === enabled &&
+        state.documentExtraction === documentExtraction &&
+        state.customerSummaries === customerSummaries &&
+        communications.size === state.communications.length
+      )
+        return current;
+      return {
+        ...current,
+        assistant: { ...state, enabled, documentExtraction, customerSummaries, communications: [...communications], drafts: [], revision: state.revision + 1 },
+      };
     });
     if (!saved) return c.json({ error: 'Workspace unavailable.' }, 503);
     c.set('auditChange', {
       action: 'integration',
-      resource: input.data.customerSummaries === undefined ? 'assistant' : 'customer_summaries',
+      resource:
+        documents !== undefined
+          ? 'document_extraction'
+          : communication
+            ? resources[communication.kind]
+            : input.data.customerSummaries === undefined
+              ? 'assistant'
+              : 'customer_summaries',
       resourceId: workspace.id,
-      after: { enabled: input.data.customerSummaries === undefined ? enabled : enabled && input.data.customerSummaries },
+      after: { enabled: enabled && (documents ?? communication?.enabled ?? input.data.customerSummaries ?? true) },
     });
     return c.json(assistantStatus(assistantState(saved.settingsJson), true));
   });

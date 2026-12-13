@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { TASK_PRIORITIES, TASK_STATUSES, taskSuggestionSchema, type TaskReview } from '@crm-studio/shared';
+import { communicationKinds, type CommunicationKind, TASK_PRIORITIES, TASK_STATUSES, taskSuggestionSchema, type TaskReview } from '@crm-studio/shared';
 import { storedConnection } from './assistant-provider.js';
 import type { AuthService } from './auth-service.js';
 
@@ -7,6 +7,8 @@ const dailyLimit = 100;
 const stateSchema = z.strictObject({
   enabled: z.boolean(),
   connection: storedConnection.nullable().default(null),
+  communications: z.array(z.enum(communicationKinds)).default([]),
+  documentExtraction: z.boolean().default(false),
   customerSummaries: z.boolean().default(false),
   drafts: z.array(z.string().length(64)).max(dailyLimit).default([]),
   day: z.iso.date(),
@@ -17,7 +19,18 @@ const stateSchema = z.strictObject({
 export function assistantState(settings?: Record<string, unknown>) {
   const day = new Date().toISOString().slice(0, 10);
   const parsed = stateSchema.safeParse(settings?.assistant);
-  if (!parsed.success) return { connection: null, enabled: false, customerSummaries: false, drafts: [] as string[], day, used: 0, revision: 0 };
+  if (!parsed.success)
+    return {
+      communications: [] as CommunicationKind[],
+      connection: null,
+      enabled: false,
+      customerSummaries: false,
+      documentExtraction: false,
+      drafts: [] as string[],
+      day,
+      used: 0,
+      revision: 0,
+    };
   return { ...parsed.data, day, drafts: parsed.data.day === day ? parsed.data.drafts : [], used: parsed.data.day === day ? parsed.data.used : 0 };
 }
 
@@ -28,6 +41,8 @@ export function assistantStatus(state: ReturnType<typeof assistantState>, owner:
   return {
     ...status,
     customerSummaries: state.customerSummaries,
+    documentExtraction: state.documentExtraction,
+    communications: state.communications,
     used: state.used,
     limit: dailyLimit,
     ...(connection && {

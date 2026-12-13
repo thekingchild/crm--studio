@@ -76,6 +76,15 @@ export class AssistantConnector {
     return this.choose(connection, 'Choose the most useful next step for this task.', task, options);
   }
 
+  communication(connection: Connection, facts: { kind: 'proposal' | 'reply' | 'knowledge'; topic: string; matched: boolean }) {
+    return this.choose(
+      connection,
+      'Choose an email approach. specific = ask a focused question about the topic or source, open = invite broader feedback about next steps.',
+      facts,
+      ['specific', 'open'] as const,
+    );
+  }
+
   async followUp(connection: Connection, sources: CustomerDraft['sources']) {
     const count = (kind: 'meeting' | 'activity' | 'next') => sources.filter(s => s.kind === kind).length;
     const facts = { completedActivities: count('activity'), approvedMeetings: count('meeting'), openActions: count('next') };

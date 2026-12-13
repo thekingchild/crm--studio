@@ -1,3 +1,5 @@
+import { documentAssistantRoutes } from './routes/document-assistant.js';
+import { communicationAssistantRoutes } from './routes/communication-assistant.js';
 import { AssistantConnector } from './services/assistant-provider.js';
 import { customerAssistantRoutes } from './routes/customer-assistant.js';
 import { assistantRoutes } from './routes/assistant.js';
@@ -44,7 +46,7 @@ import { boundedCheck, systemHealth } from './services/system-health.js';
 import { recordAccessMiddleware } from './services/record-access.js';
 import { recordAccessRoutes } from './routes/record-access.js';
 import { createRequireAuth, requirePermission } from './middleware/auth.js';
-import { WORKER_HEARTBEAT_KEY, APP_DESCRIPTION, APP_NAME, APP_VERSION, parseQueueRedisUrl } from '@crm-studio/shared';
+import { documentMaxBytes, WORKER_HEARTBEAT_KEY, APP_DESCRIPTION, APP_NAME, APP_VERSION, parseQueueRedisUrl } from '@crm-studio/shared';
 import type { Env } from './config/env.js';
 import { createStructuredRequestLogger } from './lib/logger.js';
 import { createIdempotencyMiddleware, createRateLimitMiddleware } from './middleware/platform.js';
@@ -159,6 +161,7 @@ export interface AppDependencies {
   webhookDispatcher?: WebhookDispatcher;
   webhookQueueDispatcher?: WebhookQueueDispatcher;
   webhookFetchImpl?: typeof fetch;
+  documentReader?: import('./services/document-reader.js').DocumentReader;
   assistantRequest?: typeof import('./lib/ssrf.js').requestPublicUrl;
   assistantProvider?: AssistantProvider;
   pushRequest?: typeof import('./lib/ssrf.js').requestPublicUrl;
@@ -255,6 +258,10 @@ export function createApp(deps: AppDependencies) {
     maxSize: Math.max(10, Math.ceil(deps.env.MAX_UPLOAD_MB * 1.4)) * 1024 * 1024,
     onError: c => c.json({ error: `Upload payload exceeds maximum allowed size (${deps.env.MAX_UPLOAD_MB} MB).`, code: 'PAYLOAD_TOO_LARGE' }, 413),
   });
+  const documentBodyLimit = bodyLimit({
+    maxSize: documentMaxBytes,
+    onError: c => c.json({ error: 'Choose a document up to 5 MB.', code: 'PAYLOAD_TOO_LARGE' }, 413),
+  });
   const csvImportBodyLimit = bodyLimit({
     maxSize: 8 * 1024 * 1024,
     onError: c => c.json({ error: 'CSV import payload exceeds 8 MB limit.', code: 'PAYLOAD_TOO_LARGE' }, 413),
@@ -265,6 +272,7 @@ export function createApp(deps: AppDependencies) {
   });
   app.use('/api/v1/*', async (c, next) => {
     const p = c.req.path;
+    if (p === '/api/v1/assistant/documents/extract') return documentBodyLimit(c, next);
     if (p === '/api/v1/auth/internal/perfex/run') return next();
     if (p.startsWith('/api/v1/migrations/') || p.startsWith('/api/v1/backups') || p.startsWith('/api/v1/auth/setup/restore')) {
       return largeTransferLimit(c, next);
@@ -685,7 +693,12 @@ export function createApp(deps: AppDependencies) {
     helpdesk: helpdeskStore,
     sales,
   };
+  app.route('/api/v1/assistant/documents', documentAssistantRoutes(authService, crmStore, deps.env.ENCRYPTION_KEY, deps.documentReader));
   const connector = new AssistantConnector(deps.env.ENCRYPTION_KEY, deps.assistantRequest);
+  app.route(
+    '/api/v1/assistant/communications',
+    communicationAssistantRoutes(authService, { inbox, helpdesk: helpdeskStore, engagement: engagementStore }, connector),
+  );
   app.route('/api/v1/assistant/customers', customerAssistantRoutes(salesDeps, webhookDispatcher, connector));
   app.route('/api/v1/assistant', assistantRoutes(authService, pmStore, connector, deps.assistantProvider));
   app.route('/api/v1/auth/sign-in-policy', signInRoutes(authService, authStore, deps.env.AUDIT_SIGNING_KEY ?? deps.env.ENCRYPTION_KEY));

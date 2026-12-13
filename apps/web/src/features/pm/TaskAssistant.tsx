@@ -2,7 +2,7 @@ import { AssistantProviderSettings } from './AssistantProviderSettings.js';
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ListChecks } from 'lucide-react';
-import type { AssistantStatus, TaskReview } from '@crm-studio/shared';
+import { communicationKinds, type CommunicationKind, type AssistantStatus, type TaskReview } from '@crm-studio/shared';
 import { useLocale } from '../../components/Localization.js';
 import { ApiClientError, apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
@@ -20,8 +20,12 @@ export function AssistantSettings() {
   const client = useQueryClient();
   const { query, queryKey } = useAssistantStatus();
   const change = useMutation({
-    mutationFn: (settings: { enabled: boolean; customerSummaries?: boolean }) =>
-      apiFetch<AssistantStatus>(path, { method: 'PUT', body: JSON.stringify(settings) }),
+    mutationFn: (settings: {
+      enabled: boolean;
+      documentExtraction?: boolean;
+      customerSummaries?: boolean;
+      communication?: { kind: CommunicationKind; enabled: boolean };
+    }) => apiFetch<AssistantStatus>(path, { method: 'PUT', body: JSON.stringify(settings) }),
     onSuccess: status => client.setQueryData(queryKey, status),
     onError: () => void query.refetch(),
     retry: false,
@@ -55,6 +59,34 @@ export function AssistantSettings() {
           />
           {status.enabled && (
             <>
+              <strong>{t('Invoices and receipts')}</strong>
+              <p>{t('Read PDF and image files on this server. Each job uses one review. Staff must check the details before saving a draft.')}</p>
+              <label>
+                <input
+                  type="checkbox"
+                  disabled={change.isPending || query.isFetching}
+                  checked={status.documentExtraction ?? false}
+                  onChange={e => change.mutate({ enabled: true, documentExtraction: e.target.checked })}
+                />{' '}
+                {t('Allow document extraction')}
+              </label>
+              <strong>{t('Shared inbox drafts')}</strong>
+              <p>
+                {t(
+                  'Choose which email drafts staff can request. Each uses one daily review. A connected model sees only the draft type, topic category and whether a source matches.',
+                )}
+              </p>
+              {communicationKinds.map(kind => (
+                <label key={kind}>
+                  <input
+                    type="checkbox"
+                    disabled={change.isPending || query.isFetching}
+                    checked={status.communications?.includes(kind) ?? false}
+                    onChange={e => change.mutate({ enabled: true, communication: { kind, enabled: e.target.checked } })}
+                  />{' '}
+                  {t({ reply: 'Reply suggestions', proposal: 'Proposal drafts', knowledge: 'Knowledge base answers' }[kind])}
+                </label>
+              ))}
               <strong>{t('Customer summaries')}</strong>
               <p>
                 {t(

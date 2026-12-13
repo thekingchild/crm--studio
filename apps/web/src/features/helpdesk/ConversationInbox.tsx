@@ -268,7 +268,7 @@ function Thread({
         </div>
       ))}
       <InboxConversion thread={t} data={data} refresh={refresh} openTicket={openTicket} />
-      <InboxReply key={t.replyEmail} thread={t} enabled={emailEnabled} refresh={refresh} />
+      <InboxReply key={t.id + ':' + t.replyEmail} thread={t} enabled={emailEnabled} refresh={refresh} />
       {save.error && <div role="alert">{save.error.message}</div>}
       {can('tickets:write') ? (
         <form

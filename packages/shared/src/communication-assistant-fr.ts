@@ -1,0 +1,51 @@
+export const communicationAssistantFr = {
+  'Shared inbox drafts': 'Brouillons de la boîte partagée',
+  'Choose which email drafts staff can request. Each uses one daily review. A connected model sees only the draft type, topic category and whether a source matches.':
+    'Choisissez les brouillons accessibles au personnel. Chacun utilise une analyse quotidienne. Le modèle connecté reçoit uniquement le type de brouillon, le thème et la présence d’une source pertinente.',
+  'Reply suggestions': 'Suggestions de réponse',
+  'Proposal drafts': 'Brouillons de proposition',
+  'Knowledge base answers': 'Réponses de la base de connaissances',
+  'Draft assistant': 'Assistant de rédaction',
+  'Check email consent, access and email settings before drafting.': 'Vérifiez le consentement, les accès et la configuration des e-mails avant la rédaction.',
+  'Select the incoming message and any supporting source you approve. Private notes and attachments are excluded.':
+    'Sélectionnez le message reçu et la source que vous approuvez. Les notes internes et les pièces jointes sont exclues.',
+  'The connected model receives only the draft type, topic category and whether a source matches.':
+    'Le modèle connecté reçoit uniquement le type de brouillon, le thème et la présence d’une source pertinente.',
+  'Draft type': 'Type de brouillon',
+  'Incoming message': 'Message reçu',
+  'Proposal template': 'Modèle de proposition',
+  'Published public article': 'Article public publié',
+  'Choose a source…': 'Choisir une source…',
+  'No eligible incoming messages.': 'Aucun message reçu admissible.',
+  'No eligible templates with scope text or milestones.': 'Aucun modèle admissible avec un descriptif ou des étapes.',
+  'No published public articles available.': 'Aucun article public publié disponible.',
+  'Suggested email': 'E-mail suggéré',
+  'Check all claims against the sources. Prices, dates and commitments are unverified.':
+    'Vérifiez chaque affirmation à partir des sources. Les prix, dates et engagements restent à confirmer.',
+  'Check the template wording for prices, deadlines and contract terms before sharing the scope.':
+    'Vérifiez les tarifs, les délais et les conditions du modèle avant de communiquer le périmètre au client.',
+  'No matching passage was found. The draft asks for clarification.': 'Aucun passage correspondant. Le brouillon demande des précisions.',
+  'Check that the quoted passage answers the question.': 'Vérifiez que le passage cité répond à la question.',
+  'Review your edits against the sources.': 'Vérifiez vos modifications à partir des sources.',
+  'I reviewed the text, sources and recipient.': 'J’ai vérifié le texte, les sources et le destinataire.',
+  'Insert and preview': 'Insérer et prévisualiser',
+  'The draft will be appended to your reply. Shorten the combined text to 20,000 characters.':
+    'Le brouillon sera ajouté à la réponse. Limitez l’ensemble à 20 000 caractères.',
+  'Access or sources changed. Reopen the draft assistant.': 'Les accès ou les sources ont changé. Rouvrez l’assistant de rédaction.',
+  'Draft unavailable. You can still write a reply.': 'Brouillon indisponible. Vous pouvez toujours rédiger une réponse.',
+  'Thanks for your message.': 'Merci pour votre message.',
+  'Thanks for the details.': 'Merci pour ces précisions.',
+  'Could you share the receipt reference and describe what happens when you try to download it?':
+    'Pouvez-vous préciser la référence du reçu et décrire ce qui se passe lors du téléchargement ?',
+  'Could you confirm the invoice number and the item you would like us to check?': 'Pouvez-vous confirmer le numéro de facture et l’élément à vérifier ?',
+  'Which dates would work best for a meeting?': 'Quelles dates vous conviendraient pour une réunion ?',
+  'Which part of the request would you like us to address first?': 'Quelle partie de votre demande souhaitez-vous traiter en premier ?',
+  'What outcome would you like and what have you tried so far?': 'Quel résultat souhaitez-vous obtenir et qu’avez-vous déjà essayé ?',
+  'Here is a proposed scope for discussion.': 'Voici une proposition de périmètre à discuter.',
+  'Would this scope meet your needs?': 'Ce périmètre répondrait-il à vos besoins ?',
+  'Which deliverables would you like to prioritize?': 'Quels livrables souhaitez-vous privilégier ?',
+  'Our guide “{title}” says\n\n“{passage}”': 'Notre guide « {title} » indique\n\n« {passage} »',
+  'Does this answer your question?': 'Cela répond-il à votre question ?',
+  'Which step would you like us to explain further?': 'Quelle étape souhaitez-vous que nous détaillions ?',
+  'Could you clarify the specific step or issue you need help with?': 'Pouvez-vous préciser l’étape ou la difficulté pour laquelle vous souhaitez de l’aide ?',
+};

@@ -336,6 +336,17 @@ export class Conversations {
     if (!(await this.emailEnabled(ws))) return { error: 'Email delivery is disabled' } as const;
     return { thread, destination, address, customerId: thread.customerId, contactId: contact?.id ?? null };
   }
+  // Reuse the normal email recipient, permission and consent checks without dispatching anything.
+  async draftContext(auth: Actor, id: string) {
+    const target = await this.prepare(auth, id);
+    if ('error' in target) return null;
+    return {
+      customerId: target.customerId,
+      contactId: target.contactId,
+      address: target.address,
+      messages: target.thread.messages.filter(m => m.kind === 'incoming' && m.channel !== 'whatsapp').map(({ id, body, at }) => ({ id, body, at })),
+    };
+  }
   async schedule(auth: Actor, id: string, input: ScheduleReplyInput) {
     const ws = auth.workspace.id;
     const target = await this.prepare(auth, id);

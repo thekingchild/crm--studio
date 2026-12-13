@@ -15,7 +15,9 @@
     "MOB01",
     "MOB02",
     "AI01",
-    "AI02"
+    "AI02",
+    "AI03",
+    "AI04"
   ],
   "defer": {
     "POR05": "Deferred at user request. Revisit when portal booking and feedback are requested.",
@@ -32,6 +34,8 @@
     "FIN04": "phase-three-checks.md · Native response imports, published examples and offline checks passed. Run check-settlement.mjs on redacted Paystack and Flutterwave sandbox captures and verify dashboard net and fee fields separately."
   },
   "done": {
+    "AI04": "phase-six-checks.md · Local invoice and receipt extraction, source pages, corrections, duplicate retries and draft-only saving passed with memory, PostgreSQL 16 and Chrome.",
+    "AI03": "phase-six-checks.md · Shared inbox reply suggestions, template-based proposal outlines, public knowledge answers, consent, source rechecks and manual preview verified with memory, PostgreSQL 16 and Chrome.",
     "AI02": "phase-six-checks.md · Customer history, explicit meeting selection, role-filtered sources and single-use confirmation for notes and linked tasks passed in memory, PostgreSQL 16 and Chrome.",
     "AI01": "phase-six-checks.md · Local task assistant, owner opt-in, private sources, revocation, quota races, provider failures, portable restore and manual review verified with memory, PostgreSQL 16 and Chrome.",
     "MOB02": "phase-six-checks.md · Encrypted task title recovery, explicit sync, competing revisions, workspace switching and sign-out passed. Verified branding, shared previews and PostgreSQL 16 image recovery.",

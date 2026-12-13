@@ -338,6 +338,7 @@ export interface CrmStore {
     workspaceId: string,
     userId: string,
     input: {
+      documentDraftId?: string;
       purchase?: PurchaseLink;
       categoryId?: string | null;
       customerId?: string | null;
@@ -2268,6 +2269,7 @@ export class DrizzleCrmStore implements CrmStore {
     workspaceId: string,
     userId: string,
     input: {
+      documentDraftId?: string;
       purchase?: PurchaseLink;
       categoryId?: string | null;
       customerId?: string | null;
@@ -2307,6 +2309,7 @@ export class DrizzleCrmStore implements CrmStore {
     const [e] = await this.db
       .insert(expenses)
       .values({
+        id: input.documentDraftId,
         workspaceId,
         userId,
         categoryId: input.categoryId ?? null,
@@ -3565,6 +3568,7 @@ export class MemoryCrmStore implements CrmStore {
     workspaceId: string,
     userId: string,
     input: {
+      documentDraftId?: string;
       purchase?: PurchaseLink;
       categoryId?: string | null;
       customerId?: string | null;
@@ -3599,7 +3603,7 @@ export class MemoryCrmStore implements CrmStore {
       throw new ExpenseWorkflowError(400, 'Choose a mapped bank for bank transfers.');
     const taxCalc = expenseTotals(input.amountMinor, input.taxRateBps ?? 0, Boolean(input.taxInclusive));
     const e = {
-      id: randomUUID(),
+      id: input.documentDraftId ?? randomUUID(),
       workspaceId,
       userId,
       categoryId: input.categoryId ?? null,

@@ -47,3 +47,5 @@ export * from './project-reviews.js';
 export * from './subscription-events.js';
 export * from './editor-drafts.js';
 export * from './localization.js';
+
+export * from './document-assistant.js';

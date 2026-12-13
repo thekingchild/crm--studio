@@ -1,3 +1,4 @@
+import { InboxDraftAssistant } from './InboxDraftAssistant.js';
 import { useEditorDraft } from '../../components/EditorDraft.js';
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -11,6 +12,9 @@ export function InboxReply({ thread: t, refresh, enabled }: Props & { enabled: b
   const [body, setBody] = useState('');
   const [when, setWhen] = useState('');
   const [later, setLater] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [assisting, setAssisting] = useState(false);
+  const [assisted, setAssisted] = useState(false);
   const [preview, setPreview] = useState(false);
   const [requestId, setId] = useState(() => crypto.randomUUID());
   const allowed = can('tickets:write') && can('customers:read') && can('conversations:outbound');
@@ -45,6 +49,7 @@ export function InboxReply({ thread: t, refresh, enabled }: Props & { enabled: b
       if (result.reply || ['sent', 'delivered', 'read'].includes(result.status ?? '')) {
         await draft.finish();
         setBody('');
+        setAssisted(false);
         setId(crypto.randomUUID());
         setPreview(false);
         setWhen('');
@@ -60,6 +65,7 @@ export function InboxReply({ thread: t, refresh, enabled }: Props & { enabled: b
     send.reset();
     setPreview(false);
   }
+  const needsPreview = later || assisted;
   const validTime = !later || (!!when && new Date(when).getTime() > Date.now());
   return (
     <>
@@ -90,14 +96,34 @@ export function InboxReply({ thread: t, refresh, enabled }: Props & { enabled: b
           <small className="muted">{unavailable}</small>
         </div>
       ) : (
-        <details>
+        <details
+          onToggle={e => {
+            setExpanded(e.currentTarget.open);
+            if (!e.currentTarget.open) setAssisting(false);
+          }}
+        >
           <summary style={{ cursor: 'pointer', color: 'var(--accent)' }}>Reply by email to {t.replyEmail}</summary>
+          {expanded && (
+            <InboxDraftAssistant
+              threadId={t.id}
+              body={body}
+              disabled={send.isPending || draft.submitting || draft.blocked}
+              open={assisting}
+              setOpen={setAssisting}
+              insert={value => {
+                edit(value);
+                setAssisting(false);
+                setAssisted(true);
+                setPreview(true);
+              }}
+            />
+          )}
           <form
-            inert={draft.submitting}
+            inert={draft.submitting || assisting}
             className="col"
             onSubmit={async e => {
               e.preventDefault();
-              if (!send.isPending && validTime && body.trim() && (!later || preview) && (await draft.prepare())) send.mutate();
+              if (!assisting && !send.isPending && validTime && body.trim() && (!needsPreview || preview) && (await draft.prepare())) send.mutate();
             }}
           >
             {draft.panel}
@@ -176,14 +202,18 @@ export function InboxReply({ thread: t, refresh, enabled }: Props & { enabled: b
               </button>
               <button
                 className="btn btn-primary"
-                disabled={draft.blocked || !body.trim() || !validTime || send.isPending || !!send.data || (later && !preview)}
+                disabled={draft.blocked || !body.trim() || !validTime || send.isPending || !!send.data || (needsPreview && !preview)}
               >
                 {later ? 'Schedule reply' : 'Send email reply'}
               </button>
             </div>
             <span role="status">
               {send.error?.message ??
-                (send.data ? 'Delivery · ' + (send.data.status ?? send.data.reply?.state) : later && !preview ? 'Preview the message before scheduling.' : '')}
+                (send.data
+                  ? 'Delivery · ' + (send.data.status ?? send.data.reply?.state)
+                  : needsPreview && !preview
+                    ? 'Preview the message before sending.'
+                    : '')}
             </span>
           </form>
         </details>

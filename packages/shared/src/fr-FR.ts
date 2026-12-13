@@ -1,3 +1,5 @@
+import { documentAssistantFr } from './document-assistant-fr.js';
+import { communicationAssistantFr } from './communication-assistant-fr.js';
 import { assistantProviderFr } from './assistant-provider-fr.js';
 import { customerAssistantFr } from './customer-assistant-fr.js';
 import { dashboardFr } from './dashboard-fr.js';
@@ -12,6 +14,8 @@ export const french: Readonly<Record<string, string>> = {
   ...dashboardGoalsFr,
   ...customerAssistantFr,
   ...assistantProviderFr,
+  ...communicationAssistantFr,
+  ...documentAssistantFr,
   'Task assistant': 'Assistant de tâches',
   'Staff can request a suggestion for a task they can view. The local mock uses status, priority and whether an assignee and due date are set.':
     'Le personnel peut demander une suggestion pour une tâche accessible. Le simulateur local utilise son statut, sa priorité et la présence d’une attribution et d’une échéance.',

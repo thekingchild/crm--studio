@@ -374,3 +374,42 @@ The [owner form](../../apps/web/src/features/pm/AssistantProviderSettings.tsx) t
 The assistant tests inject a simulated transport. Check owner access, rejected URLs, encrypted storage, redacted status and errors, portable restore, failed replacement, disabling during a test, source privacy and confirmation after disconnect. The Chrome check uses synthetic credentials and verifies the connection survives a reload with an empty key field, works in both assistants and can be removed from the French mobile layout.
 
 All 17 assistant checks passed with disposable PostgreSQL 16 databases. Chrome verified the owner connection, both review paths and disconnect. A rejected replacement key cleared the French mobile form’s password field and left the active model unchanged. Workspace type checking, tests, lint, formatting, production build and all six planner tests passed. No live provider credentials or external model calls were used.
+
+## AI03 · Shared inbox drafting
+
+The planner selected AI03 with AI01 complete. Work began on clean `main` at `4007943` on December 13, 2026. The first regression test returned 404 for the missing communication assistant. The [operations guide](../OPERATIONS.md#shared-inbox-drafts) covers opt-in, permissions, usage, recovery and rollback.
+
+### AI03.1 · Approved context
+
+The owner can enable reply suggestions, proposal drafts and knowledge base answers independently. Each setting uses the existing workspace settings lock and records a security audit event. The [staff API](../../apps/api/src/routes/communication-assistant.ts) uses the inbox’s recipient, permission and consent checks. Only an explicitly selected incoming message can supply context. The [draft service](../../apps/api/src/services/communication-assistant.ts) uses a topic-based clarification, a selected template’s scope or a passage from a selected public article. It excludes articles in private categories, unpublished articles and private notes. A connected model can choose the approach using categorical data only. Neither model output nor source text can invoke an action.
+
+### AI03.2 · Editor and review
+
+The [draft panel](../../apps/web/src/features/helpdesk/InboxDraftAssistant.tsx) displays sources, flags uncertain claims and asks the reviewer to check the recipient. Editing clears approval. A fingerprint binds the selected sources, recipient, session user and settings revision. The server rechecks them before insertion. The reviewer can append the text to the existing email and preview it, or discard it. The inbox remains responsible for delivery, scheduling and ordinary draft recovery. The assistant does not store communication drafts.
+
+### AI03.3 · Verification
+
+- Run `pnpm --filter @crm-studio/api exec vitest run src/communication-assistant.test.ts` with `COMMUNICATION_ASSISTANT_TEST_DATABASE_URL` set to an empty migrated disposable PostgreSQL database for the persistence check. All five [tests](../../apps/api/src/communication-assistant.test.ts) passed with PostgreSQL 16 enabled. They verify opt-outs, separate permissions, public sources, changed visibility, stale selections, provider failures and absence of delivery or proposal creation.
+- After building, run `CHROME_CHANNEL=chrome node apps/api/qa/assistant.mjs`. The [Chrome test](../../apps/api/qa/assistant.mjs) uses synthetic records, a simulated model and an in-memory email adapter. No external delivery or live provider credentials are required.
+- Chrome verified reply discard, the public article link, review reset after editing and insertion into a nonempty email. The test adapter received only the final edited message after a separate send action. The French proposal preview fit the 360-pixel dark layout and discarding it triggered no delivery.
+- Workspace type checking, tests, lint, formatting, production build and all six planner checks passed. A focused recheck confirmed that withdrawing consent after generation prevents insertion. No production installation, physical device or live model was tested.
+
+## AI04 · Invoice and receipt extraction
+
+The planner selected AI04 after AI01. Work began on December 13, 2026 on `main` at `4007943` with AI03 in the working tree. The initial regression test returned 404 for the missing extraction endpoint. See the [operations guide](../OPERATIONS.md#invoice-and-receipt-extraction) for dependencies, limits, review and rollback.
+
+### AI04.1 · Document processing
+
+The [local reader](../../apps/api/src/services/document-reader.ts) runs bounded child processes for PDF text extraction, page rendering and OCR. The [field parser](../../apps/api/src/services/document-extraction.ts) returns page references, short source excerpts, confidence labels and warnings for unresolved information. Each new job reserves a workspace review. The [staff API](../../apps/api/src/routes/document-assistant.ts) requires owner opt-in and expense permissions, shares concurrent retries and rechecks access after decoding. The external model connection receives no files or extracted text.
+
+### AI04.2 · Correction and confirmation
+
+The [review panel](../../apps/web/src/features/crm/DocumentReview.tsx) populates the existing expense form. A reviewer can correct the source fields and reconcile net lines, tax and the gross amount before explicitly confirming. The server validates the signed token and [draft schema](../../packages/shared/src/document-assistant.ts), then checks duplicates under the existing purchasing lock. A workspace-specific expense ID derived from the file prevents duplicate creation on a retry. Both stores preserve the reviewed breakdown in existing expense notes. Payment, journal posting, approval and recurring schedules are outside this operation. No database migration is needed.
+
+### AI04.3 · Verification
+
+- Run `pnpm --filter @crm-studio/api exec vitest run src/document-assistant.test.ts`. Use `DOCUMENT_TEST_DATABASE_URL` for an empty migrated disposable database. For native reader checks, set `DOCUMENT_FIXTURES` to a directory containing a two-page `invoice.pdf`, a single-page `receipt.png` and an image-only `scan.pdf` with the synthetic Test Supplies fields from the [test](../../apps/api/src/document-assistant.test.ts). Put totals on page two for the text PDF.
+- The PostgreSQL 16 test submitted two confirmations simultaneously. Responses were 201 and 409. A direct database check found one draft for 27,500 minor units including 2,500 tax, an empty vendor payment list, no approval timestamp and zero journals. The local reader recognized both lines and the correct source page on the three synthetic files. Separate tests cover unauthorized sessions, API keys, invalid dates, conflicting totals, currency precision, disabled reviews, rejected files and failed retries.
+- Run `CHROME_CHANNEL=chrome node apps/api/qa/document-assistant.mjs` after building with the existing QA dependencies. The [browser test](../../apps/api/qa/document-assistant.mjs) generates its own two-page PDF and uses a local, in-memory workspace.
+- Chrome verified owner opt-in, unreadable file handling, extraction across two pages and confirmation reset after a net amount edit. A confirmed save created a draft and a repeated upload triggered a duplicate warning. The ambiguous date review fit a 360-pixel viewport. These checks used synthetic documents and local tools. No hosted model or production deployment was involved.
+- Workspace type checking, tests, lint, formatting, production build and all six planner checks passed. The OCR check used temporary English recognition tools on Linux. The updated API container image was not built.

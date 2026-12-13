@@ -8,11 +8,22 @@ import { once } from 'node:events';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { chromium } from 'playwright';
+import { EmailTransportRegistry } from '../dist/services/email-providers.js';
 import { createApp } from '../dist/app.js';
 import { loadEnv } from '../dist/config/env.js';
 
 const dir = await mkdtemp(join(tmpdir(), 'crm-browser-'));
+const sent = [];
 const api = createApp({
+  emailTransports: new EmailTransportRegistry({
+    resend: {
+      provider: 'resend',
+      send: async (_config, message) => {
+        sent.push(message);
+        return { provider: 'resend', messageId: '<simulated@example.test>' };
+      },
+    },
+  }),
   assistantRequest: async (url, options) => {
     assert.equal(url, 'https://models.example.test/v1/chat/completions');
     if (options.headers.Authorization === 'Bearer rejected-test-key')
@@ -20,7 +31,7 @@ const api = createApp({
     assert.equal(options.headers.Authorization, 'Bearer synthetic-test-only');
     const body = JSON.parse(options.body);
     assert.equal(body.model, 'test/custom-model');
-    const content = options.body.includes('approvedMeetings') ? 'owner' : 'assign';
+    const content = options.body.includes('email approach') ? 'specific' : options.body.includes('approvedMeetings') ? 'owner' : 'assign';
     return { status: 200, contentType: 'application/json', bytes: Buffer.from(JSON.stringify({ choices: [{ message: { content } }] })) };
   },
   rateLimitDefaultPerMin: 1200,
@@ -153,8 +164,97 @@ try {
   await button('Generate draft').click();
   assert.match(await note.inputValue(), /Check who owns the next open action/);
   console.log('Connected a simulated model, verified a blank key after reload and used it for task and customer suggestions.');
+  const contactEmail = 'inbox@example.test';
+  await request(context, 'customers/' + customer.id + '/contacts', { firstName: 'Test', lastName: 'Customer', email: contactEmail, emailOptIn: true });
+  await request(context, 'tickets/email-piping', { enabled: true, inboundAddress: 'support@example.test', webhookSecret: 'example-pipe-secret' }, 'PUT');
+  const inbound = await context.request.post('/api/v1/webhooks/tickets/email-pipe', {
+    headers: { 'x-email-pipe-secret': 'example-pipe-secret' },
+    data: {
+      fromEmail: contactEmail,
+      toEmail: 'support@example.test',
+      fromName: 'Test Customer',
+      subject: 'Planning question',
+      bodyText: 'How do I download my receipt?',
+      messageId: '<receipt@example.test>',
+    },
+  });
+  assert.equal(inbound.status(), 201);
+  const { ticket } = await inbound.json();
+  await request(
+    context,
+    'notifications/email-config',
+    { provider: 'resend', enabled: true, fromName: 'QA', fromEmail: 'support@example.test', apiKey: 'synthetic-test-only' },
+    'PUT',
+  );
+  const { article } = await request(context, 'kb/articles', { title: 'Receipts', bodyHtml: '<p>Open Billing to download your receipt.</p>' });
+  await request(context, 'kb/articles', { title: 'Staff secret', bodyHtml: '<p>Restricted</p>', visibility: 'internal' });
+  const { template } = await request(context, 'proposal-templates', {
+    name: 'Launch',
+    blocks: [{ id: 'plan', type: 'rich_text', html: '<p>Design a landing page.</p>' }],
+  });
+  await owner.goto('/settings');
+  for (const name of ['Reply suggestions', 'Proposal drafts', 'Knowledge base answers']) {
+    const toggle = owner.getByRole('checkbox', { name, exact: true });
+    await toggle.click();
+    await owner.locator('label').filter({ hasText: name }).locator('input:checked').waitFor();
+  }
+  const openEmail = async () => {
+    await owner.goto('/helpdesk');
+    await button('Shared inbox').click();
+    await owner.getByText('Reply by email to ' + contactEmail).click();
+  };
+  await openEmail();
+  const email = owner.getByLabel('Email reply', { exact: true });
+  await email.fill('Hello,');
+  await button('Draft assistant').press('Enter');
+  const drafting = owner.getByRole('region', { name: 'Draft assistant' });
+  assert.ok(await button('Generate draft').isDisabled());
+  await drafting.getByLabel('Incoming message').selectOption(ticket.id);
+  await button('Generate draft').press('Enter');
+  const suggestion = drafting.getByLabel('Suggested email');
+  assert.match(await suggestion.inputValue(), /receipt reference/);
+  await button('Discard draft').click();
+  assert.equal(await email.inputValue(), 'Hello,');
+  await button('Draft assistant').click();
+  await drafting.getByLabel('Draft type').selectOption('knowledge');
+  await drafting.getByLabel('Incoming message').selectOption(ticket.id);
+  assert.doesNotMatch(await drafting.innerText(), /Staff secret/);
+  await drafting.getByLabel('Published public article').selectOption(article.id);
+  await button('Generate draft').click();
+  assert.match(await suggestion.inputValue(), /Open Billing/);
+  assert.equal(await drafting.getByRole('link', { name: 'Receipts' }).getAttribute('href'), '/kb/' + article.slug);
+  const reviewed = drafting.getByRole('checkbox');
+  await reviewed.check();
+  await suggestion.fill('Please open Billing to download your receipt.');
+  assert.ok(await button('Insert and preview').isDisabled());
+  await reviewed.check();
+  await button('Insert and preview').click();
+  await button('Hide preview').waitFor();
+  assert.equal(await email.inputValue(), 'Hello,\n\nPlease open Billing to download your receipt.');
+  assert.equal(sent.length, 0);
+  await email.fill('Reviewed text only.');
+  assert.ok(await button('Send email reply').isDisabled());
+  await button('Preview reply').click();
+  await button('Send email reply').click();
+  await owner.getByText('Delivery · sent', { exact: true }).waitFor();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, 'Reviewed text only.');
+  console.log('Inbox drafts passed source selection, discard, public article, re-review, preview and simulated email delivery.');
   await request(context, 'auth/profile', { prefs: { locale: 'fr-FR', theme: 'dark' } }, 'PATCH');
   await owner.setViewportSize({ width: 360, height: 800 });
+  await openEmail();
+  await button('Assistant de rédaction').click();
+  const proposal = owner.getByRole('region', { name: 'Assistant de rédaction' });
+  await proposal.getByLabel('Type de brouillon').selectOption('proposal');
+  await proposal.getByLabel('Message reçu').selectOption(ticket.id);
+  await proposal.getByLabel('Modèle de proposition').selectOption(template.id);
+  await button('Créer le brouillon').click();
+  assert.match(await proposal.getByLabel('E-mail suggéré').inputValue(), /Design a landing page/);
+  assert.ok(await proposal.evaluate(node => node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().right <= window.innerWidth));
+  if (process.env.ASSISTANT_SCREENSHOTS) await proposal.screenshot({ path: join(process.env.ASSISTANT_SCREENSHOTS, 'proposal.png') });
+  await button('Abandonner le brouillon').click();
+  assert.equal(sent.length, 1);
+  console.log('Proposal drafts passed mobile French layout and discard without sending.');
   await openTask();
   await owner.locator('html[data-theme=dark]').waitFor();
   await button('Suggérer la prochaine étape').click();
@@ -207,7 +307,7 @@ try {
   await button('Activer l’assistant de tâches').waitFor();
   await openTask();
   assert.equal(await panel.count(), 0);
-  assert.equal((await request(context, 'assistant')).used, 8);
+  assert.equal((await request(context, 'assistant')).used, 11);
   assert.equal((await request(context, 'assistant/customers/' + customer.id)).enabled, false);
   console.log('Task assistant passed desktop keyboard, recovery, citation, usage, mobile French dark mode, manual review, dismissal and disable checks.');
 } finally {
