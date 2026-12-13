@@ -1,3 +1,4 @@
+import { allowedNetwork, readSignIn, enrollment, connection } from './sign-in.js';
 import {
   readRecordPolicy,
   type RecordPolicy,
@@ -277,19 +278,22 @@ export class AuthService {
       throw new AuthError(403, 'ACCOUNT_DEACTIVATED', 'This account has been deactivated. Contact an administrator.');
     }
 
-    this.assertLoginTotp(user, input.totpCode);
-
     const [role, ws] = await Promise.all([this.store.getRoleById(user.roleId), this.store.getWorkspaceById(user.workspaceId)]);
     if (!role || !ws) {
       throw new AuthError(500 as 400, 'ACCOUNT_MISCONFIGURED', 'User role or workspace not found.');
     }
 
+    const policy = readSignIn(ws.settingsJson);
+    if (!allowedNetwork(policy)) throw new AuthError(403, 'STAFF_NETWORK_DENIED', 'This network is not permitted for staff sign-in.');
+    const factor = user.totpEnabled ? user.totpSecretEnc : null;
+    this.assertLoginTotp(user, input.totpCode);
     await this.store.updateUser(user.id, { lastActiveAt: new Date(), status: 'active' });
-    const { sessionToken, expiresAt } = await this.issueSession(user.id, input.rememberMe ?? true, meta);
+    const { sessionToken, expiresAt } = await this.issueSession(user.id, input.rememberMe ?? true, meta, factor);
     return {
       sessionToken,
       expiresAt,
       session: {
+        signIn: enrollment(policy, role.id, user.totpEnabled),
         user: toUserSummary({ ...user, status: 'active' }, role),
         workspace: toWorkspaceSummary(ws),
       },
@@ -327,10 +331,11 @@ export class AuthService {
   }
 
   async resolveSession(sessionToken: string): Promise<AuthSessionPayload | null> {
-    return (await this.resolveStaffRequest(sessionToken))?.session ?? null;
+    const identity = await this.resolveStaffRequest(sessionToken);
+    return !identity || identity.networkDenied || identity.session.signIn?.enrollmentRequired ? null : identity.session;
   }
 
-  async resolveStaffRequest(sessionToken: string) {
+  async resolveStaffRequest(sessionToken: string, client = connection()) {
     if (!sessionToken) return null;
     const session = await this.store.getSessionByTokenHash(sha256Hex(sessionToken));
     if (!session) return null;
@@ -345,8 +350,10 @@ export class AuthService {
     const [role, ws] = await Promise.all([this.store.getRoleById(user.roleId), this.store.getWorkspaceById(user.workspaceId)]);
     if (!role || !ws) return null;
 
+    const signIn = readSignIn(ws.settingsJson);
     return {
-      session: { user: toUserSummary(user, role), workspace: toWorkspaceSummary(ws) },
+      networkDenied: !allowedNetwork(signIn, client),
+      session: { user: toUserSummary(user, role), workspace: toWorkspaceSummary(ws), signIn: enrollment(signIn, role.id, user.totpEnabled) },
       roleId: role.id,
       policy: readRecordPolicy(ws.settingsJson),
     };
@@ -423,7 +430,7 @@ export class AuthService {
     };
   }
 
-  async confirmTotpEnrollment(userId: string, code: string): Promise<void> {
+  async confirmTotpEnrollment(userId: string, code: string, token: string): Promise<void> {
     const user = await this.store.getUserById(userId);
     if (!user || !user.totpSecretEnc) {
       throw new AuthError(400, 'TOTP_NOT_STARTED', 'Two-factor setup has not been started.');
@@ -432,7 +439,8 @@ export class AuthService {
     if (verifyTotpCodeWithStep(secret, code) === null) {
       throw new AuthError(400, 'INVALID_TOTP', 'Verification code did not match.');
     }
-    await this.store.updateUser(user.id, { totpEnabled: true });
+    if (!(await this.store.changeFactor(user.workspaceId, userId, user.totpSecretEnc, sha256Hex(token))))
+      throw new AuthError(409, 'TOTP_CHANGED', 'Authenticator setup changed. Start again.');
   }
 
   async disableTotp(userId: string, password: string): Promise<void> {
@@ -805,8 +813,11 @@ export class AuthService {
       throw new AuthError(400, 'WORKSPACE_NOT_INITIALIZED', 'CRM Studio has not been initialized yet.');
     }
 
+    const policy = readSignIn(ws.settingsJson);
+    if (!allowedNetwork(policy)) throw new AuthError(403, 'STAFF_NETWORK_DENIED', 'This network is not permitted for staff sign-in.');
     let user = (await this.store.getUserByGoogleSub(profile.sub)) ?? (await this.store.getUserByEmail(email));
     let created = false;
+    const factor = user?.totpEnabled ? user.totpSecretEnc : null;
 
     if (user) {
       if (user.workspaceId !== ws.id || (user.googleSub && user.googleSub !== profile.sub)) {
@@ -866,19 +877,20 @@ export class AuthService {
     if (!role) {
       throw new AuthError(500 as 400, 'ACCOUNT_MISCONFIGURED', 'User role not found.');
     }
-    const { sessionToken, expiresAt } = await this.issueSession(user.id, true, meta);
+    const { sessionToken, expiresAt } = await this.issueSession(user.id, true, meta, factor);
     return {
       sessionToken,
       expiresAt,
       created,
       session: {
+        signIn: enrollment(policy, role.id, user.totpEnabled),
         user: toUserSummary({ ...user, status: 'active' }, role),
         workspace: toWorkspaceSummary(ws),
       },
     };
   }
 
-  private async issueSession(userId: string, rememberMe: boolean, meta: { ipAddress?: string; userAgent?: string }) {
+  private async issueSession(userId: string, rememberMe: boolean, meta: { ipAddress?: string; userAgent?: string }, factor: string | null = null) {
     const sessionToken = generateOpaqueToken(32);
     const ttlMs = rememberMe ? 30 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
     const expiresAt = new Date(Date.now() + ttlMs);
@@ -889,6 +901,12 @@ export class AuthService {
       userAgent: meta.userAgent,
       expiresAt,
     });
+    // A simultaneous enrollment or reset may have revoked sessions before this insert.
+    const current = await this.store.getUserById(userId);
+    if (!current || current.status !== 'active' || current.totpEnabled !== !!factor || (factor && current.totpSecretEnc !== factor)) {
+      await this.logout(sessionToken);
+      throw new AuthError(401, 'SESSION_INVALID', 'Sign-in settings changed. Sign in again.');
+    }
     return { sessionToken, expiresAt };
   }
 }

@@ -1,3 +1,4 @@
+import { SignInPanel } from '../auth/SignInPanel.js';
 import { RecordAccessPanel } from '../platform/RecordAccessPanel.js';
 import { ReminderList } from '../crm/Activities.js';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -1223,9 +1224,12 @@ export function SettingsPage({
           {sec === 'security' && (
             <>
               <h1>Two-Factor Authentication</h1>
+              {session?.user.role.key === 'owner' && <SignInPanel />}
               <p className="lead">Protect your CRM Studio account with an RFC 6238 authenticator app (Google Authenticator, 1Password, Authy).</p>
               <div className="sblock" style={{ marginTop: 0 }}>
-                {session?.user.totpEnabled ? (
+                {session?.signIn && session.user.totpEnabled ? (
+                  <p>Two-factor authentication is required by your role. Contact your workspace owner for recovery.</p>
+                ) : session?.user.totpEnabled ? (
                   <form onSubmit={disableTotp} className="col" style={{ gap: 12, maxWidth: 400 }}>
                     <div className="row" style={{ gap: 8 }}>
                       <ShieldCheck size={18} style={{ color: 'var(--green)' }} />

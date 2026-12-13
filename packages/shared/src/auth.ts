@@ -503,6 +503,7 @@ export interface AuthWorkspaceSummary {
 }
 
 export interface AuthSessionPayload {
+  signIn?: import('./sign-in.js').StaffSignIn;
   user: AuthUserSummary;
   workspace: AuthWorkspaceSummary;
 }

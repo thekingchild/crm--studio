@@ -24,6 +24,12 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   const payload = isJson ? ((await res.json()) as Record<string, unknown>) : null;
 
   if (!res.ok) {
+    if (
+      typeof window !== 'undefined' &&
+      path !== '/api/v1/auth/me' &&
+      ['ENROLLMENT_REQUIRED', 'STAFF_NETWORK_DENIED', 'SESSION_INVALID'].includes(String(payload?.code))
+    )
+      window.dispatchEvent(new Event('staff-access-changed'));
     throw new ApiClientError(
       res.status,
       String(payload?.code ?? 'API_ERROR'),

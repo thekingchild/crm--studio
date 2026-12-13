@@ -228,3 +228,42 @@ Under the same base path, use `PUT /teams/{id}` with the complete `memberIds` li
 - The access suite covers role validation, stale saves, invalid team members, next-request removal, department sharing, assignment, denied and allowed edits, protected opportunity fields, counts, search, CSV, cached mutations, realtime redaction, API keys and an MCP SDK client. The scheduled report test uses fake mail and checks a previous download and the next delivery.
 - Local PostgreSQL 16 checks covered upgrading an existing installation and applying 49 migrations twice on a fresh database. A portable restore recovered settings and ownership. A simulated older archive without the new fields returned to unrestricted defaults and null owners. See the [operations guide](../OPERATIONS.md#crm-record-access) before restoring older data.
 - Chromium checks used synthetic owner and staff sessions. The owner toggled a rule by keyboard, saved at mobile width in dark mode and assigned an active user. Staff edited a permitted field, saw read-only notes and lost the open detail view after reassignment. The direct link also denied access on reload. No external mail, hosted services or production data were used.
+
+## SEC03 · Staff sign-in requirements
+
+### SEC03.1 · Enforcement
+
+Started on clean checkout `b6309d6` with Node 24 and pnpm 10. Password and Google sign-in already supported voluntary authenticator enrollment. The workspace now stores role deadlines and optional network restrictions under `settingsJson.staffSignIn`. Existing installations have no deadlines or network restrictions by default. No schema change or background job is needed.
+
+| Context                         | Expected behavior                                                                                                                                                                                                             |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unenrolled staff during grace   | Show the deadline and let staff enroll immediately or continue temporarily.                                                                                                                                                   |
+| Unenrolled staff after deadline | Allow session identification, authenticator setup, confirmation and sign-out. Deny workspace access before idempotency replay, including for restricted CRM roles.                                                            |
+| Already enrolled staff          | Require the existing code at sign-in. Prevent disabling and restarting setup while the role requires a factor. Enrollment invalidates other interactive sessions.                                                             |
+| Staff outside approved networks | Reject password and Google staff sign-in. End a staff session on the next protected request from a disallowed address.                                                                                                        |
+| Open session                    | Load current role, factor and policy on each request. Recheck the subscriber's session and connection before realtime deliveries and at heartbeat. Refresh the browser on focus, deadline, access errors and periodic checks. |
+| Staff recovery                  | Require an owner session and current owner password. Remove the selected non-owner's factor and revoke sessions atomically. The role deadline remains in force.                                                               |
+| Installation operator           | Rehearse or perform audited owner recovery using the server CLI and PostgreSQL. There is no public recovery endpoint.                                                                                                         |
+| Other identities                | The client portal, public links, API keys and MCP keep their separate authentication and authorization rules.                                                                                                                 |
+
+### SEC03.2 · Configuration and recovery
+
+Follow the [operations procedure](../OPERATIONS.md#staff-sign-in-policy-and-recovery) for proxy verification, activation, rollback and owner recovery. Use **Settings → 2FA & Sessions** with a workspace owner. Verify the client address independently before accepting a network restriction. TOTP enforcement can run without a network policy.
+
+The following routes under `/api/v1/auth/sign-in-policy` require an owner session.
+
+- `GET /` returns the revision, deadlines, networks, role list, enrollment status and current connection diagnostics.
+- `POST /preview` accepts `revision`, `roleIds`, `graceDays` and `networks`. It returns a signed preview ticket with enrollment impact, proposed deadlines and blocking conditions. Empty arrays turn off the corresponding requirement.
+- `PUT /` accepts the same object as `draft` plus the preview `ticket`, a `rehearsal` proof for active restrictions and the `confirmedAddress` when using networks. Refresh expired previews and retry stale edits against the latest revision. Existing deadlines do not slide.
+- `POST /reset/{memberId}` requires the current owner's `password`. Success clears the member's factor and revokes all of their interactive sessions. Changes are logged under `sign_in_policy`, `authenticator` and `factor_recovery` without codes, secrets or proof strings.
+
+### SEC03.3 · Local verification
+
+Run `pnpm --filter @crm-studio/api exec vitest run src/sign-in.test.ts`. The PostgreSQL case requires `SIGN_IN_TEST_DATABASE_URL` pointing at an **empty disposable database**. It initializes the workspace, advances the test clock and performs an actual owner reset on synthetic data.
+
+- Memory and PostgreSQL 16 checks covered grace expiry, existing sessions, stream closure, mandatory enrollment, password and simulated Google sign-in, factor replacement denial, staff recovery, session revocation and redacted audit history.
+- Network tests covered direct and mapped IPv4, IPv6, missing or incorrect proxy configuration, conflicting addresses, stale previews, expired proofs, owner lockout prevention and a client portal login outside the staff allowlist.
+- PostgreSQL checks exercised the rollback rehearsal, refused recovery for a non-owner, restored owner access from a disallowed address using the CLI recovery function and verified the recovery audit event. The portable backup drill restored role deadlines, network source and allowed ranges. Removing the policy from a legacy fixture restored the compatibility defaults.
+- Chromium used separate synthetic owner and staff sessions. Checked the mobile settings panel in dark mode, the compiled recovery rehearsal command, immediate enforcement, deferring and returning during grace, keyboard enrollment, QR and manual setup, permitted customer access, member reset and rejection of the previous session.
+
+Live Google credentials, production proxies and external deployments were outside the local checks.

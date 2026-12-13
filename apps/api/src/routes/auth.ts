@@ -105,6 +105,7 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
   });
 
   router.get('/me', requireAuth, c => {
+    c.header('Cache-Control', 'no-store');
     return c.json(c.get('auth'));
   });
 
@@ -128,7 +129,7 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
       const { user } = c.get('auth');
       const body = updateMyProfileSchema.parse(await c.req.json());
       const session = await authService.updateMyProfile(user.id, body);
-      return c.json(session);
+      return c.json({ ...session, signIn: c.get('auth').signIn });
     } catch (err) {
       return handleRouteError(c, err);
     }
@@ -228,8 +229,11 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
   router.post('/2fa/setup', requireAuth, requireStaffSession, async c => {
     try {
       const { user } = c.get('auth');
+      if (user.totpEnabled && c.get('auth').signIn)
+        return c.json({ error: 'Your role requires an authenticator. Contact your workspace owner for recovery.' }, 403);
       const rawBody = (await c.req.json().catch(() => ({}))) as { password?: string } | null;
       const enrollment = await authService.beginTotpEnrollment(user.id, typeof rawBody?.password === 'string' ? rawBody.password : undefined);
+      c.header('Cache-Control', 'no-store');
       return c.json(enrollment);
     } catch (err) {
       return handleRouteError(c, err);
@@ -240,7 +244,8 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
     try {
       const { user } = c.get('auth');
       const { code } = z.object({ code: z.string().regex(/^\d{6}$/, 'Enter a 6-digit code') }).parse(await c.req.json());
-      await authService.confirmTotpEnrollment(user.id, code);
+      await authService.confirmTotpEnrollment(user.id, code, c.get('sessionToken'));
+      c.set('auditChange', { resource: 'authenticator', action: 'privilege', resourceId: user.id, after: { enabled: true } });
       return c.json({ ok: true, totpEnabled: true });
     } catch (err) {
       return handleRouteError(c, err);
@@ -251,7 +256,9 @@ export function createAuthRoutes(authService: AuthService, env: Env, notificatio
     try {
       const { user } = c.get('auth');
       const { password } = z.object({ password: z.string().min(1) }).parse(await c.req.json());
+      if (c.get('auth').signIn) return c.json({ error: 'Two-factor authentication is required for your role.' }, 403);
       await authService.disableTotp(user.id, password);
+      c.set('auditChange', { resource: 'authenticator', action: 'privilege', resourceId: user.id, after: { enabled: false } });
       return c.json({ ok: true, totpEnabled: false });
     } catch (err) {
       return handleRouteError(c, err);

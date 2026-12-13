@@ -356,3 +356,41 @@ Alert on `security_audit_append_failed` and `X-Audit-Status: failed`. The HTTP a
 3. Check a restricted session and an existing key against known visible and excluded customers. Check the customer CSV and dashboard totals. Remove a team member and repeat the requests. Review **Security audit** for privilege changes.
 4. To disable the pilot, clear the checkbox for the role and save. This restores normal role permissions. Revert shared team changes separately. There are no new queues to drain. Preserve the owner column and settings if rolling back code. Older versions cannot enforce these rules, so suspend affected sessions, keys and scheduled reports before reverting.
 5. Portable backups include the policy in workspace settings, team membership and customer owners. Restoring data from before SEC02 leaves the pilot disabled and older customers unassigned. Keep restricted users and integrations offline until an owner has verified and reapplied the intended access.
+
+## Staff sign-in policy and recovery
+
+Workspace owners manage this under **Settings → 2FA & Sessions → Workspace sign-in policy** at `/settings/security`. Both controls start off. Choose roles for authenticator enforcement, a network allowlist for all staff, or both. This covers password and Google staff sign-in and current interactive sessions. API keys, MCP, client portal sessions and public links use separate credentials and access rules.
+
+### Prepare the deployment
+
+1. Update every API replica and the web bundle. Preserve the encryption and audit signing keys. There is no new database migration. Ensure an installation operator can run the API container command against the same PostgreSQL database. Retain the workspace and active owner UUIDs from the rehearsal command in a protected operations record.
+2. Check the owner's password and enroll an authenticator before requiring one for the owner role. Keep the second factor and account recovery information separately. A role's first preview sets the proposed deadline in UTC. Choose 0 to enforce immediately or 1–30 days for a grace period. Saving changes to other roles or networks preserves the existing deadlines. New and reassigned staff inherit their role's deadline.
+3. For network restrictions, list only approved IPv4 or IPv6 CIDRs, up to 64. Use a /32 or /128 for an individual address. The current operator must be on an allowed network. Confirm other people's egress addresses independently. The preview can verify only the current connection.
+4. For a direct connection leave `STAFF_TRUSTED_PROXIES` unset. The server uses the socket peer. Forwarding headers without a configured proxy prevent network activation. For a proxied deployment, set this variable on every API replica to the comma-separated CIDRs of the immediate trusted proxies and restart the API before preview. Restrict API ingress to those proxies. Use narrow ranges and stable addresses. The final proxy must overwrite `X-Real-IP` with one validated client address outside the proxy ranges. Staff network policy ignores `X-Forwarded-For` as an address source.
+5. The supplied Nginx configuration sets `X-Real-IP` to `$remote_addr`. If another proxy sits in front of Nginx, configure trusted real IP processing there first. Compare the displayed socket peer, source and client address with independently verified values. Stop if the client address belongs to a gateway shared by other users. The API cannot prove what an upstream proxy actually overwrites. A missing address, untrusted peer or change between direct and proxied access blocks staff once a network policy is active.
+
+### Preview and activate
+
+Select **Preview impact**. Review the role counts, names awaiting enrollment, deadlines, immediate restrictions and connection diagnostics. Rehearse with the displayed IDs inside the API container. From the repository root a Compose installation can use the following command with the two placeholders replaced.
+
+```sh
+docker compose -f deploy/docker-compose.yml exec api node dist/recover-owner.js rehearse WORKSPACE_ID OWNER_ID
+```
+
+The command checks the selected active owner, exercises the recovery writes and audit append in a transaction, then rolls it back. It prints a temporary proof. Keep it private. Paste it in Settings and confirm the client address when using a network allowlist. The preview and proof expire after 15 minutes. Preview again if the policy revision, staff, draft or connection changes. **Save sign-in policy** applies the new revision. Any save retaining an active control requires a rehearsal. A preview is sufficient to turn both controls off.
+
+Test in a separate browser session. During grace, staff can defer enrollment or scan the QR code and verify a six-digit code. After the deadline they must enroll to access the workspace. Verification revokes other interactive sessions. An active role requirement prevents disabling or replacing the factor through account settings. A disallowed network ends the affected session. A web page that was already open can take up to a minute to refresh while active. The server checks every new staff request.
+
+### Recovery and rollback
+
+**Lost staff authenticator.** Verify identity separately. An owner opens **Recover a staff authenticator**, selects the enrolled non-owner, confirms the owner's password and revokes all of the member's sessions. The role deadline still applies. Check the `factor_recovery` entry in **Security audit**. HTTP changes use the existing audit failure alerting and reconciliation procedure.
+
+**Owner locked out.** Restrict application ingress while recovering. Obtain operator authorization and independently verify the target workspace and owner IDs. Only the installation operator should run the following command. It commits changes and has no HTTP equivalent.
+
+```sh
+docker compose -f deploy/docker-compose.yml exec api node dist/recover-owner.js recover WORKSPACE_ID OWNER_ID
+```
+
+This disables **both staff requirements workspace-wide**, clears only the specified active owner's authenticator and revokes that owner's sessions. It leaves passwords, other staff authenticators and portal access unchanged. The audit event and changes commit together. A database or audit failure rolls back the operation. Sign in with the owner's password, enroll a replacement authenticator, repair the network configuration, review the audit entry and repeat preview and rehearsal before reopening access.
+
+**Restore or downgrade.** Portable archives contain the policy and its original deadlines in workspace settings. Verify the destination proxy configuration and signing keys before allowing traffic. Archives excluding secrets can leave enrolled users without usable authenticator secrets. Use operator recovery for owners and owner-assisted recovery for members. Older archives without this policy start with both controls off. To roll back while signed in, clear all selected roles and network restrictions, preview and save. Preserve existing authenticators. Older binaries cannot enforce the policy. Keep affected traffic restricted until controls are restored. No additional queue or scheduled job requires draining.

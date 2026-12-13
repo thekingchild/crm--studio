@@ -816,7 +816,9 @@ export function UserProfilePage({
 
               <div className="sblock">
                 <h2>Two-Factor Authentication (TOTP)</h2>
-                {session.user.totpEnabled ? (
+                {session.signIn && session.user.totpEnabled ? (
+                  <p>Two-factor authentication is required by your role. Contact your workspace owner for recovery.</p>
+                ) : session.user.totpEnabled ? (
                   <form onSubmit={disableTotp} className="col" style={{ gap: 12, maxWidth: 420, marginTop: 10 }}>
                     <div className="row" style={{ gap: 8 }}>
                       <ShieldCheck size={18} style={{ color: 'var(--green)' }} />

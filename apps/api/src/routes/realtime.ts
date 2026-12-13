@@ -1,3 +1,4 @@
+import { connection } from '../services/sign-in.js';
 import { recordAccess } from '../services/record-access.js';
 import { Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
@@ -67,6 +68,13 @@ export function createRealtimeRoutes(authService: AuthService, bus: RealtimeEven
     const { workspace, user } = c.get('auth');
     const canReadTickets = user.role.key === 'owner' || hasPermission(user.role.permissions, 'tickets:read');
     const restricted = !!recordAccess();
+    const token = c.get('sessionToken');
+    const client = connection();
+    const current = async () => {
+      if (c.get('actorType') !== 'user') return true;
+      const identity = await authService.resolveStaffRequest(token, client);
+      return !!identity && !identity.networkDenied && !identity.session.signIn?.enrollmentRequired && identity.roleId === user.role.id;
+    };
     const safeEvent = (event: RealtimeWorkspaceEvent) => {
       const accessChange = event.path === '/api/v1/record-access';
       return accessChange || event.channel === 'crm' || restricted
@@ -83,7 +91,12 @@ export function createRealtimeRoutes(authService: AuthService, bus: RealtimeEven
       let unsubscribe: (() => void) | null = null;
       let heartbeat: ReturnType<typeof setInterval> | null = null;
 
+      let finish: () => void;
+      const finished = new Promise<void>(resolve => {
+        finish = resolve;
+      });
       const cleanup = () => {
+        finish();
         if (closed) return;
         closed = true;
         if (heartbeat) {
@@ -120,29 +133,24 @@ export function createRealtimeRoutes(authService: AuthService, bus: RealtimeEven
         }
       }
 
-      unsubscribe = bus.subscribe(workspace.id, evt => {
-        if (closed || (evt.channel === 'helpdesk' && !canReadTickets)) return;
-        void stream
-          .writeSSE({
-            id: evt.id,
-            event: 'update',
-            data: JSON.stringify(safeEvent(evt)),
+      // The event emitter runs in the publisher's request context. Recheck the
+      // subscriber's original connection and staff session before each delivery.
+      let pending = Promise.resolve();
+      const send = (event?: RealtimeWorkspaceEvent) => {
+        pending = pending
+          .then(async () => {
+            if (closed) return;
+            if (!(await current())) return cleanup();
+            if (event) await stream.writeSSE({ id: event.id, event: 'update', data: JSON.stringify(safeEvent(event)) });
+            else await stream.writeln(`: ping ${Date.now()}`);
           })
           .catch(cleanup);
+      };
+      unsubscribe = bus.subscribe(workspace.id, evt => {
+        if (!closed && (evt.channel !== 'helpdesk' || canReadTickets)) send(evt);
       });
-
-      heartbeat = setInterval(() => {
-        if (closed) return;
-        void stream.writeln(`: ping ${Date.now()}`).catch(cleanup);
-      }, 25_000);
-
-      // Keep the SSE stream alive until the client disconnects
-      await new Promise<void>(resolve => {
-        stream.onAbort(() => {
-          cleanup();
-          resolve();
-        });
-      });
+      heartbeat = setInterval(() => send(), 25000);
+      await finished;
     });
   });
 

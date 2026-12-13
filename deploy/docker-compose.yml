@@ -71,6 +71,7 @@ services:
       ENABLE_API_DOCS: ${ENABLE_API_DOCS:-false}
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set}
       AUDIT_SIGNING_KEY: ${AUDIT_SIGNING_KEY:-}
+      STAFF_TRUSTED_PROXIES: ${STAFF_TRUSTED_PROXIES:-}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set}
     volumes:
       - uploads_data:/app/uploads

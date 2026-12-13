@@ -33,6 +33,8 @@ export const WORKSPACE_INITIALIZATION_LOCK = 'crm_studio_workspace_initializatio
 export class WorkspaceAlreadyInitializedError extends Error {}
 
 export interface AuthStore {
+  // Compare the pending secret and revoke old sessions in the same operation.
+  changeFactor(workspaceId: string, userId: string, expectedSecret: string | null, keepTokenHash: string | null): Promise<boolean>;
   saveDashboardLayouts(workspaceId: string, userId: string, expected: string | null, value: PersonalLayouts): Promise<boolean>;
   getFirstWorkspace(): Promise<Workspace | null>;
   getWorkspaceById(id: string): Promise<Workspace | null>;
@@ -301,6 +303,27 @@ export class DrizzleAuthStore implements AuthStore {
     return user ?? null;
   }
 
+  async changeFactor(workspaceId: string, userId: string, expectedSecret: string | null, keepTokenHash: string | null) {
+    if (keepTokenHash && !expectedSecret) return false;
+    return this.db.transaction(async tx => {
+      const [changed] = await tx
+        .update(users)
+        .set({ totpEnabled: !!keepTokenHash, totpSecretEnc: keepTokenHash ? expectedSecret : null, updatedAt: new Date() })
+        .where(
+          and(
+            eq(users.workspaceId, workspaceId),
+            eq(users.id, userId),
+            expectedSecret === null ? isNull(users.totpSecretEnc) : eq(users.totpSecretEnc, expectedSecret),
+            eq(users.totpEnabled, !keepTokenHash),
+          ),
+        )
+        .returning({ id: users.id });
+      if (!changed) return false;
+      await tx.delete(sessions).where(and(eq(sessions.userId, userId), keepTokenHash ? ne(sessions.tokenHash, keepTokenHash) : undefined));
+      return true;
+    });
+  }
+
   async createSession(input: { userId: string; tokenHash: string; ipAddress?: string; userAgent?: string; expiresAt: Date }) {
     const [session] = await this.db
       .insert(sessions)
@@ -557,6 +580,17 @@ export class MemoryAuthStore implements AuthStore {
     if (!user) return null;
     Object.assign(user, patch, { ...(patch.prefsJson ? { prefsJson: { ...user.prefsJson, ...patch.prefsJson } } : {}), updatedAt: new Date() });
     return user;
+  }
+
+  async changeFactor(workspaceId: string, userId: string, expectedSecret: string | null, keepTokenHash: string | null) {
+    if (keepTokenHash && !expectedSecret) return false;
+    const user = this.usersList.find(
+      u => u.workspaceId === workspaceId && u.id === userId && u.totpSecretEnc === expectedSecret && u.totpEnabled === !keepTokenHash,
+    );
+    if (!user) return false;
+    Object.assign(user, { totpEnabled: !!keepTokenHash, totpSecretEnc: keepTokenHash ? expectedSecret : null, updatedAt: new Date() });
+    this.sessionsList = this.sessionsList.filter(s => s.userId !== userId || s.tokenHash === keepTokenHash);
+    return true;
   }
 
   async createSession(input: { userId: string; tokenHash: string; ipAddress?: string; userAgent?: string; expiresAt: Date }) {

@@ -1,3 +1,5 @@
+import { staffConnection } from './services/sign-in.js';
+import { signInRoutes } from './routes/sign-in.js';
 import { DrizzleExecutionStore, MemoryExecutionStore, WorkflowExecutions } from './services/workflow-executions.js';
 import { sql as inboxSql } from '@crm-studio/db';
 import { DrizzleReplyStore } from './services/scheduled-replies.js';
@@ -598,6 +600,7 @@ export function createApp(deps: AppDependencies) {
   app.use('/api/v1/auth/forgot-password', authBruteForce);
   app.use('/api/v1/auth/reset-password', authBruteForce);
   app.use('/api/v1/auth/change-password', authBruteForce);
+  app.use('/api/v1/auth/sign-in-policy/reset/*', authBruteForce);
   app.use('/api/v1/auth/2fa/confirm', authBruteForce);
   app.use('/api/v1/auth/2fa/disable', authBruteForce);
   app.use('/api/v1/auth/google/token', authBruteForce);
@@ -615,6 +618,7 @@ export function createApp(deps: AppDependencies) {
   app.use('/api/v1/*', rateLimitMiddleware);
   app.use('/mcp', rateLimitMiddleware);
   app.use('/mcp/*', rateLimitMiddleware);
+  app.use('/api/v1/*', staffConnection(deps.env.STAFF_TRUSTED_PROXIES));
   const records = recordAccessMiddleware(authService, pmStore);
   app.use('/api/v1/*', records);
   app.use('/mcp', records);
@@ -626,6 +630,7 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/security-audit', securityAuditRoutes(authService, securityAudit));
   app.use('/api/v1/*', createRealtimeBroadcastMiddleware(authService, realtimeBus));
 
+  app.route('/api/v1/auth/sign-in-policy', signInRoutes(authService, authStore, deps.env.AUDIT_SIGNING_KEY ?? deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/record-access', recordAccessRoutes(authService, pmStore, crmStore));
   // Native Streamable HTTP MCP Server (/mcp)
   app.route(

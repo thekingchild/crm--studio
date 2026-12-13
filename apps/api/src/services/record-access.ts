@@ -94,6 +94,22 @@ export function recordAccessMiddleware(auth: AuthService, pm: PmStore) {
     const identity = token.startsWith('crm_live_') ? await auth.resolveApiKeySession(token) : await auth.resolveStaffRequest(token);
     c.set('requestIdentity', identity);
     if (!identity || !identity.roleId) return next();
+    // Apply staff restrictions before any cached response, including for owners and CRM-only roles.
+    if ('networkDenied' in identity) {
+      const path = c.req.path;
+      if (/^\/api\/v1\/auth\/(status|logout|login|google|public-config|forgot-password|reset-password|client-register)(\/|$)/.test(path)) return next();
+      if (identity.networkDenied) {
+        await auth.logout(token);
+        return c.json({ error: 'Staff session ended because this network is not permitted.', code: 'STAFF_NETWORK_DENIED' }, 401);
+      }
+      if (
+        identity.session.signIn?.enrollmentRequired &&
+        !(path === '/api/v1/auth/me' && c.req.method === 'GET') &&
+        !(c.req.method === 'POST' && ['/api/v1/auth/2fa/setup', '/api/v1/auth/2fa/confirm'].includes(path))
+      ) {
+        return c.json({ error: 'Set up an authenticator to continue.', code: 'ENROLLMENT_REQUIRED' }, 403);
+      }
+    }
     const {
       session: {
         user,

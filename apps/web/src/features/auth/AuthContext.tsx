@@ -65,6 +65,45 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   const queryClient = useQueryClient();
+  useEffect(() => {
+    if (!session) return;
+    let stopped = false;
+    let checking = false;
+    const check = async () => {
+      if (checking || stopped) return;
+      checking = true;
+      try {
+        const next = await apiFetch<AuthSessionPayload>('/api/v1/auth/me');
+        if (stopped) return;
+        if (
+          next.user.id !== session.user.id ||
+          next.user.role.id !== session.user.role.id ||
+          next.signIn?.enrollmentRequired !== session.signIn?.enrollmentRequired
+        )
+          queryClient.clear();
+        if (JSON.stringify(session) !== JSON.stringify(next)) setSession(next);
+      } catch (e) {
+        if (!stopped && e instanceof ApiClientError && e.status === 401) {
+          setSession(null);
+          queryClient.clear();
+        }
+      } finally {
+        checking = false;
+      }
+    };
+    const interval = window.setInterval(check, 60000);
+    const remaining = session.signIn ? Date.parse(session.signIn.deadline) - Date.now() : 0;
+    const timer = remaining > 0 && remaining < 2147483000 ? window.setTimeout(check, remaining + 100) : undefined;
+    window.addEventListener('focus', check);
+    window.addEventListener('staff-access-changed', check);
+    return () => {
+      stopped = true;
+      clearInterval(interval);
+      clearTimeout(timer);
+      window.removeEventListener('focus', check);
+      window.removeEventListener('staff-access-changed', check);
+    };
+  }, [session, queryClient]);
   const logout = useCallback(async () => {
     try {
       await apiFetch('/api/v1/auth/logout', { method: 'POST' });

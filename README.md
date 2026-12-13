@@ -6,6 +6,7 @@ Designed for **single-deployment self-hosting** on **Docker, Coolify, and Easypa
 
 ## Highlights
 
+- **Staff sign-in policies** support required authenticators by role, grace periods, optional network restrictions and [audited recovery](docs/OPERATIONS.md#staff-sign-in-policy-and-recovery).
 - **CRM record access** lets owners limit selected roles to customers and opportunities by ownership, team or department. Review the [pilot coverage and field controls](docs/roadmap/phase-five-checks.md#sec02--customer-and-opportunity-access) before enabling it.
 - **Interactive Permission-Aware Dashboards**: Executive command center for staff (revenue/cashflow charts, invoice status breakdown, sales pipeline funnel, task velocity, project health, support queue, action center & widget customization) and a dedicated Client Portal dashboard with billing charts, project milestones, and one-click actions.
 - **User & Client Profiles + Preferences**: Self-service staff profile (`/profile`) and client portal profile with persistent theme, accent color, interface/sidebar density, regional formatting, granular notification preferences, password management, TOTP 2FA, and active session controls.

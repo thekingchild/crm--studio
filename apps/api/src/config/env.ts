@@ -31,6 +31,7 @@ const envSchema = z.object({
   S3_PUBLIC_BASE_URL: z.string().optional(),
   MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(200).default(25),
   AUTO_MIGRATE: booleanEnv.optional(),
+  STAFF_TRUSTED_PROXIES: z.string().optional(),
   AUDIT_SIGNING_KEY: z.preprocess(value => (value === '' ? undefined : value), z.string().trim().min(32).optional()),
   SESSION_SECRET: z.string().default('dev-session-secret-change-in-production'),
   ENCRYPTION_KEY: z.string().default('dev-encryption-key-change-in-production'),

@@ -1,3 +1,4 @@
+import { Enrollment } from './features/auth/Enrollment.js';
 import { useReminders } from './features/crm/useSales.js';
 import {
   Activity,
@@ -857,7 +858,10 @@ function matchPublicRoute(
 function AppRouter() {
   const publicRoute = matchPublicRoute(window.location.pathname);
   const { loading, session, logout } = useAuth();
-  const checkAccess = !!session && session.user.role.key !== 'owner' && !publicRoute;
+  const [deferred, setDeferred] = useState('');
+  const reminder = session?.signIn && !session.user.totpEnabled ? session.user.id + session.signIn.deadline : '';
+  const enroll = !!reminder && (session?.signIn?.enrollmentRequired || deferred !== reminder);
+  const checkAccess = !enroll && !!session && session.user.role.key !== 'owner' && !publicRoute;
   const access = useQuery({
     queryKey: ['record-access', session?.workspace.id, session?.user.id, session?.user.role.id],
     enabled: checkAccess,
@@ -975,6 +979,12 @@ function AppRouter() {
     );
   }
 
+  if (enroll) return <Enrollment key={reminder} later={() => setDeferred(reminder)} />;
+  const prompt = reminder ? (
+    <button className="btn btn-primary btn-sm" style={{ position: 'fixed', bottom: 62, right: 16, zIndex: 50 }} onClick={() => setDeferred('')}>
+      Set up authenticator
+    </button>
+  ) : null;
   if (checkAccess && access.isError)
     return (
       <div className="page">
@@ -990,11 +1000,15 @@ function AppRouter() {
   if (checkAccess && access.data?.rule)
     return (
       <Suspense fallback={<PageLoader />}>
+        {prompt}
         <CrmWorkspace key={JSON.stringify(access.data.rule)} rule={access.data.rule} />
       </Suspense>
     );
   return session ? (
-    <WorkspaceShell theme={theme} accent={accent} onChangeTheme={setTheme} onChangeAccent={setAccent} onApplyAppearance={applyAppearance} />
+    <>
+      {prompt}
+      <WorkspaceShell theme={theme} accent={accent} onChangeTheme={setTheme} onChangeAccent={setAccent} onApplyAppearance={applyAppearance} />
+    </>
   ) : (
     <AuthScreens theme={effectiveTheme} onToggleTheme={() => setTheme(effectiveTheme === 'light' ? 'dark' : 'light')} />
   );
