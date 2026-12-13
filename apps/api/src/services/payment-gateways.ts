@@ -119,7 +119,15 @@ function flutterwaveRefundStatus(status?: string): GatewayRefundResult['status']
   }
 }
 
+interface AuthorizationCharge {
+  email: string;
+  code: string;
+  reference: string;
+  amountMinor: number;
+  currency: string;
+}
 export interface PaymentGatewayAdapter {
+  chargeAuthorization?(creds: GatewayCredentials, input: AuthorizationCharge): Promise<void>;
   readonly provider: PaymentProvider;
   readonly supportedCurrencies: readonly string[];
   initialize(creds: GatewayCredentials, input: GatewayInitializeInput): Promise<GatewayInitializeResult>;
@@ -160,6 +168,24 @@ export class PaystackGatewayAdapter implements PaymentGatewayAdapter {
   readonly supportedCurrencies = PAYSTACK_SUPPORTED_CURRENCIES;
 
   constructor(private readonly fetchFn: FetchLike = fetch) {}
+
+  async chargeAuthorization(creds: GatewayCredentials, input: AuthorizationCharge) {
+    // Never interpret the submission response as settlement evidence.
+    const response = await this.fetchFn('https://api.paystack.co/transaction/charge_authorization', {
+      method: 'POST',
+      redirect: 'error',
+      headers: { authorization: 'Bearer ' + creds.secretKey, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        authorization_code: input.code,
+        email: input.email,
+        amount: input.amountMinor,
+        currency: input.currency,
+        reference: input.reference,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    await response.body?.cancel();
+  }
 
   private paymentAmounts(received: unknown, fee: unknown, requested: unknown) {
     const amountMinor = Number(received ?? 0);
@@ -300,7 +326,7 @@ export class PaystackGatewayAdapter implements PaymentGatewayAdapter {
 
     let rawPayload: Record<string, unknown>;
     try {
-      rawPayload = JSON.parse(input.rawBody || '{}') as Record<string, unknown>;
+      rawPayload = JSON.parse(input.rawBody || '{}', (key, value) => (key === 'authorization_code' ? undefined : value)) as Record<string, unknown>;
     } catch {
       return {
         valid: false,

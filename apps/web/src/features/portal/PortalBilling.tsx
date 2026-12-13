@@ -1,6 +1,17 @@
-import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { FileText, RefreshCw } from 'lucide-react';
-import { formatMoney, type CreditNoteDto, type PortalInvoicesDto, type PortalSessionPayload } from '@crm-studio/shared';
+import { PortalSubscriptionCard } from './PortalSubscriptions.js';
+import { billingInterval } from '../billing/Subscriptions.js';
+import {
+  type RecurringFrequency,
+  type PortalRenewal,
+  type PortalSubscription,
+  formatMoney,
+  type CreditNoteDto,
+  type PortalInvoicesDto,
+  type PortalSessionPayload,
+} from '@crm-studio/shared';
 import { apiFetch } from '../../lib/api.js';
 import { PortalDocumentLinks } from '../billing/PortalDocumentLinks.js';
 import './portal-billing.css';
@@ -13,6 +24,7 @@ interface Props {
 }
 
 export function PortalBilling({ session, section, openStatement, openCredits }: Props) {
+  const [notice, setNotice] = useState('');
   const perms = session.contact.permissions;
   const { data, error, isFetching, refetch } = useQuery<PortalInvoicesDto | { creditNotes: CreditNoteDto[] }>({
     queryKey: ['portal-billing', session.customer.id, session.contact.id, section, perms],
@@ -24,6 +36,18 @@ export function PortalBilling({ session, section, openStatement, openCredits }: 
     gcTime: 0,
     retry: false,
   });
+  const subscriptions = useQuery({
+    queryKey: ['portal-subscriptions', session.workspace.id, session.customer.id, session.contact.id, perms, !!session.impersonation],
+    queryFn: ({ signal }) => apiFetch<{ subscriptions: PortalSubscription[] }>('/api/v1/portal/subscriptions', { signal }),
+    enabled: section === 'invoices' && perms.invoices,
+    retry: false,
+    gcTime: 0,
+    staleTime: 0,
+  });
+  async function refreshBilling(message?: string) {
+    if (message) setNotice(message);
+    await Promise.all([refetch(), section === 'invoices' && subscriptions.refetch()]);
+  }
   const canSeeStatement = perms.credit_notes && perms.invoices;
   const statement = (currency: string, date?: string) =>
     canSeeStatement && (
@@ -59,7 +83,7 @@ export function PortalBilling({ session, section, openStatement, openCredits }: 
               : 'Review remaining credit, refunds and how credits were applied.'}
           </p>
         </div>
-        <button type="button" className="btn btn-secondary btn-sm" disabled={isFetching} onClick={() => void refetch()}>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={isFetching || subscriptions.isFetching} onClick={() => void refreshBilling()}>
           <RefreshCw size={13} />
           Refresh
         </button>
@@ -106,6 +130,29 @@ export function PortalBilling({ session, section, openStatement, openCredits }: 
               {perms.credit_notes && 'Excess payments appear as credit. Refunds include credit returned to you.'}
             </p>
           )}
+          {notice && <p role="status">{notice}</p>}
+          <h2>Subscriptions</h2>
+          {subscriptions.isError ? (
+            <p role="alert">{subscriptions.error.message} Use Refresh to try again.</p>
+          ) : !subscriptions.data ? (
+            <p role="status">Loading subscriptions…</p>
+          ) : !subscriptions.data.subscriptions.length ? (
+            <p className="muted">No subscriptions yet.</p>
+          ) : (
+            subscriptions.data.subscriptions.map(row => (
+              <PortalSubscriptionCard key={row.scheduleId} row={row} canApprove={perms.approvals && !session.impersonation} refresh={refreshBilling} />
+            ))
+          )}
+          {info.renewals?.map(renewal => (
+            <AutomaticPayment
+              key={renewal.consentId ?? renewal.paymentId}
+              renewal={renewal}
+              refresh={async () => {
+                setNotice(renewal.name + (renewal.consentId ? ' automatic payments stopped.' : ' automatic payments enabled.'));
+                await refetch();
+              }}
+            />
+          ))}
           <h2>Invoices</h2>
           <section className="panel">
             {info.invoices.map(i => (
@@ -215,5 +262,54 @@ export function PortalBilling({ session, section, openStatement, openCredits }: 
         )
       )}
     </div>
+  );
+}
+
+function AutomaticPayment({ renewal, refresh }: { renewal: PortalRenewal; refresh: () => Promise<unknown> }) {
+  const [confirmed, setConfirmed] = useState(false);
+  const { scheduleId, priceId, name, paymentId, consentId, amountMinor, currency, invoiceNumber } = renewal;
+  const save = useMutation({
+    mutationFn: () =>
+      apiFetch('/api/v1/portal/renewals/' + scheduleId, {
+        method: 'POST',
+        body: JSON.stringify(
+          consentId ? { action: 'withdraw', consentId } : { action: 'authorize', priceId, paymentId, amountMinor, currency, confirm: confirmed },
+        ),
+      }),
+    onSuccess: async () => {
+      await refresh();
+    },
+    retry: false,
+  });
+  return (
+    <section className="panel" aria-label={'Automatic payments for ' + name} style={{ padding: 16, overflowWrap: 'anywhere' }}>
+      <strong>{name} · Paystack automatic payments</strong>
+      {consentId ? (
+        <p>Authorized for {formatMoney(amountMinor, currency)} per matching renewal. Stopping future charges cannot cancel a payment already submitted.</p>
+      ) : (
+        <>
+          <p>
+            Pay {formatMoney(amountMinor, currency)} every {billingInterval(renewal.frequency as RecurringFrequency, renewal.intervalCount)} on the invoice due
+            date. After a confirmed failure, we may try again from days 3 and 7 overdue, up to 14 days after the due date. You can stop future payments here or
+            keep paying by invoice.
+          </p>
+          <label>
+            <input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> I authorize recurring charges to my Paystack
+            card used for {invoiceNumber}.
+          </label>
+        </>
+      )}
+      <div style={{ marginTop: 10 }}>
+        <button
+          className="btn btn-secondary btn-sm"
+          type="button"
+          disabled={save.isPending || save.isSuccess || (!consentId && !confirmed)}
+          onClick={() => save.mutate()}
+        >
+          {save.isPending ? 'Saving…' : consentId ? 'Stop automatic payments' : 'Enable automatic payments'}
+        </button>
+      </div>
+      {save.error && <p role="alert">{save.error.message}</p>}
+    </section>
   );
 }

@@ -757,6 +757,15 @@ interface PortalNotice {
 
 // Recheck at delivery (including queue and retry) since preferences and access can change after scheduling.
 export function allowsPortalNotice(contact: NoticeContact, fields: Record<string, unknown>, log: PortalNotice) {
+  if (log.documentType === 'subscription_change') {
+    return (
+      contact.portalEnabled &&
+      contact.emailOptIn &&
+      contact.email.toLowerCase() === log.recipient.toLowerCase() &&
+      normalizePortalPermissions(contact.portalPermissions).invoices &&
+      contactPortalPreferences(fields, contact.id).notifyInvoiceIssued
+    );
+  }
   if (log.eventType === 'portal.magic_link') return contact.portalEnabled && contact.email.toLowerCase() === log.recipient.toLowerCase();
   if (!contact.portalEnabled && !contact.portalPermissions?.revoked && !contact.portalPermissions?.suspended) return true;
   const prefs = contactPortalPreferences(fields, contact.id);

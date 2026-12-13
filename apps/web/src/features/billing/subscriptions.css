@@ -51,3 +51,9 @@ dialog.subscription-change {
 .subscription-change::backdrop {
   background: var(--overlay);
 }
+.subscription-offers {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  margin: 12px 0;
+}

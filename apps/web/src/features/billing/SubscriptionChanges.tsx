@@ -117,7 +117,24 @@ export function SubscriptionChanges({ row, close }: { row: RecurringInvoiceDto; 
       }
     },
   });
-  const busy = preview.isPending || accept.isPending;
+  const offers = useMutation({
+    mutationFn: (data: FormData) =>
+      apiFetch('/api/v1/billing/subscriptions/' + row.id + '/portal', {
+        method: 'PUT',
+        body: JSON.stringify({
+          revision: row.subscriptionState?.revision ?? 0,
+          allowCancel: data.has('allowCancel'),
+          targetPriceIds: data.getAll('price'),
+        }),
+      }),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ['billing', 'recurring'] });
+      toast('Portal options saved');
+      close();
+    },
+    onError: () => void client.invalidateQueries({ queryKey: ['billing'] }),
+  });
+  const busy = preview.isPending || accept.isPending || offers.isPending;
   const pending = row.subscriptionState?.pending;
   const quote = preview.data?.quote;
   return (
@@ -266,6 +283,47 @@ export function SubscriptionChanges({ row, close }: { row: RecurringInvoiceDto; 
         )}
         {(preview.error || accept.error) && <p role="alert">{(preview.error ?? accept.error)?.message}</p>}
         {!canWrite && <p>Invoice write access is required to change this subscription.</p>}
+        {canWrite && !quote && !pending && row.status === 'active' && (!row.endDate || row.nextRunDate <= row.endDate) && (
+          <details key={row.subscriptionState?.revision ?? 0}>
+            <summary>Client portal options</summary>
+            <p>
+              Contacts with invoice and approval access can choose one of these changes at renewal. A new price version needs a new offer. Any accepted change
+              clears the options.
+            </p>
+            <form
+              className="subscription-offers"
+              onSubmit={e => {
+                e.preventDefault();
+                offers.mutate(new FormData(e.currentTarget));
+              }}
+            >
+              <label>
+                <input type="checkbox" name="allowCancel" defaultChecked={row.subscriptionState?.portalOffers?.allowCancel} /> Allow cancellation at renewal
+              </label>
+              {prices.isPending ? (
+                <p role="status">Loading prices…</p>
+              ) : prices.isError ? (
+                <button type="button" className="btn btn-secondary" onClick={() => void prices.refetch()}>
+                  Reload options
+                </button>
+              ) : (
+                [...latest.values()]
+                  .filter(p => p.currency === row.currency && p.amountMinor !== amount)
+                  .map(p => (
+                    <label key={p.id}>
+                      <input type="checkbox" name="price" value={p.id} defaultChecked={row.subscriptionState?.portalOffers?.targetPriceIds.includes(p.id)} />{' '}
+                      {p.name} v{p.version} · {formatMoney(p.amountMinor, p.currency)} / {billingInterval(p.frequency, p.intervalCount)} ·{' '}
+                      {p.renewal === 'single_term' ? 'One term' : 'Repeats'}
+                    </label>
+                  ))
+              )}
+              <button className="btn btn-secondary btn-sm" disabled={busy || !prices.isSuccess}>
+                Save portal options
+              </button>
+              {offers.error && <p role="alert">{offers.error.message}</p>}
+            </form>
+          </details>
+        )}
         {can('credit_notes:read') && (
           <section aria-label="Accepted changes">
             <h3>Accepted changes</h3>
@@ -284,7 +342,10 @@ export function SubscriptionChanges({ row, close }: { row: RecurringInvoiceDto; 
                     {labels[change.input.action]} · {change.effectiveDate} {change.adjustment?.number}
                   </summary>
                   <Calculation quote={change} />
-                  <small>Accepted {new Date(change.acceptedAt).toLocaleString()}</small>
+                  <small>
+                    Accepted {new Date(change.acceptedAt).toLocaleString()}
+                    {change.portalCustomerId && ' · Portal contact ' + change.actorId}
+                  </small>
                 </details>
               ))
             )}

@@ -25,3 +25,15 @@ it('rounds the signed price difference once, including ties and sub-unit credits
   expect(prorateSubscription(10001, 10000, 1, 28)).toBe(0);
   expect(prorateSubscription(0, Number.MAX_SAFE_INTEGER, 29, 29)).toBe(Number.MAX_SAFE_INTEGER);
 });
+
+it('excludes suspended renewals from recurring revenue until the outstanding term is settled', () => {
+  const schedule = {
+    status: 'active' as const,
+    subscriptionPriceId: 'price',
+    firstBillDate: '2028-01-31',
+    maxOccurrences: null,
+    endDate: null,
+    recovery: { invoiceNumber: 'INV-1', dueDate: '2028-02-14', suspended: true },
+  };
+  expect(contributesToMrr(schedule, '2028-02-29')).toBe(false);
+});

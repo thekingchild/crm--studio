@@ -1,3 +1,5 @@
+import { verifyPortalSubscriptions } from './portal-subscriptions.mjs';
+import { renewalGateways, verifyRenewals } from './renewals.mjs';
 import { verifySubscriptions } from './subscriptions.mjs';
 // Exercise the built application with a new in-memory API and synthetic identities per run.
 import assert from 'node:assert/strict';
@@ -48,12 +50,20 @@ bucket.listen(0, '127.0.0.1');
 await once(bucket, 'listening');
 const endpoint = 'http://127.0.0.1:' + bucket.address().port;
 const api = createApp({
+  paymentGateways: renewalGateways(),
   notificationStore,
   automationStore,
   automationService,
   // All synthetic staff and portal journeys share one loopback address.
   rateLimitDefaultPerMin: 1200,
-  env: loadEnv({ NODE_ENV: 'test', BACKUP_S3_ENDPOINT: endpoint, BACKUP_S3_ALLOW_HTTP: 'true', STORAGE_LOCAL_DIR: dir, GOTENBERG_URL: 'http://127.0.0.1:1' }),
+  env: loadEnv({
+    NODE_ENV: 'test',
+    PAYSTACK_RENEWALS: 'true',
+    BACKUP_S3_ENDPOINT: endpoint,
+    BACKUP_S3_ALLOW_HTTP: 'true',
+    STORAGE_LOCAL_DIR: dir,
+    GOTENBERG_URL: 'http://127.0.0.1:1',
+  }),
   pdfRenderer: async () => Buffer.from('%PDF-1.4\n%fixture'),
 });
 api.get('/assets/*', serveStatic({ root: 'apps/web/dist' }));
@@ -1142,6 +1152,10 @@ try {
   assert.equal((await reader.request.get('/api/v1/reports/collections?from=2024-03-01&to=2024-03-03')).status(), 403);
   step = 'subscription preview and activation';
   await verifySubscriptions({ page, context, request, reader });
+  step = 'renewal recovery';
+  await verifyRenewals({ browser, baseURL, request, context, page, password });
+  step = 'portal subscriptions';
+  await verifyPortalSubscriptions({ browser, baseURL, request, context, page, password });
   await reader.close();
   step = 'restricted staff';
   const email = 'staff@example.test';

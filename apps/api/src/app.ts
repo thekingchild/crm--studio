@@ -58,7 +58,7 @@ import { createMemberRoutes } from './routes/members.js';
 import { createInternalMigrationRoutes, createMigrationRoutes, type MigrationQueueDispatcher } from './routes/migrations.js';
 import { createInternalNotificationRoutes, createNotificationRoutes, createNotificationWebhookRoutes } from './routes/notifications.js';
 import { createOpenApiRoutes } from './routes/openapi.js';
-import { createPaymentRoutes, createPaymentWebhookRoutes, createPublicPaymentRoutes } from './routes/payments.js';
+import { renewalWorkerRoutes, createPaymentRoutes, createPaymentWebhookRoutes, createPublicPaymentRoutes } from './routes/payments.js';
 import { createPlatformRoutes } from './routes/platform.js';
 import { createPmRoutes } from './routes/pm.js';
 import { portalDocuments } from './middleware/portal-documents.js';
@@ -451,6 +451,7 @@ export function createApp(deps: AppDependencies) {
     deps.engagementStore ??
     (deps.db ? new DrizzleEngagementStore(deps.db, billingStore, crmStore, pmStore) : new MemoryEngagementStore(billingStore, crmStore, pmStore));
   const notificationStore = deps.notificationStore ?? (deps.db ? new DrizzleNotificationStore(deps.db) : new MemoryNotificationStore());
+  if (billingStore instanceof MemoryBillingStore) billingStore.reminderPolicy = ws => notificationStore.getNotificationPolicy(ws);
   const emailTransports = deps.emailTransports ?? new EmailTransportRegistry();
   const campaignService =
     deps.campaignService ??
@@ -728,6 +729,7 @@ export function createApp(deps: AppDependencies) {
       return ws ? [ws.id] : [];
     }),
   );
+  app.route('/api/v1/auth', renewalWorkerRoutes(paymentService, deps.env, webhookDispatcher));
   app.route('/api/v1/auth', createInternalAccountingRoutes(deps.db, accountingService, deps.env.ENCRYPTION_KEY, crmStore));
   app.route('/api/v1/auth', createInternalLogRetentionRoutes(logRetentionService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalCampaignRoutes(campaignService, deps.env.ENCRYPTION_KEY));

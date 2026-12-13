@@ -30,6 +30,7 @@ const envSchema = z.object({
   BACKUP_S3_ALLOW_HTTP: booleanEnv.optional(),
   S3_PUBLIC_BASE_URL: z.string().optional(),
   MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(200).default(25),
+  PAYSTACK_RENEWALS: booleanEnv.optional(),
   AUTO_MIGRATE: booleanEnv.optional(),
   STAFF_TRUSTED_PROXIES: z.string().optional(),
   AUDIT_SIGNING_KEY: z.preprocess(value => (value === '' ? undefined : value), z.string().trim().min(32).optional()),

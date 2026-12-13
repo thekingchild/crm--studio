@@ -1,4 +1,5 @@
-import { applyDueSubscription } from '@crm-studio/db';
+import { RENEWAL_GRACE_DAYS, OPEN_INVOICE_STATUSES, renewalReminderDue, openTerm } from '@crm-studio/shared';
+import { applyDueSubscription, renewalSuspended, isSubscription } from '@crm-studio/db';
 import { DrizzleFinanceStore, recurringApproval } from '@crm-studio/db';
 import { assertSafeOutboundUrl, requestPublicUrl } from '@crm-studio/shared/node-outbound';
 import { createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
@@ -28,6 +29,7 @@ import {
   lt,
   lte,
   migrationJobs,
+  payments,
   notificationDeliveryLogs,
   recurringInvoices,
   sql,
@@ -416,6 +418,38 @@ async function enqueueNotificationLog(
   return Boolean(log);
 }
 
+// Select only identifiers. The signed API job re-reads consent, contact
+// permissions, gateway state and the ledger immediately before collection.
+export async function renewalCandidates(db: DbClient, today = new Date().toISOString().slice(0, 10)) {
+  const earliest = new Date(Date.parse(today) - RENEWAL_GRACE_DAYS * 86400000).toISOString().slice(0, 10);
+  const due = await db
+    .select({ workspaceId: invoices.workspaceId, invoiceId: invoices.id })
+    .from(invoices)
+    .innerJoin(
+      recurringInvoices,
+      and(
+        eq(recurringInvoices.workspaceId, invoices.workspaceId),
+        eq(recurringInvoices.id, invoices.recurringScheduleId),
+        eq(recurringInvoices.customerId, invoices.customerId),
+      ),
+    )
+    .where(
+      and(
+        inArray(invoices.status, OPEN_INVOICE_STATUSES),
+        lte(invoices.dueDate, today),
+        gte(invoices.dueDate, earliest),
+        eq(recurringInvoices.status, 'active'),
+        sql`${recurringInvoices.renewalConsent} is not null and ${recurringInvoices.renewalConsent}->>'withdrawnAt' is null`,
+      ),
+    );
+  // Continue reconciling even after withdrawal, cancellation or a late manual payment.
+  const pending = await db
+    .select({ workspaceId: payments.workspaceId, invoiceId: payments.invoiceId })
+    .from(payments)
+    .where(and(eq(payments.provider, 'paystack'), eq(payments.status, 'pending'), sql`${payments.metadataJson} ? 'renewalAttempt'`));
+  return [...new Map([...pending, ...due].map(r => [r.invoiceId, r])).values()];
+}
+
 export async function processOverdueInvoicesJob(
   db: DbClient,
   asOfDate?: string,
@@ -445,11 +479,13 @@ export async function processOverdueInvoicesJob(
     const newlyOverdue = row.status !== 'overdue';
 
     // Respect anti-spam reminder cap & minimum spacing between reminders
-    const canSendReminder =
-      policy.overdueInvoiceRemindersEnabled &&
-      (policy.maxRemindersPerInvoice === 0 || row.reminderCount < policy.maxRemindersPerInvoice) &&
-      (!row.lastReminderSentAt ||
-        Math.floor((Date.parse(`${today}T00:00:00Z`) - new Date(row.lastReminderSentAt).getTime()) / 86_400_000) >= policy.minDaysBetweenInvoiceReminders);
+    const subscription = await isSubscription(db, row.workspaceId, row.recurringScheduleId);
+    const canSendReminder = subscription
+      ? renewalReminderDue(daysOverdue, row.reminderCount, row.lastReminderSentAt, today, policy)
+      : policy.overdueInvoiceRemindersEnabled &&
+        (policy.maxRemindersPerInvoice === 0 || row.reminderCount < policy.maxRemindersPerInvoice) &&
+        (!row.lastReminderSentAt ||
+          Math.floor((Date.parse(`${today}T00:00:00Z`) - new Date(row.lastReminderSentAt).getTime()) / 86_400_000) >= policy.minDaysBetweenInvoiceReminders);
 
     if (newlyOverdue) {
       const [changed] = await db
@@ -458,7 +494,7 @@ export async function processOverdueInvoicesJob(
           status: 'overdue',
           pdfVersion: row.pdfVersion + 1,
           pdfCacheKey: null,
-          ...(canSendReminder ? { reminderCount: row.reminderCount + 1, lastReminderSentAt: new Date() } : {}),
+          ...(canSendReminder ? { reminderCount: row.reminderCount + 1, lastReminderSentAt: subscription ? new Date(today + 'T08:00:00Z') : new Date() } : {}),
           updatedAt: new Date(),
         })
         .where(
@@ -481,7 +517,7 @@ export async function processOverdueInvoicesJob(
         .update(invoices)
         .set({
           reminderCount: row.reminderCount + 1,
-          lastReminderSentAt: new Date(),
+          lastReminderSentAt: subscription ? new Date(today + 'T08:00:00Z') : new Date(),
           updatedAt: new Date(),
         })
         .where(
@@ -624,6 +660,7 @@ export async function processRecurringScanJob(
         return null;
       const rec = await applyDueSubscription(tx, locked);
       if (rec.status !== 'active') return { stopped: rec.status } as const;
+      if (await renewalSuspended(tx, rec, today)) return null;
       const recipient = await resolveCustomerRecipient(tx, rec.workspaceId, rec.customerId);
       const wsTaxRates = await tx.select().from(taxRates).where(eq(taxRates.workspaceId, rec.workspaceId));
       const taxMap = new Map(wsTaxRates.map(t => [t.id, t]));
@@ -1114,6 +1151,19 @@ export async function processEmailNotificationJob(
 
   let providerMessageId = '';
   try {
+    if (log.eventType === 'invoice.overdue' && log.documentId) {
+      const [current] = await db
+        .select()
+        .from(invoices)
+        .where(and(eq(invoices.workspaceId, data.workspaceId), eq(invoices.id, log.documentId)));
+      if (!current || !openTerm(current) || current.dueDate >= new Date().toISOString().slice(0, 10)) {
+        await db
+          .update(notificationDeliveryLogs)
+          .set({ status: 'skipped', errorMessage: 'Invoice is no longer overdue.', updatedAt: new Date() })
+          .where(sending);
+        return { status: 'skipped' };
+      }
+    }
     const envelope = log.payloadJson ?? {};
     const payload = (
       typeof envelope.emailPayloadEnc === 'string' ? JSON.parse(decryptSecretWorker(envelope.emailPayloadEnc, encryptionKey)) : envelope
@@ -1121,6 +1171,14 @@ export async function processEmailNotificationJob(
     const recipient = cleanStrip(payload.to || log.recipient);
     const ccList = Array.isArray(payload.cc) ? payload.cc.map(cleanStrip).filter(Boolean) : [];
     const bccList = Array.isArray(payload.bcc) ? payload.bcc.map(cleanStrip).filter(Boolean) : [];
+    // Deleting a contact or customer sets the delivery foreign key to null.
+    if (log.documentType === 'subscription_change' && (!log.customerId || !log.contactId)) {
+      await db
+        .update(notificationDeliveryLogs)
+        .set({ status: 'skipped', errorMessage: 'Billing contact no longer available.', updatedAt: new Date() })
+        .where(sending);
+      return { status: 'skipped' };
+    }
     if (log.customerId && log.contactId) {
       const [customer] = await db
         .select({ customFieldsJson: customers.customFieldsJson })
@@ -1596,6 +1654,7 @@ export function startWorkers() {
   };
 
   // Register daily repeatable cron jobs for recurring billing, contract renewals, overdue reminders, hourly backup scheduler & 5-minute IMAP inbox polling
+  void billingQueue.upsertJobScheduler('renewal-collection', { pattern: '15 * * * *' }, { name: 'billing:renewals', data: {} });
   void billingQueue.upsertJobScheduler('daily-recurring-invoices', { pattern: '0 6 * * *' }, { name: 'billing:run-recurring', data: {} });
   void billingQueue.upsertJobScheduler('daily-contract-renewals', { pattern: '0 7 * * *' }, { name: 'contracts:check-renewals', data: {} });
   void billingQueue.upsertJobScheduler('daily-overdue-reminders', { pattern: '0 8 * * *' }, { name: 'billing:check-overdue', data: {} });
@@ -1610,6 +1669,33 @@ export function startWorkers() {
 
   async function handleJob(queueName: string, job: Job): Promise<unknown> {
     console.log(`[crm-studio/worker] Processing ${queueName}:${job.name} (id=${job.id})`);
+
+    if (queueName === QUEUE_NAMES.BILLING && job.name === 'billing:renewals') {
+      const rows = await renewalCandidates(db);
+      for (const row of rows)
+        await billingQueue.add('billing:collect', row, {
+          jobId: 'renewal-' + row.invoiceId + '-' + Math.floor(Date.now() / 3600000),
+          removeOnComplete: 500,
+          removeOnFail: 500,
+        });
+      return { queued: rows.length };
+    }
+
+    if (queueName === QUEUE_NAMES.BILLING && job.name === 'billing:collect') {
+      const ts = String(Date.now());
+      const body = JSON.stringify(job.data);
+      const sig = createHmac('sha256', encryptionKey)
+        .update('renewals:' + ts + ':' + body)
+        .digest('hex');
+      const response = await fetch(internalApiUrl.replace(/\/+$/, '') + '/api/v1/auth/internal/renewals', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-crm-worker-ts': ts, 'x-crm-worker-sig': sig },
+        body,
+        signal: AbortSignal.timeout(55000),
+      });
+      if (!response.ok) throw new Error('Renewal worker returned HTTP ' + response.status);
+      return response.json();
+    }
 
     if (queueName === QUEUE_NAMES.BILLING && job.name === 'billing:check-overdue') {
       const res = await processOverdueInvoicesJob(db, (job.data as { asOfDate?: string } | undefined)?.asOfDate, queueHooks, publicAppUrl);

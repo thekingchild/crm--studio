@@ -1,3 +1,4 @@
+import { RenewalCollection } from './renewal-collection.js';
 import { z } from 'zod';
 import { FinanceConflict, financeCommand } from '@crm-studio/db';
 import { PaymentMutationConflictError, type UpdateStoredPaymentInput } from './payment-repo.js';
@@ -183,6 +184,18 @@ function generatePaymentReference(provider: PaymentProvider, invoiceNumber: stri
 }
 
 export class PaymentService {
+  readonly renewals: RenewalCollection;
+  async recoverRenewal(ws: string, invoiceId: string) {
+    const invoice = await this.billingStore.getInvoice(ws, invoiceId);
+    if (!invoice?.recurringScheduleId) return;
+    const history = await this.repo.listPayments(ws, { invoiceId });
+    const pending = history.find(p => p.metadata.renewalAttempt && p.status === 'pending');
+    if (pending) return this.verifyPublicOnlinePayment(invoice.publicToken, { provider: 'paystack', reference: pending.reference }, this.env.APP_URL);
+    return this.renewals.attempt(ws, invoice, history, reference =>
+      this.verifyPublicOnlinePayment(invoice.publicToken, { provider: 'paystack', reference }, this.env.APP_URL),
+    );
+  }
+
   private readonly storage: StorageService;
   private readonly settlingLocks = new Map<string, Promise<{ payment: PaymentDto; invoice: InvoiceDto; alreadySettled: boolean }>>();
 
@@ -197,6 +210,7 @@ export class PaymentService {
     private readonly runPaymentBatch?: PaymentBatchTransaction,
     private readonly isMappedChannel?: (workspace: string, id: string) => Promise<boolean>,
   ) {
+    this.renewals = new RenewalCollection(billingStore, crmStore, repo, gateways, row => this.toCredentials(row), !!env.PAYSTACK_RENEWALS);
     this.storage = storageService ?? createStorageService(env);
     this.billingStore.setOfflineMethodsProvider((workspaceId, currency) => this.repo.listOfflineMethods(workspaceId, { currency, activeOnly: true }));
   }
@@ -774,6 +788,7 @@ export class PaymentService {
     },
     appUrl: string,
     returnToken = publicToken,
+    portalPayer?: string,
   ): Promise<OnlinePaymentInitResultDto> {
     const found = await this.billingStore.getInvoiceByPublicToken(publicToken);
     if (!found) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
@@ -782,6 +797,11 @@ export class PaymentService {
     if (['draft', 'void', 'cancelled'].includes(invoice.status)) throw new PaymentError(400, 'INVOICE_NOT_PAYABLE', 'This invoice is not open for payment.');
     if (invoice.balanceDueMinor <= 0) throw new PaymentError(400, 'INVOICE_ALREADY_PAID', 'Invoice has no remaining balance due');
 
+    if (
+      invoice.recurringScheduleId &&
+      (await this.repo.listPayments(workspaceId, { invoiceId: invoice.id })).some(p => p.metadata.renewalAttempt && p.status === 'pending')
+    )
+      throw new PaymentError(409, 'COLLECTION_PENDING', 'An automatic payment is being verified. Check its status before paying again.');
     if (!invoice.allowedPaymentMethods.includes(input.provider)) {
       throw new PaymentError(400, 'PAYMENT_METHOD_DISABLED', `${DEFAULT_DISPLAY_NAMES[input.provider]} is disabled for this invoice`);
     }
@@ -840,6 +860,7 @@ export class PaymentService {
       metadata: {
         captureExchangeRateMicros: invoice.exchangeRateMicros,
         mode: gwRow.mode,
+        ...(portalPayer && invoice.recurringScheduleId && input.provider === 'paystack' ? { portalPayer } : {}),
         authorizationUrl: initRes.authorizationUrl,
         ...(initRes.accessCode ? { accessCode: initRes.accessCode } : {}),
       },
@@ -897,6 +918,20 @@ export class PaymentService {
       transactionId: input.transactionId,
     });
 
+    if (payment.metadata.renewalAttempt) {
+      const data = verified.raw?.data as Record<string, unknown> | undefined;
+      if (
+        gwRow.mode !== payment.metadata.mode ||
+        !data?.id ||
+        data.reference !== payment.reference ||
+        data.currency !== payment.currency ||
+        verified.amountMinor !== payment.amountMinor ||
+        (payment.providerTransactionId && verified.providerTransactionId !== payment.providerTransactionId) ||
+        (verified.status === 'pending' && payment.status === 'failed') ||
+        (verified.status === 'failed' && data.status !== 'failed')
+      )
+        throw new PaymentError(409, 'COLLECTION_UNCERTAIN', 'The automatic payment still needs confirmation.');
+    }
     if (verified.reference !== payment.reference) {
       throw new PaymentError(400, 'REFERENCE_MISMATCH', 'Verified transaction reference does not match this payment');
     }

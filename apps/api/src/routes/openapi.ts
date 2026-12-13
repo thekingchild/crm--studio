@@ -1,6 +1,10 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  portalChangeSchema,
+  confirmPortalChangeSchema,
+  portalOffersSchema,
+  renewalConsentSchema,
   subscriptionChangeSchema,
   acceptSubscriptionChangeSchema,
   publishPriceSchema,
@@ -54,6 +58,15 @@ export function buildOpenApiSpec(appUrl: string) {
       '403': { description: 'Insufficient access' },
       '404': { description: 'Unknown subscription or price' },
       '409': { description: 'Conflicting change or stale preview' },
+    },
+  });
+  const portalChangeOperation = (summary: string, schema: z.ZodType) => ({
+    post: {
+      ...changeOperation(summary, schema),
+      tags: ['Engagement & Portal'],
+      security: [{ portalCookie: [] }],
+      description:
+        'Requires invoices and approvals without impersonation. Use an offered target price for an upgrade or downgrade, or omit it for cancellation. Renewal only. Confirm with the same inputs, previewToken, a stable UUID requestId and confirm set to true. Refresh and preview again after a conflict.',
     },
   });
   const auditParams = Object.entries(auditQuerySchema.shape).map(([name, schema]) => ({ name, in: 'query', schema: z.toJSONSchema(schema, { io: 'input' }) }));
@@ -380,6 +393,21 @@ export function buildOpenApiSpec(appUrl: string) {
       '/api/v1/portal/projects/{id}/reviews/{reviewId}/decision': {
         post: reviewOperation('Approve or request changes to the specified version', true, true, reviewDecisionSchema),
       },
+      '/api/v1/portal/subscriptions': portalRead(
+        'List subscription terms and estimated invoices',
+        'Requires invoices. Only approving contacts can see staff-approved options.',
+      ),
+      '/api/v1/portal/subscriptions/{id}/changes/preview': portalChangeOperation('Preview a change at renewal', portalChangeSchema),
+      '/api/v1/portal/subscriptions/{id}/changes/accept': portalChangeOperation('Confirm a change at renewal', confirmPortalChangeSchema),
+      '/api/v1/portal/renewals/{id}': {
+        post: {
+          ...changeOperation('Authorize or withdraw Paystack renewal payments', renewalConsentSchema),
+          tags: ['Engagement & Portal'],
+          security: [{ portalCookie: [] }],
+          description:
+            'Primary portal contact with invoice access. Authorization also requires approvals and an eligible verified payment from portal invoices. Impersonation is denied. Use the schedule ID and exact terms returned by GET /portal/invoices.',
+        },
+      },
       '/api/v1/portal/invoices': portalRead(
         'List invoices and payment history',
         'Requires invoices access. Returns balances per currency, payments and permitted credit allocations. Paid is gross. Pending payments have no effect on outstanding amounts.',
@@ -460,6 +488,13 @@ export function buildOpenApiSpec(appUrl: string) {
       },
       '/api/v1/billing/subscriptions/preview': { post: subscriptionOperation('Review subscription terms', subscriptionSchema) },
       '/api/v1/billing/subscriptions/activate': { post: subscriptionOperation('Activate one invoice schedule', activateSubscriptionSchema) },
+      '/api/v1/billing/subscriptions/{id}/portal': {
+        put: {
+          ...changeOperation('Set portal options for this subscription', portalOffersSchema),
+          description:
+            'Requires invoices:read, invoices:write and customers:read. Send the subscription state revision (initially 0), allowed latest price IDs and whether cancellation is offered. Empty IDs and false withdraw all offers.',
+        },
+      },
       '/api/v1/billing/subscriptions/{id}/changes': { get: changeOperation('List accepted changes') },
       '/api/v1/billing/subscriptions/{id}/changes/preview': { post: changeOperation('Preview a subscription change', subscriptionChangeSchema) },
       '/api/v1/billing/subscriptions/{id}/changes/accept': { post: changeOperation('Accept a reviewed subscription change', acceptSubscriptionChangeSchema) },

@@ -1,3 +1,5 @@
+import { todayIso } from './billing-helpers.js';
+import { openTerm } from '@crm-studio/shared';
 import type { PdfCustomerStatementRenderInput } from '@crm-studio/pdf-templates';
 import {
   COUNTED_WHATSAPP_STATUSES,
@@ -10,6 +12,7 @@ import {
   renderNotificationTemplate,
   resolveEmailLogoUrl,
   WHATSAPP_EVENT_FIELDS,
+  type AcceptedSubscriptionChange,
   type CustomerStatementDto,
   type EmailProviderConfigDto,
   type EmailProviderType,
@@ -1198,6 +1201,12 @@ export class NotificationService {
     return results;
   }
 
+  private async reminderExpired(workspaceId: string, log: NotificationDeliveryLogDto) {
+    if (log.eventType !== 'invoice.overdue' || !log.documentId || log.metadata.test === true) return false;
+    const invoice = await this.deps.billingStore?.getInvoice(workspaceId, log.documentId);
+    return !invoice || !openTerm(invoice) || invoice.dueDate >= todayIso();
+  }
+
   async executeEmailDelivery(
     workspaceId: string,
     logId: string,
@@ -1282,8 +1291,8 @@ export class NotificationService {
             ]
           : [];
 
-      if (log.customerId && log.contactId && this.deps.crmStore) {
-        const detail = await this.deps.crmStore.getCustomer360(workspaceId, log.customerId);
+      if (log.documentType === 'subscription_change' || (log.customerId && log.contactId && this.deps.crmStore)) {
+        const detail = log.customerId && log.contactId ? await this.deps.crmStore?.getCustomer360(workspaceId, log.customerId) : null;
         const recipients = [payload.to, ...(payload.cc ?? []), ...(payload.bcc ?? [])];
         if (!detail || !allowsPortalEmail(detail.contacts, detail.customer.customFields, log, recipients)) {
           const skipped = await this.store.updateDeliveryLog(
@@ -1295,7 +1304,7 @@ export class NotificationService {
           return skipped?.dto ?? claimed.dto;
         }
       }
-      if (transient && !(await transient.authorize())) {
+      if ((await this.reminderExpired(workspaceId, log)) || (transient && !(await transient.authorize()))) {
         const skipped = await this.store.updateDeliveryLog(workspaceId, logId, { status: 'skipped' }, sending);
         return skipped?.dto ?? claimed.dto;
       }
@@ -1386,8 +1395,9 @@ export class NotificationService {
     const matchingContacts = customer?.contacts.filter(contact => normalizeWhatsAppPhone(contact.whatsappPhone) === address) ?? [];
     const contact = matchingContacts.find(row => row.id === log.contactId) ?? matchingContacts[0];
     const consent = log.eventType === 'ticket.created' ? contact?.id === log.contactId && contact?.whatsappVerified : contact?.whatsappConsentAt;
-    const policyReason =
-      !isTest && customer && contact && !allowsPortalNotice(contact, customer.customer.customFields, log)
+    const policyReason = (await this.reminderExpired(workspaceId, log))
+      ? 'Invoice is no longer overdue.'
+      : !isTest && customer && contact && !allowsPortalNotice(contact, customer.customer.customFields, log)
         ? 'Contact access or notification preferences prevent delivery.'
         : !isTest && (!consent || !contact?.whatsappOptIn)
           ? 'This WhatsApp destination has no active, recorded consent for this notification.'
@@ -1728,6 +1738,43 @@ export class NotificationService {
     return { subject: this.renderEmailSubject(template, variables), attachPdf: template?.attachPdf ?? false };
   }
 
+  async notifySubscriptionChange(workspaceId: string, customerId: string, change: AcceptedSubscriptionChange) {
+    const detail = await this.deps.crmStore?.getCustomer360(workspaceId, customerId);
+    if (!detail) return;
+    const { current, target, effectiveDate, nextAmountMinor } = change;
+    const text = target
+      ? current.name +
+        ' changes to ' +
+        target.name +
+        ' v' +
+        target.version +
+        ' on ' +
+        effectiveDate +
+        '. Estimated next invoice on that date is ' +
+        formatMoney(nextAmountMinor, target.currency) +
+        ' ' +
+        target.currency +
+        '.'
+      : current.name + ' will be canceled on ' + effectiveDate + '. No further invoices are scheduled.';
+    const sent = new Set<string>();
+    for (const contact of detail.contacts) {
+      const recipient = contact.email.trim().toLowerCase();
+      const notice = { contactId: contact.id, recipient, eventType: 'custom' as const, documentType: 'subscription_change' };
+      if (!recipient || sent.has(recipient) || !allowsPortalEmail(detail.contacts, detail.customer.customFields, notice, [recipient])) continue;
+      sent.add(recipient);
+      await this.sendTransactionalEmail(workspaceId, {
+        ...notice,
+        customerId,
+        documentId: change.scheduleId,
+        to: recipient,
+        enforcePolicy: true,
+        subject: 'Subscription change confirmed',
+        text,
+        html: '<p>' + escapeHtmlText(text) + '</p>',
+      }).catch(() => console.warn('[portal] Failed to log subscription email', change.requestId, contact.id));
+    }
+  }
+
   async notifyInvoice(
     workspaceId: string,
     invoiceId: string,
@@ -1746,7 +1793,7 @@ export class NotificationService {
   ): Promise<NotificationDeliveryLogDto[]> {
     if (!this.deps.billingStore) return [];
     const invoice = await this.deps.billingStore.getInvoice(workspaceId, invoiceId);
-    if (!invoice) return [];
+    if (!invoice || (opts?.eventType === 'invoice.overdue' && (!openTerm(invoice) || invoice.dueDate >= todayIso()))) return [];
 
     const channels = await this.resolveActiveChannels(workspaceId, opts?.channels);
     if (channels.length === 0) return [];

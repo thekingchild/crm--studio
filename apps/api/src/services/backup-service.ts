@@ -1498,7 +1498,14 @@ export class BackupService {
                 row.settingsJson = merged;
                 for (const id of erasedIds(readPrivacy(merged))) replay.add(id);
               }
-              if (descTable.name === 'recurring_invoices') row.lastGeneratedInvoiceId = null;
+              if (descTable.name === 'recurring_invoices') {
+                row.lastGeneratedInvoiceId = null;
+                // A restored snapshot must never re-enable a withdrawn authorization.
+                row.renewalConsent = null;
+                // A snapshot may predate staff withdrawing a portal offer.
+                const state = row.subscriptionState as import('@crm-studio/shared').SubscriptionState | null;
+                if (state?.portalOffers) row.subscriptionState = { ...state, portalOffers: undefined, revision: state.revision + 1 };
+              }
               return row;
             });
             // Insert in batches of 200 to stay well under PostgreSQL parameter limits

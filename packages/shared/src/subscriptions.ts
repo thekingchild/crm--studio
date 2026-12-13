@@ -56,10 +56,10 @@ export function subscriptionTermDate(firstBillDate: string, frequency: Recurring
 
 // Existing standalone schedules retain their original reporting rules.
 export function contributesToMrr(
-  schedule: Pick<RecurringInvoiceDto, 'status' | 'subscriptionPriceId' | 'firstBillDate' | 'maxOccurrences' | 'endDate'>,
+  schedule: Pick<RecurringInvoiceDto, 'recovery' | 'status' | 'subscriptionPriceId' | 'firstBillDate' | 'maxOccurrences' | 'endDate'>,
   today: string,
 ) {
-  if (schedule.status !== 'active') return false;
+  if (schedule.status !== 'active' || schedule.recovery?.suspended) return false;
   if (!schedule.subscriptionPriceId) return true;
   return schedule.maxOccurrences !== 1 && !!schedule.firstBillDate && schedule.firstBillDate <= today && (!schedule.endDate || schedule.endDate >= today);
 }
@@ -76,7 +76,44 @@ export const acceptSubscriptionChangeSchema = subscriptionChangeSchema.extend({
 });
 export type SubscriptionChange = z.infer<typeof subscriptionChangeSchema>;
 export type AcceptSubscriptionChange = z.infer<typeof acceptSubscriptionChangeSchema>;
+export const portalOffersSchema = z.strictObject({
+  revision: z.number().int().nonnegative(),
+  targetPriceIds: z.array(z.uuid()).max(100),
+  allowCancel: z.boolean(),
+});
+export type PortalOffers = z.infer<typeof portalOffersSchema>;
+
+export const portalChangeSchema = z.strictObject({
+  action: z.enum(['upgrade', 'downgrade', 'cancel']),
+  timing: z.literal('renewal'),
+  targetPriceId: z.uuid().optional(),
+});
+export const confirmPortalChangeSchema = portalChangeSchema.extend({
+  ...acceptSubscriptionChangeSchema.pick({ requestId: true, previewToken: true }).shape,
+  confirm: z.literal(true),
+});
+export type PortalChange = z.infer<typeof portalChangeSchema>;
+export type ConfirmPortalChange = z.infer<typeof confirmPortalChangeSchema>;
+
+export interface PortalSubscription {
+  scheduleId: string;
+  current: PlanPrice;
+  startDate: string;
+  firstBillDate: string;
+  endDate: string | null;
+  status: string;
+  repeats: boolean;
+  pending?: SubscriptionState['pending'];
+  canceledOn?: string;
+  nextBillDate: string | null;
+  nextAmountMinor: number;
+  prices: PlanPrice[];
+  allowCancel: boolean;
+}
+export type PortalChangePreview = Pick<SubscriptionChangePreview, 'current' | 'target' | 'effectiveDate' | 'nextBillDate' | 'nextAmountMinor' | 'previewToken'>;
+
 export interface SubscriptionState {
+  portalOffers?: Omit<PortalOffers, 'revision'>;
   revision: number;
   currentPriceId?: string;
   anchorDate?: string;
@@ -107,6 +144,8 @@ export interface SubscriptionChangePreview {
 export interface AcceptedSubscriptionChange extends SubscriptionChangePreview {
   requestId: string;
   acceptedAt: string;
+  // For portal decisions actorId identifies a contact, never a staff user.
+  portalCustomerId?: string;
   actorId: string;
   adjustment: { kind: 'invoice' | 'credit_note'; id: string; number: string } | null;
 }
@@ -173,4 +212,76 @@ export function dueSubscriptionChange(schedule: Calendar & { nextRunDate: string
   }
   if (pending.action === 'pause') return { status: 'paused', subscriptionState: state };
   return { ...switchSubscriptionPrice(schedule, state, pending.price!, true), subscriptionState: state };
+}
+
+export const RENEWAL_GRACE_DAYS = 14;
+export const COLLECTION_DAYS = [0, 3, 7] as const;
+export const OPEN_INVOICE_STATUSES = ['sent', 'viewed', 'partially_paid', 'overdue'] as const;
+
+type Term = { status: string; balanceDueMinor: number; dueDate: string };
+export function openTerm(invoice: Term) {
+  return invoice.balanceDueMinor > 0 && OPEN_INVOICE_STATUSES.some(status => status === invoice.status);
+}
+export function overdueDays(dueDate: string, today: string) {
+  return (Date.parse(today) - Date.parse(dueDate)) / 86_400_000;
+}
+
+// Derive this from issued invoices so payment, credit and void operations clear a
+// hold immediately without ever resuming a staff pause or undoing a cancellation.
+export function renewalRecovery(terms: (Term & { invoiceNumber: string })[], today: string) {
+  const first = terms.filter(i => openTerm(i) && i.dueDate < today).sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0];
+  if (!first) return undefined;
+  return { invoiceNumber: first.invoiceNumber, dueDate: first.dueDate, suspended: overdueDays(first.dueDate, today) > RENEWAL_GRACE_DAYS };
+}
+
+export function renewalReminderDue(
+  days: number,
+  count: number,
+  last: Date | string | null,
+  today: string,
+  policy: import('./operations.js').NotificationPolicyDto,
+) {
+  return (
+    policy.overdueInvoiceRemindersEnabled &&
+    days > 0 &&
+    days <= RENEWAL_GRACE_DAYS &&
+    (!policy.overdueReminderDaysAfter.length || policy.overdueReminderDaysAfter.includes(days)) &&
+    (!policy.maxRemindersPerInvoice || count < policy.maxRemindersPerInvoice) &&
+    (!last || overdueDays(new Date(last).toISOString().slice(0, 10), today) >= policy.minDaysBetweenInvoiceReminders)
+  );
+}
+
+export interface RenewalConsent {
+  id: string;
+  contactId: string;
+  paymentId: string;
+  priceId: string;
+  amountMinor: number;
+  currency: string;
+  grantedAt: string;
+  withdrawnAt?: string;
+}
+export const renewalConsentSchema = z.discriminatedUnion('action', [
+  z.strictObject({
+    action: z.literal('authorize'),
+    paymentId: z.uuid(),
+    priceId: z.uuid(),
+    amountMinor: z.number().int().positive(),
+    currency: z.string().length(3),
+    confirm: z.literal(true),
+  }),
+  z.strictObject({ action: z.literal('withdraw'), consentId: z.uuid() }),
+]);
+export type RenewalDecision = z.infer<typeof renewalConsentSchema>;
+export interface PortalRenewal {
+  scheduleId: string;
+  name: string;
+  currency: string;
+  amountMinor: number;
+  intervalCount: number;
+  frequency: string;
+  priceId: string;
+  consentId?: string;
+  paymentId?: string;
+  invoiceNumber?: string;
 }

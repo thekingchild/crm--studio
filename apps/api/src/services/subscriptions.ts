@@ -4,6 +4,7 @@ import {
   subscriptionItems,
   subscriptionTermDate,
   type ContractDto,
+  type RenewalConsent,
   type PlanPrice,
   type PublishPrice,
   type RecurringInvoiceDto,
@@ -15,7 +16,16 @@ import { addDaysIso } from './billing-helpers.js';
 import { BillingError } from './billing-store.js';
 import type { EngagementStore } from './engagement-store.js';
 
+export interface RenewalAccount {
+  scheduleId: string;
+  price: PlanPrice;
+  active: boolean;
+  consent: RenewalConsent | null;
+}
 export interface SubscriptionStore extends SubscriptionChangeStore {
+  renewalAccounts(workspaceId: string, customerId: string): Promise<RenewalAccount[]>;
+  saveRenewalConsent(workspaceId: string, customerId: string, scheduleId: string, expected: RenewalConsent | null, next: RenewalConsent): Promise<boolean>;
+
   listPrices(workspaceId: string): Promise<PlanPrice[]>;
   publishPrice(workspaceId: string, actorId: string, input: PublishPrice): Promise<PlanPrice>;
   reviewSubscription(

@@ -1,5 +1,5 @@
 {
-  "include": ["SUB02"],
+  "include": ["SUB04"],
   "defer": {
     "POR05": "Deferred at user request. Revisit when portal booking and feedback are requested.",
     "POR06": "Deferred at user request. Revisit when portal branding or custom domains are requested.",
@@ -15,6 +15,8 @@
     "FIN04": "phase-three-checks.md · Native response imports, published examples and offline checks passed. Run check-settlement.mjs on redacted Paystack and Flutterwave sandbox captures and verify dashboard net and fee fields separately."
   },
   "done": {
+    "SUB04": "phase-five-checks.md · Verified staff offers, restricted access, stale prices, concurrent changes, email delivery with a simulated provider, PostgreSQL 16 restore and desktop and mobile Chrome.",
+    "SUB03": "phase-five-checks.md · Verified recovery holds, payment links, reminder races, late success, duplicate callbacks, bounded retries and withdrawal with simulated Paystack, PostgreSQL 16 restore and desktop and mobile Chrome. Live collection remains off by default.",
     "SUB02": "phase-five-checks.md · Verified proration against invoice and credit totals, zero adjustments, concurrent confirmations, cancellation at renewal, pause, resume, PostgreSQL 16 restore and desktop and mobile Chrome.",
     "SUB01": "phase-five-checks.md · Verified price versions, trial expiry, month-end invoices, explicit contract conversion, concurrent workers and manual scans, PostgreSQL 16 restore and desktop and mobile Chrome.",
     "POR04": "phase-five-checks.md · Verified private file versions, reviewer access, comment visibility, concurrent decisions and replacements, PostgreSQL 16 archive restore and desktop and mobile Chrome.",

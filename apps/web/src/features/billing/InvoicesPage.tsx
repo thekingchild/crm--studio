@@ -37,6 +37,8 @@ import {
   RECURRING_PLACEHOLDER_TOKENS,
   computeDocumentTotals,
   contributesToMrr,
+  openTerm,
+  RENEWAL_GRACE_DAYS,
   computeUpcomingRunDates,
   expandRecurringPlaceholders,
   formatMoney,
@@ -640,8 +642,13 @@ export function InvoicesPage({
   }
 
   function copyLink(type: 'invoice' | 'credit-note', token: string) {
-    void navigator.clipboard.writeText(`${window.location.origin}/p/${type}/${token}`);
-    toast('Public link copied to clipboard');
+    const url = `${window.location.origin}/p/${type}/${token}`;
+    const fallback = () => window.prompt('Copy this public link', url);
+    if (!navigator.clipboard) {
+      fallback();
+      return;
+    }
+    void navigator.clipboard.writeText(url).then(() => toast('Public link copied to clipboard'), fallback);
   }
 
   const invoiceSummary = Object.entries(allInvoicesQuery.data?.summary ?? {});
@@ -676,7 +683,7 @@ export function InvoicesPage({
     }).totalMinor;
   }
 
-  const activeSchedules = schedules.filter(s => s.status === 'active');
+  const activeSchedules = schedules.filter(s => s.status === 'active' && !s.recovery?.suspended);
   const recIn7d = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
   const dueNext7dCount = activeSchedules.filter(s => s.nextRunDate <= recIn7d).length;
   const monthlyFrequency = { weekly: 52 / 12, biweekly: 26 / 12, monthly: 1, quarterly: 1 / 3, yearly: 1 / 12 };
@@ -783,7 +790,7 @@ export function InvoicesPage({
           </div>
           <div className="panel" style={{ padding: 14 }}>
             <div className="faint" style={{ fontSize: 12 }}>
-              Paused / Completed
+              Paused, suspended or completed
             </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{schedules.length - activeSchedules.length}</div>
           </div>
@@ -1244,8 +1251,8 @@ export function InvoicesPage({
                   <div className="col record-summary" style={{ gap: 3 }}>
                     <div className="record-labels">
                       <strong>{sc.title}</strong>
-                      <span className={`badge ${sc.status === 'active' ? 'green' : sc.status === 'paused' ? 'amber' : ''}`}>
-                        {sc.subscriptionState?.canceledOn ? 'canceled' : sc.status}
+                      <span className={`badge ${sc.recovery?.suspended ? 'amber' : sc.status === 'active' ? 'green' : sc.status === 'paused' ? 'amber' : ''}`}>
+                        {sc.recovery?.suspended ? 'suspended' : sc.subscriptionState?.canceledOn ? 'canceled' : sc.status}
                       </span>
                       {sc.subscriptionState?.pending && (
                         <span className="badge amber">
@@ -1257,13 +1264,22 @@ export function InvoicesPage({
                       <span style={{ fontSize: 12.5, fontWeight: 600 }}>{taxesQuery.isSuccess ? formatMoney(perRunTotal, sc.currency) : '—'} / cycle</span>
                     </div>
                     <span className="faint" style={{ fontSize: 12 }}>
+                      {sc.recovery && (
+                        <span style={{ display: 'block', color: 'var(--amber)' }}>
+                          {sc.recovery.invoiceNumber} was due {sc.recovery.dueDate}.{' '}
+                          {sc.recovery.suspended
+                            ? 'Renewals are on hold until overdue balances clear.'
+                            : 'Renewals stop after ' + RENEWAL_GRACE_DAYS + ' days overdue.'}{' '}
+                          Open History for payment links.
+                        </span>
+                      )}
                       {sc.customerName} · {sc.subscriptionPriceId && sc.maxOccurrences === 1 ? 'One term of' : 'Every'}{' '}
                       {billingInterval(sc.frequency, sc.intervalCount)} ·{' '}
                       {sc.status === 'completed' ? (
                         'Complete'
                       ) : (
                         <>
-                          Next run: <strong>{sc.nextRunDate}</strong>
+                          {sc.recovery?.suspended ? 'Next run on hold' : 'Next run'}: <strong>{sc.nextRunDate}</strong>
                         </>
                       )}{' '}
                       · Net {sc.dueDays}d · Generated: {sc.occurrencesGenerated}
@@ -2503,7 +2519,7 @@ export function InvoicesPage({
                   ) : (
                     <section className="panel">
                       {recurringHistoryQuery.data.invoices.map(inv => (
-                        <div key={inv.id} className="mini" style={{ padding: '10px 12px' }}>
+                        <div key={inv.id} className="mini" style={{ padding: '10px 12px', flexWrap: 'wrap' }}>
                           <div className="col grow">
                             <div className="row" style={{ gap: 8 }}>
                               <strong style={{ fontFamily: 'var(--font-mono)' }}>{inv.invoiceNumber}</strong>
@@ -2514,6 +2530,11 @@ export function InvoicesPage({
                             </span>
                           </div>
                           <strong>{formatMoney(inv.totalMinor, inv.currency)}</strong>
+                          {recurringHistoryQuery.data?.schedule.subscriptionPriceId && openTerm(inv) && (
+                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => copyLink('invoice', inv.publicToken)}>
+                              Copy payment link
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"

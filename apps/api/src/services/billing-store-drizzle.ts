@@ -1,4 +1,15 @@
-import { acceptChange, calculateChange, replayChange, subscriptionMissing, type ChangeRequest } from './subscription-changes.js';
+import { renewalHolds, renewalSuspended, isSubscription } from '@crm-studio/db';
+import { renewalReminderDue, type RenewalConsent } from '@crm-studio/shared';
+import type { PortalOffers } from '@crm-studio/shared';
+import {
+  acceptChange,
+  calculateChange,
+  checkPortalOffer,
+  updateOffers,
+  replayChange,
+  subscriptionMissing,
+  type ChangeRequest,
+} from './subscription-changes.js';
 import { applyDueSubscription, subscriptionChanges, writeSubscription } from '@crm-studio/db';
 import { duplicateSubscription, newPrice, reviewTerms, stalePrice, subscriptionSchedule } from './subscriptions.js';
 import { subscriptionDate, type PlanPrice, type PublishPrice, type SubscriptionInput, type SubscriptionActivation } from '@crm-studio/shared';
@@ -1575,13 +1586,33 @@ export class DrizzleBillingStore implements BillingStore {
     return rows.map(r => r.accepted);
   }
 
+  async setPortalOffers(workspaceId: string, scheduleId: string, actorId: string, input: PortalOffers) {
+    await this.db.transaction(async tx => {
+      const [row] = await tx
+        .select()
+        .from(recurringInvoices)
+        .where(and(eq(recurringInvoices.workspaceId, workspaceId), eq(recurringInvoices.id, scheduleId)))
+        .for('update');
+      if (!row?.subscriptionPriceId) subscriptionMissing();
+      const prices = await tx.select().from(subscriptionPrices).where(eq(subscriptionPrices.workspaceId, workspaceId));
+      const subscriptionState = updateOffers(row, input, prices.map(priceDto));
+      await writeSubscription(tx, row, { subscriptionState }, actorId);
+    });
+  }
+
   async changeSubscription(request: ChangeRequest) {
     const { workspaceId, scheduleId, input, actorId } = request;
     return this.db.transaction(async tx => {
       const [row] = await tx
         .select()
         .from(recurringInvoices)
-        .where(and(eq(recurringInvoices.workspaceId, workspaceId), eq(recurringInvoices.id, scheduleId)))
+        .where(
+          and(
+            eq(recurringInvoices.workspaceId, workspaceId),
+            eq(recurringInvoices.id, scheduleId),
+            request.portalCustomerId ? eq(recurringInvoices.customerId, request.portalCustomerId) : undefined,
+          ),
+        )
         .for('update');
       if (!row?.subscriptionPriceId) subscriptionMissing();
       if ('requestId' in input) {
@@ -1597,6 +1628,7 @@ export class DrizzleBillingStore implements BillingStore {
           );
         if (prior) return replayChange(request, prior.accepted);
       }
+      checkPortalOffer(request, row);
       const [current] = await tx
         .select()
         .from(subscriptionPrices)
@@ -1631,19 +1663,59 @@ export class DrizzleBillingStore implements BillingStore {
       if (!('requestId' in input)) return preview;
       const store = new DrizzleBillingStore(tx, this.crmStore, this.pmStore);
       const accepted = await acceptChange(store, request, row, preview, source ?? null);
-      await writeSubscription(tx, row, patch, actorId);
+      await writeSubscription(tx, row, patch, request.portalCustomerId ? undefined : actorId);
       await tx.insert(subscriptionChanges).values({ workspaceId, scheduleId, requestId: input.requestId, accepted });
       return accepted;
     });
   }
 
-  async listRecurringInvoices(workspaceId: string): Promise<RecurringInvoiceDto[]> {
-    const [rows, nameMap] = await Promise.all([
-      this.db.select().from(recurringInvoices).where(eq(recurringInvoices.workspaceId, workspaceId)).orderBy(desc(recurringInvoices.createdAt)),
-      this.getCustomerNameMap(workspaceId),
+  async renewalAccounts(workspaceId: string, customerId: string) {
+    const rows = await this.db
+      .select({ schedule: recurringInvoices, price: subscriptionPrices })
+      .from(recurringInvoices)
+      .innerJoin(
+        subscriptionPrices,
+        and(
+          eq(subscriptionPrices.workspaceId, recurringInvoices.workspaceId),
+          eq(subscriptionPrices.id, sql`coalesce((${recurringInvoices.subscriptionState}->>'currentPriceId')::uuid,${recurringInvoices.subscriptionPriceId})`),
+        ),
+      )
+      .where(and(eq(recurringInvoices.workspaceId, workspaceId), eq(recurringInvoices.customerId, customerId)));
+    return rows.map(({ schedule, price }) => ({
+      scheduleId: schedule.id,
+      price: priceDto(price),
+      active: schedule.status === 'active' && !schedule.subscriptionState?.pending,
+      consent: schedule.renewalConsent,
+    }));
+  }
+  async saveRenewalConsent(workspaceId: string, customerId: string, scheduleId: string, expected: RenewalConsent | null, next: RenewalConsent) {
+    const [row] = await this.db
+      .update(recurringInvoices)
+      .set({ renewalConsent: next, updatedAt: new Date() })
+      .where(
+        and(
+          eq(recurringInvoices.workspaceId, workspaceId),
+          eq(recurringInvoices.customerId, customerId),
+          eq(recurringInvoices.id, scheduleId),
+          expected ? eq(recurringInvoices.renewalConsent, expected) : isNull(recurringInvoices.renewalConsent),
+        ),
+      )
+      .returning({ id: recurringInvoices.id });
+    return !!row;
+  }
+  async listRecurringInvoices(workspaceId: string, customerId?: string): Promise<RecurringInvoiceDto[]> {
+    const [rows, nameMap, holds] = await Promise.all([
+      this.db
+        .select()
+        .from(recurringInvoices)
+        .where(and(eq(recurringInvoices.workspaceId, workspaceId), customerId ? eq(recurringInvoices.customerId, customerId) : undefined))
+        .orderBy(desc(recurringInvoices.createdAt)),
+      customerId ? new Map<string, string>() : this.getCustomerNameMap(workspaceId),
+      renewalHolds(this.db, workspaceId, todayIso(), undefined, customerId),
     ]);
     return rows.map(r => ({
       id: r.id,
+      recovery: r.subscriptionPriceId && r.status === 'active' ? holds.get(r.id) : undefined,
       subscriptionPriceId: r.subscriptionPriceId,
       subscriptionState: r.subscriptionState,
       subscriptionStartDate: r.subscriptionStartDate,
@@ -1918,7 +1990,7 @@ export class DrizzleBillingStore implements BillingStore {
         )
           return null;
         const rec = await applyDueSubscription(tx, locked);
-        if (rec.status !== 'active') return null;
+        if (rec.status !== 'active' || (await renewalSuspended(tx, rec, today))) return null;
         const store = new DrizzleBillingStore(tx, this.crmStore, this.pmStore);
         const issueDate = rec.nextRunDate;
         const dueDate = addDaysIso(issueDate, rec.dueDays);
@@ -2024,13 +2096,31 @@ export class DrizzleBillingStore implements BillingStore {
       }
 
       const policy = await getPolicy(row.workspaceId);
-      if (!policy.overdueInvoiceRemindersEnabled) continue;
-      if (policy.maxRemindersPerInvoice > 0 && row.reminderCount >= policy.maxRemindersPerInvoice) continue;
-      if (row.lastReminderSentAt) {
-        const daysSinceLast = Math.floor((Date.parse(`${today}T00:00:00Z`) - row.lastReminderSentAt.getTime()) / 86_400_000);
-        if (daysSinceLast < policy.minDaysBetweenInvoiceReminders) continue;
+      const subscription = await isSubscription(this.db, row.workspaceId, row.recurringScheduleId);
+      if (subscription) {
+        if (!renewalReminderDue(daysOverdue, row.reminderCount, row.lastReminderSentAt, today, policy)) continue;
+      } else {
+        if (!policy.overdueInvoiceRemindersEnabled) continue;
+        if (policy.maxRemindersPerInvoice > 0 && row.reminderCount >= policy.maxRemindersPerInvoice) continue;
+        if (row.lastReminderSentAt) {
+          const daysSinceLast = Math.floor((Date.parse(`${today}T00:00:00Z`) - row.lastReminderSentAt.getTime()) / 86_400_000);
+          if (daysSinceLast < policy.minDaysBetweenInvoiceReminders) continue;
+        }
       }
-
+      const [claimed] = await this.db
+        .update(invoices)
+        .set({ reminderCount: row.reminderCount + 1, lastReminderSentAt: subscription ? new Date(today + 'T09:00:00Z') : new Date() })
+        .where(
+          and(
+            eq(invoices.workspaceId, row.workspaceId),
+            eq(invoices.id, row.id),
+            eq(invoices.status, 'overdue'),
+            eq(invoices.reminderCount, row.reminderCount),
+            eq(invoices.balanceDueMinor, row.balanceDueMinor),
+          ),
+        )
+        .returning({ id: invoices.id });
+      if (!claimed) continue;
       const [rem] = await this.db
         .insert(billingReminders)
         .values({
@@ -2045,10 +2135,6 @@ export class DrizzleBillingStore implements BillingStore {
         .returning();
 
       if (rem) {
-        await this.db
-          .update(invoices)
-          .set({ reminderCount: row.reminderCount + 1, lastReminderSentAt: new Date() })
-          .where(eq(invoices.id, row.id));
         createdReminders.push({
           id: rem.id,
           invoiceId: rem.invoiceId,

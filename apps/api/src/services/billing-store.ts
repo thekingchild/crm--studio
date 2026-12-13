@@ -279,7 +279,7 @@ export interface BillingStore extends SubscriptionStore {
   voidInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null>;
   duplicateInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null>;
 
-  listRecurringInvoices(workspaceId: string): Promise<RecurringInvoiceDto[]>;
+  listRecurringInvoices(workspaceId: string, customerId?: string): Promise<RecurringInvoiceDto[]>;
   createRecurringInvoice(workspaceId: string, actorId: string, input: CreateRecurringInvoiceInput): Promise<RecurringInvoiceDto>;
   updateRecurringInvoice(
     workspaceId: string,

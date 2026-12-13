@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { documentToken, portalRender } from '../middleware/portal-documents.js';
 import { FinanceConflict } from '@crm-studio/db';
 import { runFinanceCommand, financeError } from '../services/finance-approvals.js';
@@ -21,6 +22,7 @@ import {
   updateOfflinePaymentMethodSchema,
   upsertPaymentGatewaySchema,
   verifyOnlinePaymentSchema,
+  type PortalSessionPayload,
   type InvoiceDto,
   type PaymentDto,
   type PaymentProvider,
@@ -126,7 +128,9 @@ export function createPublicPaymentRoutes(paymentService: PaymentService, pdfSer
   router.post('/invoice/:token/pay/initialize', async c => {
     try {
       const body = initializeOnlinePaymentSchema.parse(await c.req.json());
-      const res = await paymentService.initializePublicOnlinePayment(documentToken(c), body, env.APP_URL, c.req.param('token'));
+      const portal = ((c as Context).get('portalDocument') as { session: PortalSessionPayload } | undefined)?.session;
+      const payer = portal && !portal.impersonation && portal.contact.isPrimary && portal.contact.permissions.approvals ? portal.contact : undefined;
+      const res = await paymentService.initializePublicOnlinePayment(documentToken(c), body, env.APP_URL, c.req.param('token'), payer?.id);
       return c.json(res, 201);
     } catch (err) {
       return handlePaymentError(c, err);
@@ -648,5 +652,29 @@ export function createPaymentRoutes(
     }
   });
 
+  return router;
+}
+
+export function renewalWorkerRoutes(service: PaymentService, env: Env, dispatcher: WebhookDispatcher) {
+  const router = new Hono();
+  router.post('/internal/renewals', async c => {
+    const ts = c.req.header('x-crm-worker-ts') ?? '';
+    const sig = c.req.header('x-crm-worker-sig') ?? '';
+    const body = await c.req.text();
+    const expected = createHmac('sha256', env.ENCRYPTION_KEY)
+      .update('renewals:' + ts + ':' + body)
+      .digest();
+    if (!/^\d{13}$/.test(ts) || Math.abs(Date.now() - Number(ts)) > 60000 || !/^[0-9a-f]{64}$/.test(sig) || !timingSafeEqual(expected, Buffer.from(sig, 'hex')))
+      return c.json({ error: 'Invalid worker credentials' }, 401);
+    const input = z.strictObject({ workspaceId: z.uuid(), invoiceId: z.uuid() }).safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: 'Invalid renewal job' }, 400);
+    try {
+      const res = await service.recoverRenewal(input.data.workspaceId, input.data.invoiceId);
+      if (res?.settledWorkspaceId) await emitOnlineSettlement(dispatcher, res.settledWorkspaceId, res.payment, res.invoice);
+      return c.json({ ok: true });
+    } catch {
+      return c.json({ error: 'Renewal requires reconciliation.' }, 503);
+    }
+  });
   return router;
 }

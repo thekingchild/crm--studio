@@ -1,5 +1,17 @@
+import { renewalRecovery, renewalReminderDue, DEFAULT_NOTIFICATION_POLICY, type RenewalConsent } from '@crm-studio/shared';
+import type { RenewalAccount } from './subscriptions.js';
 import type { AcceptedSubscriptionChange } from '@crm-studio/shared';
-import { acceptChange, calculateChange, changeConflict, replayChange, subscriptionMissing, type ChangeRequest } from './subscription-changes.js';
+import type { PortalOffers } from '@crm-studio/shared';
+import {
+  acceptChange,
+  calculateChange,
+  checkPortalOffer,
+  updateOffers,
+  changeConflict,
+  replayChange,
+  subscriptionMissing,
+  type ChangeRequest,
+} from './subscription-changes.js';
 import type { EngagementStore } from './engagement-store.js';
 import { duplicateSubscription, newPrice, reviewTerms, stalePrice, subscriptionSchedule } from './subscriptions.js';
 import {
@@ -988,9 +1000,20 @@ export class MemoryBillingStore implements BillingStore {
     return this.changes.get(scheduleId) ?? [];
   }
 
+  async setPortalOffers(workspaceId: string, scheduleId: string, actorId: string, input: PortalOffers) {
+    const row = this.recurringList.find(r => r.workspaceId === workspaceId && r.id === scheduleId);
+    if (!row?.subscriptionPriceId) subscriptionMissing();
+    if (this.recurringInFlight.has(scheduleId)) changeConflict('Billing is in progress. Try again.');
+    row.subscriptionState = updateOffers(row, input, this.prices.get(workspaceId) ?? []);
+    row.editedById = actorId;
+    row.updatedAt = new Date().toISOString();
+  }
+
   async changeSubscription(request: ChangeRequest) {
     const { workspaceId, scheduleId, input } = request;
-    const row = this.recurringList.find(r => r.workspaceId === workspaceId && r.id === scheduleId);
+    const row = this.recurringList.find(
+      r => r.workspaceId === workspaceId && r.id === scheduleId && (!request.portalCustomerId || r.customerId === request.portalCustomerId),
+    );
     if (!row?.subscriptionPriceId) subscriptionMissing();
     const history = this.changes.get(scheduleId) ?? [];
     if ('requestId' in input) {
@@ -1000,6 +1023,7 @@ export class MemoryBillingStore implements BillingStore {
       if (inflight) return replayChange(request, await inflight);
     }
     if (this.recurringInFlight.has(scheduleId)) changeConflict('Billing is in progress. Review again after it finishes.');
+    checkPortalOffer(request, row);
     const prices = this.prices.get(workspaceId) ?? [];
     const current = prices.find(p => p.id === (row.subscriptionState?.currentPriceId ?? row.subscriptionPriceId));
     if (!current) subscriptionMissing();
@@ -1013,7 +1037,7 @@ export class MemoryBillingStore implements BillingStore {
     this.changing.set(scheduleId, work);
     try {
       const accepted = await work;
-      Object.assign(row, patch, { editedById: request.actorId, updatedAt: accepted.acceptedAt });
+      Object.assign(row, patch, { ...(request.portalCustomerId ? {} : { editedById: request.actorId }), updatedAt: accepted.acceptedAt });
       this.changes.set(scheduleId, [accepted, ...history]);
       return accepted;
     } finally {
@@ -1022,11 +1046,45 @@ export class MemoryBillingStore implements BillingStore {
     }
   }
 
-  async listRecurringInvoices(workspaceId: string): Promise<RecurringInvoiceDto[]> {
-    const nameMap = await this.resolveCustomerNameMap(workspaceId);
+  private readonly renewalConsents = new Map<string, RenewalConsent>();
+  async renewalAccounts(workspaceId: string, customerId: string) {
+    const result: RenewalAccount[] = [];
+    for (const row of this.recurringList) {
+      if (row.workspaceId !== workspaceId || row.customerId !== customerId || !row.subscriptionPriceId) continue;
+      const price = this.prices.get(workspaceId)?.find(p => p.id === (row.subscriptionState?.currentPriceId ?? row.subscriptionPriceId));
+      if (price)
+        result.push({
+          scheduleId: row.id,
+          price,
+          active: row.status === 'active' && !row.subscriptionState?.pending,
+          consent: this.renewalConsents.get(row.id) ?? null,
+        });
+    }
+    return result;
+  }
+  async saveRenewalConsent(workspaceId: string, customerId: string, scheduleId: string, expected: RenewalConsent | null, next: RenewalConsent) {
+    const row = this.recurringList.find(r => r.workspaceId === workspaceId && r.customerId === customerId && r.id === scheduleId && r.subscriptionPriceId);
+    const old = this.renewalConsents.get(scheduleId);
+    if (!row || old?.id !== expected?.id || old?.withdrawnAt !== expected?.withdrawnAt) return false;
+    this.renewalConsents.set(scheduleId, next);
+    return true;
+  }
+  private recovery(row: Scoped<RecurringInvoiceDto>, today: string) {
+    if (!row.subscriptionPriceId || row.status !== 'active') return undefined;
+    return renewalRecovery(
+      this.invoicesList.filter(i => i.workspaceId === row.workspaceId && i.customerId === row.customerId && i.recurringScheduleId === row.id),
+      today,
+    );
+  }
+  async listRecurringInvoices(workspaceId: string, customerId?: string): Promise<RecurringInvoiceDto[]> {
+    const nameMap = customerId ? new Map<string, string>() : await this.resolveCustomerNameMap(workspaceId);
     return this.recurringList
-      .filter(r => r.workspaceId === workspaceId)
-      .map(({ workspaceId: _w, ...dto }) => ({ ...dto, customerName: nameMap.get(dto.customerId) ?? dto.customerName }));
+      .filter(r => r.workspaceId === workspaceId && (!customerId || r.customerId === customerId))
+      .map(({ workspaceId: _w, ...dto }) => ({
+        ...dto,
+        recovery: this.recovery({ ...dto, workspaceId }, todayIso()),
+        customerName: nameMap.get(dto.customerId) ?? dto.customerName,
+      }));
   }
 
   async createRecurringInvoice(workspaceId: string, _actorId: string, input: CreateRecurringInvoiceInput): Promise<RecurringInvoiceDto> {
@@ -1106,6 +1164,7 @@ export class MemoryBillingStore implements BillingStore {
     const found = this.recurringList.find(r => r.id === scheduleId && r.workspaceId === workspaceId);
     if (!found) return null;
     const { workspaceId: _w, ...schedule } = found;
+    schedule.recovery = this.recovery(found, todayIso());
     const generated = this.invoicesList
       .filter(i => i.workspaceId === workspaceId && i.recurringScheduleId === scheduleId)
       .map(({ workspaceId: _iw, ...dto }) => dto);
@@ -1176,7 +1235,7 @@ export class MemoryBillingStore implements BillingStore {
       try {
         const patch = dueSubscriptionChange(rec);
         if (patch) Object.assign(rec, patch);
-        if (rec.status !== 'active') continue;
+        if (rec.status !== 'active' || this.recovery(rec, today)?.suspended) continue;
         const issueDate = rec.nextRunDate;
         const dueDate = addDaysIso(issueDate, rec.dueDays);
         const freq = rec.frequency as RecurringFrequency;
@@ -1233,6 +1292,7 @@ export class MemoryBillingStore implements BillingStore {
     return { generated };
   }
 
+  reminderPolicy = async (_ws: string) => DEFAULT_NOTIFICATION_POLICY;
   async checkOverdueInvoices(workspaceId?: string, asOfDate?: string): Promise<{ flagged: InvoiceDto[]; reminders: BillingReminderDto[] }> {
     const today = asOfDate || todayIso();
     const flagged: InvoiceDto[] = [];
@@ -1254,6 +1314,10 @@ export class MemoryBillingStore implements BillingStore {
         flagged.push(dto);
       }
 
+      const subscription =
+        inv.recurringScheduleId && this.recurringList.some(r => r.id === inv.recurringScheduleId && r.workspaceId === inv.workspaceId && r.subscriptionPriceId);
+      if (subscription && !renewalReminderDue(daysOverdue, inv.reminderCount, inv.lastReminderSentAt, today, await this.reminderPolicy(inv.workspaceId)))
+        continue;
       const alreadyQueuedToday = this.reminders.some(r => r.invoiceId === inv.id && r.reminderType === 'overdue' && r.scheduledAt.slice(0, 10) === today);
       if (!alreadyQueuedToday) {
         const rem: Scoped<BillingReminderDto> = {
@@ -1270,7 +1334,7 @@ export class MemoryBillingStore implements BillingStore {
         };
         this.reminders.unshift(rem);
         inv.reminderCount += 1;
-        inv.lastReminderSentAt = now;
+        inv.lastReminderSentAt = subscription ? rem.scheduledAt : now;
         const { workspaceId: _w, ...rDto } = rem;
         createdReminders.push(rDto);
       }

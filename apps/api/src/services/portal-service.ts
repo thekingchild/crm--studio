@@ -1,4 +1,7 @@
 import {
+  type PortalChange,
+  type ConfirmPortalChange,
+  type PortalChangePreview,
   contactPortalPreferences,
   assignedPortalPermissions,
   portalAccessPreview,
@@ -24,6 +27,7 @@ import {
   type ProposalDto,
 } from '@crm-studio/shared';
 import { generateOpaqueToken, hashPassword, sha256Hex, verifyPassword } from '../lib/crypto.js';
+import { portalTerms } from './subscription-changes.js';
 import type { BillingStore } from './billing-store.js';
 import type { CrmStore } from './crm-store.js';
 import { EngagementError, type EngagementStore } from './engagement-store.js';
@@ -932,6 +936,40 @@ export class PortalService {
       .map(portalDocument);
   }
 
+  async listSubscriptions(session: PortalSessionPayload) {
+    this.assertPermission(session, 'invoices');
+    const [schedules, prices] = await Promise.all([
+      this.billingStore.listRecurringInvoices(session.workspace.id, session.customer.id),
+      this.billingStore.listPrices(session.workspace.id),
+    ]);
+    return portalTerms(schedules, prices, !session.impersonation && session.contact.permissions.approvals);
+  }
+
+  async changeSubscription(session: PortalSessionPayload, scheduleId: string, input: PortalChange | ConfirmPortalChange): Promise<PortalChangePreview> {
+    this.assertPermission(session, 'invoices');
+    this.assertPermission(session, 'approvals');
+    if (session.impersonation) throw new EngagementError(403, 'IMPERSONATION_ACTION_BLOCKED', 'Subscription changes require the billing contact to sign in.');
+    const result = await this.billingStore.changeSubscription({
+      workspaceId: session.workspace.id,
+      portalCustomerId: session.customer.id,
+      actorId: session.contact.id,
+      scheduleId,
+      input,
+      canCredit: false,
+    });
+    if ('acceptedAt' in result && !('replayed' in result)) {
+      // The billing transaction has committed. Delivery failures must not invite a second decision.
+      await this.notificationService
+        ?.notifySubscriptionChange(session.workspace.id, session.customer.id, result)
+        .catch(() => console.warn('[portal] Subscription confirmation email failed', result.requestId));
+    }
+    const { current, target, effectiveDate, nextBillDate, nextAmountMinor, previewToken } = result;
+    return { current, target, effectiveDate, nextBillDate, nextAmountMinor, previewToken };
+  }
+
+  async decideRenewal(session: PortalSessionPayload, id: string, input: import('@crm-studio/shared').RenewalDecision) {
+    return this.paymentService.renewals.decide(session, id, input);
+  }
   async listInvoicesAndPayments(session: PortalSessionPayload): Promise<PortalInvoicesDto> {
     this.assertPermission(session, 'invoices');
     const [all, credits] = await Promise.all([
@@ -951,7 +989,8 @@ export class PortalService {
           amountMinor: a.amountMinor,
         })),
     );
-    return { invoices, payments, balances: customerBalances(invoices, payments, credits), appliedCredits };
+    const renewals = await this.paymentService.renewals.options(session, invoices);
+    return { invoices, payments, renewals, balances: customerBalances(invoices, payments, credits), appliedCredits };
   }
 
   async listCreditNotes(session: PortalSessionPayload): Promise<CreditNoteDto[]> {

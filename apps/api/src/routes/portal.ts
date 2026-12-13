@@ -3,6 +3,9 @@ import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
 import {
+  portalChangeSchema,
+  confirmPortalChangeSchema,
+  renewalConsentSchema,
   MAX_PORTABLE_BACKUP_FILE_MIB,
   projectReviewSchema,
   reviewDecisionSchema,
@@ -22,6 +25,7 @@ import {
   updateProjectPortalVisibilitySchema,
   type PortalSessionPayload,
 } from '@crm-studio/shared';
+import { BillingError } from '../services/billing-store.js';
 import type { Env } from '../config/env.js';
 import { createRequireAuth, extractSessionToken, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import { extractTrustedClientIp } from '../middleware/security.js';
@@ -551,6 +555,44 @@ export function createPortalRoutes(
       return c.json({ estimates });
     } catch (err) {
       return handlePortalError(c, err);
+    }
+  });
+
+  function subscriptionError(c: Context, err: unknown) {
+    if (err instanceof EngagementError) return handlePortalError(c, err);
+    if (err instanceof BillingError) return c.json({ error: err.message, code: err.code }, err.status as 400 | 403 | 404 | 409);
+    return c.json({ error: 'Subscription service unavailable. Please try again.' }, 503);
+  }
+  authed.get('/subscriptions', async c => {
+    try {
+      return c.json({ subscriptions: await portalService.listSubscriptions(c.get('portal')) });
+    } catch (err) {
+      return subscriptionError(c, err);
+    }
+  });
+  for (const step of ['preview', 'accept'] as const) {
+    authed.post('/subscriptions/:id/changes/' + step, async c => {
+      const schema = step === 'preview' ? portalChangeSchema : confirmPortalChangeSchema;
+      const parsed = schema.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success || !z.uuid().safeParse(c.req.param('id')).success || (parsed.data.action === 'cancel') === !!parsed.data.targetPriceId)
+        return c.json({ error: 'Choose an available change and confirm the reviewed terms.' }, 400);
+      try {
+        return c.json(await portalService.changeSubscription(c.get('portal'), c.req.param('id')!, parsed.data));
+      } catch (err) {
+        return subscriptionError(c, err);
+      }
+    });
+  }
+
+  authed.post('/renewals/:id', async c => {
+    const parsed = renewalConsentSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success || !z.uuid().safeParse(c.req.param('id')).success) return c.json({ error: 'Invalid collection decision.' }, 400);
+    try {
+      await portalService.decideRenewal(c.get('portal'), c.req.param('id'), parsed.data);
+      return c.json({ ok: true });
+    } catch (err) {
+      if (err instanceof EngagementError) return handlePortalError(c, err);
+      return c.json({ error: 'Unable to save automatic payment settings. Refresh invoices and try again.' }, 503);
     }
   });
 

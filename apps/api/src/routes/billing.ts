@@ -1,5 +1,6 @@
 import type { EngagementStore } from '../services/engagement-store.js';
 import {
+  portalOffersSchema,
   subscriptionChangeSchema,
   acceptSubscriptionChangeSchema,
   publishPriceSchema,
@@ -1055,6 +1056,23 @@ export function createBillingRoutes(
       },
     );
   }
+
+  router.put(
+    '/billing/subscriptions/:id/portal',
+    requirePermission('invoices:read'),
+    requirePermission('invoices:write'),
+    requirePermission('customers:read'),
+    async c => {
+      try {
+        const { workspace, user } = c.get('auth');
+        const input = portalOffersSchema.parse(await c.req.json().catch(() => null));
+        await billingStore.setPortalOffers(workspace.id, z.uuid().parse(c.req.param('id')), user.id, input);
+        return c.json({ ok: true });
+      } catch (err) {
+        return handleBillingError(c, err);
+      }
+    },
+  );
 
   const changes = '/billing/subscriptions/:id/changes';
   router.get(changes, requirePermission('invoices:read'), requirePermission('credit_notes:read'), requirePermission('customers:read'), async c => {

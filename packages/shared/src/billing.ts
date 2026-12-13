@@ -392,6 +392,7 @@ export const updateRecurringInvoiceSchema = partialSchema(createRecurringInvoice
 });
 
 export interface RecurringInvoiceDto {
+  recovery?: ReturnType<typeof import('./subscriptions.js').renewalRecovery>;
   subscriptionState?: import('./subscriptions.js').SubscriptionState | null;
   subscriptionPriceId?: string | null;
   subscriptionStartDate?: string | null;
@@ -851,6 +852,7 @@ export interface BulkActionResultDto {
 }
 
 export interface PortalInvoicesDto {
+  renewals?: import('./subscriptions.js').PortalRenewal[];
   invoices: InvoiceDto[];
   payments: import('./payments.js').CustomerPaymentDto[];
   balances: PortalBillingBalance[];

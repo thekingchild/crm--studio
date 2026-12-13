@@ -150,6 +150,7 @@ export const recurringInvoices = pgTable(
       .references(() => customers.id, { onDelete: 'cascade' }),
     projectId: uuid('project_id').references(() => projects.id, { onDelete: 'set null' }),
     // A subscription shares its schedule's identity. Standalone schedules leave these null.
+    renewalConsent: jsonb('renewal_consent').$type<import('@crm-studio/shared').RenewalConsent>(),
     subscriptionState: jsonb('subscription_state').$type<SubscriptionState>(),
     subscriptionPriceId: uuid('subscription_price_id').references(() => subscriptionPrices.id),
     subscriptionStartDate: date('subscription_start_date'),

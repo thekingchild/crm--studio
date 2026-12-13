@@ -7,6 +7,8 @@ import {
   type AcceptSubscriptionChange,
   type InvoiceDto,
   type PlanPrice,
+  type PortalOffers,
+  type PortalSubscription,
   type RecurringInvoiceDto,
   type SubscriptionChange,
   type SubscriptionChangePreview,
@@ -20,9 +22,11 @@ export interface ChangeRequest {
   scheduleId: string;
   actorId: string;
   canCredit: boolean;
+  portalCustomerId?: string;
   input: SubscriptionChange | AcceptSubscriptionChange;
 }
 export interface SubscriptionChangeStore {
+  setPortalOffers(workspaceId: string, scheduleId: string, actorId: string, input: PortalOffers): Promise<void>;
   changeSubscription(request: ChangeRequest): Promise<SubscriptionChangePreview | AcceptedSubscriptionChange>;
   subscriptionHistory(workspaceId: string, scheduleId: string): Promise<AcceptedSubscriptionChange[]>;
 }
@@ -41,6 +45,7 @@ export function replayChange(request: ChangeRequest, prior: AcceptedSubscription
     !('previewToken' in input) ||
     prior.requestId !== input.requestId ||
     prior.actorId !== request.actorId ||
+    prior.portalCustomerId !== request.portalCustomerId ||
     prior.previewToken !== input.previewToken ||
     prior.input.action !== input.action ||
     prior.input.timing !== input.timing ||
@@ -49,7 +54,7 @@ export function replayChange(request: ChangeRequest, prior: AcceptedSubscription
   )
     changeConflict('This request ID has already been used for a different change.');
   requireCredit(request, prior.creditMinor);
-  return prior;
+  return request.portalCustomerId ? { ...prior, replayed: true } : prior;
 }
 
 type Source = Pick<
@@ -73,6 +78,83 @@ type Schedule = Pick<
   | 'currency'
 > & { status: string; frequency: string };
 
+function hasRenewal(row: Schedule) {
+  return (
+    row.status === 'active' &&
+    (!row.endDate || row.nextRunDate <= row.endDate) &&
+    (row.maxOccurrences === null || row.occurrencesGenerated < row.maxOccurrences)
+  );
+}
+
+function latestPrices(prices: PlanPrice[]) {
+  const latest = new Map<string, PlanPrice>();
+  for (const price of prices) if (price.version > (latest.get(price.name)?.version ?? 0)) latest.set(price.name, price);
+  return [...latest.values()];
+}
+
+export function updateOffers(row: Schedule, input: PortalOffers, prices: PlanPrice[]): SubscriptionState {
+  const { revision, allowCancel, targetPriceIds } = input;
+  if ((row.subscriptionState?.revision ?? 0) !== revision || !hasRenewal(row) || row.subscriptionState?.pending)
+    changeConflict('Subscription changed. Reopen the subscription and review the options.');
+  const current = prices.find(p => p.id === (row.subscriptionState?.currentPriceId ?? row.subscriptionPriceId));
+  const available = new Set(
+    latestPrices(prices)
+      .filter(p => p.currency === row.currency && p.amountMinor !== current?.amountMinor)
+      .map(p => p.id),
+  );
+  if (!current || targetPriceIds.some(id => !available.has(id))) changeConflict('Choose current prices in the subscription currency.');
+  return { ...row.subscriptionState, revision: revision + 1, portalOffers: { allowCancel, targetPriceIds: [...new Set(targetPriceIds)] } };
+}
+
+// Validate the allowlist before looking up a requested price, including guessed staff-only IDs.
+export function checkPortalOffer(request: ChangeRequest, row: Schedule) {
+  if (!request.portalCustomerId) return;
+  const { action, timing, targetPriceId } = request.input;
+  const offers = row.subscriptionState?.portalOffers;
+  const allowed =
+    action === 'cancel'
+      ? !targetPriceId && offers?.allowCancel
+      : (action === 'upgrade' || action === 'downgrade') && targetPriceId && offers?.targetPriceIds.includes(targetPriceId);
+  if (!hasRenewal(row) || row.subscriptionState?.pending || !allowed || timing !== 'renewal') {
+    if ('previewToken' in request.input) changeConflict('Options changed. Review the subscription again.');
+    throw new BillingError(403, 'PORTAL_CHANGE_DENIED', 'This option is unavailable. Contact billing for help.');
+  }
+}
+
+export function portalTerms(rows: RecurringInvoiceDto[], prices: PlanPrice[], canApprove: boolean): PortalSubscription[] {
+  const byId = new Map(prices.map(p => [p.id, p]));
+  const latest = latestPrices(prices);
+  const today = todayIso();
+  return rows.flatMap(row => {
+    if (!row.subscriptionPriceId || !row.subscriptionStartDate || !row.firstBillDate) return [];
+    const state = row.subscriptionState;
+    const current = byId.get(state?.currentPriceId ?? row.subscriptionPriceId);
+    if (!current) return [];
+    const pending = state?.pending;
+    const due = hasRenewal(row) && pending?.action !== 'pause' && pending?.action !== 'cancel';
+    const offers = canApprove && hasRenewal(row) && row.nextRunDate >= today && !pending ? state?.portalOffers : undefined;
+    return [
+      {
+        scheduleId: row.id,
+        current,
+        startDate: row.subscriptionStartDate,
+        firstBillDate: row.firstBillDate,
+        endDate: row.endDate,
+        status: state?.canceledOn ? 'canceled' : row.recovery?.suspended ? 'suspended' : row.status,
+        repeats: row.maxOccurrences === null,
+        pending,
+        canceledOn: state?.canceledOn,
+        nextBillDate: due ? row.nextRunDate : null,
+        nextAmountMinor: due ? (pending?.price ?? current).amountMinor : 0,
+        allowCancel: !!offers?.allowCancel,
+        prices: offers
+          ? latest.filter(p => offers.targetPriceIds.includes(p.id) && p.currency === current.currency && p.amountMinor !== current.amountMinor)
+          : [],
+      },
+    ];
+  });
+}
+
 export function calculateChange(request: ChangeRequest, row: Schedule, current: PlanPrice, target: PlanPrice | null, source: Source | null) {
   const today = todayIso();
   const { action, timing, targetPriceId, renewal } = request.input;
@@ -80,6 +162,8 @@ export function calculateChange(request: ChangeRequest, row: Schedule, current: 
   const later = timing === 'renewal';
   const count = row.occurrencesGenerated;
   const state: SubscriptionState = { ...row.subscriptionState, revision: (row.subscriptionState?.revision ?? 0) + 1 };
+  // A grant applies to these terms only. Staff must review it again after a change.
+  delete state.portalOffers;
   const patch: Partial<RecurringInvoiceDto> = { subscriptionState: state };
   const pending = state.pending;
   if (!row.subscriptionPriceId || !row.firstBillDate) subscriptionMissing();
@@ -181,6 +265,7 @@ export function calculateChange(request: ChangeRequest, row: Schedule, current: 
       JSON.stringify([
         request.workspaceId,
         request.actorId,
+        ...(request.portalCustomerId ? ['portal', request.portalCustomerId] : []),
         row.customerId,
         state.revision,
         row.status,
@@ -228,5 +313,12 @@ export async function acceptChange(
       adjustment = { kind: 'invoice', id: invoice.id, number: invoice.invoiceNumber };
     }
   }
-  return { ...preview, requestId: input.requestId, acceptedAt: new Date().toISOString(), actorId, adjustment };
+  return {
+    ...preview,
+    ...(request.portalCustomerId ? { portalCustomerId: request.portalCustomerId } : {}),
+    requestId: input.requestId,
+    acceptedAt: new Date().toISOString(),
+    actorId,
+    adjustment,
+  };
 }
