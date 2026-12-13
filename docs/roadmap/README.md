@@ -16,7 +16,7 @@ Use this backlog to give a coding agent a bounded assignment. The six phases gro
 
 ### Staff dashboard before MOB01
 
-The [dashboard plan](06-productivity.md#staff-dashboard-enhancements) follows UX04. The [DASH01 checks](phase-six-checks.md#dash01--staff-home-priorities) cover Home priorities, source links and role changes. The [DASH02 checks](phase-six-checks.md#dash02--today) cover personal and team alerts, overdue balances and access to review queues. Continue with DASH03. The planner requires both final checks, DASH11 and DASH12, before MOB01 becomes ready. Selecting MOB01 alone also resolves the twelve dashboard tasks.
+The [dashboard plan](06-productivity.md#staff-dashboard-enhancements) follows UX04. The [DASH01 checks](phase-six-checks.md#dash01--staff-home-priorities) cover Home priorities, source links and role changes. The [DASH02 checks](phase-six-checks.md#dash02--today) cover personal and team alerts, overdue balances and access to review queues. The [dashboard exit checks](phase-six-checks.md#dashboard-exit) cover DASH03–DASH12, including the overdue invoice journey in English and French. MOB01 is next. Selecting MOB01 alone also resolves the twelve dashboard tasks.
 
 | Batch | Tasks         | Outcome                                                                              |
 | ----- | ------------- | ------------------------------------------------------------------------------------ |

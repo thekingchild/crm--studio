@@ -1,17 +1,25 @@
+import { dashboardGreeting, dashboardMonth, dashboardRole } from './dashboard-localization.js';
+import { Workload } from './Workload.js';
+import { Goals } from './Goals.js';
+import { dashboardBookmark, rememberDashboard, useDashboardReturn } from './dashboard-return.js';
+import { DashboardChart } from './DashboardCharts.js';
+import { buildWorkspacePath } from '../../lib/router.js';
 import { useLocale } from '../../components/Localization.js';
 import { TodayPanel } from './TodayPanel.js';
+import { FollowUps } from './FollowUps.js';
 import { KeyFigures } from './KeyFigures.js';
 import { QueryState, accessReason } from '../../components/InteractionState.js';
-import { LayoutEditor, layoutPath, widgetNames, rangeOptions } from './LayoutEditor.js';
+import { LayoutEditor, type LayoutDraft, layoutPath, widgetNames, rangeOptions } from './LayoutEditor.js';
 import './dashboard.css';
 import { useQuery } from '@tanstack/react-query';
-import { BarChart3, Clock, FileText, LifeBuoy, Plus, Receipt, SlidersHorizontal, TrendingUp, Users } from 'lucide-react';
-import { Fragment, useState } from 'react';
+import { Clock, FileText, LifeBuoy, Receipt, Users } from 'lucide-react';
+import { Fragment, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
-  formatMoney,
+  TASK_PRIORITY_META,
   collectionMeasures,
-  displayMeasure,
   dashboardDateSchema,
+  widgetLabels,
+  type BuiltInWidget,
   type DashboardWidget,
   type DashboardLayouts,
   type DashboardReport,
@@ -23,20 +31,12 @@ import {
   type TaskStatus,
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
-import { InteractiveDonutChart, InteractiveGroupedBarChart, InteractivePipelineFunnel } from '../../components/Charts.js';
-import { DatePicker } from '../../components/DatePicker.js';
-import { Avatar, DueBadge, formatRelativeTime, PriorityIcon, ProgressBar, ProjectIcon, ProjectStatusBadge, StatusIcon, useToast } from '../../components/ui.js';
+import { DashboardControls, prioritizeDeadlines } from './DashboardControls.js';
+import { Avatar, DueBadge, PriorityIcon, ProgressBar, ProjectIcon, ProjectStatusBadge, StatusIcon, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
 import type { ActiveModal } from '../pm/Modals.js';
 import { usePmMutations } from '../pm/useWorkspace.js';
-
-function getTimeGreeting(): string {
-  const hr = new Date().getHours();
-  if (hr < 12) return 'Good morning';
-  if (hr < 17) return 'Good afternoon';
-  return 'Good evening';
-}
 
 interface DashboardProps {
   data: WorkspaceBootstrapPayload;
@@ -49,10 +49,19 @@ function queryDates(dates: DashboardDate) {
 }
 const fresh = { retry: false, gcTime: 0, staleTime: 0, refetchOnWindowFocus: 'always' as const };
 
+function narrowScreen() {
+  return window.matchMedia('(max-width: 760px)');
+}
+function subscribeWidth(notify: () => void) {
+  const screen = narrowScreen();
+  screen.addEventListener('change', notify);
+  return () => screen.removeEventListener('change', notify);
+}
+
 export function StaffDashboardPage(props: DashboardProps) {
   const { session } = useAuth();
   const { data, onNavigate, onOpenModal } = props;
-  const { plural } = useLocale();
+  const { plural, day, t, date } = useLocale();
   const { updateTask } = usePmMutations();
   const { toast } = useToast();
   const layouts = useQuery({
@@ -61,46 +70,71 @@ export function StaffDashboardPage(props: DashboardProps) {
     queryFn: ({ signal }) => apiFetch<DashboardLayouts>(layoutPath, { signal }),
     refetchInterval: 30000,
   });
-  const [draft, setDraft] = useState<{ version: string | null; widgets: DashboardWidget[] } | null>(null);
+  const narrow = useSyncExternalStore(
+    subscribeWidth,
+    () => narrowScreen().matches,
+    () => false,
+  );
+  const [draft, setDraft] = useState<LayoutDraft | null>(null);
   const [switching, setSwitching] = useState(false);
-  const [range, setRange] = useState<DashboardRangeKey>('90d');
-  const [customFrom, setCustomFrom] = useState(() => new Date(Date.now() - 29 * 86_400_000).toISOString().slice(0, 10));
-  const [customTo, setCustomTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const owner = session?.workspace.id + ':' + session?.user.id;
+  const [previous] = useState(() => dashboardBookmark(owner));
+  const home = useDashboardReturn(previous, layouts.isSuccess);
+  const [selection, setSelection] = useState<{ range: DashboardRangeKey; customFrom: string; customTo: string } | undefined>(previous);
 
   if (!session || layouts.isPending)
     return (
       <div className="page" role="status">
-        Loading dashboard…
+        {t('Loading dashboard…')}
       </div>
     );
-  if (layouts.isError && accessReason(layouts.error))
+  const denied = accessReason(layouts.error);
+  if (layouts.isError && denied)
     return (
       <div className="page" role="alert">
-        Dashboard access is restricted. {accessReason(layouts.error)}
+        {t('Dashboard access is restricted.')} {t(denied)}
       </div>
     );
   if (layouts.isError)
     return (
       <div className="page" role="alert">
-        Dashboard unavailable.{' '}
+        {t('Dashboard unavailable.')}{' '}
         <button className="btn btn-secondary" onClick={() => void layouts.refetch()}>
-          Retry
+          {t('Retry')}
         </button>
       </div>
     );
   const library = layouts.data;
   const active = library.layouts.find(l => l.id === library.activeId);
   const available = widgetNames(library);
-  const widgets = (draft?.widgets ?? active?.widgets ?? library.template).filter(w => available.has(w.id));
+  const wideWidgets = active?.widgets ?? library.template;
+  const displayed = draft ? (draft.editingNarrow ? draft.narrow : draft.widgets) : narrow ? active?.narrow : undefined;
+  const selectedWidgets = (displayed ?? wideWidgets).filter(w => available.has(w.id));
+  const widgets = narrow && !active && !draft && library.publishedTemplate === false ? prioritizeDeadlines(selectedWidgets) : selectedWidgets;
   // Only introduce a group heading when detail widgets follow the priority widgets.
   // A personal or published layout can interleave the two groups in any order.
   const priority = (widget: DashboardWidget) => widget.id === 'attention' || widget.id === 'metrics';
   const detailStart = widgets.findIndex(widget => !priority(widget));
   const grouped = detailStart > 0 && widgets[detailStart - 1]?.width === 'full' && !widgets.slice(detailStart).some(priority);
   const can = (permission: string) => library.role.permissions.includes(permission);
+  const saved = active?.dates;
+  const selected = draft?.dates;
+  const preset = selected?.range ?? selection?.range ?? saved?.range;
+  const range = !preset || preset === 'global' ? '90d' : preset;
+  const custom = selected?.range === 'custom' ? selected : undefined;
+  const customFrom =
+    custom?.from ??
+    selection?.customFrom ??
+    (saved?.range === 'custom' ? saved.from : new Date(Date.parse(day()) - 29 * 86_400_000).toISOString().slice(0, 10));
+  const customTo = custom?.to ?? selection?.customTo ?? (saved?.range === 'custom' ? saved.to : day());
   const global: DashboardDate = range === 'custom' ? { range, from: customFrom, to: customTo } : { range };
+  function setRange(next: DashboardRangeKey, from = customFrom, to = customTo) {
+    if (draft) setDraft({ ...draft, dates: next === 'custom' ? { range: next, from, to } : { range: next } });
+    else setSelection({ range: next, customFrom: from, customTo: to });
+  }
   const reload = async () => {
     await layouts.refetch();
+    setSelection(undefined);
   };
   async function select(id: string) {
     setSwitching(true);
@@ -109,147 +143,90 @@ export function StaffDashboardPage(props: DashboardProps) {
       await reload();
       setDraft(null);
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not switch layout');
+      toast(t(accessReason(err) ?? 'Could not switch layout'));
       await reload();
     } finally {
       setSwitching(false);
     }
   }
   return (
-    <div className="page wide staff-dashboard">
+    <div className="page wide staff-dashboard" ref={home} onClickCapture={event => rememberDashboard(event, owner, { range, customFrom, customTo })}>
       {/* Header & Permission-Gated Quick Actions */}
       <div className="ph" style={{ alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
         <div>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <h1 style={{ margin: 0 }}>
-              {getTimeGreeting()}, {session?.user.name.split(' ')[0]}
+            <h1 tabIndex={-1} style={{ margin: 0 }}>
+              {t(dashboardGreeting(session.user.timezone || data.workspace.timezone))}, {session?.user.name.split(' ')[0]}
             </h1>
-            <span className="badge">{library.role.name}</span>
+            <span className="badge">{dashboardRole(t, library.role)}</span>
           </div>
           <p style={{ marginTop: 4 }}>
             {data.workspace.name}
             {can('tasks:read') &&
               ' · ' +
                 plural(
-                  data.tasks.filter(t => !t.isArchived && t.assigneeId === session.user.id && t.status !== 'done').length,
+                  data.tasks.filter(t => !t.isArchived && !t.inactiveProject && t.assigneeId === session.user.id && t.status !== 'done').length,
                   '{count} open task assigned to you',
                   '{count} open tasks assigned to you',
                 )}
-            {can('projects:read') && ' · ' + plural(data.projects.filter(p => !p.isArchived).length, '{count} active project', '{count} active projects')}
+            {can('projects:read') &&
+              ' · ' + plural(data.projects.filter(p => !p.isArchived && p.status !== 'complete').length, '{count} active project', '{count} active projects')}
           </p>
         </div>
 
-        <div className="acts" style={{ flexWrap: 'wrap' }}>
-          <div className="seg" role="group" aria-label="Dashboard date range">
-            {(
-              [
-                ['7d', '7D'],
-                ['30d', '30D'],
-                ['90d', '90D'],
-                ['mtd', 'MTD'],
-                ['ytd', 'YTD'],
-                ['12m', '12M'],
-                ['all', 'All'],
-                ['custom', 'Custom'],
-              ] as const
-            ).map(([k, lbl]) => (
-              <button key={k} type="button" className={range === k ? 'on' : ''} onClick={() => setRange(k)}>
-                {lbl}
-              </button>
-            ))}
-          </div>
-
-          {range === 'custom' && (
-            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-              <div style={{ width: 145 }}>
-                <DatePicker aria-label="Dashboard start date" value={customFrom} onChange={setCustomFrom} max={customTo} presets="range" />
-              </div>
-              <span className="faint" style={{ fontSize: 12 }}>
-                →
-              </span>
-              <div style={{ width: 145 }}>
-                <DatePicker aria-label="Dashboard end date" value={customTo} onChange={setCustomTo} min={customFrom} presets="range" />
-              </div>
-            </div>
-          )}
-
-          <select
-            className="input dashboard-choice"
-            aria-label="Dashboard layout"
-            disabled={switching || !!draft}
-            value={library.activeId ?? ''}
-            onChange={e => void select(e.target.value)}
-          >
-            <option value="">Role default</option>
-            {library.layouts.map(layout => (
-              <option key={layout.id} value={layout.id}>
-                {layout.name}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            aria-expanded={!!draft}
-            onClick={() => setDraft(draft ? null : { widgets, version: library.version })}
-          >
-            <SlidersHorizontal size={13} /> {draft ? 'Close editor' : 'Customize'}
-          </button>
-          {can('invoices:write') && (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => onNavigate('invoices')}>
-              <Receipt size={13} /> Invoices
-            </button>
-          )}
-          {can('leads:write') && (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => onNavigate('leads')}>
-              <TrendingUp size={13} /> Pipeline
-            </button>
-          )}
-          {can('projects:write') && (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => onOpenModal({ type: 'newProject' })}>
-              <Plus size={13} /> Project
-            </button>
-          )}
-          {can('tasks:write') && (
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => onOpenModal({ type: 'newTask' })}>
-              <Plus size={13} /> New task
-            </button>
-          )}
-        </div>
+        <DashboardControls
+          key={narrow ? 'narrow' : 'wide'}
+          narrow={narrow}
+          library={library}
+          editing={!!draft}
+          switching={switching}
+          select={select}
+          toggleEditor={() =>
+            setDraft(
+              draft
+                ? null
+                : { widgets: wideWidgets, narrow: active?.narrow, editingNarrow: narrow && !!active?.narrow, version: library.version, dates: global },
+            )
+          }
+          range={range}
+          customFrom={customFrom}
+          customTo={customTo}
+          setRange={setRange}
+          onNavigate={onNavigate}
+          onOpenModal={onOpenModal}
+        />
       </div>
 
-      {!available.has('metrics') && <p className="dashboard-restricted">Key figures are restricted for this role.</p>}
+      {!available.has('metrics') && <p className="dashboard-restricted">{t('Key figures are restricted for this role.')}</p>}
       {draft &&
         (draft.version !== library.version ? (
           <div role="alert" className="panel panel-b">
-            Your layouts changed in another tab.{' '}
+            {t('Your layouts changed in another tab.')}{' '}
             <button className="btn btn-secondary btn-sm" onClick={() => setDraft(null)}>
-              Load latest layout
+              {t('Load latest layout')}
             </button>
           </div>
         ) : (
-          <LayoutEditor
-            library={library}
-            widgets={widgets}
-            onChange={widgets => setDraft({ ...draft, widgets })}
-            close={() => setDraft(null)}
-            reload={reload}
-          />
+          <LayoutEditor library={library} widgets={widgets} draft={draft} update={setDraft} close={() => setDraft(null)} reload={reload} />
         ))}
-      {!widgets.length && <div className="panel panel-b muted">No widgets are available in this layout. Customize it or choose the role default.</div>}
+      {!widgets.length && <div className="panel panel-b muted">{t('No widgets are available in this layout. Customize it or choose the role default.')}</div>}
       <div className="dashboard-grid">
         {widgets.map((widget, index) => {
           const report = library.reports.find(r => 'report:' + r.id === widget.id);
           const dates = widget.dates && widget.dates.range !== 'global' ? widget.dates : global;
           const label =
-            widget.dates?.range === 'custom' ? widget.dates.from + ' – ' + widget.dates.to : rangeOptions.find(([key]) => key === widget.dates?.range)?.[1];
+            widget.dates?.range === 'custom'
+              ? date(widget.dates.from) + ' – ' + date(widget.dates.to)
+              : rangeOptions.find(([key]) => key === widget.dates?.range)?.[1];
           return (
             <Fragment key={widget.id}>
-              {grouped && index === detailStart && <h2 className="sec dashboard-detail-title">Supporting detail</h2>}
+              {grouped && index === detailStart && <h2 className="sec dashboard-detail-title">{t('Supporting detail')}</h2>}
               <div className={'dashboard-cell span-' + widget.width} data-widget={widget.id}>
-                {label && widget.id !== 'metrics' && <div className="dashboard-window">{label}</div>}
-                {!dashboardDateSchema.safeParse(dates).success ? (
-                  <p role="alert">Check the selected dates.</p>
+                {label && widget.id !== 'metrics' && <div className="dashboard-window">{widget.dates?.range === 'custom' ? label : t(label)}</div>}
+                {widget.id === 'goals' ? (
+                  <Goals role={library.role} onNavigate={onNavigate} />
+                ) : !dashboardDateSchema.safeParse(dates).success ? (
+                  <p role="alert">{t('Check the selected dates.')}</p>
                 ) : report ? (
                   <ReportPanel report={report} dates={widget.dates ? dates : undefined} role={library.role} />
                 ) : (
@@ -266,61 +243,68 @@ export function StaffDashboardPage(props: DashboardProps) {
 
 function ReportPanel({ report, dates, role }: { report: DashboardReport; dates?: DashboardDate; role: DashboardLayouts['role'] }) {
   const { session } = useAuth();
+  const { t, money, locale, date } = useLocale();
   const qs = dates ? queryDates(dates) : new URLSearchParams();
   qs.set('source', JSON.stringify({ id: report.id, revision: report.revision }));
   const preview = useQuery({
     ...fresh,
-    queryKey: ['dashboard', 'summary', session?.workspace.id, session?.user.id, role, 'custom', qs.toString()],
+    queryKey: ['dashboard', 'summary', session?.workspace.id, session?.user.id, session?.user.timezone, role, 'custom', qs.toString()],
     queryFn: ({ signal }) => apiFetch<{ report: CustomReportPreview }>('/api/v1/reports/custom/preview?' + qs, { signal }),
   });
   if (preview.isError)
     return (
       <div className="panel panel-b" role="alert">
-        This report is unavailable.{' '}
+        {t('This report is unavailable.')}{' '}
         <button className="btn btn-secondary btn-sm" onClick={() => void preview.refetch()}>
-          Retry
+          {t('Retry')}
         </button>
       </div>
     );
-  if (preview.isPending || preview.isFetching) return <p role="status">Loading report…</p>;
+  if (preview.isPending || preview.isFetching) return <p role="status">{t('Loading report…')}</p>;
   const result = preview.data.report;
   return (
     <section className="panel">
       <div className="panel-h">
         <h2>{report.name}</h2>
-        <span className="muted">
-          Issued {result.range.from} – {result.range.to}
-        </span>
+        <span className="muted">{t('Issued {from} – {to}', { from: date(result.range.from), to: date(result.range.to) })}</span>
       </div>
       {result.comparableDays < result.requestedDays && (
         <div className="panel-b muted">
-          Only {result.comparableDays} of {result.requestedDays} dates have complete follow-up.
+          {t('Only {count} of {total} dates have complete follow-up.', {
+            count: result.comparableDays.toLocaleString(locale),
+            total: result.requestedDays.toLocaleString(locale),
+          })}
         </div>
       )}
       {result.rows.length === 0 ? (
-        <p className="panel-b muted">No matching invoices.</p>
+        <p className="panel-b muted">{t('No matching invoices.')}</p>
       ) : (
         <div className="dashboard-report" tabIndex={0}>
           <table className="perm-t" aria-label={report.name}>
             <thead>
               <tr>
-                <th>Period</th>
-                <th>Group</th>
-                <th>Currency</th>
+                <th>{t('Period')}</th>
+                <th>{t('Group')}</th>
+                <th>{t('Currency')}</th>
                 {report.measures.map(m => (
-                  <th key={m}>{collectionMeasures[m].label}</th>
+                  <th key={m}>{t(collectionMeasures[m].label)}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
               {result.rows.map(row => (
                 <tr key={row.group}>
-                  <td>{row.period === 'current' ? 'Selected' : 'Previous'}</td>
-                  <td>{row.label}</td>
+                  <td>{t(row.period === 'current' ? 'Selected' : 'Previous')}</td>
+                  <td>{report.groupBy === 'month' ? dashboardMonth(row.label, locale) : report.groupBy === 'currency' ? t(row.label) : row.label}</td>
                   <td>{row.currency}</td>
-                  {report.measures.map((m, i) => (
-                    <td key={m}>{displayMeasure(m, row.values[i]!, row.currency)}</td>
-                  ))}
+                  {report.measures.map((m, i) => {
+                    const value = row.values[i];
+                    return (
+                      <td key={m}>
+                        {value == null ? t('N/A') : collectionMeasures[m].unit === 'money' ? money(value, row.currency) : value.toLocaleString(locale)}
+                      </td>
+                    );
+                  })}
                 </tr>
               ))}
             </tbody>
@@ -336,7 +320,9 @@ const sections: Record<string, DashboardSectionKey> = {
   invoices: 'finance',
   receivables: 'finance',
   pipeline: 'crm',
+  followups: 'crm',
   distribution: 'projects',
+  workload: 'projects',
   support: 'helpdesk',
   documents: 'engagement',
 };
@@ -348,6 +334,7 @@ type PanelProps = DashboardProps & {
 };
 
 function BuiltInPanel(props: PanelProps) {
+  const { t } = useLocale();
   const { widget, dates, role } = props;
   const { session } = useAuth();
   const qs = queryDates(dates);
@@ -355,7 +342,7 @@ function BuiltInPanel(props: PanelProps) {
   if (widget.dates && section) qs.set('section', section);
   const query = useQuery({
     ...fresh,
-    queryKey: ['dashboard', 'summary', session?.workspace.id, session?.user.id, role, qs.toString()],
+    queryKey: ['dashboard', 'summary', session?.workspace.id, session?.user.id, session?.user.timezone, role, qs.toString()],
     refetchInterval: widget.id === 'attention' ? 60_000 : false,
     queryFn: ({ signal }) => apiFetch<{ summary: StaffDashboardSummaryDto }>('/api/v1/dashboard/summary?' + qs, { signal }),
   });
@@ -366,11 +353,27 @@ function BuiltInPanel(props: PanelProps) {
     Array.isArray(summary.unavailable) &&
     (widget.id !== 'attention' || (typeof summary.today === 'string' && Array.isArray(summary.actionCenter))) &&
     (!section || !summary.unavailable.includes(section));
-  const label = widget.id === 'metrics' ? 'key figures' : widget.id === 'attention' ? 'today’s work' : 'dashboard widget';
+  const label = t(widgetLabels[widget.id as BuiltInWidget]);
   return (
-    <QueryState label={label} query={query} valid={valid}>
+    <QueryState group label={label} query={query} valid={valid}>
       {valid && query.isSuccess && <PanelContent {...props} summary={summary} retry={() => void query.refetch()} />}
     </QueryState>
+  );
+}
+
+function RecordLink({ route, id, onNavigate, children }: { route: string; id: string; onNavigate: DashboardProps['onNavigate']; children: ReactNode }) {
+  return (
+    <a
+      href={buildWorkspacePath(route, { id })}
+      className="mini dashboard-record"
+      onClick={e => {
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        e.preventDefault();
+        onNavigate(route, { id });
+      }}
+    >
+      {children}
+    </a>
   );
 }
 
@@ -384,149 +387,25 @@ function PanelContent({
   summary,
   retry,
 }: PanelProps & { summary: StaffDashboardSummaryDto; retry: () => void }) {
+  const { t, money, date, day, locale, plural } = useLocale();
   const { session } = useAuth();
   const can = (permission: string) => role.permissions.includes(permission);
 
-  const [taskTab, setTaskTab] = useState<'mine' | 'overdue' | 'all'>('mine');
-  const [taskChartMode, setTaskChartMode] = useState<'status' | 'priority'>('status');
-
-  const { finance: activeFinance, crm: activeCrm, projects: activeProjectsSection, helpdesk: activeHelpdesk, currency } = summary;
+  const [bookmark] = useState(() => dashboardBookmark(session?.workspace.id + ':' + session?.user.id));
+  const [taskTab, setTaskTab] = useState<'mine' | 'overdue' | 'all'>(bookmark?.taskTab ?? 'mine');
+  const { helpdesk: activeHelpdesk } = summary;
   const matches = (date: string | null) =>
     !widget.dates || summary.range.key === 'all' || (!!date && date.slice(0, 10) >= summary.range.from && date.slice(0, 10) <= summary.range.to);
   if (widget.id === 'attention') return <TodayPanel summary={summary} role={role} onNavigate={onNavigate} retry={retry} />;
-  if (widget.id === 'metrics') return <KeyFigures summary={summary} role={role} onNavigate={onNavigate} retry={retry} />;
-  if (widget.id === 'revenue' && activeFinance)
-    return (
-      <section className="panel" style={{ padding: 16 }}>
-        <div className="row" style={{ marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
-          <div>
-            <h2 style={{ margin: 0, fontSize: 14.5 }}>Revenue, Collections &amp; Expenses</h2>
-            {can('payments:read') && can('expenses:read') && activeFinance.netProfitMinor !== undefined && (
-              <div className="muted" style={{ fontSize: 12 }}>
-                Net profit in period:{' '}
-                <strong style={{ color: activeFinance.netProfitMinor >= 0 ? 'var(--green)' : 'var(--red)' }}>
-                  {formatMoney(activeFinance.netProfitMinor, currency)}
-                </strong>
-              </div>
-            )}
-          </div>
-          <span className="sp" />
-          {can('reports:read') && (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => onNavigate('reports')}>
-              <BarChart3 size={13} /> Full Reports
-            </button>
-          )}
-        </div>
-        <InteractiveGroupedBarChart
-          labels={activeFinance.monthlyCashflow.map(m => m.label)}
-          series={[
-            {
-              key: 'invoiced',
-              label: 'Invoiced',
-              color: 'var(--accent)',
-              values: activeFinance.monthlyCashflow.map(m => m.invoicedMinor),
-            },
-            {
-              key: 'collected',
-              label: 'Collected',
-              color: 'var(--green)',
-              values: activeFinance.monthlyCashflow.map(m => m.collectedMinor),
-            },
-            {
-              key: 'expenses',
-              label: 'Expenses',
-              color: 'var(--amber)',
-              values: activeFinance.monthlyCashflow.map(m => m.expensesMinor),
-            },
-          ].filter(item => can(item.key === 'invoiced' ? 'invoices:read' : item.key === 'collected' ? 'payments:read' : 'expenses:read'))}
-          formatValue={v => formatMoney(v, currency)}
-          emptyText="No billing or payment transactions recorded in this window."
-        />
-      </section>
-    );
-  if (widget.id === 'invoices' && activeFinance)
-    return (
-      <section className="panel" style={{ padding: 16 }}>
-        <div className="row" style={{ marginBottom: 12, gap: 8 }}>
-          <div>
-            <h2 style={{ margin: 0, fontSize: 14.5 }}>Invoice Status Breakdown</h2>
-            <div className="muted" style={{ fontSize: 12 }}>
-              Click a segment to inspect
-            </div>
-          </div>
-          <span className="sp" />
-          <button type="button" className="link" style={{ fontSize: 12 }} onClick={() => onNavigate('invoices')}>
-            All invoices
-          </button>
-        </div>
-        <InteractiveDonutChart
-          slices={activeFinance.invoiceStatusBreakdown.map(b => ({
-            key: b.status,
-            label: b.label,
-            value: b.count,
-            color: b.color,
-            detail: formatMoney(b.amountMinor, currency),
-          }))}
-          centerLabel="Invoices"
-          onSelectSlice={() => onNavigate('invoices')}
-          emptyText="No invoices issued in this date range."
-        />
-      </section>
-    );
-  if (widget.id === 'pipeline' && activeCrm)
-    return (
-      <section className="panel" style={{ padding: 16 }}>
-        <div className="row" style={{ marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
-          <div>
-            <h2 style={{ margin: 0, fontSize: 14.5 }}>Sales Pipeline Funnel</h2>
-            <div className="muted" style={{ fontSize: 12 }}>
-              Weighted forecast: <strong>{formatMoney(activeCrm.weightedPipelineMinor, currency)}</strong>
-            </div>
-          </div>
-          <span className="sp" />
-          <button type="button" className="link" style={{ fontSize: 12 }} onClick={() => onNavigate('leads')}>
-            Open pipeline
-          </button>
-        </div>
-        <InteractivePipelineFunnel stages={activeCrm.pipelineStages} formatAmount={m => formatMoney(m, currency)} onSelectStage={() => onNavigate('leads')} />
-      </section>
-    );
-  if (widget.id === 'distribution' && activeProjectsSection)
-    return (
-      <section className="panel" style={{ padding: 16 }}>
-        <div className="row" style={{ marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
-          <div>
-            <h2 style={{ margin: 0, fontSize: 14.5 }}>Task Distribution</h2>
-            <div className="muted" style={{ fontSize: 12 }}>
-              {activeProjectsSection.completedInRange} completed in selected window
-            </div>
-          </div>
-          <span className="sp" />
-          <div className="seg">
-            <button type="button" className={taskChartMode === 'status' ? 'on' : ''} onClick={() => setTaskChartMode('status')}>
-              Status
-            </button>
-            <button type="button" className={taskChartMode === 'priority' ? 'on' : ''} onClick={() => setTaskChartMode('priority')}>
-              Priority
-            </button>
-          </div>
-        </div>
-        <InteractiveDonutChart
-          slices={(taskChartMode === 'status' ? activeProjectsSection.taskStatusBreakdown : activeProjectsSection.taskPriorityBreakdown).map(s => ({
-            key: 'status' in s ? s.status : s.priority,
-            label: s.label,
-            value: s.count,
-            color: s.color,
-          }))}
-          centerLabel={taskChartMode === 'status' ? 'Tasks' : 'Open'}
-          onSelectSlice={() => onNavigate('tasks')}
-          emptyText="No tasks updated in this date range."
-        />
-      </section>
-    );
+  if (widget.id === 'followups') return <FollowUps summary={summary} role={role} onNavigate={onNavigate} />;
+  if (widget.id === 'metrics') return <KeyFigures preferences={widget.figures} summary={summary} role={role} onNavigate={onNavigate} retry={retry} />;
+  if (['revenue', 'invoices', 'pipeline', 'distribution'].includes(widget.id))
+    return <DashboardChart widget={widget.id} summary={summary} role={role} onNavigate={onNavigate} bookmark={bookmark} />;
+  if (widget.id === 'workload')
+    return <Workload summary={summary} role={role} onNavigate={onNavigate} zone={session?.user.timezone || data.workspace.timezone} />;
   if (widget.id === 'deadlines') {
     const meId = session?.user.id;
-    const activeTasks = data.tasks.filter(t => !t.isArchived && matches(t.dueDate));
+    const activeTasks = data.tasks.filter(t => !t.isArchived && !t.inactiveProject && matches(t.dueDate));
     const myOpenTasks = activeTasks.filter(t => t.assigneeId === meId && t.status !== 'done');
     const todayStr = summary.today;
     const filteredTasks = (() => {
@@ -541,49 +420,79 @@ function PanelContent({
     return (
       <section className="panel">
         <div className="panel-h" style={{ flexWrap: 'wrap', gap: 8 }}>
-          <h2>Tasks &amp; Deadlines</h2>
+          <h2>{t('Tasks & Deadlines')}</h2>
           <div className="row" style={{ gap: 8 }}>
             <div className="seg">
-              <button type="button" className={taskTab === 'mine' ? 'on' : ''} onClick={() => setTaskTab('mine')}>
-                Mine ({myOpenTasks.length})
+              <button
+                type="button"
+                data-task-tab="mine"
+                aria-pressed={taskTab === 'mine'}
+                className={taskTab === 'mine' ? 'on' : ''}
+                onClick={() => setTaskTab('mine')}
+              >
+                {t('Mine ({count})', { count: myOpenTasks.length.toLocaleString(locale) })}
               </button>
-              <button type="button" className={taskTab === 'overdue' ? 'on' : ''} onClick={() => setTaskTab('overdue')}>
-                Overdue
+              <button
+                type="button"
+                data-task-tab="overdue"
+                aria-pressed={taskTab === 'overdue'}
+                className={taskTab === 'overdue' ? 'on' : ''}
+                onClick={() => setTaskTab('overdue')}
+              >
+                {t('Overdue')}
               </button>
-              <button type="button" className={taskTab === 'all' ? 'on' : ''} onClick={() => setTaskTab('all')}>
-                All
+              <button
+                type="button"
+                data-task-tab="all"
+                aria-pressed={taskTab === 'all'}
+                className={taskTab === 'all' ? 'on' : ''}
+                onClick={() => setTaskTab('all')}
+              >
+                {t('All')}
               </button>
             </div>
             <button type="button" className="link" style={{ fontSize: 12 }} onClick={() => onNavigate('mytasks')}>
-              View all
+              {t('View all')}
             </button>
           </div>
         </div>
         {filteredTasks.length === 0 ? (
-          <div className="panel-b muted">{taskTab === 'overdue' ? 'No overdue tasks — great work!' : 'You are all caught up.'}</div>
+          <div className="panel-b muted">{t(taskTab === 'overdue' ? 'No overdue tasks — great work!' : 'You are all caught up.')}</div>
         ) : (
-          filteredTasks.map(t => (
-            <div key={t.id} className="mini" onClick={() => onOpenTask(t.id)} role="button" tabIndex={0}>
+          filteredTasks.map(task => (
+            <div key={task.id} className="mini">
               {can('tasks:write') ? (
                 <button
                   type="button"
                   className="ibtn ibtn-xs"
-                  title="Mark complete"
+                  title={t('Mark complete')}
+                  aria-label={t('Mark {name} complete', { name: task.title })}
                   onClick={e => {
                     e.stopPropagation();
-                    updateTask.mutate({ id: t.id, patch: { status: 'done' as TaskStatus } });
+                    updateTask.mutate({ id: task.id, patch: { status: 'done' as TaskStatus } });
                   }}
                 >
-                  <StatusIcon status={t.status} size={14} />
+                  <StatusIcon status={task.status} size={14} />
                 </button>
               ) : (
-                <StatusIcon status={t.status} size={14} />
+                <StatusIcon status={task.status} size={14} />
               )}
-              <span className="k">{t.key}</span>
-              <span className="tt trunc">{t.title}</span>
-              <span className="sp" />
-              <PriorityIcon priority={t.priority} size={13} />
-              <DueBadge dueDate={t.dueDate} />
+              <a
+                className="row grow dashboard-record"
+                href={buildWorkspacePath('home', { task: task.id })}
+                onClick={e => {
+                  if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  onOpenTask(task.id);
+                }}
+              >
+                <span className="k">{task.key}</span>
+                <span className="tt trunc">{task.title}</span>
+              </a>
+              <span role="img" aria-label={t(TASK_PRIORITY_META[task.priority].name)}>
+                <PriorityIcon priority={task.priority} size={13} />
+              </span>
+              <DueBadge dueDate={task.dueDate} today={summary.today} />
             </div>
           ))
         )}
@@ -591,40 +500,40 @@ function PanelContent({
     );
   }
   if (widget.id === 'projects') {
-    const activeProjects = data.projects.filter(p => !p.isArchived && matches(p.dueDate));
+    const activeProjects = data.projects.filter(p => !p.isArchived && p.status !== 'complete' && matches(p.dueDate));
     const activeTasks = can('tasks:read') ? data.tasks.filter(t => !t.isArchived) : [];
 
     return (
       <section className="panel">
         <div className="panel-h">
-          <h2>Project Health</h2>
+          <h2>{t('Project Health')}</h2>
           <button type="button" className="link" style={{ fontSize: 12 }} onClick={() => onNavigate('projects')}>
-            All projects
+            {t('All projects')}
           </button>
         </div>
         {activeProjects.length === 0 ? (
-          <div className="panel-b muted">No matching active projects.</div>
+          <div className="panel-b muted">{t('No matching active projects.')}</div>
         ) : (
           activeProjects.slice(0, 6).map(p => {
             const pts = activeTasks.filter(t => t.projectId === p.id);
             const done = pts.filter(t => t.status === 'done').length;
             const pct = pts.length ? Math.round((done / pts.length) * 100) : 0;
             return (
-              <div key={p.id} className="mini" onClick={() => onNavigate('project', { id: p.id, tab: 'board' })} role="button" tabIndex={0}>
+              <RecordLink key={p.id} route="project" id={p.id} onNavigate={onNavigate}>
                 <ProjectIcon project={p} />
                 <span className="tt trunc">{p.name}</span>
                 {can('tasks:read') && (
                   <span className="faint" style={{ fontSize: 11.5, fontVariantNumeric: 'tabular-nums' }}>
-                    {done}/{pts.length}
+                    {done.toLocaleString(locale)}/{pts.length.toLocaleString(locale)}
                   </span>
                 )}
                 <ProjectStatusBadge status={p.status} />
                 {can('tasks:read') && (
                   <div className="row" style={{ width: 92 }}>
-                    <ProgressBar value={pct} />
+                    <ProgressBar value={pct} label={t('Progress on {name}', { name: p.name })} />
                   </div>
                 )}
-              </div>
+              </RecordLink>
             );
           })
         )}
@@ -635,25 +544,19 @@ function PanelContent({
     return (
       <section className="panel">
         <div className="panel-h">
-          <h2>Proposals, Estimates &amp; Contracts</h2>
+          <h2>{t('Proposals, Estimates & Contracts')}</h2>
           <button
             type="button"
             className="link"
             style={{ fontSize: 12 }}
             onClick={() => onNavigate(can('proposals:read') ? 'proposals' : can('contracts:read') ? 'contracts' : 'estimates')}
           >
-            Manage
+            {t('Manage')}
           </button>
         </div>
-        {summary.engagement.recentDocuments.length === 0 && <div className="panel-b muted">No open documents in this period.</div>}
+        {summary.engagement.recentDocuments.length === 0 && <div className="panel-b muted">{t('No open documents in this period.')}</div>}
         {summary.engagement.recentDocuments.map(doc => (
-          <div
-            key={`${doc.kind}-${doc.id}`}
-            className="mini"
-            onClick={() => onNavigate(doc.kind === 'proposal' ? 'proposals' : doc.kind === 'estimate' ? 'estimates' : 'contracts')}
-            role="button"
-            tabIndex={0}
-          >
+          <RecordLink key={`${doc.kind}-${doc.id}`} route={doc.kind + 's'} id={doc.id} onNavigate={onNavigate}>
             <FileText size={14} style={{ color: 'var(--text-3)' }} />
             <span className="k">{doc.number}</span>
             <span className="tt trunc">
@@ -661,10 +564,10 @@ function PanelContent({
             </span>
             <span className="sp" />
             {doc.amountMinor !== null && (
-              <span style={{ fontSize: 12, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{formatMoney(doc.amountMinor, doc.currency)}</span>
+              <span style={{ fontSize: 12, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{money(doc.amountMinor, doc.currency)}</span>
             )}
-            <span className="badge">{doc.status.replace('_', ' ')}</span>
-          </div>
+            <span className="badge">{t(doc.status.replaceAll('_', ' '))}</span>
+          </RecordLink>
         ))}
       </section>
     );
@@ -672,26 +575,25 @@ function PanelContent({
     return (
       <section className="panel">
         <div className="panel-h">
-          <h2>Open Receivables</h2>
+          <h2>{t('Open Receivables')}</h2>
           <button type="button" className="link" style={{ fontSize: 12 }} onClick={() => onNavigate('invoices')}>
-            Invoices
+            {t('Invoices')}
           </button>
         </div>
         {summary.finance.upcomingDueInvoices.length === 0 ? (
-          <div className="panel-b muted">No matching open invoices.</div>
+          <div className="panel-b muted">{t('No matching open invoices.')}</div>
         ) : (
           summary.finance.upcomingDueInvoices.map(inv => (
-            <div key={inv.id} className="mini" onClick={() => onNavigate('invoices', { id: inv.id })} role="button" tabIndex={0}>
+            <RecordLink key={inv.id} route="invoices" id={inv.id} onNavigate={onNavigate}>
               <Receipt size={14} style={{ color: inv.isOverdue ? 'var(--red)' : 'var(--text-3)' }} />
               <span className="k">{inv.invoiceNumber}</span>
               <span className="tt trunc">{inv.customerName}</span>
               <span className="sp" />
               <span style={{ fontSize: 11.5, color: inv.isOverdue ? 'var(--red)' : 'var(--text-3)' }}>
-                {inv.isOverdue ? 'Overdue ' : 'Due '}
-                {inv.dueDate}
+                {t(inv.isOverdue ? 'Overdue {date}' : 'Due {date}', { date: date(inv.dueDate) })}
               </span>
-              <strong style={{ fontSize: 12.5, fontVariantNumeric: 'tabular-nums' }}>{formatMoney(inv.balanceDueMinor, inv.currency)}</strong>
-            </div>
+              <strong style={{ fontSize: 12.5, fontVariantNumeric: 'tabular-nums' }}>{money(inv.balanceDueMinor, inv.currency)}</strong>
+            </RecordLink>
           ))
         )}
       </section>
@@ -701,39 +603,50 @@ function PanelContent({
       <section className="panel">
         <div className="panel-h" style={{ flexWrap: 'wrap', gap: 8 }}>
           <div>
-            <h2>Support Queue</h2>
+            <h2>{t('Support Queue')}</h2>
             <span className="faint" style={{ fontSize: 11.5 }}>
-              {activeHelpdesk.createdInRange} created · {activeHelpdesk.resolvedInRange} resolved in window
+              {t('{created} created · {resolved} resolved in window', {
+                created: activeHelpdesk.createdInRange.toLocaleString(locale),
+                resolved: activeHelpdesk.resolvedInRange.toLocaleString(locale),
+              })}
             </span>
           </div>
           <div className="row" style={{ gap: 8 }}>
             <button type="button" className="link" style={{ fontSize: 12 }} onClick={() => onNavigate('helpdesk')}>
-              Open Helpdesk
+              {t('Open Helpdesk')}
             </button>
           </div>
         </div>
         {activeHelpdesk.recentTickets.length === 0 ? (
-          <div className="panel-b muted">No open tickets updated in this period.</div>
+          <div className="panel-b muted">{t('No open tickets updated in this period.')}</div>
         ) : (
-          activeHelpdesk.recentTickets.map(t => (
-            <div key={t.id} className="mini" onClick={() => onNavigate('helpdesk')} role="button" tabIndex={0}>
-              <LifeBuoy size={14} style={{ color: t.priority === 'urgent' ? 'var(--red)' : 'var(--text-3)' }} />
-              <span className="k">{t.ticketNumber}</span>
+          activeHelpdesk.recentTickets.map(ticket => (
+            <RecordLink key={ticket.id} route="helpdesk" id={ticket.id} onNavigate={onNavigate}>
+              <LifeBuoy size={14} style={{ color: ticket.priority === 'urgent' ? 'var(--red)' : 'var(--text-3)' }} />
+              <span className="k">{ticket.ticketNumber}</span>
               <span className="tt trunc">
-                {t.subject} <span className="muted">· {t.customerName}</span>
+                {ticket.subject} <span className="muted">· {ticket.customerName}</span>
               </span>
               <span className="sp" />
-              <span className="badge">{t.priority}</span>
-            </div>
+              <span className="badge">{t(ticket.priority)}</span>
+            </RecordLink>
           ))
         )}
       </section>
     );
   if (widget.id === 'activity') {
+    const relative = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'short' });
+    function elapsed(instant: Date) {
+      const minutes = Math.floor((Date.now() - instant.getTime()) / 60000);
+      if (minutes < 1) return relative.format(0, 'second');
+      if (minutes < 60) return relative.format(-minutes, 'minute');
+      if (minutes < 1440) return relative.format(-Math.floor(minutes / 60), 'hour');
+      return date(day(instant));
+    }
     const memberMap = new Map(data.members.map(m => [m.id, m]));
     const activity = data.activity.filter(
       a =>
-        matches(a.createdAt) &&
+        (!widget.dates || matches(day(new Date(a.createdAt)))) &&
         (a.entityType === 'project'
           ? can('projects:read')
           : ['task', 'subtask'].includes(a.entityType)
@@ -744,26 +657,29 @@ function PanelContent({
     return (
       <section className="panel">
         <div className="panel-h">
-          <h2>Recent Activity</h2>
+          <h2>{t('Recent Activity')}</h2>
           <button type="button" className="link" style={{ fontSize: 12 }} onClick={() => onNavigate('activity')}>
-            Full log
+            {t('Full log')}
           </button>
         </div>
         <div className="panel-b col" style={{ gap: 10 }}>
           {activity.length === 0 ? (
-            <span className="muted">No activity recorded yet.</span>
+            <span className="muted">{t('No activity recorded yet.')}</span>
           ) : (
             activity.slice(0, 7).map(a => {
               const actor = a.actorId ? memberMap.get(a.actorId) : null;
+              const instant = new Date(a.createdAt);
               return (
                 <div key={a.id} className="row" style={{ gap: 10, fontSize: 13 }}>
-                  <Avatar member={actor} sizeClass="xs" />
+                  {actor && <Avatar member={actor} sizeClass="xs" />}
                   <span className="grow">
-                    <strong>{actor?.name ?? 'System'}</strong> {a.verb} {typeof a.metadataJson.key === 'string' && <code>{a.metadataJson.key}</code>}{' '}
+                    <strong>{actor?.name ?? t('System')}</strong> {t(a.verb)} {typeof a.metadataJson.key === 'string' && <code>{a.metadataJson.key}</code>}{' '}
                     {typeof a.metadataJson.name === 'string' && a.metadataJson.name}
                   </span>
                   <span className="faint" style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>
-                    {formatRelativeTime(a.createdAt)}
+                    <time dateTime={a.createdAt} title={date(day(instant))}>
+                      {elapsed(instant)}
+                    </time>
                   </span>
                 </div>
               );
@@ -778,14 +694,14 @@ function PanelContent({
       <section className="panel" style={{ padding: 16 }}>
         <div className="row" style={{ marginBottom: 8 }}>
           <Users size={15} />
-          <strong style={{ fontSize: 14 }}>Workspace Snapshot</strong>
+          <strong style={{ fontSize: 14 }}>{t('Workspace Snapshot')}</strong>
         </div>
         <div className="row" style={{ gap: 12, flexWrap: 'wrap', fontSize: 12.5 }}>
           <span className="muted">
             <Clock size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
-            Timezone: {session?.user.timezone || data.workspace.timezone}
+            {t('Timezone: {zone}', { zone: session?.user.timezone || data.workspace.timezone })}
           </span>
-          <span className="muted">Team: {data.members.length} members</span>
+          <span className="muted">{plural(data.members.length, 'Team: {count} member', 'Team: {count} members')}</span>
         </div>
       </section>
     );

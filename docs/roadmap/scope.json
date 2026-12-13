@@ -15,6 +15,16 @@
     "FIN04": "phase-three-checks.md · Native response imports, published examples and offline checks passed. Run check-settlement.mjs on redacted Paystack and Flutterwave sandbox captures and verify dashboard net and fee fields separately."
   },
   "done": {
+    "DASH12": "phase-six-checks.md · Localized dashboard and record journeys, profile preferences, fallback, NGN and XOF.",
+    "DASH11": "phase-six-checks.md · Mobile actions, keyboard return, 200% zoom, axe and Orca checks.",
+    "DASH10": "phase-six-checks.md · Monthly workspace targets, permissions, rollover and reconciliation with CRM06 and FIN11.",
+    "DASH09": "phase-six-checks.md · Private projects, risk reasons, assignments, meeting dates, estimates and timesheet reconciliation.",
+    "DASH08": "phase-six-checks.md · Customer cohorts, sales activity, concentration, retention and CRM06 forecast reconciliation.",
+    "DASH07": "phase-six-checks.md · Indicator and date preferences, narrow layouts, role changes, competing edits and restore.",
+    "DASH06": "phase-six-checks.md · Interactive and tabular charts with record links, exact amounts and conversion cohorts.",
+    "DASH05": "phase-six-checks.md · Ledger reconciliation, settlement, aging, subscriptions and FIN11 cash projections.",
+    "DASH04": "phase-six-checks.md · Period comparisons, leap years, timezone boundaries and unavailable baselines.",
+    "DASH03": "phase-six-checks.md · Filtered record links, refreshed access, reconciled totals and keyboard return.",
     "DASH02": "phase-six-checks.md · Verified personal and team alerts, ₦430,000 overdue of ₦750,000 outstanding, original currencies, midnight, duplicates, completion and permission changes in API, PostgreSQL 16 and Chrome checks.",
     "DASH01": "phase-six-checks.md · Verified owner and limited-role figures, current and period labels, source links, unavailable data and retry, large balances, dark mode and saved layouts in API, web and Chrome checks.",
     "UX04": "phase-six-checks.md · French staff pilot. Verified profile persistence, localized navigation and forms, NGN and XOF entry, Chrome mobile accessibility, statement totals in print and on screen, and PostgreSQL 16 portal isolation.",

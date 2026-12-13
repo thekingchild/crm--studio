@@ -8,6 +8,7 @@ import {
   getCurrencyDecimals,
   planningPercentBps,
   statementMinor,
+  budgetScopeSchema,
   type BudgetPlan,
   type BudgetReview,
   type BudgetUnit,
@@ -107,8 +108,11 @@ function SplitForm({ units, initial, apply, cancel }: { units: BudgetUnit[]; ini
     </div>
   );
 }
-export function Budgets({ base, canSave, view }: { base: string; canSave: boolean; view: (id: string) => void }) {
-  const [scope, setScope] = useState<BudgetScope>({ month: new Date().toLocaleDateString('sv-SE').slice(0, 7), currency: base, basis: 'native' });
+export function Budgets({ base, canSave, view, initial }: { initial?: Record<string, string>; base: string; canSave: boolean; view: (id: string) => void }) {
+  const [scope, setScope] = useState<BudgetScope>(() => {
+    const selected = budgetScopeSchema.safeParse({ month: initial?.month, currency: initial?.currency, basis: 'native' });
+    return selected.success ? selected.data : { month: new Date().toLocaleDateString('sv-SE').slice(0, 7), currency: base, basis: 'native' };
+  });
   const [version, setVersion] = useState(0);
   const [editing, setEditing] = useState<BudgetReview | null>(null);
   const review = useQuery({

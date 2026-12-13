@@ -20,6 +20,10 @@ import type { PmStore } from './pm-store.js';
 
 type Role = { key: string; permissions: string[] };
 const can = (role: Role, permission: string) => role.key === 'owner' || role.permissions.includes(permission);
+function visibleFigures(role: Role) {
+  const permitted = dashboardIndicators(p => can(role, p));
+  return (widget: DashboardWidget): DashboardWidget => (widget.figures ? { ...widget, figures: widget.figures.filter(f => permitted.includes(f.id)) } : widget);
+}
 function availableFor(role: Role) {
   const has = (permission: string) => can(role, permission);
   const invoice = has('invoices:read'),
@@ -36,6 +40,9 @@ function availableFor(role: Role) {
     invoices: invoice,
     receivables: invoice,
     pipeline: has('leads:read'),
+    followups: has('leads:read') || has('customers:read'),
+    workload: projects || tasks,
+    goals: invoice || has('payments:read') || has('leads:read') || projects,
     distribution: tasks,
     deadlines: tasks,
     projects,
@@ -51,6 +58,8 @@ const legacy: Partial<Record<BuiltInWidget, keyof UserDashboardWidgetsPrefsDto>>
   invoices: 'showRevenue',
   receivables: 'showRevenue',
   pipeline: 'showPipeline',
+  followups: 'showPipeline',
+  workload: 'showProjects',
   projects: 'showProjects',
   support: 'showHelpdesk',
   distribution: 'showTasks',
@@ -80,7 +89,13 @@ export class DashboardLayoutService {
     const role = auth.user.role;
     const available = availableFor(role);
     const reports = ['reports:read', 'invoices:read', 'payments:read'].every(p => can(role, p))
-      ? (await reportLibrary(this.reports, this.pm, auth)).reports.map(({ id, name, revision, query }) => ({ id, name, revision, measures: query.measures }))
+      ? (await reportLibrary(this.reports, this.pm, auth)).reports.map(({ id, name, revision, query }) => ({
+          id,
+          name,
+          revision,
+          groupBy: query.groupBy,
+          measures: query.measures,
+        }))
       : [];
     const ids = new Set<string>([...available, ...reports.map(r => 'report:' + r.id)]);
     return { available, reports, allowed: (widget: DashboardWidget) => ids.has(widget.id) };
@@ -97,18 +112,28 @@ export class DashboardLayoutService {
     ]);
     const saved = layoutWidgetsSchema.safeParse(roleTemplates(ws?.settingsJson ?? {})[role.id]);
     const defaults = available.filter(id => id !== 'snapshot' || (!available.includes('revenue') && !available.includes('support'))).map(defaultWidget);
-    const template = (saved.success ? saved.data : defaults).filter(w => {
-      const key = legacy[w.id as BuiltInWidget];
-      return available.includes(w.id as BuiltInWidget) && (!key || user.prefs?.dashboardWidgets[key] !== false);
-    });
+    const sanitize = visibleFigures(role);
+    const template = (saved.success ? saved.data : defaults)
+      .filter(w => {
+        const key = legacy[w.id as BuiltInWidget];
+        return available.includes(w.id as BuiltInWidget) && (!key || user.prefs?.dashboardWidgets[key] !== false);
+      })
+      .map(sanitize);
     return {
       ...personal,
-      layouts: personal.layouts.map(layout => ({ ...layout, widgets: layout.widgets.filter(allowed) })),
+      layouts: personal.layouts.map(layout => ({
+        ...layout,
+        widgets: layout.widgets.filter(allowed).map(sanitize),
+        narrow: layout.narrow?.filter(allowed).map(sanitize),
+      })),
       available,
       reports,
       template,
-      role: { id: role.id, name: role.name, permissions: role.permissions },
-      roles: roles.filter(r => role.key === 'owner' || (r.key !== 'owner' && r.permissions.every(p => can(role, p)))).map(({ id, name }) => ({ id, name })),
+      publishedTemplate: saved.success,
+      role: { id: role.id, key: role.key, name: role.name, permissions: role.permissions },
+      roles: roles
+        .filter(r => role.key === 'owner' || (r.key !== 'owner' && r.permissions.every(p => can(role, p))))
+        .map(({ id, key, name }) => ({ id, key, name })),
     };
   }
 
@@ -119,14 +144,15 @@ export class DashboardLayoutService {
     if (command.id && !layout) return false;
     if (command.op === 'save') {
       const { allowed } = await this.catalog(auth);
+      const permitted = dashboardIndicators(p => can(auth.user.role, p));
       if (
-        !command.widgets.every(allowed) ||
+        [...command.widgets, ...(command.narrow ?? [])].some(w => !allowed(w) || w.figures?.some(f => !permitted.includes(f.id))) ||
         (!layout && personal.layouts.length >= 10) ||
         personal.layouts.some(l => l.id !== command.id && l.name.toLowerCase() === command.name.toLowerCase())
       )
         return false;
       const id = command.id ?? randomUUID();
-      const next = { id, name: command.name, widgets: command.widgets };
+      const next = { id, name: command.name, widgets: command.widgets, narrow: command.narrow, dates: command.dates };
       if (layout) Object.assign(layout, next);
       else personal.layouts.push(next);
       personal.activeId = id;
@@ -149,7 +175,7 @@ export class DashboardLayoutService {
       return false;
     const available = availableFor(target);
     if (widgets?.some(w => w.id.startsWith('report:'))) return false;
-    const visible = widgets?.filter(w => available.includes(w.id as BuiltInWidget));
+    const visible = widgets?.filter(w => available.includes(w.id as BuiltInWidget)).map(visibleFigures(target));
     if (visible?.length === 0) return false;
     return !!(await this.auth.updateWorkspaceSettings(workspace.id, settings => {
       const templates = { ...roleTemplates(settings) };

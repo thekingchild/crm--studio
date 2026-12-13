@@ -1,0 +1,43 @@
+.layout-presets,
+.layout-figures {
+  padding: 12px;
+  border-radius: var(--r);
+  background: var(--surface-2);
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+}
+.layout-figures {
+  grid-column: 1/-1;
+  display: block;
+}
+.layout-figures summary {
+  padding-block: 4px;
+}
+.layout-presets label {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  font-size: var(--fs-sm);
+}
+.layout-figures .layout-item:last-child {
+  border-bottom: none;
+}
+.layout-figures .layout-tools .grow {
+  overflow-wrap: anywhere;
+}
+.figure-grid .figure-card[data-size='full'] {
+  grid-column: 1/-1;
+}
+@container (min-width: 358px) {
+  .figure-grid .figure-card[data-size='double'] {
+    grid-column: span 2;
+  }
+}
+@container (max-width: 760px) {
+  .layout-presets label {
+    width: 100%;
+  }
+}

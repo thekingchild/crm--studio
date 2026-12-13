@@ -96,7 +96,8 @@ export function useInvoiceDetail(invoiceId: string | null) {
     availableCreditNotes?: Array<{ id: string; creditNoteNumber: string; remainingMinor: number; currency: string }>;
   }>({
     queryKey: ['billing', 'invoice', invoiceId],
-    queryFn: () => apiFetch(`/api/v1/invoices/${invoiceId}`),
+    queryFn: () => apiFetch(`/api/v1/invoices/${encodeURIComponent(invoiceId!)}`),
+    staleTime: 0,
     enabled: Boolean(invoiceId),
   });
 }
@@ -175,7 +176,8 @@ export function useEstimates(filters?: {
 export function useEstimateDetail(estimateId: string | null) {
   return useQuery<{ estimate: EstimateDto; comments: DocumentCommentDto[] }>({
     queryKey: ['billing', 'estimate', estimateId],
-    queryFn: () => apiFetch(`/api/v1/estimates/${estimateId}`),
+    queryFn: () => apiFetch(`/api/v1/estimates/${encodeURIComponent(estimateId!)}`),
+    staleTime: 0,
     enabled: Boolean(estimateId),
   });
 }

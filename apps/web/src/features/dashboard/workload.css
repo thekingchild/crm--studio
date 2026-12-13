@@ -1,0 +1,72 @@
+.dashboard-workload {
+  font-size: var(--fs-sm);
+}
+.dashboard-workload h3 {
+  font-size: inherit;
+  margin: 0;
+}
+.dashboard-workload h3:not(:first-child) {
+  border-top: 1px solid var(--divider);
+  padding-top: 12px;
+  margin-top: 12px;
+}
+.dashboard-workload p,
+.dashboard-workload li span span,
+.workload-owner span {
+  display: block;
+  color: var(--text-2);
+  margin: 3px 0 0;
+}
+.dashboard-workload ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.dashboard-workload a,
+.dashboard-workload summary,
+.workload-owner {
+  padding-block: 8px;
+  min-height: 36px;
+}
+.dashboard-workload a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text);
+  text-decoration: none;
+}
+.dashboard-workload a svg {
+  flex-shrink: 0;
+}
+.dashboard-workload a:hover strong,
+.dashboard-workload a:focus-visible strong {
+  text-decoration: underline;
+}
+.dashboard-workload a:focus-visible,
+.dashboard-workload summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.dashboard-workload summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.dashboard-workload li span[data-late='true'] {
+  border-inline-start: 2px solid var(--red);
+  padding-inline-start: 6px;
+}
+.workload-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(115px, 100%), 1fr));
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px;
+  background: var(--surface-2);
+  border-radius: 8px;
+}
+.workload-totals strong {
+  display: block;
+  font-variant-numeric: tabular-nums;
+  margin-top: 4px;
+}

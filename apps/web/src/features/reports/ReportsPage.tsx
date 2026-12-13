@@ -3,7 +3,6 @@ import { useQuery } from '@tanstack/react-query';
 import { SlidersHorizontal, BarChart3, Clock, Download, Eye, FileDown, FolderKanban, Percent, Receipt, TrendingUp, Wallet } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import {
-  formatMoney,
   collectionRangeSchema,
   type CollectionsReportDto,
   REPORT_LEDGER_METRICS,
@@ -18,6 +17,7 @@ import {
   type TimesheetUtilizationReportDto,
 } from '@crm-studio/shared';
 import { DatePicker } from '../../components/DatePicker.js';
+import { useLocale } from '../../components/Localization.js';
 import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
@@ -60,17 +60,23 @@ function KpiCard({ label, value, hint, onOpen }: { label: string; value: string;
   );
 }
 
-export function ReportsPage() {
+export function ReportsPage({ params = {} }: { params?: Record<string, string> }) {
   const { can, session } = useAuth();
+  const { money: formatMoney, t } = useLocale();
   const canCollect = can('reports:read') && can('invoices:read') && can('payments:read');
   const today = new Date().toISOString().slice(0, 10);
   const yearStart = `${today.slice(0, 4)}-01-01`;
 
-  const [selectedTab, setTab] = useState<ReportTab>('revenue-mrr');
+  const initial = params.tab;
+  const [selectedTab, setTab] = useState<ReportTab>(
+    initial === 'ar-aging' || initial === 'income-expenses' || initial === 'sales-pipeline' || initial === 'collections' ? initial : 'revenue-mrr',
+  );
   const tab = (selectedTab === 'collections' || selectedTab === 'custom') && !canCollect ? 'revenue-mrr' : selectedTab;
-  const [from, setFrom] = useState(yearStart);
-  const [to, setTo] = useState(today);
-  const [asOfDate, setAsOfDate] = useState(today);
+  const calendarDate = (raw: string | undefined, fallback: string) =>
+    raw && /^\d{4}-\d{2}-\d{2}$/.test(raw) && Number.isFinite(Date.parse(raw)) && new Date(raw).toISOString().startsWith(raw) ? raw : fallback;
+  const [from, setFrom] = useState(calendarDate(params.from, yearStart));
+  const [to, setTo] = useState(calendarDate(params.to, today));
+  const [asOfDate, setAsOfDate] = useState(calendarDate(params.asOfDate, today));
   const [previewOpen, setPreviewOpen] = useState(false);
   const [ledgerSelection, setLedgerSelection] = useState<ReportLedgerSelection | null>(null);
 
@@ -81,9 +87,11 @@ export function ReportsPage() {
     queryKey: ['reports', 'revenue-mrr', session?.workspace.id, session?.user.id, from, to, today],
     queryFn: () => apiFetch<{ report: RevenueMrrReportDto }>(`/api/v1/reports/revenue-mrr?from=${from}&to=${to}`),
     enabled: tab === 'revenue-mrr' && validRevenue,
+    refetchOnMount: 'always',
   });
   const arQuery = useQuery({
-    queryKey: ['reports', 'ar-aging', asOfDate],
+    queryKey: ['reports', 'ar-aging', session?.workspace.id, session?.user.id, asOfDate],
+    refetchOnMount: 'always',
     queryFn: () => apiFetch<{ report: ArAgingReportDto }>(`/api/v1/reports/ar-aging?asOfDate=${asOfDate}`),
     enabled: tab === 'ar-aging',
   });
@@ -99,7 +107,8 @@ export function ReportsPage() {
     enabled: tab === 'tax-summary',
   });
   const pnlQuery = useQuery({
-    queryKey: ['reports', 'income-expenses', from, to],
+    queryKey: ['reports', 'income-expenses', session?.workspace.id, session?.user.id, from, to],
+    refetchOnMount: 'always',
     queryFn: () => apiFetch<{ report: IncomeVsExpensesReportDto }>(`/api/v1/reports/income-expenses?from=${from}&to=${to}`),
     enabled: tab === 'income-expenses',
   });
@@ -251,6 +260,7 @@ export function ReportsPage() {
             const maxVal = Math.max(1, ...r.monthlySeries.map(m => Math.max(m.invoicedMinor, m.netCollectedMinor)));
             return (
               <>
+                {!!r.missingRates?.length && <p role="status">{t('Missing exchange rates. Totals exclude {codes}.', { codes: r.missingRates.join(', ') })}</p>}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
                   <KpiCard
                     label="Net Collected"
@@ -365,6 +375,7 @@ export function ReportsPage() {
             const r = arQuery.data.report;
             return (
               <>
+                {!!r.missingRates?.length && <p role="status">{t('Missing exchange rates. Totals exclude {codes}.', { codes: r.missingRates.join(', ') })}</p>}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12 }}>
                   <KpiCard
                     label="Total Open AR"
@@ -567,6 +578,7 @@ export function ReportsPage() {
             const r = pnlQuery.data.report;
             return (
               <>
+                {!!r.missingRates?.length && <p role="status">{t('Missing exchange rates. Totals exclude {codes}.', { codes: r.missingRates.join(', ') })}</p>}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
                   <KpiCard label="Collected Income" onOpen={openFigure('income', 'Collected Income')} value={formatMoney(r.totals.incomeMinor, r.currency)} />
                   <KpiCard

@@ -2,6 +2,7 @@ import type { UseQueryResult } from '@tanstack/react-query';
 import { useId, useLayoutEffect, useRef, type ComponentProps, type ReactNode } from 'react';
 import { ApiClientError } from '../lib/api.js';
 import { EmptyState } from './ui.js';
+import { useLocale } from './Localization.js';
 
 type Read = Pick<UseQueryResult, 'status' | 'fetchStatus' | 'error' | 'isFetched' | 'refetch'>;
 
@@ -13,7 +14,8 @@ export function accessReason(error: unknown) {
 }
 
 // Keep the retry control mounted during a refetch, including after a failed initial read.
-export function QueryState({ label, query, valid, children }: { label: string; query: Read; valid: boolean; children: ReactNode }) {
+export function QueryState({ label, query, valid, children, group }: { label: string; query: Read; valid: boolean; children: ReactNode; group?: boolean }) {
+  const { t } = useLocale();
   const region = useRef<HTMLElement>(null);
   const retryFocused = useRef(false);
   const denied = accessReason(query.error);
@@ -30,27 +32,27 @@ export function QueryState({ label, query, valid, children }: { label: string; q
   }, [retry]);
 
   return (
-    <section className="query-state" aria-label={label} tabIndex={-1} ref={region}>
+    <section className="query-state" role={group ? 'group' : undefined} aria-label={label} tabIndex={-1} ref={region}>
       {ready ? (
         children
       ) : (
         <div className="query-message">
           {denied ? (
             <p role="alert">
-              Access to {label} is restricted. {denied}
+              {t('Access to {label} is restricted.', { label })} {t(denied)}
             </p>
           ) : paused ? (
-            <p role="status">Waiting for a connection to load {label}.</p>
+            <p role="status">{t('Waiting for a connection to load {label}.', { label })}</p>
           ) : busy || query.status === 'pending' ? (
-            <p role="status">Loading {label}…</p>
+            <p role="status">{t('Loading {label}…', { label })}</p>
           ) : (
-            <p role="alert">Could not load {label}. Check your connection and try again.</p>
+            <p role="alert">{t('Could not load {label}. Check your connection and try again.', { label })}</p>
           )}
           {retry && (
             <button
               className="btn btn-secondary btn-sm"
               type="button"
-              aria-label={`Retry loading ${label}`}
+              aria-label={t('Retry loading {label}', { label })}
               aria-disabled={busy}
               onFocus={() => {
                 retryFocused.current = true;
@@ -62,7 +64,7 @@ export function QueryState({ label, query, valid, children }: { label: string; q
                 if (!busy) void query.refetch({ cancelRefetch: false });
               }}
             >
-              Retry
+              {t('Retry')}
             </button>
           )}
         </div>

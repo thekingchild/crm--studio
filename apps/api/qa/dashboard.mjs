@@ -48,7 +48,34 @@ try {
   const capture = async (page, name) => {
     if (process.env.DASHBOARD_SCREENSHOTS) await page.screenshot({ path: join(process.env.DASHBOARD_SCREENSHOTS, name + '.png') });
   };
+  const audit = async selector => {
+    if (!process.env.AXE_PATH) return;
+    if (!(await owner.evaluate(() => !!window.axe))) {
+      await owner.route('**/assets/qa-axe.js', route => route.fulfill({ path: process.env.AXE_PATH, contentType: 'application/javascript' }));
+      await owner.addScriptTag({ url: '/assets/qa-axe.js' });
+    }
+    const violations = await owner.locator(selector).evaluate(async element => {
+      const result = await window.axe.run(element);
+      return result.violations.map(({ id, nodes }) => [id, nodes.slice(0, 3).map(n => [n.target, n.failureSummary])]);
+    });
+    assert.deepEqual(violations, []);
+  };
+  let resume;
+  const blocked = new Promise(resolve => {
+    resume = resolve;
+  });
+  await owner.route(
+    '**/dashboard/summary?*',
+    async route => {
+      await blocked;
+      await route.continue();
+    },
+    { times: 1 },
+  );
   await owner.goto('/');
+  await owner.locator('[data-widget=attention] [role=status]').first().waitFor();
+  assert.equal(await owner.getByText('No current alerts').count(), 0);
+  resume();
   await owner.getByText('No current alerts').waitFor();
   assert.deepEqual(await cards.locator('h3').allTextContents(), [
     'Net collections',
@@ -71,9 +98,9 @@ try {
   await owner.locator('.figure-details summary').press('Enter');
   await owner.locator('.figure-breakdown').getByText('Active projects').waitFor();
   await cards.last().getByRole('link').press('Enter');
-  await owner.waitForURL('**/customers');
+  await owner.waitForURL(url => url.pathname === '/customers' && url.searchParams.get('dashboard') === 'customers');
   const { customer } = await request(context, 'customers', { companyName: 'Demo customer' });
-  await request(context, 'invoices', {
+  const { invoice: overdueInvoice } = await request(context, 'invoices', {
     customerId: customer.id,
     issueDate: '2024-03-01',
     dueDate: '2024-04-01',
@@ -123,8 +150,16 @@ try {
   await field('Available widgets').selectOption('report:' + report.id);
   await button('Add widget').click();
   await field('March issued date range').selectOption('custom');
-  await field('March issued from').fill('2024-03-01');
-  await field('March issued through').fill('2024-03-31');
+  const calendar = page.getByRole('dialog', { name: 'Date selection calendar' });
+  for (const [boundary, day] of [
+    ['from', 'Mar 1, 2024'],
+    ['through', 'Mar 31, 2024'],
+  ]) {
+    await field('March issued ' + boundary).click();
+    await calendar.getByLabel('Year', { exact: true }).selectOption('2024');
+    await calendar.getByLabel('Month', { exact: true }).selectOption({ label: 'March' });
+    await calendar.getByRole('button', { name: day, exact: true }).click();
+  }
   await table.getByText(/180,000\.00/).waitFor();
   await field('Layout name').fill('Month end');
   await button('Save layout').click();
@@ -143,6 +178,7 @@ try {
   assert.ok((await first.boundingBox()).width < (await grid.boundingBox()).width * 0.6);
   await button('Toggle theme').click();
   await page.setViewportSize({ width: 390, height: 844 });
+  await button('Layout options').click();
   await button('Customize').click();
   assert.equal((await first.boundingBox()).width, (await grid.boundingBox()).width);
   const checkWidth = async () =>
@@ -154,6 +190,8 @@ try {
     );
   await checkWidth();
   await button('Reset to role default').click();
+  await page.locator('.layout-editor').waitFor({ state: 'detached' });
+  await button('Layout options').click();
   await button('Customize').waitFor();
   assert.equal(await field('Dashboard layout').inputValue(), '');
   await field('Dashboard layout').selectOption(selected);
@@ -164,6 +202,7 @@ try {
   assert.doesNotMatch(await grid.innerText(), /March issued/);
   await request(context, 'roles/' + role.id, { permissions: ['reports:read'] }, 'PATCH');
   await restricted.getByText('Outstanding receivables').waitFor({ state: 'detached' });
+  await button('Layout options').click();
   await button('Customize').waitFor();
   assert.doesNotMatch(await grid.innerText(), /180,000\.00|Outstanding receivables|Invoice Status|Net collections/i);
   assert.equal(await grid.locator('.today-action').count(), 0);
@@ -173,6 +212,19 @@ try {
   const { pipeline, stages } = await request(context, 'leads/pipeline');
   const { lead } = await request(context, 'leads', { name: 'Prospect', currency: 'NGN', valueMinor: 98000000, stageId: stages[0].id, pipelineId: pipeline.id });
   const today = new Date().toISOString().slice(0, 10);
+  const { deal } = await request(context, 'sales/deals', {
+    name: 'Launch retainer',
+    customerId: customer.id,
+    leadId: null,
+    proposalId: null,
+    projectId: null,
+    ownerId: user.id,
+    stageId: stages[0].id,
+    expectedClose: today,
+    currency: 'NGN',
+    valueMinor: 3500000,
+  });
+  await request(context, 'sales/deals/' + deal.id, { version: 1, action: 'win', stageId: stages.find(stage => stage.isWon).id }, 'PATCH');
   await request(context, 'sales/activities', {
     leadId: lead.id,
     customerId: null,
@@ -187,11 +239,12 @@ try {
   });
   const { project } = await request(context, 'projects', { key: 'DASH', name: 'Site launch' });
   for (const assigneeId of [user.id, null]) await request(context, 'tasks', { projectId: project.id, title: 'Check brief', assigneeId, dueDate: '2024-05-30' });
+  const overdueNumbers = [overdueInvoice.invoiceNumber];
   for (const [dueDate, unitPriceMinor] of [
     ['2024-04-20', 25000000],
     ['2099-01-01', 32000000],
   ]) {
-    await request(context, 'invoices', {
+    const { invoice: issued } = await request(context, 'invoices', {
       customerId: customer.id,
       issueDate: '2024-04-15',
       dueDate,
@@ -199,6 +252,7 @@ try {
       status: 'sent',
       items: [{ name: 'Design', quantity: 1, unitPriceMinor }],
     });
+    if (dueDate < today) overdueNumbers.push(issued.invoiceNumber);
   }
   await owner.goto('/');
   const mine = owner.getByRole('region', { name: 'My work', exact: true });
@@ -212,8 +266,75 @@ try {
   await owner.getByRole('button', { name: '7D', exact: true }).click();
   await cards.first().getByText('NGN · Last 7 days').waitFor();
   await team.getByText('₦430,000.00 NGN').waitFor();
-  await team.getByRole('link', { name: /Review invoices/ }).press('Enter');
-  await owner.waitForURL('**/invoices');
+  async function checkOverdue(locale, width) {
+    const french = locale === 'fr-FR';
+    await owner.setViewportSize({ width, height: 800 });
+    const source = owner.locator('.today-action[href*="finance-overdue-invoices"]');
+    const report = owner.locator('.dashboard-records');
+    const total = french ? /430\s000,00\s*₦/ : /₦430,000\.00/;
+    await source.getByText(total).waitFor();
+    assert.match(await source.innerText(), french ? /factures? en retard/i : /overdue invoices/i);
+    const checkPage = async () => {
+      assert.ok(await owner.locator('.content').evaluate(n => n.scrollWidth <= n.clientWidth + 1), 'Horizontal overflow at ' + width);
+    };
+    await checkPage();
+    if (width !== 390) await audit('.staff-dashboard');
+    await source.focus();
+    const scrollTop = await owner.locator('.content').evaluate(n => n.scrollTop);
+    await capture(owner, locale + '-today-' + width);
+    await source.press('Enter');
+    await owner.waitForURL(url => url.pathname === '/invoices' && url.searchParams.get('dashboard') === 'finance-overdue-invoices');
+    const checkReport = async () => {
+      await report.locator('[data-total]').filter({ hasText: total }).waitFor();
+      const rows = await report.locator('[data-record]').allTextContents();
+      assert.equal(rows.length, 2);
+      for (const number of overdueNumbers)
+        assert.ok(
+          rows.some(row => row.includes(number)),
+          number,
+        );
+      await checkPage();
+    };
+    await checkReport();
+    await capture(owner, locale + '-invoices-' + width);
+    if (width === 1366) {
+      await owner.reload();
+      await checkReport();
+      await report.locator('[data-record="' + overdueInvoice.id + '"]').press('Enter');
+      await owner.locator('.modal.fx-modal').filter({ hasText: overdueInvoice.invoiceNumber }).waitFor();
+      await owner.goBack();
+      await checkReport();
+    }
+    if (width === 360) await audit('.dashboard-records');
+    await owner.goBack();
+    await owner.locator('.today-action[href*="finance-overdue-invoices"]:focus').waitFor();
+    await source.getByText(total).waitFor();
+    assert.ok(Math.abs((await owner.locator('.content').evaluate(n => n.scrollTop)) - scrollTop) < 2);
+  }
+  for (const locale of ['en-US', 'fr-FR']) {
+    if (locale === 'fr-FR') {
+      await request(context, 'auth/profile', { prefs: { locale, dateFormat: 'DD/MM/YYYY', weekStartsOn: 'monday' } }, 'PATCH');
+      await owner.reload();
+      await owner.locator('html[lang=fr-FR]').waitFor();
+    }
+    for (const width of [1366, 390, 360]) {
+      await checkOverdue(locale, width);
+      if (locale === 'en-US') await cards.first().getByText('NGN · Last 7 days').waitFor();
+    }
+    await owner.setViewportSize({ width: 1366, height: 900 });
+    const aging = owner.locator('.finance-details details').filter({ has: owner.locator('a[href*="ar-aging"]') });
+    const balance = locale === 'fr-FR' ? /750\s000,00\s*₦/ : /₦750,000\.00/;
+    const agingTitle = aging.locator('summary');
+    await agingTitle.filter({ hasText: balance }).waitFor();
+    if (!(await aging.evaluate(node => node.open))) await agingTitle.press('Enter');
+    await aging.locator('a[href*="ar-aging"]').press('Enter');
+    await owner.waitForURL(url => url.pathname === '/reports' && url.searchParams.get('tab') === 'ar-aging' && url.searchParams.get('asOfDate') === today);
+    await owner.locator('.report-source-link[aria-label*="Total Open AR"]').filter({ hasText: balance }).waitFor();
+    await owner.goBack();
+    await aging.locator('a[href*="ar-aging"]:focus').waitFor();
+  }
+  await request(context, 'auth/profile', { prefs: { locale: 'en-US' } }, 'PATCH');
+  await owner.setViewportSize({ width: 1366, height: 900 });
   const { invoice } = await request(context, 'invoices', {
     customerId: customer.id,
     issueDate: today,
@@ -259,6 +380,41 @@ try {
   };
   await checkCards();
   await capture(owner, 'busy');
+  const goals = owner.locator('.dashboard-goals [data-goal=revenue]');
+  await goals.getByRole('button', { name: 'Set target' }).click();
+  await goals.getByLabel('Revenue target', { exact: true }).fill('500000');
+  await goals.getByRole('button', { name: 'Save target' }).click();
+  await goals
+    .getByText(/₦500,000\.00/)
+    .first()
+    .waitFor();
+  assert.equal((await request(context, 'dashboard/goals')).rows.find(row => row.key === 'revenue').target, 50000000);
+  const columns = owner.locator('.chart-columns button');
+  await columns.first().press('End');
+  assert.equal(await columns.last().getAttribute('aria-pressed'), 'true');
+  const collections = owner.locator('.chart-readout a[href*="dashboard=collections"]');
+  await collections.getByText('₦550,000.00').waitFor();
+  await collections.press('Enter');
+  await owner
+    .locator('.dashboard-records [data-total=NGN]')
+    .filter({ hasText: /550,000\.00/ })
+    .waitFor();
+  await owner.goBack();
+  await owner.locator('.chart-readout a[href*="dashboard=collections"]:focus').waitFor();
+  const conversion = owner.locator('[data-widget=pipeline] a[data-chart-link][href*="dashboard=conversion"]:visible').first();
+  await conversion.focus();
+  await conversion.press('Enter');
+  const sourceDeal = owner.locator('[data-record="' + deal.id + '"]');
+  await sourceDeal.getByText('Launch retainer').waitFor();
+  await sourceDeal.press('Enter');
+  await owner
+    .locator('#deal-' + deal.id)
+    .getByText(/Launch retainer/)
+    .waitFor();
+  await owner.goBack();
+  await sourceDeal.waitFor();
+  await owner.goBack();
+  await owner.locator('[data-widget=pipeline] a[data-chart-link][href*="dashboard=conversion"]:focus').waitFor();
   await team.locator('summary').press('Enter');
   await team.getByRole('link', { name: /Review follow-ups/ }).waitFor();
   // A successful partial response must not turn missing values into zeroes.
@@ -287,8 +443,29 @@ try {
   await owner.locator('html[data-theme=dark]').waitFor();
   await owner.setViewportSize({ width: 390, height: 844 });
   await cards.last().waitFor();
+  const mobileCreate = owner.locator('.staff-dashboard').getByRole('button', { name: 'Create', exact: true });
+  await mobileCreate.press('Enter');
+  await owner.locator('.staff-dashboard').getByText('Invoice', { exact: true }).waitFor();
+  await owner.keyboard.press('Escape');
+  assert.ok(await mobileCreate.evaluate(el => el === document.activeElement));
+  for (const [choice, heading] of [
+    ['Invoice', 'New Invoice'],
+    ['Lead', 'New lead'],
+  ]) {
+    await mobileCreate.press('Enter');
+    await owner.locator('.staff-dashboard').getByRole('button', { name: choice, exact: true }).press('Enter');
+    await owner.getByRole('heading', { name: heading, exact: true }).waitFor();
+    await owner.goBack();
+    await owner.locator('.staff-dashboard button:focus').waitFor();
+    assert.ok(await mobileCreate.evaluate(el => el === document.activeElement));
+  }
+  await owner.getByLabel('Dashboard period', { exact: true }).selectOption('30d');
+  await cards.first().getByText('NGN · Last 30 days').waitFor();
   await checkCards();
   await capture(owner, 'narrow');
+  await owner.setViewportSize({ width: 683, height: 450 });
+  await checkCards();
+  await audit('.staff-dashboard');
   await owner.setViewportSize({ width: 1366, height: 900 });
   await checkCards();
   await capture(owner, 'long-name');
@@ -302,14 +479,72 @@ try {
   await owner.getByLabel('Template role').selectOption(role.id);
   await owner.getByRole('button', { name: 'Publish template', exact: true }).click();
   await owner.getByRole('button', { name: 'Confirm', exact: true }).click();
-  await owner.getByRole('button', { name: 'Customize', exact: true }).waitFor();
+  await owner.locator('.layout-editor').waitFor({ state: 'detached' });
   await button('Reset to role default').waitFor();
+  await page.setViewportSize({ width: 1366, height: 900 });
   assert.equal(await field('Dashboard layout').inputValue(), selected);
   await button('Reset to role default').click();
   await grid.getByText('Workspace Snapshot', { exact: true }).waitFor();
   assert.equal(await grid.locator('.dashboard-cell').count(), 1);
+  await owner.setViewportSize({ width: 1366, height: 900 });
+  const layoutField = name => owner.getByLabel(name, { exact: true });
+  await owner.getByRole('button', { name: 'Customize', exact: true }).click();
+  await layoutField('Saved dashboard period').selectOption('30d');
+  const figures = owner.locator('summary').filter({ hasText: 'Arrange indicators' });
+  await figures.click();
+  await layoutField('Reorder Net collections').press('Alt+ArrowDown');
+  await layoutField('Net collections size').selectOption('double');
+  await layoutField('Customize narrow screens').check();
+  await layoutField('Editing layout').selectOption('narrow');
+  if (!(await layoutField('Outstanding receivables placement').isVisible())) await figures.click();
+  await layoutField('Outstanding receivables placement').selectOption('hide');
+  await layoutField('Layout name').fill('Team review');
+  await owner.getByRole('button', { name: 'Save layout', exact: true }).click();
+  await owner.getByRole('button', { name: 'Customize', exact: true }).waitFor();
+  await owner.reload();
+  await cards.first().getByText('Outstanding receivables').waitFor();
+  await cards.nth(1).getByText('NGN · Last 30 days').waitFor();
+  assert.equal(await cards.nth(1).getAttribute('data-size'), 'double');
+  const layoutId = await layoutField('Dashboard layout').inputValue();
+  assert.ok(layoutId);
+  await owner.setViewportSize({ width: 360, height: 800 });
+  await cards.first().getByText('Net collections').waitFor();
+  assert.equal(await cards.getByText('Outstanding receivables').count(), 0);
+  await owner.locator('.today-action[href*="finance-overdue-invoices"]').press('Enter');
+  await owner.locator('.dashboard-records [data-total]').first().waitFor();
+  await owner.goBack();
+  await owner.locator('.today-action[href*="finance-overdue-invoices"]:focus').waitFor();
+  await cards.first().getByText('NGN · Last 30 days').waitFor();
+  await owner.setViewportSize({ width: 1366, height: 900 });
+  await cards.first().getByText('Outstanding receivables').waitFor();
+  assert.equal(await layoutField('Dashboard layout').inputValue(), layoutId);
+  await request(context, 'billing/currencies', { code: 'XOF', symbol: 'CFA', name: 'CFA franc', decimals: 0, exchangeRateMicros: 2000000 }, 'PUT');
+  const { invoice: francInvoice } = await request(context, 'invoices', {
+    customerId: customer.id,
+    issueDate: '2024-05-01',
+    dueDate: '2024-05-31',
+    currency: 'XOF',
+    status: 'sent',
+    items: [{ name: 'Service', quantity: 1, unitPriceMinor: 12345 }],
+  });
+  for (const locale of ['en-US', 'fr-FR']) {
+    await request(context, 'auth/profile', { prefs: { locale } }, 'PATCH');
+    await owner.setViewportSize({ width: 360, height: 800 });
+    await owner.reload();
+    const alert = owner.locator('.today-action[href*="finance-overdue-invoices"]');
+    const expected = locale === 'en-US' ? /CFA12,345 XOF/ : /12\s345\sCFA XOF/;
+    await alert.getByText(expected).waitFor();
+    await capture(owner, locale + '-mixed-mobile');
+    await alert.click();
+    await owner.locator('[data-total=XOF]').filter({ hasText: expected }).waitFor();
+    const record = owner.locator('[data-record="' + francInvoice.id + '"]');
+    assert.match(await record.innerText(), expected);
+    assert.ok((await record.innerText()).includes(francInvoice.invoiceNumber));
+    await owner.locator('.dashboard-records > a').first().click();
+    await owner.locator('.today-action[href*="finance-overdue-invoices"]:focus').waitFor();
+  }
   console.log(
-    'Dashboard passed: personal and team alerts, overdue balances, owner figures, source links, large amounts, role restrictions, keyboard, drag, width, dates, save/reload, narrow layouts, reset, live deletion, permission removal and role template publication.',
+    'Dashboard passed with English and French alerts, NGN and XOF totals, filtered invoices, direct links, focus restoration, conversion, saved periods, keyboard reorder, narrow layouts, role changes and report deletion.',
   );
 } finally {
   await browser?.close();

@@ -131,7 +131,7 @@ export function customReportRoutes(reports: ReportService, store: SavedReportSto
       const { source: _source, ...query } = c.req.query();
       const dates = dashboardDateSchema.safeParse(query);
       if (!dates.success || dates.data.range === 'global') return c.json({ error: 'Invalid widget dates' }, 400);
-      const { from, to } = resolveRange(dates.data);
+      const { from, to } = resolveRange(dates.data, auth.user.timezone || workspace.timezone);
       const adjusted = customReportSchema.safeParse({ ...custom, range: { from, to } });
       if (!adjusted.success) return c.json({ error: 'Invalid issue dates' }, 400);
       custom = adjusted.data;

@@ -13,7 +13,7 @@ import { DrizzleSavedReportStore } from '../dist/services/saved-report-store.js'
 import { createApp } from '../dist/app.js';
 import { Procurement } from '../dist/services/procurement.js';
 import { DrizzleTaxReviewStore, TaxReviews } from '../dist/services/tax-review.js';
-import { sampleTaxReview, supplierStatement } from '@crm-studio/shared';
+import { personalLayoutsSchema, sampleTaxReview, supplierStatement } from '@crm-studio/shared';
 // Standalone disposable drill. Never use runtime DATABASE_URL, secrets, queues or email transports.
 import assert from 'node:assert/strict';
 import { paystackReport, paystackPages, flutterwavePages } from './settlement-fixture.mjs';
@@ -169,15 +169,33 @@ try {
   const dashboardLayouts = {
     version: randomUUID(),
     activeId,
-    layouts: [{ id: activeId, name: 'Review', widgets: [{ id: 'report:' + savedReport.id, width: 'half', dates: { range: '7d' } }] }],
+    layouts: [
+      {
+        id: activeId,
+        name: 'Review',
+        dates: { range: '30d' },
+        widgets: [
+          { id: 'metrics', width: 'full', figures: [{ id: 'collections', placement: 'pin', width: 'double' }] },
+          { id: 'report:' + savedReport.id, width: 'half', dates: { range: '7d' } },
+        ],
+        narrow: [
+          { id: 'attention', width: 'full' },
+          { id: 'metrics', width: 'full', figures: [{ id: 'expenses', placement: 'hide', width: 'single' }] },
+        ],
+      },
+      { id: randomUUID(), name: 'Legacy', widgets: [{ id: 'metrics', width: 'full' }] },
+    ],
   };
   const dashboardTemplates = { [session.user.role.id]: [{ id: 'metrics', width: 'full' }] };
+  const dashboardGoals = {
+    '2026-12:NGN': { version: randomUUID(), targets: { revenue: 5000000, collections: 0, conversion: 6000, delivery: 4, retention: 9000 } },
+  };
   assert.equal(await source.store.saveDashboardLayouts(randomUUID(), session.user.id, null, dashboardLayouts), false);
   const saves = await Promise.all([1, 2].map(() => source.store.saveDashboardLayouts(workspaceId, session.user.id, null, dashboardLayouts)));
   assert.equal(saves.filter(Boolean).length, 1);
   await source.auth.updateMyProfile(session.user.id, { prefs: { dashboardWidgets: { showActivity: false } } });
   assert.deepEqual((await source.store.getUserById(session.user.id)).prefsJson.dashboardLayouts, dashboardLayouts);
-  await source.store.updateWorkspaceSettings(workspaceId, settings => ({ ...settings, dashboardTemplates }));
+  await source.store.updateWorkspaceSettings(workspaceId, settings => ({ ...settings, dashboardTemplates, dashboardGoals }));
   const schedules = new DrizzleReportScheduleStore(db);
   const dueAt = new Date(Date.now() - 60000);
   const scheduled = {
@@ -992,8 +1010,11 @@ try {
     }
   }
   async function verify({ db, store, auth, secret, storage }, withQueue = false) {
-    assert.deepEqual((await store.getUserById(session.user.id)).prefsJson.dashboardLayouts, dashboardLayouts);
+    const restoredLayouts = (await store.getUserById(session.user.id)).prefsJson.dashboardLayouts;
+    assert.deepEqual(restoredLayouts, dashboardLayouts);
+    assert.deepEqual(personalLayoutsSchema.parse(restoredLayouts), dashboardLayouts);
     assert.deepEqual((await store.getWorkspaceById(workspaceId)).settingsJson.dashboardTemplates, dashboardTemplates);
+    assert.deepEqual((await store.getWorkspaceById(workspaceId)).settingsJson.dashboardGoals, dashboardGoals);
     const [restoredReport] = await new DrizzleSavedReportStore(db).list(workspaceId, savedReport.id);
     assert.equal(restoredReport.revision, savedReport.revision);
     assert.equal(restoredReport.ownerId, session.user.id);

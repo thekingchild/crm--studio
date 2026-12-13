@@ -1,9 +1,12 @@
 import { localDay, type ContractDto, type HelpdeskTicketDto, type LeadDto, type PmTaskDto, type StaffDashboardActionItem as Action } from '@crm-studio/shared';
+import type { DashboardRecordCollector } from './dashboard-records.js';
 import type { LeadScheduleEntry } from './sales-store.js';
 
 type Source = {
   id: string;
   date: string;
+  label?: string;
+  leadId?: string;
   ownerId?: string | null;
   amount?: { currency: string; amountMinor: number };
 };
@@ -17,13 +20,14 @@ export function compareActions(a: Action, b: Action) {
   return severityRank[a.severity] - severityRank[b.severity] || a.date.localeCompare(b.date) || a.id.localeCompare(b.id);
 }
 
-// One collector per section. Only grouped counts and original-currency totals leave the service.
+// Summaries only expose grouped counts and original-currency totals. Only record requests supply a collector.
 export class TodayActions {
   readonly items: Action[] = [];
   constructor(
     private userId: string,
     private now: Date,
     private timezone: string,
+    readonly records?: DashboardRecordCollector,
   ) {}
 
   day(instant: string) {
@@ -38,6 +42,7 @@ export class TodayActions {
       const totals = new Map<string, number>();
       let date = group[0]!.date;
       for (const row of group) {
+        this.records?.add(rule.id, { id: row.leadId ?? row.id, label: row.label || row.id, date: row.date, amount: row.amount }, { scope });
         if (row.date < date) date = row.date;
         if (row.amount) {
           const { currency, amountMinor } = row.amount;
@@ -63,20 +68,22 @@ export class TodayActions {
     const due: Source[] = [],
       late: Source[] = [];
     const scheduled = new Set<string>();
-    const schedule = (id: string, ownerId: string | null, at: Date, zone: string) => {
+    const names = new Map(leads.map(lead => [lead.id, lead.name]));
+    const schedule = (id: string, leadId: string, ownerId: string | null, at: Date, zone: string) => {
       if (!Number.isFinite(at.getTime())) return;
       const date = localDay(at, zone);
-      if (at < this.now) late.push({ id, ownerId, date });
-      else if (date === localDay(this.now, zone)) due.push({ id, ownerId, date });
+      const source = { id, ownerId, date, leadId, label: names.get(leadId) };
+      if (at < this.now) late.push(source);
+      else if (date === localDay(this.now, zone)) due.push(source);
     };
     for (const activity of activities) {
       scheduled.add(activity.leadId + '/' + activity.dueAt.getTime());
-      if (activity.status === 'open') schedule(activity.id, activity.ownerId, activity.dueAt, activity.timezone);
+      if (activity.status === 'open') schedule(activity.id, activity.leadId, activity.ownerId, activity.dueAt, activity.timezone);
     }
     for (const lead of leads) {
       if (lead.status !== 'open' || !lead.nextFollowUpAt) continue;
       const at = new Date(lead.nextFollowUpAt);
-      if (!scheduled.has(lead.id + '/' + at.getTime())) schedule(lead.id, lead.assignedToId, at, this.timezone);
+      if (!scheduled.has(lead.id + '/' + at.getTime())) schedule(lead.id, lead.id, lead.assignedToId, at, this.timezone);
     }
     const rule = { category: 'crm', route: 'leads', dateLabel: 'Due', subtitle: 'Review follow-ups' } as const;
     this.group({ ...rule, id: 'crm-overdue-followups', severity: 'danger', noun: 'overdue lead follow-up' }, late);
@@ -86,7 +93,7 @@ export class TodayActions {
   tasks(overdue: PmTaskDto[]) {
     this.group(
       { id: 'pm-overdue-tasks', severity: 'danger', category: 'projects', route: 'tasks', noun: 'overdue task', dateLabel: 'Due', subtitle: 'Review tasks' },
-      overdue.map(t => ({ id: t.id, ownerId: t.assigneeId, date: t.dueDate!.slice(0, 10) })),
+      overdue.map(t => ({ id: t.id, label: t.key + ' · ' + t.title, ownerId: t.assigneeId, date: t.dueDate!.slice(0, 10) })),
     );
   }
 
@@ -103,7 +110,7 @@ export class TodayActions {
         dateLabel: 'Expires',
         subtitle: 'Review renewals',
       },
-      expiring.map(c => ({ id: c.id, date: c.endDate!, amount: { currency: c.currency, amountMinor: c.valueMinor } })),
+      expiring.map(c => ({ id: c.id, label: c.contractNumber, date: c.endDate!, amount: { currency: c.currency, amountMinor: c.valueMinor } })),
     );
     return expiring.length;
   }
@@ -117,7 +124,7 @@ export class TodayActions {
       const deadlines = [!ticket.firstResponseAt && ticket.slaFirstResponseDueAt, !ticket.slaPausedAt && ticket.slaResolutionDueAt].filter(
         (date): date is string => !!date && Date.parse(date) < this.now.getTime(),
       );
-      const row = { id: ticket.id, ownerId: ticket.assignedToId };
+      const row = { id: ticket.id, label: ticket.ticketNumber + ' · ' + ticket.subject, ownerId: ticket.assignedToId };
       if (deadlines.length) {
         const first = Math.min(...deadlines.map(date => Date.parse(date)));
         breaches.push({ ...row, date: localDay(new Date(first), this.timezone) });

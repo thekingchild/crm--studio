@@ -1,0 +1,24 @@
+.figure-period,
+.figure-comparison {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 8px;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.figure-period {
+  margin-bottom: 10px;
+}
+.figure-comparison strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.figure-comparison span {
+  flex-basis: 100%;
+}
+.figure-comparison svg {
+  max-width: 100%;
+}

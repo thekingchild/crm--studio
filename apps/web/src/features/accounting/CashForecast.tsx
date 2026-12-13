@@ -60,10 +60,10 @@ function Timeline({ data }: { data: Forecast }) {
   );
 }
 
-export function CashForecast({ base }: { base: string }) {
+export function CashForecast({ base, initialDays }: { base: string; initialDays?: string }) {
   const [currency, setCurrency] = useState(base);
   const [opening, setOpening] = useState('');
-  const [days, setDays] = useState(30);
+  const [days, setDays] = useState(initialDays === '60' || initialDays === '90' ? Number(initialDays) : 30);
   const [percent, setPercent] = useState('100');
   const [delay, setDelay] = useState('0');
   const [overdue, setOverdue] = useState(false);

@@ -1,0 +1,73 @@
+.dashboard-goals .panel-b {
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.dashboard-goals article {
+  border-top: 1px solid var(--divider);
+  margin-top: 12px;
+  padding-top: 12px;
+}
+.dashboard-goals h3,
+.dashboard-goals p {
+  margin: 0;
+  line-height: 1.5;
+  font-size: inherit;
+}
+.dashboard-goals .link {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  text-align: start;
+  white-space: normal;
+}
+.dashboard-goals .link svg {
+  flex: none;
+}
+.goal-title,
+.goal-amounts,
+.goal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+.goal-title {
+  justify-content: space-between;
+}
+.goal-amounts {
+  margin-block: 6px;
+}
+.goal-amounts strong {
+  font-size: 1.16em;
+}
+.dashboard-goals progress {
+  display: block;
+  width: 100%;
+  height: 7px;
+  accent-color: var(--accent);
+  margin-block: 6px;
+}
+.dashboard-goals form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 12px;
+  margin-top: 8px;
+  border-radius: var(--r);
+  background: var(--surface-2);
+}
+.dashboard-goals .input {
+  max-width: 100%;
+  margin-top: 4px;
+}
+.dashboard-goals :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@container (max-width:760px) {
+  .dashboard-goals .link,
+  .dashboard-goals .btn {
+    min-height: 40px;
+  }
+}

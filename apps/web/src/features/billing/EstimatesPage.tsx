@@ -449,6 +449,7 @@ function EstimatesList({ data, onOpenInvoices, initialEstimateId }: EstimatesPro
 
   return (
     <div className="page wide">
+      {selectedId && detailQuery.isError && <p role="alert">This estimate is unavailable. Check your access or refresh the list.</p>}
       <div className="ph">
         <div>
           <h1>Estimates</h1>
@@ -754,7 +755,7 @@ function EstimatesList({ data, onOpenInvoices, initialEstimateId }: EstimatesPro
       </div>
 
       {/* Estimate Detail Modal */}
-      {selectedId && detailQuery.data && (
+      {selectedId && detailQuery.isSuccess && detailQuery.isFetchedAfterMount && detailQuery.data && (
         <div className="modal-wrap">
           <div className="scrim" onClick={() => setSelectedId(null)} />
           <div className="modal fx-modal" style={{ maxWidth: 740 }}>

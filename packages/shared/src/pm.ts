@@ -101,6 +101,8 @@ export const updateProjectSchema = z.object({
   isArchived: z.boolean().optional(),
 });
 
+const taskEstimate = z.number().int().min(0).max(2_147_483_647).nullable().optional();
+
 export const createTaskSchema = z.object({
   projectId: z.string().uuid('Valid project is required'),
   title: z.string().trim().min(1, 'Task title is required').max(200),
@@ -110,6 +112,7 @@ export const createTaskSchema = z.object({
   assigneeId: z.string().uuid().nullable().optional(),
   startDate: z.iso.date().nullable().optional(),
   dueDate: z.iso.date().nullable().optional(),
+  estimateMinutes: taskEstimate,
   labels: z.array(z.string()).optional().default([]),
 });
 
@@ -122,6 +125,7 @@ export const updateTaskSchema = z.object({
   assigneeId: z.string().uuid().nullable().optional(),
   startDate: z.iso.date().nullable().optional(),
   dueDate: z.iso.date().nullable().optional(),
+  estimateMinutes: taskEstimate,
   labels: z.array(z.string()).optional(),
   isFavorite: z.boolean().optional(),
   isArchived: z.boolean().optional(),
@@ -189,6 +193,8 @@ export interface PmTaskDto {
   reporterId: string | null;
   startDate: string | null;
   dueDate: string | null;
+  estimateMinutes?: number | null;
+  inactiveProject?: boolean;
   labels: string[];
   isFavorite: boolean;
   isArchived: boolean;

@@ -1,0 +1,45 @@
+.dashboard-records {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.dashboard-records h1 {
+  margin: 18px 0 6px;
+}
+.dashboard-records ul {
+  padding: 0;
+  list-style: none;
+}
+.dashboard-records li + li {
+  border-block-start: 1px solid var(--border);
+}
+.dashboard-records a,
+.dashboard-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  text-decoration: none;
+}
+.dashboard-records li a {
+  padding: 14px 16px;
+  color: var(--text);
+}
+.dashboard-records .grow {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+.dashboard-records li a:hover {
+  background: var(--surface-2);
+}
+.dashboard-records a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.dashboard-totals {
+  margin: 18px 0;
+}
+.dashboard-records .link {
+  width: fit-content;
+  min-height: 40px;
+}

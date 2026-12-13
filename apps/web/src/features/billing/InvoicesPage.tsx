@@ -30,7 +30,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   CURRENCY_META,
   INVOICE_PAYMENT_METHOD_KEYS,
@@ -100,10 +100,12 @@ export function InvoicesPage({
   data,
   initialInvoiceId,
   initialRecurringId,
+  initialCreate,
 }: {
   data: WorkspaceBootstrapPayload;
   initialInvoiceId?: string;
   initialRecurringId?: string;
+  initialCreate?: boolean;
 }) {
   const { can } = useAuth();
   const { toast } = useToast();
@@ -305,6 +307,21 @@ export function InvoicesPage({
     setSelectedTimeIds([]);
     setSelectedExpenseIds([]);
   }
+
+  // A Home shortcut opens exactly the normal blank editor, once the default
+  // customer and taxes can be populated. Do not reset a manually opened draft.
+  const requestedCreate = useRef(!!initialCreate && !initialInvoiceId && !initialRecurringId && can('invoices:read') && can('invoices:write'));
+  useEffect(() => {
+    if (!requestedCreate.current) return;
+    if (showNewInvoice || selectedInvoiceId || showLumpSumModal || tab !== 'invoices' || !can('invoices:write') || !can('invoices:read')) {
+      requestedCreate.current = false;
+      return;
+    }
+    if (customersQuery.isPending || taxesQuery.isPending) return;
+    requestedCreate.current = false;
+    resetBuilder();
+    setShowNewInvoice(true);
+  }, [customersQuery.isPending, taxesQuery.isPending, showNewInvoice, selectedInvoiceId, showLumpSumModal, tab, can]);
 
   function openNewRecurringModal() {
     resetBuilder();
@@ -746,6 +763,7 @@ export function InvoicesPage({
 
   return (
     <div className="page wide">
+      {selectedInvoiceId && detailQuery.isError && <p role="alert">This invoice is unavailable. Check your access or refresh the list.</p>}
       <div className="ph">
         <div>
           <h1>Invoices & Credit Notes</h1>
@@ -1656,7 +1674,7 @@ export function InvoicesPage({
       )}
 
       {/* Invoice Detail Modal */}
-      {selectedInvoiceId && detailQuery.data && (
+      {selectedInvoiceId && detailQuery.isSuccess && detailQuery.isFetchedAfterMount && detailQuery.data && (
         <div className="modal-wrap">
           <div className="scrim" onClick={() => setSelectedInvoiceId(null)} />
           <div className="modal fx-modal" style={{ maxWidth: 760 }}>

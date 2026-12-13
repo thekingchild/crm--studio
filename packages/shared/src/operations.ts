@@ -1281,6 +1281,7 @@ export interface SubscriptionMrrMovement {
 }
 
 export interface RevenueMrrReportDto {
+  missingRates?: string[];
   mrrAsOf: string;
   unconvertedCurrencies: string[];
   subscriptionMovements: SubscriptionMrrMovement[];
@@ -1329,6 +1330,7 @@ export interface ArAgingBucketTotals {
 }
 
 export interface ArAgingReportDto {
+  missingRates?: string[];
   asOfDate: string;
   currency: string;
   totals: ArAgingBucketTotals;
@@ -1378,6 +1380,7 @@ export interface TaxSummaryReportDto {
 }
 
 export interface IncomeVsExpensesReportDto {
+  missingRates?: string[];
   range: ReportDateRange;
   currency: string;
   totals: {

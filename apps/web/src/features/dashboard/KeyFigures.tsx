@@ -1,4 +1,15 @@
-import { dashboardIndicators, type DashboardIndicator, type DashboardLayouts, type StaffDashboardSummaryDto } from '@crm-studio/shared';
+import { figureLabels } from './figure-layout.js';
+import './figure-layout.css';
+import { MissingRates } from './FinanceDetails.js';
+import { ComparisonPeriod, FigureComparison } from './FigureComparison.js';
+import {
+  arrangeFigures,
+  type DashboardFigure,
+  dashboardIndicators,
+  type DashboardIndicator,
+  type DashboardLayouts,
+  type StaffDashboardSummaryDto,
+} from '@crm-studio/shared';
 import {
   ArrowUpRight,
   Building2,
@@ -17,12 +28,13 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useLocale } from '../../components/Localization.js';
-import { buildWorkspacePath } from '../../lib/router.js';
+import { dashboardLink } from './dashboard-links.js';
 
 interface Props {
   summary: StaffDashboardSummaryDto;
+  preferences?: DashboardFigure[];
   role: DashboardLayouts['role'];
-  onNavigate: (route: string) => void;
+  onNavigate: (route: string, params?: Record<string, string>) => void;
   retry: () => void;
 }
 
@@ -51,64 +63,71 @@ interface Figure {
   detail?: string;
 }
 
-export function KeyFigures({ summary, role, onNavigate, retry }: Props) {
-  const { money, locale } = useLocale();
+export function KeyFigures({ summary, role, onNavigate, retry, preferences }: Props) {
+  const { money, locale, t, date, plural } = useLocale();
   const { finance, crm, projects, helpdesk, engagement, campaigns, currency, range } = summary;
-  const period = range.label;
+  const period = range.key === 'custom' ? date(range.from) + ' – ' + date(range.to) : t(range.label);
+  const number = (value: number) => value?.toLocaleString(locale) ?? '—';
+  const percent = (value: number) => (value / 100).toLocaleString(locale, { style: 'percent', maximumFractionDigits: 2 });
   const amount = (value: number) => money(value, currency);
   // Both responses can change independently during a role update.
   const allowed = dashboardIndicators(permission => role.permissions.includes(permission));
-  const visible = allowed.filter(key => summary.indicators.includes(key));
+  const granted = allowed.filter(key => summary.indicators.includes(key));
+  const layout = arrangeFigures(granted, preferences);
+  const visible = layout.filter(f => f.placement !== 'hide').map(f => f.id);
   const figures: Record<DashboardIndicator, Figure> = {
     collections: {
-      label: 'Net collections',
+      label: t(figureLabels.collections),
       icon: CreditCard,
       value: finance?.netCollectedMinor,
       monetary: true,
       basis: period,
       routes: ['payments'],
-      detail:
-        finance && visible.includes('receivables') && finance.invoicedMinor > 0
-          ? `Receipts vs. invoices issued · ${finance.collectionRatePct}% (capped at 100%)`
-          : undefined,
+      detail: t('Receipts use payment dates, include older invoices and deduct refunds. Credits are not cash.'),
     },
     receivables: {
-      label: 'Outstanding receivables',
+      label: t(figureLabels.receivables),
       icon: Receipt,
       value: finance?.outstandingArMinor,
       monetary: true,
-      basis: 'Current balance',
+      basis: t('Current balance'),
       routes: ['invoices'],
-      detail: finance && `${finance.overdueCount} overdue · ${amount(finance.overdueArMinor)} · Monthly recurring revenue ${amount(finance.mrrMinor)}`,
+      detail:
+        finance &&
+        t('{count} overdue · {amount} · Monthly recurring revenue {mrr}', {
+          count: number(finance.overdueCount),
+          amount: amount(finance.overdueArMinor),
+          mrr: amount(finance.mrrMinor),
+        }),
     },
     pipeline: {
-      label: 'Pipeline value',
+      label: t(figureLabels.pipeline),
       icon: TrendingUp,
       value: crm?.pipelineValueMinor,
       monetary: true,
-      basis: `Created · ${period}`,
+      basis: t('Created · {period}', { period }),
       routes: ['leads'],
-      detail: crm && `${crm.openLeadsCount} open leads · ${crm.winRatePct}% win rate`,
+      detail: crm && plural(crm.openLeadsCount, '{count} open lead', '{count} open leads') + ' · ' + t('{rate} win rate', { rate: percent(crm.winRatePct) }),
     },
     profit: {
-      label: 'Net profit',
+      label: t(figureLabels.profit),
       icon: ChartNoAxesCombined,
       value: finance?.netProfitMinor,
       monetary: true,
       basis: period,
       routes: ['payments', 'expenses'],
-      detail: 'Net collections less expenses',
+      detail: t('Net collections less expenses'),
     },
     customers: {
-      label: 'Active customers',
+      label: t(figureLabels.customers),
       icon: Building2,
       value: crm?.activeCustomers,
-      basis: 'Current count',
+      basis: t('Current count'),
       routes: ['customers'],
-      detail: crm && `${crm.newCustomersInRange} new in period · ${crm.totalCustomers} total`,
+      detail: crm && t('{added} new in period · {total} total', { added: number(crm.newCustomersInRange), total: number(crm.totalCustomers) }),
     },
     expenses: {
-      label: 'Expenses',
+      label: t(figureLabels.expenses),
       icon: Wallet,
       value: finance?.expensesMinor,
       monetary: true,
@@ -116,103 +135,132 @@ export function KeyFigures({ summary, role, onNavigate, retry }: Props) {
       routes: ['expenses'],
     },
     projects: {
-      label: 'Active projects',
+      label: t(figureLabels.projects),
       icon: FolderKanban,
       value: projects?.activeProjects,
-      basis: 'Current count',
+      basis: t('Current count'),
       routes: ['projects'],
-      detail: projects && `${projects.onTrackProjects} on track · ${projects.atRiskProjects} at risk`,
+      detail: projects && t('{onTrack} on track · {atRisk} at risk', { onTrack: number(projects.onTrackProjects), atRisk: number(projects.atRiskProjects) }),
     },
     tasks: {
-      label: 'Open tasks',
+      label: t(figureLabels.tasks),
       icon: CheckCircle2,
       value: projects?.totalOpenTasks,
-      basis: 'Current count',
+      basis: t('Current count'),
       routes: ['tasks'],
       detail:
         projects &&
-        `${projects.myOpenTasks} mine · ${projects.overdueTasks} overdue · ${projects.completionRatePct}% of tasks updated in period complete` +
-          (visible.includes('projects') ? ` · ${projects.billableHoursInRange}h billable` : ''),
+        t('{mine} mine · {overdue} overdue · {rate} of tasks updated in period complete', {
+          mine: number(projects.myOpenTasks),
+          overdue: number(projects.overdueTasks),
+          rate: percent(projects.completionRatePct),
+        }) + (visible.includes('projects') ? ' · ' + t('{hours}h billable', { hours: number(projects.billableHoursInRange) }) : ''),
     },
     tickets: {
-      label: 'Open tickets',
+      label: t(figureLabels.tickets),
       icon: LifeBuoy,
       value: helpdesk?.openTickets,
-      basis: 'Current count',
+      basis: t('Current count'),
       routes: ['helpdesk'],
       detail:
         helpdesk &&
-        `${helpdesk.slaBreachedCount} SLA breaches · ${helpdesk.unassignedTickets} unassigned · ${helpdesk.createdInRange} new · ${helpdesk.resolvedInRange} resolved in period`,
+        plural(helpdesk.slaBreachedCount, '{count} SLA breach', '{count} SLA breaches') +
+          ' · ' +
+          t('{unassigned} unassigned · {created} new · {resolved} resolved in period', {
+            unassigned: number(helpdesk.unassignedTickets),
+            created: number(helpdesk.createdInRange),
+            resolved: number(helpdesk.resolvedInRange),
+          }),
     },
     proposals: {
-      label: 'Open proposals',
+      label: t(figureLabels.proposals),
       icon: FileText,
       value: engagement?.openProposals,
-      basis: `Issued · ${period}`,
+      basis: t('Issued · {period}', { period }),
       routes: ['proposals'],
       detail:
         engagement && visible.includes('contracts')
-          ? `${engagement.openProposals + engagement.pendingSignatures} including contracts awaiting signature`
+          ? t('{count} including contracts awaiting signature', { count: number(engagement.openProposals + engagement.pendingSignatures) })
           : undefined,
     },
     contracts: {
-      label: 'Contracts awaiting signature',
+      label: t(figureLabels.contracts),
       icon: FileSignature,
       value: engagement?.pendingSignatures,
-      basis: `Started or created · ${period}`,
+      basis: t('Started or created · {period}', { period }),
       routes: ['contracts'],
-      detail: engagement && `${engagement.activeContracts} active contracts`,
+      detail: engagement && plural(engagement.activeContracts, '{count} active contract', '{count} active contracts'),
     },
     estimates: {
-      label: 'Open estimates',
+      label: t(figureLabels.estimates),
       icon: FileText,
       value: engagement?.openEstimates,
-      basis: `Issued · ${period}`,
+      basis: t('Issued · {period}', { period }),
       routes: ['estimates'],
     },
     campaigns: {
-      label: 'Emails sent',
+      label: t(figureLabels.campaigns),
       icon: Megaphone,
       value: campaigns?.emailsSentInRange,
       basis: period,
       routes: ['campaigns'],
-      detail: campaigns && `${campaigns.campaignsSentInRange} campaigns · ${campaigns.avgOpenRatePct}% open · ${campaigns.avgClickRatePct}% click`,
+      detail:
+        campaigns &&
+        plural(campaigns.campaignsSentInRange, '{count} campaign', '{count} campaigns') +
+          ' · ' +
+          t('{open} open · {click} click', { open: percent(campaigns.avgOpenRatePct), click: percent(campaigns.avgClickRatePct) }),
     },
   };
-  const primary = visible.slice(0, 5);
-  const more = visible.filter((key, index) => index >= primary.length || figures[key].detail);
+  const missing = new Set(visible.includes('pipeline') ? crm?.unconvertedCurrencies : []);
+  for (const row of finance?.byCurrency ?? []) {
+    if (
+      row.missingRate &&
+      ((visible.includes('receivables') && (row.aging.totalOutstandingMinor || row.mrrMinor)) ||
+        ((visible.includes('collections') || visible.includes('profit')) && row.netCollectedMinor) ||
+        ((visible.includes('expenses') || visible.includes('profit')) && row.expensesMinor))
+    )
+      missing.add(row.currency);
+  }
+  const primary = layout.filter(f => f.placement === 'pin').map(f => f.id);
+  const more = visible.filter(key => !primary.includes(key) || figures[key].detail);
   const available = (figure: Figure): figure is Figure & { value: number } => Number.isSafeInteger(figure.value);
   function display(figure: Figure) {
-    if (!available(figure)) return 'Unavailable';
+    if (!available(figure)) return t('Unavailable');
     return figure.monetary ? amount(figure.value) : figure.value.toLocaleString(locale);
   }
-  function links(figure: Figure) {
+  function links(figure: Figure, key: DashboardIndicator) {
     return (
       <span className="figure-sources">
-        {figure.routes.map(route => (
-          <a
-            key={route}
-            href={buildWorkspacePath(route)}
-            aria-label={`${figure.label} source, ${sources[route]}`}
-            onClick={event => {
-              if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
-              event.preventDefault();
-              onNavigate(route);
-            }}
-          >
-            {sources[route]} <ArrowUpRight size={13} aria-hidden />
-          </a>
-        ))}
+        {figure.routes.map(route => {
+          const { href, params } = dashboardLink(summary, key === 'profit' ? (route === 'expenses' ? 'expenses' : 'collections') : key);
+          return (
+            <a
+              key={route}
+              href={href}
+              aria-label={t('{label} source, {source}', { label: figure.label, source: t(sources[route]) })}
+              onClick={event => {
+                if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                event.preventDefault();
+                onNavigate(route, params);
+              }}
+            >
+              {t(sources[route])} <ArrowUpRight size={13} aria-hidden />
+            </a>
+          );
+        })}
       </span>
     );
   }
 
   return (
-    <section aria-label="Key figures">
+    <section aria-label={t('Key figures')}>
       <div className="dashboard-heading">
-        <h2 className="sec">Key figures</h2>
-        {visible.length < Object.keys(figures).length && <span>Access limited by role</span>}
+        <h2 className="sec">{t('Key figures')}</h2>
+        {granted.length < Object.keys(figures).length && <span>{t('Access limited by role')}</span>}
       </div>
+      {!visible.length && granted.length > 0 && <p className="muted">{t('All indicators are hidden. Choose Customize to show them.')}</p>}
+      <MissingRates codes={[...missing]} />
+      <ComparisonPeriod range={range} visible={visible} />
       {!!primary.length && (
         <div className="figure-grid">
           {primary.map(key => {
@@ -220,7 +268,13 @@ export function KeyFigures({ summary, role, onNavigate, retry }: Props) {
             const Icon = figure.icon;
             const value = display(figure);
             return (
-              <article className="panel figure-card" key={key}>
+              <article
+                className="panel figure-card"
+                key={key}
+                data-indicator={key}
+                data-size={layout.find(f => f.id === key)?.width}
+                data-long={value.length > 14}
+              >
                 <h3>
                   <Icon size={15} aria-hidden />
                   {figure.label}
@@ -232,7 +286,8 @@ export function KeyFigures({ summary, role, onNavigate, retry }: Props) {
                   {figure.monetary && currency + ' · '}
                   {figure.basis}
                 </span>
-                {links(figure)}
+                <FigureComparison summary={summary} indicator={key} current={figure.value} />
+                {links(figure, key)}
               </article>
             );
           })}
@@ -240,9 +295,9 @@ export function KeyFigures({ summary, role, onNavigate, retry }: Props) {
       )}
       {visible.some(key => !available(figures[key])) && (
         <div className="query-message">
-          <span role="alert">Some figures are unavailable.</span>
+          <span role="alert">{t('Some figures are unavailable.')}</span>
           <button type="button" className="btn btn-secondary btn-sm" onClick={retry}>
-            Retry figures
+            {t('Retry figures')}
           </button>
         </div>
       )}
@@ -250,7 +305,7 @@ export function KeyFigures({ summary, role, onNavigate, retry }: Props) {
         <details className="figure-details">
           <summary>
             <ChevronDown size={14} aria-hidden />
-            More figures <span>{period}</span>
+            {t('More figures')} <span>{period}</span>
           </summary>
           <div className="figure-breakdown">
             {more.map(key => {
@@ -263,8 +318,9 @@ export function KeyFigures({ summary, role, onNavigate, retry }: Props) {
                       {display(figure)} · {figure.basis}
                     </span>
                   )}
+                  {!primary.includes(key) && <FigureComparison summary={summary} indicator={key} current={figure.value} />}
                   {available(figure) && figure.detail && <span>{figure.detail}</span>}
-                  {links(figure)}
+                  {links(figure, key)}
                 </div>
               );
             })}

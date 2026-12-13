@@ -274,6 +274,9 @@ export function stageDurations(deal: Opportunity, now = Date.now()) {
     return { ...step, days: Math.max(0, Math.floor(((end ? Date.parse(end) : now) - Date.parse(step.at)) / 86400000)) };
   });
 }
+export function weightedDealMinor(valueMinor: number, probability: number) {
+  return Number((BigInt(valueMinor) * BigInt(probability) + 50n) / 100n);
+}
 export function forecast(deals: Opportunity[], stages: LeadStageDto[], target: SalesTarget, now = Date.now()) {
   const end = periodEnd(target.start, target.period);
   const rows = deals
@@ -283,7 +286,7 @@ export function forecast(deals: Opportunity[], stages: LeadStageDto[], target: S
     })
     .map(d => {
       const probability = stages.find(s => s.id === d.stageId)?.probability ?? 0;
-      const weightedMinor = Number((BigInt(d.valueMinor) * BigInt(probability) + 50n) / 100n);
+      const weightedMinor = weightedDealMinor(d.valueMinor, probability);
       const stageDays = stageDurations(d, now).at(-1)?.days ?? 0;
       return { ...d, weightedMinor, stageDays, probability };
     });

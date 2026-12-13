@@ -1,7 +1,7 @@
 import { dashboardActionPermissions, type DashboardLayouts, type StaffDashboardActionItem, type StaffDashboardSummaryDto } from '@crm-studio/shared';
 import { AlertCircle, ArrowRight, Clock, Users, UserRound } from 'lucide-react';
 import { useLocale } from '../../components/Localization.js';
-import { buildWorkspacePath } from '../../lib/router.js';
+import { actionLink } from './dashboard-links.js';
 
 interface Props {
   summary: StaffDashboardSummaryDto;
@@ -12,28 +12,42 @@ interface Props {
 
 const firstDate = { Due: 'Earliest due date', Submitted: 'First submitted', Expires: 'First expiry', Opened: 'First opened' };
 
+const alertTitles: Record<string, [string, string]> = {
+  'finance-overdue-invoices': ['{count} overdue invoice', '{count} overdue invoices'],
+  'finance-pending-proofs': ['{count} pending payment proof', '{count} pending payment proofs'],
+  'crm-overdue-followups': ['{count} overdue lead follow-up', '{count} overdue lead follow-ups'],
+  'crm-followups': ['{count} lead follow-up', '{count} lead follow-ups'],
+  'crm-pending-client-regs': ['{count} pending client registration', '{count} pending client registrations'],
+  'pm-overdue-tasks': ['{count} overdue task', '{count} overdue tasks'],
+  'engagement-expiring-contracts': ['{count} expiring contract', '{count} expiring contracts'],
+  'helpdesk-breached': ['{count} overdue support ticket', '{count} overdue support tickets'],
+  'helpdesk-urgent': ['{count} urgent support ticket', '{count} urgent support tickets'],
+};
+
 export function TodayPanel({ summary, role, onNavigate, retry }: Props) {
-  const { date, money } = useLocale();
+  const { date, money, t, plural } = useLocale();
   const permitted = summary.actionCenter.filter(item => dashboardActionPermissions[item.route].every(p => role.permissions.includes(p)));
   const incomplete = summary.unavailable.some(section => section !== 'campaigns');
   function row(item: StaffDashboardActionItem) {
+    const { href, params } = actionLink(item);
+    const title = alertTitles[params.dashboard];
     const Icon = item.severity === 'danger' ? AlertCircle : Clock;
     return (
       <li key={item.id}>
         <a
           className="today-action"
           data-severity={item.severity}
-          href={buildWorkspacePath(item.route, item.routeParams)}
+          href={href}
           onClick={event => {
             if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
             event.preventDefault();
-            onNavigate(item.route, item.routeParams);
+            onNavigate(item.route, params);
           }}
         >
           <Icon size={16} aria-hidden />
           <span>
             <span className="today-title">
-              <strong>{item.title}</strong>
+              <strong>{title ? plural(item.count, ...title) : item.title}</strong>
               {item.amounts.map(({ currency, amountMinor }) => (
                 <span className="today-amount" key={currency}>
                   {money(amountMinor, currency)} {currency}
@@ -41,27 +55,27 @@ export function TodayPanel({ summary, role, onNavigate, retry }: Props) {
               ))}
             </span>
             <span className="today-date">
-              {item.count > 1 ? firstDate[item.dateLabel] : item.dateLabel} <time dateTime={item.date}>{date(item.date)}</time>
+              {t(item.count > 1 ? firstDate[item.dateLabel] : item.dateLabel)} <time dateTime={item.date}>{date(item.date)}</time>
             </span>
           </span>
           <span className="today-link">
-            {item.subtitle} <ArrowRight size={13} aria-hidden />
+            {t(item.subtitle)} <ArrowRight size={13} aria-hidden />
           </span>
         </a>
       </li>
     );
   }
   return (
-    <section aria-label="Today">
+    <section aria-label={t('Today')}>
       <div className="dashboard-heading">
-        <h2 className="sec">Today</h2>
+        <h2 className="sec">{t('Today')}</h2>
         <span>{date(summary.today)}</span>
-        {!permitted.length && !incomplete && <span>No current alerts</span>}
+        {!permitted.length && !incomplete && <span>{t('No current alerts')}</span>}
         {incomplete && (
           <span role="alert">
-            Some alerts are unavailable.{' '}
+            {t('Some alerts are unavailable.')}{' '}
             <button type="button" className="link" onClick={retry}>
-              Retry alerts
+              {t('Retry alerts')}
             </button>
           </span>
         )}
@@ -71,7 +85,7 @@ export function TodayPanel({ summary, role, onNavigate, retry }: Props) {
           const items = permitted.filter(item => item.scope === scope);
           if (!items.length) return null;
           const Icon = scope === 'mine' ? UserRound : Users;
-          const label = scope === 'mine' ? 'My work' : 'Team work';
+          const label = t(scope === 'mine' ? 'My work' : 'Team work');
           return (
             <section className="panel today-group" aria-label={label} key={scope}>
               <h3>
@@ -81,9 +95,7 @@ export function TodayPanel({ summary, role, onNavigate, retry }: Props) {
               <ul>{items.slice(0, 2).map(row)}</ul>
               {items.length > 2 && (
                 <details>
-                  <summary>
-                    {items.length - 2} more {items.length === 3 ? 'alert' : 'alerts'}
-                  </summary>
+                  <summary>{plural(items.length - 2, '{count} more alert', '{count} more alerts')}</summary>
                   <ul>{items.slice(2).map(row)}</ul>
                 </details>
               )}

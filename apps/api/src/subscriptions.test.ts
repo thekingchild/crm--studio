@@ -376,14 +376,19 @@ async function verify(db?: DbClient) {
     { currency: 'USD', newMinor: 1001, closingMinor: 1001 },
   ]);
   expect(report.totals).toMatchObject({ activeRecurringCount: 3, mrrMinor: 6042 + 1001 * 1600 });
-  expect((await call('dashboard/summary')).summary.finance.mrrMinor).toBe(report.totals.mrrMinor);
+  const home = (await call('dashboard/summary?range=custom&from=2028-07-08&to=2028-07-15')).summary.finance;
+  expect(home.mrrMinor).toBe(report.totals.mrrMinor);
+  expect(home.byCurrency).toContainEqual(expect.objectContaining({ currency: 'NGN', mrrMinor: 6042, churnMinor: 10001 }));
+  expect(home.byCurrency).toContainEqual(expect.objectContaining({ currency: 'USD', mrrMinor: 1001, churnMinor: 0 }));
   const noRate = (await call(plans, { ...terms, name: 'Unconverted', currency: 'CAD' }, 201)).price;
   await start(noRate.id);
   const partial = await revenue('2028-07-08', '2028-07-15');
   expect(partial.unconvertedCurrencies).toEqual(['CAD']);
   expect(partial.totals.mrrMinor).toBe(report.totals.mrrMinor);
   expect(partial.recurringByCurrency).toContainEqual({ currency: 'CAD', subscriptionMinor: 12455, standaloneMinor: 0 });
-  expect((await call('dashboard/summary')).summary.finance.mrrMinor).toBe(report.totals.mrrMinor);
+  const partialHome = (await call('dashboard/summary')).summary.finance;
+  expect(partialHome.mrrMinor).toBe(report.totals.mrrMinor);
+  expect(partialHome.byCurrency).toContainEqual(expect.objectContaining({ currency: 'CAD', mrrMinor: 12455, missingRate: true }));
   for (const format of ['csv', 'html']) {
     const response = await request('reports/revenue-mrr/export.' + format + '?from=2028-07-08&to=2028-07-15');
     expect(await response.text()).toMatch(/churn/i);

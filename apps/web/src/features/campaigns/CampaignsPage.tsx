@@ -24,7 +24,7 @@ function statusBadge(status: EmailCampaignDto['status']): string {
   return '';
 }
 
-export function CampaignsPage({ initialTab }: { initialTab?: string }) {
+export function CampaignsPage({ initialTab, initialCampaignId }: { initialTab?: string; initialCampaignId?: string }) {
   const { can } = useAuth();
   const canWrite = can('campaigns:write');
   const canSend = can('campaigns:send');
@@ -41,7 +41,7 @@ export function CampaignsPage({ initialTab }: { initialTab?: string }) {
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editingCampaign, setEditingCampaign] = useState<EmailCampaignDto | null>(null);
   const [starterTemplate, setStarterTemplate] = useState<CampaignTemplateDto | null>(null);
-  const [analyticsCampaignId, setAnalyticsCampaignId] = useState<string | null>(null);
+  const [analyticsCampaignId, setAnalyticsCampaignId] = useState<string | null>(initialCampaignId ?? null);
 
   const [newSuppressEmail, setNewSuppressEmail] = useState('');
   const [newSuppressReason, setNewSuppressReason] = useState('');

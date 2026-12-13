@@ -194,7 +194,18 @@ describe('Phase 2 sales workflows', () => {
     const path = 'sales/deals/' + deal.id;
     await request(path, { version: 1, action: 'qualify', stageId: boot.stages[1].id }, 'PATCH');
     await request(path, { version: 2, action: 'lose', stageId: boot.stages[5].id, lossReason: 'Timing' }, 'PATCH');
+    const closed = (await request('sales/overview')).deals.find((d: Opportunity) => d.id === deal.id);
+    const day = closed.closedAt.slice(0, 10);
+    const window = 'range=custom&from=' + day + '&to=' + day;
+    const summary = 'dashboard/summary?section=crm&' + window;
+    const rows = 'dashboard/records?dashboard=conversion&bucket=' + day.slice(0, 7) + '&' + window;
+    expect((await request(summary)).summary.crm.conversion).toEqual([{ month: day.slice(0, 7), won: 0, lost: 1 }]);
+    expect((await request(rows)).rows).toMatchObject([{ id: deal.id, status: 'lost' }]);
+    expect((await staff(summary)).summary.crm.conversion).toEqual([]);
+    expect((await staff(rows)).rows).toEqual([]);
     await request(path, { version: 3, action: 'reopen', stageId: boot.stages[1].id }, 'PATCH');
+    expect((await request(summary)).summary.crm.conversion).toEqual([]);
+    expect((await request(rows)).rows).toEqual([]);
     const { deals } = await request('sales/overview');
     expect(deals).toHaveLength(2);
     const reopened = deals.find((d: Opportunity) => d.id === deal.id);

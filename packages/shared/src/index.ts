@@ -8,6 +8,8 @@ export * from './zod-helpers.js';
 export * from './constants.js';
 export * from './crm.js';
 export * from './dashboard.js';
+export * from './dashboard-goals.js';
+export * from './dashboard-records.js';
 export * from './email-layout.js';
 export * from './engagement.js';
 export * from './money.js';

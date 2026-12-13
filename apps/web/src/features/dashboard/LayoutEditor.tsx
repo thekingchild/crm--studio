@@ -1,8 +1,16 @@
+import { DatePicker } from '../../components/DatePicker.js';
+import { dashboardRole } from './dashboard-localization.js';
+import { FigureEditor, LayoutOrder } from './LayoutOrder.js';
+import { starters, starterWidgets } from './figure-layout.js';
+import './figure-layout.css';
+import { useLocale } from '../../components/Localization.js';
 import { useState } from 'react';
-import { ArrowDown, ArrowUp, GripVertical, Plus, X, Save } from 'lucide-react';
+import { Plus, Save } from 'lucide-react';
 import {
+  dashboardIndicators,
   defaultWidget,
   layoutWidgetsSchema,
+  dashboardDateSchema,
   widgetLabels,
   type DashboardLayouts,
   type DashboardWidget,
@@ -14,9 +22,9 @@ import { apiFetch } from '../../lib/api.js';
 import { useToast } from '../../components/ui.js';
 
 export const layoutPath = '/api/v1/dashboard/layouts';
-export function widgetNames(layouts: DashboardLayouts) {
+export function widgetNames(layouts: DashboardLayouts, t: (source: string) => string = source => source) {
   const names = new Map<DashboardWidgetId, string>();
-  for (const id of layouts.available) names.set(id, widgetLabels[id]);
+  for (const id of layouts.available) names.set(id, t(widgetLabels[id]));
   for (const report of layouts.reports) names.set(`report:${report.id}`, report.name);
   return names;
 }
@@ -36,50 +44,62 @@ const dateFields: Record<string, string> = {
   activity: 'Activity date',
   receivables: 'Invoice due date',
 };
-function DateControl({ widget, label, change }: { widget: DashboardWidget; label: string; change: (dates?: DashboardDate) => void }) {
-  const { id, dates } = widget;
-  if (id === 'attention' || id === 'snapshot') return <span className="muted">Current status</span>;
+function DateControl({
+  id,
+  dates,
+  label,
+  change,
+}: {
+  id: DashboardWidgetId | 'layout';
+  dates?: DashboardDate;
+  label: string;
+  change: (dates?: DashboardDate) => void;
+}) {
+  const { t, day } = useLocale();
+  if (id === 'goals') return <span className="muted">{t('Current month')}</span>;
+  if (id === 'attention' || id === 'snapshot') return <span className="muted">{t('Current status')}</span>;
   const fixed = id.startsWith('report:') ? 'Saved issue dates' : dateFields[id] ? 'No date filter' : undefined;
   return (
     <>
       <select
         className="input"
-        aria-label={label + ' date range'}
-        value={dates?.range ?? (fixed ? 'default' : 'global')}
+        aria-label={id === 'layout' ? label : t('{name} date range', { name: label })}
+        value={dates?.range ?? (id === 'layout' ? '90d' : fixed ? 'default' : 'global')}
         onChange={e => {
           const range = e.target.value as DashboardDate['range'] | 'default';
           if (range === 'default') change();
-          else if (range === 'custom')
-            change({ range, from: new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10), to: new Date().toISOString().slice(0, 10) });
+          else if (range === 'custom') change({ range, from: new Date(Date.parse(day()) - 29 * 86400000).toISOString().slice(0, 10), to: day() });
           else change({ range });
         }}
       >
-        {fixed && <option value="default">{fixed}</option>}
-        <option value="global">Dashboard dates</option>
+        {fixed && <option value="default">{t(fixed)}</option>}
+        {id !== 'layout' && <option value="global">{t('Dashboard dates')}</option>}
         {rangeOptions.map(([key, name]) => (
           <option key={key} value={key}>
-            {name}
+            {t(name)}
           </option>
         ))}
       </select>
       {dates?.range === 'custom' && (
         <div className="layout-dates">
-          <span className="muted">{dateFields[id] ?? (id.startsWith('report:') ? 'Issue dates' : 'Date range')}</span>
-          <input
-            className="input"
-            type="date"
-            aria-label={label + ' from'}
+          <span className="muted">{t(dateFields[id] ?? (id.startsWith('report:') ? 'Issue dates' : 'Date range'))}</span>
+          <DatePicker
+            required
+            style={{ width: 'auto' }}
+            presets="range"
+            aria-label={t('{name} from', { name: label })}
             value={dates.from}
             max={dates.to}
-            onChange={e => change({ ...dates, from: e.target.value })}
+            onChange={from => change({ ...dates, from })}
           />
-          <input
-            className="input"
-            type="date"
-            aria-label={label + ' through'}
+          <DatePicker
+            required
+            style={{ width: 'auto' }}
+            presets="range"
+            aria-label={t('{name} through', { name: label })}
             value={dates.to}
             min={dates.from}
-            onChange={e => change({ ...dates, to: e.target.value })}
+            onChange={to => change({ ...dates, to })}
           />
         </div>
       )}
@@ -87,140 +107,179 @@ function DateControl({ widget, label, change }: { widget: DashboardWidget; label
   );
 }
 
+export interface LayoutDraft {
+  version: string | null;
+  widgets: DashboardWidget[];
+  narrow?: DashboardWidget[];
+  editingNarrow: boolean;
+  dates: DashboardDate;
+}
 interface EditorProps {
   library: DashboardLayouts;
   widgets: DashboardWidget[];
-  onChange: (items: DashboardWidget[]) => void;
+  draft: LayoutDraft;
+  update: (draft: LayoutDraft) => void;
   close: () => void;
   reload: () => Promise<void>;
 }
-export function LayoutEditor({ library, widgets, onChange, close, reload }: EditorProps) {
+export function LayoutEditor({ library, widgets, draft, update, close, reload }: EditorProps) {
+  const { t } = useLocale();
+  const { editingNarrow, narrow, dates } = draft;
+  const [starter, setStarter] = useState('');
+  const allowed = dashboardIndicators(p => library.role.permissions.includes(p));
+  const onChange = (items: DashboardWidget[]) => update({ ...draft, [editingNarrow ? 'narrow' : 'widgets']: items });
+  function switchView(editingNarrow: boolean, narrow: DashboardWidget[] | undefined) {
+    setAddition('');
+    setStarter('');
+    setConfirm(null);
+    update({ ...draft, editingNarrow, narrow });
+  }
   const { toast } = useToast();
   const current = library.layouts.find(l => l.id === library.activeId);
-  const [name, setName] = useState(current?.name ?? 'My dashboard');
+  const [name, setName] = useState(current?.name ?? t('My dashboard'));
   const [roleId, setRoleId] = useState('');
   const [addition, setAddition] = useState('');
-  const [drag, setDrag] = useState<number | null>(null);
-  const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<'delete' | 'publish' | 'clear' | null>(null);
-  const names = widgetNames(library);
+  const names = widgetNames(library, t);
   const choices = [...names].filter(([id]) => !widgets.some(w => w.id === id));
-  const valid = widgets.length > 0 && layoutWidgetsSchema.safeParse(widgets).success;
+  const validSet = (items: DashboardWidget[]) => items.length > 0 && layoutWidgetsSchema.safeParse(items).success && items.every(w => names.has(w.id));
+  const valid = validSet(draft.widgets) && (!narrow || validSet(narrow)) && dashboardDateSchema.safeParse(dates).success;
+  const starterChoices = starters.map(starter => ({ label: starter.label, items: starterWidgets(starter, library) }));
+  const selectedStarter = starterChoices.find(item => item.label === starter);
+  const settings = { widgets: draft.widgets, narrow, dates };
   const version = library.version;
   async function submit(command: LayoutCommand | 'publish' | 'clear') {
     setBusy(true);
     setError('');
     try {
       const template = typeof command === 'string';
-      const body = template ? { widgets: command === 'clear' ? null : widgets.filter(w => !w.id.startsWith('report:')) } : command;
+      const body = template ? { widgets: command === 'clear' ? null : draft.widgets.filter(w => !w.id.startsWith('report:')) } : command;
       await apiFetch(template ? '/api/v1/dashboard/templates/' + roleId : layoutPath, { method: 'PUT', body: JSON.stringify(body) });
       await reload();
       close();
-      toast(template ? 'Role template updated' : 'Dashboard updated');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not save layout.');
+      toast(t(template ? 'Role template updated' : 'Dashboard updated'));
+    } catch {
+      setError(t('Could not save the layout. Check the name and access, then refresh layouts to review any changes.'));
     } finally {
       setBusy(false);
       setConfirm(null);
     }
   }
-  function move(from: number, to: number) {
-    if (to < 0 || to >= widgets.length || from === to) return;
-    const list = [...widgets];
-    const [widget] = list.splice(from, 1);
-    if (!widget) return;
-    list.splice(to, 0, widget);
-    onChange(list);
-    setMessage(`${names.get(widget.id)} moved to position ${to + 1} of ${list.length}`);
-  }
   function patch(index: number, values: Partial<DashboardWidget>) {
     onChange(widgets.map((w, i) => (i === index ? { ...w, ...values } : w)));
   }
   return (
-    <fieldset className="panel layout-editor" disabled={busy}>
+    <fieldset className="panel layout-editor" aria-label={t('Customize dashboard')} disabled={busy}>
       <div className="layout-bar">
-        <strong>Customize dashboard</strong>
+        <strong>{t('Customize dashboard')}</strong>
         <button className="btn btn-ghost btn-sm" onClick={close}>
-          Cancel
+          {t('Cancel')}
         </button>
       </div>
-      <p className="muted">Drag a handle or use Alt + ↑ or ↓ to reorder. Widths adapt to the screen. Your saved layouts stay independent of role templates.</p>
-      <ol aria-label="Dashboard widget order">
-        {widgets.map((widget, i) => {
-          const label = names.get(widget.id)!;
-          return (
-            <li
-              key={widget.id}
-              className="layout-item"
-              data-widget={widget.id}
-              onDragOver={e => {
-                if (drag !== null) e.preventDefault();
-              }}
-              onDrop={e => {
-                e.preventDefault();
-                if (drag !== null) move(drag, i);
-                setDrag(null);
-              }}
-              onKeyDown={e => {
-                if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-                  e.preventDefault();
-                  move(i, i + (e.key === 'ArrowUp' ? -1 : 1));
-                }
-              }}
-            >
-              <div className="layout-tools">
-                <button
-                  className="ibtn layout-grip"
-                  aria-label={'Reorder ' + label}
-                  draggable
-                  onDragStart={e => {
-                    e.dataTransfer.effectAllowed = 'move';
-                    e.dataTransfer.setData('text/plain', widget.id);
-                    setDrag(i);
-                  }}
-                  onDragEnd={() => setDrag(null)}
-                >
-                  <GripVertical size={16} />
-                </button>
-                <span className="trunc grow">{label}</span>
-                <button className="ibtn" aria-label={'Move ' + label + ' up'} disabled={!i} onClick={() => move(i, i - 1)}>
-                  <ArrowUp size={15} />
-                </button>
-                <button className="ibtn" aria-label={'Move ' + label + ' down'} disabled={i === widgets.length - 1} onClick={() => move(i, i + 1)}>
-                  <ArrowDown size={15} />
-                </button>
-                <button className="ibtn" aria-label={'Remove ' + label} onClick={() => onChange(widgets.filter(w => w.id !== widget.id))}>
-                  <X size={15} />
-                </button>
-              </div>
+      <p className="muted">
+        {t('Drag a handle or use Alt + ↑ or ↓ to reorder. Widths adapt to the screen. Your saved layouts stay independent of role templates.')}
+      </p>
+      <div className="layout-presets">
+        <div className="layout-bar">
+          <span>{t('Saved dashboard period')}</span>
+          <DateControl
+            id="layout"
+            dates={dates}
+            label={t('Saved dashboard period')}
+            change={value => {
+              if (value) update({ ...draft, dates: value });
+            }}
+          />
+        </div>
+        <div className="layout-bar">
+          <label>
+            <input type="checkbox" checked={!!narrow} onChange={e => switchView(e.target.checked, e.target.checked ? draft.widgets : undefined)} />
+            {t('Customize narrow screens')}
+          </label>
+          {narrow && (
+            <label>
+              {t('Editing layout')}
               <select
                 className="input"
-                aria-label={label + ' width'}
-                value={widget.width}
-                onChange={e => patch(i, { width: e.target.value as DashboardWidget['width'] })}
+                aria-label={t('Editing layout')}
+                value={editingNarrow ? 'narrow' : 'wide'}
+                onChange={e => switchView(e.target.value === 'narrow', narrow)}
               >
-                <option value="third">One third</option>
-                <option value="half">Half width</option>
-                <option value="wide">Two thirds</option>
-                <option value="full">Full width</option>
+                <option value="wide">{t('Wide screens')}</option>
+                <option value="narrow">{t('Narrow screens')}</option>
               </select>
-              <DateControl widget={widget} label={label} change={dates => patch(i, { dates })} />
-            </li>
-          );
-        })}
-      </ol>
-      <span role="status" className="muted">
-        {message}
-      </span>
+            </label>
+          )}
+        </div>
+        <p className="muted">
+          {t(
+            narrow
+              ? 'Narrow screens use a separate order and selection. Turn this off to follow the wide layout.'
+              : 'Both screen sizes use the same widgets and indicators.',
+          )}
+        </p>
+        <div className="layout-bar">
+          <select className="input" aria-label={t('Starter layout')} value={starter} onChange={e => setStarter(e.target.value)}>
+            <option value="">{t('Choose a starter layout…')}</option>
+            {starterChoices
+              .filter(item => item.items.length)
+              .map(item => (
+                <option key={item.label} value={item.label}>
+                  {t(item.label)}
+                </option>
+              ))}
+          </select>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={!selectedStarter?.items.length}
+            onClick={() => {
+              if (!selectedStarter) return;
+              onChange(selectedStarter.items);
+              setAddition('');
+              setStarter('');
+            }}
+          >
+            {t('Use starter')}
+          </button>
+        </div>
+        {selectedStarter && <p className="muted">{t('This replaces the widgets in the current view. Save the layout to keep your changes.')}</p>}
+      </div>
+      <LayoutOrder
+        key={editingNarrow ? 'narrow' : 'wide'}
+        items={widgets}
+        label={t('Dashboard widget order')}
+        name={widget => names.get(widget.id)!}
+        change={onChange}
+        removable
+      >
+        {(widget, i, label) => (
+          <>
+            <select
+              className="input"
+              aria-label={t('{name} width', { name: label })}
+              value={widget.width}
+              onChange={e => patch(i, { width: e.target.value as DashboardWidget['width'] })}
+            >
+              <option value="third">{t('One third')}</option>
+              <option value="half">{t('Half width')}</option>
+              <option value="wide">{t('Two thirds')}</option>
+              <option value="full">{t('Full width')}</option>
+            </select>
+            <DateControl id={widget.id} dates={widget.dates} label={label} change={dates => patch(i, { dates })} />
+            {widget.id === 'metrics' && <FigureEditor widget={widget} allowed={allowed} change={figures => patch(i, { figures })} />}
+          </>
+        )}
+      </LayoutOrder>
       {choices.length > 0 && (
         <div className="layout-bar">
-          <select className="input" aria-label="Available widgets" value={addition} onChange={e => setAddition(e.target.value)}>
-            <option value="">Choose a widget…</option>
+          <select className="input" aria-label={t('Available widgets')} value={addition} onChange={e => setAddition(e.target.value)}>
+            <option value="">{t('Choose a widget…')}</option>
             {choices.map(([id, label]) => (
               <option key={id} value={id}>
-                {id.startsWith('report:') ? 'Report · ' : ''}
+                {id.startsWith('report:') ? t('Report') + ' · ' : ''}
                 {label}
               </option>
             ))}
@@ -233,69 +292,69 @@ export function LayoutEditor({ library, widgets, onChange, close, reload }: Edit
               setAddition('');
             }}
           >
-            <Plus size={14} /> Add widget
+            <Plus size={14} /> {t('Add widget')}
           </button>
         </div>
       )}
-      {!valid && <div role="alert">Add at least one widget and check the date ranges.</div>}
+      {!valid && <div role="alert">{t('Add at least one widget and check the date ranges.')}</div>}
       <div className="layout-bar">
-        <input className="input" aria-label="Layout name" value={name} maxLength={60} onChange={e => setName(e.target.value)} />
+        <input className="input" aria-label={t('Layout name')} value={name} maxLength={60} onChange={e => setName(e.target.value)} />
         <button
           className="btn btn-primary btn-sm"
           disabled={!valid || !name.trim()}
-          onClick={() => void submit({ op: 'save', name, id: current?.id ?? null, version, widgets })}
+          onClick={() => void submit({ op: 'save', name, id: current?.id ?? null, version, ...settings })}
         >
           <Save size={14} />
-          Save layout
+          {t('Save layout')}
         </button>
         {current && (
           <>
             <button
               className="btn btn-secondary btn-sm"
               disabled={!valid || !name.trim() || name.trim() === current.name || library.layouts.length >= 10}
-              onClick={() => void submit({ op: 'save', name, id: null, version, widgets })}
+              onClick={() => void submit({ op: 'save', name, id: null, version, ...settings })}
             >
-              Save as new
+              {t('Save as new')}
             </button>
             <button className="btn btn-secondary btn-sm" onClick={() => setConfirm('delete')}>
-              Delete layout
+              {t('Delete layout')}
             </button>
           </>
         )}
         <button className="btn btn-ghost btn-sm" onClick={() => void submit({ op: 'select', id: null, version })}>
-          Reset to role default
+          {t('Reset to role default')}
         </button>
       </div>
       {library.roles.length > 0 && (
         <details>
-          <summary>Manage role templates</summary>
-          <p className="muted">Publish the built-in widgets this role can use. Personal reports and saved layouts stay private.</p>
+          <summary>{t('Manage role templates')}</summary>
+          <p className="muted">{t('Publish the wide layout’s permitted built-in widgets. Personal reports, saved periods and narrow layouts stay private.')}</p>
           <div className="layout-bar">
             <select
               className="input"
-              aria-label="Template role"
+              aria-label={t('Template role')}
               value={roleId}
               onChange={e => {
                 setRoleId(e.target.value);
                 setConfirm(null);
               }}
             >
-              <option value="">Choose a role…</option>
+              <option value="">{t('Choose a role…')}</option>
               {library.roles.map(role => (
                 <option key={role.id} value={role.id}>
-                  {role.name}
+                  {dashboardRole(t, role)}
                 </option>
               ))}
             </select>
             <button
               className="btn btn-secondary btn-sm"
-              disabled={!roleId || !valid || !widgets.some(w => !w.id.startsWith('report:'))}
+              disabled={!roleId || !valid || !draft.widgets.some(w => !w.id.startsWith('report:'))}
               onClick={() => setConfirm('publish')}
             >
-              Publish template
+              {t('Publish template')}
             </button>
             <button className="btn btn-ghost btn-sm" disabled={!roleId} onClick={() => setConfirm('clear')}>
-              Clear template
+              {t('Clear template')}
             </button>
           </div>
         </details>
@@ -304,14 +363,19 @@ export function LayoutEditor({ library, widgets, onChange, close, reload }: Edit
         <div className="layout-bar">
           <span>
             {confirm === 'delete'
-              ? 'Delete ' + current?.name + '?'
-              : (confirm === 'clear' ? 'Clear' : 'Replace') + ' the default for ' + library.roles.find(r => r.id === roleId)?.name + '?'}
+              ? t('Delete {name}?', { name: current?.name ?? '' })
+              : t(confirm === 'clear' ? 'Clear the default for {name}?' : 'Replace the default for {name}?', {
+                  name: dashboardRole(
+                    t,
+                    library.roles.find(r => r.id === roleId),
+                  ),
+                })}
           </span>
           <button className="btn btn-primary btn-sm" onClick={() => void submit(confirm === 'delete' ? { op: 'delete', version, id: current!.id } : confirm)}>
-            Confirm
+            {t('Confirm')}
           </button>
           <button className="btn btn-secondary btn-sm" onClick={() => setConfirm(null)}>
-            Keep current
+            {t('Keep current')}
           </button>
         </div>
       )}
@@ -319,7 +383,7 @@ export function LayoutEditor({ library, widgets, onChange, close, reload }: Edit
         <div role="alert">
           {error}{' '}
           <button className="btn btn-ghost btn-sm" onClick={() => void reload()}>
-            Refresh layouts
+            {t('Refresh layouts')}
           </button>
         </div>
       )}

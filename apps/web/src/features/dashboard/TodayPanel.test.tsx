@@ -29,7 +29,7 @@ it('links to review without exposing proof amounts when either permission is rev
   const allowed = render(['payments:read', 'payments:approve'], [proof]);
   expect(allowed).toContain('₦125.00 NGN');
   expect(allowed).toContain('$50.00 USD');
-  expect(allowed).toContain('href="/payments"');
+  expect(allowed).toContain('href="/payments?dashboard=finance-pending-proofs&amp;scope=team"');
   expect(allowed).not.toContain('<button');
   for (const permission of ['payments:read', 'payments:approve']) {
     expect(render([permission], [proof])).not.toMatch(/payments|proofs|NGN|USD/);

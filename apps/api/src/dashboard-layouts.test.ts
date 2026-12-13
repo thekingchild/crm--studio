@@ -251,13 +251,32 @@ async function leadAlerts(db?: DbClient) {
   expect((await summary(reader)).actionCenter).toMatchObject([{ count: 1, scope: 'team' }]);
   await send('sales/activities/' + id, { ...input, version: 1, status: 'completed' }, undefined, 'PATCH');
   expect((await summary()).actionCenter).toEqual([]);
+  return send;
 }
 it('uses CRM01 owners and excludes a duplicate legacy reminder after completion', () => leadAlerts());
+async function checkEstimates(send: Awaited<ReturnType<typeof leadAlerts>>) {
+  const { project } = await send('projects', { name: 'Design', key: 'DSN' });
+  const { task } = await send('tasks', { projectId: project.id, title: 'Prototype', estimateMinutes: 0 });
+  expect(task.estimateMinutes).toBe(0);
+  for (const estimateMinutes of [45, null]) {
+    const updated = await send('tasks/' + task.id, { estimateMinutes }, undefined, 'PATCH');
+    expect(updated.task.estimateMinutes).toBe(estimateMinutes);
+    expect((await send('workspace/bootstrap')).tasks).toContainEqual(expect.objectContaining({ id: task.id, estimateMinutes }));
+  }
+}
+it('distinguishes zero, estimated and unestimated work after reload', async () => {
+  const { send, request } = await fixture();
+  await checkEstimates(send);
+  const { project } = await send('projects', { name: 'Delivery', key: 'DEL' });
+  for (const estimateMinutes of [-1, 0.5, 2147483648]) {
+    expect((await request('tasks', { projectId: project.id, title: 'Review', estimateMinutes })).status).toBe(400);
+  }
+});
 const database = process.env.DASHBOARD_TEST_DATABASE_URL;
 it.runIf(database)('reads the same lead schedule from a disposable migrated PostgreSQL database', async () => {
   const { db, queryClient } = createDb(database!);
   try {
-    await leadAlerts(db);
+    await checkEstimates(await leadAlerts(db));
   } finally {
     await queryClient.end();
   }
@@ -328,4 +347,198 @@ it('sorts urgent work by date, preserves currencies and shows a breached ticket 
     proofs.mockRestore();
     contracts.mockRestore();
   }
+});
+
+it('replays the selected summary rules for linked records, preserving periods, currencies and live permissions', async () => {
+  const { send, request, reader, role } = await fixture();
+  const { customer } = await send('customers', { companyName: 'Selection' });
+  const issueDate = '2024-02-29';
+  const ids: string[] = [];
+  for (const [dueDate, unitPriceMinor] of [
+    ['2024-03-02', 18_000_000],
+    ['2024-03-03', 25_000_000],
+    ['2099-03-04', 32_000_000],
+  ] as const) {
+    const { invoice } = await send('invoices', {
+      customerId: customer.id,
+      issueDate,
+      dueDate,
+      currency: 'NGN',
+      status: 'sent',
+      items: [{ name: 'Review', quantity: 1, unitPriceMinor }],
+    });
+    ids.push(invoice.id);
+  }
+  const alert = 'dashboard/records?dashboard=finance-overdue-invoices&scope=team';
+  const selected = await send(alert, undefined, reader);
+  expect(selected.rows.map((row: { id: string }) => row.id).sort()).toEqual(ids.slice(0, 2).sort());
+  expect(selected.rows.reduce((sum: number, row: { amount: { amountMinor: number } }) => sum + row.amount.amountMinor, 0)).toBe(43_000_000);
+  expect((await send(alert + '&currency=USD', undefined, reader)).rows).toEqual([]);
+  expect((await send('dashboard/records?dashboard=receivables&base=NGN', undefined, reader)).rows).toHaveLength(3);
+  const period = '&range=custom&from=2024-02-01&to=2024-03-31&base=NGN';
+  const { summary } = await send('dashboard/summary?section=finance' + period, undefined, reader);
+  const bucket = summary.finance.monthlyCashflow[0];
+  const issued = await send('dashboard/records?dashboard=invoiced' + period + '&bucket=' + bucket.month, undefined, reader);
+  expect(issued.rows.reduce((sum: number, row: { amount: { baseMinor: number } }) => sum + row.amount.baseMinor, 0)).toBe(bucket.invoicedMinor);
+  expect((await send('dashboard/records?dashboard=invoices' + period + '&status=overdue', undefined, reader)).rows).toHaveLength(2);
+  expect((await request('dashboard/records?dashboard=invoices&from=bad', undefined, reader)).status).toBe(400);
+  expect((await request('dashboard/records?dashboard=receivables&base=USD', undefined, reader)).status).toBe(409);
+  expect((await request(alert + '&id=' + ids[2], undefined, reader)).status).toBe(400);
+  expect((await request('dashboard/records?dashboard=finance-pending-proofs&scope=team', undefined, reader)).status).toBe(403);
+  await send('payments/manual', { invoiceId: ids[0], amountMinor: 18_000_000, method: 'cash', reference: 'settled' });
+  expect((await send(alert, undefined, reader)).rows).toMatchObject([{ id: ids[1] }]);
+  await send('roles/' + role.id, { permissions: ['payments:read'] }, undefined, 'PATCH');
+  const denied = await request(alert, undefined, reader);
+  expect(denied.status).toBe(403);
+  expect(await denied.text()).not.toContain(ids[1]);
+});
+
+it('scopes dashboard selections by assignment, task distribution and pipeline stage', async () => {
+  const { send, user } = await fixture();
+  const { project } = await send('projects', { name: 'Assignments', key: 'SEL' });
+  for (const [title, assigneeId, status] of [
+    ['Mine', user.id, 'todo'],
+    ['Team', null, 'review'],
+    ['Completed', user.id, 'done'],
+  ]) {
+    await send('tasks', { projectId: project.id, title, assigneeId, status, priority: 'high', dueDate: '2020-01-01' });
+  }
+  const tasks = 'dashboard/records?dashboard=pm-overdue-tasks&scope=';
+  expect((await send(tasks + 'mine')).rows).toMatchObject([{ label: expect.stringContaining('Mine') }]);
+  expect((await send(tasks + 'team')).rows).toMatchObject([{ label: expect.stringContaining('Team') }]);
+  const period = '&range=all&from=1970-01-01&to=2099-12-31';
+  const distribution = 'dashboard/records?dashboard=distribution' + period;
+  expect((await send(distribution + '&priority=high')).rows).toHaveLength(2);
+  expect((await send(distribution + '&status=done')).rows).toMatchObject([{ status: 'done' }]);
+  const { pipeline, stages } = await send('leads/pipeline');
+  const { lead } = await send('leads', { stageId: stages[0].id, pipelineId: pipeline.id, name: 'Pipeline', currency: 'NGN', valueMinor: 30_000 });
+  const leads = 'dashboard/records?dashboard=pipeline' + period + '&stage=';
+  const selected = await send(leads + stages[0].id);
+  expect(selected.stageName).toBe(stages[0].name);
+  expect(selected.rows).toMatchObject([{ id: lead.id, amount: { baseMinor: 30_000 } }]);
+  expect((await send(leads + stages[1].id)).rows).toEqual([]);
+});
+
+it('applies private project membership before task-only bootstrap, Home totals and record links', async () => {
+  const { send, role, reader, summary } = await fixture();
+  const { project } = await send('projects', { name: 'Private launch', key: 'HID', isPrivate: true });
+  const { task } = await send('tasks', { projectId: project.id, title: 'Restricted item', dueDate: '2020-01-01' });
+  expect((await send('dashboard/records?dashboard=tasks')).rows).toMatchObject([{ id: task.id }]);
+  for (const permissions of [['tasks:read'], ['tasks:read', 'projects:read']]) {
+    await send('roles/' + role.id, { permissions }, undefined, 'PATCH');
+    expect(await send('workspace/bootstrap', undefined, reader)).toMatchObject({ projects: [], tasks: [], activity: [] });
+    expect((await summary(reader)).projects).toMatchObject({ totalOpenTasks: 0, overdueTasks: 0, activeProjects: 0 });
+    expect((await send('dashboard/records?dashboard=tasks', undefined, reader)).rows).toEqual([]);
+    expect((await send('dashboard/records?dashboard=pm-overdue-tasks&scope=team', undefined, reader)).rows).toEqual([]);
+  }
+});
+
+it('rechecks customer and invoice grants for customer concentration, opportunity forecasts and their records', async () => {
+  const { send, request, reader, role, user } = await fixture();
+  const { customer } = await send('customers', { companyName: 'First', joinedDate: '2020-01-01' });
+  const { customer: another } = await send('customers', { companyName: 'Other' });
+  for (const customerId of [customer.id, customer.id, another.id])
+    await send('invoices', {
+      customerId,
+      issueDate: '2024-01-05',
+      dueDate: '2024-02-01',
+      currency: 'NGN',
+      status: 'sent',
+      items: [{ name: 'Work', quantity: 1, unitPriceMinor: 1234 }],
+    });
+  const { stages } = await send('leads/pipeline');
+  const today = new Date().toISOString().slice(0, 10);
+  const { deal } = await send('sales/deals', {
+    customerId: customer.id,
+    leadId: null,
+    projectId: null,
+    proposalId: null,
+    name: 'Follow up',
+    stageId: stages[0].id,
+    expectedClose: today,
+    valueMinor: 1234,
+    currency: 'NGN',
+    ownerId: user.id,
+  });
+  const dates = 'range=custom&from=2024-01-01&to=2024-01-31';
+  const byCustomer = 'dashboard/records?dashboard=invoiced&currency=NGN&customer=' + customer.id + '&' + dates;
+  const closures = 'dashboard/records?dashboard=closures&currency=NGN';
+  const insights = async (token?: string) => (await send('dashboard/summary?section=crm&' + dates, undefined, token)).summary.crm.followUps;
+  expect((await insights()).revenue[0]).toMatchObject({
+    totalMinor: 3702,
+    active: 2,
+    top: [
+      { id: customer.id, amountMinor: 2468 },
+      { id: another.id, amountMinor: 1234 },
+    ],
+  });
+  expect((await send(byCustomer)).rows).toHaveLength(2);
+  expect((await send(closures)).rows).toMatchObject([{ id: deal.id }]);
+  expect((await request(byCustomer, undefined, reader)).status).toBe(403);
+  await send('roles/' + role.id, { permissions: ['leads:read', 'customers:read'] }, undefined, 'PATCH');
+  expect((await insights(reader)).revenue).toBeUndefined();
+  expect((await send(closures, undefined, reader)).rows).toEqual([]);
+  expect((await request(byCustomer, undefined, reader)).status).toBe(403);
+  await send('roles/' + role.id, { permissions: ['customers:read', 'invoices:read'] }, undefined, 'PATCH');
+  expect((await send(byCustomer, undefined, reader)).rows).toHaveLength(2);
+  expect((await insights(reader)).closures).toBeUndefined();
+  expect((await request(closures, undefined, reader)).status).toBe(403);
+});
+
+it('versions wide and narrow indicator choices together and rechecks hidden indicators on role changes', async () => {
+  const { read, put, request, send, reader, role } = await fixture();
+  const due = { id: 'receivables', placement: 'pin', width: 'double' };
+  const cash = { id: 'collections', placement: 'hide', width: 'single' };
+  const metrics = { id: 'metrics', width: 'full', figures: [due, cash] };
+  const compact = {
+    ...metrics,
+    figures: [
+      { ...cash, placement: 'pin' },
+      { ...due, placement: 'more' },
+    ],
+  };
+  const dates = { range: 'custom', from: '2024-02-01', to: '2024-02-29' };
+  const save = { ...first, widgets: [...widgets, metrics], narrow: [compact], dates };
+  await put(save);
+  const { activeId, version } = await read();
+  await send('dashboard/templates/' + role.id, { widgets: [{ ...metrics, figures: [due, { ...cash, id: 'profit' }] }] }, undefined, 'PUT');
+  expect(await read()).toMatchObject({
+    activeId,
+    version,
+    layouts: [{ widgets: save.widgets, narrow: [compact], dates }],
+    template: [{ ...metrics, figures: [due] }],
+  });
+  await send('roles/' + role.id, { permissions: ['invoices:read'] }, undefined, 'PATCH');
+  expect((await read()).layouts[0]).toEqual({
+    id: activeId,
+    name: first.name,
+    dates,
+    widgets: [...widgets, { ...metrics, figures: [due] }],
+    narrow: [{ ...compact, figures: [{ ...due, placement: 'more' }] }],
+  });
+  const update = { ...save, id: activeId, version };
+  expect((await request(path, update, reader, 'PUT')).status).toBe(409);
+  await send('roles/' + role.id, { permissions: ['invoices:read', 'payments:read'] }, undefined, 'PATCH');
+  expect((await read()).layouts[0]).toMatchObject({ widgets: save.widgets, narrow: [compact] });
+  const competing = await Promise.all([update, { ...update, dates: { range: '7d' } }].map(command => request(path, command, reader, 'PUT')));
+  expect(competing.map(response => response.status).sort()).toEqual([200, 409]);
+  await put({ ...first, id: activeId, version: (await read()).version });
+  expect((await read()).layouts[0]).toEqual({ id: activeId, name: first.name, widgets });
+});
+
+it('validates indicators and permissions even on the inactive narrow layout', async () => {
+  const { request, reader } = await fixture();
+  const figure = { id: 'collections', placement: 'hide', width: 'full' };
+  const metrics = { id: 'metrics', width: 'full', figures: [figure] };
+  for (const narrow of [
+    [],
+    [metrics, metrics],
+    [{ ...metrics, id: 'snapshot' }],
+    [{ ...metrics, figures: [figure, figure] }],
+    [{ ...metrics, figures: [{ ...figure, id: 'unknown' }] }],
+  ]) {
+    expect((await request(path, { ...first, narrow }, reader, 'PUT')).status).toBe(400);
+  }
+  expect((await request(path, { ...first, dates: { range: 'global' } }, reader, 'PUT')).status).toBe(400);
+  expect((await request(path, { ...first, narrow: [{ ...metrics, figures: [{ ...figure, id: 'profit' }] }] }, reader, 'PUT')).status).toBe(409);
 });

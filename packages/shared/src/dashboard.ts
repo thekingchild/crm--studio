@@ -1,3 +1,4 @@
+import type { ArAgingBucketTotals, ReportDateRange } from './operations.js';
 import type { Permission } from './constants.js';
 
 // One access rule for the layout catalog and the live summary, including composite measures.
@@ -22,6 +23,17 @@ export function dashboardIndicators(can: (permission: Permission) => boolean) {
 export type DashboardIndicator = ReturnType<typeof dashboardIndicators>[number];
 
 export type DashboardRangeKey = '7d' | '30d' | '90d' | 'mtd' | 'ytd' | '12m' | 'all' | 'custom';
+export interface DashboardComparisonWindow {
+  previous: ReportDateRange | null;
+  status: 'complete' | 'today' | 'future';
+}
+
+// Monetary figures and their cumulative trend points use the summary's currency in minor units.
+export interface DashboardComparison {
+  previous: number | null;
+  trend: Array<{ through: string; value: number }>;
+  reason?: 'history' | 'exchange' | 'overflow';
+}
 export type DashboardSectionKey = 'finance' | 'crm' | 'engagement' | 'projects' | 'helpdesk' | 'campaigns';
 
 // Payment review requires access to the queue as well as the approval permission.
@@ -51,7 +63,35 @@ export interface StaffDashboardActionItem {
   routeParams?: Record<string, string>;
 }
 
+export interface DashboardFinanceCurrency {
+  currency: string;
+  missingRate: boolean;
+  invoicedMinor: number;
+  netCollectedMinor: number;
+  expensesMinor: number;
+  mrrMinor: number;
+  churnMinor: number;
+  aging: ArAgingBucketTotals;
+}
+
+export interface DashboardCashForecast {
+  asOf: string;
+  currency: string;
+  openingMinor: number;
+  pending: number;
+  unscheduledBills: number;
+  horizons: Array<{ days: number; through: string; collectionsMinor: number; billsMinor: number; closingMinor: number }>;
+}
+
 export interface StaffDashboardFinanceSection {
+  reports: boolean;
+  byCurrency: DashboardFinanceCurrency[];
+  aging?: ArAgingBucketTotals;
+  settlement?: { issued: number; settled: number };
+  mrrAsOf?: string;
+  churnUnavailable?: boolean;
+  forecast?: DashboardCashForecast | null;
+  comparisons?: Partial<Record<'collections' | 'expenses' | 'profit', DashboardComparison>>;
   netCollectedMinor: number;
   invoicedMinor: number;
   outstandingArMinor: number;
@@ -60,7 +100,7 @@ export interface StaffDashboardFinanceSection {
   mrrMinor: number;
   expensesMinor: number;
   netProfitMinor?: number;
-  collectionRatePct: number;
+  collectionRatePct: number | null;
   monthlyCashflow: Array<{
     month: string;
     label: string;
@@ -68,6 +108,7 @@ export interface StaffDashboardFinanceSection {
     collectedMinor: number;
     expensesMinor: number;
   }>;
+  invoiceStatusMissingRates?: string[];
   invoiceStatusBreakdown: Array<{
     status: string;
     label: string;
@@ -97,7 +138,37 @@ export interface StaffDashboardFinanceSection {
   }>;
 }
 
+interface DashboardInactiveList {
+  count: number;
+  rows: { id: string; name: string; since: string; last: string | null }[];
+}
+export interface DashboardFollowUps {
+  previousConversion?: { won: number; lost: number };
+  teamDeals?: boolean;
+  today: string;
+  inactive?: DashboardInactiveList | null;
+  cold?: DashboardInactiveList | null;
+  closures?: {
+    through: string;
+    totals: { currency: string; amountMinor: number; weightedMinor: number; count: number }[];
+    rows: { id: string; name: string; expectedClose: string; currency: string; valueMinor: number }[];
+  };
+  revenue?:
+    | {
+        currency: string;
+        totalMinor: number;
+        active: number;
+        previous: number | null;
+        retained: number | null;
+        top: { id: string; name: string; amountMinor: number }[];
+      }[]
+    | null;
+}
+
 export interface StaffDashboardCrmSection {
+  followUps?: DashboardFollowUps;
+  conversion?: Array<{ month: string; won: number; lost: number }>;
+  unconvertedCurrencies?: string[];
   totalCustomers: number;
   activeCustomers: number;
   newCustomersInRange: number;
@@ -149,7 +220,31 @@ export interface StaffDashboardEngagementSection {
   }>;
 }
 
+export interface DashboardWorkload {
+  through: string;
+  risks: Array<{ id: string; name: string; reasons: Array<'flagged' | 'project' | 'milestone' | 'task'> }>;
+  deadlines: Array<{ kind: 'milestone' | 'task' | 'subtask'; id: string; name: string; parent: string; targetId: string; date: string }>;
+  meetings?: Array<{ id: string; title: string; target: string; lead: boolean; targetId: string; at: string }> | null;
+  meetingDay?: string;
+  members: Array<{
+    userId: string | null;
+    name: string | null;
+    tasks: number;
+    subtasks: number;
+    estimateMinutes: number;
+    missingEstimates: number;
+    billableMinutes: number;
+    nonBillableMinutes: number;
+  }>;
+  estimateMinutes: number;
+  missingEstimates: number;
+  openSubtasks: number;
+  billableMinutes: number;
+  nonBillableMinutes: number;
+}
+
 export interface StaffDashboardProjectsSection {
+  workload?: DashboardWorkload;
   activeProjects: number;
   onTrackProjects: number;
   atRiskProjects: number;
@@ -223,6 +318,7 @@ export interface StaffDashboardHelpdeskSection {
 }
 
 export interface StaffDashboardCampaignsSection {
+  comparison?: DashboardComparison;
   campaignsSentInRange: number;
   emailsSentInRange: number;
   avgOpenRatePct: number;
@@ -240,6 +336,7 @@ export interface StaffDashboardCampaignsSection {
 
 export interface StaffDashboardSummaryDto {
   range: {
+    comparison?: DashboardComparisonWindow;
     key: DashboardRangeKey;
     label: string;
     from: string;

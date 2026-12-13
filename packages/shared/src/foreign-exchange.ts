@@ -15,9 +15,9 @@ export function formatFxRate(rate: number) {
 }
 
 // Base major units per foreign major unit, in millionths. Round ties away from zero.
-export function fxMinor(amount: bigint, rate: bigint, currency: string, base: string) {
-  if (rate <= 0n) throw new RangeError('An exchange rate must be positive.');
-  const divisor = 1_000_000n * 10n ** BigInt(getCurrencyDecimals(currency));
+export function fxMinor(amount: bigint, rate: bigint, currency: string, base: string, baseRate = 1_000_000n) {
+  if (rate <= 0n || baseRate <= 0n) throw new RangeError('An exchange rate must be positive.');
+  const divisor = baseRate * 10n ** BigInt(getCurrencyDecimals(currency));
   const scaled = (amount < 0n ? -amount : amount) * rate * 10n ** BigInt(getCurrencyDecimals(base));
   return (amount < 0n ? -1n : 1n) * ((scaled + divisor / 2n) / divisor);
 }

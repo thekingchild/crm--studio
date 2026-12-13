@@ -26,6 +26,8 @@ export function TaskDrawer({ task, data, onClose }: TaskDrawerProps) {
   const { toast } = useToast();
   const [startDate, setStartDate] = useState(task?.startDate ?? '');
   const [dueDate, setDueDate] = useState(task?.dueDate ?? '');
+  const [estimate, setEstimate] = useState(String(task?.estimateMinutes ?? ''));
+  useEffect(() => setEstimate(String(task?.estimateMinutes ?? '')), [task?.id, task?.estimateMinutes]);
   const [newDependency, setNewDependency] = useState('');
   useEffect(() => {
     setStartDate(task?.startDate ?? '');
@@ -217,7 +219,14 @@ export function TaskDrawer({ task, data, onClose }: TaskDrawerProps) {
               onSubmit={event => {
                 event.preventDefault();
                 if (invalidDates || !can('tasks:write')) return;
-                mut.updateTask.mutate({ id: task.id, patch: { startDate: startDate || null, dueDate: dueDate || null } });
+                mut.updateTask.mutate({
+                  id: task.id,
+                  patch: {
+                    startDate: startDate || null,
+                    dueDate: dueDate || null,
+                    estimateMinutes: estimate === '' ? null : Number(estimate),
+                  },
+                });
               }}
             >
               <label className="field">
@@ -228,13 +237,31 @@ export function TaskDrawer({ task, data, onClose }: TaskDrawerProps) {
                 <span>Due date</span>
                 <input type="date" className="input" value={dueDate} disabled={!can('tasks:write')} onChange={e => setDueDate(e.target.value)} />
               </label>
+              <label className="field">
+                <span>Estimate (minutes)</span>
+                <input
+                  type="number"
+                  className="input"
+                  min={0}
+                  max={2147483647}
+                  step={1}
+                  placeholder="No estimate"
+                  value={estimate}
+                  disabled={!can('tasks:write')}
+                  onChange={e => setEstimate(e.target.value)}
+                />
+              </label>
               {can('tasks:write') && (
                 <button
                   type="submit"
                   className="btn btn-secondary btn-sm"
-                  disabled={invalidDates || mut.updateTask.isPending || (startDate === (task.startDate ?? '') && dueDate === (task.dueDate ?? ''))}
+                  disabled={
+                    invalidDates ||
+                    mut.updateTask.isPending ||
+                    (startDate === (task.startDate ?? '') && dueDate === (task.dueDate ?? '') && estimate === String(task.estimateMinutes ?? ''))
+                  }
                 >
-                  Save dates
+                  Save schedule
                 </button>
               )}
             </form>

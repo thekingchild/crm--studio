@@ -16,6 +16,7 @@ import { useAuth } from '../auth/AuthContext.js';
 import { useWorkspaceBootstrap } from '../pm/useWorkspace.js';
 import { useLeadsPipeline, type PipelineResponse } from './useCrm.js';
 import { useOverview, useSalesAction } from './useSales.js';
+import { useLocale } from '../../components/Localization.js';
 
 const currencies = Object.keys(CURRENCY_META).map(c => <option key={c}>{c}</option>);
 const today = new Date().toISOString().slice(0, 10);
@@ -152,6 +153,29 @@ export function Opportunities({ leadId, customerId, defaultCurrency }: { leadId?
         <Deal key={d.id + ':' + d.version} deal={d} boot={boot} />
       ))}
     </section>
+  );
+}
+
+export function OpportunityPage({ id }: { id: string }) {
+  const { t } = useLocale();
+  const overview = useOverview(true);
+  const pipeline = useLeadsPipeline();
+  const deal = overview.data?.deals.find(item => item.id === id);
+  if (overview.isFetching || pipeline.isFetching) return <p role="status">{t('Loading opportunity…')}</p>;
+  if (overview.isError || pipeline.isError || !deal || !pipeline.data) {
+    return (
+      <p className="page" role="alert">
+        {t('This opportunity is unavailable.')}
+      </p>
+    );
+  }
+  return (
+    <div className="page">
+      <h1>{t('Opportunity')}</h1>
+      <section className="panel sales">
+        <Deal key={deal.id + ':' + deal.version} deal={deal} boot={pipeline.data} />
+      </section>
+    </div>
   );
 }
 

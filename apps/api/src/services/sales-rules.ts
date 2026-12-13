@@ -3,6 +3,7 @@ import {
   hasPermission,
   type AuthUserSummary,
   type Permission,
+  type Opportunity,
   type LeadDto,
   type LeadStageDto,
   type SalesPipeline,
@@ -23,6 +24,9 @@ export function digest(input: unknown) {
 }
 export function can(user: AuthUserSummary, p: Permission) {
   return user.role.key === 'owner' || hasPermission(user.role.permissions, p);
+}
+export function canViewDeal(user: AuthUserSummary, d: Opportunity) {
+  return can(user, 'leads:read') && (!d.customerId || can(user, 'customers:read')) && (can(user, 'workspace:manage') || d.ownerId === user.id);
 }
 export function staff(users: AuthUserSummary[]) {
   return users.filter(u => u.status === 'active').map(u => ({ id: u.id, name: u.name, leads: can(u, 'leads:read'), customers: can(u, 'customers:read') }));

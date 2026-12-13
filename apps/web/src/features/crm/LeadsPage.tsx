@@ -3,7 +3,7 @@ import { RecordTable, TableControls } from '../../components/RecordTable.js';
 import { useTableLayout } from '../../components/tableLayout.js';
 import { BoardMove } from '../../components/BoardMove.js';
 import { Activities } from './Activities.js';
-import { Forecast, Opportunities } from './Opportunities.js';
+import { Forecast, Opportunities, OpportunityPage } from './Opportunities.js';
 import { LeadTools, PipelineEditor, Routing } from './PipelineTools.js';
 import { SalesList } from './SalesLists.js';
 import { useSalesPreference } from './useSales.js';
@@ -21,9 +21,10 @@ function formatLeadValue(leads: LeadDto[], defaultCurrency: string): string {
   return [...totals].map(([currency, minor]) => `${formatMoney(minor, currency)} ${currency}`).join(' · ') || formatMoney(0, defaultCurrency);
 }
 
-export function LeadsPage(props: Parameters<typeof LeadPipeline>[0]) {
+export function LeadsPage(props: Parameters<typeof LeadPipeline>[0] & { dealId?: string }) {
   const { can, session } = useAuth();
   if (!can('leads:read')) return <p role="alert">Ask a workspace administrator for lead access.</p>;
+  if (props.dealId) return <OpportunityPage id={props.dealId} />;
   return <LeadPipeline key={session?.workspace.id + ':' + session?.user.id} {...props} />;
 }
 
@@ -32,11 +33,13 @@ function LeadPipeline({
   onOpenCustomer,
   onOpenProject,
   initialLeadId,
+  initialCreate,
 }: {
   defaultCurrency: string;
   onOpenCustomer: (id: string) => void;
   onOpenProject: (id: string) => void;
   initialLeadId?: string;
+  initialCreate?: boolean;
 }) {
   const { can } = useAuth();
   const { toast } = useToast();
@@ -72,7 +75,7 @@ function LeadPipeline({
   const [dragLeadId, setDragLeadId] = useState<string | null>(null);
   const [overStageId, setOverStageId] = useState<string | null>(null);
   const [selectedLeadId, setSelectedLead] = useState<string | null>(initialLeadId ?? null);
-  const [showNewLead, setShowNewLead] = useState(false);
+  const [showNewLead, setShowNewLead] = useState(!!initialCreate && !initialLeadId && can('leads:write'));
   const [showWebForms, setShowWebForms] = useState(false);
 
   // New lead form
@@ -116,7 +119,7 @@ function LeadPipeline({
   const boot = pipeQuery.data;
   const { sources, pipelines } = boot;
   const chosen = boot.leads.find(l => l.id === selectedLeadId)?.pipelineId ?? pipelineId;
-  const pipeline = pipelines.find(p => p.id === chosen) ?? pipelines.find(p => p.id === boot.pipeline.id)!;
+  const pipeline = pipelines.find(p => p.id === chosen && (!showNewLead || !p.archived)) ?? pipelines.find(p => p.id === boot.pipeline.id)!;
   const stages = boot.stages.filter(s => s.pipelineId === pipeline.id);
   const pipelineLeads = boot.leads.filter(l => l.pipelineId === pipeline.id);
   const leads = unassigned && !tool ? pipelineLeads.filter(l => !l.assignedToId) : pipelineLeads;

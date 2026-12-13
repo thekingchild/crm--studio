@@ -31,6 +31,7 @@ export function useProposals(filters?: { customerId?: string; status?: string })
   if (filters?.status) qs.set('status', filters.status);
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return useQuery({
+    refetchOnMount: 'always',
     queryKey: ['proposals', filters?.customerId ?? '', filters?.status ?? ''],
     queryFn: () => apiFetch<{ proposals: ProposalDto[] }>(`/api/v1/proposals${suffix}`),
   });
@@ -49,6 +50,7 @@ export function useContracts(filters?: { customerId?: string; status?: string })
   if (filters?.status) qs.set('status', filters.status);
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return useQuery({
+    refetchOnMount: 'always',
     queryKey: ['contracts', filters?.customerId ?? '', filters?.status ?? ''],
     queryFn: () => apiFetch<{ contracts: ContractDto[]; renewalAlerts: ContractRenewalAlertDto[] }>(`/api/v1/contracts${suffix}`),
   });

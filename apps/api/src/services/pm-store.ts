@@ -125,6 +125,7 @@ export interface PmStore {
       assigneeId?: string | null;
       startDate?: string | null;
       dueDate?: string | null;
+      estimateMinutes?: number | null;
       labels: string[];
     },
   ): Promise<PmTaskDto | null>;
@@ -141,6 +142,7 @@ export interface PmStore {
       assigneeId: string | null;
       startDate: string | null;
       dueDate: string | null;
+      estimateMinutes?: number | null;
       labels: string[];
       isFavorite: boolean;
       isArchived: boolean;
@@ -418,6 +420,7 @@ export class DrizzlePmStore implements PmStore {
         reporterId: t.reporterId,
         startDate: t.startDate,
         dueDate: t.dueDate,
+        estimateMinutes: t.estimateMinutes,
         labels: t.labels,
         isFavorite: t.isFavorite,
         isArchived: t.isArchived,
@@ -743,6 +746,7 @@ export class DrizzlePmStore implements PmStore {
       assigneeId?: string | null;
       startDate?: string | null;
       dueDate?: string | null;
+      estimateMinutes?: number | null;
       labels: string[];
     },
   ): Promise<PmTaskDto | null> {
@@ -770,6 +774,7 @@ export class DrizzlePmStore implements PmStore {
         reporterId: actorId,
         startDate: input.startDate ?? null,
         dueDate: input.dueDate ?? null,
+        estimateMinutes: input.estimateMinutes ?? null,
         labels: input.labels,
         completedAt: input.status === 'done' ? new Date() : null,
       })
@@ -811,6 +816,7 @@ export class DrizzlePmStore implements PmStore {
       reporterId: t.reporterId,
       startDate: t.startDate,
       dueDate: t.dueDate,
+      estimateMinutes: t.estimateMinutes,
       labels: t.labels,
       isFavorite: t.isFavorite,
       isArchived: t.isArchived,
@@ -836,6 +842,7 @@ export class DrizzlePmStore implements PmStore {
       assigneeId: string | null;
       startDate: string | null;
       dueDate: string | null;
+      estimateMinutes?: number | null;
       labels: string[];
       isFavorite: boolean;
       isArchived: boolean;
@@ -882,6 +889,7 @@ export class DrizzlePmStore implements PmStore {
       reporterId: t.reporterId,
       startDate: t.startDate,
       dueDate: t.dueDate,
+      estimateMinutes: t.estimateMinutes,
       labels: t.labels,
       isFavorite: t.isFavorite,
       isArchived: t.isArchived,
@@ -1369,6 +1377,7 @@ export class MemoryPmStore implements PmStore {
       assigneeId?: string | null;
       startDate?: string | null;
       dueDate?: string | null;
+      estimateMinutes?: number | null;
       labels: string[];
     },
   ): Promise<PmTaskDto | null> {
@@ -1389,6 +1398,7 @@ export class MemoryPmStore implements PmStore {
       reporterId: actorId,
       startDate: input.startDate ?? null,
       dueDate: input.dueDate ?? null,
+      estimateMinutes: input.estimateMinutes ?? null,
       labels: input.labels,
       isFavorite: false,
       isArchived: false,
@@ -1443,6 +1453,7 @@ export class MemoryPmStore implements PmStore {
       assigneeId: string | null;
       startDate: string | null;
       dueDate: string | null;
+      estimateMinutes?: number | null;
       labels: string[];
       isFavorite: boolean;
       isArchived: boolean;

@@ -1,3 +1,4 @@
+import { addBalance, agingBucket, emptyAging, reportConverter } from './report-finance.js';
 import { subscriptionMovements } from './subscription-revenue.js';
 import { todayIso } from './billing-helpers.js';
 import type { PdfReportRenderInput } from '@crm-studio/pdf-templates';
@@ -141,10 +142,22 @@ function timeSource(entry: TimeEntryDto): SourceRow {
   };
 }
 
-function paymentAmounts(payment: PaymentDto, convert: ConvertToReportCurrency) {
+export function paymentAmounts(payment: PaymentDto, convert: ConvertToReportCurrency) {
   const gross = convert(payment.amountMinor, payment.currency);
   const refunded = convert(payment.refundedMinor, payment.currency);
   return { gross, refunded, net: gross - refunded };
+}
+
+function missingRateNote(missing?: string[]) {
+  return missing?.length ? 'Missing exchange rates. Totals exclude ' + missing.join(', ') + '.' : '';
+}
+
+function financialCsv(missing: string[] | undefined, columns: string[], rows: Parameters<typeof toCsv>[1]) {
+  if (!missing?.length) return toCsv(columns, rows);
+  return toCsv(
+    [...columns, 'Missing exchange rates'],
+    rows.map(row => [...row, missing.join(', ')]),
+  );
 }
 
 export class ReportService {
@@ -204,7 +217,7 @@ export class ReportService {
     };
   }
 
-  private async getWorkspaceInfo(workspaceId: string) {
+  private async getWorkspaceInfo(workspaceId: string, missingRates?: Set<string>) {
     const [boot, currencies] = await Promise.all([this.pmStore.getBootstrap(workspaceId, ''), this.billingStore.listCurrencies(workspaceId).catch(() => [])]);
     const currency = (boot.workspace.defaultCurrency || 'NGN').toUpperCase();
     const rateMap = new Map<string, number>();
@@ -227,14 +240,15 @@ export class ReportService {
       currency,
       boot,
       rateMap,
-      toBaseMinor,
+      toBaseMinor: missingRates ? reportConverter(currency, rateMap, missingRates) : toBaseMinor,
     };
   }
 
   async getRevenueMrrReport(workspaceId: string, opts?: ReportFilters, ledger?: LedgerCapture): Promise<RevenueMrrReportDto> {
     const range = defaultRange(opts?.from, opts?.to);
+    const missingRates = new Set<string>();
     const [{ currency, toBaseMinor, rateMap }, invoices, payments, recurring, taxRates, customers, prices, changes] = await Promise.all([
-      this.getWorkspaceInfo(workspaceId),
+      this.getWorkspaceInfo(workspaceId, missingRates),
       this.billingStore.listInvoices(workspaceId),
       this.paymentService.listPayments(workspaceId),
       this.billingStore.listRecurringInvoices(workspaceId),
@@ -341,6 +355,7 @@ export class ReportService {
       }));
 
     return {
+      ...(missingRates.size ? { missingRates: [...missingRates].sort() } : {}),
       range,
       currency,
       totals: {
@@ -458,21 +473,15 @@ export class ReportService {
     const asOfDate = opts?.asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(opts.asOfDate) ? opts.asOfDate : new Date().toISOString().slice(0, 10);
     const asOfMs = Date.parse(`${asOfDate}T00:00:00Z`);
 
+    const missingRates = new Set<string>();
     const [{ currency, toBaseMinor }, invoices, customers] = await Promise.all([
-      this.getWorkspaceInfo(workspaceId),
+      this.getWorkspaceInfo(workspaceId, missingRates),
       this.billingStore.listInvoices(workspaceId),
       this.crmStore.listCustomers(workspaceId),
     ]);
     const custMap = new Map(customers.map(c => [c.id, c.companyName]));
 
-    const totals = {
-      currentMinor: 0,
-      days1To30Minor: 0,
-      days31To60Minor: 0,
-      days61To90Minor: 0,
-      days90PlusMinor: 0,
-      totalOutstandingMinor: 0,
-    };
+    const totals = emptyAging();
     const byCustomerMap = new Map<
       string,
       {
@@ -494,21 +503,14 @@ export class ReportService {
       if (inv.status === 'draft' || inv.status === 'void' || inv.balanceDueMinor <= 0) continue;
       const dueMs = Date.parse(`${inv.dueDate}T00:00:00Z`);
       const daysPastDue = Math.floor((asOfMs - dueMs) / 86_400_000);
-      const bucket: 'current' | '1_30' | '31_60' | '61_90' | '90_plus' =
-        daysPastDue <= 0 ? 'current' : daysPastDue <= 30 ? '1_30' : daysPastDue <= 60 ? '31_60' : daysPastDue <= 90 ? '61_90' : '90_plus';
-
+      const bucket = agingBucket(daysPastDue);
       const bal = toBaseMinor(inv.balanceDueMinor, inv.currency);
       ledger?.add(invoiceSource(inv, inv.balanceDueMinor), { balance: bal }, [
         `bucket:${bucket}`,
         `customer:${inv.customerId}`,
         `customer:${inv.customerId}:${bucket}`,
       ]);
-      totals.totalOutstandingMinor += bal;
-      if (bucket === 'current') totals.currentMinor += bal;
-      else if (bucket === '1_30') totals.days1To30Minor += bal;
-      else if (bucket === '31_60') totals.days31To60Minor += bal;
-      else if (bucket === '61_90') totals.days61To90Minor += bal;
-      else totals.days90PlusMinor += bal;
+      addBalance(totals, bucket, bal);
 
       const customerName = inv.customerName || custMap.get(inv.customerId) || 'Customer';
       let custRow = byCustomerMap.get(inv.customerId);
@@ -527,12 +529,7 @@ export class ReportService {
         byCustomerMap.set(inv.customerId, custRow);
       }
       custRow.invoiceCount += 1;
-      custRow.totalOutstandingMinor += bal;
-      if (bucket === 'current') custRow.currentMinor += bal;
-      else if (bucket === '1_30') custRow.days1To30Minor += bal;
-      else if (bucket === '31_60') custRow.days31To60Minor += bal;
-      else if (bucket === '61_90') custRow.days61To90Minor += bal;
-      else custRow.days90PlusMinor += bal;
+      addBalance(custRow, bucket, bal);
 
       openInvoices.push({
         invoiceId: inv.id,
@@ -554,6 +551,7 @@ export class ReportService {
     const byCustomer = [...byCustomerMap.values()].sort((a, b) => b.totalOutstandingMinor - a.totalOutstandingMinor);
 
     return {
+      ...(missingRates.size ? { missingRates: [...missingRates].sort() } : {}),
       asOfDate,
       currency,
       totals,
@@ -751,8 +749,9 @@ export class ReportService {
 
   async getIncomeVsExpensesReport(workspaceId: string, opts?: ReportFilters, ledger?: LedgerCapture): Promise<IncomeVsExpensesReportDto> {
     const range = defaultRange(opts?.from, opts?.to);
+    const missingRates = new Set<string>();
     const [{ currency, toBaseMinor }, payments, expenses, categories] = await Promise.all([
-      this.getWorkspaceInfo(workspaceId),
+      this.getWorkspaceInfo(workspaceId, missingRates),
       this.paymentService.listPayments(workspaceId),
       this.crmStore.listExpenses(workspaceId),
       this.crmStore.listExpenseCategories(workspaceId),
@@ -823,6 +822,7 @@ export class ReportService {
     ledger?.setTotal('margin', profitMarginPct);
 
     return {
+      ...(missingRates.size ? { missingRates: [...missingRates].sort() } : {}),
       range,
       currency,
       totals: {
@@ -1219,7 +1219,8 @@ export class ReportService {
       const r = await this.getRevenueMrrReport(workspaceId, opts);
       return {
         filename: `revenue_mrr_${r.range.from}_${r.range.to}.csv`,
-        csv: toCsv(
+        csv: financialCsv(
+          r.missingRates,
           [
             'Month',
             'Invoiced',
@@ -1277,7 +1278,8 @@ export class ReportService {
       const r = await this.getArAgingReport(workspaceId, opts);
       return {
         filename: `ar_aging_${r.asOfDate}.csv`,
-        csv: toCsv(
+        csv: financialCsv(
+          r.missingRates,
           ['Customer', 'Invoices', 'Current', '1-30 Days', '31-60 Days', '61-90 Days', '90+ Days', 'Total Outstanding'],
           r.byCustomer.map(c => [
             c.customerName,
@@ -1316,7 +1318,8 @@ export class ReportService {
       const r = await this.getIncomeVsExpensesReport(workspaceId, opts);
       return {
         filename: `income_vs_expenses_${r.range.from}_${r.range.to}.csv`,
-        csv: toCsv(
+        csv: financialCsv(
+          r.missingRates,
           ['Month', 'Income', 'Expenses', 'Net Profit', 'Currency'],
           r.monthlySeries.map(m => [
             m.month,
@@ -1411,6 +1414,7 @@ export class ReportService {
             { label: 'Projected ARR', value: formatMoney(r.totals.arrMinor, r.currency) },
           ],
           footnote: [
+            missingRateNote(r.missingRates),
             `Active MRR as of ${r.mrrAsOf}.`,
             r.unconvertedCurrencies.length ? 'Missing MRR rates for ' + r.unconvertedCurrencies.join(', ') : '',
             ...r.subscriptionMovements.map(
@@ -1462,6 +1466,7 @@ export class ReportService {
           title: 'Accounts Receivable Aging Report',
           subtitle: `As of ${r.asOfDate}`,
           generatedAt,
+          footnote: missingRateNote(r.missingRates),
           kpis: [
             { label: 'Total Open AR', value: formatMoney(r.totals.totalOutstandingMinor, r.currency) },
             { label: 'Current', value: formatMoney(r.totals.currentMinor, r.currency) },
@@ -1523,6 +1528,7 @@ export class ReportService {
           title: 'Income vs. Expenses (Profit & Loss)',
           subtitle: `Period: ${r.range.from} to ${r.range.to}`,
           generatedAt,
+          footnote: missingRateNote(r.missingRates),
           kpis: [
             { label: 'Collected Income', value: formatMoney(r.totals.incomeMinor, r.currency) },
             { label: 'Total Expenses', value: formatMoney(r.totals.expensesMinor, r.currency) },

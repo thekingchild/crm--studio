@@ -440,7 +440,9 @@ export function ProjectDetailPage({
   const discussionsQuery = useProjectDiscussions(project.id, tab === 'overview' && Boolean(project.customerId));
   const [discBody, setDiscBody] = useState('');
   const [taskFilters, setTaskFilters] = useState(EMPTY_TASK_FILTERS);
-  const [selectedMilestoneId, setSelectedMilestoneId] = useState<string>();
+  const [selectedMilestoneId, setSelectedMilestoneId] = useState<string>(() =>
+    typeof window === 'undefined' ? '' : (new URLSearchParams(window.location.search).get('milestone') ?? ''),
+  );
   const selectedMilestone = project.milestones.find(milestone => milestone.id === selectedMilestoneId);
   const { can } = useAuth();
   const portalVis = normalizeProjectPortalVisibility(project.portalVisibility);

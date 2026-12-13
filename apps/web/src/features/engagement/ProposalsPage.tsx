@@ -208,7 +208,10 @@ export function ProposalsPage({
 
   // PDF/HTML preview modal state
   const [previewProposalId, setPreviewProposal] = useState<string | null>(initialProposalId ?? null);
-  const previewProposal = proposalsQuery.data?.proposals.find(proposal => proposal.id === previewProposalId);
+  const previewProposal =
+    proposalsQuery.isSuccess && proposalsQuery.isFetchedAfterMount
+      ? proposalsQuery.data.proposals.find(proposal => proposal.id === previewProposalId)
+      : undefined;
 
   const customers = customersQuery.data?.customers ?? [];
   const custEmailMap = new Map(
@@ -1002,6 +1005,9 @@ export function ProposalsPage({
   // ---- Proposals List & Templates Library ----
   return (
     <div className="page wide">
+      {previewProposalId && proposalsQuery.isSuccess && proposalsQuery.isFetchedAfterMount && !previewProposal && (
+        <p role="alert">This proposal is unavailable.</p>
+      )}
       <div className="ph">
         <div>
           <h1>Proposals</h1>

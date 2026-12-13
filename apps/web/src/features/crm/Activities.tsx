@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   salesActivityKinds,
   timelineKinds,
@@ -151,11 +151,17 @@ export function Activities({ leadId, customerId }: { leadId?: string; customerId
   const [editing, setEditing] = useState<SalesActivityDto | 'new' | null>(null);
   const [queue, setQueue] = useState('today');
   const record = leadId || customerId;
+  const selected = record && typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('activity') : null;
+  const current = useRef<HTMLDivElement>(null);
   const query = useSalesQuery<SalesActivityList>(
     'activities?' + (leadId ? 'leadId=' + leadId : customerId ? 'customerId=' + customerId : 'queue=' + queue),
     30000,
   );
   const { data } = query;
+  const found = !!selected && data?.activities.some(a => a.id === selected);
+  useEffect(() => {
+    if (found) current.current?.focus();
+  }, [found, selected]);
   return (
     <section className="sales panel">
       <div className="sales-row sales-split">
@@ -202,7 +208,12 @@ export function Activities({ leadId, customerId }: { leadId?: string; customerId
           )}
           {!data.activities.length && !editing && <p className="muted">No activities here yet.</p>}
           {data.activities.map(a => (
-            <div className="sales-item sales-row sales-split" key={a.id}>
+            <div
+              className="sales-item sales-row sales-split"
+              key={a.id}
+              ref={a.id === selected ? current : undefined}
+              tabIndex={a.id === selected ? -1 : undefined}
+            >
               <div>
                 {!record && (
                   <div>

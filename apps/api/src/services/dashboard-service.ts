@@ -1,3 +1,14 @@
+import { delivered } from './dashboard-goals.js';
+import { myMeetings, projectWorkload } from './dashboard-workload.js';
+import { customerRevenue, salesFollowUps } from './dashboard-followups.js';
+import { currencyRows, dashboardConverter, dashboardForecast, subscriptionChurn } from './dashboard-finance.js';
+import { addBalance, agingBucket, emptyAging } from './report-finance.js';
+import { paymentAmounts } from './report-service.js';
+import type { PlanningStore } from './planning-store.js';
+import { comparisonWindow, compareCashflow, compareSeries } from './dashboard-comparisons.js';
+import type { DashboardRecordCollector } from './dashboard-records.js';
+import { canViewDeal } from './sales-rules.js';
+import { visibleProjects } from './visible-projects.js';
 import { TodayActions, compareActions } from './today-actions.js';
 import type { SalesStore } from './sales-store.js';
 import { todayIso } from './billing-helpers.js';
@@ -6,7 +17,7 @@ import {
   scheduleCycleMinor,
   normalizeToMrrMinor,
   contributesToMrr,
-  convertMinorUnits,
+  planningSum,
   dashboardIndicators,
   dashboardActionPermissions,
   localDay,
@@ -50,7 +61,9 @@ export class DashboardError extends Error {
   }
 }
 
-interface ResolvedDashboardRange {
+type ResolvedDashboardRange = ReturnType<typeof resolveRange>;
+
+interface SelectedRange {
   key: DashboardRangeKey;
   label: string;
   from: string;
@@ -71,13 +84,21 @@ function diffDaysUtc(fromIso: string, toIso: string): number {
   return Math.max(0, Math.round((b - a) / 86_400_000));
 }
 
-export function resolveRange(opts?: string | { range?: string; from?: string; to?: string }): ResolvedDashboardRange {
+type RangeInput = string | { range?: string; from?: string; to?: string };
+
+export function resolveRange(opts?: RangeInput, timeZone = 'UTC', instant = new Date()) {
+  const today = localDay(instant, timeZone);
+  const selected = selectRange(today, opts);
+  return { ...selected, timeZone, comparison: comparisonWindow(selected, today) };
+}
+
+function selectRange(today: string, opts?: RangeInput): SelectedRange {
   const rawRange = typeof opts === 'string' ? opts : opts?.range;
   const rawFrom = typeof opts === 'object' ? opts?.from?.trim() : undefined;
   const rawTo = typeof opts === 'object' ? opts?.to?.trim() : undefined;
 
-  const now = new Date();
-  const today = now.toISOString().slice(0, 10);
+  // Use UTC for arithmetic on civil dates so daylight-saving transitions cannot skip a day.
+  const now = new Date(today);
 
   if (rawRange === 'custom' || (rawFrom && rawTo && !rawRange)) {
     if (!rawFrom || !rawTo || !isValidCalendarDate(rawFrom) || !isValidCalendarDate(rawTo)) {
@@ -145,13 +166,21 @@ export class DashboardService {
     private readonly sales: SalesStore,
     private readonly securityService?: SecurityAccessService,
     private readonly campaignStore?: CampaignStore,
+    private readonly planningStore?: PlanningStore,
   ) {}
 
   async getStaffDashboard(
     auth: AuthSessionPayload,
     rawInput?: string | { range?: string; from?: string; to?: string; section?: string },
+    records?: DashboardRecordCollector,
   ): Promise<StaffDashboardSummaryDto> {
-    const range = resolveRange(rawInput);
+    const now = new Date();
+    const range = resolveRange(rawInput, auth.user.timezone || auth.workspace.timezone, now);
+    // Keep the original bucket boundaries even when a rolling link is reopened on another day.
+    if (records?.filters.range) {
+      range.key = records.filters.range;
+      range.isAllTime = range.key === 'all';
+    }
     const rawSection = typeof rawInput === 'object' ? rawInput?.section?.trim() : undefined;
     const onlySection = rawSection && VALID_SECTIONS.has(rawSection as DashboardSectionKey) ? (rawSection as DashboardSectionKey) : null;
 
@@ -177,7 +206,7 @@ export class DashboardService {
 
     const [currencies, boot, customers] = await Promise.all([
       this.billingStore.listCurrencies(wsId),
-      this.pmStore.getBootstrap(wsId, auth.user.id),
+      this.pmStore.getBootstrap(wsId, auth.user.id).then(data => visibleProjects(data, auth.user.id)),
       can('customers:read') && (wantFinance || wantCrm || wantEngagement || wantHelpdesk) ? this.crmStore.listCustomers(wsId) : Promise.resolve([]),
     ]);
 
@@ -186,17 +215,11 @@ export class DashboardService {
     for (const c of currencies) {
       if (c.code && c.exchangeRateMicros > 0) rateMap.set(c.code.toUpperCase(), c.exchangeRateMicros);
     }
-    const baseRate = rateMap.get(currency) ?? 1_000_000;
-    const toBaseMinor = (minor: number, src?: string | null): number => {
-      const code = (src || currency).toUpperCase();
-      if (code === currency || minor === 0) return minor;
-      const srcRate = rateMap.get(code);
-      if (!srcRate || srcRate <= 0) return minor;
-      return convertMinorUnits(minor, srcRate, baseRate);
-    };
+    const toBaseMinor = dashboardConverter(currency, rateMap);
+    const missingLeadRates = new Set<string>();
+    const leadCurrency = dashboardConverter(currency, rateMap, missingLeadRates);
 
     const custMap = new Map(customers.map(c => [c.id, c.companyName]));
-    const now = new Date();
     const todayStr = localDay(now, auth.workspace.timezone);
     const actionCenter: StaffDashboardActionItem[] = [];
 
@@ -204,7 +227,7 @@ export class DashboardService {
     // only once their source has finished, keeping other sections usable on failure.
     const unavailable: DashboardSectionKey[] = [];
     async function read<T>(section: DashboardSectionKey, load: (alerts: TodayActions) => Promise<T>) {
-      const alerts = new TodayActions(auth.user.id, now, auth.user.timezone || auth.workspace.timezone);
+      const alerts = new TodayActions(auth.user.id, now, auth.user.timezone || auth.workspace.timezone, records);
       try {
         const result = await load(alerts);
         actionCenter.push(...alerts.items.filter(item => dashboardActionPermissions[item.route].every(can)));
@@ -214,23 +237,45 @@ export class DashboardService {
         return undefined;
       }
     }
+    // The finance and customer widgets must observe the same invoice revisions.
+    let issued: ReturnType<BillingStore['listInvoices']> | undefined;
+    const invoices = () => (issued ??= this.billingStore.listInvoices(wsId));
+    let activities: ReturnType<SalesStore['list']> | undefined;
+    const loadActivities = () => (activities ??= this.sales.list(wsId, {}));
+    const profileDay = localDay(now, range.timeZone);
     const [finance, crm, engagement, projects, helpdesk, campaigns] = await Promise.all([
       wantFinance
         ? read('finance', alerts =>
-            this.buildFinanceSection(wsId, range, currency, rateMap, toBaseMinor, custMap, todayStr, can, alerts, onlySection === 'finance'),
+            this.buildFinanceSection(wsId, range, currency, rateMap, toBaseMinor, custMap, todayStr, can, alerts, onlySection === 'finance', invoices),
           )
         : undefined,
-      wantCrm ? read('crm', alerts => this.buildCrmSection(wsId, range, toBaseMinor, customers, can, alerts)) : undefined,
+      wantCrm
+        ? read('crm', alerts => this.buildCrmSection(wsId, auth.user, range, leadCurrency, customers, can, alerts, invoices, profileDay, loadActivities))
+        : undefined,
       wantEngagement
         ? read('engagement', alerts => this.buildEngagementSection(wsId, range, currency, toBaseMinor, custMap, todayStr, can, alerts))
         : undefined,
-      wantProjects ? read('projects', alerts => this.buildProjectsSection(wsId, auth.user.id, range, boot, todayStr, alerts, can)) : undefined,
+      wantProjects
+        ? read('projects', alerts => this.buildProjectsSection(wsId, auth.user.id, range, boot, todayStr, alerts, can, profileDay, loadActivities))
+        : undefined,
       wantHelpdesk ? read('helpdesk', alerts => this.buildHelpdeskSection(wsId, range, custMap, alerts)) : undefined,
-      wantCampaigns ? read('campaigns', () => this.buildCampaignsSection(wsId, range)) : undefined,
+      wantCampaigns ? read('campaigns', () => this.buildCampaignsSection(wsId, range, records)) : undefined,
     ]);
 
+    if (records) {
+      const result = records.result;
+      result.base = currency;
+      result.missingRates = [
+        ...new Set(
+          result.rows.flatMap(({ amount }) =>
+            amount && amount.baseMinor !== undefined && amount.currency !== currency && !rateMap.has(amount.currency) ? [amount.currency] : [],
+          ),
+        ),
+      ];
+    }
+
     return {
-      range: { key: range.key, label: range.label, from: range.from, to: range.to },
+      range: { key: range.key, label: range.label, from: range.from, to: range.to, comparison: range.comparison },
       currency,
       generatedAt: now.toISOString(),
       today: todayStr,
@@ -246,7 +291,7 @@ export class DashboardService {
       },
       actionCenter: actionCenter.sort(compareActions),
       ...(finance ? { finance } : {}),
-      ...(crm ? { crm } : {}),
+      ...(crm ? { crm: { ...crm, unconvertedCurrencies: [...missingLeadRates].sort() } } : {}),
       ...(engagement ? { engagement } : {}),
       ...(projects ? { projects } : {}),
       ...(helpdesk ? { helpdesk } : {}),
@@ -323,17 +368,24 @@ export class DashboardService {
     can: (p: Permission) => boolean,
     alerts: TodayActions,
     filterDueDates: boolean,
+    loadInvoices: () => ReturnType<BillingStore['listInvoices']>,
   ): Promise<StaffDashboardFinanceSection> {
     const canInv = can('invoices:read');
     const canPay = can('payments:read');
     const canExp = can('expenses:read');
+    // Match linked reports even on the all-time preset. Future-dated documents
+    // stay in the live balance and forecast but outside the selected actuals.
+    const period = { from: range.from, to: range.to };
 
-    const [invoices, payments, expenses, recurring, taxRates] = await Promise.all([
-      canInv ? this.billingStore.listInvoices(wsId) : Promise.resolve([]),
+    const [invoices, payments, expenses, recurring, taxRates, forecast] = await Promise.all([
+      canInv ? loadInvoices() : Promise.resolve([]),
       canPay ? this.paymentService.listPayments(wsId) : Promise.resolve([]),
       canExp ? this.crmStore.listExpenses(wsId) : Promise.resolve([]),
       canInv ? this.billingStore.listRecurringInvoices(wsId) : Promise.resolve([]),
       canInv ? this.billingStore.listTaxRates(wsId) : Promise.resolve([]),
+      canInv && canExp && can('accounting:read') && this.planningStore
+        ? dashboardForecast(this.planningStore, wsId, currency, todayStr).catch(() => null)
+        : undefined,
     ]);
 
     const buckets = this.buildCashflowBuckets(range).map(b => ({
@@ -344,39 +396,80 @@ export class DashboardService {
     }));
 
     let invoicedMinor = 0;
-    let outstandingArMinor = 0;
+    const { original, sorted } = currencyRows(currency, rateMap);
+    const aging = emptyAging();
+    const settlement = { issued: 0, settled: 0 };
     let overdueArMinor = 0;
     const overdue: typeof invoices = [];
 
+    const invoiceStatusMissingRates = new Set<string>();
     const invStatusBuckets = new Map<string, { count: number; amountMinor: number }>();
 
+    const customer = alerts.records?.filters.customer;
+    if (customer && customer !== 'all' && alerts.records) alerts.records.result.customerName = custMap.get(customer);
     for (const inv of invoices) {
+      if (customer && (inv.totalMinor <= 0 || !custMap.has(inv.customerId) || (customer !== 'all' && inv.customerId !== customer))) continue;
       if (inv.status === 'void') continue;
-      const totalBase = toBaseMinor(inv.totalMinor, inv.currency);
-      const balBase = toBaseMinor(inv.balanceDueMinor, inv.currency);
+      const issued = inRange(inv.issueDate, period);
+      const totalBase = issued ? toBaseMinor(inv.totalMinor, inv.currency) : 0;
 
       if (inv.status !== 'draft') {
-        if (inRange(inv.issueDate, range)) {
-          invoicedMinor += totalBase;
+        if (issued) {
+          const row = original(inv.currency);
+          row.invoicedMinor = planningSum(row.invoicedMinor, inv.totalMinor);
+          invoicedMinor = planningSum(invoicedMinor, totalBase);
+          if (inv.totalMinor > 0) {
+            settlement.issued++;
+            if (inv.balanceDueMinor === 0) settlement.settled++;
+          }
           const b = buckets.find(bk => bk.match(inv.issueDate));
           if (b) b.invoicedMinor += totalBase;
+          alerts.records?.add(
+            'invoiced',
+            {
+              id: inv.id,
+              label: customer === 'all' ? inv.invoiceNumber + ' · ' + custMap.get(inv.customerId) : inv.invoiceNumber,
+              date: inv.issueDate,
+              status: inv.status,
+              amount: { currency: inv.currency, amountMinor: inv.totalMinor, baseMinor: totalBase },
+            },
+            { bucket: b?.key },
+          );
         }
       }
 
       if (inv.status !== 'draft' && inv.balanceDueMinor > 0) {
-        outstandingArMinor += balBase;
+        const balBase = toBaseMinor(inv.balanceDueMinor, inv.currency);
+        const bucket = agingBucket(Math.floor((Date.parse(todayStr) - Date.parse(inv.dueDate)) / 86_400_000));
+        addBalance(aging, bucket, balBase);
+        addBalance(original(inv.currency).aging, bucket, inv.balanceDueMinor);
+        alerts.records?.add('receivables', {
+          id: inv.id,
+          label: inv.invoiceNumber,
+          date: inv.dueDate,
+          status: inv.status,
+          amount: { currency: inv.currency, amountMinor: inv.balanceDueMinor, baseMinor: balBase },
+        });
         if (inv.dueDate < todayStr) {
           overdueArMinor += balBase;
           overdue.push(inv);
         }
       }
 
-      if (inRange(inv.issueDate, range)) {
+      if (issued) {
+        if (inv.totalMinor && inv.currency !== currency && !rateMap.has(inv.currency)) invoiceStatusMissingRates.add(inv.currency);
         const statusKey =
           inv.status === 'draft' ? 'draft' : inv.balanceDueMinor > 0 && inv.dueDate < todayStr ? 'overdue' : inv.status === 'viewed' ? 'sent' : inv.status;
+        alerts.records?.add('invoices', {
+          id: inv.id,
+          label: inv.invoiceNumber,
+          date: inv.issueDate,
+          status: statusKey,
+          amount: { currency: inv.currency, amountMinor: inv.totalMinor, baseMinor: totalBase },
+        });
         const sb = invStatusBuckets.get(statusKey) ?? { count: 0, amountMinor: 0 };
         sb.count += 1;
-        sb.amountMinor += totalBase;
+        sb.amountMinor = planningSum(sb.amountMinor, totalBase);
         invStatusBuckets.set(statusKey, sb);
       }
     }
@@ -384,21 +477,41 @@ export class DashboardService {
     let netCollectedMinor = 0;
     for (const p of payments) {
       if (!['succeeded', 'refunded', 'partially_refunded'].includes(p.status)) continue;
-      const net = Math.max(0, toBaseMinor(p.amountMinor - p.refundedMinor, p.currency));
-      if (inRange(p.paymentDate, range)) {
-        netCollectedMinor += net;
+      if (inRange(p.paymentDate, period)) {
+        const { net } = paymentAmounts(p, toBaseMinor);
+        const row = original(p.currency);
+        row.netCollectedMinor = planningSum(row.netCollectedMinor, p.amountMinor - p.refundedMinor);
+        netCollectedMinor = planningSum(netCollectedMinor, net);
         const b = buckets.find(bk => bk.match(p.paymentDate));
         if (b) b.collectedMinor += net;
+        alerts.records?.add(
+          'collections',
+          {
+            id: p.id,
+            label: p.receiptNumber || p.reference || p.id,
+            date: p.paymentDate,
+            status: p.status,
+            amount: { currency: p.currency, amountMinor: p.amountMinor - p.refundedMinor, baseMinor: net },
+          },
+          { bucket: b?.key },
+        );
       }
     }
 
     let expensesMinor = 0;
     for (const exp of expenses) {
-      const amt = toBaseMinor(exp.amountMinor, exp.currency);
-      if (inRange(exp.expenseDate, range)) {
-        expensesMinor += amt;
+      if (inRange(exp.expenseDate, period)) {
+        const amt = toBaseMinor(exp.amountMinor, exp.currency);
+        const row = original(exp.currency);
+        row.expensesMinor = planningSum(row.expensesMinor, exp.amountMinor);
+        expensesMinor = planningSum(expensesMinor, amt);
         const b = buckets.find(bk => bk.match(exp.expenseDate));
         if (b) b.expensesMinor += amt;
+        alerts.records?.add(
+          'expenses',
+          { id: exp.id, label: exp.title, date: exp.expenseDate, amount: { currency: exp.currency, amountMinor: exp.amountMinor, baseMinor: amt } },
+          { bucket: b?.key },
+        );
       }
     }
 
@@ -408,9 +521,14 @@ export class DashboardService {
     for (const rec of recurring) {
       if (!contributesToMrr(rec, mrrDate)) continue;
       const cycleAmountMinor = scheduleCycleMinor(rec, taxLookup);
-      if (rec.currency === currency || rateMap.has(rec.currency))
-        mrrMinor += toBaseMinor(normalizeToMrrMinor(cycleAmountMinor, rec.frequency, rec.intervalCount), rec.currency);
+      const mrr = normalizeToMrrMinor(cycleAmountMinor, rec.frequency, rec.intervalCount);
+      const row = original(rec.currency);
+      row.mrrMinor = planningSum(row.mrrMinor, mrr);
+      mrrMinor = planningSum(mrrMinor, toBaseMinor(mrr, rec.currency));
     }
+
+    const movements = canInv ? await subscriptionChurn(this.billingStore, wsId, recurring, range, mrrDate).catch(() => null) : [];
+    for (const movement of movements ?? []) original(movement.currency).churnMinor = movement.churnMinor;
 
     const statusMeta: Record<string, { label: string; color: string }> = {
       paid: { label: 'Paid', color: 'var(--green)' },
@@ -436,7 +554,7 @@ export class DashboardService {
       }));
 
     const recentPayments = payments
-      .filter(p => inRange(p.paymentDate, range))
+      .filter(p => inRange(p.paymentDate, period))
       .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate))
       .slice(0, 5)
       .map(p => ({
@@ -460,7 +578,7 @@ export class DashboardService {
         dateLabel: 'Due',
         subtitle: 'Review invoices',
       },
-      overdue.map(i => ({ id: i.id, date: i.dueDate, amount: { currency: i.currency, amountMinor: i.balanceDueMinor } })),
+      overdue.map(i => ({ id: i.id, label: i.invoiceNumber, date: i.dueDate, amount: { currency: i.currency, amountMinor: i.balanceDueMinor } })),
     );
 
     if (canPay && can('payments:approve')) {
@@ -478,23 +596,30 @@ export class DashboardService {
           .filter(p => p.status === 'pending_verification')
           .map(p => ({
             id: p.id,
+            label: p.receiptNumber || p.reference || p.id,
             date: alerts.day(p.createdAt),
             amount: { currency: p.currency, amountMinor: p.amountMinor },
           })),
       );
     }
 
-    const collectionRatePct = invoicedMinor > 0 ? Math.min(100, Math.round((netCollectedMinor / invoicedMinor) * 100)) : 0;
+    // Live settlement uses invoice balances, independent of payment dates.
+    const collectionRatePct = settlement.issued ? Math.round((settlement.settled * 1000) / settlement.issued) / 10 : null;
 
     return {
+      comparisons: compareCashflow(range, canPay ? payments : undefined, canExp ? expenses : undefined, toBaseMinor, currency, rateMap),
       netCollectedMinor,
       invoicedMinor,
-      outstandingArMinor,
+      reports: can('reports:read'),
+      byCurrency: sorted(),
+      ...(canInv ? { aging, mrrAsOf: mrrDate, settlement, churnUnavailable: movements === null } : {}),
+      ...(forecast !== undefined ? { forecast } : {}),
+      outstandingArMinor: aging.totalOutstandingMinor,
       overdueArMinor,
       overdueCount: overdue.length,
       mrrMinor,
       expensesMinor,
-      ...(canPay && canExp ? { netProfitMinor: netCollectedMinor - expensesMinor } : {}),
+      ...(canPay && canExp ? { netProfitMinor: planningSum(netCollectedMinor, -expensesMinor) } : {}),
       collectionRatePct,
       monthlyCashflow: buckets.map(b => ({
         month: b.key,
@@ -503,6 +628,7 @@ export class DashboardService {
         collectedMinor: b.collectedMinor,
         expensesMinor: b.expensesMinor,
       })),
+      invoiceStatusMissingRates: [...invoiceStatusMissingRates].sort(),
       invoiceStatusBreakdown: Array.from(invStatusBuckets.entries()).map(([status, b]) => ({
         status,
         label: statusMeta[status]?.label ?? status,
@@ -517,17 +643,80 @@ export class DashboardService {
 
   private async buildCrmSection(
     wsId: string,
+    user: AuthSessionPayload['user'],
     range: ResolvedDashboardRange,
     toBaseMinor: (minor: number, src?: string | null) => number,
     customers: Awaited<ReturnType<CrmStore['listCustomers']>>,
     can: (p: Permission) => boolean,
     alerts: TodayActions,
+    loadInvoices: () => ReturnType<BillingStore['listInvoices']>,
+    today: string,
+    loadActivities: () => ReturnType<SalesStore['list']>,
   ): Promise<StaffDashboardCrmSection> {
-    const [pipeline, pendingRegs, activities] = await Promise.all([
+    const selection = alerts.records?.filters.dashboard;
+    const showFollowUps =
+      !recordAccess(wsId) && (can('customers:read') || can('leads:read')) && (!selection || ['coldLeads', 'inactiveCustomers', 'closures'].includes(selection));
+    const history = showFollowUps && selection !== 'closures';
+    const revenue = showFollowUps && !selection && can('customers:read') && can('invoices:read');
+    const [pipeline, pendingRegs, activities, salesEntries, contacts, invoices] = await Promise.all([
       can('leads:read') ? this.crmStore.getPipelineBootstrap(wsId) : Promise.resolve(null),
       can('client_registrations:manage') && this.securityService ? this.securityService.listClientRegistrations(wsId, 'pending') : Promise.resolve([]),
       can('leads:read') ? this.sales.leadSchedule(wsId) : Promise.resolve([]),
+      can('leads:read') ? this.crmStore.allSalesEntries(wsId) : Promise.resolve([]),
+      history ? loadActivities().catch(() => null) : [],
+      revenue ? loadInvoices().catch(() => null) : [],
     ]);
+
+    // CRM06 counts deals, not lead or customer IDs. Use the same UTC close
+    // date for the chart and its records, including when a deal reopens.
+    const deals = salesEntries.flatMap(entry => (entry.kind === 'deal' && canViewDeal(user, entry.deal) ? [entry.deal] : []));
+    if (selection && history && !contacts) throw new Error('Activity unavailable');
+    const followUps = showFollowUps
+      ? salesFollowUps(
+          today,
+          range.timeZone,
+          pipeline?.leads,
+          can('customers:read') ? customers : undefined,
+          contacts,
+          deals,
+          pipeline?.stages ?? [],
+          alerts.records,
+        )
+      : undefined;
+    if (followUps && revenue) followUps.revenue = invoices ? customerRevenue(customers, invoices, range, range.comparison.previous) : null;
+    if (followUps && can('leads:read')) followUps.teamDeals = can('workspace:manage');
+    const outcomes = new Map<string, { month: string; won: number; lost: number }>();
+    for (const deal of deals) {
+      if (!deal.closedAt || (deal.status !== 'won' && deal.status !== 'lost')) continue;
+      if (followUps && range.comparison.previous && inRange(deal.closedAt, range.comparison.previous)) {
+        followUps.previousConversion ??= { won: 0, lost: 0 };
+        followUps.previousConversion[deal.status]++;
+      }
+      if (!inRange(deal.closedAt, { from: range.from, to: range.to })) continue;
+      if (deal.status === 'won' && deal.ownerId === user.id)
+        alerts.records?.add('myWins', {
+          id: deal.id,
+          label: deal.name,
+          status: deal.status,
+          date: deal.closedAt.slice(0, 10),
+          amount: { currency: deal.currency, amountMinor: deal.valueMinor },
+        });
+      const month = deal.closedAt.slice(0, 7);
+      const point = outcomes.get(month) ?? { month, won: 0, lost: 0 };
+      point[deal.status]++;
+      outcomes.set(month, point);
+      alerts.records?.add(
+        'conversion',
+        {
+          id: deal.id,
+          label: deal.name,
+          status: deal.status,
+          date: deal.closedAt.slice(0, 10),
+          amount: { currency: deal.currency, amountMinor: deal.valueMinor },
+        },
+        { bucket: month },
+      );
+    }
 
     const stages = pipeline?.stages ?? [];
     const allLeads = pipeline?.leads ?? [];
@@ -547,6 +736,21 @@ export class DashboardService {
       .sort((a, b) => a.sortOrder - b.sortOrder)
       .map(s => {
         const stageLeads = leadsInRange.filter(l => l.stageId === s.id && l.status !== 'lost');
+        if (alerts.records?.filters.dashboard === 'pipeline' && (alerts.records.filters.stage === s.id || (!alerts.records.filters.stage && !s.isWon))) {
+          if (alerts.records.filters.stage === s.id) alerts.records.result.stageName = s.name;
+          for (const lead of stageLeads)
+            alerts.records.add(
+              'pipeline',
+              {
+                id: lead.id,
+                label: lead.name,
+                status: lead.status,
+                date: lead.createdAt.slice(0, 10),
+                amount: { currency: lead.currency, amountMinor: lead.valueMinor, baseMinor: toBaseMinor(lead.valueMinor, lead.currency) },
+              },
+              { stage: s.id },
+            );
+        }
         const valueMinor = stageLeads.reduce((sum, l) => sum + toBaseMinor(l.valueMinor, l.currency), 0);
         const weightedMinor = Math.round((valueMinor * s.probability) / 100);
         if (!s.isWon) {
@@ -581,6 +785,8 @@ export class DashboardService {
         };
       });
 
+    if (alerts.records && can('customers:read'))
+      for (const c of customers) if (c.status === 'active') alerts.records.add('customers', { id: c.id, label: c.companyName, status: c.status });
     alerts.followUps(allLeads, activities);
     alerts.group(
       {
@@ -593,10 +799,12 @@ export class DashboardService {
         dateLabel: 'Submitted',
         subtitle: 'Review applications',
       },
-      pendingRegs.map(r => ({ id: r.id, date: alerts.day(r.createdAt) })),
+      pendingRegs.map(r => ({ id: r.id, label: r.companyName || r.firstName + ' ' + r.lastName, date: alerts.day(r.createdAt) })),
     );
 
     return {
+      followUps,
+      conversion: [...outcomes.values()].sort((a, b) => a.month.localeCompare(b.month)),
       totalCustomers: customers.length,
       activeCustomers: customers.filter(c => c.status === 'active').length,
       newCustomersInRange: customers.filter(c => inRange(c.joinedDate || c.createdAt, range)).length,
@@ -630,11 +838,19 @@ export class DashboardService {
     const openProposalsList = proposals.filter(p => ['sent', 'viewed'].includes(p.status) && inRange(p.issueDate, range));
     const acceptedProposalsInRange = proposals.filter(p => p.status === 'accepted' && inRange(p.acceptedAt, range)).length;
     const proposalValueMinor = openProposalsList.reduce((sum, p) => sum + toBaseMinor(p.totalMinor, p.currency), 0);
-    const openEstimates = estimates.filter(e => ['sent', 'viewed'].includes(e.status) && inRange(e.issueDate, range)).length;
+    const openEstimatesList = estimates.filter(e => ['sent', 'viewed'].includes(e.status) && inRange(e.issueDate, range));
+    const openEstimates = openEstimatesList.length;
     const activeContracts = contracts.filter(c => ['signed', 'active', 'expiring_soon'].includes(c.status)).length;
 
     const expiringContractsCount = alerts.contracts(contracts, todayStr);
-    const pendingSignatures = contracts.filter(c => ['sent', 'viewed'].includes(c.status) && inRange(c.startDate || c.createdAt, range)).length;
+    const pending = contracts.filter(c => ['sent', 'viewed'].includes(c.status) && inRange(c.startDate || c.createdAt, range));
+    const pendingSignatures = pending.length;
+    if (alerts.records) {
+      for (const p of openProposalsList) alerts.records.add('proposals', { id: p.id, label: p.proposalNumber, date: p.issueDate, status: p.status });
+      for (const c of pending)
+        alerts.records.add('contracts', { id: c.id, label: c.contractNumber, date: (c.startDate || c.createdAt).slice(0, 10), status: c.status });
+      for (const e of openEstimatesList) alerts.records.add('estimates', { id: e.id, label: e.estimateNumber, date: e.issueDate, status: e.status });
+    }
 
     const recentDocuments: StaffDashboardEngagementSection['recentDocuments'] = [
       ...openProposalsList.slice(0, 3).map(p => ({
@@ -698,19 +914,48 @@ export class DashboardService {
     todayStr: string,
     alerts: TodayActions,
     can: (p: Permission) => boolean,
+    profileDay: string,
+    loadActivities: () => ReturnType<SalesStore['list']>,
   ): Promise<StaffDashboardProjectsSection> {
-    const activeProjects = can('projects:read') ? boot.projects.filter(p => !p.isArchived) : [];
-    const activeTasks = can('tasks:read') ? boot.tasks.filter(t => !t.isArchived) : [];
+    const current = boot.projects.filter(p => !p.isArchived && p.status !== 'complete');
+    const projectIds = new Set(current.map(p => p.id));
+    const activeProjects = can('projects:read') ? current : [];
+    const activeTasks = can('tasks:read') ? boot.tasks.filter(t => !t.isArchived && projectIds.has(t.projectId)) : [];
     const tasksInRange = activeTasks.filter(t => inRange(t.updatedAt || t.createdAt, range));
     const projectMap = new Map(activeProjects.map(p => [p.id, p]));
-
-    const timeEntries = can('projects:read') ? await this.crmStore.listTimeEntries(wsId) : [];
-    const billableMinutes = timeEntries.filter(te => te.isBillable && inRange(te.startedAt, range)).reduce((sum, te) => sum + te.durationMinutes, 0);
-
     const openTasks = activeTasks.filter(t => t.status !== 'done');
+    const meetings = !alerts.records && (can('leads:read') || can('customers:read'));
+    const [entries, activities] = await Promise.all([
+      can('projects:read') ? this.crmStore.listTimeEntries(wsId) : [],
+      meetings ? loadActivities().catch(() => null) : [],
+    ]);
+    // Match timesheet utilization's UTC start date. A timer belongs to its
+    // author, even when someone else owns the task or the project.
+    const timeEntries = entries.filter(te => projectMap.has(te.projectId) && inRange(te.startedAt, range));
+    const workload = projectWorkload(activeProjects, openTasks, timeEntries, boot.members, todayStr);
+    if (meetings) {
+      workload.meetingDay = profileDay;
+      workload.meetings = activities ? myMeetings(activities, userId, profileDay, range.timeZone, can('leads:read'), can('customers:read')) : null;
+    }
+    const atRisk = new Set(workload.risks.map(p => p.id));
+
     const myOpenTasks = openTasks.filter(t => t.assigneeId === userId);
     const overdueTasks = openTasks.filter(t => t.dueDate && t.dueDate.slice(0, 10) < todayStr);
     alerts.tasks(overdueTasks);
+    if (alerts.records) {
+      if (can('projects:read') && alerts.records.filters.dashboard === 'deliveries') {
+        for (const p of delivered(boot.projects, range)) alerts.records.add('deliveries', { id: p.id, label: p.name, date: p.dueDate!, status: p.status });
+      }
+      for (const p of activeProjects) alerts.records.add('projects', { id: p.id, label: p.name, status: p.status });
+      for (const t of openTasks) alerts.records.add('tasks', { id: t.id, label: t.key + ' · ' + t.title, status: t.status, date: t.dueDate?.slice(0, 10) });
+      for (const t of tasksInRange)
+        if (!alerts.records.filters.priority || t.status !== 'done')
+          alerts.records.add(
+            'distribution',
+            { id: t.id, label: t.key + ' · ' + t.title, status: t.status, date: (t.updatedAt || t.createdAt).slice(0, 10) },
+            { priority: t.priority },
+          );
+    }
     const completedInRange = activeTasks.filter(t => t.status === 'done' && inRange(t.updatedAt, range)).length;
     const totalDoneInRange = tasksInRange.filter(t => t.status === 'done').length;
 
@@ -773,14 +1018,15 @@ export class DashboardService {
 
     return {
       activeProjects: activeProjects.length,
-      onTrackProjects: activeProjects.filter(p => p.status === 'ontrack' || p.status === 'active').length,
-      atRiskProjects: activeProjects.filter(p => p.status === 'atrisk').length,
+      workload,
+      onTrackProjects: activeProjects.filter(p => !atRisk.has(p.id) && (p.status === 'ontrack' || p.status === 'active')).length,
+      atRiskProjects: atRisk.size,
       totalOpenTasks: openTasks.length,
       myOpenTasks: myOpenTasks.length,
       overdueTasks: overdueTasks.length,
       completedInRange,
       completionRatePct: tasksInRange.length > 0 ? Math.round((totalDoneInRange / tasksInRange.length) * 100) : 0,
-      billableHoursInRange: Math.round((billableMinutes / 60) * 10) / 10,
+      billableHoursInRange: Math.round((workload.billableMinutes / 60) * 10) / 10,
       taskStatusBreakdown: (['backlog', 'todo', 'progress', 'review', 'done'] as const).map(st => ({
         status: st,
         label: TASK_STATUS_META[st].name,
@@ -806,6 +1052,7 @@ export class DashboardService {
   ): Promise<StaffDashboardHelpdeskSection> {
     const tickets = await this.helpdeskStore.listTickets(wsId);
     const open = tickets.filter(t => t.status !== 'closed');
+    if (alerts.records) for (const t of open) alerts.records.add('tickets', { id: t.id, label: t.ticketNumber + ' · ' + t.subject, status: t.status });
     const urgent = open.filter(t => t.priority === 'urgent');
     const unassigned = open.filter(t => !t.assignedToId);
     const slaBreached = alerts.support(open);
@@ -853,17 +1100,30 @@ export class DashboardService {
     };
   }
 
-  private async buildCampaignsSection(wsId: string, range: ResolvedDashboardRange): Promise<StaffDashboardCampaignsSection> {
+  private async buildCampaignsSection(
+    wsId: string,
+    range: ResolvedDashboardRange,
+    records?: DashboardRecordCollector,
+  ): Promise<StaffDashboardCampaignsSection> {
     if (!this.campaignStore) {
       return { campaignsSentInRange: 0, emailsSentInRange: 0, avgOpenRatePct: 0, avgClickRatePct: 0, recentCampaigns: [] };
     }
     const all = await this.campaignStore.listCampaigns(wsId);
-    const inWin = all.filter(c => inRange(c.completedAt || c.startedAt || c.updatedAt, range));
-    const sent = inWin.filter(c => c.sentCount > 0 || c.status === 'sent');
+    const dated = all.map(c => ({ campaign: c, day: localDay(new Date(c.completedAt || c.startedAt || c.updatedAt), range.timeZone) }));
+    const inWin = dated.filter(row => inRange(row.day, range)).map(row => row.campaign);
+    const sentHistory = dated.filter(({ campaign }) => campaign.sentCount > 0 || campaign.status === 'sent');
+    const sent = sentHistory.filter(row => inRange(row.day, range)).map(row => row.campaign);
+    if (records) for (const c of sent) records.add('campaigns', { id: c.id, label: c.name, status: c.status, count: c.sentCount });
     const emailsSentInRange = sent.reduce((sum, c) => sum + c.sentCount, 0);
     const uniqueOpens = sent.reduce((sum, c) => sum + c.uniqueOpenCount, 0);
     const uniqueClicks = sent.reduce((sum, c) => sum + c.uniqueClickCount, 0);
     return {
+      comparison: compareSeries(
+        range,
+        sentHistory,
+        row => row.day,
+        row => row.campaign.sentCount,
+      ),
       campaignsSentInRange: sent.length,
       emailsSentInRange,
       avgOpenRatePct: emailsSentInRange > 0 ? Math.round((uniqueOpens / emailsSentInRange) * 1000) / 10 : 0,

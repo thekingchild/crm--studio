@@ -1,3 +1,4 @@
+import { ModalSurface } from './components/ModalSurface.js';
 import { useLocale, StaffLocalization } from './components/Localization.js';
 import { confirmEditorExit } from './components/EditorDraft.js';
 import { Enrollment } from './features/auth/Enrollment.js';
@@ -84,6 +85,7 @@ import { queryKeys } from './lib/queryKeys.js';
 import { useRealtimeSync } from './lib/realtime.js';
 import { buildWorkspacePath, parseWorkspacePath, type RouteState } from './lib/router.js';
 
+const DashboardRecordsPage = lazy(() => import('./features/dashboard/DashboardRecordsPage.js').then(m => ({ default: m.DashboardRecordsPage })));
 const StaffDashboardPage = lazy(() => import('./features/dashboard/StaffDashboardPage.js').then(m => ({ default: m.StaffDashboardPage })));
 const UserProfilePage = lazy(() => import('./features/profile/UserProfilePage.js').then(m => ({ default: m.UserProfilePage })));
 const EstimatesPage = lazy(() => import('./features/billing/EstimatesPage.js').then(m => ({ default: m.EstimatesPage })));
@@ -224,13 +226,19 @@ function WorkspaceShell({
 
   const go = useCallback((route: string, params: Record<string, string> = {}) => {
     if (!confirmEditorExit()) return;
+    if (route === 'home' && !Object.keys(params).length && window.history.state?.fromDashboard) {
+      setMobileNav(false);
+      window.history.back();
+      return;
+    }
     setNav({ route, params });
     setMobileNav(false);
     setDrawerTaskId(params.task ?? null);
     const targetUrl = buildWorkspacePath(route, params);
     const currentUrl = `${window.location.pathname}${window.location.search}`;
     if (targetUrl !== currentUrl) {
-      window.history.pushState({ route, params }, '', targetUrl);
+      const fromDashboard = !!params.dashboard && window.location.pathname === '/' && !!window.history.state?.dashboardReturn;
+      window.history.pushState({ route, params, fromDashboard }, '', targetUrl);
     }
     if (contentRef.current) {
       contentRef.current.scrollTop = 0;
@@ -281,7 +289,7 @@ function WorkspaceShell({
   const archivedCount = (data?.projects.filter(p => p.isArchived).length ?? 0) + (data?.tasks.filter(t => t.isArchived).length ?? 0);
 
   const currentProject = nav.route === 'project' ? data?.projects.find(p => p.id === nav.params.id) : null;
-  const drawerTask = drawerTaskId ? (data?.tasks.find(t => t.id === drawerTaskId) ?? null) : null;
+  const drawerTask = drawerTaskId && can('tasks:read') ? (data?.tasks.find(t => t.id === drawerTaskId) ?? null) : null;
 
   const toggleLightDark = () => onChangeTheme(theme === 'dark' ? 'light' : 'dark');
 
@@ -749,6 +757,10 @@ function WorkspaceShell({
                 <span className="muted">{t('Loading workspace data…')}</span>
               </div>
             </div>
+          ) : nav.params.dashboard ? (
+            <Suspense fallback={<PageLoader />}>
+              <DashboardRecordsPage params={nav.params} onNavigate={go} />
+            </Suspense>
           ) : (
             <Suspense fallback={<PageLoader />}>
               {nav.route === 'home' && <StaffDashboardPage data={data} onNavigate={go} onOpenTask={openTask} onOpenModal={setModal} />}
@@ -831,24 +843,35 @@ function WorkspaceShell({
               )}
               {nav.route === 'leads' && (
                 <LeadsPage
+                  initialCreate={nav.params.create === '1'}
+                  dealId={nav.params.deal}
                   defaultCurrency={data.workspace.defaultCurrency}
                   initialLeadId={nav.params.id}
                   onOpenCustomer={id => go('customer', { id })}
                   onOpenProject={id => go('project', { id, tab: 'board' })}
                 />
               )}
-              {nav.route === 'campaigns' && <CampaignsPage initialTab={nav.params.tab} />}
+              {nav.route === 'campaigns' && <CampaignsPage initialCampaignId={nav.params.id} initialTab={nav.params.tab} />}
               {nav.route === 'financeApprovals' && showFinanceApprovals && <FinanceApprovalsPage data={data} />}
               {nav.route === 'procurement' && can('expenses:read') && <ProcurementPage data={data} openBill={id => go('expenses', { id })} />}
               {nav.route === 'expenses' && <ExpensesPage data={data} initialExpenseId={nav.params.id} />}
               {nav.route === 'proposals' && <ProposalsPage data={data} initialProposalId={nav.params.id} onNavigate={go} />}
               {nav.route === 'contracts' && <ContractsPage data={data} initialId={nav.params.id} />}
               {nav.route === 'estimates' && <EstimatesPage data={data} initialEstimateId={nav.params.id} onOpenInvoices={() => go('invoices')} />}
-              {nav.route === 'invoices' && <InvoicesPage data={data} initialInvoiceId={nav.params.id} initialRecurringId={nav.params.recurring} />}
+              {nav.route === 'invoices' && (
+                <InvoicesPage
+                  data={data}
+                  initialInvoiceId={nav.params.id}
+                  initialRecurringId={nav.params.recurring}
+                  initialCreate={nav.params.create === '1'}
+                />
+              )}
               {nav.route === 'payments' && <PaymentsPage data={data} initialPaymentId={nav.params.id} />}
-              {nav.route === 'helpdesk' && <HelpdeskPage data={data} initialTab="tickets" onOpenTask={openTask} queueCounts={helpdeskCounts} />}
+              {nav.route === 'helpdesk' && (
+                <HelpdeskPage data={data} initialTicketId={nav.params.id} initialTab="tickets" onOpenTask={openTask} queueCounts={helpdeskCounts} />
+              )}
               {nav.route === 'kb' && <HelpdeskPage data={data} initialTab="kb" onOpenTask={openTask} />}
-              {nav.route === 'reports' && <ReportsPage />}
+              {nav.route === 'reports' && <ReportsPage params={nav.params} />}
               {nav.route === 'accounting' && <AccountingPage params={nav.params} go={go} can={can} />}
             </Suspense>
           )}
@@ -878,6 +901,14 @@ function WorkspaceShell({
         </nav>
       </main>
 
+      {data && drawerTaskId && !drawerTask && (
+        <ModalSurface label={t('This task is unavailable.')} className="modal panel-b" close={closeTask}>
+          <p>{t('This task is unavailable.')}</p>
+          <button type="button" className="btn btn-secondary" onClick={closeTask}>
+            {t('Close')}
+          </button>
+        </ModalSurface>
+      )}
       {data && <TaskDrawer task={drawerTask} data={data} onClose={closeTask} />}
       {data && <Modals modal={modal} data={data} onClose={() => setModal(null)} />}
       {data && (

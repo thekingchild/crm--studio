@@ -145,6 +145,10 @@ export class Planning {
     const sources = await this.store.cash(ws.id, query.currency, asOf);
     return forecast(sources, query, sources.base ?? ws.defaultCurrency, asOf);
   }
+  async reviewIfPlanned(ws: AccountingWorkspace, scope: BudgetScope) {
+    if (!(await this.store.get(ws.id, scope))) return null;
+    return this.review(ws, scope);
+  }
   async review(ws: AccountingWorkspace, scope: BudgetScope, number?: number): Promise<BudgetReview> {
     const { month, basis, currency } = scope;
     const from = month + '-01';

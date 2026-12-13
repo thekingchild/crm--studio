@@ -106,10 +106,12 @@ function slaBadge(state: 'met' | 'on_track' | 'at_risk' | 'breached' | 'paused' 
 export function HelpdeskPage({
   data,
   initialTab = 'tickets',
+  initialTicketId,
   onOpenTask,
   queueCounts,
 }: {
   data: WorkspaceBootstrapPayload;
+  initialTicketId?: string;
   initialTab?: 'tickets' | 'sla' | 'kb' | 'departments' | 'canned' | 'piping';
   onOpenTask?: (taskId: string) => void;
   queueCounts?: HelpdeskQueueCountsDto;
@@ -130,10 +132,11 @@ export function HelpdeskPage({
   const [deptFilter, setDeptFilter] = useState('');
   const [search, setSearch] = useState('');
   const [ticketView, setTicketView] = useState<(typeof TICKET_VIEWS)[number]['id']>('');
-  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(initialTicketId ?? null);
   const [showNewTicket, setShowNewTicket] = useState(false);
 
   const ticketsQuery = useQuery({
+    ...(initialTicketId ? { staleTime: 0 } : {}),
     queryKey: [...queryKeys.helpdesk.tickets, ticketView, statusFilter, priorityFilter, deptFilter, search],
     queryFn: () => {
       const qs = new URLSearchParams();
@@ -182,13 +185,14 @@ export function HelpdeskPage({
     queryFn: () => apiFetch<{ articles: KbArticleDto[] }>('/api/v1/kb/articles'),
   });
 
-  const tickets = ticketsQuery.data?.tickets ?? [];
+  const tickets = ticketsQuery.isSuccess && (!initialTicketId || ticketsQuery.isFetchedAfterMount) ? ticketsQuery.data.tickets : [];
   const departments = deptsQuery.data?.departments ?? [];
   const cannedReplies = cannedQuery.data?.cannedReplies ?? [];
   const customers = customersQuery.data?.customers ?? [];
   const kbCategories = kbCatsQuery.data?.categories ?? [];
   const kbArticles = kbArtsQuery.data?.articles ?? [];
-  const activeTicket = tickets.find(t => t.id === selectedTicketId) ?? tickets[0] ?? null;
+  const linkedTicket = !!initialTicketId && initialTicketId === selectedTicketId;
+  const activeTicket = tickets.find(t => t.id === selectedTicketId) ?? (linkedTicket ? null : tickets[0]) ?? null;
 
   // Reply state (HTML rich text + agent signature)
   const agentSigHtml = session?.user.prefs?.helpdeskSignatureHtml ?? '';
@@ -646,7 +650,10 @@ export function HelpdeskPage({
             </select>
           </div>
 
-          {ticketsQuery.isPending ? (
+          {linkedTicket && ticketsQuery.isSuccess && ticketsQuery.isFetchedAfterMount && !activeTicket && (
+            <p role="alert">This ticket is unavailable or outside the current filters.</p>
+          )}
+          {ticketsQuery.isPending || (initialTicketId && !ticketsQuery.isFetchedAfterMount) ? (
             <p role="status">Loading tickets…</p>
           ) : ticketsQuery.isError ? (
             <div role="alert" className="row">

@@ -971,11 +971,16 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
           {tab === 'fx' && <ForeignExchange base={chart.data.currency} canPost={can('accounting:post')} view={id => go('accounting', { tab, journal: id })} />}
           {tab === 'budgets' &&
             (canBudget ? (
-              <Budgets base={chart.data.currency} canSave={can('accounting:budgets')} view={id => go('accounting', { tab, journal: id })} />
+              <Budgets initial={params} base={chart.data.currency} canSave={can('accounting:budgets')} view={id => go('accounting', { tab, journal: id })} />
             ) : (
               <p role="alert">Project access is required.</p>
             ))}
-          {tab === 'forecast' && (canForecast ? <CashForecast base={chart.data.currency} /> : <p role="alert">Invoice and expense access is required.</p>)}
+          {tab === 'forecast' &&
+            (canForecast ? (
+              <CashForecast key={params.days} base={chart.data.currency} initialDays={params.days} />
+            ) : (
+              <p role="alert">Invoice and expense access is required.</p>
+            ))}
           {tab === 'reports' && <FinancialReports chart={chart.data} params={params} go={go} />}
           {tab === 'settlements' &&
             (canSettle ? <GatewaySettlements go={go} id={params.settlement} /> : <p role="alert">You need payment and bank reconciliation access.</p>)}

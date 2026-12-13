@@ -33,7 +33,7 @@ import type { HelpdeskStore } from '../services/helpdesk-store.js';
 import type { PmStore } from '../services/pm-store.js';
 import type { NotificationStore } from '../services/notification-store.js';
 import { activityChanges, type SalesStore } from '../services/sales-store.js';
-import { SalesConflict, can, chooseOwner, ensure, pipelineChange, staff, stageState, digest } from '../services/sales-rules.js';
+import { SalesConflict, can, canViewDeal, chooseOwner, ensure, pipelineChange, staff, stageState, digest } from '../services/sales-rules.js';
 import { customerTimeline, timelineQuery } from '../services/customer-timeline.js';
 import { bulkUpdate, mergeCustomers } from '../services/sales-review.js';
 
@@ -52,8 +52,6 @@ const uuid = z.string().uuid();
 const read = (u: AuthUserSummary, lead: unknown) => can(u, lead ? 'leads:read' : 'customers:read');
 const write = (u: AuthUserSummary, lead: unknown) => read(u, lead) && can(u, lead ? 'leads:write' : 'customers:write');
 const manager = (u: AuthUserSummary) => can(u, 'workspace:manage');
-const canViewDeal = (user: AuthUserSummary, d: Opportunity) =>
-  can(user, 'leads:read') && (!d.customerId || can(user, 'customers:read')) && (manager(user) || d.ownerId === user.id);
 const deals = (list: SalesEntry[]) => list.filter(r => r.kind === 'deal');
 const key = (id: string) => 'deal:' + id;
 const rulesPreview = z.object({ rule: routingSchema, activate: z.string().optional() });

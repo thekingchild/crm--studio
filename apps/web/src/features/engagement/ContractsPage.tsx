@@ -102,9 +102,11 @@ export function ContractsPage({ data, initialId }: { data: WorkspaceBootstrapPay
 
   // PDF/HTML preview modal state
   const [previewContract, setPreviewContract] = useState<ContractDto | null>(null);
+  const linked =
+    initialId && contractsQuery.isSuccess && contractsQuery.isFetchedAfterMount ? contractsQuery.data.contracts.find(c => c.id === initialId) : undefined;
   useEffect(() => {
-    if (initialId) setPreviewContract(contractsQuery.data?.contracts.find(c => c.id === initialId) ?? null);
-  }, [initialId, contractsQuery.data]);
+    if (initialId) setPreviewContract(linked ?? null);
+  }, [initialId, linked]);
 
   const customers = customersQuery.data?.customers ?? [];
   const custEmailMap = new Map(
@@ -347,6 +349,7 @@ export function ContractsPage({ data, initialId }: { data: WorkspaceBootstrapPay
 
   return (
     <div className="page wide">
+      {initialId && contractsQuery.isSuccess && contractsQuery.isFetchedAfterMount && !linked && <p role="alert">This contract is unavailable.</p>}
       <div className="ph">
         <div>
           <h1>Contracts &amp; E-Signatures</h1>

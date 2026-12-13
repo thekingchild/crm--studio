@@ -1,3 +1,4 @@
+import { DashboardGoalsService } from './services/dashboard-goals.js';
 import { editorDraftRoutes } from './routes/editor-drafts.js';
 import { DrizzleEditorDraftStore, MemoryEditorDraftStore } from './services/editor-drafts.js';
 import { credentialRoutes } from './routes/credential-rotation.js';
@@ -582,9 +583,10 @@ export function createApp(deps: AppDependencies) {
       deps.googleIdTokenVerifier,
     );
   const sales = deps.db ? new DrizzleSalesStore(deps.db) : new MemorySalesStore(crmStore);
+  const planningStore = deps.db ? new DrizzlePlanningStore(deps.db) : new MemoryPlanningStore(accountingStore, pmStore, billingStore, crmStore, paymentRepo);
   const dashboardService =
     deps.dashboardService ??
-    new DashboardService(billingStore, paymentService, crmStore, pmStore, engagementStore, helpdeskStore, sales, securityService, campaignStore);
+    new DashboardService(billingStore, paymentService, crmStore, pmStore, engagementStore, helpdeskStore, sales, securityService, campaignStore, planningStore);
   const statementService = new StatementService(billingStore, paymentService, crmStore, pmStore);
   const migrationRepo = deps.migrationRepo ?? (deps.db ? new DrizzleMigrationRepository(deps.db) : new MemoryMigrationRepository());
   const migrationService =
@@ -815,12 +817,18 @@ export function createApp(deps: AppDependencies) {
     deps.db ? new DrizzleSettlementStore(deps.db) : new MemorySettlementStore(paymentRepo, accountingStore),
     bankStatements,
   );
-  const planning = new Planning(
-    deps.db ? new DrizzlePlanningStore(deps.db) : new MemoryPlanningStore(accountingStore, pmStore, billingStore, crmStore, paymentRepo),
-  );
+  const planning = new Planning(planningStore);
   app.route('/api/v1', createAccountingRoutes(authService, accountingService, platformStore, bankStatements, settlements, taxReviews, planning));
   app.route('/api/v1', createReportRoutes(authService, reportService, pdfService, savedReports, pmStore, reportDelivery));
-  app.route('/api/v1', createDashboardRoutes(authService, dashboardService, new DashboardLayoutService(authStore, savedReports, pmStore)));
+  app.route(
+    '/api/v1',
+    createDashboardRoutes(
+      authService,
+      dashboardService,
+      new DashboardLayoutService(authStore, savedReports, pmStore),
+      new DashboardGoalsService(authStore, billingStore, paymentService, crmStore, pmStore, planning),
+    ),
+  );
   app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env, platformStore, reviews));
 
   app.notFound(c => c.json({ error: 'Not found', path: c.req.path }, 404));

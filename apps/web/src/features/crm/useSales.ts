@@ -5,16 +5,17 @@ import { useAuth } from '../auth/AuthContext.js';
 import { useToast } from '../../components/ui.js';
 import './sales.css';
 
-export function useSalesQuery<T>(path: string, interval?: number) {
+export function useSalesQuery<T>(path: string, interval?: number, fresh = false) {
   const { session, can } = useAuth();
   return useQuery({
     queryKey: ['sales', session?.workspace.id, session?.user.id, session?.user.role.permissions, path],
     queryFn: ({ signal }) => apiFetch<T>('/api/v1/sales/' + path, { signal }),
     enabled: !!path && !!session && (can('leads:read') || can('customers:read')),
     refetchInterval: interval,
+    refetchOnMount: fresh ? 'always' : true,
   });
 }
-export const useOverview = () => useSalesQuery<SalesOverview>('overview');
+export const useOverview = (fresh = false) => useSalesQuery<SalesOverview>('overview', undefined, fresh);
 export const useReminders = () => useSalesQuery<SalesActivityList>('activities?queue=reminders', 30000);
 export function useSalesAction<T = unknown>() {
   const client = useQueryClient();

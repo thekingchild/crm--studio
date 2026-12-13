@@ -1,3 +1,4 @@
+import { useLocale } from './Localization.js';
 import { Calendar, FolderKanban, Globe, Layers, Megaphone, Smartphone, Target, Users, type LucideIcon } from 'lucide-react';
 import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 import {
@@ -132,37 +133,32 @@ export function ProjectIcon({ project, large = false }: { project: Pick<PmProjec
 }
 
 export function ProjectStatusBadge({ status }: { status: ProjectStatus }) {
+  const { t } = useLocale();
   const meta = PROJECT_STATUS_META[status] ?? PROJECT_STATUS_META.active;
   return (
     <span className="pstatus" style={{ ['--c' as string]: meta.color }}>
       <i />
-      {meta.name}
+      {t(meta.name)}
     </span>
   );
 }
 
-export function ProgressBar({ value }: { value: number }) {
+export function ProgressBar({ value, label }: { value: number; label?: string }) {
   const clamped = Math.max(0, Math.min(100, value));
   return (
-    <span className="prog" role="progressbar" aria-valuenow={clamped} aria-valuemin={0} aria-valuemax={100}>
+    <span className="prog" role="progressbar" aria-label={label} aria-valuenow={clamped} aria-valuemin={0} aria-valuemax={100}>
       <i style={{ ['--p' as string]: clamped / 100 }} />
     </span>
   );
 }
 
-export function DueBadge({ dueDate, done }: { dueDate: string | null; done?: boolean }) {
+export function DueBadge({ dueDate, done, today }: { dueDate: string | null; done?: boolean; today?: string }) {
+  const { date, day, t } = useLocale();
   if (!dueDate) return null;
-  const today = new Date().toISOString().slice(0, 10);
-  const diffDays = Math.round((new Date(dueDate).getTime() - new Date(today).getTime()) / 86_400_000);
+  const reference = today ?? day();
+  const diffDays = Math.round((new Date(dueDate).getTime() - new Date(reference).getTime()) / 86_400_000);
   const cls = done ? '' : diffDays < 0 ? 'over' : diffDays <= 1 ? 'soon' : '';
-  const label =
-    diffDays === 0
-      ? 'Today'
-      : diffDays === 1
-        ? 'Tomorrow'
-        : diffDays === -1
-          ? 'Yesterday'
-          : new Date(dueDate + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const label = diffDays === 0 ? t('Today') : diffDays === 1 ? t('Tomorrow') : diffDays === -1 ? t('Yesterday') : date(dueDate);
   return (
     <span className={`due ${cls}`}>
       <Calendar size={11} />
