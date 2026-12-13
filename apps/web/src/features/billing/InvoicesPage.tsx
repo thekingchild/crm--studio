@@ -35,8 +35,9 @@ import {
   PDF_TEMPLATES,
   RECURRING_FREQUENCIES,
   RECURRING_PLACEHOLDER_TOKENS,
-  computeDocumentTotals,
   contributesToMrr,
+  normalizeToMrrMinor,
+  scheduleCycleMinor,
   openTerm,
   RENEWAL_GRACE_DAYS,
   computeUpcomingRunDates,
@@ -665,33 +666,17 @@ export function InvoicesPage({
       : formatMoney(0, data.workspace.defaultCurrency);
   }
 
-  function scheduleTotal(schedule: RecurringInvoiceDto): number {
-    return computeDocumentTotals({
-      items: (schedule.items ?? []).map(item => ({
-        ...item,
-        taxes: (item.taxRateIds ?? []).flatMap(id => {
-          const tax = taxes.find(rate => rate.id === id);
-          return tax
-            ? [{ id, name: tax.name, rateBps: tax.rateBps, isCompound: tax.taxType === 'compound', isWithholding: tax.taxType === 'withholding' }]
-            : [];
-        }),
-      })),
-      discountType: schedule.discountType,
-      discountValue: schedule.discountValue,
-      discountTiming: schedule.discountTiming,
-      adjustmentMinor: schedule.adjustmentMinor,
-    }).totalMinor;
-  }
+  const scheduleTaxes = new Map(taxes.map(t => [t.id, t]));
+  const scheduleTotal = (schedule: RecurringInvoiceDto) => scheduleCycleMinor(schedule, scheduleTaxes);
 
   const activeSchedules = schedules.filter(s => s.status === 'active' && !s.recovery?.suspended);
   const recIn7d = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
   const dueNext7dCount = activeSchedules.filter(s => s.nextRunDate <= recIn7d).length;
-  const monthlyFrequency = { weekly: 52 / 12, biweekly: 26 / 12, monthly: 1, quarterly: 1 / 3, yearly: 1 / 12 };
   const recurringMonthlyTotals = new Map<string, number>();
   const mrrDate = new Date().toISOString().slice(0, 10);
   for (const schedule of activeSchedules) {
     if (!contributesToMrr(schedule, mrrDate)) continue;
-    const monthly = Math.round((scheduleTotal(schedule) * monthlyFrequency[schedule.frequency]) / schedule.intervalCount);
+    const monthly = normalizeToMrrMinor(scheduleTotal(schedule), schedule.frequency, schedule.intervalCount);
     recurringMonthlyTotals.set(schedule.currency, (recurringMonthlyTotals.get(schedule.currency) ?? 0) + monthly);
   }
 

@@ -28,6 +28,7 @@ export interface ChangeRequest {
 export interface SubscriptionChangeStore {
   setPortalOffers(workspaceId: string, scheduleId: string, actorId: string, input: PortalOffers): Promise<void>;
   changeSubscription(request: ChangeRequest): Promise<SubscriptionChangePreview | AcceptedSubscriptionChange>;
+  subscriptionChangesForReport(workspaceId: string): Promise<AcceptedSubscriptionChange[]>;
   subscriptionHistory(workspaceId: string, scheduleId: string): Promise<AcceptedSubscriptionChange[]>;
 }
 export function changeConflict(message: string): never {

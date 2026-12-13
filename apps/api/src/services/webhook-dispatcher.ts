@@ -1,5 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { EMAIL_TICKET_CREATED_EVENT_PREFIX } from '@crm-studio/shared';
+import { SUBSCRIPTION_EVENT_PREFIX, EMAIL_TICKET_CREATED_EVENT_PREFIX } from '@crm-studio/shared';
 import type { WebhookDeliveryDto, WebhookEventType } from '@crm-studio/shared';
 import { assertSafeOutboundUrl, requestPublicUrl } from '../lib/ssrf.js';
 import type { PlatformStore, WebhookEndpointWithSecret } from './platform-store.js';
@@ -59,10 +59,13 @@ export class WebhookDispatcher {
         }
       }
     }
+    return this.dispatch(workspaceId, eventType, data, `evt_${randomUUID().replace(/-/g, '')}`);
+  }
+
+  async dispatch(workspaceId: string, eventType: string, data: Record<string, unknown>, eventId: string) {
     const endpoints = await this.store.listActiveWebhookEndpointsForEvent(workspaceId, eventType);
     if (endpoints.length === 0) return [];
 
-    const eventId = `evt_${randomUUID().replace(/-/g, '')}`;
     const envelope: Record<string, unknown> = {
       id: eventId,
       event: eventType,
@@ -107,6 +110,10 @@ export class WebhookDispatcher {
     }
     const ep = await this.store.getWebhookEndpointWithSecret(workspaceId, delivery.endpointId);
     if (!ep) return null;
+    if (delivery.eventId.startsWith(SUBSCRIPTION_EVENT_PREFIX)) {
+      if (!ep.signingSecret || !ep.isActive || (ep.events.length && !ep.events.some(e => e === delivery.eventType))) return null;
+      if (delivery.status === 'pending') return delivery;
+    }
 
     const timestamp = String(Math.floor(Date.now() / 1000));
     const rawBody = JSON.stringify(delivery.payloadJson);
@@ -117,6 +124,7 @@ export class WebhookDispatcher {
     await this.store.recordWebhookEndpointOutcome(workspaceId, ep.id, outcome.statusCode, outcome.ok);
 
     return this.store.updateWebhookDelivery(workspaceId, delivery.id, {
+      signature,
       status: outcome.ok ? 'succeeded' : 'failed',
       statusCode: outcome.statusCode,
       responseBody: outcome.responseBody,

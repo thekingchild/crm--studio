@@ -226,3 +226,9 @@ export function computeDocumentTotals(input: DocumentCalculationInput): Document
     taxBreakdown,
   };
 }
+
+// Normalize in the schedule currency before conversion so all MRR views round once per schedule.
+export function normalizeToMrrMinor(cycleMinor: number, frequency: string, intervalCount: number): number {
+  const annual = frequency === 'weekly' ? 52 : frequency === 'biweekly' ? 26 : frequency === 'quarterly' ? 4 : frequency === 'yearly' ? 1 : 12;
+  return convertMinorUnits(cycleMinor, annual, 12 * Math.max(1, intervalCount || 1));
+}

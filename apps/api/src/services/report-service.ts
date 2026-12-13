@@ -1,6 +1,9 @@
+import { subscriptionMovements } from './subscription-revenue.js';
+import { todayIso } from './billing-helpers.js';
 import type { PdfReportRenderInput } from '@crm-studio/pdf-templates';
 import {
-  computeDocumentTotals,
+  scheduleCycleMinor,
+  normalizeToMrrMinor,
   contributesToMrr,
   convertMinorUnits,
   formatMoney,
@@ -56,15 +59,6 @@ function defaultRange(from?: string, to?: string): ReportDateRange {
 function inRange(dateIso: string, range: ReportDateRange): boolean {
   const day = dateIso.slice(0, 10);
   return day >= range.from && day <= range.to;
-}
-
-function normalizeToMrrMinor(cycleMinor: number, frequency: string, intervalCount: number): number {
-  const step = Math.max(1, intervalCount || 1);
-  if (frequency === 'weekly') return Math.round((cycleMinor * 52) / (12 * step));
-  if (frequency === 'biweekly') return Math.round((cycleMinor * 26) / (12 * step));
-  if (frequency === 'quarterly') return Math.round(cycleMinor / (3 * step));
-  if (frequency === 'yearly') return Math.round(cycleMinor / (12 * step));
-  return Math.round(cycleMinor / step); // monthly
 }
 
 function round2(n: number): number {
@@ -232,19 +226,22 @@ export class ReportService {
       brandColor: boot.workspace.brandColor,
       currency,
       boot,
+      rateMap,
       toBaseMinor,
     };
   }
 
   async getRevenueMrrReport(workspaceId: string, opts?: ReportFilters, ledger?: LedgerCapture): Promise<RevenueMrrReportDto> {
     const range = defaultRange(opts?.from, opts?.to);
-    const [{ currency, toBaseMinor }, invoices, payments, recurring, taxRates, customers] = await Promise.all([
+    const [{ currency, toBaseMinor, rateMap }, invoices, payments, recurring, taxRates, customers, prices, changes] = await Promise.all([
       this.getWorkspaceInfo(workspaceId),
       this.billingStore.listInvoices(workspaceId),
       this.paymentService.listPayments(workspaceId),
       this.billingStore.listRecurringInvoices(workspaceId),
       this.billingStore.listTaxRates(workspaceId),
       this.crmStore.listCustomers(workspaceId),
+      this.billingStore.listPrices(workspaceId),
+      this.billingStore.subscriptionChangesForReport(workspaceId),
     ]);
 
     const custMap = new Map(customers.map(c => [c.id, c.companyName]));
@@ -289,35 +286,21 @@ export class ReportService {
     }
 
     const recurringBreakdown: RevenueMrrReportDto['recurringBreakdown'] = [];
+    const current = new Map<string, RevenueMrrReportDto['recurringByCurrency'][number]>();
+    const unconverted = new Set<string>();
     let mrrMinor = 0;
-    const mrrDate = new Date().toISOString().slice(0, 10);
+    const mrrDate = todayIso();
     for (const rec of recurring) {
       if (!contributesToMrr(rec, mrrDate)) continue;
-      const calc = computeDocumentTotals({
-        items: rec.items.map(it => ({
-          quantity: it.quantity,
-          unitPriceMinor: it.unitPriceMinor,
-          discountBps: it.discountBps ?? 0,
-          isSelected: it.isSelected ?? true,
-          taxes: (it.taxRateIds ?? [])
-            .map(id => taxLookup.get(id))
-            .filter((t): t is NonNullable<typeof t> => Boolean(t))
-            .map(t => ({
-              id: t.id,
-              name: t.name,
-              rateBps: t.rateBps,
-              isCompound: t.taxType === 'compound',
-              isWithholding: t.taxType === 'withholding',
-            })),
-        })),
-        discountType: rec.discountType,
-        discountValue: rec.discountValue,
-        discountTiming: rec.discountTiming,
-        adjustmentMinor: rec.adjustmentMinor,
-      });
-      const cycleAmountMinor = calc.totalMinor;
+      const cycleAmountMinor = scheduleCycleMinor(rec, taxLookup);
       const itemMrr = normalizeToMrrMinor(cycleAmountMinor, rec.frequency, rec.intervalCount);
-      const reportMrr = toBaseMinor(itemMrr, rec.currency);
+      const original = current.get(rec.currency) ?? { currency: rec.currency, standaloneMinor: 0, subscriptionMinor: 0 };
+      if (rec.subscriptionPriceId) original.subscriptionMinor += itemMrr;
+      else original.standaloneMinor += itemMrr;
+      current.set(rec.currency, original);
+      const missing = rec.currency !== currency && !rateMap.has(rec.currency);
+      if (missing) unconverted.add(rec.currency);
+      const reportMrr = missing ? 0 : toBaseMinor(itemMrr, rec.currency);
       mrrMinor += reportMrr;
       ledger?.add(
         {
@@ -370,6 +353,10 @@ export class ReportService {
         activeRecurringCount: recurringBreakdown.length,
         invoicesIssuedCount,
       },
+      mrrAsOf: mrrDate,
+      unconvertedCurrencies: [...unconverted].sort(),
+      recurringByCurrency: [...current.values()].sort((a, b) => a.currency.localeCompare(b.currency)),
+      subscriptionMovements: subscriptionMovements(recurring, prices, changes, range, mrrDate),
       monthlySeries,
       recurringBreakdown,
     };
@@ -1233,15 +1220,46 @@ export class ReportService {
       return {
         filename: `revenue_mrr_${r.range.from}_${r.range.to}.csv`,
         csv: toCsv(
-          ['Month', 'Invoiced', 'Collected', 'Refunded', 'Net Collected', 'Currency'],
-          r.monthlySeries.map(m => [
-            m.month,
-            formatMoney(m.invoicedMinor, r.currency),
-            formatMoney(m.collectedMinor, r.currency),
-            formatMoney(m.refundedMinor, r.currency),
-            formatMoney(m.netCollectedMinor, r.currency),
-            r.currency,
-          ]),
+          [
+            'Month',
+            'Invoiced',
+            'Collected',
+            'Refunded',
+            'Net Collected',
+            'Currency',
+            'Subscription MRR period',
+            'Opening',
+            'New',
+            'Expansion',
+            'Contraction',
+            'Suspended',
+            'Resumed',
+            'Churn',
+            'Closing',
+          ],
+          [
+            ...r.monthlySeries.map(m => [
+              m.month,
+              formatMoney(m.invoicedMinor, r.currency),
+              formatMoney(m.collectedMinor, r.currency),
+              formatMoney(m.refundedMinor, r.currency),
+              formatMoney(m.netCollectedMinor, r.currency),
+              r.currency,
+              ...Array<string>(9).fill(''),
+            ]),
+            ...r.subscriptionMovements.map(m => [
+              '',
+              '',
+              '',
+              '',
+              '',
+              m.currency,
+              r.range.from + ' to ' + r.range.to,
+              ...[m.openingMinor, m.newMinor, m.expansionMinor, m.contractionMinor, m.suspendedMinor, m.resumedMinor, m.churnMinor, m.closingMinor].map(v =>
+                formatMoney(v, m.currency),
+              ),
+            ]),
+          ],
         ),
       };
     }
@@ -1392,6 +1410,16 @@ export class ReportService {
             { label: 'Active MRR', value: formatMoney(r.totals.mrrMinor, r.currency) },
             { label: 'Projected ARR', value: formatMoney(r.totals.arrMinor, r.currency) },
           ],
+          footnote: [
+            `Active MRR as of ${r.mrrAsOf}.`,
+            r.unconvertedCurrencies.length ? 'Missing MRR rates for ' + r.unconvertedCurrencies.join(', ') : '',
+            ...r.subscriptionMovements.map(
+              m =>
+                `Subscription MRR (${m.currency}) · Opening ${formatMoney(m.openingMinor, m.currency)}, new ${formatMoney(m.newMinor, m.currency)}, expansion ${formatMoney(m.expansionMinor, m.currency)}, contraction ${formatMoney(m.contractionMinor, m.currency)}, suspended ${formatMoney(m.suspendedMinor, m.currency)}, resumed ${formatMoney(m.resumedMinor, m.currency)}, churn ${formatMoney(m.churnMinor, m.currency)}, closing ${formatMoney(m.closingMinor, m.currency)}.`,
+            ),
+          ]
+            .filter(Boolean)
+            .join(' '),
           columns: ['Month', 'Invoiced', 'Collected', 'Refunded', 'Net Collected'],
           rows: r.monthlySeries.map(m => [
             m.month,

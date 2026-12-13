@@ -1,5 +1,5 @@
-import { renewalHolds, renewalSuspended, isSubscription } from '@crm-studio/db';
-import { renewalReminderDue, type RenewalConsent } from '@crm-studio/shared';
+import { queueSubscriptionEvent, reconcileSubscriptionHolds, renewalHolds, renewalSuspended, isSubscription } from '@crm-studio/db';
+import { activationEvent, renewalEvent, statusEvent, renewalReminderDue, type RenewalConsent } from '@crm-studio/shared';
 import type { PortalOffers } from '@crm-studio/shared';
 import {
   acceptChange,
@@ -1568,8 +1568,18 @@ export class DrizzleBillingStore implements BillingStore {
         .onConflictDoNothing()
         .returning({ id: recurringInvoices.id });
       if (!created) duplicateSubscription();
+      await queueSubscriptionEvent(tx, workspaceId, activationEvent(schedule));
       return { ...preview, scheduleId: created.id };
     });
+  }
+
+  async subscriptionChangesForReport(workspaceId: string) {
+    const rows = await this.db
+      .select({ accepted: subscriptionChanges.accepted })
+      .from(subscriptionChanges)
+      .where(eq(subscriptionChanges.workspaceId, workspaceId))
+      .orderBy(asc(subscriptionChanges.createdAt));
+    return rows.map(r => r.accepted);
   }
 
   async subscriptionHistory(workspaceId: string, scheduleId: string) {
@@ -1663,7 +1673,10 @@ export class DrizzleBillingStore implements BillingStore {
       if (!('requestId' in input)) return preview;
       const store = new DrizzleBillingStore(tx, this.crmStore, this.pmStore);
       const accepted = await acceptChange(store, request, row, preview, source ?? null);
-      await writeSubscription(tx, row, patch, request.portalCustomerId ? undefined : actorId);
+      const updated = await writeSubscription(tx, row, patch, request.portalCustomerId ? undefined : actorId);
+      const event = statusEvent(row.status, updated, accepted.effectiveDate);
+      if (event && (event.data.reason !== 'resume' || !(await renewalSuspended(tx, updated, accepted.effectiveDate))))
+        await queueSubscriptionEvent(tx, workspaceId, event);
       await tx.insert(subscriptionChanges).values({ workspaceId, scheduleId, requestId: input.requestId, accepted });
       return accepted;
     });
@@ -1957,6 +1970,7 @@ export class DrizzleBillingStore implements BillingStore {
 
   async runDueRecurringInvoices(workspaceId?: string, asOfDate?: string, includeAutoSend = true): Promise<{ generated: InvoiceDto[] }> {
     const today = asOfDate || todayIso();
+    await reconcileSubscriptionHolds(this.db, today, workspaceId);
     const conds = [eq(recurringInvoices.status, 'active'), lte(recurringInvoices.nextRunDate, today)];
     if (workspaceId) conds.push(eq(recurringInvoices.workspaceId, workspaceId));
     if (!includeAutoSend) conds.push(eq(recurringInvoices.autoSend, false));
@@ -2029,6 +2043,7 @@ export class DrizzleBillingStore implements BillingStore {
           });
         if (!inv) return null;
 
+        await queueSubscriptionEvent(tx, rec.workspaceId, renewalEvent(rec, inv.id));
         const nextCount = rec.occurrencesGenerated + 1;
         const nextDate = rec.firstBillDate
           ? subscriptionDate(rec, nextCount)
@@ -2057,6 +2072,7 @@ export class DrizzleBillingStore implements BillingStore {
 
   async checkOverdueInvoices(workspaceId?: string, asOfDate?: string): Promise<{ flagged: InvoiceDto[]; reminders: BillingReminderDto[] }> {
     const today = asOfDate || todayIso();
+    await reconcileSubscriptionHolds(this.db, today, workspaceId);
     const conds = [inArray(invoices.status, ['sent', 'viewed', 'partially_paid', 'overdue']), lt(invoices.dueDate, today)];
     if (workspaceId) conds.push(eq(invoices.workspaceId, workspaceId));
 

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { readPrivacy, erasedIds, redactSubject, restorePrivacy } from './privacy-redaction.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -1353,9 +1354,18 @@ export class BackupService {
     }
 
     const subscriptionIds = new Set((archive.tables.recurring_invoices ?? []).filter(row => row.subscriptionPriceId).map(row => row.id));
+    const holdsSchema = z
+      .array(
+        z.discriminatedUnion('open', [
+          z.strictObject({ from: z.iso.date(), open: z.literal(true) }),
+          z.strictObject({ from: z.iso.date(), open: z.literal(false), until: z.iso.date() }),
+        ]),
+      )
+      .refine(holds => holds.every((hold, index) => (hold.open ? index === holds.length - 1 : hold.from <= hold.until)));
     for (const row of archive.tables.recurring_invoices ?? []) {
       const state = row.subscriptionState as import('@crm-studio/shared').SubscriptionState | null;
       if (!state) continue;
+      if (state.holds !== undefined && !holdsSchema.safeParse(state.holds).success) throw new Error('Invalid subscription suspension history.');
       const pending = state.pending;
       if (
         !subscriptionIds.has(row.id) ||

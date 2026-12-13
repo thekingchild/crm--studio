@@ -46,7 +46,13 @@ async function verify(db?: DbClient) {
       },
     });
   });
-  const app = createApp({ db, env, paymentGateways: new PaymentGatewayRegistry([adapter]), pdfRenderer: async () => Buffer.from('%PDF-1.4') });
+  const app = createApp({
+    db,
+    env,
+    webhookFetchImpl: async () => new Response('OK'),
+    paymentGateways: new PaymentGatewayRegistry([adapter]),
+    pdfRenderer: async () => Buffer.from('%PDF-1.4'),
+  });
   let owner = '',
     client = '';
   const raw = (path: string, data?: unknown, cookie = owner, method = data ? 'POST' : 'GET', extra = {}) =>
@@ -158,7 +164,17 @@ async function verify(db?: DbClient) {
   await tick(second.id);
   expect(charges).toHaveLength(1);
   const schedule = async () => (await call('billing/recurring')).schedules[0];
+  const { endpoint } = await call(
+    'webhooks/endpoints',
+    { name: 'Overdue holds', url: 'https://hooks.example.test/holds', events: ['subscription.suspended', 'subscription.activated'] },
+    201,
+  );
+  const events = async () =>
+    (await call('webhooks/deliveries?endpointId=' + endpoint.id)).deliveries
+      .map((d: { payloadJson: { data: { reason: string } } }) => d.payloadJson.data.reason)
+      .sort();
   expect(await reminder(14)).toHaveLength(1);
+  expect(await events()).toEqual([]);
   expect((await schedule()).recovery.suspended).toBe(false);
   expect(await reminder(15)).toHaveLength(0);
   expect((await schedule()).recovery.suspended).toBe(true);
@@ -167,6 +183,9 @@ async function verify(db?: DbClient) {
     const { processRecurringScanJob } = await import('../../worker/src/index.js');
     expect((await processRecurringScanJob(db, 'http://localhost', year + '-03-03')).invoicesGenerated).toBe(0);
   }
+  expect(await events()).toEqual(['overdue']);
+  const revenue = async () => (await call('reports/revenue-mrr?from=' + year + '-02-01&to=' + year + '-03-31')).report;
+  expect((await revenue()).subscriptionMovements).toMatchObject([{ openingMinor: 12000, suspendedMinor: 12000, closingMinor: 0 }]);
   const callback = {
     event: 'charge.success',
     data: { id: 20, reference: charges[0], currency: 'NGN', amount: 12000, authorization: { authorization_code: 'AUTH_fake' } },
@@ -181,6 +200,8 @@ async function verify(db?: DbClient) {
   expect((await schedule()).recovery).toBeUndefined();
   expect((await portal()).payments.filter((p: { invoiceId: string }) => p.invoiceId === second.id)).toHaveLength(1);
   expect(await reminder(16)).toHaveLength(0);
+  expect(await events()).toEqual(['overdue', 'recovered']);
+  expect((await revenue()).subscriptionMovements).toMatchObject([{ openingMinor: 12000, suspendedMinor: 12000, resumedMinor: 12000, closingMinor: 12000 }]);
   const queued = { workspaceId: workspace.id, invoiceId: second.id, eventType: 'invoice.overdue', channels: ['email'], daysOverdue: 14 };
   const ts = String(Date.now());
   const signature = createHmac('sha256', env.ENCRYPTION_KEY)
@@ -236,6 +257,9 @@ async function verify(db?: DbClient) {
     await restore();
     const [row] = await db.select().from(recurringInvoices).where(eq(recurringInvoices.id, scheduleId));
     expect(row?.renewalConsent).toBeNull();
+    expect(row?.subscriptionState?.holds).toEqual([
+      { from: calendar.addDaysIso(second.dueDate, 15), until: calendar.addDaysIso(second.dueDate, 16), open: false },
+    ]);
   }
 }
 

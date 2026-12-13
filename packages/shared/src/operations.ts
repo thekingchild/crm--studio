@@ -1268,7 +1268,24 @@ export interface CollectionsReportDto {
   rows: CollectionRow[];
 }
 
+export interface SubscriptionMrrMovement {
+  currency: string;
+  openingMinor: number;
+  newMinor: number;
+  expansionMinor: number;
+  contractionMinor: number;
+  suspendedMinor: number;
+  resumedMinor: number;
+  churnMinor: number;
+  closingMinor: number;
+}
+
 export interface RevenueMrrReportDto {
+  mrrAsOf: string;
+  unconvertedCurrencies: string[];
+  subscriptionMovements: SubscriptionMrrMovement[];
+  recurringByCurrency: Array<{ currency: string; standaloneMinor: number; subscriptionMinor: number }>;
+
   range: ReportDateRange;
   currency: string;
   totals: {

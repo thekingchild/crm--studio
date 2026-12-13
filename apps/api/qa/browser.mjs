@@ -1154,6 +1154,27 @@ try {
   await verifySubscriptions({ page, context, request, reader });
   step = 'renewal recovery';
   await verifyRenewals({ browser, baseURL, request, context, page, password });
+  step = 'subscription revenue and webhook settings';
+  await page.goto('/reports');
+  const movement = page.getByRole('region', { name: 'Subscription MRR' });
+  await movement.getByText('Closing MRR', { exact: true }).first().waitFor();
+  await movement.getByText(/₦140.00 subscriptions/).waitFor();
+  const fitsRevenue = async () =>
+    assert.ok(await movement.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= window.innerWidth + 1));
+  await fitsRevenue();
+  await button('Toggle theme').click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fitsRevenue();
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await button('Toggle theme').click();
+  await page.goto('/settings/developer');
+  await button('Outgoing Webhooks').press('Enter');
+  for (const kind of ['activated', 'renewed', 'suspended', 'canceled']) {
+    const event = button('subscription.' + kind);
+    await event.press('Enter');
+    assert.equal(await event.getAttribute('aria-pressed'), 'true');
+  }
+  console.log('Subscription MRR, narrow layout and four webhook event choices passed.');
   step = 'portal subscriptions';
   await verifyPortalSubscriptions({ browser, baseURL, request, context, page, password });
   await reader.close();

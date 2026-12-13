@@ -750,7 +750,13 @@ export function buildOpenApiSpec(appUrl: string) {
         get: { tags: ['Reports'], summary: 'Accounts Receivable (AR) Aging report (30/60/90+ days)', responses: { '200': { description: 'AR Aging report' } } },
       },
       '/api/v1/reports/revenue-mrr': {
-        get: { tags: ['Reports'], summary: 'Revenue & Recurring MRR report', responses: { '200': { description: 'Revenue & MRR report' } } },
+        get: {
+          tags: ['Reports'],
+          summary: 'Revenue & Recurring MRR report',
+          description:
+            'Current MRR and ARR in workspace currency, recurringByCurrency for subscriptions and standalone schedules, and subscriptionMovements for the inclusive period through today in original currency minor units.',
+          responses: { '200': { description: 'Revenue & MRR report' } },
+        },
       },
       '/api/v1/api-keys': {
         get: { tags: ['Platform & Webhooks'], summary: 'List scoped API keys', responses: { '200': { description: 'API keys list' } } },
@@ -790,6 +796,16 @@ export function buildOpenApiSpec(appUrl: string) {
       },
       '/api/v1/webhooks/deliveries': {
         get: { tags: ['Platform & Webhooks'], summary: 'List outgoing webhook delivery logs', responses: { '200': { description: 'Deliveries list' } } },
+      },
+      '/api/v1/webhooks/deliveries/{id}/retry': {
+        post: {
+          tags: ['Platform & Webhooks'],
+          summary: 'Retry a delivery or replay a delivered subscription event',
+          description:
+            'Subscription replays preserve the event ID and payload, recheck endpoint status and event selection, and sign the body again. A pending delivery stays queued.',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+          responses: { '200': { description: 'Delivery status' }, '404': { description: 'Delivery or endpoint unavailable' } },
+        },
       },
       '/api/v1/security-audit/events': { get: auditOperation('Filter verified events, 50 per page') },
       '/api/v1/security-audit/export': { get: auditOperation('Download up to 1,000 filtered events and the signed checkpoint as JSON') },

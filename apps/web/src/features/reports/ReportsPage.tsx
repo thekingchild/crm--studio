@@ -1,3 +1,4 @@
+import { SubscriptionRevenue } from './SubscriptionRevenue.js';
 import { useQuery } from '@tanstack/react-query';
 import { SlidersHorizontal, BarChart3, Clock, Download, Eye, FileDown, FolderKanban, Percent, Receipt, TrendingUp, Wallet } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
@@ -75,10 +76,11 @@ export function ReportsPage() {
 
   const qs = tab === 'ar-aging' ? `asOfDate=${encodeURIComponent(asOfDate)}` : `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
 
+  const validRevenue = !!from && !!to && from <= to && from <= today;
   const revQuery = useQuery({
-    queryKey: ['reports', 'revenue-mrr', from, to],
+    queryKey: ['reports', 'revenue-mrr', session?.workspace.id, session?.user.id, from, to, today],
     queryFn: () => apiFetch<{ report: RevenueMrrReportDto }>(`/api/v1/reports/revenue-mrr?from=${from}&to=${to}`),
-    enabled: tab === 'revenue-mrr',
+    enabled: tab === 'revenue-mrr' && validRevenue,
   });
   const arQuery = useQuery({
     queryKey: ['reports', 'ar-aging', asOfDate],
@@ -173,7 +175,7 @@ export function ReportsPage() {
                 <DatePicker style={{ width: 152 }} value={to} onChange={setTo} presets="range" required />
               </>
             )}
-            {(tab !== 'collections' || (validRange && collections.isSuccess)) && (
+            {(tab !== 'revenue-mrr' || (validRevenue && revQuery.isSuccess)) && (tab !== 'collections' || (validRange && collections.isSuccess)) && (
               <>
                 <a href={csvHref} className="btn btn-secondary btn-sm" download>
                   <Download size={13} /> Export CSV
@@ -229,7 +231,20 @@ export function ReportsPage() {
           <CollectionsTable report={collections.data.report} figure={figure} />
         ))}
 
-      {tab === 'revenue-mrr' && revQuery.data?.report && (
+      {tab === 'revenue-mrr' &&
+        (!validRevenue ? (
+          <p role="alert">Choose a start date on or before today and an end date on or after the start.</p>
+        ) : revQuery.isPending ? (
+          <p role="status">Loading revenue…</p>
+        ) : revQuery.isError ? (
+          <p role="alert">
+            {revQuery.error.message}{' '}
+            <button className="btn btn-secondary btn-sm" onClick={() => void revQuery.refetch()}>
+              Retry
+            </button>
+          </p>
+        ) : null)}
+      {tab === 'revenue-mrr' && validRevenue && revQuery.isSuccess && (
         <div className="col" style={{ gap: 14 }}>
           {(() => {
             const r = revQuery.data.report;
@@ -263,6 +278,7 @@ export function ReportsPage() {
                   />
                 </div>
 
+                <SubscriptionRevenue report={r} />
                 <div className="panel" style={{ padding: 16 }}>
                   <h3 style={{ margin: '0 0 12px', fontSize: 14.5 }}>Monthly Invoiced vs. Net Collected</h3>
                   {r.monthlySeries.length === 0 ? (
@@ -321,7 +337,9 @@ export function ReportsPage() {
                           </td>
                           <td style={{ textAlign: 'right' }}>{formatMoney(rec.cycleAmountMinor, rec.currency)}</td>
                           <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>
-                            {figure(`MRR for ${rec.title}`, formatMoney(rec.reportMrrMinor, r.currency), 'mrr', `schedule:${rec.id}`)}
+                            {r.unconvertedCurrencies.includes(rec.currency)
+                              ? 'Rate missing'
+                              : figure(`MRR for ${rec.title}`, formatMoney(rec.reportMrrMinor, r.currency), 'mrr', `schedule:${rec.id}`)}
                           </td>
                         </tr>
                       ))}

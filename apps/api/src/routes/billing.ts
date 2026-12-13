@@ -1181,7 +1181,7 @@ export function createBillingRoutes(
   router.post('/billing/invoices/check-overdue', requirePermission('invoices:write'), async c => {
     try {
       const { workspace } = c.get('auth');
-      const body = (await c.req.json().catch(() => ({}))) as { asOfDate?: string };
+      const body = z.object({ asOfDate: z.iso.date().optional() }).parse(await c.req.json().catch(() => ({})));
       const res = await billingStore.checkOverdueInvoices(workspace.id, body.asOfDate);
       if (notificationService && res.reminders.length > 0) {
         for (const rem of res.reminders) {

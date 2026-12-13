@@ -1,5 +1,5 @@
 import { RENEWAL_GRACE_DAYS, OPEN_INVOICE_STATUSES, renewalReminderDue, openTerm } from '@crm-studio/shared';
-import { applyDueSubscription, renewalSuspended, isSubscription } from '@crm-studio/db';
+import { reconcileSubscriptionHolds, queueSubscriptionEvent, applyDueSubscription, renewalSuspended, isSubscription } from '@crm-studio/db';
 import { DrizzleFinanceStore, recurringApproval } from '@crm-studio/db';
 import { assertSafeOutboundUrl, requestPublicUrl } from '@crm-studio/shared/node-outbound';
 import { createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
@@ -47,6 +47,8 @@ import {
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_HEARTBEAT_KEY,
   EMAIL_TICKET_CREATED_EVENT_PREFIX,
+  SUBSCRIPTION_EVENT_PREFIX,
+  renewalEvent,
   REALTIME_REDIS_CHANNEL_PREFIX,
   computeDocumentTotals,
   expandRecurringPlaceholders,
@@ -457,6 +459,7 @@ export async function processOverdueInvoicesJob(
   appUrl = 'http://localhost:5173',
 ): Promise<{ overdueFlagged: number; remindersQueued: number; notificationsQueued: number }> {
   const today = asOfDate || new Date().toISOString().slice(0, 10);
+  await reconcileSubscriptionHolds(db, today);
   const rows = await db
     .select()
     .from(invoices)
@@ -625,6 +628,7 @@ export async function processRecurringScanJob(
   queues?: NotificationQueueHooks,
 ): Promise<{ dueRecurringChecked: number; invoicesGenerated: number; completedSchedules: number; notificationsQueued: number }> {
   const today = asOfDate || new Date().toISOString().slice(0, 10);
+  await reconcileSubscriptionHolds(db, today);
   const due = await db
     .select()
     .from(recurringInvoices)
@@ -789,6 +793,7 @@ export async function processRecurringScanJob(
         );
       }
 
+      await queueSubscriptionEvent(tx, rec.workspaceId, renewalEvent(rec, createdInvoice.id));
       const nextOccurrences = rec.occurrencesGenerated + 1;
       const nextRunDate = rec.firstBillDate
         ? subscriptionDate(rec, nextOccurrences)
@@ -1398,8 +1403,10 @@ export interface PerfexMigrationWorkerJobData {
   sourceType?: 'sql_dump' | 'mysql';
 }
 
-async function enqueuePendingEmailTicketWebhooks(db: DbClient, queue: Queue) {
-  const prefixMatches = sql<boolean>`starts_with(${webhookDeliveries.eventId}, ${EMAIL_TICKET_CREATED_EVENT_PREFIX})`;
+export async function enqueuePendingWebhooks(db: DbClient, queue: Queue) {
+  const prefixMatches = sql<boolean>`(starts_with(${webhookDeliveries.eventId}, ${EMAIL_TICKET_CREATED_EVENT_PREFIX}) or
+    (starts_with(${webhookDeliveries.eventId}, ${SUBSCRIPTION_EVENT_PREFIX}) and
+     (cardinality(${webhookEndpoints.events}) = 0 or ${webhookDeliveries.eventType} = any(${webhookEndpoints.events}))))`;
   const due = await db
     .select({ workspaceId: webhookDeliveries.workspaceId, deliveryId: webhookDeliveries.id, attempts: webhookDeliveries.attempts })
     .from(webhookDeliveries)
@@ -1421,7 +1428,7 @@ async function enqueuePendingEmailTicketWebhooks(db: DbClient, queue: Queue) {
       due.map(({ workspaceId, deliveryId, attempts }) => ({
         name: 'webhooks:deliver',
         data: { workspaceId, deliveryId },
-        opts: { jobId: `email-ticket-webhook-${deliveryId}-${attempts}`, removeOnComplete: true, removeOnFail: true },
+        opts: { jobId: `outgoing-webhook-${deliveryId}-${attempts}`, removeOnComplete: true, removeOnFail: true },
       })),
     );
   }
@@ -1448,7 +1455,9 @@ export async function processOutgoingWebhookJob(
     .limit(1);
   if (!ep || !ep.isActive) return { status: 'endpoint_inactive' };
 
-  if (delivery.eventId.startsWith(EMAIL_TICKET_CREATED_EVENT_PREFIX)) {
+  const subscription = delivery.eventId.startsWith(SUBSCRIPTION_EVENT_PREFIX);
+  if (subscription && ep.events.length && !ep.events.includes(delivery.eventType)) return { status: 'event_disabled' };
+  if (subscription || delivery.eventId.startsWith(EMAIL_TICKET_CREATED_EVENT_PREFIX)) {
     const now = new Date();
     const [claimed] = await db
       .update(webhookDeliveries)
@@ -1471,6 +1480,7 @@ export async function processOutgoingWebhookJob(
 
   try {
     const secret = decryptSecretWorker(ep.secretEnc, encryptionKey);
+    if (subscription && !secret) throw new Error('Webhook signing secret unavailable');
     const timestamp = String(Math.floor(Date.now() / 1000));
     const rawBody = JSON.stringify(delivery.payloadJson);
     const signature = `sha256=${createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')}`;
@@ -1817,7 +1827,7 @@ export function startWorkers() {
             ),
           ),
         );
-        if (res.ticketsCreated > 0) await enqueuePendingEmailTicketWebhooks(db, webhookQueue).catch(() => undefined);
+        if (res.ticketsCreated > 0) await enqueuePendingWebhooks(db, webhookQueue).catch(() => undefined);
       }
       return { processedAt: new Date().toISOString(), ...res };
     }
@@ -1838,7 +1848,7 @@ export function startWorkers() {
     }
 
     if (queueName === QUEUE_NAMES.WEBHOOKS && job.name === 'webhooks:dispatch-email-tickets') {
-      return { queued: await enqueuePendingEmailTicketWebhooks(db, webhookQueue) };
+      return { queued: await enqueuePendingWebhooks(db, webhookQueue) };
     }
 
     if (queueName === QUEUE_NAMES.WEBHOOKS && (job.name === 'webhooks:deliver' || job.name === 'webhooks:retry')) {

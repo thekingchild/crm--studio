@@ -1,5 +1,6 @@
+import { computeDocumentTotals } from './money.js';
 import { z } from 'zod';
-import { advanceRecurringRunDate, RECURRING_FREQUENCIES, type RecurringFrequency, type RecurringInvoiceDto } from './billing.js';
+import { advanceRecurringRunDate, RECURRING_FREQUENCIES, type TaxRateDto, type RecurringFrequency, type RecurringInvoiceDto } from './billing.js';
 import { CURRENCY_META } from './constants.js';
 
 export const publishPriceSchema = z.strictObject({
@@ -113,6 +114,7 @@ export interface PortalSubscription {
 export type PortalChangePreview = Pick<SubscriptionChangePreview, 'current' | 'target' | 'effectiveDate' | 'nextBillDate' | 'nextAmountMinor' | 'previewToken'>;
 
 export interface SubscriptionState {
+  holds?: Array<{ from: string; open: boolean; until?: string }>;
   portalOffers?: Omit<PortalOffers, 'revision'>;
   revision: number;
   currentPriceId?: string;
@@ -284,4 +286,20 @@ export interface PortalRenewal {
   consentId?: string;
   paymentId?: string;
   invoiceNumber?: string;
+}
+
+export function scheduleCycleMinor(schedule: RecurringInvoiceDto, rates: ReadonlyMap<string, TaxRateDto>) {
+  return computeDocumentTotals({
+    items: schedule.items.map(item => ({
+      ...item,
+      taxes: (item.taxRateIds ?? []).flatMap(id => {
+        const tax = rates.get(id);
+        return tax ? [{ id, name: tax.name, rateBps: tax.rateBps, isCompound: tax.taxType === 'compound', isWithholding: tax.taxType === 'withholding' }] : [];
+      }),
+    })),
+    discountType: schedule.discountType,
+    discountValue: schedule.discountValue,
+    discountTiming: schedule.discountTiming,
+    adjustmentMinor: schedule.adjustmentMinor,
+  }).totalMinor;
 }

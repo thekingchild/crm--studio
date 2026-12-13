@@ -451,7 +451,12 @@ export function createApp(deps: AppDependencies) {
     deps.engagementStore ??
     (deps.db ? new DrizzleEngagementStore(deps.db, billingStore, crmStore, pmStore) : new MemoryEngagementStore(billingStore, crmStore, pmStore));
   const notificationStore = deps.notificationStore ?? (deps.db ? new DrizzleNotificationStore(deps.db) : new MemoryNotificationStore());
-  if (billingStore instanceof MemoryBillingStore) billingStore.reminderPolicy = ws => notificationStore.getNotificationPolicy(ws);
+  if (billingStore instanceof MemoryBillingStore) {
+    billingStore.reminderPolicy = ws => notificationStore.getNotificationPolicy(ws);
+    billingStore.publishSubscription = async (workspaceId, event) => {
+      if (event) await webhookDispatcher.dispatch(workspaceId, event.event, event.data, event.id);
+    };
+  }
   const emailTransports = deps.emailTransports ?? new EmailTransportRegistry();
   const campaignService =
     deps.campaignService ??

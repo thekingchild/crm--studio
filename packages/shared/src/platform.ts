@@ -1,3 +1,4 @@
+import { SUBSCRIPTION_EVENTS } from './subscription-events.js';
 import { z } from 'zod';
 import { PERMISSIONS, type Permission } from './constants.js';
 
@@ -20,6 +21,7 @@ export const WEBHOOK_EVENT_TYPES = [
   'lead.created',
   'lead.updated',
   'lead.converted',
+  ...SUBSCRIPTION_EVENTS,
   'invoice.created',
   'invoice.updated',
   'invoice.sent',
@@ -75,6 +77,10 @@ export const WEBHOOK_EVENT_GROUPS: Array<{ group: string; events: WebhookEventTy
   {
     group: 'Leads Pipeline',
     events: ['lead.created', 'lead.updated', 'lead.converted'],
+  },
+  {
+    group: 'Subscriptions',
+    events: [...SUBSCRIPTION_EVENTS],
   },
   {
     group: 'Invoices',

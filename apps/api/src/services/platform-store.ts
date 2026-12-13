@@ -120,6 +120,7 @@ export interface PlatformStore {
     deliveryId: string,
     patch: Partial<{
       status: WebhookDeliveryStatus;
+      signature: string;
       statusCode: number | null;
       responseBody: string;
       errorMessage: string | null;
@@ -375,6 +376,7 @@ export class MemoryPlatformStore implements PlatformStore {
     deliveryId: string,
     patch: Partial<{
       status: WebhookDeliveryStatus;
+      signature: string;
       statusCode: number | null;
       responseBody: string;
       errorMessage: string | null;
@@ -385,6 +387,7 @@ export class MemoryPlatformStore implements PlatformStore {
   ): Promise<WebhookDeliveryDto | null> {
     const found = this.deliveries.find(d => d.workspaceId === workspaceId && d.id === deliveryId);
     if (!found) return null;
+    if (patch.signature !== undefined) found.signature = patch.signature;
     if (patch.status !== undefined) found.status = patch.status;
     if (patch.statusCode !== undefined) found.statusCode = patch.statusCode;
     if (patch.responseBody !== undefined) found.responseBody = patch.responseBody;
@@ -782,6 +785,7 @@ export class DrizzlePlatformStore implements PlatformStore {
     deliveryId: string,
     patch: Partial<{
       status: WebhookDeliveryStatus;
+      signature: string;
       statusCode: number | null;
       responseBody: string;
       errorMessage: string | null;

@@ -1,6 +1,8 @@
+import { todayIso } from './billing-helpers.js';
 import { recordAccess } from '../services/record-access.js';
 import {
-  computeDocumentTotals,
+  scheduleCycleMinor,
+  normalizeToMrrMinor,
   contributesToMrr,
   convertMinorUnits,
   hasAnyPermission,
@@ -127,15 +129,6 @@ function inRange(dateIso: string | null | undefined, range: { from: string; to: 
   return day >= range.from && day <= range.to;
 }
 
-function normalizeToMrrMinor(cycleMinor: number, frequency: string, intervalCount: number): number {
-  const step = Math.max(1, intervalCount || 1);
-  if (frequency === 'weekly') return Math.round((cycleMinor * 52) / (12 * step));
-  if (frequency === 'biweekly') return Math.round((cycleMinor * 26) / (12 * step));
-  if (frequency === 'quarterly') return Math.round(cycleMinor / (3 * step));
-  if (frequency === 'yearly') return Math.round(cycleMinor / (12 * step));
-  return Math.round(cycleMinor / step);
-}
-
 export class DashboardService {
   constructor(
     private readonly billingStore: BillingStore,
@@ -203,7 +196,7 @@ export class DashboardService {
     // Fetch permitted module slices in parallel
     const [finance, crm, engagement, projects, helpdesk, campaigns] = await Promise.all([
       wantFinance
-        ? this.buildFinanceSection(wsId, range, currency, toBaseMinor, custMap, todayStr, can, actionCenter, onlySection === 'finance')
+        ? this.buildFinanceSection(wsId, range, currency, rateMap, toBaseMinor, custMap, todayStr, can, actionCenter, onlySection === 'finance')
         : Promise.resolve(undefined),
       wantCrm ? this.buildCrmSection(wsId, range, toBaseMinor, customers, can, actionCenter) : Promise.resolve(undefined),
       wantEngagement ? this.buildEngagementSection(wsId, range, currency, toBaseMinor, custMap, todayStr, can, actionCenter) : Promise.resolve(undefined),
@@ -299,6 +292,7 @@ export class DashboardService {
     wsId: string,
     range: ResolvedDashboardRange,
     currency: string,
+    rateMap: Map<string, number>,
     toBaseMinor: (minor: number, src?: string | null) => number,
     custMap: Map<string, string>,
     todayStr: string,
@@ -386,32 +380,12 @@ export class DashboardService {
 
     const taxLookup = new Map(taxRates.map(t => [t.id, t]));
     let mrrMinor = 0;
-    const mrrDate = new Date().toISOString().slice(0, 10);
+    const mrrDate = todayIso();
     for (const rec of recurring) {
       if (!contributesToMrr(rec, mrrDate)) continue;
-      const calc = computeDocumentTotals({
-        items: rec.items.map(it => ({
-          quantity: it.quantity,
-          unitPriceMinor: it.unitPriceMinor,
-          discountBps: it.discountBps ?? 0,
-          isSelected: it.isSelected ?? true,
-          taxes: (it.taxRateIds ?? [])
-            .map(id => taxLookup.get(id))
-            .filter((t): t is NonNullable<typeof t> => Boolean(t))
-            .map(t => ({
-              id: t.id,
-              name: t.name,
-              rateBps: t.rateBps,
-              isCompound: t.taxType === 'compound',
-              isWithholding: t.taxType === 'withholding',
-            })),
-        })),
-        discountType: rec.discountType,
-        discountValue: rec.discountValue,
-        discountTiming: rec.discountTiming,
-        adjustmentMinor: rec.adjustmentMinor,
-      });
-      mrrMinor += normalizeToMrrMinor(toBaseMinor(calc.totalMinor, rec.currency), rec.frequency, rec.intervalCount);
+      const cycleAmountMinor = scheduleCycleMinor(rec, taxLookup);
+      if (rec.currency === currency || rateMap.has(rec.currency))
+        mrrMinor += toBaseMinor(normalizeToMrrMinor(cycleAmountMinor, rec.frequency, rec.intervalCount), rec.currency);
     }
 
     const statusMeta: Record<string, { label: string; color: string }> = {

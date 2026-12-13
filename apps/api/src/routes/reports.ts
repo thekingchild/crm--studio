@@ -2,6 +2,7 @@ import type { ReportDelivery } from '../services/report-delivery.js';
 import { customReportRoutes } from './custom-reports.js';
 import type { SavedReportStore } from '../services/saved-report-store.js';
 import type { PmStore } from '../services/pm-store.js';
+import { z } from 'zod';
 import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { collectionRangeSchema, hasPermission, REPORT_LEDGER_METRICS, REPORT_SOURCE_PERMISSIONS, REPORT_TYPES, type ReportType } from '@crm-studio/shared';
@@ -27,6 +28,15 @@ export function createReportRoutes(
 
   router.route('/reports/custom', customReportRoutes(reportService, savedReports, pm, pdfService, delivery));
 
+  const revenueDates = z.object({ from: z.iso.date().optional(), to: z.iso.date().optional() }).refine(({ from, to }) => !from || !to || from <= to);
+  const checkRevenue = createMiddleware<{ Variables: AuthContextVariables }>(async (c, next) => {
+    const type = c.req.param('type');
+    if (type && type.replace(/-/g, '_') !== 'revenue_mrr') return next();
+    if (!revenueDates.safeParse(c.req.query()).success) return c.json({ error: 'Choose valid revenue dates in chronological order.' }, 400);
+    c.header('Cache-Control', 'no-store');
+    await next();
+  });
+
   const checkCollections = createMiddleware<{ Variables: AuthContextVariables }>(async (c, next) => {
     const type = c.req.param('type');
     if (type && type !== 'collections') return next();
@@ -44,7 +54,7 @@ export function createReportRoutes(
     return c.json({ report });
   });
 
-  router.get('/reports/revenue-mrr', requirePermission('reports:read'), async c => {
+  router.get('/reports/revenue-mrr', requirePermission('reports:read'), checkRevenue, async c => {
     const { workspace } = c.get('auth');
     const report = await reportService.getRevenueMrrReport(workspace.id, { from: c.req.query('from'), to: c.req.query('to') });
     return c.json({ report });
@@ -86,7 +96,7 @@ export function createReportRoutes(
     return c.json({ report });
   });
 
-  router.get('/reports/:type/ledger', requirePermission('reports:read'), checkCollections, async c => {
+  router.get('/reports/:type/ledger', requirePermission('reports:read'), checkRevenue, checkCollections, async c => {
     const type = c.req.param('type').replace(/-/g, '_');
     const metric = c.req.query('metric') ?? '';
     if (!isReportType(type) || !Object.hasOwn(REPORT_LEDGER_METRICS[type], metric)) {
@@ -111,7 +121,7 @@ export function createReportRoutes(
     return c.json({ ledger });
   });
 
-  router.get('/reports/:type/export.csv', requirePermission('reports:read'), checkCollections, async c => {
+  router.get('/reports/:type/export.csv', requirePermission('reports:read'), checkRevenue, checkCollections, async c => {
     const rawType = c.req.param('type').replace(/-/g, '_');
     if (!isReportType(rawType)) return c.json({ error: 'Unknown report type' }, 400);
     const { workspace } = c.get('auth');
@@ -130,7 +140,7 @@ export function createReportRoutes(
     });
   });
 
-  router.get('/reports/:type/export.html', requirePermission('reports:read'), checkCollections, async c => {
+  router.get('/reports/:type/export.html', requirePermission('reports:read'), checkRevenue, checkCollections, async c => {
     const rawType = c.req.param('type').replace(/-/g, '_');
     if (!isReportType(rawType)) return c.json({ error: 'Unknown report type' }, 400);
     const { workspace } = c.get('auth');
@@ -144,7 +154,7 @@ export function createReportRoutes(
     return c.html(pdfService.renderReportHtml(input));
   });
 
-  router.get('/reports/:type/export.pdf', requirePermission('reports:read'), checkCollections, async c => {
+  router.get('/reports/:type/export.pdf', requirePermission('reports:read'), checkRevenue, checkCollections, async c => {
     const rawType = c.req.param('type').replace(/-/g, '_');
     if (!isReportType(rawType)) return c.json({ error: 'Unknown report type' }, 400);
     const { workspace } = c.get('auth');

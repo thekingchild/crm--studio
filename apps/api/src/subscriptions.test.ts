@@ -1,3 +1,5 @@
+import { verifyWebhookSignature } from './services/webhook-dispatcher.js';
+import { SUBSCRIPTION_EVENTS, type WebhookDeliveryDto } from '@crm-studio/shared';
 import { randomUUID, createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -15,7 +17,12 @@ async function verify(db?: DbClient) {
   const dir = await mkdtemp('/tmp/subscriptions-');
   onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const env = loadEnv({ NODE_ENV: 'test', STORAGE_LOCAL_DIR: dir, ENCRYPTION_KEY: randomUUID() });
-  const app = createApp({ env, db });
+  const received: { body: string; headers: Headers }[] = [];
+  const receiver: typeof fetch = async (_url, init) => {
+    received.push({ body: String(init?.body), headers: new Headers(init?.headers) });
+    return new Response('OK');
+  };
+  const app = createApp({ env, db, webhookFetchImpl: receiver });
   let cookie = '';
   const request = (path: string, body?: unknown, method = body ? 'POST' : 'GET', key?: string) =>
     app.request('/api/v1/' + path, {
@@ -52,6 +59,18 @@ async function verify(db?: DbClient) {
   expect((await request(activate, {}, 'POST', plainTextKey)).status).toBe(403);
   await call(plans, { ...terms, amountMinor: 1.5 }, 400);
   const { price } = await call(plans, terms, 201);
+  const endpoints = 'webhooks/endpoints';
+  const { endpoint, signingSecret } = await call(
+    endpoints,
+    { name: 'Provisioning', url: 'https://hooks.example.test/subscriptions', events: SUBSCRIPTION_EVENTS },
+    201,
+  );
+  const deliveries = async (): Promise<WebhookDeliveryDto[]> => (await call('webhooks/deliveries?endpointId=' + endpoint.id)).deliveries;
+  for (const path of [endpoints, 'webhooks/deliveries', 'reports/revenue-mrr', 'reports/revenue-mrr/export.csv', 'reports/revenue-mrr/export.html']) {
+    expect((await request(path, undefined, 'GET', plainTextKey)).status, path).toBe(403);
+  }
+  await call('reports/revenue-mrr?from=2028-01-01&to=2027-12-31', undefined, 400);
+  await call('reports/revenue-mrr/export.csv?from=2028-02-31', undefined, 400);
   const input = { customerId, priceId: price.id, startDate: '2028-01-24' };
   await call(preview, { ...input, customerId: randomUUID() }, 404);
   await call(preview, { ...input, startDate: '2028-02-31' }, 400);
@@ -63,6 +82,41 @@ async function verify(db?: DbClient) {
   const race = await Promise.all([request(activate, accepted), request(activate, accepted)]);
   expect(race.map(r => r.status).sort()).toEqual([201, 409]);
   const { scheduleId } = await race.find(r => r.status === 201)!.json();
+  const [activation] = await deliveries();
+  expect(activation?.payloadJson).toMatchObject({
+    event: 'subscription.activated',
+    workspaceId: workspace.id,
+    data: { scheduleId, priceId: price.id, effectiveDate: input.startDate, customerId },
+  });
+  expect(JSON.stringify(activation?.payloadJson)).not.toMatch(/previewToken|consent|actorId|publicToken/i);
+  const replayPath = 'webhooks/deliveries/' + activation!.id + '/retry';
+  expect((await request(replayPath, {}, 'POST', plainTextKey)).status).toBe(403);
+  if (db) {
+    const { processOutgoingWebhookJob, enqueuePendingWebhooks } = await import('../../worker/src/index.js');
+    const job = { workspaceId: workspace.id, deliveryId: activation!.id };
+    const addBulk = vi.fn();
+    const queue = { addBulk } as unknown as Parameters<typeof enqueuePendingWebhooks>[1];
+    expect(await enqueuePendingWebhooks(db, queue)).toBe(1);
+    expect(addBulk).toHaveBeenCalledWith([expect.objectContaining({ data: job })]);
+    const send = () => processOutgoingWebhookJob(db, job, env.ENCRYPTION_KEY, receiver);
+    await call(endpoints + '/' + endpoint.id, { events: ['subscription.renewed'] }, 200, 'PATCH');
+    expect(await send()).toMatchObject({ status: 'event_disabled' });
+    expect(await enqueuePendingWebhooks(db, queue)).toBe(0);
+    await call(endpoints + '/' + endpoint.id, { events: SUBSCRIPTION_EVENTS }, 200, 'PATCH');
+    await Promise.all([send(), send()]);
+    expect(await send()).toMatchObject({ status: 'not_due' });
+  }
+  expect(received).toHaveLength(1);
+  await call(endpoints + '/' + endpoint.id, { isActive: false }, 200, 'PATCH');
+  await call(replayPath, {}, 404);
+  await call(endpoints + '/' + endpoint.id, { isActive: true }, 200, 'PATCH');
+  expect((await call(replayPath, {})).delivery.eventId).toBe(activation!.eventId);
+  expect(received).toHaveLength(2);
+  for (const { body, headers } of received) {
+    expect(headers.get('x-crm-delivery')).toEqual(activation!.eventId);
+    expect(JSON.parse(body)).toEqual(activation!.payloadJson);
+    expect(verifyWebhookSignature(signingSecret, headers.get('x-crm-timestamp')!, body, headers.get('x-crm-signature-256')!)).toBe(true);
+  }
   const schedule = recurring + '/' + scheduleId;
   await call(schedule, { nextRunDate: '2028-01-25' }, 404, 'PATCH');
   await call(schedule, undefined, 404, 'DELETE');
@@ -93,6 +147,15 @@ async function verify(db?: DbClient) {
   const history = await call(schedule + '/invoices');
   expect(history.invoices.map((i: { issueDate: string }) => i.issueDate).sort()).toEqual(['2028-01-31', '2028-02-29', '2028-03-31']);
   expect(history.totalBilledMinor).toBe(3 * 12455);
+  const termsSent = await deliveries();
+  expect(termsSent).toHaveLength(3);
+  expect(new Set(termsSent.map(d => d.eventId)).size).toBe(3);
+  expect(termsSent.filter(d => d.eventType === 'subscription.renewed').map(d => d.payloadJson.data)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ term: 2, effectiveDate: '2028-02-29', scheduleId }),
+      expect.objectContaining({ term: 3, effectiveDate: '2028-03-31', scheduleId }),
+    ]),
+  );
   const { contract } = await call(
     'contracts',
     { customerId, title: 'Signed agreement', bodyHtml: '<p>Terms</p>', startDate: '2028-04-01', endDate: '2028-05-01', status: 'sent' },
@@ -171,6 +234,21 @@ async function verify(db?: DbClient) {
   expect(canceled).toMatchObject({ effectiveDate: '2028-04-30', nextBillDate: null, adjustment: null });
   await review({ action: 'pause', timing: 'now' }, 409);
   expect((await call(changes)).changes).toHaveLength(6);
+  expect((await deliveries()).filter(d => d.eventType === 'subscription.canceled')).toHaveLength(0);
+  const revenue = async (from: string, to: string) => (await call('reports/revenue-mrr?from=' + from + '&to=' + to)).report;
+  expect((await revenue('2028-04-01', '2028-04-30')).subscriptionMovements).toEqual([
+    {
+      currency: 'NGN',
+      openingMinor: 12455,
+      newMinor: 0,
+      expansionMinor: 4001,
+      contractionMinor: 6456,
+      suspendedMinor: 10001,
+      resumedMinor: 10001,
+      churnMinor: 0,
+      closingMinor: 10000,
+    },
+  ]);
   expect(await accept(down)).toEqual(first);
   if (db) {
     const store = new DrizzleAuthStore(db);
@@ -218,6 +296,14 @@ async function verify(db?: DbClient) {
   expect(await scan('2028-04-30')).toHaveLength(0);
   expect((await call(schedule + '/invoices')).schedule).toMatchObject({ status: 'completed', subscriptionState: { canceledOn: '2028-04-30' } });
   expect(await accept(cancel)).toEqual(canceled);
+  date.mockReturnValue('2028-04-30');
+  expect((await deliveries()).filter(d => d.eventType === 'subscription.canceled').map(d => d.payloadJson.data)).toEqual([
+    expect.objectContaining({ scheduleId, effectiveDate: '2028-04-30' }),
+  ]);
+  const closed = await revenue('2028-04-30', '2028-04-30');
+  expect(closed.subscriptionMovements).toMatchObject([{ openingMinor: 10000, churnMinor: 10000, closingMinor: 0 }]);
+  expect(closed.totals.mrrMinor).toBe(0);
+  expect((await revenue('2028-03-01', '2028-03-31')).subscriptionMovements).toMatchObject([{ openingMinor: 12455, closingMinor: 12455, churnMinor: 0 }]);
   const renewPath = 'billing/subscriptions/' + converted.scheduleId + '/changes/';
   const renew = { action: 'renew', timing: 'now', renewal: 'once' };
   const renewal = await call(renewPath + 'preview', renew);
@@ -256,6 +342,52 @@ async function verify(db?: DbClient) {
   date.mockReturnValue('2028-07-15');
   expect((await commit({ action: 'cancel', timing: 'now' })).creditMinor).toBe(5001);
   expect(await scan('2028-07-30')).toHaveLength(0);
+  expect((await deliveries()).filter(d => d.eventType === 'subscription.canceled')).toHaveLength(2);
+  expect((await revenue('2028-07-01', '2028-07-15')).subscriptionMovements).toMatchObject([
+    { currency: 'NGN', openingMinor: 10001, churnMinor: 10001, closingMinor: 0 },
+  ]);
+
+  // Reuse the legacy schedule restored from the pre-subscription archive alongside
+  // a converted contract and an annual foreign-currency subscription.
+  await call(recurring + '/' + legacy.id, { status: 'active' }, 200, 'PATCH');
+  const signed = (await call('contracts', { customerId, title: 'Ongoing', bodyHtml: '<p>Service</p>', startDate: '2028-07-01', status: 'sent' }, 201)).contract;
+  await call('public/contract/' + signed.publicToken + '/sign', {
+    documentVersion: signed.pdfVersion,
+    signerName: 'Test User',
+    signerEmail: 'test@example.test',
+    signatureData: 'Test User',
+    agreedToTerms: true,
+  });
+  const foreign = (await call(plans, { ...terms, name: 'Annual', currency: 'USD', frequency: 'yearly', amountMinor: 12006 }, 201)).price;
+  const start = async (priceId: string, contractId?: string) => {
+    const terms = { priceId, customerId, startDate: '2028-07-01', contractId };
+    return call(activate, { ...terms, previewToken: (await call(preview, terms)).previewToken, confirmConversion: true }, 201);
+  };
+  const linked = await start(basic.id, signed.id);
+  await start(foreign.id);
+  const report = await revenue('2028-07-08', '2028-07-15');
+  expect(report.recurringByCurrency).toEqual([
+    { currency: 'NGN', subscriptionMinor: 6000, standaloneMinor: 42 },
+    { currency: 'USD', subscriptionMinor: 1001, standaloneMinor: 0 },
+  ]);
+  expect(report.recurringBreakdown.map((r: { id: string }) => r.id).filter((id: string) => id === linked.scheduleId)).toHaveLength(1);
+  expect(report.subscriptionMovements).toMatchObject([
+    { currency: 'NGN', newMinor: 6000, churnMinor: 10001, closingMinor: 6000 },
+    { currency: 'USD', newMinor: 1001, closingMinor: 1001 },
+  ]);
+  expect(report.totals).toMatchObject({ activeRecurringCount: 3, mrrMinor: 6042 + 1001 * 1600 });
+  expect((await call('dashboard/summary')).summary.finance.mrrMinor).toBe(report.totals.mrrMinor);
+  const noRate = (await call(plans, { ...terms, name: 'Unconverted', currency: 'CAD' }, 201)).price;
+  await start(noRate.id);
+  const partial = await revenue('2028-07-08', '2028-07-15');
+  expect(partial.unconvertedCurrencies).toEqual(['CAD']);
+  expect(partial.totals.mrrMinor).toBe(report.totals.mrrMinor);
+  expect(partial.recurringByCurrency).toContainEqual({ currency: 'CAD', subscriptionMinor: 12455, standaloneMinor: 0 });
+  expect((await call('dashboard/summary')).summary.finance.mrrMinor).toBe(report.totals.mrrMinor);
+  for (const format of ['csv', 'html']) {
+    const response = await request('reports/revenue-mrr/export.' + format + '?from=2028-07-08&to=2028-07-15');
+    expect(await response.text()).toMatch(/churn/i);
+  }
 }
 
 it('previews immutable subscription prices and activates one schedule per subscription', () => verify(), 30000);

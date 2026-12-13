@@ -3,6 +3,7 @@ import { Activity, Bot, Check, Copy, ExternalLink, Eye, KeyRound, Pencil, Plus, 
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import {
   PERMISSIONS,
+  SUBSCRIPTION_EVENT_PREFIX,
   WEBHOOK_EVENT_GROUPS,
   WEBHOOK_EVENT_TYPES,
   type ApiKeyDto,
@@ -175,6 +176,7 @@ export function DeveloperSettingsSection() {
       void qc.invalidateQueries({ queryKey: ['platform', 'webhook-deliveries'] });
       toast('Delivery retried');
     },
+    onError: () => toast('Unable to retry. Check the endpoint and selected events.'),
   });
 
   function copyText(text: string, label: string) {
@@ -478,6 +480,7 @@ export function DeveloperSettingsSection() {
                               <button
                                 key={ev}
                                 type="button"
+                                aria-pressed={active}
                                 onClick={() => toggleEvent(ev)}
                                 className={`badge ${active ? 'green' : ''}`}
                                 style={{ cursor: 'pointer', border: '1px solid var(--border)' }}
@@ -600,9 +603,14 @@ export function DeveloperSettingsSection() {
                           <button type="button" className="btn btn-secondary btn-sm" onClick={() => setInspectDelivery(d)}>
                             <Eye size={12} /> Payload
                           </button>
-                          {d.status !== 'succeeded' && (
-                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => retryDeliveryMut.mutate(d.id)}>
-                              <RefreshCw size={12} /> Retry
+                          {(d.eventId.startsWith(SUBSCRIPTION_EVENT_PREFIX) ? d.status !== 'pending' : d.status !== 'succeeded') && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              disabled={retryDeliveryMut.isPending}
+                              onClick={() => retryDeliveryMut.mutate(d.id)}
+                            >
+                              <RefreshCw size={12} /> {d.status === 'succeeded' ? 'Replay' : 'Retry'}
                             </button>
                           )}
                         </div>

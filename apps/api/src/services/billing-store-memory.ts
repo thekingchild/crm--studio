@@ -1,3 +1,4 @@
+import { activationEvent, renewalEvent, statusEvent, holdTransition, type SubscriptionEvent } from '@crm-studio/shared';
 import { renewalRecovery, renewalReminderDue, DEFAULT_NOTIFICATION_POLICY, type RenewalConsent } from '@crm-studio/shared';
 import type { RenewalAccount } from './subscriptions.js';
 import type { AcceptedSubscriptionChange } from '@crm-studio/shared';
@@ -99,6 +100,7 @@ function balanceEffect(account: string, before: number, after: number) {
 }
 type DocumentRecord = Scoped<InvoiceDto | CreditNoteDto>;
 export class MemoryBillingStore implements BillingStore {
+  publishSubscription?: (workspaceId: string, event?: SubscriptionEvent) => Promise<void>;
   ledger?: MemoryAccountingStore;
   private stagedEvents?: { event: AccountingEvent; channel?: string }[];
   private async capture(
@@ -989,11 +991,18 @@ export class MemoryBillingStore implements BillingStore {
     const schedule = subscriptionSchedule(input, preview, contract?.projectId);
     this.recurringList.unshift({ ...schedule, workspaceId, createdById: actorId });
     if (input.contractId) this.convertedContracts.set(source, schedule.id);
+    await this.publishSubscription?.(workspaceId, activationEvent(schedule));
     return { ...preview, scheduleId: schedule.id };
   }
 
   private readonly changes = new Map<string, AcceptedSubscriptionChange[]>();
   private readonly changing = new Map<string, Promise<AcceptedSubscriptionChange>>();
+
+  async subscriptionChangesForReport(workspaceId: string) {
+    return this.recurringList
+      .filter(row => row.workspaceId === workspaceId && row.subscriptionPriceId)
+      .flatMap(row => [...(this.changes.get(row.id) ?? [])].reverse());
+  }
 
   async subscriptionHistory(workspaceId: string, scheduleId: string) {
     if (!this.recurringList.some(r => r.workspaceId === workspaceId && r.id === scheduleId && r.subscriptionPriceId)) subscriptionMissing();
@@ -1037,8 +1046,12 @@ export class MemoryBillingStore implements BillingStore {
     this.changing.set(scheduleId, work);
     try {
       const accepted = await work;
+      const previous = row.status;
       Object.assign(row, patch, { ...(request.portalCustomerId ? {} : { editedById: request.actorId }), updatedAt: accepted.acceptedAt });
       this.changes.set(scheduleId, [accepted, ...history]);
+      const event = statusEvent(previous, row, accepted.effectiveDate);
+      if (event && (event.data.reason !== 'resume' || !this.recovery(row, accepted.effectiveDate)?.suspended))
+        await this.publishSubscription?.(row.workspaceId, event);
       return accepted;
     } finally {
       this.changing.delete(scheduleId);
@@ -1221,8 +1234,19 @@ export class MemoryBillingStore implements BillingStore {
     return { timeEntries: unbilledTime, expenses: unbilledExp };
   }
 
+  private async reconcileHolds(today: string, workspaceId?: string) {
+    for (const row of this.recurringList) {
+      if ((workspaceId && row.workspaceId !== workspaceId) || !row.subscriptionPriceId || this.recurringInFlight.has(row.id)) continue;
+      const change = holdTransition(row, this.recovery(row, today), today);
+      if (!change) continue;
+      row.subscriptionState = change.subscriptionState;
+      await this.publishSubscription?.(row.workspaceId, change.event);
+    }
+  }
+
   async runDueRecurringInvoices(workspaceId?: string, asOfDate?: string, includeAutoSend = true): Promise<{ generated: InvoiceDto[] }> {
     const today = asOfDate || todayIso();
+    await this.reconcileHolds(today, workspaceId);
     const generated: InvoiceDto[] = [];
 
     for (const rec of this.recurringList) {
@@ -1234,7 +1258,11 @@ export class MemoryBillingStore implements BillingStore {
       this.recurringInFlight.add(rec.id);
       try {
         const patch = dueSubscriptionChange(rec);
-        if (patch) Object.assign(rec, patch);
+        if (patch) {
+          const previous = rec.status;
+          Object.assign(rec, patch);
+          await this.publishSubscription?.(rec.workspaceId, statusEvent(previous, rec, rec.nextRunDate));
+        }
         if (rec.status !== 'active' || this.recovery(rec, today)?.suspended) continue;
         const issueDate = rec.nextRunDate;
         const dueDate = addDaysIso(issueDate, rec.dueDays);
@@ -1271,6 +1299,7 @@ export class MemoryBillingStore implements BillingStore {
         });
         if (!inv) continue;
 
+        const event = renewalEvent(rec, inv.id);
         rec.occurrencesGenerated += 1;
         rec.lastGeneratedInvoiceId = inv.id;
         rec.lastRunAt = new Date().toISOString();
@@ -1284,6 +1313,7 @@ export class MemoryBillingStore implements BillingStore {
         }
 
         generated.push(inv);
+        await this.publishSubscription?.(rec.workspaceId, event);
       } finally {
         this.recurringInFlight.delete(rec.id);
       }
@@ -1295,6 +1325,7 @@ export class MemoryBillingStore implements BillingStore {
   reminderPolicy = async (_ws: string) => DEFAULT_NOTIFICATION_POLICY;
   async checkOverdueInvoices(workspaceId?: string, asOfDate?: string): Promise<{ flagged: InvoiceDto[]; reminders: BillingReminderDto[] }> {
     const today = asOfDate || todayIso();
+    await this.reconcileHolds(today, workspaceId);
     const flagged: InvoiceDto[] = [];
     const createdReminders: BillingReminderDto[] = [];
 
