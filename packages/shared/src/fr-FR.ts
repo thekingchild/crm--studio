@@ -1,3 +1,5 @@
+import { assistantProviderFr } from './assistant-provider-fr.js';
+import { customerAssistantFr } from './customer-assistant-fr.js';
 import { dashboardFr } from './dashboard-fr.js';
 import { dashboardGoalsFr } from './dashboard-goals-fr.js';
 import { dashboardControlsFr } from './dashboard-controls-fr.js';
@@ -8,6 +10,39 @@ import { dashboardChartsFr } from './dashboard-charts-fr.js';
 
 export const french: Readonly<Record<string, string>> = {
   ...dashboardGoalsFr,
+  ...customerAssistantFr,
+  ...assistantProviderFr,
+  'Task assistant': 'Assistant de tâches',
+  'Staff can request a suggestion for a task they can view. The local mock uses status, priority and whether an assignee and due date are set.':
+    'Le personnel peut demander une suggestion pour une tâche accessible. Le simulateur local utilise son statut, sa priorité et la présence d’une attribution et d’une échéance.',
+  'No external service or fees. Suggestions are temporary and cannot change tasks.':
+    'Aucun service externe ni frais. Les suggestions sont temporaires et ne peuvent pas modifier les tâches.',
+  'Checking assistant settings…': 'Vérification des paramètres de l’assistant…',
+  '{used} of {limit} workspace reviews used today. Resets at midnight UTC.':
+    'Analyses utilisées aujourd’hui dans cet espace : {used} sur {limit}. Remise à zéro à minuit UTC.',
+  'Disable task assistant': 'Désactiver l’assistant de tâches',
+  'Enable task assistant': 'Activer l’assistant de tâches',
+  'Could not confirm assistant settings.': 'Impossible de confirmer les paramètres de l’assistant.',
+  'No one is assigned. Confirm who will take this task.': 'Cette tâche n’est pas attribuée. Confirmez qui s’en chargera.',
+  'There is no due date. Check the expected delivery date with the assignee.':
+    'Aucune échéance prévue. Vérifiez la date de livraison avec la personne responsable.',
+  'This task is in review. Check who needs to sign off.': 'Cette tâche est en cours de révision. Vérifiez qui doit la valider.',
+  'This task has high or urgent priority. Check for blockers before the due date.':
+    'Cette tâche est prioritaire ou urgente. Vérifiez les éventuels blocages avant l’échéance.',
+  'An assignee and due date are set. Check that the work still fits the schedule.':
+    'Une personne et une échéance sont définies. Vérifiez que le délai reste réaliste.',
+  'This task is marked done. Check that the deliverable was accepted.': 'Cette tâche est terminée. Vérifiez que le livrable a été accepté.',
+  'Daily review limit reached. Try again after midnight UTC.': 'Limite quotidienne atteinte. Réessayez après minuit UTC.',
+  'Task or access changed. Reopen the task before reviewing.': 'La tâche ou vos droits ont changé. Rouvrez la tâche avant de poursuivre.',
+  'Assistant unavailable. You can still work on the task.': 'Assistant indisponible. Vous pouvez continuer à travailler sur la tâche.',
+  'Local mock': 'Simulateur local',
+  'Reviewing…': 'Analyse en cours…',
+  'Suggest next step': 'Suggérer la prochaine étape',
+  'Reviewed. No task changes made.': 'Suggestion examinée. La tâche reste inchangée.',
+  'Check source · {key}': 'Vérifier la source · {key}',
+  'Review before making any changes yourself.': 'Vérifiez la suggestion avant toute modification manuelle.',
+  'Mark reviewed': 'Marquer comme examinée',
+  'Dismiss suggestion': 'Ignorer la suggestion',
   'Task alerts on this device': 'Alertes de tâches sur cet appareil',
   'Get a private alert when someone creates a task for you. Signing out turns alerts off.':
     'Recevez une alerte privée quand une personne vous attribue une nouvelle tâche. La déconnexion désactive les alertes.',

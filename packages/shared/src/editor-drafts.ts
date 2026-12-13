@@ -51,6 +51,9 @@ const block = z.discriminatedUnion('type', [
 // Also catch common pasted credentials before transmitting or persisting editor text.
 const credentials =
   /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\b(?:crm_live_|sk_live_|sk_test_)[\w-]{10,}|\bBearer\s+[\w.-]{12,}|\b(?:password|api[_ -]?key|client[_ -]?secret|access[_ -]?token|smtp[_ -]?pass(?:word)?)\s*[:=]\s*\S+/i;
+export function containsCredentials(value: string) {
+  return credentials.test(value);
+}
 export const editorDataSchema = z
   .discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('task'), version: z.literal(1), title: z.string().trim().min(1).max(200) }),
@@ -87,7 +90,7 @@ export const editorDataSchema = z
       when: input,
     }),
   ])
-  .refine(value => !credentials.test(JSON.stringify(value)), 'Remove credentials from the editor.');
+  .refine(value => !containsCredentials(JSON.stringify(value)), 'Remove credentials from the editor.');
 export type EditorData = z.infer<typeof editorDataSchema>;
 export interface EditorDraft {
   revision: string;

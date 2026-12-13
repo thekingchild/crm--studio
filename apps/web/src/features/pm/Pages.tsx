@@ -1,3 +1,4 @@
+import { AssistantSettings } from './TaskAssistant.js';
 import { SignInPanel } from '../auth/SignInPanel.js';
 import { RecordAccessPanel } from '../platform/RecordAccessPanel.js';
 import { ReminderList } from '../crm/Activities.js';
@@ -1199,6 +1200,7 @@ export function SettingsPage({
                   </div>
                 )}
               </form>
+              {session?.user.role.key === 'owner' && <AssistantSettings />}
             </>
           )}
 

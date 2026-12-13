@@ -322,3 +322,55 @@ The original **New task** workflow required the user to retype the title after a
 - The [public response](../../apps/api/src/services/site-branding.ts) contains only the configured title, uploaded image paths, sanitized introduction and plain excerpt. Tests checked escaping, stripped markup, rejection of invalid uploads, exclusion of bank details and recovery of both image files under fresh URLs from a portable backup.
 - A disposable local Nginx instance served the production web build with a synthetic metadata response. Invoice and knowledge base requests contained the preview in the initial HTML. The internal request contained no document path or query. Staff settings retained the ordinary application shell. External messaging services, live HTTPS, other browser engines and physical devices remain untested.
 - Workspace type checking, tests, lint, production build, formatting, diff checks and all six planner tests passed. The final Chrome run included installation and removal in an isolated profile.
+
+## AI01 · Task assistant
+
+AI01 had no prerequisites. Work started on a clean `main` at `3428ab8` on December 13, 2026 with Node 24.14 and pnpm 10.32.1. The initial regression check returned 404 for the missing assistant endpoint. See the [operating instructions](../OPERATIONS.md#task-assistant) for activation, limits, data retention and rollback.
+
+### AI01.1 · Provider and opt-in
+
+The owner enables the built-in [local mock](../../apps/api/src/services/assistant.ts) under **Settings → Workspace**. The mock selects a suggestion from fixed rules for one task. The mock is free. An owner can optionally [connect a model](../OPERATIONS.md#connect-a-model) that may charge for requests. Tests and reviews share 100 attempts per UTC day. The existing memory and PostgreSQL workspace settings updates serialize reservations. The owner sees the daily count and the security audit records the switch. No new migration or worker is required.
+
+### AI01.2 · Source and review
+
+The [staff routes](../../apps/api/src/routes/assistant.ts) accept a single task UUID. Both [PM stores](../../apps/api/src/services/pm-store.ts) scope the lookup by workspace, exclude archived tasks and apply project visibility. The provider receives only two enumerated values and two booleans. Free text, including instructions embedded in a title or description, cannot enter the context. Only a recognized suggestion code can return. The API rechecks access, opt-in and source facts before attaching its own citation. No idempotency response is saved.
+
+The [task drawer](../../apps/web/src/features/pm/TaskAssistant.tsx) provides **Suggest next step**, a source check and a choice to mark reviewed or dismiss. To compare with the manual path, open an unassigned task and inspect its assignee. Request a suggestion, verify the cited task and close the suggestion. The assignee and task history should be unchanged. An authorized person can still use the ordinary task form independently.
+
+### AI01.3 · Verification
+
+- Run `pnpm --filter @crm-studio/api exec vitest run src/assistant.test.ts`. Set `ASSISTANT_TEST_DATABASE_URL` to an empty, migrated, disposable PostgreSQL database to include the integration case. The [API suite](../../apps/api/src/assistant.test.ts) tests private sources, role changes, malformed inputs, hostile output, provider failure, manual edits, replay, stale results, concurrent limits, reset and portable restore.
+- After building and installing the existing QA dependencies, run `CHROME_CHANNEL=chrome node apps/api/qa/assistant.mjs`. The [Chrome check](../../apps/api/qa/assistant.mjs) uses a synthetic owner and an isolated in-memory API. It exercises keyboard review, a simulated outage and retry, usage, the French mobile layout and disabling.
+- All nine focused checks passed with PostgreSQL 16 enabled. Of three concurrent requests for the final slot, only one reached the mock. Revoking access or disabling the assistant during review withheld the result. Fresh and in-place portable restores cleared consent and usage in memory.
+- Headless Chrome passed the desktop keyboard flow in English and the 360-pixel dark layout in French. Both review and dismissal left the task unchanged. The owner saw the expected count and disabling removed the control on reopening. Workspace type checking, tests, lint, build, formatting and all six planner checks passed.
+- No hosted service, physical device or production installation was used. AI02–AI06 remain outside the selected batch.
+
+## AI02 · Customer and meeting history
+
+The planner selected AI02 on December 13, 2026 with AI01 complete. Work started on `main` at `3428ab8` with the AI01 changes in the working tree. The first draft request returned 404 before implementation. The [operations guide](../OPERATIONS.md#customer-summaries) covers opt-in, access, recovery and rollback.
+
+### AI02.1 · Customer history and meeting approval
+
+[Customer 360 → Timeline](../../apps/web/src/features/crm/CustomerAssistant.tsx) offers a summary only after separate owner opt-in. A completed meeting has an outcome but no persistent approval field. The reviewer explicitly selects eligible meetings for each draft. The [local implementation](../../apps/api/src/services/customer-assistant.ts) shares CRM02 activity filtering, limits the digest to direct customer activities and quotes only selected meeting outcomes. Open work is ordered by due date. Missing data is labelled. The summary ignores timeline pagination and filters. Separate CRM02 invoice and ticket links require the corresponding source permissions.
+
+### AI02.2 · Review and save
+
+The [API](../../apps/api/src/routes/customer-assistant.ts) issues a one-use confirmation for each preview. Under the existing workspace settings lock, the daily allowance and a hash of the token, reviewer, settings revision, selection and source-backed draft are recorded together. Confirmation recalculates the digest and removes its hash before creating a record. Discarding a draft or leaving the page saves nothing. No text or source identifiers are persisted in assistant settings. Unused hashes become invalid at the next UTC day and are dropped on the next update. Revoking the feature clears them immediately.
+
+The ordinary customer activity form still works with the assistant off. Saving a reviewed note creates a completed customer activity through the sales store. Project task creation shares the existing task creation and webhook path. Both PM stores check project membership, customer association and project status. A note uses the edited text. A task uses only the reviewed title. No database migration is needed.
+
+### AI02.3 · Verification
+
+- Run `pnpm --filter @crm-studio/api exec vitest run src/customer-assistant.test.ts` with `CUSTOMER_ASSISTANT_TEST_DATABASE_URL` pointing to an empty migrated PostgreSQL database for the additional persistence case. The [tests](../../apps/api/src/customer-assistant.test.ts) cover missing history, meeting approval, cross-customer source selection, credentials, role changes, private projects, replay and concurrent requests.
+- After building, run `CHROME_CHANNEL=chrome node apps/api/qa/assistant.mjs` with the QA dependencies installed. The [browser check](../../apps/api/qa/assistant.mjs) uses synthetic records and a local API.
+- All five focused checks passed with PostgreSQL 16 enabled. A customer reader saw no restricted invoice or lead sources. Two concurrent confirmations produced one completed note. An unrelated project and a private project without membership were rejected. The saved task contained only the approved title. Disabling summaries, changing source facts or losing access prevented confirmation.
+- Headless Chrome passed the English keyboard flow and the 360-pixel French dark layout. The check selected one meeting, omitted another, verified the exact activity link and opened the saved note at the correct record. Editing after review required a fresh check. The French task flow selected the linked project, created one task and opened the correct drawer. Disabling the task assistant also disabled summaries.
+- Workspace type checking, tests, lint and production build passed. No external model, production workspace or physical phone was used. AI03–AI06 remain unselected.
+
+### Optional Chat Completions provider
+
+The [owner form](../../apps/web/src/features/pm/AssistantProviderSettings.tsx) tests a synthetic task before saving a connection. The [connector](../../apps/api/src/services/assistant-provider.ts) limits task recommendations to choices consistent with the supplied facts. For AI02 it uses counts to recommend a follow-up. The dated digest, meeting excerpts, citations and confirmations remain local.
+
+The assistant tests inject a simulated transport. Check owner access, rejected URLs, encrypted storage, redacted status and errors, portable restore, failed replacement, disabling during a test, source privacy and confirmation after disconnect. The Chrome check uses synthetic credentials and verifies the connection survives a reload with an empty key field, works in both assistants and can be removed from the French mobile layout.
+
+All 17 assistant checks passed with disposable PostgreSQL 16 databases. Chrome verified the owner connection, both review paths and disconnect. A rejected replacement key cleared the French mobile form’s password field and left the active model unchanged. Workspace type checking, tests, lint, formatting, production build and all six planner tests passed. No live provider credentials or external model calls were used.

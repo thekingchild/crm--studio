@@ -43,8 +43,17 @@ import type {
 import type { ReviewAction, ReviewContact, ReviewVersion } from './project-reviews.js';
 
 type ReviewHead = Pick<ReviewVersion, 'projectId' | 'milestoneId' | 'customerId' | 'reviewerId' | 'reviewerHash' | 'status'>;
+interface TaskFacts {
+  key: string;
+  status: string;
+  priority: string;
+  assigned: boolean;
+  scheduled: boolean;
+}
+
 export interface PmStore {
-  canSeeProject(workspaceId: string, projectId: string, userId: string): Promise<boolean>;
+  visibleTaskFacts(workspaceId: string, taskId: string, userId: string): Promise<TaskFacts | null>;
+  canSeeProject(workspaceId: string, projectId: string, userId: string, activeCustomerId?: string): Promise<boolean>;
   reviewHeads(ws: string, projectIds: string[]): Promise<ReviewHead[]>;
   withProjectReviews<T>(
     ws: string,
@@ -276,13 +285,35 @@ export class DrizzlePmStore implements PmStore {
       .where(and(eq(teams.workspaceId, workspaceId), eq(teams.id, teamId)));
     return rows.map(row => row.id);
   }
-  async canSeeProject(workspaceId: string, projectId: string, userId: string) {
+  async canSeeProject(workspaceId: string, projectId: string, userId: string, activeCustomerId?: string) {
     const [row] = await this.db
       .select({ private: projects.isPrivate, member: projectMembers.userId })
       .from(projects)
       .leftJoin(projectMembers, and(eq(projectMembers.projectId, projects.id), eq(projectMembers.userId, userId)))
-      .where(and(eq(projects.workspaceId, workspaceId), eq(projects.id, projectId)));
+      .where(
+        and(
+          eq(projects.workspaceId, workspaceId),
+          eq(projects.id, projectId),
+          activeCustomerId ? and(eq(projects.customerId, activeCustomerId), eq(projects.isArchived, false), sql`${projects.status} <> 'complete'`) : undefined,
+        ),
+      );
     return !!row && (!row.private || !!row.member);
+  }
+  async visibleTaskFacts(workspaceId: string, taskId: string, userId: string) {
+    const [row] = await this.db
+      .select({
+        projectId: tasks.projectId,
+        key: tasks.key,
+        status: tasks.status,
+        priority: tasks.priority,
+        assigned: sql<boolean>`${tasks.assigneeId} is not null`,
+        scheduled: sql<boolean>`${tasks.dueDate} is not null`,
+      })
+      .from(tasks)
+      .where(and(eq(tasks.workspaceId, workspaceId), eq(tasks.id, taskId), eq(tasks.isArchived, false)));
+    if (!row || !(await this.canSeeProject(workspaceId, row.projectId, userId))) return null;
+    const { projectId: _project, ...facts } = row;
+    return facts;
   }
   async getBootstrap(workspaceId: string, userId: string): Promise<WorkspaceBootstrapPayload> {
     const [[ws], memberRows, roleRows, teamRows, projectRows, milestoneRows, taskRows, subtaskRows, commentRows, fileRows, activityRows, notifRows] =
@@ -1180,8 +1211,19 @@ export class MemoryPmStore implements PmStore {
   async teamMemberIds(workspaceId: string, teamId: string) {
     return this.teamsList.find(t => t.workspaceId === workspaceId && t.id === teamId)?.memberIds ?? [];
   }
-  async canSeeProject(workspaceId: string, projectId: string, userId: string) {
-    return this.projectsList.some(p => p.workspaceId === workspaceId && p.id === projectId && (!p.isPrivate || p.memberIds.includes(userId)));
+  async canSeeProject(workspaceId: string, projectId: string, userId: string, activeCustomerId?: string) {
+    return this.projectsList.some(
+      p =>
+        p.workspaceId === workspaceId &&
+        p.id === projectId &&
+        (!activeCustomerId || (p.customerId === activeCustomerId && !p.isArchived && p.status !== 'complete')) &&
+        (!p.isPrivate || p.memberIds.includes(userId)),
+    );
+  }
+  async visibleTaskFacts(workspaceId: string, taskId: string, userId: string) {
+    const task = this.tasksList.find(t => t.workspaceId === workspaceId && t.id === taskId && !t.isArchived);
+    if (!task || !(await this.canSeeProject(workspaceId, task.projectId, userId))) return null;
+    return { key: task.key, status: task.status, priority: task.priority, assigned: !!task.assigneeId, scheduled: !!task.dueDate };
   }
   async getBootstrap(workspaceId: string, userId: string): Promise<WorkspaceBootstrapPayload> {
     const resolved = this.resolveAuthMeta ? await this.resolveAuthMeta(workspaceId) : null;

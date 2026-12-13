@@ -1,6 +1,11 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  customerDraftSchema,
+  confirmCustomerDraftSchema,
+  assistantConnectionSchema,
+  assistantSettingsSchema,
+  assistantReviewSchema,
   portalChangeSchema,
   confirmPortalChangeSchema,
   portalOffersSchema,
@@ -33,6 +38,24 @@ import {
 import type { Env } from '../config/env.js';
 
 export function buildOpenApiSpec(appUrl: string) {
+  const customerAssistantOperation = (summary: string, schema?: z.ZodType) => ({
+    tags: ['CRM'],
+    summary,
+    security: [{ sessionCookie: [] }],
+    description:
+      'Requires customer summaries enabled and a staff session with customers:read. Confirming an edited note requires customers:write. Tasks require projects:read, tasks:read and tasks:write for an active linked project. Each draft can be confirmed once before midnight UTC.',
+    parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+    ...(schema ? { requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(schema, { io: 'input' }) } } } } : {}),
+    responses: {
+      [schema === confirmCustomerDraftSchema ? '201' : '200']: { description: summary },
+      '400': { description: 'Invalid selection or missing confirmation' },
+      '403': { description: 'Unavailable or access denied' },
+      '404': { description: 'Record unavailable' },
+      '409': { description: 'Expired, changed or used draft' },
+      '429': { description: 'Workspace limit reached' },
+      '503': { description: 'Assistant unavailable' },
+    },
+  });
   const subscriptionOperation = (summary: string, schema?: z.ZodType) => ({
     summary,
     tags: ['Billing'],
@@ -344,6 +367,64 @@ export function buildOpenApiSpec(appUrl: string) {
           summary: 'Create project',
           parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }],
           responses: { '201': { description: 'Project created' } },
+        },
+      },
+      '/api/v1/assistant': {
+        get: {
+          tags: ['Projects & Tasks'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Read task assistant availability. Owners also see daily workspace usage.',
+          responses: { '200': { description: 'Assistant status' }, '403': { description: 'Staff task access required' } },
+        },
+        put: {
+          tags: ['Projects & Tasks'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Enable or disable the task assistant for the workspace',
+          requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(assistantSettingsSchema) } } },
+          responses: { '200': { description: 'Assistant status and daily usage' }, '403': { description: 'Owner session required' } },
+        },
+      },
+      '/api/v1/assistant/provider': {
+        put: {
+          tags: ['Projects & Tasks'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Test and connect a Chat Completions model or switch to the local mock',
+          description: 'Owner only. Connecting consumes one daily review. The key is write-only and must be supplied again when changing connections.',
+          requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(assistantConnectionSchema) } } },
+          responses: {
+            '200': { description: 'Assistant status without credentials' },
+            '400': { description: 'Invalid configuration' },
+            '403': { description: 'Owner session or assistant opt-in required' },
+            '409': { description: 'Settings changed' },
+            '429': { description: 'Daily review limit reached' },
+            '502': { description: 'Connection test failed' },
+          },
+        },
+      },
+      '/api/v1/assistant/customers/{id}': { get: customerAssistantOperation('List eligible meetings without their notes') },
+      '/api/v1/assistant/customers/{id}/draft': {
+        post: customerAssistantOperation('Prepare a dated customer summary with next actions, gaps and sources', customerDraftSchema),
+      },
+      '/api/v1/assistant/customers/{id}/confirm': {
+        post: customerAssistantOperation('Save the reviewed note or create a project task and return its link', confirmCustomerDraftSchema),
+      },
+      '/api/v1/assistant/review': {
+        post: {
+          tags: ['Projects & Tasks'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Request a read-only suggestion for one accessible task',
+          description:
+            'Requires tasks:read and workspace opt-in. Each provider attempt counts against the daily limit, including retries. Review suggestions manually.',
+          requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(assistantReviewSchema) } } },
+          responses: {
+            '200': { description: 'Suggestion code, cited task ID and key, and mandatory review flag' },
+            '400': { description: 'Invalid task selection' },
+            '403': { description: 'Assistant disabled or access denied' },
+            '404': { description: 'Task unavailable' },
+            '409': { description: 'Task changed' },
+            '429': { description: 'Review limit reached' },
+            '503': { description: 'Assistant unavailable' },
+          },
         },
       },
       '/api/v1/tasks': {

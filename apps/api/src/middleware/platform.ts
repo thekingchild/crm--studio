@@ -119,6 +119,8 @@ export function createRateLimitMiddleware(authService: AuthService, opts: RateLi
 
 const IDEMPOTENCY_EXCLUDED_PREFIXES = [
   '/api/v1/editor-drafts/',
+  // Always recheck task visibility and workspace consent. Never persist suggestions.
+  '/api/v1/assistant',
   '/api/v1/credential-rotations',
   '/api/v1/backups/s3',
   '/api/v1/privacy',

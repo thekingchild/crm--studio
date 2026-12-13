@@ -1,3 +1,4 @@
+import { CustomerAssistant } from './CustomerAssistant.js';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   salesActivityKinds,
@@ -254,6 +255,7 @@ export function CustomerTimeline({ customerId }: { customerId: string }) {
   return (
     <section className="sales panel">
       <h3>Customer timeline</h3>
+      <CustomerAssistant key={customerId} customerId={customerId} />
       <div className="sales-grid">
         <label>
           Event type

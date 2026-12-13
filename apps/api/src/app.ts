@@ -1,3 +1,7 @@
+import { AssistantConnector } from './services/assistant-provider.js';
+import { customerAssistantRoutes } from './routes/customer-assistant.js';
+import { assistantRoutes } from './routes/assistant.js';
+import type { AssistantProvider } from './services/assistant.js';
 import { previewHead, publicBranding } from './services/site-branding.js';
 import { pushRoutes } from './routes/task-push.js';
 import { taskPush } from './services/task-push.js';
@@ -155,6 +159,8 @@ export interface AppDependencies {
   webhookDispatcher?: WebhookDispatcher;
   webhookQueueDispatcher?: WebhookQueueDispatcher;
   webhookFetchImpl?: typeof fetch;
+  assistantRequest?: typeof import('./lib/ssrf.js').requestPublicUrl;
+  assistantProvider?: AssistantProvider;
   pushRequest?: typeof import('./lib/ssrf.js').requestPublicUrl;
   securityFetchImpl?: typeof fetch;
   googleCodeExchanger?: GoogleCodeExchangerFn;
@@ -668,6 +674,20 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/security-audit', securityAuditRoutes(authService, securityAudit));
   app.use('/api/v1/*', createRealtimeBroadcastMiddleware(authService, realtimeBus));
 
+  const salesDeps = {
+    auth: authService,
+    crm: crmStore,
+    pm: pmStore,
+    billing: billingStore,
+    payments: paymentService,
+    engagement: engagementStore,
+    notifications: notificationStore,
+    helpdesk: helpdeskStore,
+    sales,
+  };
+  const connector = new AssistantConnector(deps.env.ENCRYPTION_KEY, deps.assistantRequest);
+  app.route('/api/v1/assistant/customers', customerAssistantRoutes(salesDeps, webhookDispatcher, connector));
+  app.route('/api/v1/assistant', assistantRoutes(authService, pmStore, connector, deps.assistantProvider));
   app.route('/api/v1/auth/sign-in-policy', signInRoutes(authService, authStore, deps.env.AUDIT_SIGNING_KEY ?? deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/record-access', recordAccessRoutes(authService, pmStore, crmStore));
   // Native Streamable HTTP MCP Server (/mcp)
@@ -696,20 +716,7 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1', createPlatformRoutes(authService, platformStore, webhookDispatcher, deps.env));
   app.route('/api/v1', createMigrationRoutes(authService, migrationService, deps.migrationQueueDispatcher));
   app.route('/api/v1', createFileRoutes(authService, fileStore, storageService, deps.env));
-  app.route(
-    '/api/v1/sales',
-    createSalesRoutes({
-      auth: authService,
-      crm: crmStore,
-      pm: pmStore,
-      billing: billingStore,
-      payments: paymentService,
-      engagement: engagementStore,
-      notifications: notificationStore,
-      helpdesk: helpdeskStore,
-      sales,
-    }),
-  );
+  app.route('/api/v1/sales', createSalesRoutes(salesDeps));
   app.route('/api/v1', createSearchRoutes({ authService, pmStore, crmStore, billingStore, engagementStore, helpdeskStore }));
   app.route('/api/v1', createDataTransferRoutes(authService, crmStore, billingStore));
   app.route('/api/v1', createRealtimeRoutes(authService, realtimeBus));

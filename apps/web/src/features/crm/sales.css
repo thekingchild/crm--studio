@@ -157,3 +157,18 @@ button.sales-metric[aria-pressed='true'] {
   flex-shrink: 0;
   padding: 0 var(--gutter) 84px;
 }
+
+.customer-assistant .btn {
+  white-space: normal;
+  height: auto;
+  min-height: 30px;
+  max-width: 100%;
+  padding-block: 6px;
+}
+.customer-assistant .sales-check {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.customer-assistant .sales-check input {
+  flex-shrink: 0;
+}

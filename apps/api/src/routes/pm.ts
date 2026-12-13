@@ -28,6 +28,30 @@ function handlePmError(c: Context, err: unknown) {
   return c.json({ error: 'Internal server error', code: 'INTERNAL_ERROR' }, 500);
 }
 
+export async function createProjectTask(
+  pmStore: PmStore,
+  ws: string,
+  actorId: string,
+  body: z.infer<typeof createTaskSchema>,
+  webhookDispatcher?: WebhookDispatcher,
+  push?: TaskPush,
+) {
+  const task = await pmStore.createTask(ws, actorId, body);
+  if (!task) return null;
+  await webhookDispatcher?.emit(ws, 'task.created', {
+    taskId: task.id,
+    key: task.key,
+    title: task.title,
+    projectId: task.projectId,
+  });
+  if (task.assigneeId && task.assigneeId !== actorId) {
+    void push?.assigned(ws, task.projectId, task.assigneeId).catch(() => {
+      /* Delivery is best effort. */
+    });
+  }
+  return task;
+}
+
 export function createPmRoutes(authService: AuthService, pmStore: PmStore, webhookDispatcher?: WebhookDispatcher, push?: TaskPush) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
@@ -116,19 +140,8 @@ export function createPmRoutes(authService: AuthService, pmStore: PmStore, webho
     try {
       const { user, workspace } = c.get('auth');
       const body = createTaskSchema.parse(await c.req.json());
-      const task = await pmStore.createTask(workspace.id, user.id, body);
+      const task = await createProjectTask(pmStore, workspace.id, user.id, body, webhookDispatcher, push);
       if (!task) return c.json({ error: 'Project not found' }, 404);
-      await webhookDispatcher?.emit(workspace.id, 'task.created', {
-        taskId: task.id,
-        key: task.key,
-        title: task.title,
-        projectId: task.projectId,
-      });
-      if (task.assigneeId && task.assigneeId !== user.id) {
-        void push?.assigned(workspace.id, task.projectId, task.assigneeId).catch(() => {
-          /* Delivery is best effort. */
-        });
-      }
       return c.json({ task }, 201);
     } catch (err) {
       return handlePmError(c, err);

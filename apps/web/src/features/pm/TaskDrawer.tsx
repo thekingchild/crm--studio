@@ -1,3 +1,4 @@
+import { TaskAssistant } from './TaskAssistant.js';
 import { Archive, Check, Link, MessageSquare, Plus, Star, Trash2, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
@@ -158,7 +159,7 @@ export function TaskDrawer({ task, data, onClose }: TaskDrawerProps) {
             onBlur={saveTitle}
           />
 
-          <div className="grid2" style={{ gap: 10 }}>
+          <div id="task-fields" tabIndex={-1} className="grid2" style={{ gap: 10 }}>
             <div className="field">
               <label className="label">Status</label>
               <div className="row" style={{ gap: 6 }}>
@@ -271,6 +272,8 @@ export function TaskDrawer({ task, data, onClose }: TaskDrawerProps) {
               </p>
             )}
           </section>
+
+          {can('tasks:read') && !task.isArchived && <TaskAssistant key={task.id + task.updatedAt} taskId={task.id} />}
 
           <section className="col" aria-label="Task dependencies">
             <h3>Depends on</h3>

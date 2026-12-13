@@ -24,17 +24,26 @@ const docPermissions: Record<string, Permission> = {
   expense: 'expenses:read',
 };
 
+export async function customerActivities(deps: SalesDependencies, session: AuthSessionPayload, customerId: string) {
+  const rows = await deps.sales.list(session.workspace.id, { customerId });
+  return rows.filter(a => !a.leadId || can(session.user, 'leads:read'));
+}
+
 export async function customerTimeline(
   deps: SalesDependencies,
-  { user, workspace: { id: ws } }: AuthSessionPayload,
+  session: AuthSessionPayload,
   customerId: string,
   q: z.infer<typeof timelineQuery>,
 ): Promise<CustomerTimelinePage> {
+  const {
+    user,
+    workspace: { id: ws },
+  } = session;
   const allowed = (p: Permission) => can(user, p);
   const wants = (kind: CustomerTimelineEvent['kind']) => !q.kind || q.kind === kind;
   const filter = { customerId };
   const [activities, invoices, payments, proposals, contracts, tickets, logs, projects, members] = await Promise.all([
-    wants('activity') ? deps.sales.list(ws, filter) : [],
+    wants('activity') ? customerActivities(deps, session, customerId) : [],
     wants('invoice') && allowed('invoices:read') ? deps.billing.listInvoices(ws, filter) : [],
     wants('payment') && allowed('payments:read') ? deps.payments.listPayments(ws, filter) : [],
     wants('proposal') && allowed('proposals:read') ? deps.engagement.listProposals(ws, filter) : [],
@@ -61,7 +70,6 @@ export async function customerTimeline(
     events.set(id, { id, kind, at, title, detail, href, actorId });
   }
   for (const a of activities) {
-    if (a.leadId && !allowed('leads:read')) continue;
     const link = a.leadId ? '/leads?id=' + a.leadId : '/customers/' + customerId + '?tab=activities';
     add('activity', a.id, a.createdAt, a.title, a.kind + ' · ' + a.status, link, a.createdBy);
     if (a.completedAt) add('activity', a.id + ':completed', a.completedAt, 'Completed · ' + a.title, a.outcome, link, a.closedBy);
