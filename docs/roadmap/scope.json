@@ -1,9 +1,8 @@
 {
-  "include": ["REP02"],
+  "include": ["BAK05"],
   "defer": {
     "MSG03": "Deferred from Phase 4 at the user's request. Revisit when two-way WhatsApp is requested.",
     "AUT03": "Deferred from Phase 4 at the user's request. Revisit when a visual drag-and-drop workflow editor is requested.",
-    "BAK04": "Revisit if owners need to manage S3 credentials without deployment access.",
     "BAK06": "Select when a dedicated hosted test bucket is available.",
     "PAY01": "Select when an eligible sandbox refund can be exercised."
   },
@@ -12,6 +11,10 @@
     "FIN04": "phase-three-checks.md · Native response imports, published examples and offline checks passed. Run check-settlement.mjs on redacted Paystack and Flutterwave sandbox captures and verify dashboard net and fee fields separately."
   },
   "done": {
+    "BAK04": "phase-one-checks.md · Verified encrypted workspace connections, isolation, activation races, rotation, scheduled runs, retention, legacy archives and recovery.",
+    "BAK05": "phase-one-checks.md · Verified owner-only S3 setup, failed and stale drafts, keyboard and mobile activation, credential reuse and stored archive validation in Chrome.",
+    "REP04": "phase-five-checks.md · Verified personal layouts, role templates, per-widget dates, narrow screens, live access changes, deleted reports and PostgreSQL recovery.",
+    "REP03": "phase-five-checks.md · Verified scheduled exports, access changes, duplicate triggers, stale links, Chrome controls and PostgreSQL recovery with a restarted Redis worker and a test mailbox.",
     "REP02": "phase-five-checks.md · Verified custom collections, limits, source and export parity, revoked access, team sharing, Chrome downloads and PostgreSQL recovery of saved definitions.",
     "REP01": "phase-five-checks.md · Verified day-30 receivables and collection time, matched dates, partial refunds, credits, currencies, empty averages, exports and restricted access in API and Chrome checks.",
     "MSG01": "phase-four-checks.md · Verified team routing, contact review, private mentions, out-of-order receipts and concurrent assignment protection in API, Chrome and PostgreSQL checks.",

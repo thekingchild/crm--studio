@@ -53,3 +53,21 @@
 .custom-reports .perm-t td {
   padding: 12px;
 }
+
+.report-delivery {
+  padding: 14px 16px;
+}
+.report-delivery summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.report-delivery summary svg {
+  vertical-align: middle;
+  margin-inline: 4px;
+}
+.report-delivery summary span {
+  display: inline-block;
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  margin-left: 8px;
+}

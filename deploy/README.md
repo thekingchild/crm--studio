@@ -32,6 +32,10 @@ CRM Studio ships as a single-deployment Docker Compose stack where **only the `w
 2. Expose only the `web` service on port `80` with your custom domain and automatic SSL.
 3. Configure `APP_URL`, `POSTGRES_PASSWORD`, `SESSION_SECRET`, and `ENCRYPTION_KEY`, then deploy.
 
+## Workspace backups
+
+Owners can configure off-site backups under **Settings → Backup & Restore → Scheduler & Retention → Configure S3**. The API encrypts the key pair with `ENCRYPTION_KEY`. No backup bucket credentials are required in Compose. Keep the server key and a recovery copy of the bucket credentials separately. See the [off-site recovery instructions](../docs/OPERATIONS.md#store-portable-archives-off-site).
+
 ## Automated PostgreSQL Backups & Restore
 
 Enable the nightly backup sidecar container (runs daily at 03:00 UTC with 14-day retention):

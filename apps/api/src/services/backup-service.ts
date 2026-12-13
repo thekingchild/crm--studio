@@ -92,6 +92,7 @@ import {
   recurringInvoices,
   roles,
   savedViews,
+  reportSchedules,
   slaContracts,
   slaPolicies,
   subtasks,
@@ -125,6 +126,7 @@ import { APP_VERSION, MAX_PORTABLE_BACKUP_FILE_MIB, perfexImportLockKey } from '
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import type { AuthService } from './auth-service.js';
 import { WORKSPACE_INITIALIZATION_LOCK, type AuthStore } from './auth-store.js';
+import { BackupS3, restoreBackupS3, stripBackupS3, type BackupStorage } from './backup-s3.js';
 import type { StorageService } from './storage-service.js';
 import type { WebhookDispatcher } from './webhook-dispatcher.js';
 
@@ -228,6 +230,7 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'task_comments', table: taskComments, scope: 'workspace_id' },
   { name: 'task_dependencies', table: taskDependencies, scope: 'task_id' },
   { name: 'saved_views', table: savedViews, scope: 'workspace_id' },
+  { name: 'report_schedules', table: reportSchedules, scope: 'workspace_id' },
   { name: 'files', table: files, scope: 'workspace_id' },
   { name: 'leads', table: leads, scope: 'workspace_id' },
   { name: 'sales_activities', table: salesActivities, scope: 'workspace_id' },
@@ -382,6 +385,7 @@ function transformArchiveWorkspaceSettings(
 ): Record<string, unknown> {
   if (!settingsJson || typeof settingsJson !== 'object') return {};
   const clone = JSON.parse(JSON.stringify(settingsJson)) as Record<string, unknown>;
+  stripBackupS3(clone);
   const backupObj = clone.backup as Record<string, unknown> | undefined;
   if (backupObj && typeof backupObj === 'object') {
     if (backupObj.lastError) backupObj.lastError = safeFailure(String(backupObj.lastError));
@@ -569,6 +573,7 @@ type BackupRequest = {
 };
 
 export class BackupService {
+  readonly s3: BackupS3;
   private readonly memoryRuns: BackupRunDto[] = [];
   private memoryCatalogLock = Promise.resolve();
 
@@ -579,8 +584,10 @@ export class BackupService {
     private readonly storage: StorageService,
     private readonly encryptionKey: string,
     private readonly webhookDispatcher?: WebhookDispatcher,
-    private readonly backupStorage?: { local: StorageService; s3?: StorageService; prefix?: string; identity?: string },
-  ) {}
+    private readonly backupStorage?: BackupStorage,
+  ) {
+    this.s3 = new BackupS3(authStore, encryptionKey, backupStorage);
+  }
 
   private async withCatalogLock<T>(work: (tx?: BackupCatalogTx) => Promise<T>): Promise<T> {
     if (this.db) {
@@ -628,10 +635,10 @@ export class BackupService {
     };
   }
 
-  private toSettingsDto(stored: StoredBackupSettings): BackupSettingsDto {
+  private toSettingsDto(stored: StoredBackupSettings, settings: Record<string, unknown>): BackupSettingsDto {
     return {
       destination: stored.destination ?? 'default',
-      s3Available: Boolean(this.backupStorage?.s3),
+      s3Available: this.s3.available(settings),
       enabled: stored.enabled,
       frequency: stored.frequency,
       hourUtc: stored.hourUtc,
@@ -654,7 +661,7 @@ export class BackupService {
   async getSettings(workspaceId: string): Promise<BackupSettingsDto> {
     const ws = await this.authStore.getWorkspaceById(workspaceId);
     const stored = this.extractStoredSettings(ws?.settingsJson as Record<string, unknown> | undefined);
-    return this.toSettingsDto(stored);
+    return this.toSettingsDto(stored, ws?.settingsJson ?? {});
   }
 
   async updateSettings(
@@ -673,11 +680,10 @@ export class BackupService {
       migrationPassphrase?: string;
     },
   ): Promise<BackupSettingsDto> {
-    let resultStored = DEFAULT_BACKUP_SETTINGS;
-    await this.authService.updateWorkspaceSettings(workspaceId, current => {
+    const ws = await this.authService.updateWorkspaceSettings(workspaceId, current => {
       const prev = this.extractStoredSettings(current);
-      if ((input.destination ?? prev.destination) === 's3' && !this.backupStorage?.s3 && (prev.destination !== 's3' || input.enabled)) {
-        throw new Error('Configure the S3 backup destination in deployment settings first');
+      if ((input.destination ?? prev.destination) === 's3' && !this.s3.available(current) && (prev.destination !== 's3' || input.enabled)) {
+        throw new Error('Ask a workspace owner to configure and verify S3 in Backup & Restore first');
       }
       const nextPassphraseEnc =
         input.migrationPassphrase !== undefined
@@ -701,10 +707,10 @@ export class BackupService {
         migrationPassphraseEnc: nextPassphraseEnc,
         nextRunAt: computeNextBackupRunAt(input),
       };
-      resultStored = next;
       return { ...current, backup: next };
     });
-    return this.toSettingsDto(resultStored);
+    if (!ws) throw new Error('Workspace unavailable');
+    return this.toSettingsDto(this.extractStoredSettings(ws.settingsJson), ws.settingsJson);
   }
 
   async listRuns(workspaceId: string, db: Pick<DbClient, 'select'> | undefined = this.db): Promise<BackupRunDto[]> {
@@ -733,7 +739,7 @@ export class BackupService {
     return this.memoryRuns.filter(r => r.workspaceId === workspaceId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
-  private archiveObject(workspaceId: string, storageKey: string) {
+  private archiveObject(workspaceId: string, storageKey: string, settings: Record<string, unknown>) {
     const managedKey = `backups/${workspaceId}/`;
     const localPrefix = `targets/local/${managedKey}`;
     if (storageKey.startsWith(localPrefix)) {
@@ -742,45 +748,32 @@ export class BackupService {
       return { service, key: storageKey.slice('targets/local/'.length) };
     }
     if (storageKey.startsWith('targets/s3/')) {
-      const prefix = `targets/s3/${this.backupStorage?.identity ?? 'configured'}/`;
-      if (!this.backupStorage?.s3 || !storageKey.startsWith(prefix + managedKey)) {
-        throw new Error('Connect the original S3 backup destination to access this archive');
-      }
-      return { service: this.backupStorage.s3, key: `${this.backupStorage.prefix ?? 'crm-studio'}/${storageKey.slice(prefix.length)}` };
+      const id = storageKey.split('/')[2];
+      if (!id || !storageKey.startsWith(`targets/s3/${id}/` + managedKey)) throw new Error('Invalid S3 backup key');
+      const { service, prefix } = this.s3.resolve(settings, id);
+      return { service, key: prefix + '/' + storageKey.slice(`targets/s3/${id}/`.length) };
     }
     if (!storageKey.startsWith(managedKey)) throw new Error('Invalid workspace backup key');
     return { service: this.storage, key: storageKey };
   }
 
   async testS3(workspaceId: string) {
-    const { service, key } = this.archiveObject(
-      workspaceId,
-      `targets/s3/${this.backupStorage?.identity ?? 'configured'}/backups/${workspaceId}/.probe-${randomUUID()}`,
-    );
-    const probe = Buffer.from('CRM Studio backup connection test');
-    let removed = false;
-    await service.putObject(key, probe, 'application/octet-stream');
-    try {
-      const downloaded = await service.getObject(key);
-      if (!downloaded || !probe.equals(Buffer.from(downloaded))) throw new Error('Backup connection integrity test failed');
-    } finally {
-      removed = await service.deleteObject(key);
-    }
-    if (!removed) throw new Error('Backup destination could not delete its test object');
+    await this.s3.testActive(workspaceId);
   }
 
-  private catalogObject(run: BackupRunDto) {
+  private async catalogObject(run: BackupRunDto) {
     // Run ownership can move on restore. Only the server-written catalog preserves the object's original namespace.
     const namespace = /^(?:targets\/(?:local\/|s3\/[^/]+\/))?backups\/([a-f0-9-]{36})\/[^/]+$/i.exec(run.storageKey)?.[1];
     if (!namespace) throw new Error('Invalid backup catalog object key');
-    return this.archiveObject(namespace, run.storageKey);
+    const settings = run.storageKey.startsWith('targets/s3/') ? (await this.authStore.getWorkspaceById(run.workspaceId))?.settingsJson : {};
+    return this.archiveObject(namespace, run.storageKey, settings ?? {});
   }
 
   async getRunArchive(workspaceId: string, runId: string): Promise<{ run: BackupRunDto; bytes: Uint8Array } | null> {
     const runs = await this.listRuns(workspaceId);
     const run = runs.find(r => r.id === runId && r.status === 'completed');
     if (!run) return null;
-    const { service, key } = this.catalogObject(run);
+    const { service, key } = await this.catalogObject(run);
     const bytes = await service.getObject(key);
     if (!bytes) return null;
     const validation = this.validateArchive(bytes);
@@ -802,7 +795,7 @@ export class BackupService {
   private async removeMarkedRun(run: BackupRunDto): Promise<boolean> {
     let removed = false;
     try {
-      const { service, key } = this.catalogObject(run);
+      const { service, key } = await this.catalogObject(run);
       removed = await service.deleteObject(key);
     } catch {
       // The durable marker allows an idempotent retry even if provider completion was ambiguous.
@@ -837,7 +830,7 @@ export class BackupService {
       ) {
         throw new Error('Wait for pending backup deletions before deleting the last completed archive.');
       }
-      this.catalogObject(found);
+      await this.catalogObject(found);
       await this.markDeleting(tx, found);
       return found;
     });
@@ -928,7 +921,7 @@ export class BackupService {
     const relativeKey = `backups/${workspaceId}/${fileName}`;
     const storageKey =
       destination === 's3'
-        ? `targets/s3/${this.backupStorage?.identity ?? 'configured'}/${relativeKey}`
+        ? `targets/s3/${this.s3.identity(ws.settingsJson)}/${relativeKey}`
         : destination === 'local'
           ? `targets/local/${relativeKey}`
           : relativeKey;
@@ -976,6 +969,7 @@ export class BackupService {
               const encCols = ENCRYPTED_COLUMNS[descTable.name] ?? [];
               const processed = rows.map(rawRow => {
                 const row = serializeRow(rawRow);
+                if (descTable.name === 'report_schedules') Object.assign(row, { fileEnc: null, expiresAt: null, runId: null });
                 if (descTable.name === 'workspaces') {
                   row.settingsJson = transformArchiveWorkspaceSettings(
                     row.settingsJson as Record<string, unknown>,
@@ -1096,7 +1090,7 @@ export class BackupService {
       const compressed = gzipSync(jsonArchive);
       if (compressed.byteLength > MAX_BACKUP_COMPRESSED_BYTES) throw new Error('Backup exceeds the supported compressed restore limit (100 MB).');
       failure = backupFailures.storage;
-      const { service, key } = this.archiveObject(workspaceId, storageKey);
+      const { service, key } = this.archiveObject(workspaceId, storageKey, ws.settingsJson);
       await service.putObject(key, compressed, 'application/gzip');
       uploaded = { service, key };
       failure = backupFailures.verification;
@@ -1190,7 +1184,7 @@ export class BackupService {
 
     const verifies = async (run: BackupRunDto, requireFiles: boolean) => {
       try {
-        const { service, key } = this.catalogObject(run);
+        const { service, key } = await this.catalogObject(run);
         const bytes = await service.getObject(key);
         if (!bytes) return false;
         const archive = parseArchiveBytes(bytes);
@@ -1347,6 +1341,9 @@ export class BackupService {
 
     const reencryptRow = (tableName: string, rawRow: Record<string, unknown>): Record<string, unknown> => {
       const row = { ...rawRow };
+      if (tableName === 'report_schedules') {
+        Object.assign(row, { fileEnc: null, expiresAt: null, runId: null, nextAt: null, config: { ...(row.config as object), paused: true } });
+      }
       if (tableName === 'migration_jobs' && ['pending', 'running', 'analyzing'].includes(String(row.status))) {
         row.status = 'failed';
         row.errorMessage = 'Import was interrupted by backup restore. Check the source before starting another import.';
@@ -1429,6 +1426,7 @@ export class BackupService {
           await tx.execute(sql`select set_config('crm.accounting_skip_capture', 'on', true)`);
           const existingWorkspaces = await tx.select({ id: workspaces.id }).from(workspaces);
           const targetId = opts.targetWorkspaceId;
+          let destinationSettings: Record<string, unknown> | undefined;
           if (!targetId && existingWorkspaces.length) throw new Error('CRM Studio is already initialized. Use an owner session.');
           if (targetId && !existingWorkspaces.some(row => row.id === targetId)) throw new Error('Target workspace is no longer available.');
           if (existingWorkspaces.some(row => row.id === sourceId && row.id !== targetId)) throw new Error('The archive belongs to another existing workspace.');
@@ -1438,6 +1436,7 @@ export class BackupService {
             );
             if (!importLock?.acquired) throw new Error('Wait for the current Perfex import to finish before restoring.');
             const [target] = await tx.select({ settings: workspaces.settingsJson }).from(workspaces).where(eq(workspaces.id, targetId)).for('update');
+            destinationSettings = target?.settings;
             const { leaseUntil } = this.extractStoredSettings(target?.settings);
             if (leaseUntil && Date.parse(leaseUntil) > Date.now()) throw new Error('Wait for the current backup to finish before restoring.');
           }
@@ -1455,6 +1454,7 @@ export class BackupService {
             }
             const rowsToInsert = rawRows.map(r => {
               const row = reviveDatesForDrizzleRow(reencryptRow(descTable.name, r));
+              if (descTable.name === 'workspaces') row.settingsJson = restoreBackupS3(row.settingsJson as Record<string, unknown>, destinationSettings);
               if (descTable.name === 'recurring_invoices') row.lastGeneratedInvoiceId = null;
               return row;
             });
@@ -1504,7 +1504,7 @@ export class BackupService {
           await this.authStore.updateWorkspaceSettings(targetWs.id, current => {
             const { leaseUntil } = this.extractStoredSettings(current);
             if (leaseUntil && Date.parse(leaseUntil) > Date.now()) throw new Error('Wait for the current backup to finish before restoring.');
-            return wsData.settingsJson as Record<string, unknown>;
+            return restoreBackupS3(wsData.settingsJson as Record<string, unknown>, current);
           });
           resultWorkspaceId = targetWs.id;
           restoredCounts.workspaces = 1;

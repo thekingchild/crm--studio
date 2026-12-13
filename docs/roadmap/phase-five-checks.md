@@ -92,3 +92,74 @@ The [saved report stores](../../apps/api/src/services/saved-report-store.ts) use
 - [PostgreSQL recovery](../../apps/api/qa/recovery.mjs) checks concurrent edits, stale deletion, workspace isolation and the restored definition, owner and revision after portable and dump recovery.
 
 On December 12, 2026, workspace typechecking, tests, lint, formatting and build passed. The full Chrome journey and PostgreSQL 16 recovery drill passed, including both restore formats and a concurrent update. LibreOffice opened the generated XLSX with numeric amounts and the literal customer name `=2+2`. The PDF test uses a fixture renderer. Live Gotenberg output was not checked.
+
+## REP03 · Scheduled delivery
+
+Open **Reports → Custom reports**, select a report you own, then expand **Scheduled delivery** below the preview. Choose a daily, weekly or monthly schedule, local time, time zone, download format and recipients. Monthly schedules offer days 1–28 so every month has the chosen day. The default is Monday at 09:00 in the workspace time zone, Excel format and delivery to yourself.
+
+- Save one schedule per report. It runs the saved query with its fixed issue dates against current records. For example, a weekly schedule for March invoices continues to track March as more payments and refunds arrive. Save a new report revision and review its schedule to change dates.
+- A private report can go only to its owner. Share the report with a team to include its eligible staff. Choose up to 25 active recipients, including yourself if desired. The owner and each recipient need report, invoice and payment read access. The API rechecks the report revision, membership, active accounts and permissions during execution, before dispatch and at download. API keys cannot manage schedules or open links.
+- Each recipient receives a separate email. Sign in to the same workspace and open the link in that browser. It downloads the XLSX, CSV or PDF generated for the run. The link works only for that recipient and expires within 24 hours. A newer run, schedule change, pause, report edit or deletion invalidates it sooner. Editing the report suspends delivery until the owner saves its schedule again.
+- **Refresh delivery status** shows the next local time and the latest run for the current schedule. **Sent** means the provider accepted the message. **Skipped** covers lost access and workspace mail limits. **Failed** covers export and mail errors. Pending results older than 15 minutes show as **uncertain**. Check the provider before acting on an uncertain result. **Pause delivery** stops the saved schedule. **Resume delivery** schedules the next future occurrence.
+
+### API and worker
+
+Use a staff session with `GET /api/v1/reports/custom/saved/{id}/schedule?revision=...` for eligible recipients and the current schedule. Send `PUT` to the same path without the query string. Include the report revision, the schedule version (null on creation) and the [validated configuration](../../packages/shared/src/custom-reports.ts). For example, substitute IDs from the library and eligible recipient list in this request.
+
+```json
+{
+  "revision": "<report revision>",
+  "version": null,
+  "config": {
+    "cadence": "weekly",
+    "weekday": 1,
+    "time": "09:00",
+    "timezone": "Africa/Lagos",
+    "recipientIds": ["<staff ID>"],
+    "format": "xlsx",
+    "paused": false
+  }
+}
+```
+
+Sunday is weekday 0. Use `monthDay` for monthly delivery. A stale schedule version or ineligible recipient returns HTTP 409. Refresh and review before saving again.
+
+BullMQ runs `reports:tick` every minute on `crm-billing`. A signed API call checks up to 25 due schedules per workspace. The worker advances the due time atomically before generating a file. After downtime, one catch-up run replaces missed occurrences. A repeated local hour runs once. A skipped hour moves forward with the clock change. Worker retries cannot repeat a claimed run. An interruption can therefore leave a run incomplete.
+
+The latest file is encrypted using the deployment key. The next worker check after expiry clears the file. Only the signed-in recipient can retrieve it via the emailed download URL. Notification records keep the recipient address, generic subject, report ID and delivery metadata. The file, report name, message body, link and raw provider errors stay out of delivery logs. Queue jobs carry no report data.
+
+### Deployment and recovery
+
+Apply [migration 0046](../../packages/db/drizzle/0046_zippy_blackheart.sql). Deploy the updated web, API and worker together. Check the public `APP_URL`, internal API URL, matching encryption keys, Redis, email provider, workspace notification limits and Gotenberg for PDF. No schedule is created automatically.
+
+Portable archives preserve schedule settings and omit temporary files and link identities. Restores pause schedules. Older archives start without schedules. Database dumps preserve the state at backup time. Keep the worker stopped until you reconcile any sends since the dump and pause schedules that could repeat them. Retain the encryption key. For rollback, pause deliveries, let active jobs finish, stop the updated worker and remove only the `scheduled-reports` scheduler from the billing queue via BullMQ. Keep the additive table in place when reverting the app. Preserve the pre-upgrade archive and database dump.
+
+### REP03 checks
+
+- [API and mailbox tests](../../apps/api/src/report-delivery.test.ts) exercise duplicate triggers, time zone changes, revoked access, removal during rendering, expired and forwarded links, pause, competing saves and mail log redaction.
+- [Browser journey](../../apps/api/qa/browser.mjs) saves monthly delivery and checks the restored controls, pause and resume.
+- [PostgreSQL and Redis recovery](../../apps/api/qa/recovery.mjs) races claims and restores both archive formats. Run `WORKFLOW_QUEUE_QA=1 node apps/api/qa/recovery.mjs` after a production build to start a disposable Redis worker and verify two triggers produce one test mailbox entry after restart.
+
+On December 13, 2026, the local implementation on `main` (base `6bc922d`, Node 24.14.0) passed 16 focused report and platform tests, including the OpenAPI contract. Workspace typechecking, tests, lint, production build, formatting and the five planner tests passed. Chrome covered keyboard setup, a theme switch, the 390-pixel layout, reload, pause and resume. PostgreSQL 16 applied 47 migrations and restored both archive formats. The Redis 7 restart drill delivered one message for two report jobs. The mailbox and PDF renderer were test doubles. No live email, Gotenberg rendering or production migration was attempted. Eight optional finance database cases were skipped without `SUPPLEMENT_TEST_DATABASE_URL`.
+
+## REP04 · Dashboard layouts
+
+Open **Home → Customize**. Drag a handle, focus it and press Alt + ↑ or ↓, or use the move buttons. Choose one third, half, two thirds or full width. Cards stack in the same order on small screens. A layout can contain up to 20 distinct widgets. Use **Save layout** to create or update one of ten personal layouts, or change the name and choose **Save as new**. **Reset to role default** switches back without deleting the named layout. **Cancel** discards the preview.
+
+The dashboard dates apply to period measures by default. Current balances, alerts and workspace status remain current. Project health, tasks and receivables can filter by due date. Activity uses the event date. For a saved collections report, the initial window uses its saved invoice issue dates. A dashboard override affects that preview alone. Revenue charts group older amounts under **Earlier** for long date windows.
+
+Staff with `roles:manage` can use **Manage role templates** to publish the built-in widgets a role can access. A manager cannot publish for a more privileged role. The owner can manage all roles. Existing profile visibility switches still apply to the default. Personal layouts keep their own widget order, visibility, widths and dates when a template changes.
+
+### Access and storage
+
+- Staff sessions read and update `/api/v1/dashboard/layouts` with GET and PUT. Use the version returned by GET for every save, selection or deletion. HTTP 409 means the layout, name or available widgets need review. Role templates use PUT `/api/v1/dashboard/templates/{roleId}`. Send `{"widgets":null}` to clear a template.
+- Finance panels require the corresponding invoice, payment or expense permissions. A saved report requires report, invoice and payment read access plus ownership or current team membership. Layouts store references. The server filters the library and checks the current report revision again when rendering. Access changes and report deletion trigger a dashboard refresh through the event stream. The dashboard also checks its catalog on focus and every 30 seconds while active.
+- Personal layouts use `users.prefs_json.dashboardLayouts`. Defaults use `workspaces.settings_json.dashboardTemplates`. Both backup formats include these settings. Older backups without them use the existing profile choices. No new migration, queue or worker is required for REP04. Deploy the API before the web app. For rollback, keep a current backup and revert the web app before the API. Older profile editors can replace preferences, so retain the backup until rollout is complete.
+
+### REP04 checks
+
+- [API tests](../../apps/api/src/dashboard-layouts.test.ts) cover visibility, template changes, personal overrides, invalid inputs, conflicting saves, private and deleted reports, permission changes and date windows.
+- [Chrome journey](../../apps/api/qa/dashboard.mjs) runs against the built app with synthetic staff accounts. Run `CHROME_CHANNEL=chrome node apps/api/qa/dashboard.mjs` from the repository root.
+- [PostgreSQL recovery](../../apps/api/qa/recovery.mjs) checks competing saves, workspace isolation, profile updates, role templates and both restore paths.
+
+On December 13, 2026, the local implementation on `main` (base `6bc922d`, Node 24.14.0) passed 19 focused tests and the workspace typecheck, tests, lint and production build. Eight optional finance database cases were skipped without `SUPPLEMENT_TEST_DATABASE_URL`. Chrome verified drag and keyboard ordering, width changes, custom issue dates, reload, a theme switch, the 390-pixel layout and reset. Deleting a report and revoking finance access removed its figures while the page stayed open. Publishing a role template preserved the selected personal layout. PostgreSQL 16 passed the upgrade and both restore paths with 47 migrations. All data and accounts were synthetic.

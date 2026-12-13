@@ -20,6 +20,8 @@ export function createRealtimeBroadcastMiddleware(authService: AuthService, bus:
 
     const channel = inferRealtimeChannel(c.req.path);
     if (!channel) return;
+    // A workspace-wide refresh signal must not reveal private report IDs.
+    const path = channel === 'dashboard' ? '/api/v1/dashboard' : c.req.path;
 
     const token = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'), c.req.header('x-api-key'));
     if (!token) return;
@@ -30,9 +32,9 @@ export function createRealtimeBroadcastMiddleware(authService: AuthService, bus:
       bus.publish({
         workspaceId: apiKeyRes.session.workspace.id,
         channel,
-        action: `${method} ${c.req.path}`,
+        action: `${method} ${path}`,
         actorId: apiKeyRes.session.user.id,
-        path: c.req.path,
+        path,
       });
       return;
     }
@@ -43,9 +45,9 @@ export function createRealtimeBroadcastMiddleware(authService: AuthService, bus:
     bus.publish({
       workspaceId: session.workspace.id,
       channel,
-      action: `${method} ${c.req.path}`,
+      action: `${method} ${path}`,
       actorId: session.user.id,
-      path: c.req.path,
+      path,
     });
   });
 }

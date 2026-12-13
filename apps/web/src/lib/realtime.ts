@@ -5,7 +5,7 @@ import { queryKeys } from './queryKeys.js';
 export interface RealtimeUpdateEvent {
   id: string;
   workspaceId: string;
-  channel: 'pm' | 'crm' | 'billing' | 'payments' | 'engagement' | 'helpdesk' | 'notifications' | 'files';
+  channel: 'dashboard' | 'pm' | 'crm' | 'billing' | 'payments' | 'engagement' | 'helpdesk' | 'notifications' | 'files';
   action: string;
   actorId: string | null;
   path: string;
@@ -13,6 +13,7 @@ export interface RealtimeUpdateEvent {
 }
 
 const CHANNEL_QUERY_PREFIXES: Record<RealtimeUpdateEvent['channel'], ReadonlyArray<readonly string[]>> = {
+  dashboard: [queryKeys.reports.all],
   pm: [queryKeys.workspace.bootstrap, queryKeys.workspace.taskComments(), queryKeys.notifications.all],
   crm: [
     queryKeys.crm.customers,
@@ -53,6 +54,7 @@ export function useRealtimeSync(enabled: boolean): { connected: boolean; lastEve
       setConnected(true);
       // On reconnect after a drop, refresh active queries so missed events are reconciled
       if (hasConnectedOnce) {
+        void qc.resetQueries({ queryKey: ['dashboard'] });
         void qc.invalidateQueries({ queryKey: queryKeys.workspace.bootstrap });
         void qc.invalidateQueries({ queryKey: queryKeys.helpdesk.all });
         void qc.invalidateQueries({ queryKey: queryKeys.notifications.all });
@@ -64,6 +66,12 @@ export function useRealtimeSync(enabled: boolean): { connected: boolean; lastEve
       try {
         const evt = JSON.parse(String(e.data)) as RealtimeUpdateEvent;
         setLastEventAt(evt.timestamp);
+        if (evt.channel === 'dashboard' || /^\/api\/v1\/(members|teams)(?:\/|$)/.test(evt.path)) {
+          void qc.resetQueries({ queryKey: ['dashboard'] });
+          if (evt.channel === 'dashboard') void qc.invalidateQueries({ queryKey: queryKeys.workspace.bootstrap });
+        } else if (evt.channel !== 'notifications' && evt.channel !== 'files') {
+          void qc.invalidateQueries({ queryKey: ['dashboard', 'summary'] });
+        }
         const prefixes = CHANNEL_QUERY_PREFIXES[evt.channel] ?? [queryKeys.workspace.bootstrap];
         for (const key of prefixes) {
           void qc.invalidateQueries({ queryKey: key });

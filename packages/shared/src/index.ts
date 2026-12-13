@@ -32,3 +32,5 @@ export * from './fixed-assets.js';
 export * from './payment-mapping.js';
 export * from './conversations.js';
 export * from './custom-reports.js';
+export * from './dashboard-layouts.js';
+export * from './backup-s3.js';

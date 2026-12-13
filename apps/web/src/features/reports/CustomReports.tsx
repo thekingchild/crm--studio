@@ -1,3 +1,4 @@
+import { ReportDeliveryPanel } from './ReportDeliveryPanel.js';
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Download, Save } from 'lucide-react';
@@ -90,6 +91,7 @@ export function CustomReports() {
           />
         )}
       </section>
+      {active?.owned && <ReportDeliveryPanel key={active.revision} report={active} />}
     </div>
   );
 }

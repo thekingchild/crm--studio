@@ -664,7 +664,7 @@ export function UserProfilePage({
                   <h2 style={{ margin: 0 }}>Dashboard Widgets</h2>
                 </div>
                 <p className="muted" style={{ fontSize: 12.5, marginTop: 0, marginBottom: 12 }}>
-                  Choose which analytics panels appear on your landing dashboard (subject to your role permissions).
+                  Choose which panels to show in your role default. Customize named layouts separately on the dashboard.
                 </p>
                 <div className="grid2" style={{ gap: 10, maxWidth: 580 }}>
                   {(

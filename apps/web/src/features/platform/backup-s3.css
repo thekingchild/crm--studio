@@ -1,0 +1,57 @@
+.backup-s3 {
+  margin: auto;
+  width: min(540px, calc(100vw - 24px));
+  max-height: 92dvh;
+  overflow: auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  color: var(--text);
+  background: var(--surface);
+  border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.backup-s3::backdrop {
+  background: var(--overlay);
+}
+.backup-s3 .modal-b {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  gap: 12px;
+}
+.backup-s3 .field,
+.backup-s3 .input {
+  min-width: 0;
+  max-width: 100%;
+}
+.s3-summary {
+  display: grid;
+  gap: 4px;
+  background: var(--surface-2);
+  padding: 12px;
+  border-radius: 8px;
+}
+.s3-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+  gap: 12px;
+}
+.backup-s3 summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.backup-s3 .s3-result {
+  padding: 0 16px 14px;
+  line-height: 1.5;
+}
+.backup-s3 [role='alert'] {
+  color: var(--red);
+}
+.backup-s3 [role='status'] strong {
+  color: var(--green);
+}
+.backup-s3 .modal-f {
+  flex-wrap: wrap;
+}

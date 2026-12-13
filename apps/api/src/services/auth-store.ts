@@ -1,3 +1,4 @@
+import type { PersonalLayouts } from '@crm-studio/shared';
 import { randomUUID } from 'node:crypto';
 import {
   and,
@@ -32,6 +33,7 @@ export const WORKSPACE_INITIALIZATION_LOCK = 'crm_studio_workspace_initializatio
 export class WorkspaceAlreadyInitializedError extends Error {}
 
 export interface AuthStore {
+  saveDashboardLayouts(workspaceId: string, userId: string, expected: string | null, value: PersonalLayouts): Promise<boolean>;
   getFirstWorkspace(): Promise<Workspace | null>;
   getWorkspaceById(id: string): Promise<Workspace | null>;
   createWorkspace(input: {
@@ -252,6 +254,24 @@ export class DrizzleAuthStore implements AuthStore {
     return user;
   }
 
+  async saveDashboardLayouts(workspaceId: string, userId: string, expected: string | null, value: PersonalLayouts) {
+    const rows = await this.db
+      .update(users)
+      .set({
+        prefsJson: sql`jsonb_set(${users.prefsJson}, '{dashboardLayouts}', ${JSON.stringify(value)}::jsonb)`,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(users.workspaceId, workspaceId),
+          eq(users.id, userId),
+          sql`${users.prefsJson} #>> '{dashboardLayouts,version}' is not distinct from ${expected}::text`,
+        ),
+      )
+      .returning({ id: users.id });
+    return rows.length === 1;
+  }
+
   async updateUser(
     id: string,
     patch: Partial<
@@ -275,7 +295,7 @@ export class DrizzleAuthStore implements AuthStore {
   ) {
     const [user] = await this.db
       .update(users)
-      .set({ ...patch, updatedAt: new Date() })
+      .set({ ...patch, ...(patch.prefsJson ? { prefsJson: sql`${users.prefsJson} || ${JSON.stringify(patch.prefsJson)}::jsonb` } : {}), updatedAt: new Date() })
       .where(eq(users.id, id))
       .returning();
     return user ?? null;
@@ -504,6 +524,14 @@ export class MemoryAuthStore implements AuthStore {
     return user;
   }
 
+  async saveDashboardLayouts(workspaceId: string, userId: string, expected: string | null, value: PersonalLayouts) {
+    const user = this.usersList.find(u => u.id === userId && u.workspaceId === workspaceId);
+    if (!user || ((user.prefsJson.dashboardLayouts as PersonalLayouts | undefined)?.version ?? null) !== expected) return false;
+    user.prefsJson = { ...user.prefsJson, dashboardLayouts: structuredClone(value) };
+    user.updatedAt = new Date();
+    return true;
+  }
+
   async updateUser(
     id: string,
     patch: Partial<
@@ -527,7 +555,7 @@ export class MemoryAuthStore implements AuthStore {
   ) {
     const user = this.usersList.find(u => u.id === id);
     if (!user) return null;
-    Object.assign(user, patch, { updatedAt: new Date() });
+    Object.assign(user, patch, { ...(patch.prefsJson ? { prefsJson: { ...user.prefsJson, ...patch.prefsJson } } : {}), updatedAt: new Date() });
     return user;
   }
 

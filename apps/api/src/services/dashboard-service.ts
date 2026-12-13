@@ -47,7 +47,6 @@ interface ResolvedDashboardRange {
   from: string;
   to: string;
   isAllTime: boolean;
-  months: number;
 }
 
 function isValidCalendarDate(iso: string): boolean {
@@ -63,7 +62,7 @@ function diffDaysUtc(fromIso: string, toIso: string): number {
   return Math.max(0, Math.round((b - a) / 86_400_000));
 }
 
-function resolveRange(opts?: string | { range?: string; from?: string; to?: string }): ResolvedDashboardRange {
+export function resolveRange(opts?: string | { range?: string; from?: string; to?: string }): ResolvedDashboardRange {
   const rawRange = typeof opts === 'string' ? opts : opts?.range;
   const rawFrom = typeof opts === 'object' ? opts?.from?.trim() : undefined;
   const rawTo = typeof opts === 'object' ? opts?.to?.trim() : undefined;
@@ -78,28 +77,25 @@ function resolveRange(opts?: string | { range?: string; from?: string; to?: stri
     if (rawFrom > rawTo) {
       throw new DashboardError(400, 'INVALID_DATE_RANGE', 'Start date (from) must be on or before end date (to).');
     }
-    const spanDays = diffDaysUtc(rawFrom, rawTo) + 1;
-    const months = Math.min(24, Math.max(1, Math.ceil(spanDays / 30)));
     return {
       key: 'custom',
       label: `${rawFrom} → ${rawTo}`,
       from: rawFrom,
       to: rawTo,
       isAllTime: false,
-      months,
     };
   }
 
   if (rawRange === '7d') {
     const start = new Date(now.getTime() - 6 * 86_400_000);
-    return { key: '7d', label: 'Last 7 days', from: start.toISOString().slice(0, 10), to: today, isAllTime: false, months: 1 };
+    return { key: '7d', label: 'Last 7 days', from: start.toISOString().slice(0, 10), to: today, isAllTime: false };
   }
   if (rawRange === '30d') {
     const start = new Date(now.getTime() - 29 * 86_400_000);
-    return { key: '30d', label: 'Last 30 days', from: start.toISOString().slice(0, 10), to: today, isAllTime: false, months: 6 };
+    return { key: '30d', label: 'Last 30 days', from: start.toISOString().slice(0, 10), to: today, isAllTime: false };
   }
   if (rawRange === 'mtd') {
-    return { key: 'mtd', label: 'Month to date', from: `${today.slice(0, 7)}-01`, to: today, isAllTime: false, months: 6 };
+    return { key: 'mtd', label: 'Month to date', from: `${today.slice(0, 7)}-01`, to: today, isAllTime: false };
   }
   if (rawRange === 'ytd') {
     return {
@@ -108,19 +104,18 @@ function resolveRange(opts?: string | { range?: string; from?: string; to?: stri
       from: `${today.slice(0, 4)}-01-01`,
       to: today,
       isAllTime: false,
-      months: Math.max(6, now.getUTCMonth() + 1),
     };
   }
   if (rawRange === '12m') {
     const start = new Date(Date.UTC(now.getUTCFullYear() - 1, now.getUTCMonth() + 1, 1));
-    return { key: '12m', label: 'Last 12 months', from: start.toISOString().slice(0, 10), to: today, isAllTime: false, months: 12 };
+    return { key: '12m', label: 'Last 12 months', from: start.toISOString().slice(0, 10), to: today, isAllTime: false };
   }
   if (rawRange === 'all') {
-    return { key: 'all', label: 'All time', from: '1970-01-01', to: today, isAllTime: true, months: 12 };
+    return { key: 'all', label: 'All time', from: '1970-01-01', to: today, isAllTime: true };
   }
 
   const start = new Date(now.getTime() - 89 * 86_400_000);
-  return { key: '90d', label: 'Last 90 days', from: start.toISOString().slice(0, 10), to: today, isAllTime: false, months: 6 };
+  return { key: '90d', label: 'Last 90 days', from: start.toISOString().slice(0, 10), to: today, isAllTime: false };
 }
 
 function inRange(dateIso: string | null | undefined, range: { from: string; to: string; isAllTime?: boolean }): boolean {
@@ -165,7 +160,7 @@ export class DashboardService {
     const can = (p: Permission) => isOwner || hasPermission(perms, p);
     const canAny = (list: Permission[]) => isOwner || hasAnyPermission(perms, list);
 
-    const showFinance = canAny(['invoices:read', 'payments:read', 'expenses:read', 'reports:read']);
+    const showFinance = canAny(['invoices:read', 'payments:read', 'expenses:read']);
     const showCrm = canAny(['customers:read', 'leads:read']);
     const showEngagement = canAny(['proposals:read', 'estimates:read', 'contracts:read']);
     const showProjects = canAny(['projects:read', 'tasks:read']);
@@ -182,7 +177,7 @@ export class DashboardService {
     const [currencies, boot, customers] = await Promise.all([
       this.billingStore.listCurrencies(wsId).catch(() => []),
       this.pmStore.getBootstrap(wsId, auth.user.id),
-      wantFinance || wantCrm || wantEngagement || wantHelpdesk ? this.crmStore.listCustomers(wsId) : Promise.resolve([]),
+      can('customers:read') && (wantFinance || wantCrm || wantEngagement || wantHelpdesk) ? this.crmStore.listCustomers(wsId) : Promise.resolve([]),
     ]);
 
     const currency = (boot.workspace.defaultCurrency || auth.workspace.defaultCurrency || 'NGN').toUpperCase();
@@ -205,10 +200,12 @@ export class DashboardService {
 
     // Fetch permitted module slices in parallel
     const [finance, crm, engagement, projects, helpdesk, campaigns] = await Promise.all([
-      wantFinance ? this.buildFinanceSection(wsId, range, currency, toBaseMinor, custMap, todayStr, can, actionCenter) : Promise.resolve(undefined),
+      wantFinance
+        ? this.buildFinanceSection(wsId, range, currency, toBaseMinor, custMap, todayStr, can, actionCenter, onlySection === 'finance')
+        : Promise.resolve(undefined),
       wantCrm ? this.buildCrmSection(wsId, range, toBaseMinor, customers, can, actionCenter) : Promise.resolve(undefined),
       wantEngagement ? this.buildEngagementSection(wsId, range, currency, toBaseMinor, custMap, todayStr, can, actionCenter) : Promise.resolve(undefined),
-      wantProjects ? this.buildProjectsSection(wsId, auth.user.id, range, boot, todayStr, actionCenter) : Promise.resolve(undefined),
+      wantProjects ? this.buildProjectsSection(wsId, auth.user.id, range, boot, todayStr, actionCenter, can) : Promise.resolve(undefined),
       wantHelpdesk ? this.buildHelpdeskSection(wsId, range, custMap, actionCenter) : Promise.resolve(undefined),
       wantCampaigns ? this.buildCampaignsSection(wsId, range) : Promise.resolve(undefined),
     ]);
@@ -244,8 +241,7 @@ export class DashboardService {
     match: (dayIso: string) => boolean;
   }> {
     const spanDays = range.isAllTime ? 365 : diffDaysUtc(range.from, range.to) + 1;
-    // Daily buckets for 7d or custom <= 14 days
-    if (range.key === '7d' || (range.key === 'custom' && spanDays <= 14)) {
+    if (spanDays <= 14) {
       const [y, m, d] = range.from.split('-').map(Number);
       const out: Array<{ key: string; label: string; match: (dayIso: string) => boolean }> = [];
       for (let i = 0; i < spanDays; i++) {
@@ -257,13 +253,14 @@ export class DashboardService {
       return out;
     }
 
-    // Weekly buckets for custom 15..45 days
-    if (range.key === 'custom' && spanDays <= 45) {
+    if (spanDays <= 45 || range.key === '90d') {
+      // Keep six points for the 90-day preset, each covering exactly 15 days.
+      const days = range.key === '90d' ? 15 : 7;
       const [y, m, d] = range.from.split('-').map(Number);
       const out: Array<{ key: string; label: string; match: (dayIso: string) => boolean }> = [];
-      for (let i = 0; i < spanDays; i += 7) {
+      for (let i = 0; i < spanDays; i += days) {
         const startDt = new Date(Date.UTC(y!, m! - 1, d! + i));
-        const endDt = new Date(Date.UTC(y!, m! - 1, Math.min(d! + spanDays - 1, d! + i + 6)));
+        const endDt = new Date(Date.UTC(y!, m! - 1, Math.min(d! + spanDays - 1, d! + i + days - 1)));
         const startIso = startDt.toISOString().slice(0, 10);
         const endIso = endDt.toISOString().slice(0, 10);
         const lbl = `${MONTH_NAMES[startDt.getUTCMonth()]} ${startDt.getUTCDate()}`;
@@ -272,16 +269,24 @@ export class DashboardService {
       return out;
     }
 
-    // Monthly buckets anchored to `range.to` (preserving 6-month trend for 30d/90d/mtd and N months for ytd/12m/custom/all)
+    // Keep long histories bounded without silently dropping the earlier amounts.
+    const first = new Date(range.from);
+    const last = new Date(range.to);
+    const months = (last.getUTCFullYear() - first.getUTCFullYear()) * 12 + last.getUTCMonth() - first.getUTCMonth() + 1;
+    const count = range.isAllTime ? 12 : Math.min(months, 24);
     const [toY, toM] = range.to.split('-').map(Number);
     const out: Array<{ key: string; label: string; match: (dayIso: string) => boolean }> = [];
-    for (let offset = range.months - 1; offset >= 0; offset -= 1) {
+    if (months > count) {
+      const earliest = new Date(Date.UTC(toY!, toM! - count, 1)).toISOString().slice(0, 7);
+      out.push({ key: 'earlier', label: 'Earlier', match: dayIso => dayIso.slice(0, 7) < earliest });
+    }
+    for (let offset = count - 1; offset >= 0; offset--) {
       const dt = new Date(Date.UTC(toY!, toM! - 1 - offset, 1));
       const ym = dt.toISOString().slice(0, 7);
       const mm = dt.getUTCMonth();
       out.push({
         key: ym,
-        label: MONTH_NAMES[mm] ?? ym,
+        label: count > 12 ? ym : (MONTH_NAMES[mm] ?? ym),
         match: dayIso => dayIso.slice(0, 7) === ym,
       });
     }
@@ -297,10 +302,11 @@ export class DashboardService {
     todayStr: string,
     can: (p: Permission) => boolean,
     actionCenter: StaffDashboardActionItem[],
+    filterDueDates: boolean,
   ): Promise<StaffDashboardFinanceSection> {
-    const canInv = can('invoices:read') || can('reports:read');
-    const canPay = can('payments:read') || can('reports:read');
-    const canExp = can('expenses:read') || can('reports:read');
+    const canInv = can('invoices:read');
+    const canPay = can('payments:read');
+    const canExp = can('expenses:read');
 
     const [invoices, payments, expenses, recurring, taxRates] = await Promise.all([
       canInv ? this.billingStore.listInvoices(wsId) : Promise.resolve([]),
@@ -332,9 +338,9 @@ export class DashboardService {
       if (inv.status !== 'draft') {
         if (inRange(inv.issueDate, range)) {
           invoicedMinor += totalBase;
+          const b = buckets.find(bk => bk.match(inv.issueDate));
+          if (b) b.invoicedMinor += totalBase;
         }
-        const b = buckets.find(bk => bk.match(inv.issueDate));
-        if (b) b.invoicedMinor += totalBase;
       }
 
       if (inv.status !== 'draft' && inv.balanceDueMinor > 0) {
@@ -361,9 +367,9 @@ export class DashboardService {
       const net = Math.max(0, toBaseMinor(p.amountMinor - p.refundedMinor, p.currency));
       if (inRange(p.paymentDate, range)) {
         netCollectedMinor += net;
+        const b = buckets.find(bk => bk.match(p.paymentDate));
+        if (b) b.collectedMinor += net;
       }
-      const b = buckets.find(bk => bk.match(p.paymentDate));
-      if (b) b.collectedMinor += net;
     }
 
     let expensesMinor = 0;
@@ -371,9 +377,9 @@ export class DashboardService {
       const amt = toBaseMinor(exp.amountMinor, exp.currency);
       if (inRange(exp.expenseDate, range)) {
         expensesMinor += amt;
+        const b = buckets.find(bk => bk.match(exp.expenseDate));
+        if (b) b.expensesMinor += amt;
       }
-      const b = buckets.find(bk => bk.match(exp.expenseDate));
-      if (b) b.expensesMinor += amt;
     }
 
     const taxLookup = new Map(taxRates.map(t => [t.id, t]));
@@ -414,7 +420,7 @@ export class DashboardService {
     };
 
     const upcomingDueInvoices = invoices
-      .filter(i => i.status !== 'draft' && i.status !== 'void' && i.balanceDueMinor > 0)
+      .filter(i => i.status !== 'draft' && i.status !== 'void' && i.balanceDueMinor > 0 && (!filterDueDates || inRange(i.dueDate, range)))
       .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
       .slice(0, 5)
       .map(i => ({
@@ -691,13 +697,14 @@ export class DashboardService {
     boot: Awaited<ReturnType<PmStore['getBootstrap']>>,
     todayStr: string,
     actionCenter: StaffDashboardActionItem[],
+    can: (p: Permission) => boolean,
   ): Promise<StaffDashboardProjectsSection> {
-    const activeProjects = boot.projects.filter(p => !p.isArchived);
-    const activeTasks = boot.tasks.filter(t => !t.isArchived);
+    const activeProjects = can('projects:read') ? boot.projects.filter(p => !p.isArchived) : [];
+    const activeTasks = can('tasks:read') ? boot.tasks.filter(t => !t.isArchived) : [];
     const tasksInRange = activeTasks.filter(t => inRange(t.updatedAt || t.createdAt, range));
     const projectMap = new Map(activeProjects.map(p => [p.id, p]));
 
-    const timeEntries = await this.crmStore.listTimeEntries(wsId).catch(() => []);
+    const timeEntries = can('projects:read') ? await this.crmStore.listTimeEntries(wsId).catch(() => []) : [];
     const billableMinutes = timeEntries.filter(te => te.isBillable && inRange(te.startedAt, range)).reduce((sum, te) => sum + te.durationMinutes, 0);
 
     const openTasks = activeTasks.filter(t => t.status !== 'done');
@@ -845,7 +852,7 @@ export class DashboardService {
     }
 
     const recentSource = open.filter(t => inRange(t.updatedAt, range));
-    const recentList = (recentSource.length > 0 ? recentSource : open).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5);
+    const recentList = recentSource.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5);
 
     return {
       openTickets: open.length,

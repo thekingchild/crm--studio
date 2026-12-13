@@ -7,7 +7,9 @@ export function BackupDestinationField({
   settings,
   value,
   onChange,
+  configure,
 }: {
+  configure?: () => void;
   settings: BackupSettingsDto;
   value: Destination;
   onChange: (destination: Destination) => void;
@@ -66,21 +68,13 @@ export function BackupDestinationField({
                 ? 'S3 is still saved. Backups will fail until you reconnect it or save another destination.'
                 : 'You can keep using deployment or local storage while S3 is unavailable.'}
             </div>
-            <details>
-              <summary style={{ cursor: 'pointer', color: 'var(--accent)' }}>How to set up S3 backups</summary>
-              <ol style={{ paddingLeft: 20, lineHeight: 1.6, marginBottom: 0 }}>
-                <li>
-                  In the API environment, set <code>BACKUP_S3_BUCKET</code> and <code>BACKUP_S3_REGION</code>. For a compatible provider, also set{' '}
-                  <code>BACKUP_S3_ENDPOINT</code>.
-                </li>
-                <li>
-                  Use the deployment’s AWS credentials or supply both <code>BACKUP_S3_ACCESS_KEY_ID</code> and <code>BACKUP_S3_SECRET_ACCESS_KEY</code>. Allow
-                  writes, reads and deletes in the backup prefix.
-                </li>
-                <li>Restart the API, refresh this page, test the destination and save your selection.</li>
-              </ol>
-            </details>
+            {!configure && <div className="muted">Ask a workspace owner to connect S3 here.</div>}
           </>
+        )}
+        {configure && (
+          <button type="button" className="btn btn-secondary btn-sm" style={{ alignSelf: 'flex-start' }} onClick={configure}>
+            Configure S3
+          </button>
         )}
       </div>
     </div>

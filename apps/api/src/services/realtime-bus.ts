@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { parseQueueRedisUrl, REALTIME_REDIS_CHANNEL_PREFIX } from '@crm-studio/shared';
 import { Redis } from 'ioredis';
 
-export type RealtimeChannel = 'pm' | 'crm' | 'billing' | 'payments' | 'engagement' | 'helpdesk' | 'notifications' | 'files';
+export type RealtimeChannel = 'dashboard' | 'pm' | 'crm' | 'billing' | 'payments' | 'engagement' | 'helpdesk' | 'notifications' | 'files';
 
 export interface RealtimeWorkspaceEvent {
   id: string;
@@ -160,6 +160,7 @@ export class RealtimeEventBus {
 }
 
 export function inferRealtimeChannel(apiPath: string): RealtimeChannel | null {
+  if (/^\/api\/v1\/(roles|dashboard\/templates|reports\/custom\/saved)(?:\/|$)/.test(apiPath)) return 'dashboard';
   if (apiPath.startsWith('/api/v1/notifications')) {
     return 'notifications';
   }

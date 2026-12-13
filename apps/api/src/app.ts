@@ -20,7 +20,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { Redis } from 'ioredis';
-import { checkDbHealth, createDb, type DbClient } from '@crm-studio/db';
+import { checkDbHealth, createDb, workspaces, type DbClient } from '@crm-studio/db';
 import { checkGotenbergHealth } from '@crm-studio/pdf-templates';
 import { boundedCheck, systemHealth } from './services/system-health.js';
 import { createRequireAuth, requirePermission } from './middleware/auth.js';
@@ -35,6 +35,7 @@ import { createBackupRoutes, createFreshInstallRestoreRoutes } from './routes/ba
 import { createBillingRoutes, createPublicBillingRoutes } from './routes/billing.js';
 import { createCampaignRoutes, createInternalCampaignRoutes, createPublicCampaignRoutes } from './routes/campaigns.js';
 import { createCrmRoutes, createPublicCrmRoutes } from './routes/crm.js';
+import { DashboardLayoutService } from './services/dashboard-layouts.js';
 import { createDashboardRoutes } from './routes/dashboard.js';
 import { createDataTransferRoutes } from './routes/data-transfer.js';
 import { createEngagementRoutes, createPublicEngagementRoutes } from './routes/engagement.js';
@@ -51,6 +52,9 @@ import { createPmRoutes } from './routes/pm.js';
 import { createPortalRoutes, createStaffPortalManagementRoutes } from './routes/portal.js';
 import { createRealtimeBroadcastMiddleware, createRealtimeRoutes } from './routes/realtime.js';
 import { MemorySavedReportStore, DrizzleSavedReportStore } from './services/saved-report-store.js';
+import { ReportDelivery } from './services/report-delivery.js';
+import { DrizzleReportScheduleStore, MemoryReportScheduleStore } from './services/report-schedule-store.js';
+import { internalReportRoutes } from './routes/custom-reports.js';
 import { createReportRoutes } from './routes/reports.js';
 import { createSearchRoutes } from './routes/search.js';
 import { createPublicAuthAccessRoutes, createSecurityAdminRoutes } from './routes/security-access.js';
@@ -512,6 +516,18 @@ export function createApp(deps: AppDependencies) {
   if (billingStore instanceof MemoryBillingStore && accountingStore instanceof MemoryAccountingStore) billingStore.ledger = accountingStore;
   const taxReviews = new TaxReviews(deps.db ? new DrizzleTaxReviewStore(deps.db) : new MemoryTaxReviewStore(), accountingService);
   const reportService = deps.reportService ?? new ReportService(billingStore, paymentService, crmStore, pmStore, engagementStore);
+  const savedReports = deps.db ? new DrizzleSavedReportStore(deps.db) : new MemorySavedReportStore();
+  const reportDelivery = new ReportDelivery(
+    deps.db ? new DrizzleReportScheduleStore(deps.db) : new MemoryReportScheduleStore(),
+    savedReports,
+    authStore,
+    pmStore,
+    reportService,
+    pdfService,
+    notificationService,
+    deps.env.ENCRYPTION_KEY,
+    deps.env.APP_URL,
+  );
   const realtimeBus = deps.realtimeBus ?? new RealtimeEventBus();
   const portalService =
     deps.portalService ?? new PortalService(engagementStore, crmStore, pmStore, billingStore, paymentService, helpdeskStore, notificationService);
@@ -659,6 +675,14 @@ export function createApp(deps: AppDependencies) {
     '/api/v1/auth',
     internalWorkflowRoutes(deps.db, automationService, deps.env.ENCRYPTION_KEY, ws => inbox.dispatchDue(ws, authService)),
   );
+  app.route(
+    '/api/v1/auth',
+    internalReportRoutes(reportDelivery, deps.env.ENCRYPTION_KEY, async () => {
+      if (deps.db) return (await deps.db.select({ id: workspaces.id }).from(workspaces)).map(ws => ws.id);
+      const ws = await authStore.getFirstWorkspace();
+      return ws ? [ws.id] : [];
+    }),
+  );
   app.route('/api/v1/auth', createInternalAccountingRoutes(deps.db, accountingService, deps.env.ENCRYPTION_KEY, crmStore));
   app.route('/api/v1/auth', createInternalLogRetentionRoutes(logRetentionService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/auth', createInternalCampaignRoutes(campaignService, deps.env.ENCRYPTION_KEY));
@@ -685,7 +709,7 @@ export function createApp(deps: AppDependencies) {
       ),
     );
   });
-  app.route('/api/v1', createBackupRoutes(authService, backupService));
+  app.route('/api/v1', createBackupRoutes(authService, backupService, platformStore));
   app.route('/api/v1', createLogManagementRoutes(authService, logRetentionService, platformStore));
   app.route('/api/v1', createSecurityAdminRoutes(authService, securityService, deps.env));
   app.route('/api/v1', createMemberRoutes(authService, notificationService, deps.env));
@@ -728,11 +752,8 @@ export function createApp(deps: AppDependencies) {
     deps.db ? new DrizzlePlanningStore(deps.db) : new MemoryPlanningStore(accountingStore, pmStore, billingStore, crmStore, paymentRepo),
   );
   app.route('/api/v1', createAccountingRoutes(authService, accountingService, platformStore, bankStatements, settlements, taxReviews, planning));
-  app.route(
-    '/api/v1',
-    createReportRoutes(authService, reportService, pdfService, deps.db ? new DrizzleSavedReportStore(deps.db) : new MemorySavedReportStore(), pmStore),
-  );
-  app.route('/api/v1', createDashboardRoutes(authService, dashboardService));
+  app.route('/api/v1', createReportRoutes(authService, reportService, pdfService, savedReports, pmStore, reportDelivery));
+  app.route('/api/v1', createDashboardRoutes(authService, dashboardService, new DashboardLayoutService(authStore, savedReports, pmStore)));
   app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env, platformStore));
 
   app.notFound(c => c.json({ error: 'Not found', path: c.req.path }, 404));

@@ -54,3 +54,42 @@ export function displayMeasure(metric: CollectionMeasure, value: number | null, 
   if (value === null) return 'N/A';
   return collectionMeasures[metric].unit === 'money' ? formatMoney(value, currency) : String(value);
 }
+
+export const reportScheduleSchema = z.strictObject({
+  cadence: z.enum(['daily', 'weekly', 'monthly']),
+  weekday: z.number().int().min(0).max(6).default(1),
+  monthDay: z.number().int().min(1).max(28).default(1),
+  time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  timezone: z
+    .string()
+    .max(80)
+    .regex(/^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)*$/)
+    .refine(timeZone => {
+      try {
+        new Intl.DateTimeFormat('en', { timeZone });
+        return true;
+      } catch {
+        return false;
+      }
+    }),
+  recipientIds: z
+    .array(z.uuid())
+    .min(1)
+    .max(25)
+    .refine(ids => new Set(ids).size === ids.length),
+  format: z.enum(['xlsx', 'csv', 'pdf']),
+  paused: z.boolean(),
+});
+export const scheduleReportRequestSchema = z.strictObject({ revision: z.uuid(), version: z.uuid().nullable(), config: reportScheduleSchema });
+export type ReportSchedule = z.infer<typeof reportScheduleSchema>;
+export type ReportDeliveryStatus = 'pending' | 'sent' | 'skipped' | 'failed' | 'uncertain';
+export interface ReportScheduleDetails {
+  recipients: { id: string; name: string }[];
+  schedule: {
+    config: ReportSchedule;
+    version: string;
+    outdated: boolean;
+    nextAt: string | null;
+    last: { at: string; statuses: Record<string, ReportDeliveryStatus> } | null;
+  } | null;
+}

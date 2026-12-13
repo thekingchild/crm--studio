@@ -623,6 +623,8 @@ export class NotificationService {
       inReplyTo?: string;
       replyToOverride?: string;
       inline?: boolean;
+      // A scheduled link is short-lived and must never enter the queue or the retry log.
+      authorizeTransientSend?: () => Promise<boolean>;
     },
   ): Promise<NotificationDeliveryLogDto> {
     const emailCfg = await this.getDecryptedEmailConfig(workspaceId);
@@ -644,6 +646,7 @@ export class NotificationService {
       preheader: input.text.slice(0, 140),
     });
     const privateAuthEmail = PRIVATE_AUTH_EMAIL_EVENTS.has(input.eventType);
+    const transient = input.authorizeTransientSend;
     const payload = {
       inReplyTo: input.inReplyTo,
       replyToOverride: input.replyToOverride,
@@ -664,18 +667,19 @@ export class NotificationService {
       documentId: input.documentId ?? null,
       recipient: input.to.trim(),
       subject: input.subject,
-      bodyPreview: privateAuthEmail ? '' : input.text.slice(0, 260),
+      bodyPreview: transient || privateAuthEmail ? '' : input.text.slice(0, 260),
       status: guard.blocked ? guard.status : 'queued',
       attachmentName: null,
-      publicUrl: privateAuthEmail ? null : (input.publicUrl ?? null),
-      payloadJson: privateAuthEmail ? { emailPayloadEnc: encryptSecret(JSON.stringify(payload), this.env.ENCRYPTION_KEY) } : payload,
+      publicUrl: transient || privateAuthEmail ? null : (input.publicUrl ?? null),
+      maxAttempts: transient ? 1 : undefined,
+      payloadJson: transient ? {} : privateAuthEmail ? { emailPayloadEnc: encryptSecret(JSON.stringify(payload), this.env.ENCRYPTION_KEY) } : payload,
       metadataJson: { eventType: input.eventType, transactional: true },
     });
 
     if (guard.blocked) {
       return (await this.store.updateDeliveryLog(workspaceId, created.dto.id, { status: guard.status, errorMessage: guard.reason }))?.dto ?? created.dto;
     }
-    if (this.deps.queueDispatcher && !input.inline) {
+    if (this.deps.queueDispatcher && !input.inline && !transient) {
       try {
         await this.deps.queueDispatcher.enqueue('email', 'email:send', {
           workspaceId,
@@ -687,7 +691,7 @@ export class NotificationService {
       }
     }
 
-    return this.executeEmailDelivery(workspaceId, created.dto.id, emailCfg);
+    return this.executeEmailDelivery(workspaceId, created.dto.id, emailCfg, false, transient ? { payload, authorize: transient } : undefined);
   }
 
   async previewTemplate(
@@ -1197,6 +1201,7 @@ export class NotificationService {
     logId: string,
     preloadedCfg?: (DecryptedEmailConfig & { authMailApproved?: boolean }) | null,
     retry = false,
+    transient?: { payload: Record<string, unknown>; authorize: () => Promise<boolean> },
   ): Promise<NotificationDeliveryLogDto> {
     const rec = await this.store.getDeliveryLog(workspaceId, logId);
     if (!rec || rec.dto.channel !== 'email') throw new NotificationError(404, 'LOG_NOT_FOUND', 'Email delivery log not found');
@@ -1248,7 +1253,8 @@ export class NotificationService {
     try {
       const transport = this.emailTransports.get(cfg.provider);
       const payloadData: Record<string, unknown> =
-        typeof rec.payload.emailPayloadEnc === 'string' ? JSON.parse(decryptSecret(rec.payload.emailPayloadEnc, this.env.ENCRYPTION_KEY)) : rec.payload;
+        transient?.payload ??
+        (typeof rec.payload.emailPayloadEnc === 'string' ? JSON.parse(decryptSecret(rec.payload.emailPayloadEnc, this.env.ENCRYPTION_KEY)) : rec.payload);
       const payload = payloadData as {
         to: string;
         cc?: string[];
@@ -1274,6 +1280,10 @@ export class NotificationService {
             ]
           : [];
 
+      if (transient && !(await transient.authorize())) {
+        const skipped = await this.store.updateDeliveryLog(workspaceId, logId, { status: 'skipped' }, sending);
+        return skipped?.dto ?? claimed.dto;
+      }
       delivery = await transport.send(
         { ...cfg, smtpRequireTls: isAuthEmail },
         {
@@ -1297,7 +1307,13 @@ export class NotificationService {
         logId,
         {
           status: 'failed',
-          errorMessage: isAuthEmail ? 'Authentication email delivery failed.' : err instanceof Error ? err.message : String(err),
+          errorMessage: transient
+            ? 'Scheduled report delivery failed.'
+            : isAuthEmail
+              ? 'Authentication email delivery failed.'
+              : err instanceof Error
+                ? err.message
+                : String(err),
           failedAt: new Date(),
         },
         sending,

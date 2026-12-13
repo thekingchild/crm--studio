@@ -1,3 +1,4 @@
+import type { ReportDelivery } from '../services/report-delivery.js';
 import { customReportRoutes } from './custom-reports.js';
 import type { SavedReportStore } from '../services/saved-report-store.js';
 import type { PmStore } from '../services/pm-store.js';
@@ -19,11 +20,12 @@ export function createReportRoutes(
   pdfService: PdfService,
   savedReports: SavedReportStore,
   pm: PmStore,
+  delivery: ReportDelivery,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
 
-  router.route('/reports/custom', customReportRoutes(reportService, savedReports, pm, pdfService));
+  router.route('/reports/custom', customReportRoutes(reportService, savedReports, pm, pdfService, delivery));
 
   const checkCollections = createMiddleware<{ Variables: AuthContextVariables }>(async (c, next) => {
     const type = c.req.param('type');

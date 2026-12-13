@@ -1,7 +1,9 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
-import { updateBackupSettingsSchema } from '@crm-studio/shared';
+import { BackupS3Error } from '../services/backup-s3.js';
+import type { PlatformStore } from '../services/platform-store.js';
+import { backupS3DraftSchema, backupS3ActivationSchema, updateBackupSettingsSchema } from '@crm-studio/shared';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import { BackupCreationError, BackupLeaseUnavailable, type BackupService } from '../services/backup-service.js';
@@ -54,13 +56,55 @@ async function extractArchiveFromRequest(c: Context): Promise<{ bytes: Uint8Arra
   throw new Error('Provide either a multipart "file" upload, "archiveBase64", or "archiveJson".');
 }
 
-export function createBackupRoutes(authService: AuthService, backupService: BackupService) {
+export function createBackupRoutes(authService: AuthService, backupService: BackupService, platform: PlatformStore) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
   const requireBackupPerm = requirePermission('backups:manage');
 
   router.use('/backups', requireAuth);
   router.use('/backups/*', requireAuth);
+
+  router.use('/backups/s3/*', async (c, next) => {
+    c.header('Cache-Control', 'no-store');
+    if (c.get('actorType') !== 'user' || c.get('auth').user.role.key !== 'owner')
+      return c.json({ error: 'Only the workspace owner can manage S3 connections.' }, 403);
+    await next();
+  });
+  router.get('/backups/s3', async c => c.json(await backupService.s3.status(c.get('auth').workspace.id)));
+  for (const action of ['test', 'activate'] as const) {
+    router.post('/backups/s3/' + action, async c => {
+      const { user, workspace } = c.get('auth');
+      const audit = async (success: boolean) =>
+        platform.recordAuditLog({
+          workspaceId: workspace.id,
+          actorId: user.id,
+          actorType: 'user',
+          entityType: 'backup_destination',
+          entityId: workspace.id,
+          verb: 'S3 ' + action,
+          metadataJson: { success },
+        });
+      try {
+        const body = await c.req.json().catch(() => null);
+        let result;
+        if (action === 'test') {
+          const parsed = z.strictObject({ draft: backupS3DraftSchema }).safeParse(body);
+          if (!parsed.success) throw new BackupS3Error('Check the bucket, region, prefix and credential pair.');
+          result = await backupService.s3.test(workspace.id, user.id, parsed.data.draft);
+        } else {
+          const parsed = backupS3ActivationSchema.safeParse(body);
+          if (!parsed.success) throw new BackupS3Error('Test the connection before activation.');
+          result = await backupService.s3.activate(workspace.id, user.id, parsed.data.draft, parsed.data.testId);
+        }
+        await audit(true);
+        return c.json(result);
+      } catch (err) {
+        await audit(false);
+        if (err instanceof BackupS3Error) return c.json({ error: err.message }, err.status);
+        return c.json({ error: 'S3 configuration unavailable. Reload the settings and try again.' }, 500);
+      }
+    });
+  }
 
   router.get('/backups/settings', requireBackupPerm, async c => {
     const { workspace } = c.get('auth');
@@ -150,7 +194,10 @@ export function createBackupRoutes(authService: AuthService, backupService: Back
     const runId = c.req.query('runId');
     if (!runId) return extractArchiveFromRequest(c);
     const { migrationPassphrase } = z.object({ migrationPassphrase: z.string().max(256).optional() }).parse(await c.req.json());
-    const archive = await backupService.getRunArchive(c.get('auth').workspace.id, z.string().uuid().parse(runId));
+    // Provider errors may contain access IDs or request details.
+    const archive = await backupService.getRunArchive(c.get('auth').workspace.id, z.string().uuid().parse(runId)).catch(() => {
+      throw new Error('Cannot read or verify the stored backup');
+    });
     if (!archive) throw new Error('Stored backup archive not found');
     return { bytes: archive.bytes, migrationPassphrase };
   }

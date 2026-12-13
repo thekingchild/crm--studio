@@ -12,6 +12,7 @@ import {
 } from '@crm-studio/shared';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
+import { BackupS3Dialog } from './BackupS3Dialog.js';
 import { BackupDestinationField } from './BackupDestination.js';
 import { useAuth } from '../auth/AuthContext.js';
 
@@ -36,6 +37,9 @@ export function BackupRestoreSection() {
 
   // Scheduler & retention state
   const [destination, setDestination] = useState<BackupDestination>('default');
+  const owner = session?.user.role.key === 'owner';
+  const [configure, setConfigure] = useState(false);
+  const [connectionVersion, setConnectionVersion] = useState(0);
   const [enabled, setEnabled] = useState(false);
   const [frequency, setFrequency] = useState<BackupFrequency>('daily');
   const [hourUtc, setHourUtc] = useState(2);
@@ -425,6 +429,18 @@ export function BackupRestoreSection() {
         </div>
       )}
 
+      {owner && configure && (
+        <BackupS3Dialog
+          close={() => setConfigure(false)}
+          saved={() => {
+            setConfigure(false);
+            setConnectionVersion(v => v + 1);
+            setDestination('s3');
+            void backupsQuery.refetch();
+            toast('S3 activated for manual and scheduled backups');
+          }}
+        />
+      )}
       {tab === 'schedule' && (
         <form onChange={() => setScheduleEdited(true)} onSubmit={handleSaveSchedule} className="panel" style={{ padding: 18 }}>
           <div className="col" style={{ gap: 14, maxWidth: 620 }}>
@@ -433,7 +449,13 @@ export function BackupRestoreSection() {
               Enable Automated Backup Scheduler
             </label>
 
-            <BackupDestinationField key={String(settings.s3Available)} settings={settings} value={destination} onChange={setDestination} />
+            <BackupDestinationField
+              key={String(settings.s3Available) + connectionVersion}
+              configure={owner ? () => setConfigure(true) : undefined}
+              settings={settings}
+              value={destination}
+              onChange={setDestination}
+            />
             <div className="grid2" style={{ gap: 12 }}>
               <div className="field">
                 <label className="label">Backup Frequency</label>

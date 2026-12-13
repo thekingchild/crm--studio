@@ -159,6 +159,7 @@ CRM Studio provides **two complementary backup & restore systems**. See [docs/OP
 - **UI**: **Settings → Backup & Restore** (requires `backups:manage`).
 - **API Endpoints**:
   - `GET /api/v1/backups` — list backup runs & schedule settings
+  - Owner-only **Scheduler & Retention → Configure S3** uses `GET /api/v1/backups/s3` and POST to `/test` and `/activate` under that path. This selects S3 for manual and scheduled runs without a restart. Preserve encrypted connection history on in-place restore. Exclude it from portable archives and reconnect on a fresh server.
   - `PUT /api/v1/backups/settings` — configure automated schedule (`daily` / `weekly` / `monthly`), retention count & days, include files, include encrypted secrets, default migration passphrase
   - `POST /api/v1/backups/run` — trigger on-demand full workspace archive (`.json.gz` with SHA-256 checksum header `X-Backup-Checksum`)
   - `GET /api/v1/backups/:id/download` — download verified archive

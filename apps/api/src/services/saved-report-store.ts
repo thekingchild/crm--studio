@@ -1,9 +1,11 @@
+import type { PmStore } from './pm-store.js';
+import type { AuthSessionPayload, ReportLibrary } from '@crm-studio/shared';
 import { randomUUID } from 'node:crypto';
 import { and, eq, isNull, savedViews, sql, type DbClient } from '@crm-studio/db';
 import { reportReferenceSchema, saveReportSchema, type ReportDefinition, type ReportReference, type SavedReport } from '@crm-studio/shared';
 
 const viewType = 'collections_report_v1';
-interface StoredReport extends ReportDefinition, ReportReference {
+export interface StoredReport extends ReportDefinition, ReportReference {
   ownerId: string;
   workspaceId: string;
 }
@@ -76,4 +78,15 @@ export class DrizzleSavedReportStore implements SavedReportStore {
       .returning({ id: savedViews.id });
     return rows.length === 1;
   }
+}
+
+export async function reportLibrary(store: SavedReportStore, pm: PmStore, auth: AuthSessionPayload, id?: string): Promise<ReportLibrary> {
+  const [teams, stored] = await Promise.all([pm.listTeamsForUser(auth.workspace.id, auth.user.id), store.list(auth.workspace.id, id)]);
+  const memberships = new Set(teams.filter(t => t.isMember).map(t => t.id));
+  const visible: SavedReport[] = [];
+  for (const { ownerId, workspaceId, ...row } of stored) {
+    const owned = ownerId === auth.user.id;
+    if (workspaceId === auth.workspace.id && (owned || (row.teamId && memberships.has(row.teamId)))) visible.push({ ...row, owned });
+  }
+  return { reports: visible.sort((a, b) => a.name.localeCompare(b.name)), teams: teams.map(({ id, name }) => ({ id, name })) };
 }

@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { Agent } from 'node:https';
+import { isIP } from 'node:net';
+import { assertSafeHost } from '../lib/ssrf.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
@@ -108,7 +111,23 @@ export class LocalStorageService implements StorageService {
   }
 }
 
+// Validate the actual connection address, including bucket-prefixed hostnames.
+// Never perform a second, unchecked DNS lookup after validation.
+const publicBackupAgent = new Agent({
+  keepAlive: true,
+  lookup(host, options, callback) {
+    void assertSafeHost(host).then(
+      address => {
+        const family = isIP(address);
+        callback(null, options.all ? [{ address, family }] : address, family);
+      },
+      () => callback(new Error('Backup host unavailable'), '', 0),
+    );
+  },
+});
+
 export interface S3StorageConfig {
+  publicOnly?: boolean;
   endpoint?: string;
   bucket: string;
   region: string;
@@ -147,6 +166,7 @@ export class S3StorageService implements StorageService {
               },
             }
           : {}),
+        ...(cfg.publicOnly ? { ignoreConfiguredEndpointUrls: true, requestHandler: { httpsAgent: publicBackupAgent } } : {}),
         maxAttempts: 3,
       });
   }
@@ -286,9 +306,16 @@ export function createStorageService(env: Env): StorageService {
   return new LocalStorageService(env.STORAGE_LOCAL_DIR);
 }
 
+export function backupTargetId(endpoint: string | undefined, bucket: string, prefix: string) {
+  return createHash('sha256')
+    .update(JSON.stringify([endpoint || 'aws', bucket, prefix]))
+    .digest('hex')
+    .slice(0, 24);
+}
+
 export function createBackupStorage(env: Env, defaultStorage: StorageService) {
   const local = defaultStorage.driver === 'local' ? defaultStorage : new LocalStorageService(env.STORAGE_LOCAL_DIR);
-  if (!env.BACKUP_S3_BUCKET) return { local };
+
   const endpoint = env.BACKUP_S3_ENDPOINT ? new URL(env.BACKUP_S3_ENDPOINT) : undefined;
   if (
     endpoint &&
@@ -301,11 +328,14 @@ export function createBackupStorage(env: Env, defaultStorage: StorageService) {
   ) {
     throw new Error('Invalid deployment backup S3 endpoint');
   }
+  const approvedEndpoint = endpoint?.origin;
+  if (!env.BACKUP_S3_BUCKET) return { local, approvedEndpoint };
   if (Boolean(env.BACKUP_S3_ACCESS_KEY_ID) !== Boolean(env.BACKUP_S3_SECRET_ACCESS_KEY)) {
     throw new Error('Backup S3 access key and secret must be configured together');
   }
   return {
     local,
+    approvedEndpoint,
     s3: new S3StorageService({
       bucket: env.BACKUP_S3_BUCKET,
       endpoint: endpoint?.origin,
@@ -317,9 +347,6 @@ export function createBackupStorage(env: Env, defaultStorage: StorageService) {
       operationTimeoutMs: 90_000,
     }),
     prefix: env.BACKUP_S3_PREFIX,
-    identity: createHash('sha256')
-      .update(JSON.stringify([endpoint?.origin ?? 'aws', env.BACKUP_S3_BUCKET, env.BACKUP_S3_PREFIX]))
-      .digest('hex')
-      .slice(0, 24),
+    identity: backupTargetId(endpoint?.origin, env.BACKUP_S3_BUCKET, env.BACKUP_S3_PREFIX),
   };
 }

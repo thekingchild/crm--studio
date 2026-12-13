@@ -1,5 +1,16 @@
 import { Hono } from 'hono';
-import { APP_DESCRIPTION, APP_NAME, PERMISSIONS, WEBHOOK_EVENT_TYPES } from '@crm-studio/shared';
+import { z } from 'zod';
+import {
+  APP_DESCRIPTION,
+  APP_NAME,
+  PERMISSIONS,
+  layoutCommandSchema,
+  backupS3DraftSchema,
+  backupS3ActivationSchema,
+  templateSchema,
+  scheduleReportRequestSchema,
+  WEBHOOK_EVENT_TYPES,
+} from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
 
 export function buildOpenApiSpec(appUrl: string) {
@@ -330,6 +341,71 @@ export function buildOpenApiSpec(appUrl: string) {
         get: { tags: ['Notifications & Helpdesk'], summary: 'List support tickets', responses: { '200': { description: 'Tickets' } } },
         post: { tags: ['Notifications & Helpdesk'], summary: 'Create support ticket', responses: { '201': { description: 'Ticket created' } } },
       },
+      '/api/v1/backups/s3': {
+        get: {
+          tags: ['Backups'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Read S3 destinations and verification status as the workspace owner',
+          responses: { '200': { description: 'Connection metadata without credentials' }, '403': { description: 'Owner session required' } },
+        },
+      },
+      '/api/v1/backups/s3/test': {
+        post: {
+          tags: ['Backups'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Test a workspace or deployment connection before activation',
+          requestBody: {
+            required: true,
+            content: { 'application/json': { schema: z.toJSONSchema(z.strictObject({ draft: backupS3DraftSchema }), { io: 'input' }) } },
+          },
+          responses: {
+            '200': { description: 'Single-use testId and verifiedAt for this exact draft, valid for ten minutes' },
+            '400': { description: 'Invalid draft' },
+            '403': { description: 'Owner session required' },
+            '409': { description: 'Stale draft' },
+            '502': { description: 'Object test failed' },
+          },
+        },
+      },
+      '/api/v1/backups/s3/activate': {
+        post: {
+          tags: ['Backups'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Activate the tested S3 draft for manual and scheduled archives',
+          requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(backupS3ActivationSchema, { io: 'input' }) } } },
+          responses: {
+            '200': { description: 'Updated connection metadata' },
+            '403': { description: 'Owner session required' },
+            '409': { description: 'Stale, changed or untested draft' },
+          },
+        },
+      },
+      '/api/v1/dashboard/layouts': {
+        get: {
+          tags: ['Reports'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Read your layouts, role default and permitted widgets and reports',
+          responses: { '200': { description: 'Dashboard layouts with current version' } },
+        },
+        put: {
+          tags: ['Reports'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Save, select or delete a personal layout',
+          description: 'Use the version from GET. Select a null ID to return to the role default. Save a null ID to create a layout.',
+          requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(layoutCommandSchema, { io: 'input' }) } } },
+          responses: { '200': { description: 'Updated' }, '400': { description: 'Invalid layout' }, '409': { description: 'Conflict or unavailable widget' } },
+        },
+      },
+      '/api/v1/dashboard/templates/{roleId}': {
+        parameters: [{ name: 'roleId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        put: {
+          tags: ['Reports'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Publish a role default using built-in widgets or clear it with null',
+          requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(templateSchema, { io: 'input' }) } } },
+          responses: { '200': { description: 'Updated' }, '400': { description: 'Invalid template' }, '403': { description: 'Role or widgets unavailable' } },
+        },
+      },
       '/api/v1/reports/custom/saved': {
         get: {
           tags: ['Reports'],
@@ -356,6 +432,45 @@ export function buildOpenApiSpec(appUrl: string) {
           responses: { '200': { description: 'Removed' } },
         },
       },
+      '/api/v1/reports/custom/saved/{id}/schedule': {
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        get: {
+          tags: ['Reports'],
+          security: [{ sessionCookie: [] }],
+          summary: 'List eligible recipients, delivery settings and latest status for a report you own',
+          parameters: [{ name: 'revision', in: 'query', required: true, schema: { type: 'string', format: 'uuid' } }],
+          responses: { '200': { description: 'Recipients and optional schedule' }, '404': { description: 'Unavailable or changed report' } },
+        },
+        put: {
+          tags: ['Reports'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Create, replace, pause or resume scheduled delivery',
+          description: 'Use a null version on creation, then the returned schedule version. Supply a local time, IANA time zone and eligible staff IDs.',
+          requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(scheduleReportRequestSchema, { io: 'input' }) } } },
+          responses: {
+            '200': { description: 'Updated schedule and recipients' },
+            '400': { description: 'Invalid schedule' },
+            '404': { description: 'Unavailable or changed report' },
+            '409': { description: 'Stale schedule or ineligible recipients' },
+          },
+        },
+      },
+      '/api/v1/reports/custom/saved/{id}/download': {
+        get: {
+          tags: ['Reports'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Download the latest scheduled export as its intended recipient',
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+            { name: 'link', in: 'query', required: true, schema: { type: 'string', pattern: '^[a-f0-9]{64}$' } },
+          ],
+          responses: {
+            '200': { description: 'CSV, XLSX or PDF attachment' },
+            '403': { description: 'Staff session and source permissions required' },
+            '404': { description: 'Expired or unavailable download' },
+          },
+        },
+      },
       '/api/v1/reports/custom/{action}': {
         get: {
           tags: ['Reports'],
@@ -374,6 +489,18 @@ export function buildOpenApiSpec(appUrl: string) {
               description: 'JSON containing query or saved id and revision',
               schema: { type: 'string', maxLength: 2048 },
             },
+            {
+              name: 'range',
+              in: 'query',
+              description: 'Override issue dates on a saved report preview',
+              schema: { type: 'string', enum: ['7d', '30d', '90d', 'mtd', 'ytd', '12m', 'all', 'custom'] },
+            },
+            ...['from', 'to'].map(name => ({
+              name,
+              in: 'query',
+              schema: { type: 'string', format: 'date' },
+              description: 'Required with custom preview dates',
+            })),
             ...['metric', 'group', 'page'].map(name => ({ name, in: 'query', schema: { type: 'string' }, description: 'Source ledger only' })),
           ],
           responses: {

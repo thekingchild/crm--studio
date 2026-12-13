@@ -1,22 +1,25 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import type { ReportDelivery } from '../services/report-delivery.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
   customReportSchema,
+  dashboardDateSchema,
   measureSchema,
   saveReportSchema,
   reportReferenceSchema,
-  toCsv,
+  scheduleReportRequestSchema,
   type AuthSessionPayload,
-  type ReportLibrary,
   type SavedReport,
 } from '@crm-studio/shared';
 import { requirePermission, type AuthContextVariables } from '../middleware/auth.js';
-import { customTable, ReportLimitError } from '../services/collections-report.js';
-import type { SavedReportStore } from '../services/saved-report-store.js';
+import { resolveRange } from '../services/dashboard-service.js';
+import { ReportLimitError } from '../services/collections-report.js';
+import { reportLibrary, type SavedReportStore } from '../services/saved-report-store.js';
 import type { PmStore } from '../services/pm-store.js';
 import type { ReportService } from '../services/report-service.js';
 import type { PdfService } from '../services/pdf-service.js';
-import { reportWorkbook } from '../services/report-workbook.js';
+import { exportCustomReport, exportTypes } from '../services/custom-report-export.js';
 
 const sourceSchema = z.union([z.strictObject({ query: customReportSchema }), reportReferenceSchema]);
 const updateSchema = saveReportSchema.extend({ revision: z.uuid() });
@@ -26,7 +29,7 @@ const selectionSchema = z.object({
   page: z.coerce.number().int().min(1).max(1000).default(1),
 });
 
-export function customReportRoutes(reports: ReportService, store: SavedReportStore, pm: PmStore, pdf: PdfService) {
+export function customReportRoutes(reports: ReportService, store: SavedReportStore, pm: PmStore, pdf: PdfService, delivery: ReportDelivery) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', requirePermission('reports:read'), requirePermission('invoices:read'), requirePermission('payments:read'), async (c, next) => {
     c.header('Cache-Control', 'no-store');
@@ -34,25 +37,14 @@ export function customReportRoutes(reports: ReportService, store: SavedReportSto
   });
 
   async function teamsFor({ workspace, user }: AuthSessionPayload) {
-    return (await pm.getBootstrap(workspace.id, user.id)).teams;
+    return pm.listTeamsForUser(workspace.id, user.id);
   }
-  async function library(auth: AuthSessionPayload, id?: string): Promise<ReportLibrary> {
-    const [teams, stored] = await Promise.all([teamsFor(auth), store.list(auth.workspace.id, id)]);
-    const memberships = new Set(teams.filter(t => t.memberIds.includes(auth.user.id)).map(t => t.id));
-    const visible: SavedReport[] = [];
-    for (const { ownerId, workspaceId, ...row } of stored) {
-      const owned = ownerId === auth.user.id;
-      if (workspaceId === auth.workspace.id && (owned || (row.teamId && memberships.has(row.teamId)))) visible.push({ ...row, owned });
-    }
-    return { reports: visible.sort((a, b) => a.name.localeCompare(b.name)), teams: teams.map(({ id, name }) => ({ id, name })) };
-  }
-
   // Personal definitions belong to staff identities. An API key does not inherit its creator's library.
   router.use('/saved/*', async (c, next) => {
     if (c.get('actorType') !== 'user') return c.json({ error: 'Staff session required' }, 403);
     await next();
   });
-  router.get('/saved', async c => c.json(await library(c.get('auth'))));
+  router.get('/saved', async c => c.json(await reportLibrary(store, pm, c.get('auth'))));
   router.post('/saved', async c => {
     const parsed = saveReportSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'Check the report name, filters and measures.' }, 400);
@@ -80,6 +72,36 @@ export function customReportRoutes(reports: ReportService, store: SavedReportSto
     return c.json({ ok: true });
   });
 
+  async function owned(auth: AuthSessionPayload, id: string, revision: string | undefined) {
+    if (!z.uuid().safeParse(id).success || !revision) return;
+    const [report] = await store.list(auth.workspace.id, id);
+    if (report?.ownerId === auth.user.id && report.revision === revision) return report;
+  }
+  router.get('/saved/:id/schedule', async c => {
+    const report = await owned(c.get('auth'), c.req.param('id'), c.req.query('revision'));
+    if (!report) return c.json({ error: 'Report unavailable or changed. Reload the library.' }, 404);
+    return c.json(await delivery.details(report));
+  });
+  router.put('/saved/:id/schedule', async c => {
+    const input = scheduleReportRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: 'Check the delivery time, time zone and recipients.' }, 400);
+    const { revision, version, config } = input.data;
+    const report = await owned(c.get('auth'), c.req.param('id'), revision);
+    if (!report) return c.json({ error: 'Report unavailable or changed. Reload the library.' }, 404);
+    if (!(await delivery.configure(report, config, version)))
+      return c.json({ error: 'Schedule or recipient access changed. Reload and check recipients.' }, 409);
+    return c.json(await delivery.details(report));
+  });
+  router.get('/saved/:id/download', async c => {
+    const { workspace, user } = c.get('auth');
+    const id = c.req.param('id');
+    const file = z.uuid().safeParse(id).success && (await delivery.download(workspace.id, id, user.id, c.req.query('link') ?? ''));
+    if (!file) return c.json({ error: 'Report unavailable or link expired.' }, 404);
+    c.header('Content-Type', exportTypes[file.format]);
+    c.header('Content-Disposition', `attachment; filename="collections_${id}.${file.format}"`);
+    return c.body(new Uint8Array(file.bytes));
+  });
+
   router.get('/:action', async c => {
     const action = c.req.param('action');
     if (!['preview', 'ledger', 'export.csv', 'export.xlsx', 'export.html', 'export.pdf'].includes(action))
@@ -100,10 +122,19 @@ export function customReportRoutes(reports: ReportService, store: SavedReportSto
     let definition: SavedReport | undefined;
     if ('id' in ref) {
       if (c.get('actorType') !== 'user') return c.json({ error: 'Staff session required' }, 403);
-      definition = (await library(auth, ref.id)).reports.find(row => row.revision === ref.revision);
+      definition = (await reportLibrary(store, pm, auth, ref.id)).reports.find(row => row.revision === ref.revision);
       if (!definition) return c.json({ error: 'Report unavailable or changed. Reload the library.' }, 404);
     }
-    const custom = 'query' in ref ? ref.query : definition!.query;
+    let custom = 'query' in ref ? ref.query : definition!.query;
+    if (action === 'preview' && definition && c.req.query('range')) {
+      const { source: _source, ...query } = c.req.query();
+      const dates = dashboardDateSchema.safeParse(query);
+      if (!dates.success || dates.data.range === 'global') return c.json({ error: 'Invalid widget dates' }, 400);
+      const { from, to } = resolveRange(dates.data);
+      const adjusted = customReportSchema.safeParse({ ...custom, range: { from, to } });
+      if (!adjusted.success) return c.json({ error: 'Invalid issue dates' }, 400);
+      custom = adjusted.data;
+    }
     try {
       if (action === 'ledger') {
         const selection = selectionSchema.safeParse(c.req.query());
@@ -123,42 +154,45 @@ export function customReportRoutes(reports: ReportService, store: SavedReportSto
       }
       const report = await reports.previewCustomReport(workspace.id, custom);
       if (action === 'preview') return c.json({ report });
-      const { columns, rows, coverage } = customTable(report, custom);
-      const base = `collections_${report.range.from}_${report.range.to}`;
-      if (action === 'export.csv') {
-        c.header('Content-Disposition', `attachment; filename="${base}.csv"`);
-        c.header('Content-Type', 'text/csv; charset=utf-8');
-        return c.body(toCsv([...columns, 'Observation'], rows.length ? rows.map(row => [...row, coverage]) : [[...columns.map(() => ''), coverage]]));
-      }
-      if (action === 'export.xlsx') {
-        c.header('Content-Disposition', `attachment; filename="${base}.xlsx"`);
-        c.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        return c.body(new Uint8Array(reportWorkbook(report, custom, columns, coverage)));
-      }
-      const input = {
-        workspaceName: workspace.name,
-        brandColor: workspace.brandColor,
-        generatedAt: new Date().toISOString(),
-        title: definition?.name ?? 'Custom collections report',
-        subtitle: `${report.range.from} to ${report.range.to} · ${coverage}`,
-        kpis: [],
-        columns,
-        rows,
-        footnote: 'Amounts use invoice currency, net of completed refunds. Average days includes only full payments through day 30.',
-      };
-      if (action === 'export.html') return c.html(pdf.renderReportHtml(input));
+      const format = action.slice('export.'.length) as keyof typeof exportTypes;
       try {
-        const { bytes, filename } = await pdf.renderReportPdf(input, base);
-        c.header('Content-Type', 'application/pdf');
-        c.header('Content-Disposition', `attachment; filename="${filename}"`);
+        const { filename, bytes } = await exportCustomReport(report, custom, format, workspace, pdf, definition?.name);
+        c.header('Content-Type', exportTypes[format]);
+        if (format !== 'html') c.header('Content-Disposition', `attachment; filename="${filename}"`);
         return c.body(new Uint8Array(bytes));
-      } catch {
-        return c.json({ error: 'PDF rendering engine unavailable' }, 503);
+      } catch (error) {
+        if (format === 'pdf') return c.json({ error: 'PDF rendering engine unavailable' }, 503);
+        throw error;
       }
     } catch (error) {
       if (error instanceof ReportLimitError) return c.json({ error: error.message }, 422);
       throw error;
     }
+  });
+  return router;
+}
+
+export function internalReportRoutes(delivery: ReportDelivery, key: string, workspaceIds: () => Promise<string[]>) {
+  const router = new Hono();
+  router.post('/internal/reports/tick', async c => {
+    const ts = c.req.header('x-crm-worker-ts') ?? '';
+    const sig = c.req.header('x-crm-worker-sig') ?? '';
+    if (
+      !key ||
+      !/^\d{13}$/.test(ts) ||
+      Math.abs(Date.now() - Number(ts)) > 60000 ||
+      !/^[a-f0-9]{64}$/.test(sig) ||
+      !timingSafeEqual(
+        createHmac('sha256', key)
+          .update('report-tick:' + ts)
+          .digest(),
+        Buffer.from(sig, 'hex'),
+      )
+    )
+      return c.json({ error: 'Invalid worker credentials' }, 401);
+    let processed = 0;
+    for (const id of await workspaceIds()) processed += await delivery.tick(id);
+    return c.json({ processed });
   });
   return router;
 }

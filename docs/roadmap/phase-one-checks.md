@@ -37,4 +37,18 @@ The recovery job prints the recovery point, elapsed time and migration count. It
 
 Deploy the API, worker and web builds together. There is no new database migration. The extra backup metadata uses optional fields in existing workspace settings. During rollback, drain active backup work and restore the previous matching builds. Retain the storage configuration, archives and encryption key. The heartbeat entry expires automatically.
 
-Hosted CI execution, a real off-site recovery drill and processor acceptance are separate from these local checks. Keep BAK04, BAK06 and PAY01 deferred until their recorded triggers. BAK05 requires BAK04. BAK03, OPS02–OPS04 and QA03 remain unselected.
+Hosted CI execution, a real off-site recovery drill and processor acceptance are separate from these local checks. BAK06 and PAY01 remain deferred until their recorded triggers. BAK03, OPS02–OPS04 and QA03 remain unselected.
+
+## BAK04 and BAK05 · Owner-managed S3 backups
+
+The [operator guide](../OPERATIONS.md#store-portable-archives-off-site) covers setup, credentials, switching destinations, retention and server recovery. An owner can configure S3 in the browser with no deployment bucket, credentials or restart. Other staff with `backups:manage` can still use the configured destination. API keys cannot read or modify the connection settings.
+
+The [connection service](../../apps/api/src/services/backup-s3.ts) uses the existing workspace settings transaction. Its encrypted credential pair stays server-side after activation. A test creates a random object under a separate probe folder and verifies write, download and removal. The single-use result binds the workspace, owner, configuration version and exact draft for ten minutes. Starting another probe invalidates the previous one. Audit entries record actor, operation and outcome. Connection history follows the receiving installation on in-place restore and stays out of portable archives. Backups on an unreachable target fail without switching to local storage.
+
+For rollback, pause schedules and wait for running backups to finish. Download and verify required archives first. Switch to a destination supported by the previous release and confirm it works. Keep the encryption key, original buckets and a current database dump. Older releases cannot resolve workspace S3 archive references. No new migration or queue is needed.
+
+- [API and memory checks](../../apps/api/src/backup-s3.test.ts) cover role and API key denial, isolation, redaction, stale probes, key rotation, switching, scheduled runs, retention and restore.
+- [Browser checks](../../apps/api/qa/browser.mjs) cover keyboard access, narrow screens, failed credentials, edits after testing, activation, reload, reuse of saved keys and archive validation.
+- [Recovery checks](../../apps/api/qa/recovery.mjs) race activations against PostgreSQL, keep legacy runs accessible and verify both restore formats using a signed loopback S3 fixture. Hosted recovery remains a separate BAK06 drill.
+
+The local run on December 13, 2026 used Node 24.14.0 on `main` (base `6bc922d`). All 12 focused tests passed. Workspace type checking, tests, lint, build, formatting, the five planner tests and Chrome journeys passed. Eight optional finance database tests were skipped without `SUPPLEMENT_TEST_DATABASE_URL`. The PostgreSQL 16 recovery drill applied 47 migrations, accepted one of two simultaneous activations, retained access to the deployment archive and recovered workspace S3 access after dump restore. The fresh portable restore required reconnection. The browser used synthetic keys at 390 pixels. The S3 fixture ran on loopback. No hosted bucket or production configuration was used.

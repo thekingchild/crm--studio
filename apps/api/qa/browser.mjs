@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
@@ -23,13 +24,35 @@ let operator;
 const automationService = new AutomationService(automationStore, {
   pmStore: new MemoryPmStore(async () => ({ workspace: operator.workspace, members: [operator.user] })),
 });
+// Isolated S3 fixture, without a deployment bucket or any deployment credentials.
+const objects = new Map();
+const bucket = createServer(async (req, res) => {
+  const path = new URL(req.url, 'http://localhost').pathname;
+  if (!path.startsWith('/demo-bucket/crm-studio/backups/') || !req.headers.authorization?.includes('Credential=demo-id/')) return res.writeHead(403).end();
+  if (req.method === 'PUT') {
+    const parts = [];
+    for await (const part of req) parts.push(part);
+    objects.set(path, Buffer.concat(parts));
+    return res.writeHead(200).end();
+  }
+  if (req.method === 'DELETE') {
+    objects.delete(path);
+    return res.writeHead(204).end();
+  }
+  const bytes = objects.get(path);
+  if (!bytes) return res.writeHead(404).end();
+  res.writeHead(200, { 'Content-Length': bytes.length }).end(bytes);
+});
+bucket.listen(0, '127.0.0.1');
+await once(bucket, 'listening');
+const endpoint = 'http://127.0.0.1:' + bucket.address().port;
 const api = createApp({
   notificationStore,
   automationStore,
   automationService,
   // All synthetic staff and portal journeys share one loopback address.
   rateLimitDefaultPerMin: 1200,
-  env: loadEnv({ NODE_ENV: 'test', STORAGE_LOCAL_DIR: dir, GOTENBERG_URL: 'http://127.0.0.1:1' }),
+  env: loadEnv({ NODE_ENV: 'test', BACKUP_S3_ENDPOINT: endpoint, BACKUP_S3_ALLOW_HTTP: 'true', STORAGE_LOCAL_DIR: dir, GOTENBERG_URL: 'http://127.0.0.1:1' }),
   pdfRenderer: async () => Buffer.from('%PDF-1.4\n%fixture'),
 });
 api.get('/assets/*', serveStatic({ root: 'apps/web/dist' }));
@@ -68,11 +91,47 @@ try {
   await destination.focus();
   await page.keyboard.press('Tab');
   await page.keyboard.press('Enter');
-  await page.getByText('BACKUP_S3_BUCKET', { exact: true }).waitFor();
-  assert.equal(await button('Test S3 destination').count(), 0);
+  step = 'configure S3 by keyboard and verify a failed draft, edits and activation on mobile';
+  const dialog = page.getByRole('dialog', { name: 'Configure S3 backups' });
+  await dialog.waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const field = name => dialog.getByLabel(name, { exact: true });
+  await field('Bucket name').fill('demo-bucket');
+  await field('Endpoint (optional)').fill(endpoint);
+  await dialog.getByRole('combobox', { name: 'Addressing mode' }).selectOption('path');
+  await field('Access key ID').fill('invalid');
+  await field('Secret access key').fill('synthetic');
+  await button('Test connection').click();
+  await dialog.getByText(/S3 test failed/).waitFor();
+  assert.equal(await button('Activate S3').count(), 0);
+  await field('Access key ID').fill('demo-id');
+  await button('Test connection').click();
+  await button('Activate S3').waitFor();
+  await field('Region').fill('auto');
+  assert.equal(await button('Activate S3').count(), 0);
+  await button('Test connection').click();
+  await button('Activate S3').waitFor();
+  assert.ok(await dialog.evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+  assert.equal(objects.size, 0);
+  await button('Activate S3').click();
+  await dialog.waitFor({ state: 'detached' });
+  await button('Test S3 destination').waitFor();
+  await page.reload();
+  await button('Scheduler & Retention').click();
+  assert.equal(await destination.inputValue(), 's3');
+  await button('Configure S3').click();
+  await dialog.getByText(/Last verified/).waitFor();
+  assert.equal(await field('Access key ID').inputValue(), '');
+  assert.equal(await field('Secret access key').inputValue(), '');
+  await button('Test connection').click();
+  await button('Activate S3').waitFor();
+  await button('Cancel').click();
+  await page.setViewportSize({ width: 1366, height: 900 });
+  step = 'owner S3 backup and validation';
   await button('Backups (0)').click();
   await button('Create Full Backup').click();
   await button('Backups (1)').waitFor();
+  assert.equal(objects.size, 1);
   await button('Restore / Migrate').click();
   await page.getByRole('combobox', { name: 'Existing backup' }).selectOption({ index: 1 });
   await button('1. Validate & Preview Archive').click();
@@ -1034,6 +1093,32 @@ try {
   await button('Close source ledger').click();
   const [workbook] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name: 'Export XLSX' }).click()]);
   assert.match(workbook.suggestedFilename(), /^collections_.*\.xlsx$/);
+  step = 'schedule a saved report and pause after reload';
+  await page.locator('.report-delivery summary').focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('combobox', { name: 'Frequency', exact: true }).selectOption('monthly');
+  await page.getByRole('combobox', { name: 'Day of month', exact: true }).selectOption('14');
+  await page.getByRole('combobox', { name: 'Time zone', exact: true }).fill('Africa/Lagos');
+  await page.getByRole('combobox', { name: 'Download format', exact: true }).selectOption('csv');
+  await button('Save schedule').click();
+  await button('Pause delivery').waitFor();
+  await page.reload();
+  await button('Custom reports').click();
+  await page.getByLabel('Saved reports').selectOption({ label: 'QA collections · Team' });
+  await page.locator('.report-delivery summary').click();
+  await button('Pause delivery').waitFor();
+  assert.equal(await page.getByRole('combobox', { name: 'Day of month', exact: true }).inputValue(), '14');
+  assert.equal(await page.getByRole('combobox', { name: 'Time zone', exact: true }).inputValue(), 'Africa/Lagos');
+  assert.equal(await page.getByRole('combobox', { name: 'Download format', exact: true }).inputValue(), 'csv');
+  await button('Toggle theme').click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.locator('.report-delivery').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Schedule fits mobile');
+  await button('Pause delivery').click();
+  await button('Resume delivery').waitFor();
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await button('Toggle theme').click();
+  await button('Resume delivery').click();
+  await button('Pause delivery').waitFor();
   await button('Delete report').click();
   await button('Confirm delete').click();
   await button('Save report').waitFor();
@@ -1093,6 +1178,8 @@ try {
   process.exitCode = 1;
 } finally {
   await browser?.close();
+  bucket.closeAllConnections();
+  bucket.close();
   server.closeAllConnections();
   server.close();
   await rm(dir, { recursive: true, force: true });

@@ -255,3 +255,27 @@ export type FileRecord = typeof files.$inferSelect;
 export type SavedView = typeof savedViews.$inferSelect;
 export type ActivityLog = typeof activityLogs.$inferSelect;
 export type Notification = typeof notifications.$inferSelect;
+
+export const reportSchedules = pgTable(
+  'report_schedules',
+  {
+    reportId: uuid('report_id')
+      .primaryKey()
+      .references(() => savedViews.id, { onDelete: 'cascade' }),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    revision: uuid('revision').notNull(),
+    version: uuid('version').notNull(),
+    config: jsonb('config').$type<import('@crm-studio/shared').ReportSchedule>().notNull(),
+    nextAt: timestamp('next_at', { withTimezone: true }),
+    runId: uuid('run_id'),
+    last: jsonb('last').$type<{
+      at: string;
+      statuses: Record<string, import('@crm-studio/shared').ReportDeliveryStatus>;
+    }>(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    fileEnc: text('file_enc'),
+  },
+  t => [index('report_schedules_due').on(t.workspaceId, t.nextAt)],
+);

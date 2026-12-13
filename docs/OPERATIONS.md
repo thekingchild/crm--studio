@@ -107,9 +107,18 @@ curl -fsS https://crm.yourdomain.com/health/ready
 
 ### Store portable archives off-site
 
-Configure `BACKUP_S3_BUCKET`, `BACKUP_S3_REGION` and, for a compatible provider, `BACKUP_S3_ENDPOINT`. Use a private bucket with encryption at rest. Scope access to `BACKUP_S3_PREFIX/backups/` and allow object put, get and delete. Provide `BACKUP_S3_ACCESS_KEY_ID` and `BACKUP_S3_SECRET_ACCESS_KEY` together or use the deployment's AWS credential chain. Set `BACKUP_S3_FORCE_PATH_STYLE=true` when the provider requires path-style requests. The endpoint is deployment-controlled and defaults to HTTPS. For an isolated MinIO deployment that requires HTTP, explicitly set `BACKUP_S3_ALLOW_HTTP=true`.
+Sign in as the workspace owner and open **Settings → Backup & Restore → Scheduler & Retention → Configure S3**. Setup works without backup environment variables or an API restart. The separate upload driver and PostgreSQL dump job keep their own settings.
 
-In **Settings → Backup & Restore → Scheduler & Retention**, choose **S3-compatible backup bucket**, run **Test S3 destination**, then save. Manual and scheduled archives use the chosen destination. Validate a stored run in **Restore / Migrate** before restoring it. For a brand-new server, download the archive from the bucket using operator credentials and use the initial Setup screen. Keep the migration passphrase separately from the bucket.
+1. Create a private bucket with encryption at rest. Restrict its key pair to object write, read and delete under `<prefix>/backups/<workspace-id>/`, including the `.probes/` folder.
+2. Choose **New workspace connection**. Enter the bucket name, region, folder prefix and both keys. For AWS S3, leave the endpoint blank. For a compatible service, supply its public HTTPS origin without a path or query string. Choose virtual hosted or path style as required by the provider.
+3. Select **Test connection**. The server writes, reads, compares and deletes a temporary object. Select **Activate S3** within ten minutes. Changes to the draft require a new test. Activation selects S3 for both manual and scheduled backups. Save any separate schedule edits with **Save Scheduler & Retention Settings**.
+4. Create a full backup. In **Restore / Migrate**, validate the stored archive with its migration passphrase. A failed S3 write leaves the configured destination in place. Pause the schedule or explicitly select another destination if needed.
+
+**Rotation and rollback**. Reopen the current connection. Leave both key fields blank to keep them, or enter both replacement values to rotate. Ensure the new pair can read older objects before revoking the old one. To change buckets, keep the original bucket accessible for historic downloads and pruning. Select a previous connection, test it and activate it to switch back. Restoring an older archive in place preserves the receiving installation’s connection history.
+
+**Recovery**. Keep the key pair, provider details, migration passphrase and server encryption key in a separate secure location. Portable archives exclude S3 credentials even when encrypted secrets are included. After server loss, retrieve the archive directly from the bucket and use the initial Setup screen. Reconnect S3 and validate a new backup. A PostgreSQL dump retains encrypted connections and requires the original `ENCRYPTION_KEY`.
+
+**Compatibility**. Existing `BACKUP_S3_*` deployment settings remain the default until an owner activates a workspace connection. Choose **Deployment S3 defaults** to test and return to that setup explicitly. Existing private endpoints require an exact operator-approved `BACKUP_S3_ENDPOINT` and path style. HTTP requires explicit `BACKUP_S3_ALLOW_HTTP=true` on an isolated network. Normal workspace setup accepts public HTTPS endpoints on the standard port.
 
 Application retention prunes the oldest completed objects above the configured count or age and keeps the newest verified archive. A failed object deletion stays in the catalog for retry. For a versioned bucket, configure an appropriate lifecycle for noncurrent versions and delete markers. Keep the original destination configuration available when changing buckets or prefixes so earlier runs can still be located. The PostgreSQL dump bucket and its lifecycle are configured independently.
 
@@ -307,3 +316,15 @@ Save the intended WhatsApp Business Account ID and a token with template managem
 ## Shared inbox and workflows
 
 Apply migrations 0043 through 0045 before serving the updated API. Upgrade the worker and web app together with the API. Keep Redis available and check that the worker can reach `INTERNAL_API_URL` with the same `ENCRYPTION_KEY`. Reconcile pending sends before resuming a restored workspace. Review staff grants for `tickets:read`, `tickets:write`, `customers:read` and the new `conversations:outbound` permission. Grant `workflows:approve` to designated reviewers. Keep approval workflows disabled on older releases. Check scheduled email and pending workflow decisions after recovery. Verify that a private note stays out of the portal and that staff-only replies no longer trigger outgoing webhooks. Use **Settings → Automations** to simulate a sample event before publishing. The legacy test endpoint performs real actions on untimed rules. See the [Phase 4 guide](roadmap/phase-four-checks.md) for activation, verification, backups and rollback.
+
+## Scheduled custom reports
+
+Apply migration 0046 before upgrading the API, web app and worker. Check the public `APP_URL`, worker access to `INTERNAL_API_URL`, matching `ENCRYPTION_KEY`, Redis, the workspace email provider and Gotenberg for PDF delivery. The worker checks schedules every minute. A report owner can pause delivery or review the last run under **Reports → Custom reports → Scheduled delivery**.
+
+Portable restores pause schedules and discard temporary downloads. After a database dump restore, keep the worker stopped until you check for sends that happened after the backup. See the [scheduled delivery guide](roadmap/phase-five-checks.md#rep03--scheduled-delivery) for access rules, recovery and rollback.
+
+## Staff dashboard layouts
+
+Deploy the API before the web app. Staff can save personal views in **Home → Customize**. Role managers can publish built-in widget defaults from the same editor. To undo a role change, choose **Manage role templates → Clear template**. Staff can return to their default without deleting saved layouts.
+
+REP04 uses existing user preferences and workspace settings. Both restore paths preserve them. No extra database migration or queue is needed. Keep the events stream working so access changes reach open dashboards. See the [dashboard guide](roadmap/phase-five-checks.md#rep04--dashboard-layouts) for widget dates, access checks and rollback.

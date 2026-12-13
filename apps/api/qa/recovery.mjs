@@ -1,3 +1,5 @@
+import { DrizzleReportScheduleStore } from '../dist/services/report-schedule-store.js';
+import { EmailTransportRegistry } from '../dist/services/email-providers.js';
 import { processImapPipingJob } from '../../worker/dist/imap-poller.js';
 import { DrizzleReplyStore } from '../dist/services/scheduled-replies.js';
 import { DrizzleExecutionStore, WorkflowExecutions } from '../dist/services/workflow-executions.js';
@@ -67,7 +69,8 @@ const objects = new Map();
 // Loopback S3 protocol fixture. Require signed SDK requests and confine writes to the synthetic bucket.
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
-  if (!req.headers.authorization?.startsWith('AWS4-HMAC-SHA256 ') || !url.pathname.startsWith('/drill/crm-studio/backups/')) return res.writeHead(403).end();
+  if (!req.headers.authorization?.startsWith('AWS4-HMAC-SHA256 ') || !/^\/drill\/(crm-studio|owner)\/backups\//.test(url.pathname))
+    return res.writeHead(403).end();
   if (req.method === 'PUT') {
     const chunks = [];
     for await (const block of req) chunks.push(block);
@@ -162,6 +165,50 @@ try {
   const savedReport = reportEdits.find(Boolean);
   assert.equal(await library.remove(workspaceId, session.user.id, originalReport), false);
   assert.deepEqual(await library.list(randomUUID(), savedReport.id), []);
+  const activeId = randomUUID();
+  const dashboardLayouts = {
+    version: randomUUID(),
+    activeId,
+    layouts: [{ id: activeId, name: 'Review', widgets: [{ id: 'report:' + savedReport.id, width: 'half', dates: { range: '7d' } }] }],
+  };
+  const dashboardTemplates = { [session.user.role.id]: [{ id: 'metrics', width: 'full' }] };
+  assert.equal(await source.store.saveDashboardLayouts(randomUUID(), session.user.id, null, dashboardLayouts), false);
+  const saves = await Promise.all([1, 2].map(() => source.store.saveDashboardLayouts(workspaceId, session.user.id, null, dashboardLayouts)));
+  assert.equal(saves.filter(Boolean).length, 1);
+  await source.auth.updateMyProfile(session.user.id, { prefs: { dashboardWidgets: { showActivity: false } } });
+  assert.deepEqual((await source.store.getUserById(session.user.id)).prefsJson.dashboardLayouts, dashboardLayouts);
+  await source.store.updateWorkspaceSettings(workspaceId, settings => ({ ...settings, dashboardTemplates }));
+  const schedules = new DrizzleReportScheduleStore(db);
+  const dueAt = new Date(Date.now() - 60000);
+  const scheduled = {
+    workspaceId,
+    reportId: savedReport.id,
+    revision: savedReport.revision,
+    version: randomUUID(),
+    config: {
+      cadence: 'daily',
+      weekday: 1,
+      monthDay: 1,
+      timezone: 'Africa/Lagos',
+      time: '09:00',
+      format: 'csv',
+      paused: false,
+      recipientIds: [session.user.id],
+    },
+    nextAt: dueAt,
+    runId: null,
+    last: null,
+    expiresAt: null,
+    fileEnc: null,
+  };
+  assert.ok(await schedules.save(scheduled, null));
+  assert.equal(await schedules.get(randomUUID(), savedReport.id), undefined);
+  const [pendingReport] = await schedules.due(workspaceId, new Date());
+  const claimed = { ...pendingReport, runId: randomUUID(), nextAt: new Date(Date.now() + 86400000) };
+  assert.deepEqual((await Promise.all([1, 2].map(() => schedules.claim(claimed, dueAt)))).sort(), [false, true]);
+  assert.ok(await schedules.progress(claimed, { last: null, fileEnc: 'synthetic-ephemeral-export', expiresAt: claimed.nextAt }));
+  assert.equal((await schedules.get(workspaceId, savedReport.id)).fileEnc, null);
+  assert.equal((await schedules.get(workspaceId, savedReport.id, true)).fileEnc, 'synthetic-ephemeral-export');
   const [customer] = await db.insert(customers).values({ workspaceId, companyName: 'Sample Customer' }).returning();
   const crm = new DrizzleCrmStore(db, new DrizzlePmStore(db), key, ws => source.auth.listMembers(ws));
   const sales = new DrizzleSalesStore(db);
@@ -621,6 +668,10 @@ try {
     color: '#5162cc',
     icon: 'users',
   });
+  const directory = new DrizzlePmStore(db);
+  assert.equal((await directory.listTeamsForUser(workspaceId, session.user.id)).find(t => t.id === department.id).isMember, true);
+  assert.equal((await directory.listTeamsForUser(workspaceId, randomUUID())).find(t => t.id === department.id).isMember, false);
+  assert.deepEqual(await directory.listTeamsForUser(randomUUID(), session.user.id), []);
   const planning = new Planning(new DrizzlePlanningStore(db));
   const planScope = { currency: 'USD', basis: 'native', month: '2026-08' };
   const planReview = await planning.review(workspace, planScope);
@@ -836,11 +887,32 @@ try {
   assert.ok(backup.validateArchive(Buffer.from(JSON.stringify(legacyArchive)), migrationPassphrase).valid);
   await backup.testS3(workspaceId);
   await backup.updateSettings(workspaceId, { ...settings, destination: 's3' });
+  const deploymentRun = await backup.createBackup(workspaceId, { trigger: 'manual' });
+  const connection = {
+    mode: 'workspace',
+    version: null,
+    location: { bucket: 'drill', region: 'auto', prefix: 'owner', endpoint: env.BACKUP_S3_ENDPOINT, forcePathStyle: true },
+    credentials: { accessKeyId: randomUUID(), secretAccessKey: randomUUID() },
+  };
+  const { testId } = await backup.s3.test(workspaceId, session.user.id, connection);
+  const activations = await Promise.allSettled([1, 2].map(() => backup.s3.activate(workspaceId, session.user.id, connection, testId)));
+  assert.equal(activations.filter(a => a.status === 'fulfilled').length, 1);
+  const activeS3 = await backup.s3.status(workspaceId);
+  assert.equal(activeS3.mode, 'workspace');
+  assert.ok(await backup.getRunArchive(workspaceId, deploymentRun.id));
   const remote = await backup.createBackup(workspaceId, { trigger: 'manual' });
   const { bytes } = await backup.getRunArchive(workspaceId, remote.id);
-  assert.equal(objects.size, 1);
+  assert.equal(objects.size, 2);
+  assert.ok([...objects.keys()].some(k => k.startsWith('/drill/owner/backups/')));
+  const storedS3 = (await source.store.getWorkspaceById(workspaceId)).settingsJson.backupS3;
+  assert.equal(JSON.stringify(storedS3).includes(connection.credentials.accessKeyId), false);
+  assert.equal(JSON.stringify(storedS3).includes(connection.credentials.secretAccessKey), false);
+  assert.equal(gunzipSync(bytes).toString().includes(storedS3.targets[0].credentialsEnc), false);
+  assert.equal(JSON.parse(gunzipSync(bytes)).tables.workspaces[0].settingsJson.backupS3, undefined);
   const portable = services('portable', randomUUID());
   await portable.backup.restoreArchive(bytes, { migrationPassphrase });
+  assert.equal((await portable.backup.s3.status(workspaceId)).mode, 'disconnected');
+  assert.equal((await portable.backup.getSettings(workspaceId)).s3Available, false);
   const corrupt = JSON.parse(gunzipSync(bytes));
   corrupt.tables.workspaces[0].name = 'Invalid replacement';
   await assert.rejects(
@@ -853,7 +925,7 @@ try {
     await db.update(emailPipingConfigs).set({ enabled: false });
     const redisPassword = randomUUID();
     const redis = docker('run', '-d', '--rm', '-p', '127.0.0.1::6379', 'redis:7-alpine', 'redis-server', '--requirepass', redisPassword);
-    let worker, http, queue, events;
+    let worker, http, queue, events, billingQueue, billingEvents;
     async function stopWorker() {
       if (!worker || worker.exitCode !== null || worker.signalCode) return;
       const exited = once(worker, 'exit');
@@ -869,7 +941,10 @@ try {
       const port = Number(docker('port', redis, '6379/tcp').split(':').pop());
       const connection = { host: '127.0.0.1', port, password: redisPassword };
       http = serve({
-        fetch: req => (new URL(req.url).pathname === '/api/v1/auth/internal/automations/tick' ? app.fetch(req) : new Response('{}')),
+        fetch: req =>
+          ['/api/v1/auth/internal/automations/tick', '/api/v1/auth/internal/reports/tick'].includes(new URL(req.url).pathname)
+            ? app.fetch(req)
+            : new Response('{}'),
         hostname: '127.0.0.1',
         port: 0,
       });
@@ -878,6 +953,10 @@ try {
       events = new QueueEvents('crm-helpdesk', { connection });
       await events.waitUntilReady();
       await queue.pause();
+      billingQueue = new Queue('crm-billing', { connection });
+      billingEvents = new QueueEvents('crm-billing', { connection });
+      await billingEvents.waitUntilReady();
+      await billingQueue.pause();
       const launch = () =>
         spawn(process.execPath, ['apps/worker/dist/index.js'], {
           stdio: 'inherit',
@@ -895,24 +974,38 @@ try {
       assert.ok(await queue.getJobScheduler('resume-workflows'));
       await stopWorker();
       assert.equal(worker.exitCode, 0);
+      assert.ok(await billingQueue.getJobScheduler('scheduled-reports'));
       const job = await queue.add('workflows:tick', {});
+      const reportJobs = await Promise.all([1, 2].map(() => billingQueue.add('reports:tick', {})));
       worker = launch();
       await queue.resume();
+      await billingQueue.resume();
       await job.waitUntilFinished(events, 30000);
+      await Promise.all(reportJobs.map(job => job.waitUntilFinished(billingEvents, 30000)));
       console.log('Workflow queue resumed after worker restart');
     } finally {
       await stopWorker();
-      await Promise.allSettled([events?.close(), queue?.close()]);
+      await Promise.allSettled([events?.close(), queue?.close(), billingEvents?.close(), billingQueue?.close()]);
       http?.closeAllConnections();
       http?.close();
       docker('rm', '-f', redis);
     }
   }
   async function verify({ db, store, auth, secret, storage }, withQueue = false) {
+    assert.deepEqual((await store.getUserById(session.user.id)).prefsJson.dashboardLayouts, dashboardLayouts);
+    assert.deepEqual((await store.getWorkspaceById(workspaceId)).settingsJson.dashboardTemplates, dashboardTemplates);
     const [restoredReport] = await new DrizzleSavedReportStore(db).list(workspaceId, savedReport.id);
     assert.equal(restoredReport.revision, savedReport.revision);
     assert.equal(restoredReport.ownerId, session.user.id);
     assert.deepEqual(restoredReport.query, reportDefinition.query);
+    const restoredSchedules = new DrizzleReportScheduleStore(db);
+    const restoredSchedule = await restoredSchedules.get(workspaceId, savedReport.id, true);
+    assert.deepEqual(restoredSchedule.config, { ...scheduled.config, paused: secret !== key });
+    if (secret !== key) {
+      assert.equal(restoredSchedule.nextAt, null);
+      assert.equal(restoredSchedule.fileEnc, null);
+      assert.equal(restoredSchedule.runId, null);
+    }
     await replay(db, 0);
     const [conversation] = await inboxFor(db).list(session);
     const replies = conversation.messages.filter(m => m.body === 'Received');
@@ -934,7 +1027,17 @@ try {
     assert.deepEqual(conversation.links, [archivedLink]);
     const restoredReplies = new DrizzleReplyStore(db);
     assert.equal((await restoredReplies.get(workspaceId, pendingMail.id)).state, 'scheduled');
-    const app = createApp({ db, env: { ...env, ENCRYPTION_KEY: secret, STORAGE_LOCAL_DIR: temp } });
+    const mailbox = [];
+    const emailTransports = new EmailTransportRegistry({
+      smtp: {
+        provider: 'smtp',
+        async send(_cfg, message) {
+          mailbox.push(message);
+          return { provider: 'smtp', messageId: randomUUID() };
+        },
+      },
+    });
+    const app = createApp({ db, emailTransports, env: { ...env, ENCRYPTION_KEY: secret, STORAGE_LOCAL_DIR: temp } });
     const tick = (sig, ts) =>
       app.request('/api/v1/auth/internal/automations/tick', { method: 'POST', headers: { 'x-crm-worker-sig': sig, 'x-crm-worker-ts': ts } });
     const ts = String(Date.now());
@@ -943,7 +1046,23 @@ try {
       .update('automation-tick:' + ts)
       .digest('hex');
     if (withQueue) {
+      await new DrizzleNotificationStore(db).upsertEmailConfig(workspaceId, {
+        provider: 'smtp',
+        enabled: true,
+        fromName: 'QA',
+        fromEmail: 'qa@example.test',
+        smtpHost: 'smtp.example.test',
+        smtpPort: 465,
+        smtpSecure: true,
+      });
+      assert.ok(await restoredSchedules.save({ ...scheduled, version: randomUUID() }, scheduled.version));
       await exerciseQueue(app, db);
+      assert.equal(mailbox.length, 1);
+      assert.equal(mailbox[0].to, owner.adminEmail);
+      const delivered = await restoredSchedules.get(workspaceId, savedReport.id, true);
+      assert.equal(delivered.last.statuses[session.user.id], 'sent');
+      assert.match(delivered.fileEnc, /^aes256gcm:/);
+      assert.ok(delivered.nextAt > new Date());
       assert.equal((await executionStore.list(workspaceId))[0].state, 'completed');
     }
     for (const res of await Promise.all([tick(signature, ts), tick(signature, ts)])) assert.equal(res.status, 200);
@@ -1040,7 +1159,15 @@ try {
   await portable.backup.restoreArchive(Buffer.from(JSON.stringify(legacyArchive)), { targetWorkspaceId: workspaceId, migrationPassphrase });
   await verify(portable);
   delete legacyArchive.tables.conversation_states;
-  for (const table of ['mailbox_cursors', 'scheduled_replies', 'workflow_review_policies', 'mail_files', 'mail_receipts', 'workflow_executions'])
+  for (const table of [
+    'report_schedules',
+    'mailbox_cursors',
+    'scheduled_replies',
+    'workflow_review_policies',
+    'mail_files',
+    'mail_receipts',
+    'workflow_executions',
+  ])
     delete legacyArchive.tables[table];
   for (const row of legacyArchive.tables.automation_rules)
     for (const field of ['version', 'revision', 'draftJson', 'historyJson', 'publishedAt', 'timing', 'publisherId']) delete row[field];
@@ -1224,6 +1351,8 @@ try {
   const finalTrial = await ledger.report(workspace, 'trial_balance', '2026-01-01', '2099-12-31');
   assert.equal(finalTrial.rows.at(-1).debitMinor, finalTrial.rows.at(-1).creditMinor);
   assert.ok(await dump.backup.getRunArchive(workspaceId, local.id));
+  assert.ok(await dump.backup.getRunArchive(workspaceId, remote.id));
+  assert.ok(await dump.backup.getRunArchive(workspaceId, deploymentRun.id));
   console.log(
     'Recovery verified',
     JSON.stringify({ recoveredThrough: remote.completedAt, elapsedMs: Date.now() - start, migrations: migrationCount('source') }),

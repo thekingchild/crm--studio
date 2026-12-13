@@ -39,6 +39,8 @@ import type {
 } from '@crm-studio/shared';
 
 export interface PmStore {
+  listTeamsForUser(workspaceId: string, userId: string): Promise<{ id: string; name: string; isMember: boolean }[]>;
+  teamMemberIds(workspaceId: string, teamId: string): Promise<string[]>;
   getBootstrap(workspaceId: string, userId: string): Promise<WorkspaceBootstrapPayload>;
   updateWorkspace(
     workspaceId: string,
@@ -221,6 +223,22 @@ function isUuid(v: string | null | undefined): boolean {
 export class DrizzlePmStore implements PmStore {
   constructor(private readonly db: DbClient) {}
 
+  async listTeamsForUser(workspaceId: string, userId: string) {
+    return this.db
+      .select({ id: teams.id, name: teams.name, isMember: sql<boolean>`${teamMembers.userId} is not null` })
+      .from(teams)
+      .leftJoin(teamMembers, and(eq(teamMembers.teamId, teams.id), eq(teamMembers.userId, userId)))
+      .where(eq(teams.workspaceId, workspaceId))
+      .orderBy(asc(teams.name));
+  }
+  async teamMemberIds(workspaceId: string, teamId: string) {
+    const rows = await this.db
+      .select({ id: teamMembers.userId })
+      .from(teamMembers)
+      .innerJoin(teams, eq(teams.id, teamMembers.teamId))
+      .where(and(eq(teams.workspaceId, workspaceId), eq(teams.id, teamId)));
+    return rows.map(row => row.id);
+  }
   async getBootstrap(workspaceId: string, userId: string): Promise<WorkspaceBootstrapPayload> {
     const [[ws], memberRows, roleRows, teamRows, projectRows, milestoneRows, taskRows, subtaskRows, commentRows, fileRows, activityRows, notifRows] =
       await Promise.all([
@@ -1023,6 +1041,15 @@ export class MemoryPmStore implements PmStore {
     ) => Promise<{ workspace: WorkspaceBootstrapPayload['workspace']; members: WorkspaceBootstrapPayload['members'] }>,
   ) {}
 
+  async listTeamsForUser(workspaceId: string, userId: string) {
+    return this.teamsList
+      .filter(t => t.workspaceId === workspaceId)
+      .map(t => ({ id: t.id, name: t.name, isMember: t.memberIds.includes(userId) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+  async teamMemberIds(workspaceId: string, teamId: string) {
+    return this.teamsList.find(t => t.workspaceId === workspaceId && t.id === teamId)?.memberIds ?? [];
+  }
   async getBootstrap(workspaceId: string, userId: string): Promise<WorkspaceBootstrapPayload> {
     const resolved = this.resolveAuthMeta ? await this.resolveAuthMeta(workspaceId) : null;
     const ws = this.workspaceMeta.get(workspaceId) ??
