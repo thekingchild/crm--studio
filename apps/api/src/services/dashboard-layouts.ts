@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  dashboardIndicators,
   dashboardWidgets,
   defaultWidget,
   layoutWidgetsSchema,
@@ -25,17 +26,7 @@ function availableFor(role: Role) {
     projects = has('projects:read');
   const revenue = invoice || has('payments:read') || has('expenses:read');
   const documents = has('proposals:read') || has('estimates:read') || has('contracts:read');
-  const metrics =
-    invoice ||
-    has('payments:read') ||
-    tasks ||
-    projects ||
-    has('leads:read') ||
-    has('customers:read') ||
-    has('tickets:read') ||
-    has('campaigns:read') ||
-    has('proposals:read') ||
-    has('contracts:read');
+  const metrics = dashboardIndicators(has).length > 0;
   const available: Record<BuiltInWidget, boolean> = {
     attention: invoice || tasks || has('contracts:read') || has('tickets:read') || has('payments:approve') || has('client_registrations:manage'),
     metrics,

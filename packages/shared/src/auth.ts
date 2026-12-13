@@ -309,6 +309,9 @@ export type UserAccentKey = (typeof USER_ACCENT_KEYS)[number];
 export const USER_DENSITIES = ['comfortable', 'compact'] as const;
 export type UserDensity = (typeof USER_DENSITIES)[number];
 
+export const USER_LOCALES = ['en-US', 'fr-FR'] as const;
+export type UserLocale = (typeof USER_LOCALES)[number];
+
 export const USER_DATE_FORMATS = ['MMM D, YYYY', 'YYYY-MM-DD', 'DD/MM/YYYY', 'MM/DD/YYYY'] as const;
 export type UserDateFormat = (typeof USER_DATE_FORMATS)[number];
 
@@ -335,6 +338,7 @@ export interface UserDashboardWidgetsPrefsDto {
 }
 
 export interface UserPreferencesDto {
+  locale: UserLocale;
   theme: UserThemeMode;
   accent: UserAccentKey;
   density: UserDensity;
@@ -351,6 +355,7 @@ export interface UserPreferencesDto {
 }
 
 export const DEFAULT_USER_PREFERENCES: UserPreferencesDto = {
+  locale: 'en-US',
   theme: 'light',
   accent: 'indigo',
   density: 'comfortable',
@@ -394,6 +399,7 @@ export function normalizeUserPreferences(raw?: Record<string, unknown> | null): 
     defaultLanding: USER_LANDING_ROUTES.includes(src.defaultLanding as UserLandingRoute)
       ? (src.defaultLanding as UserLandingRoute)
       : DEFAULT_USER_PREFERENCES.defaultLanding,
+    locale: USER_LOCALES.includes(src.locale as UserLocale) ? (src.locale as UserLocale) : DEFAULT_USER_PREFERENCES.locale,
     dateFormat: USER_DATE_FORMATS.includes(src.dateFormat as UserDateFormat) ? (src.dateFormat as UserDateFormat) : DEFAULT_USER_PREFERENCES.dateFormat,
     weekStartsOn: src.weekStartsOn === 'sunday' ? 'sunday' : 'monday',
     bio: typeof src.bio === 'string' ? src.bio.slice(0, 400) : '',
@@ -423,6 +429,7 @@ export function normalizeUserPreferences(raw?: Record<string, unknown> | null): 
 }
 
 export const userPreferencesPatchSchema = z.object({
+  locale: z.enum(USER_LOCALES).optional(),
   theme: z.enum(USER_THEME_MODES).optional(),
   accent: z.enum(USER_ACCENT_KEYS).optional(),
   density: z.enum(USER_DENSITIES).optional(),

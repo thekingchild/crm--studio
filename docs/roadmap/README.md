@@ -1,6 +1,6 @@
 # CRM Studio implementation roadmap
 
-Use this backlog to give a coding agent a bounded assignment. The six phases group **76 selectable tasks** around the 1.6.0 feature set. Version numbers are suggestions. A phase can ship in parts, and later phases can start as soon as their selected dependencies are met.
+Use this backlog to give a coding agent a bounded assignment. The six phases group **88 selectable tasks** around the 1.6.0 feature set. Version numbers are suggestions. A phase can ship in parts, and later phases can start as soon as their selected dependencies are met.
 
 **Phase 1** · The [local results and handoff](phase-one-checks.md) cover the first five tasks and owner-managed S3 setup in BAK04 and BAK05. The [off-site backup guide](../OPERATIONS.md#store-portable-archives-off-site) explains testing, activation, rotation and recovery. Hosted provider verification remains separate.
 
@@ -12,16 +12,29 @@ Use this backlog to give a coding agent a bounded assignment. The six phases gro
 
 **Phase 5** · The [reporting guide](phase-five-checks.md) inventories the existing reports and covers REP01 receivables and collection time plus REP02 custom reports, team sharing, exports, REP03 scheduled delivery and REP04 dashboard layouts. The [security audit guide](phase-five-checks.md#sec01--security-audit) covers SEC01 verification and retention. The [portal access guide](phase-five-checks.md#por01--individual-portal-access) covers POR01 grants, invitations, suspension, revocation and recovery. The [billing guide](phase-five-checks.md#por02--billing-self-service) covers POR02 statement links, currency balances and refunds. The [milestone review guide](phase-five-checks.md#por04--milestone-reviews) covers POR04 private files, reviewer access and version history. The [subscription guide](phase-five-checks.md#sub01--invoice-subscriptions) covers SUB01 price versions, contract conversion, draft invoices and recovery. The [change guide](phase-five-checks.md#sub02--subscription-changes) covers SUB02 proration, pauses, cancellations and renewal options. The [renewal guide](phase-five-checks.md#sub03--renewal-recovery) covers SUB03 payment links, overdue holds, optional Paystack consent and reconciliation. The [portal subscription guide](phase-five-checks.md#sub04--portal-subscription-controls) covers SUB04 offers, confirmations and billing emails. The [subscription events and revenue guide](phase-five-checks.md#sub05--subscription-events-and-revenue) covers SUB05 signed delivery, replay and recurring revenue by currency.
 
+**Phase 6** · The [interaction state guide](phase-six-checks.md) covers the UX01 inventory, the Custom Fields and Estimates pilot, accessibility checks and follow-up batches. The [UX02 guide](phase-six-checks.md#ux02--tables-and-keyboard-use) covers table preferences, keyboard controls, saved views and board movement. The [UX03 guide](phase-six-checks.md#ux03--protect-unsaved-work) covers private recovery copies, conflicts and expiry. The [UX04 guide](phase-six-checks.md#ux04--localize-the-interface) records the string inventory, French pilot and screen-to-PDF checks.
+
+### Staff dashboard before MOB01
+
+The [dashboard plan](06-productivity.md#staff-dashboard-enhancements) follows UX04. The [DASH01 checks](phase-six-checks.md#dash01--staff-home-priorities) cover Home priorities, source links and role changes. Continue with DASH02. The planner requires both final checks, DASH11 and DASH12, before MOB01 becomes ready. Selecting MOB01 alone also resolves the twelve dashboard tasks.
+
+| Batch | Tasks         | Outcome                                                                              |
+| ----- | ------------- | ------------------------------------------------------------------------------------ |
+| 1     | DASH01–DASH03 | Prioritize key figures, organize today’s work and open the records behind each alert |
+| 2     | DASH04–DASH06 | Compare periods, reconcile financial indicators and make charts accessible           |
+| 3     | DASH07–DASH10 | Personalize layouts and track sales, customers, projects, workload and goals         |
+| 4     | DASH11–DASH12 | Verify mobile and keyboard access and English and French dashboard flows             |
+
 ## Choose an outcome
 
-| Phase | Open the task list                                                 | First useful result                                                       | Defer until needed                                      |
-| ----- | ------------------------------------------------------------------ | ------------------------------------------------------------------------- | ------------------------------------------------------- |
-| 1     | [Reliability and administration](01-reliability.md) · 14           | Explain S3, diagnose failed backups, monitor health and exercise recovery | Job controls and external provider trials               |
-| 2     | [CRM and sales](02-sales.md) · 8                                   | Give staff a next action and a chronological customer history             | Multiple pipelines, scoring and forecasts               |
-| 3     | [Finance and approvals](03-finance.md) · 13                        | Reconcile one bank account from CSV                                       | Extra formats, procurement, tax, FX, budgets and assets |
-| 4     | [Conversations and automation](04-communications.md) · 8           | Assign conversations or simulate a workflow safely                        | Extra channels, branching, visual editing and approvals |
-| 5     | [Reporting, access, portal and subscriptions](05-business.md) · 21 | Choose one track such as customer billing self-service                    | Enterprise identity, domains and automatic collections  |
-| 6     | [Usability, mobile and assisted work](06-productivity.md) · 12     | Protect drafts and improve keyboard and mobile use                        | Offline storage, push and AI                            |
+| Phase | Open the task list                                                        | First useful result                                                       | Defer until needed                                      |
+| ----- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------- |
+| 1     | [Reliability and administration](01-reliability.md) · 14                  | Explain S3, diagnose failed backups, monitor health and exercise recovery | Job controls and external provider trials               |
+| 2     | [CRM and sales](02-sales.md) · 8                                          | Give staff a next action and a chronological customer history             | Multiple pipelines, scoring and forecasts               |
+| 3     | [Finance and approvals](03-finance.md) · 13                               | Reconcile one bank account from CSV                                       | Extra formats, procurement, tax, FX, budgets and assets |
+| 4     | [Conversations and automation](04-communications.md) · 8                  | Assign conversations or simulate a workflow safely                        | Extra channels, branching, visual editing and approvals |
+| 5     | [Reporting, access, portal and subscriptions](05-business.md) · 21        | Choose one track such as customer billing self-service                    | Enterprise identity, domains and automatic collections  |
+| 6     | [Usability, dashboard, mobile and assisted work](06-productivity.md) · 24 | Prioritize daily work on staff Home and prepare for mobile use            | Offline storage, push and AI                            |
 
 ## Select the work
 
@@ -58,6 +71,8 @@ Replace the `include` array with one row below. Remove any corresponding deferra
 | Portal without subscriptions | `["POR01","POR02","POR04"]`               | Contact access, statements and approvals                                   |
 | Invoice-based subscriptions  | `["SUB01","SUB02","SUB05"]`               | No automatic charging                                                      |
 | Usability only               | `["UX01","UX02","UX03"]`                  | Clear controls, flexible tables and recoverable drafts                     |
+| Dashboard first batch        | `["DASH03"]`                              | Includes DASH01 and DASH02                                                 |
+| Complete staff dashboard     | `["DASH11","DASH12"]`                     | Includes all four batches and stops before MOB01                           |
 
 ### Worked deferral
 

@@ -464,6 +464,7 @@ export class AuthService {
         density?: UserPreferencesDto['density'];
         sidebarDensity?: UserPreferencesDto['sidebarDensity'];
         defaultLanding?: UserPreferencesDto['defaultLanding'];
+        locale?: UserPreferencesDto['locale'];
         dateFormat?: UserPreferencesDto['dateFormat'];
         weekStartsOn?: UserPreferencesDto['weekStartsOn'];
         bio?: string;

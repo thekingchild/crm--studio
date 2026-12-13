@@ -1,3 +1,4 @@
+import { useLocale } from '../../components/Localization.js';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   BillingBrandingDto,
@@ -208,6 +209,7 @@ export function useCreditNotes(filters?: {
 }
 
 export function useBillingMutations() {
+  const { t } = useLocale();
   const qc = useQueryClient();
   const { toast } = useToast();
   const invalidateAll = () => {
@@ -471,7 +473,7 @@ export function useBillingMutations() {
         }),
       onSuccess: () => {
         invalidateAll();
-        toast('Customer statement sent');
+        toast(t('Customer statement sent'));
       },
       onError,
     }),

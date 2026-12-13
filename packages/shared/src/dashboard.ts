@@ -1,3 +1,26 @@
+import type { Permission } from './constants.js';
+
+// One access rule for the layout catalog and the live summary, including composite measures.
+export function dashboardIndicators(can: (permission: Permission) => boolean) {
+  const access = {
+    collections: can('payments:read'),
+    receivables: can('invoices:read'),
+    pipeline: can('leads:read'),
+    profit: can('payments:read') && can('expenses:read'),
+    customers: can('customers:read'),
+    expenses: can('expenses:read'),
+    projects: can('projects:read'),
+    tasks: can('tasks:read'),
+    tickets: can('tickets:read'),
+    proposals: can('proposals:read'),
+    contracts: can('contracts:read'),
+    estimates: can('estimates:read'),
+    campaigns: can('campaigns:read'),
+  };
+  return (Object.keys(access) as Array<keyof typeof access>).filter(key => access[key]);
+}
+export type DashboardIndicator = ReturnType<typeof dashboardIndicators>[number];
+
 export type DashboardRangeKey = '7d' | '30d' | '90d' | 'mtd' | 'ytd' | '12m' | 'all' | 'custom';
 export type DashboardSectionKey = 'finance' | 'crm' | 'engagement' | 'projects' | 'helpdesk' | 'campaigns';
 
@@ -19,7 +42,7 @@ export interface StaffDashboardFinanceSection {
   overdueCount: number;
   mrrMinor: number;
   expensesMinor: number;
-  netProfitMinor: number;
+  netProfitMinor?: number;
   collectionRatePct: number;
   monthlyCashflow: Array<{
     month: string;
@@ -207,6 +230,8 @@ export interface StaffDashboardSummaryDto {
   };
   currency: string;
   generatedAt: string;
+  indicators: DashboardIndicator[];
+  unavailable: DashboardSectionKey[];
   modules: {
     finance: boolean;
     crm: boolean;

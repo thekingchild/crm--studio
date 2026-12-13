@@ -32,5 +32,20 @@ export function useSalesAction<T = unknown>() {
 export function useSalesPreference(key: string) {
   const { session } = useAuth();
   const name = ['crm-sales', session?.workspace.id, session?.user.id, key].join(':');
-  return { read: () => localStorage.getItem(name), save: (value: string) => localStorage.setItem(name, value) };
+  return {
+    read: () => {
+      try {
+        return localStorage.getItem(name);
+      } catch {
+        return null;
+      }
+    },
+    save: (value: string) => {
+      try {
+        localStorage.setItem(name, value);
+      } catch {
+        /* Private browsing may disable storage. */
+      }
+    },
+  };
 }

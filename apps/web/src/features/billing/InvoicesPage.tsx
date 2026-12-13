@@ -1,3 +1,5 @@
+import { useLocale } from '../../components/Localization.js';
+import { useEditorDraft } from '../../components/EditorDraft.js';
 import { SubscriptionChanges } from './SubscriptionChanges.js';
 import { Subscriptions, billingInterval } from './Subscriptions.js';
 import { BankField } from '../payments/PaymentMapping.js';
@@ -144,9 +146,10 @@ export function InvoicesPage({
 
   // Modals
   const [showNewInvoice, setShowNewInvoice] = useState(false);
-  const [showLivePreview, setShowLivePreview] = useState(true);
+  const [showLivePreview, setShowLivePreview] = useState(() => window.matchMedia('(min-width: 801px)').matches);
   const [selectedInvIds, setSelectedInvIds] = useState<string[]>([]);
   const [showLumpSumModal, setShowLumpSumModal] = useState(false);
+  const { t } = useLocale();
   const [statementCustomerId, setStatementCustomerId] = useState<string | null>(null);
   const [showNewRecurring, setShowNewRecurring] = useState(false);
   const [showNewCredit, setShowNewCredit] = useState(false);
@@ -415,7 +418,52 @@ export function InvoicesPage({
     setShowNewInvoice(true);
   }
 
-  function submitInvoice(e: FormEvent) {
+  const draft = useEditorDraft(
+    showNewInvoice ? (editingInvoice?.id ?? 'new') : null,
+    {
+      kind: 'invoice',
+      version: 1,
+      sourceUpdatedAt: editingInvoice?.updatedAt ?? null,
+      customerId,
+      projectId,
+      currency,
+      issueDate,
+      dueDate,
+      templateKey,
+      allowedPaymentMethods,
+      notes,
+      items,
+      discountType,
+      discountInput,
+      discountTiming,
+      adjustmentMajor,
+      selectedTimeIds,
+      selectedExpenseIds,
+    },
+    d => {
+      setCustomerId(d.customerId);
+      setProjectId(d.projectId);
+      setCurrency(d.currency);
+      setIssueDate(d.issueDate);
+      setDueDate(d.dueDate);
+      setTemplateKey(d.templateKey);
+      setAllowedPaymentMethods(d.allowedPaymentMethods);
+      setNotes(d.notes);
+      setItems(d.items);
+      setDiscountType(d.discountType);
+      setDiscountInput(d.discountInput);
+      setDiscountTiming(d.discountTiming);
+      setAdjustmentMajor(d.adjustmentMajor);
+      setSelectedTimeIds(d.selectedTimeIds);
+      setSelectedExpenseIds(d.selectedExpenseIds);
+    },
+  );
+  function closeInvoice() {
+    if (!draft.mayClose()) return;
+    setShowNewInvoice(false);
+    setEditingInvoice(null);
+  }
+  async function submitInvoice(e: FormEvent) {
     e.preventDefault();
     const parsedItems = toLineItemInputs(items, currency);
     if (!customerId || (parsedItems.length === 0 && selectedTimeIds.length === 0 && selectedExpenseIds.length === 0)) {
@@ -429,6 +477,7 @@ export function InvoicesPage({
           ? toMinorUnits(Number(discountInput) || 0, currency)
           : 0;
 
+    if (!(await draft.prepare())) return;
     if (editingInvoice) {
       mut.updateInvoice.mutate(
         {
@@ -449,7 +498,9 @@ export function InvoicesPage({
           },
         },
         {
+          onError: draft.resume,
           onSuccess: res => {
+            void draft.finish();
             setShowNewInvoice(false);
             setEditingInvoice(null);
             setSelectedInvoiceId(res.invoice.id);
@@ -478,7 +529,9 @@ export function InvoicesPage({
         importExpenseIds: selectedExpenseIds,
       },
       {
+        onError: draft.resume,
         onSuccess: res => {
+          void draft.finish();
           setShowNewInvoice(false);
           setSelectedInvoiceId(res.invoice.id);
         },
@@ -702,7 +755,7 @@ export function InvoicesPage({
           {tab === 'invoices' && (
             <>
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => setStatementCustomerId(customerFilter || customers[0]?.id || '')}>
-                <FileCheck2 size={13} /> Statement
+                <FileCheck2 size={13} /> {t('Statement')}
               </button>
               {can('payments:write') && (
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowLumpSumModal(true)}>
@@ -716,6 +769,7 @@ export function InvoicesPage({
               <button
                 type="button"
                 className="btn btn-primary"
+                disabled={!can('invoices:write')}
                 onClick={() => {
                   resetBuilder();
                   setShowNewInvoice(true);
@@ -1966,32 +2020,25 @@ export function InvoicesPage({
       {/* New / Edit Invoice Modal (Split-Screen Live Preview) */}
       {showNewInvoice && (
         <div className="modal-wrap">
-          <div
-            className="scrim"
-            onClick={() => {
-              setShowNewInvoice(false);
-              setEditingInvoice(null);
-            }}
-          />
-          <form onSubmit={submitInvoice} className="modal fx-modal" style={{ maxWidth: showLivePreview ? 1260 : 860, width: '96vw' }}>
+          <div className="scrim" onClick={closeInvoice} />
+          <form
+            inert={draft.submitting}
+            onSubmit={submitInvoice}
+            className="modal fx-modal invoice-editor"
+            style={{ maxWidth: showLivePreview ? 1260 : 860, width: '96vw' }}
+          >
             <div className="modal-h">
               <h2>{editingInvoice ? `Edit Invoice ${editingInvoice.invoiceNumber}` : 'New Invoice'}</h2>
               <div className="row" style={{ gap: 8 }}>
                 <button type="button" className={`btn btn-sm ${showLivePreview ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setShowLivePreview(v => !v)}>
                   <Layers size={13} /> {showLivePreview ? 'Hide Live Preview' : 'Show Live Preview'}
                 </button>
-                <button
-                  type="button"
-                  className="ibtn ibtn-sm"
-                  onClick={() => {
-                    setShowNewInvoice(false);
-                    setEditingInvoice(null);
-                  }}
-                >
+                <button type="button" className="ibtn ibtn-sm" aria-label="Close invoice editor" onClick={closeInvoice}>
                   <X size={15} />
                 </button>
               </div>
             </div>
+            {draft.panel}
             <div
               className="modal-b"
               style={{
@@ -2191,17 +2238,10 @@ export function InvoicesPage({
               )}
             </div>
             <div className="modal-f">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => {
-                  setShowNewInvoice(false);
-                  setEditingInvoice(null);
-                }}
-              >
+              <button type="button" className="btn btn-secondary" onClick={closeInvoice}>
                 Cancel
               </button>
-              <button type="submit" className="btn btn-primary" disabled={mut.createInvoice.isPending || mut.updateInvoice.isPending}>
+              <button type="submit" className="btn btn-primary" disabled={draft.blocked || mut.createInvoice.isPending || mut.updateInvoice.isPending}>
                 {editingInvoice ? 'Save Changes' : 'Create Invoice'}
               </button>
             </div>
@@ -2222,8 +2262,8 @@ export function InvoicesPage({
           <div className="scrim" onClick={() => setStatementCustomerId(null)} />
           <div className="modal fx-modal" style={{ maxWidth: 980, width: '95vw' }}>
             <div className="modal-h">
-              <h2>Customer Account Statement</h2>
-              <button type="button" className="ibtn ibtn-sm" onClick={() => setStatementCustomerId(null)}>
+              <h2>{t('Customer Account Statement')}</h2>
+              <button type="button" className="ibtn ibtn-sm" aria-label={t('Close')} onClick={() => setStatementCustomerId(null)}>
                 <X size={15} />
               </button>
             </div>

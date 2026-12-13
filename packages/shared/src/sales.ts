@@ -157,6 +157,8 @@ export function leadScore(lead: Pick<LeadDto, 'email' | 'phone' | 'company' | 'v
     .map(field => ({ field, points: rule.weights[field] }));
   return { reasons, score: reasons.reduce((n, r) => n + r.points, 0) };
 }
+export const salesViewColumns = ['email', 'phone', 'status', 'owner', 'tags', 'createdAt'] as const;
+const salesSortField = z.enum(['name', ...salesViewColumns]);
 export const viewSchema = z.object({
   entity: z.enum(['customers', 'leads']),
   name,
@@ -164,10 +166,16 @@ export const viewSchema = z.object({
   search: z.string().max(150),
   status: z.enum(['', 'open', 'lost', 'won', 'active', 'inactive']),
   sort: z.enum(['name', 'newest', 'oldest', 'status']),
-  columns: z
-    .array(z.enum(['email', 'phone', 'status', 'owner', 'tags', 'createdAt']))
-    .min(1)
-    .max(6),
+  columns: z.array(z.enum(salesViewColumns)).min(1).max(salesViewColumns.length),
+  // Keep the original sort and ordered columns readable by older installations.
+  layout: z
+    .strictObject({
+      version: z.literal(1),
+      widths: z.partialRecord(salesSortField, z.int().min(96).max(480)),
+      sortBy: salesSortField,
+      sortDir: z.enum(['asc', 'desc']),
+    })
+    .optional(),
 });
 export type SalesView = z.infer<typeof viewSchema> & { id: string; userId: string };
 export const bulkSchema = z.object({

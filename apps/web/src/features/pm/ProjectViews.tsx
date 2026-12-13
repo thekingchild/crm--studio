@@ -1,3 +1,4 @@
+import { BoardMove } from '../../components/BoardMove.js';
 import {
   Activity,
   Archive,
@@ -83,6 +84,8 @@ export function BoardView({
   onOpenModal: (modal: ActiveModal) => void;
 }) {
   const mut = usePmMutations();
+  const { can } = useAuth();
+  const canMove = can('tasks:write');
   const [dragTaskId, setDragTaskId] = useState<string | null>(null);
   const [overStatus, setOverStatus] = useState<TaskStatus | null>(null);
   const memberMap = new Map(data.members.map(m => [m.id, m]));
@@ -94,103 +97,118 @@ export function BoardView({
     setOverStatus(null);
     if (!id) return;
     const t = tasks.find(x => x.id === id);
-    if (t && t.status !== targetStatus) {
+    if (canMove && !mut.updateTask.isPending && t && t.status !== targetStatus) {
       mut.updateTask.mutate({ id, patch: { status: targetStatus } });
     }
   }
 
   return (
-    <div className="board-wrap">
-      <div className="board">
-        {TASK_STATUSES.map(status => {
-          const colTasks = tasks.filter(t => t.status === status);
-          return (
-            <section
-              key={status}
-              className={`bcol ${overStatus === status ? 'drop-over' : ''}`}
-              onDragOver={e => {
-                e.preventDefault();
-                setOverStatus(status);
-              }}
-              onDragLeave={() => setOverStatus(null)}
-              onDrop={e => onDropColumn(e, status)}
-            >
-              <div className="bcol-h">
-                <StatusIcon status={status} size={14} />
-                <span className="bcol-t">{TASK_STATUS_META[status].name}</span>
-                <span className="ct">{colTasks.length}</span>
-                <span className="sp" />
-                <button
-                  type="button"
-                  className="ibtn ibtn-xs"
-                  onClick={() => onOpenModal({ type: 'newTask', projectId })}
-                  aria-label={`Add task to ${TASK_STATUS_META[status].name}`}
-                >
-                  <Plus size={13} />
-                </button>
-              </div>
-              <div className="bcol-b">
-                {colTasks.map(t => {
-                  const doneSubs = t.subtasks.filter(s => s.isDone).length;
-                  return (
-                    <article
-                      key={t.id}
-                      className="card"
-                      draggable
-                      onDragStart={e => {
-                        setDragTaskId(t.id);
-                        e.dataTransfer.setData('text/plain', t.id);
-                      }}
-                      onDragEnd={() => {
-                        setDragTaskId(null);
-                        setOverStatus(null);
-                      }}
-                      onClick={() => onOpenTask(t.id)}
-                    >
-                      <div className="row" style={{ gap: 6, marginBottom: 6 }}>
-                        <span className="k">{t.key}</span>
-                        <span className="sp" />
-                        <PriorityIcon priority={t.priority} size={13} />
-                      </div>
-                      <div className="ctitle">{t.title}</div>
-                      {t.labels.length > 0 && (
-                        <div className="row" style={{ gap: 4, flexWrap: 'wrap', marginTop: 6 }}>
-                          {t.labels.map(lbl => {
-                            const meta = LABEL_META[lbl];
-                            return (
-                              <span key={lbl} className="lbl" style={{ ['--c' as string]: meta?.color ?? 'var(--gray)' }}>
-                                <i />
-                                {meta?.name ?? lbl}
-                              </span>
-                            );
-                          })}
+    <>
+      {canMove && tasks.length > 0 && (
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap', padding: '0 var(--gutter)' }}>
+          <BoardMove
+            item="task"
+            rows={tasks.map(t => ({ id: t.id, name: t.key + ' · ' + t.title, column: t.status }))}
+            columns={TASK_STATUSES.map(id => ({ id, name: TASK_STATUS_META[id].name }))}
+            busy={mut.updateTask.isPending}
+            move={(id, status) => mut.updateTask.mutateAsync({ id, patch: { status } })}
+          />
+        </div>
+      )}
+      <div className="board-wrap">
+        <div className="board">
+          {TASK_STATUSES.map(status => {
+            const colTasks = tasks.filter(t => t.status === status);
+            return (
+              <section
+                key={status}
+                className={`bcol ${overStatus === status ? 'drop-over' : ''}`}
+                onDragOver={e => {
+                  e.preventDefault();
+                  setOverStatus(status);
+                }}
+                onDragLeave={() => setOverStatus(null)}
+                onDrop={e => onDropColumn(e, status)}
+              >
+                <div className="bcol-h">
+                  <StatusIcon status={status} size={14} />
+                  <span className="bcol-t">{TASK_STATUS_META[status].name}</span>
+                  <span className="ct">{colTasks.length}</span>
+                  <span className="sp" />
+                  <button
+                    type="button"
+                    className="ibtn ibtn-xs"
+                    onClick={() => onOpenModal({ type: 'newTask', projectId })}
+                    aria-label={`Add task to ${TASK_STATUS_META[status].name}`}
+                  >
+                    <Plus size={13} />
+                  </button>
+                </div>
+                <div className="bcol-b">
+                  {colTasks.map(t => {
+                    const doneSubs = t.subtasks.filter(s => s.isDone).length;
+                    return (
+                      <article
+                        key={t.id}
+                        className="card"
+                        draggable={canMove && !mut.updateTask.isPending}
+                        onDragStart={e => {
+                          setDragTaskId(t.id);
+                          e.dataTransfer.setData('text/plain', t.id);
+                        }}
+                        onDragEnd={() => {
+                          setDragTaskId(null);
+                          setOverStatus(null);
+                        }}
+                        onClick={() => onOpenTask(t.id)}
+                      >
+                        <div className="row" style={{ gap: 6, marginBottom: 6 }}>
+                          <span className="k">{t.key}</span>
+                          <span className="sp" />
+                          <PriorityIcon priority={t.priority} size={13} />
                         </div>
-                      )}
-                      <div className="cfoot">
-                        <DueBadge dueDate={t.dueDate} done={t.status === 'done'} />
-                        {t.subtasks.length > 0 && (
-                          <span className="faint" style={{ fontSize: 11.5 }}>
-                            {doneSubs}/{t.subtasks.length}
-                          </span>
+                        <button type="button" className="ctitle" style={{ textAlign: 'left' }}>
+                          {t.title}
+                        </button>
+                        {t.labels.length > 0 && (
+                          <div className="row" style={{ gap: 4, flexWrap: 'wrap', marginTop: 6 }}>
+                            {t.labels.map(lbl => {
+                              const meta = LABEL_META[lbl];
+                              return (
+                                <span key={lbl} className="lbl" style={{ ['--c' as string]: meta?.color ?? 'var(--gray)' }}>
+                                  <i />
+                                  {meta?.name ?? lbl}
+                                </span>
+                              );
+                            })}
+                          </div>
                         )}
-                        {t.commentCount > 0 && (
-                          <span className="row faint" style={{ gap: 3, fontSize: 11.5 }}>
-                            <MessageSquare size={11} />
-                            {t.commentCount}
-                          </span>
-                        )}
-                        <span className="sp" />
-                        <Avatar member={t.assigneeId ? memberMap.get(t.assigneeId) : null} sizeClass="xs" />
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            </section>
-          );
-        })}
+                        <div className="cfoot">
+                          <DueBadge dueDate={t.dueDate} done={t.status === 'done'} />
+                          {t.subtasks.length > 0 && (
+                            <span className="faint" style={{ fontSize: 11.5 }}>
+                              {doneSubs}/{t.subtasks.length}
+                            </span>
+                          )}
+                          {t.commentCount > 0 && (
+                            <span className="row faint" style={{ gap: 3, fontSize: 11.5 }}>
+                              <MessageSquare size={11} />
+                              {t.commentCount}
+                            </span>
+                          )}
+                          <span className="sp" />
+                          <Avatar member={t.assigneeId ? memberMap.get(t.assigneeId) : null} sizeClass="xs" />
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })}
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 

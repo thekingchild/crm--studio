@@ -1,3 +1,4 @@
+import { useLocale } from './Localization.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDownAZ, ArrowUpZA, Check, ChevronDown, Search, X } from 'lucide-react';
@@ -49,6 +50,7 @@ export function SearchableSelect({
   className = '',
   'aria-label': ariaLabel,
 }: SearchableSelectProps) {
+  const { t } = useLocale();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [sortMode, setSortMode] = useState<SortMode>(defaultSort);
@@ -198,7 +200,7 @@ export function SearchableSelect({
             <span
               role="button"
               tabIndex={-1}
-              title="Clear selection"
+              title={t('Clear selection')}
               onClick={e => {
                 e.stopPropagation();
                 onChange('');
@@ -266,7 +268,7 @@ export function SearchableSelect({
                   type="button"
                   onClick={() => setQuery('')}
                   style={{ border: 'none', background: 'transparent', color: 'var(--text-3)', cursor: 'pointer', padding: 2, display: 'inline-flex' }}
-                  title="Clear search"
+                  title={t('Clear search')}
                 >
                   <X size={12} />
                 </button>
@@ -277,10 +279,10 @@ export function SearchableSelect({
                   onClick={cycleSort}
                   title={
                     sortMode === 'asc'
-                      ? 'Sorted A → Z (click for Z → A)'
+                      ? t('Sorted A → Z (click for Z → A)')
                       : sortMode === 'desc'
-                        ? 'Sorted Z → A (click for Default order)'
-                        : 'Default order (click for A → Z)'
+                        ? t('Sorted Z → A (click for Default order)')
+                        : t('Default order (click for A → Z)')
                   }
                   style={{
                     border: '1px solid var(--border)',
@@ -297,7 +299,7 @@ export function SearchableSelect({
                   }}
                 >
                   {sortMode === 'desc' ? <ArrowUpZA size={12} /> : <ArrowDownAZ size={12} />}
-                  <span>{sortMode === 'asc' ? 'A-Z' : sortMode === 'desc' ? 'Z-A' : 'Def'}</span>
+                  <span>{sortMode === 'asc' ? 'A-Z' : sortMode === 'desc' ? 'Z-A' : t('Def')}</span>
                 </button>
               )}
             </div>

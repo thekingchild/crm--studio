@@ -206,3 +206,11 @@
   height: 100%;
   background: var(--accent);
 }
+
+.custom-field-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+}
+.custom-field-inputs .field {
+  min-width: 0;
+}

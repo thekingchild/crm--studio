@@ -1,5 +1,5 @@
 import { ArrowRight, CheckCircle2, Clock, Copy, Download, ExternalLink, Eye, FileSpreadsheet, Layers, Pencil, Plus, Printer, Send, X } from 'lucide-react';
-import { useMemo, useState, type FormEvent } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   CURRENCY_META,
   PDF_TEMPLATES,
@@ -16,11 +16,13 @@ import {
   type WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
 import { CustomerSelect } from '../../components/CustomerSelect.js';
-import { DatePicker } from '../../components/DatePicker.js';
+import { DatePicker, formatDisplayDate } from '../../components/DatePicker.js';
 import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { PaginationBar } from '../../components/PaginationBar.js';
 import { SearchableSelect } from '../../components/SearchableSelect.js';
-import { EmptyState, useToast } from '../../components/ui.js';
+import { GuidedEmpty, QueryState, accessReason } from '../../components/InteractionState.js';
+import { useAuth } from '../auth/AuthContext.js';
+import { useToast } from '../../components/ui.js';
 import { buildCsv } from '../../lib/csv.js';
 import { useCustomers } from '../crm/useCrm.js';
 import { BillingDocumentLivePreview } from './BillingDocumentLivePreview.js';
@@ -35,15 +37,32 @@ function statusBadgeClass(status: string): string {
   return '';
 }
 
-export function EstimatesPage({
-  data,
-  onOpenInvoices,
-  initialEstimateId,
-}: {
+interface EstimatesProps {
   data: WorkspaceBootstrapPayload;
   onOpenInvoices?: () => void;
   initialEstimateId?: string;
-}) {
+}
+
+export function EstimatesPage(props: EstimatesProps) {
+  const { can } = useAuth();
+  if (!can('estimates:read')) {
+    return (
+      <div className="page">
+        <h1>Estimates</h1>
+        <p role="alert">Ask a workspace administrator for access to estimates.</p>
+      </div>
+    );
+  }
+  return <EstimatesList {...props} />;
+}
+
+function EstimatesList({ data, onOpenInvoices, initialEstimateId }: EstimatesProps) {
+  const { can } = useAuth();
+  const canWrite = can('estimates:write');
+  const canReadCustomers = can('customers:read');
+  const search = useRef<HTMLInputElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const editor = useRef<HTMLFormElement>(null);
   const { toast } = useToast();
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [customerFilter, setCustomerFilter] = useState<string>('');
@@ -75,7 +94,7 @@ export function EstimatesPage({
   });
   const allEstimatesSummaryQuery = useEstimates({ pageSize: 200 });
   const detailQuery = useEstimateDetail(selectedId);
-  const customersQuery = useCustomers();
+  const customersQuery = useCustomers({ enabled: canReadCustomers });
   const taxesQuery = useTaxRates();
   const catalogQuery = useCatalogItems();
   const numberingQuery = useBillingNumbering();
@@ -103,7 +122,8 @@ export function EstimatesPage({
   const [depositType, setDepositType] = useState<EstimateDepositType>('none');
   const [depositInput, setDepositInput] = useState('0');
 
-  const rawEstimates = estimatesQuery.data?.estimates ?? [];
+  const loaded = estimatesQuery.isSuccess && Array.isArray(estimatesQuery.data?.estimates);
+  const rawEstimates = loaded ? estimatesQuery.data.estimates : [];
   const estimates = useMemo(
     () =>
       rawEstimates.filter(e => {
@@ -113,7 +133,10 @@ export function EstimatesPage({
       }),
     [rawEstimates, fromDateFilter, toDateFilter],
   );
-  const customers = customersQuery.data?.customers ?? [];
+  const customersLoaded = canReadCustomers && customersQuery.isSuccess && Array.isArray(customersQuery.data?.customers);
+  const customers = customersLoaded ? customersQuery.data.customers : [];
+  const canCreate = canWrite && customers.length > 0;
+  const filtered = Boolean(searchText.trim() || statusFilter || customerFilter || fromDateFilter || toDateFilter || page > 1);
   const taxes = taxesQuery.data?.taxes ?? [];
   const catalog = catalogQuery.data?.items ?? [];
   const branding = numberingQuery.data?.branding ?? null;
@@ -162,7 +185,8 @@ export function EstimatesPage({
     return computeEstimateDepositMinor(editorTotals.totalMinor, depositType, val);
   }, [editorTotals.totalMinor, depositType, depositInput, currency]);
 
-  const summaryList = allEstimatesSummaryQuery.data?.estimates ?? rawEstimates;
+  const summary = allEstimatesSummaryQuery.data?.estimates;
+  const summaryList = Array.isArray(summary) ? summary : [];
   const kpiStats = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10);
     const in7d = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
@@ -183,7 +207,26 @@ export function EstimatesPage({
     };
   }, [summaryList]);
 
+  function clearFilters() {
+    setSearchText('');
+    setStatusFilter('');
+    setCustomerFilter('');
+    setFromDateFilter('');
+    setToDateFilter('');
+    setPage(1);
+    search.current?.focus();
+  }
+
+  useLayoutEffect(() => {
+    if (showNew) editor.current?.focus();
+    else if (opener.current) {
+      if (!selectedId) (opener.current.isConnected ? opener.current : search.current)?.focus();
+      opener.current = null;
+    }
+  }, [showNew, selectedId]);
+
   function openNewModal() {
+    opener.current = document.activeElement as HTMLElement;
     const defTaxes = taxes.filter(t => t.isDefault).map(t => t.id);
     setEditingEstimate(null);
     setCustomerId(customers[0]?.id ?? '');
@@ -200,6 +243,7 @@ export function EstimatesPage({
   }
 
   function openEditModal(est: EstimateDto) {
+    opener.current = document.activeElement as HTMLElement;
     setEditingEstimate(est);
     setCustomerId(est.customerId);
     setProjectId(est.projectId ?? '');
@@ -346,67 +390,128 @@ export function EstimatesPage({
     toast('Public estimate link copied to clipboard');
   }
 
+  const denied = accessReason(estimatesQuery.error) ?? accessReason(allEstimatesSummaryQuery.error);
+  const deniedMessage = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    if (denied && document.activeElement === document.body) deniedMessage.current?.focus();
+  }, [denied]);
+  if (denied)
+    return (
+      <div className="page">
+        <h1>Estimates</h1>
+        <p ref={deniedMessage} tabIndex={-1} role="alert">
+          Access to estimates is restricted. {denied}
+        </p>
+      </div>
+    );
+
+  function firstEstimate() {
+    const icon = <FileSpreadsheet size={20} />;
+    if (filtered)
+      return (
+        <GuidedEmpty
+          icon={icon}
+          title="No matching estimates on this page"
+          text={
+            estimatesQuery.data?.meta?.totalPages && estimatesQuery.data.meta.totalPages > 1
+              ? 'Try another page or clear the filters to see all estimates.'
+              : 'Clear the filters to see all estimates.'
+          }
+          action={{ label: 'Clear filters', onClick: clearFilters }}
+        />
+      );
+    if (!canWrite) return <GuidedEmpty icon={icon} title="No estimates yet" text="You can view estimates here when your team creates them." />;
+    if (!canReadCustomers)
+      return <GuidedEmpty icon={icon} title="No estimates yet" text="Ask a workspace administrator for customer access to create an estimate." />;
+    if (!customersLoaded) return <GuidedEmpty icon={icon} title="No estimates yet" text="The customer list must load before you can create an estimate." />;
+    if (!customers.length)
+      return (
+        <GuidedEmpty
+          icon={icon}
+          title="No estimates yet"
+          text={
+            can('customers:write')
+              ? 'Add a customer before creating your first estimate.'
+              : 'Ask a team member to add a customer before you create an estimate.'
+          }
+          action={can('customers:write') ? { label: 'Go to Customers', href: '/customers' } : undefined}
+        />
+      );
+    return (
+      <GuidedEmpty
+        icon={icon}
+        title="No estimates yet"
+        text="Choose a customer and add line items to prepare your first quote."
+        action={{ label: 'Create first estimate', onClick: openNewModal }}
+      />
+    );
+  }
+
   return (
     <div className="page wide">
       <div className="ph">
         <div>
           <h1>Estimates</h1>
-          <p>Create branded quotes with optional add-ons, public acceptance e-signatures, and 1-click invoice conversion.</p>
+          <p>Prepare quotes, track approvals and convert accepted estimates to invoices.</p>
         </div>
-        <div className="acts">
-          <button type="button" className="btn btn-primary" onClick={openNewModal}>
-            <Plus size={14} /> New Estimate
-          </button>
-        </div>
+        {loaded && canCreate && (
+          <div className="acts">
+            <button type="button" className="btn btn-primary" onClick={openNewModal}>
+              <Plus size={14} /> New Estimate
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* KPI Summary Strip */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10, marginBottom: 14 }}>
-        <div className="panel" style={{ padding: '12px 14px' }}>
-          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-            Open Quote Pipeline
+      <QueryState label="estimate summary" query={allEstimatesSummaryQuery} valid={Array.isArray(summary)}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10, marginBottom: 14 }}>
+          <div className="panel" style={{ padding: '12px 14px' }}>
+            <div className="muted" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              Open Quote Pipeline
+            </div>
+            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(kpiStats.openValueMinor, data.workspace.defaultCurrency)}</div>
+            <div className="muted" style={{ fontSize: 11.5 }}>
+              {kpiStats.openCount} open estimate(s)
+            </div>
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(kpiStats.openValueMinor, data.workspace.defaultCurrency)}</div>
-          <div className="muted" style={{ fontSize: 11.5 }}>
-            {kpiStats.openCount} open estimate(s)
+          <div className="panel" style={{ padding: '12px 14px' }}>
+            <div className="muted" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              Acceptance Rate
+            </div>
+            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>{kpiStats.acceptanceRate}%</div>
+            <div className="muted" style={{ fontSize: 11.5 }}>
+              {kpiStats.acceptedCount} accepted / invoiced
+            </div>
+          </div>
+          <div className="panel" style={{ padding: '12px 14px' }}>
+            <div className="muted" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              Expiring Within 7 Days
+            </div>
+            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: kpiStats.expiringSoonCount > 0 ? 'var(--amber, #d97706)' : 'var(--text-1)' }}>
+              {kpiStats.expiringSoonCount}
+            </div>
+            <div className="muted" style={{ fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 4 }}>
+              <Clock size={11} /> Needs follow-up
+            </div>
+          </div>
+          <div className="panel" style={{ padding: '12px 14px' }}>
+            <div className="muted" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              Converted to Invoices
+            </div>
+            <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{kpiStats.invoicedCount}</div>
+            <div className="muted" style={{ fontSize: 11.5 }}>
+              Closed won quotes
+            </div>
           </div>
         </div>
-        <div className="panel" style={{ padding: '12px 14px' }}>
-          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-            Acceptance Rate
-          </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>{kpiStats.acceptanceRate}%</div>
-          <div className="muted" style={{ fontSize: 11.5 }}>
-            {kpiStats.acceptedCount} accepted / invoiced
-          </div>
-        </div>
-        <div className="panel" style={{ padding: '12px 14px' }}>
-          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-            Expiring Within 7 Days
-          </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: kpiStats.expiringSoonCount > 0 ? 'var(--amber, #d97706)' : 'var(--text-1)' }}>
-            {kpiStats.expiringSoonCount}
-          </div>
-          <div className="muted" style={{ fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 4 }}>
-            <Clock size={11} /> Needs follow-up
-          </div>
-        </div>
-        <div className="panel" style={{ padding: '12px 14px' }}>
-          <div className="faint" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-            Converted to Invoices
-          </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{kpiStats.invoicedCount}</div>
-          <div className="muted" style={{ fontSize: 11.5 }}>
-            Closed won quotes
-          </div>
-        </div>
-      </div>
+      </QueryState>
 
       {/* Filter & Sort Bar */}
       <div className="panel" style={{ padding: 12, marginBottom: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
           {(['', 'draft', 'sent', 'viewed', 'accepted', 'invoiced', 'declined', 'expired'] as const).map(st => (
             <button
+              aria-pressed={statusFilter === st}
               key={st || 'all'}
               type="button"
               className={`btn btn-sm ${statusFilter === st ? 'btn-primary' : 'btn-secondary'}`}
@@ -423,36 +528,51 @@ export function EstimatesPage({
           <input
             className="input"
             style={{ width: 200, height: 32, fontSize: 12.5 }}
-            placeholder="Search estimate #, client, or email…"
+            ref={search}
+            aria-label="Search estimates"
+            placeholder="Estimate #, client or email…"
             value={searchText}
             onChange={e => {
               setSearchText(e.target.value);
               setPage(1);
             }}
           />
-          <div style={{ width: 220 }}>
-            <CustomerSelect
-              customers={customers}
-              value={customerFilter}
-              onChange={val => {
-                setCustomerFilter(val);
-                setPage(1);
-              }}
-              allowClear
-              clearLabel="All customers"
-              placeholder="Filter by customer…"
-            />
-          </div>
+          {canReadCustomers && (
+            <QueryState label="customers" query={customersQuery} valid={customersLoaded}>
+              <div style={{ width: 220, maxWidth: '100%' }}>
+                <CustomerSelect
+                  customers={customers}
+                  value={customerFilter}
+                  onChange={val => {
+                    setCustomerFilter(val);
+                    setPage(1);
+                  }}
+                  allowClear
+                  clearLabel="All customers"
+                  placeholder="Filter by customer…"
+                  aria-label="Filter by customer"
+                />
+              </div>
+            </QueryState>
+          )}
           <DatePicker
             value={fromDateFilter}
-            onChange={setFromDateFilter}
+            aria-label={fromDateFilter ? `Issued from ${formatDisplayDate(fromDateFilter)}` : 'Issued from'}
+            onChange={date => {
+              setFromDateFilter(date);
+              setPage(1);
+            }}
             placeholder="Issued from…"
             presets="range"
             style={{ width: 150, height: 32, fontSize: 12.5 }}
           />
           <DatePicker
             value={toDateFilter}
-            onChange={setToDateFilter}
+            aria-label={toDateFilter ? `Issued to ${formatDisplayDate(toDateFilter)}` : 'Issued to'}
+            onChange={date => {
+              setToDateFilter(date);
+              setPage(1);
+            }}
             placeholder="Issued to…"
             presets="range"
             style={{ width: 150, height: 32, fontSize: 12.5 }}
@@ -478,7 +598,7 @@ export function EstimatesPage({
       </div>
 
       {/* Bulk Action Bar */}
-      {selectedEstIds.length > 0 && (
+      {loaded && selectedEstIds.length > 0 && (
         <div
           className="panel"
           style={{
@@ -492,30 +612,34 @@ export function EstimatesPage({
           }}
         >
           <strong style={{ fontSize: 13 }}>{selectedEstIds.length} selected</strong>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={mut.bulkEstimateAction.isPending}
-            onClick={() => mut.bulkEstimateAction.mutate({ ids: selectedEstIds, action: 'send' }, { onSuccess: () => setSelectedEstIds([]) })}
-          >
-            <Send size={12} /> Send Selected
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={mut.bulkEstimateAction.isPending}
-            onClick={() => mut.bulkEstimateAction.mutate({ ids: selectedEstIds, action: 'duplicate' }, { onSuccess: () => setSelectedEstIds([]) })}
-          >
-            <Copy size={12} /> Duplicate Selected
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={mut.bulkEstimateAction.isPending}
-            onClick={() => mut.bulkEstimateAction.mutate({ ids: selectedEstIds, action: 'mark_expired' }, { onSuccess: () => setSelectedEstIds([]) })}
-          >
-            <Clock size={12} /> Mark Expired
-          </button>
+          {canWrite && (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={mut.bulkEstimateAction.isPending}
+                onClick={() => mut.bulkEstimateAction.mutate({ ids: selectedEstIds, action: 'send' }, { onSuccess: () => setSelectedEstIds([]) })}
+              >
+                <Send size={12} /> Send Selected
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={mut.bulkEstimateAction.isPending}
+                onClick={() => mut.bulkEstimateAction.mutate({ ids: selectedEstIds, action: 'duplicate' }, { onSuccess: () => setSelectedEstIds([]) })}
+              >
+                <Copy size={12} /> Duplicate Selected
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={mut.bulkEstimateAction.isPending}
+                onClick={() => mut.bulkEstimateAction.mutate({ ids: selectedEstIds, action: 'mark_expired' }, { onSuccess: () => setSelectedEstIds([]) })}
+              >
+                <Clock size={12} /> Mark Expired
+              </button>
+            </>
+          )}
           <button type="button" className="btn btn-secondary btn-sm" onClick={exportSelectedCsv}>
             <Download size={12} /> Export CSV
           </button>
@@ -527,111 +651,106 @@ export function EstimatesPage({
       )}
 
       <div className="panel">
-        {estimates.length === 0 ? (
-          <EmptyState
-            icon={<FileSpreadsheet size={20} />}
-            title="No estimates yet"
-            text="Create branded estimates with optional add-ons, public acceptance URLs, e-signatures, and 1-click conversion to invoices."
-            action={
-              <button type="button" className="btn btn-primary btn-sm" onClick={openNewModal}>
-                <Plus size={13} /> Create first estimate
-              </button>
-            }
-          />
-        ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table className="perm-t" style={{ minWidth: 840 }}>
-              <thead>
-                <tr>
-                  <th style={{ width: 34, paddingLeft: 12 }}>
-                    <input
-                      type="checkbox"
-                      aria-label="Select all estimates"
-                      checked={estimates.length > 0 && estimates.every(e => selectedEstIds.includes(e.id))}
-                      onChange={e => setSelectedEstIds(e.target.checked ? estimates.map(x => x.id) : [])}
-                    />
-                  </th>
-                  <th style={{ textAlign: 'left' }}>Estimate #</th>
-                  <th style={{ textAlign: 'left' }}>Customer</th>
-                  <th style={{ textAlign: 'left' }}>Status</th>
-                  <th style={{ textAlign: 'left' }}>Valid Until</th>
-                  <th style={{ textAlign: 'right' }}>Total</th>
-                  <th style={{ textAlign: 'right', paddingRight: 14 }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {estimates.map(est => (
-                  <tr key={est.id} style={{ cursor: 'pointer' }} onClick={() => setSelectedId(est.id)}>
-                    <td style={{ paddingLeft: 12 }} onClick={e => e.stopPropagation()}>
+        <QueryState label="estimates" query={estimatesQuery} valid={loaded}>
+          {estimates.length === 0 ? (
+            firstEstimate()
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="perm-t" style={{ minWidth: 840 }}>
+                <thead>
+                  <tr>
+                    <th style={{ width: 34, paddingLeft: 12 }}>
                       <input
                         type="checkbox"
-                        aria-label={`Select ${est.estimateNumber}`}
-                        checked={selectedEstIds.includes(est.id)}
-                        onChange={e => setSelectedEstIds(prev => (e.target.checked ? [...prev, est.id] : prev.filter(id => id !== est.id)))}
+                        aria-label="Select all estimates"
+                        checked={estimates.length > 0 && estimates.every(e => selectedEstIds.includes(e.id))}
+                        onChange={e => setSelectedEstIds(e.target.checked ? estimates.map(x => x.id) : [])}
                       />
-                    </td>
-                    <td style={{ textAlign: 'left' }}>
-                      <strong style={{ fontFamily: 'var(--font-mono)' }}>{est.estimateNumber}</strong>
-                      {(est.depositMinor ?? 0) > 0 && (
-                        <div className="faint" style={{ fontSize: 11 }}>
-                          Deposit: {formatMoney(est.depositMinor, est.currency)}
-                        </div>
-                      )}
-                    </td>
-                    <td style={{ textAlign: 'left' }}>{est.customerName || 'Customer'}</td>
-                    <td style={{ textAlign: 'left' }}>
-                      <span className={`badge ${statusBadgeClass(est.status)}`}>{est.status}</span>
-                    </td>
-                    <td style={{ textAlign: 'left' }} className="muted">
-                      {est.expiryDate}
-                    </td>
-                    <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(est.totalMinor, est.currency)}</td>
-                    <td style={{ textAlign: 'right', paddingRight: 14 }} onClick={e => e.stopPropagation()}>
-                      <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
-                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedId(est.id)}>
-                          <Eye size={12} /> View
-                        </button>
-                        <button type="button" className="ibtn ibtn-xs" title="Preview / Print PDF" onClick={() => setPreviewEst(est)}>
-                          <Printer size={13} />
-                        </button>
-                        <button type="button" className="ibtn ibtn-xs" title="Duplicate estimate" onClick={() => mut.duplicateEstimate.mutate(est.id)}>
-                          <Copy size={13} />
-                        </button>
-                        {est.status !== 'invoiced' && (
-                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditModal(est)}>
-                            <Pencil size={12} /> Edit
-                          </button>
-                        )}
-                        {est.status !== 'invoiced' && est.status !== 'declined' && (
-                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSendModalEst(est)}>
-                            <Send size={12} /> Send
-                          </button>
-                        )}
-                        <button type="button" className="ibtn ibtn-xs" title="Copy public link" onClick={() => copyPublicUrl(est)}>
-                          <ExternalLink size={13} />
-                        </button>
-                        {est.status !== 'invoiced' && est.status !== 'declined' && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => {
-                              setConvertModalEst(est);
-                              setConvertMode((est.depositMinor ?? 0) > 0 ? 'split' : 'full');
-                              setConvertCreateProject(est.autoCreateProject);
-                            }}
-                          >
-                            <ArrowRight size={12} /> Convert
-                          </button>
-                        )}
-                      </div>
-                    </td>
+                    </th>
+                    <th style={{ textAlign: 'left' }}>Estimate #</th>
+                    <th style={{ textAlign: 'left' }}>Customer</th>
+                    <th style={{ textAlign: 'left' }}>Status</th>
+                    <th style={{ textAlign: 'left' }}>Valid Until</th>
+                    <th style={{ textAlign: 'right' }}>Total</th>
+                    <th style={{ textAlign: 'right', paddingRight: 14 }}>Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-            {estimatesQuery.data?.meta && <PaginationBar meta={estimatesQuery.data.meta} onPageChange={setPage} />}
-          </div>
-        )}
+                </thead>
+                <tbody>
+                  {estimates.map(est => (
+                    <tr key={est.id} style={{ cursor: 'pointer' }} onClick={() => setSelectedId(est.id)}>
+                      <td style={{ paddingLeft: 12 }} onClick={e => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${est.estimateNumber}`}
+                          checked={selectedEstIds.includes(est.id)}
+                          onChange={e => setSelectedEstIds(prev => (e.target.checked ? [...prev, est.id] : prev.filter(id => id !== est.id)))}
+                        />
+                      </td>
+                      <td style={{ textAlign: 'left' }}>
+                        <strong style={{ fontFamily: 'var(--font-mono)' }}>{est.estimateNumber}</strong>
+                        {(est.depositMinor ?? 0) > 0 && (
+                          <div className="faint" style={{ fontSize: 11 }}>
+                            Deposit: {formatMoney(est.depositMinor, est.currency)}
+                          </div>
+                        )}
+                      </td>
+                      <td style={{ textAlign: 'left' }}>{est.customerName || 'Customer'}</td>
+                      <td style={{ textAlign: 'left' }}>
+                        <span className={`badge ${statusBadgeClass(est.status)}`}>{est.status}</span>
+                      </td>
+                      <td style={{ textAlign: 'left' }} className="muted">
+                        {est.expiryDate}
+                      </td>
+                      <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(est.totalMinor, est.currency)}</td>
+                      <td style={{ textAlign: 'right', paddingRight: 14 }} onClick={e => e.stopPropagation()}>
+                        <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedId(est.id)}>
+                            <Eye size={12} /> View
+                          </button>
+                          <button type="button" className="ibtn ibtn-xs" title="Preview / Print PDF" onClick={() => setPreviewEst(est)}>
+                            <Printer size={13} />
+                          </button>
+                          {canWrite && (
+                            <button type="button" className="ibtn ibtn-xs" title="Duplicate estimate" onClick={() => mut.duplicateEstimate.mutate(est.id)}>
+                              <Copy size={13} />
+                            </button>
+                          )}
+                          {canWrite && est.status !== 'invoiced' && (
+                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditModal(est)}>
+                              <Pencil size={12} /> Edit
+                            </button>
+                          )}
+                          {canWrite && est.status !== 'invoiced' && est.status !== 'declined' && (
+                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSendModalEst(est)}>
+                              <Send size={12} /> Send
+                            </button>
+                          )}
+                          <button type="button" className="ibtn ibtn-xs" title="Copy public link" onClick={() => copyPublicUrl(est)}>
+                            <ExternalLink size={13} />
+                          </button>
+                          {can('invoices:write') && est.status !== 'invoiced' && est.status !== 'declined' && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => {
+                                setConvertModalEst(est);
+                                setConvertMode((est.depositMinor ?? 0) > 0 ? 'split' : 'full');
+                                setConvertCreateProject(est.autoCreateProject);
+                              }}
+                            >
+                              <ArrowRight size={12} /> Convert
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {estimatesQuery.data?.meta && <PaginationBar meta={estimatesQuery.data.meta} onPageChange={setPage} />}
+        </QueryState>
       </div>
 
       {/* Estimate Detail Modal */}
@@ -668,28 +787,30 @@ export function EstimatesPage({
                   <Download size={13} /> Download PDF
                 </a>
                 <span className="sp" />
-                {detailQuery.data.estimate.status !== 'invoiced' && (
+                {canWrite && detailQuery.data.estimate.status !== 'invoiced' && (
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditModal(detailQuery.data!.estimate)}>
                     <Pencil size={13} /> Edit
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() =>
-                    mut.duplicateEstimate.mutate(detailQuery.data!.estimate.id, {
-                      onSuccess: res => setSelectedId(res.estimate.id),
-                    })
-                  }
-                >
-                  <Copy size={13} /> Duplicate
-                </button>
-                {detailQuery.data.estimate.status !== 'invoiced' && detailQuery.data.estimate.status !== 'declined' && (
+                {canWrite && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      mut.duplicateEstimate.mutate(detailQuery.data!.estimate.id, {
+                        onSuccess: res => setSelectedId(res.estimate.id),
+                      })
+                    }
+                  >
+                    <Copy size={13} /> Duplicate
+                  </button>
+                )}
+                {canWrite && detailQuery.data.estimate.status !== 'invoiced' && detailQuery.data.estimate.status !== 'declined' && (
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSendModalEst(detailQuery.data!.estimate)}>
                     <Send size={13} /> Send Estimate
                   </button>
                 )}
-                {detailQuery.data.estimate.status !== 'invoiced' && (
+                {can('invoices:write') && detailQuery.data.estimate.status !== 'invoiced' && (
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
@@ -786,9 +907,17 @@ export function EstimatesPage({
               setEditingEstimate(null);
             }}
           />
-          <form onSubmit={submitEstimate} className="modal fx-modal" style={{ maxWidth: showLivePreview ? 1240 : 860, width: '96vw' }}>
+          <form
+            ref={editor}
+            tabIndex={-1}
+            role="dialog"
+            aria-labelledby="estimate-editor-title"
+            onSubmit={submitEstimate}
+            className="modal fx-modal"
+            style={{ maxWidth: showLivePreview ? 1240 : 860, width: '96vw' }}
+          >
             <div className="modal-h">
-              <h2>{editingEstimate ? `Edit Estimate ${editingEstimate.estimateNumber}` : 'New Estimate'}</h2>
+              <h2 id="estimate-editor-title">{editingEstimate ? `Edit Estimate ${editingEstimate.estimateNumber}` : 'New Estimate'}</h2>
               <div className="row" style={{ gap: 8 }}>
                 <button type="button" className={`btn btn-sm ${showLivePreview ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setShowLivePreview(v => !v)}>
                   <Layers size={13} /> {showLivePreview ? 'Hide Live Preview' : 'Show Live Preview'}
@@ -796,6 +925,7 @@ export function EstimatesPage({
                 <button
                   type="button"
                   className="ibtn ibtn-sm"
+                  aria-label="Close estimate editor"
                   onClick={() => {
                     setShowNew(false);
                     setEditingEstimate(null);

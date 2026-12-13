@@ -143,3 +143,17 @@ button.sales-metric[aria-pressed='true'] {
     width: 100%;
   }
 }
+
+.sales-tools > h2 {
+  margin: 0;
+  font-size: var(--fs-md);
+}
+
+.sales-nav.lead-nav {
+  padding-inline: var(--gutter);
+}
+.lead-list {
+  min-width: 0;
+  flex-shrink: 0;
+  padding: 0 var(--gutter) 84px;
+}

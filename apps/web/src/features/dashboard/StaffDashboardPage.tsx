@@ -1,3 +1,5 @@
+import { KeyFigures } from './KeyFigures.js';
+import { QueryState, accessReason } from '../../components/InteractionState.js';
 import { LayoutEditor, layoutPath, widgetNames, rangeOptions } from './LayoutEditor.js';
 import './dashboard.css';
 import { useQuery } from '@tanstack/react-query';
@@ -6,22 +8,16 @@ import {
   AlertTriangle,
   ArrowRight,
   BarChart3,
-  Building2,
-  CheckCircle2,
   Clock,
-  CreditCard,
-  FileSignature,
   FileText,
-  FolderKanban,
   LifeBuoy,
-  Megaphone,
   Plus,
   Receipt,
   SlidersHorizontal,
   TrendingUp,
   Users,
 } from 'lucide-react';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import {
   formatMoney,
   collectionMeasures,
@@ -51,52 +47,6 @@ function getTimeGreeting(): string {
   if (hr < 12) return 'Good morning';
   if (hr < 17) return 'Good afternoon';
   return 'Good evening';
-}
-
-function DashboardKpi({
-  label,
-  value,
-  sub,
-  tone,
-  icon,
-  onClick,
-}: {
-  label: string;
-  value: string | number;
-  sub?: string;
-  tone?: 'default' | 'green' | 'amber' | 'red' | 'accent';
-  icon: React.ReactNode;
-  onClick?: () => void;
-}) {
-  const valueColor =
-    tone === 'green' ? 'var(--green)' : tone === 'amber' ? 'var(--amber)' : tone === 'red' ? 'var(--red)' : tone === 'accent' ? 'var(--accent)' : 'var(--text)';
-  return (
-    <button
-      type="button"
-      className="panel stat"
-      onClick={onClick}
-      style={{
-        padding: 15,
-        textAlign: 'left',
-        cursor: onClick ? 'pointer' : 'default',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 6,
-        width: '100%',
-      }}
-    >
-      <div className="row" style={{ gap: 6, color: 'var(--text-3)', fontSize: 12 }}>
-        {icon}
-        <span className="trunc">{label}</span>
-      </div>
-      <div style={{ fontSize: 22, fontWeight: 700, color: valueColor, fontVariantNumeric: 'tabular-nums', lineHeight: 1.15 }}>{value}</div>
-      {sub && (
-        <div className="muted trunc" style={{ fontSize: 11.5 }}>
-          {sub}
-        </div>
-      )}
-    </button>
-  );
 }
 
 interface DashboardProps {
@@ -133,6 +83,12 @@ export function StaffDashboardPage(props: DashboardProps) {
         Loading dashboard…
       </div>
     );
+  if (layouts.isError && accessReason(layouts.error))
+    return (
+      <div className="page" role="alert">
+        Dashboard access is restricted. {accessReason(layouts.error)}
+      </div>
+    );
   if (layouts.isError)
     return (
       <div className="page" role="alert">
@@ -146,6 +102,11 @@ export function StaffDashboardPage(props: DashboardProps) {
   const active = library.layouts.find(l => l.id === library.activeId);
   const available = widgetNames(library);
   const widgets = (draft?.widgets ?? active?.widgets ?? library.template).filter(w => available.has(w.id));
+  // Only introduce a group heading when detail widgets follow the priority widgets.
+  // A personal or published layout can interleave the two groups in any order.
+  const priority = (widget: DashboardWidget) => widget.id === 'attention' || widget.id === 'metrics';
+  const detailStart = widgets.findIndex(widget => !priority(widget));
+  const grouped = detailStart > 0 && widgets[detailStart - 1]?.width === 'full' && !widgets.slice(detailStart).some(priority);
   const can = (permission: string) => library.role.permissions.includes(permission);
   const global: DashboardDate = range === 'custom' ? { range, from: customFrom, to: customTo } : { range };
   const reload = async () => {
@@ -262,6 +223,7 @@ export function StaffDashboardPage(props: DashboardProps) {
         </div>
       </div>
 
+      {!available.has('metrics') && <p className="dashboard-restricted">Key figures are restricted for this role.</p>}
       {draft &&
         (draft.version !== library.version ? (
           <div role="alert" className="panel panel-b">
@@ -281,22 +243,25 @@ export function StaffDashboardPage(props: DashboardProps) {
         ))}
       {!widgets.length && <div className="panel panel-b muted">No widgets are available in this layout. Customize it or choose the role default.</div>}
       <div className="dashboard-grid">
-        {widgets.map(widget => {
+        {widgets.map((widget, index) => {
           const report = library.reports.find(r => 'report:' + r.id === widget.id);
           const dates = widget.dates && widget.dates.range !== 'global' ? widget.dates : global;
           const label =
             widget.dates?.range === 'custom' ? widget.dates.from + ' – ' + widget.dates.to : rangeOptions.find(([key]) => key === widget.dates?.range)?.[1];
           return (
-            <div key={widget.id} className={'dashboard-cell span-' + widget.width} data-widget={widget.id}>
-              {label && <div className="dashboard-window">{label}</div>}
-              {!dashboardDateSchema.safeParse(dates).success ? (
-                <p role="alert">Check the selected dates.</p>
-              ) : report ? (
-                <ReportPanel report={report} dates={widget.dates ? dates : undefined} role={library.role} />
-              ) : (
-                <BuiltInPanel {...props} updateTask={updateTask} widget={widget} dates={dates} role={library.role} />
-              )}
-            </div>
+            <Fragment key={widget.id}>
+              {grouped && index === detailStart && <h2 className="sec dashboard-detail-title">Supporting detail</h2>}
+              <div className={'dashboard-cell span-' + widget.width} data-widget={widget.id}>
+                {label && widget.id !== 'metrics' && <div className="dashboard-window">{label}</div>}
+                {!dashboardDateSchema.safeParse(dates).success ? (
+                  <p role="alert">Check the selected dates.</p>
+                ) : report ? (
+                  <ReportPanel report={report} dates={widget.dates ? dates : undefined} role={library.role} />
+                ) : (
+                  <BuiltInPanel {...props} updateTask={updateTask} widget={widget} dates={dates} role={library.role} />
+                )}
+              </div>
+            </Fragment>
           );
         })}
       </div>
@@ -380,26 +345,16 @@ const sections: Record<string, DashboardSectionKey> = {
   support: 'helpdesk',
   documents: 'engagement',
 };
-function BuiltInPanel({
-  data,
-  onNavigate,
-  onOpenTask,
-  updateTask,
-  widget,
-  dates,
-  role,
-}: DashboardProps & {
+type PanelProps = DashboardProps & {
   updateTask: ReturnType<typeof usePmMutations>['updateTask'];
   widget: DashboardWidget;
   dates: DashboardDate;
   role: DashboardLayouts['role'];
-}) {
+};
+
+function BuiltInPanel(props: PanelProps) {
+  const { widget, dates, role } = props;
   const { session } = useAuth();
-  const can = (permission: string) => role.permissions.includes(permission);
-
-  const [taskTab, setTaskTab] = useState<'mine' | 'overdue' | 'all'>('mine');
-  const [taskChartMode, setTaskChartMode] = useState<'status' | 'priority'>('status');
-
   const qs = queryDates(dates);
   const section = sections[widget.id];
   if (widget.dates && section) qs.set('section', section);
@@ -408,194 +363,87 @@ function BuiltInPanel({
     queryKey: ['dashboard', 'summary', session?.workspace.id, session?.user.id, role, qs.toString()],
     queryFn: ({ signal }) => apiFetch<{ summary: StaffDashboardSummaryDto }>('/api/v1/dashboard/summary?' + qs, { signal }),
   });
-  if (query.isError)
-    return (
-      <div className="panel panel-b" role="alert">
-        Widget unavailable.{' '}
-        <button className="btn btn-secondary btn-sm" onClick={() => void query.refetch()}>
-          Retry
-        </button>
-      </div>
-    );
-  if (query.isPending)
-    return (
-      <div className="panel panel-b muted" role="status">
-        Loading…
-      </div>
-    );
-  const { summary } = query.data;
+  const summary = query.data?.summary;
+  const valid = !!summary && Array.isArray(summary.indicators) && Array.isArray(summary.unavailable) && (!section || !summary.unavailable.includes(section));
+  const label = widget.id === 'metrics' ? 'key figures' : widget.id === 'attention' ? 'urgent work' : 'dashboard widget';
+  return (
+    <QueryState label={label} query={query} valid={valid}>
+      {valid && query.isSuccess && <PanelContent {...props} summary={summary} retry={() => void query.refetch()} />}
+    </QueryState>
+  );
+}
+
+function PanelContent({
+  data,
+  onNavigate,
+  onOpenTask,
+  updateTask,
+  widget,
+  role,
+  summary,
+  retry,
+}: PanelProps & { summary: StaffDashboardSummaryDto; retry: () => void }) {
+  const { session } = useAuth();
+  const can = (permission: string) => role.permissions.includes(permission);
+
+  const [taskTab, setTaskTab] = useState<'mine' | 'overdue' | 'all'>('mine');
+  const [taskChartMode, setTaskChartMode] = useState<'status' | 'priority'>('status');
+
   const { finance: activeFinance, crm: activeCrm, projects: activeProjectsSection, helpdesk: activeHelpdesk, currency } = summary;
   const matches = (date: string | null) =>
     !widget.dates || summary.range.key === 'all' || (!!date && date.slice(0, 10) >= summary.range.from && date.slice(0, 10) <= summary.range.to);
-  if (widget.id === 'attention')
-    return summary.actionCenter.length > 0 ? (
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(250px,100%), 1fr))', gap: 10 }}>
-        {summary.actionCenter.map(item => {
-          const borderCol = item.severity === 'danger' ? 'var(--red)' : item.severity === 'warning' ? 'var(--amber)' : 'var(--accent)';
-          const bgCol = item.severity === 'danger' ? 'var(--red-soft)' : item.severity === 'warning' ? 'var(--amber-soft)' : 'var(--accent-soft)';
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onNavigate(item.route, item.routeParams)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 10,
-                padding: '10px 13px',
-                borderRadius: 10,
-                border: `1px solid ${borderCol}`,
-                background: bgCol,
-                textAlign: 'left',
-                cursor: 'pointer',
-                color: 'var(--text)',
-              }}
-            >
-              {item.severity === 'danger' ? (
-                <AlertCircle size={16} style={{ color: 'var(--red)', flexShrink: 0 }} />
-              ) : (
-                <AlertTriangle size={16} style={{ color: borderCol, flexShrink: 0 }} />
-              )}
-              <div className="col grow" style={{ gap: 1, minWidth: 0 }}>
-                <strong className="trunc" style={{ fontSize: 12.5 }}>
-                  {item.title}
-                </strong>
-                <span className="muted trunc" style={{ fontSize: 11.5 }}>
-                  {item.subtitle}
-                </span>
-              </div>
-              <ArrowRight size={14} style={{ color: 'var(--text-3)', flexShrink: 0 }} />
-            </button>
-          );
-        })}
-      </div>
-    ) : null;
-  if (widget.id === 'metrics')
+  if (widget.id === 'attention') {
+    const incomplete = summary.unavailable.some(section => section !== 'campaigns');
     return (
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px,100%), 1fr))', gap: 12 }}>
-        {summary?.finance && (
-          <>
-            {can('payments:read') && (
-              <DashboardKpi
-                label="Net Collected"
-                value={formatMoney(summary.finance.netCollectedMinor, currency)}
-                sub={
-                  can('invoices:read')
-                    ? `Collection rate: ${summary.finance.collectionRatePct}% · MRR ${formatMoney(summary.finance.mrrMinor, currency)}`
-                    : undefined
-                }
-                tone="green"
-                icon={<CreditCard size={14} />}
-                onClick={() => onNavigate(can('reports:read') ? 'reports' : 'payments')}
-              />
-            )}
-            {can('invoices:read') && (
-              <DashboardKpi
-                label="Outstanding AR"
-                value={formatMoney(summary.finance.outstandingArMinor, currency)}
-                sub={
-                  summary.finance.overdueCount > 0
-                    ? `${summary.finance.overdueCount} overdue (${formatMoney(summary.finance.overdueArMinor, currency)})`
-                    : 'All open invoices current'
-                }
-                tone={summary.finance.overdueCount > 0 ? 'amber' : 'default'}
-                icon={<Receipt size={14} />}
-                onClick={() => onNavigate('invoices')}
-              />
-            )}
-          </>
-        )}
-
-        {summary?.crm && (
-          <>
-            {can('leads:read') && (
-              <DashboardKpi
-                label="Sales Pipeline"
-                value={formatMoney(summary.crm.pipelineValueMinor, currency)}
-                sub={`${summary.crm.openLeadsCount} open leads · ${summary.crm.winRatePct}% win rate`}
-                tone="accent"
-                icon={<TrendingUp size={14} />}
-                onClick={() => onNavigate('leads')}
-              />
-            )}
-            {can('customers:read') && (
-              <DashboardKpi
-                label="Active Customers"
-                value={summary.crm.activeCustomers}
-                sub={`+${summary.crm.newCustomersInRange} new in period · ${summary.crm.totalCustomers} total`}
-                icon={<Building2 size={14} />}
-                onClick={() => onNavigate('customers')}
-              />
-            )}
-          </>
-        )}
-
-        {summary.engagement && (can('proposals:read') || can('contracts:read')) && (
-          <DashboardKpi
-            label="Proposals & Contracts"
-            value={summary.engagement.openProposals + summary.engagement.pendingSignatures}
-            sub={`${summary.engagement.activeContracts} active contracts · ${summary.engagement.openProposals} open proposals`}
-            icon={<FileSignature size={14} />}
-            onClick={() => onNavigate(can('proposals:read') ? 'proposals' : 'contracts')}
-          />
-        )}
-
-        {summary.projects && can('projects:read') && (
-          <DashboardKpi
-            label="Active Projects"
-            value={summary.projects.activeProjects}
-            sub={`${summary.projects.onTrackProjects} on track · ${summary.projects.atRiskProjects} at risk`}
-            icon={<FolderKanban size={14} />}
-            onClick={() => onNavigate('projects')}
-          />
-        )}
-        {summary.projects && can('tasks:read') && (
-          <DashboardKpi
-            label="Tasks Velocity"
-            value={summary.projects.completionRatePct + '%'}
-            sub={
-              `${summary.projects.myOpenTasks} mine · ${summary.projects.overdueTasks} overdue` +
-              (can('projects:read') ? ` · ${summary.projects.billableHoursInRange}h billable` : '')
-            }
-            tone={summary.projects.overdueTasks > 0 ? 'amber' : 'default'}
-            icon={<CheckCircle2 size={14} />}
-            onClick={() => onNavigate('mytasks')}
-          />
-        )}
-        {summary?.helpdesk && (
-          <DashboardKpi
-            label="Open Tickets"
-            value={summary.helpdesk.openTickets}
-            sub={
-              summary.helpdesk.slaBreachedCount > 0
-                ? `${summary.helpdesk.slaBreachedCount} SLA breached · ${summary.helpdesk.unassignedTickets} unassigned`
-                : `${summary.helpdesk.createdInRange} new · ${summary.helpdesk.resolvedInRange} resolved`
-            }
-            tone={summary.helpdesk.slaBreachedCount > 0 ? 'red' : 'default'}
-            icon={<LifeBuoy size={14} />}
-            onClick={() => onNavigate('helpdesk')}
-          />
-        )}
-
-        {summary?.campaigns && (
-          <DashboardKpi
-            label="Email Campaigns"
-            value={summary.campaigns.emailsSentInRange.toLocaleString()}
-            sub={`${summary.campaigns.campaignsSentInRange} sent · ${summary.campaigns.avgOpenRatePct}% open · ${summary.campaigns.avgClickRatePct}% click`}
-            tone="accent"
-            icon={<Megaphone size={14} />}
-            onClick={() => onNavigate('campaigns')}
-          />
-        )}
-      </div>
+      <section aria-label="Urgent work">
+        <div className="dashboard-heading">
+          <h2 className="sec">Urgent work</h2>
+          {!summary.actionCenter.length && !incomplete && <span>No current alerts</span>}
+          {incomplete && (
+            <span role="alert">
+              Some alerts are unavailable.{' '}
+              <button type="button" className="link" onClick={retry}>
+                Retry alerts
+              </button>
+            </span>
+          )}
+        </div>
+        <div className="dashboard-alerts">
+          {summary.actionCenter.map(item => {
+            const Icon = item.severity === 'danger' ? AlertCircle : AlertTriangle;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className="dashboard-alert"
+                data-severity={item.severity}
+                onClick={() => onNavigate(item.route, item.routeParams)}
+              >
+                <Icon size={16} aria-hidden />
+                <div className="col grow" style={{ gap: 1, minWidth: 0 }}>
+                  <strong className="trunc" style={{ fontSize: 12.5 }}>
+                    {item.title}
+                  </strong>
+                  <span className="muted trunc" style={{ fontSize: 11.5 }}>
+                    {item.subtitle}
+                  </span>
+                </div>
+                <ArrowRight size={14} style={{ color: 'var(--text-3)', flexShrink: 0 }} />
+              </button>
+            );
+          })}
+        </div>
+      </section>
     );
+  }
+  if (widget.id === 'metrics') return <KeyFigures summary={summary} role={role} onNavigate={onNavigate} retry={retry} />;
   if (widget.id === 'revenue' && activeFinance)
     return (
       <section className="panel" style={{ padding: 16 }}>
         <div className="row" style={{ marginBottom: 12, gap: 8, flexWrap: 'wrap' }}>
           <div>
             <h2 style={{ margin: 0, fontSize: 14.5 }}>Revenue, Collections &amp; Expenses</h2>
-            {can('payments:read') && can('expenses:read') && (
+            {can('payments:read') && can('expenses:read') && activeFinance.netProfitMinor !== undefined && (
               <div className="muted" style={{ fontSize: 12 }}>
                 Net profit in period:{' '}
                 <strong style={{ color: activeFinance.netProfitMinor >= 0 ? 'var(--green)' : 'var(--red)' }}>

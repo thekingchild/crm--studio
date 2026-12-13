@@ -1,7 +1,9 @@
+import { useLocale } from '../../components/Localization.js';
 import { CheckCircle2, CreditCard, Download, ExternalLink, Eye, FileCheck2, Layers, Plus, Printer, RotateCcw, X, XCircle } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
+  canonicalDecimal,
   formatMoney,
   formatFxRate,
   parseFxRate,
@@ -36,6 +38,7 @@ export function paymentStatusBadge(status: string): string {
 }
 
 export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { invoices: InvoiceDto[]; defaultInvoiceId?: string; onClose: () => void }) {
+  const { t, locale, day, date, money, decimal, parseMoney } = useLocale();
   const payableInvoices = invoices.filter(i => i.status !== 'void' && i.balanceDueMinor > 0);
   const initialInv = payableInvoices.find(i => i.id === defaultInvoiceId) ?? payableInvoices[0];
 
@@ -48,36 +51,35 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
 
   const [method, setMethod] = useState<PaymentMethod>('bank_transfer');
   const [offlineMethodId, setOfflineMethodId] = useState('');
-  const [amountMajor, setAmountMajor] = useState(() => (initialInv ? String(fromMinorUnits(initialInv.balanceDueMinor, initialInv.currency)) : ''));
-  const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [amountMajor, setAmountMajor] = useState(() => (initialInv ? decimal(initialInv.balanceDueMinor, initialInv.currency) : ''));
+  const [paymentDate, setPaymentDate] = useState(() => day());
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
 
   const base = useAuth().session?.workspace.defaultCurrency;
   const foreign = !!base && !!selectedInv && currency !== base;
   const [settlementRate, setSettlementRate] = useState('');
-  const rate = parseFxRate(settlementRate);
+  const rate = parseFxRate(canonicalDecimal(settlementRate, locale));
   const taxable = Boolean(selectedInv?.liveTax?.eligibleMinor && selectedInv.liveTax.rules.whtBps);
-  const amt = taxable || foreign ? (statementMinor(amountMajor, currency) ?? 0) : toMinorUnits(Number(amountMajor) || 0, currency);
+  const amt = parseMoney(amountMajor, currency) ?? 0;
   const receipt = foreign && rate && amt > 0 ? Number(fxMinor(BigInt(amt), BigInt(rate), currency, base)) : 0;
   const booked = foreign && amt > 0 ? Number(fxMinor(BigInt(amt), BigInt(selectedInv.exchangeRateMicros), currency, base)) : 0;
   const invalidRate = foreign && (!rate || !Number.isSafeInteger(receipt) || !Number.isSafeInteger(booked) || amt <= 0 || amt > selectedInv.balanceDueMinor);
   const withheld = selectedInv ? withholdingFor(selectedInv, amt) : 0;
+  const invalidAmount = amt <= 0 || (taxable && !!selectedInv && (amt > selectedInv.balanceDueMinor || amt <= withheld));
   function handleSelectInvoice(nextId: string) {
     setOfflineMethodId('');
     setInvoiceId(nextId);
     setSettlementRate('');
     const inv = payableInvoices.find(i => i.id === nextId);
     if (inv) {
-      setAmountMajor(String(fromMinorUnits(inv.balanceDueMinor, inv.currency)));
+      setAmountMajor(decimal(inv.balanceDueMinor, inv.currency));
     }
   }
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (!invoiceId || !selectedInv || invalidRate) return;
-    if (taxable && (amt > selectedInv.balanceDueMinor || amt <= withheld)) return;
-    if (amt <= 0) return;
+    if (!invoiceId || invalidRate || invalidAmount) return;
     mut.recordManualPayment.mutate(
       {
         invoiceId,
@@ -97,34 +99,39 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
   return (
     <div className="modal-wrap">
       <div className="scrim" onClick={onClose} />
-      <form onSubmit={submit} className="modal fx-modal" style={{ maxWidth: 520 }}>
+      <form onSubmit={submit} className="modal fx-modal" style={{ maxWidth: 560 }}>
         <div className="modal-h">
-          <h2>Record Manual Payment</h2>
-          <button type="button" className="ibtn ibtn-sm" onClick={onClose}>
+          <h2>{t('Record Manual Payment')}</h2>
+          <button type="button" aria-label={t('Close')} className="ibtn ibtn-sm" onClick={onClose}>
             <X size={15} />
           </button>
         </div>
         <div className="modal-b col" style={{ gap: 12 }}>
           <div className="field">
-            <label className="label">Invoice</label>
+            <span className="label">{t('Invoice')}</span>
             <SearchableSelect
               options={payableInvoices.map(inv => ({
                 value: inv.id,
                 label: `${inv.invoiceNumber} — ${inv.customerName}`,
-                subtitle: `Balance due: ${formatMoney(inv.balanceDueMinor, inv.currency)} · Due ${inv.dueDate}`,
-                badge: inv.status,
+                subtitle: t('Balance due: {balance} · Due {date}', { balance: money(inv.balanceDueMinor, inv.currency), date: date(inv.dueDate) }),
+                badge: t(inv.status.replaceAll('_', ' ')),
               }))}
               value={invoiceId}
               onChange={handleSelectInvoice}
-              placeholder={payableInvoices.length === 0 ? 'No open invoices with balance due' : 'Search invoice # or customer…'}
-              searchPlaceholder="Search by invoice number or customer name…"
+              aria-label={selectedInv ? undefined : t('Invoice')}
+              emptyText={t('No matching records found')}
+              placeholder={t(payableInvoices.length === 0 ? 'No open invoices with balance due' : 'Search invoice # or customer…')}
+              searchPlaceholder={t('Search by invoice number or customer name…')}
               disabled={payableInvoices.length === 0}
             />
           </div>
           <div className="grid2" style={{ gap: 10 }}>
             <div className="field">
-              <label className="label">Payment Method</label>
+              <label className="label" htmlFor="manual-method">
+                {t('Payment Method')}
+              </label>
               <select
+                id="manual-method"
                 className="input"
                 value={taxable ? 'bank_transfer' : method}
                 disabled={taxable}
@@ -133,17 +140,19 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
                   setOfflineMethodId('');
                 }}
               >
-                <option value="bank_transfer">Bank Transfer</option>
-                <option value="cash">Cash</option>
-                <option value="cheque">Cheque</option>
-                <option value="mobile_money">Mobile Money</option>
-                <option value="other">Other</option>
+                <option value="bank_transfer">{t('Bank Transfer')}</option>
+                <option value="cash">{t('Cash')}</option>
+                <option value="cheque">{t('Cheque')}</option>
+                <option value="mobile_money">{t('Mobile Money')}</option>
+                <option value="other">{t('Other')}</option>
               </select>
             </div>
             <div className="field">
-              <label className="label">Account / Channel (optional)</label>
-              <select className="input" value={offlineMethodId} onChange={e => setOfflineMethodId(e.target.value)}>
-                <option value="">None / General</option>
+              <label className="label" htmlFor="manual-account">
+                {t('Account / Channel (optional)')}
+              </label>
+              <select id="manual-account" className="input" value={offlineMethodId} onChange={e => setOfflineMethodId(e.target.value)}>
+                <option value="">{t('None / General')}</option>
                 {(offlineQuery.data?.methods ?? [])
                   .filter(m => m.isActive && m.methodType === (taxable ? 'bank_transfer' : method))
                   .map(m => (
@@ -154,40 +163,59 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
               </select>
             </div>
             <div className="field">
-              <label className="label">
-                {taxable ? 'Gross settlement' : 'Amount'} ({currency})
+              <label className="label" htmlFor="manual-amount">
+                {t(taxable ? 'Gross settlement' : 'Amount')} ({currency})
               </label>
-              <input type="number" step="any" min="0.01" className="input" value={amountMajor} onChange={e => setAmountMajor(e.target.value)} required />
+              <input
+                id="manual-amount"
+                type="text"
+                inputMode="decimal"
+                className="input"
+                value={amountMajor}
+                onChange={e => setAmountMajor(e.target.value)}
+                required
+                aria-invalid={!!amountMajor && invalidAmount}
+                aria-describedby="manual-amount-help"
+              />
+              <small id="manual-amount-help" aria-live="polite">
+                {amountMajor && amt <= 0
+                  ? t('Enter a positive amount, for example {example}.', { example: decimal(1234, currency) })
+                  : amt > 0
+                    ? money(amt, currency)
+                    : null}
+              </small>
             </div>
             <div className="field">
-              <label className="label">Payment Date</label>
-              <DatePicker value={paymentDate} onChange={setPaymentDate} required />
+              <label className="label">{t('Payment Date')}</label>
+              <DatePicker aria-label={[t('Payment Date'), date(paymentDate)].join(', ')} value={paymentDate} onChange={setPaymentDate} required />
             </div>
           </div>
           {foreign && (
             <div className="field">
               <label>
-                <span className="label">
-                  Settlement rate ({base} per {currency})
-                </span>
+                <span className="label">{t('Settlement rate ({base} per {currency})', { base, currency })}</span>
                 <input
                   className="input"
                   inputMode="decimal"
                   required
-                  placeholder="Enter actual rate"
+                  placeholder={t('Enter actual rate')}
                   value={settlementRate}
                   onChange={e => setSettlementRate(e.target.value)}
                 />
               </label>
               <small>
-                Invoice booked at {formatFxRate(selectedInv.exchangeRateMicros)} {base} per {currency}. Enter up to six decimal places.
+                {t('Invoice booked at {rate} {base} per {currency}. Enter up to six decimal places.', {
+                  base,
+                  currency,
+                  rate: formatFxRate(selectedInv.exchangeRateMicros).replace('.', locale === 'fr-FR' ? ',' : '.'),
+                })}
               </small>
               {settlementRate &&
                 (invalidRate ? (
-                  <small role="alert">Check the settlement rate and amount against the invoice.</small>
+                  <small role="alert">{t('Check the settlement rate and amount against the invoice.')}</small>
                 ) : (
                   <strong>
-                    Receipt {formatMoney(receipt, base)} · Exchange {receipt >= booked ? 'gain' : 'loss'} {formatMoney(Math.abs(receipt - booked), base)}
+                    {t('Receipt')} {money(receipt, base)} · {t(receipt >= booked ? 'Exchange gain' : 'Exchange loss')} {money(Math.abs(receipt - booked), base)}
                   </strong>
                 ))}
             </div>
@@ -196,35 +224,43 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
             <div>
               {amt > withheld && amt <= selectedInv!.balanceDueMinor ? (
                 <>
-                  <strong>Bank receipt {formatMoney(amt - withheld, currency)}</strong> · Withheld {formatMoney(withheld, currency)}
-                  <p className="muted">Confirm both amounts. Reversing this receipt will also reverse the withholding.</p>
+                  <strong>
+                    {t('Bank receipt')} {money(amt - withheld, currency)}
+                  </strong>{' '}
+                  · {t('Withheld')} {money(withheld, currency)}
+                  <p className="muted">{t('Confirm both amounts. Reversing this receipt will also reverse the withholding.')}</p>
                 </>
               ) : (
-                <p role="alert">Check the gross amount and invoice balance.</p>
+                <p role="alert">{t('Check the gross amount and invoice balance.')}</p>
               )}
             </div>
           )}
           <div className="field">
-            <label className="label">Transaction Reference {taxable ? '(required)' : '/ Narration'}</label>
+            <label className="label" htmlFor="manual-ref">
+              {t(taxable ? 'Transaction Reference (required)' : 'Transaction Reference / Narration')}
+            </label>
             <input
               className="input"
+              id="manual-ref"
               required={taxable}
-              placeholder="e.g. NIP-8849201 or Receipt #12"
+              placeholder={t('e.g. NIP-8849201 or Receipt #12')}
               value={reference}
               onChange={e => setReference(e.target.value)}
             />
           </div>
           <div className="field">
-            <label className="label">Notes (optional)</label>
-            <textarea className="input" rows={2} value={notes} onChange={e => setNotes(e.target.value)} />
+            <label className="label" htmlFor="manual-notes">
+              {t('Notes (optional)')}
+            </label>
+            <textarea id="manual-notes" className="input" rows={2} value={notes} onChange={e => setNotes(e.target.value)} />
           </div>
         </div>
         <div className="modal-f">
           <button type="button" className="btn btn-secondary" onClick={onClose}>
-            Cancel
+            {t('Cancel')}
           </button>
-          <button type="submit" className="btn btn-primary" disabled={mut.recordManualPayment.isPending || !invoiceId || invalidRate}>
-            <CheckCircle2 size={14} /> Record & Issue Receipt
+          <button type="submit" className="btn btn-primary" disabled={mut.recordManualPayment.isPending || !invoiceId || invalidAmount || invalidRate}>
+            <CheckCircle2 size={14} /> {t('Record & Issue Receipt')}
           </button>
         </div>
       </form>
@@ -917,6 +953,7 @@ export function PaymentDetailModal({
 }
 
 export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootstrapPayload; initialPaymentId?: string }) {
+  const { t, money, date } = useLocale();
   const { can, session } = useAuth();
   const canWrite = can('payments:write');
   const canApprove = can('payments:approve');
@@ -1047,8 +1084,8 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
     <div className="page wide">
       <div className="ph">
         <div>
-          <h1>Payments Ledger</h1>
-          <p>Immutable online (Paystack & Flutterwave) and offline payments, proof-of-payment verification, refunds, and PDF receipts.</p>
+          <h1>{t('Payments Ledger')}</h1>
+          <p>{t('Immutable online (Paystack & Flutterwave) and offline payments, proof-of-payment verification, refunds, and PDF receipts.')}</p>
         </div>
         <div className="acts">
           {certificates.length > 0 && (
@@ -1059,10 +1096,10 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
           {canWrite && (
             <>
               <button type="button" className="btn btn-secondary" onClick={() => setShowLumpSum(true)}>
-                <Layers size={14} /> Lump-Sum Payment
+                <Layers size={14} /> {t('Lump-Sum Payment')}
               </button>
               <button type="button" className="btn btn-primary" onClick={() => setShowManual(true)}>
-                <Plus size={14} /> Record Manual Payment
+                <Plus size={14} /> {t('Record Manual Payment')}
               </button>
             </>
           )}
@@ -1073,27 +1110,27 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginBottom: 16 }}>
         <div className="panel" style={{ padding: 14 }}>
           <div className="faint" style={{ fontSize: 12 }}>
-            Net Collected
+            {t('Net Collected')}
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(totalCollected, data.workspace.defaultCurrency)}</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{money(totalCollected, data.workspace.defaultCurrency)}</div>
         </div>
         <div className="panel" style={{ padding: 14 }}>
           <div className="faint" style={{ fontSize: 12 }}>
-            Pending Proof Verification
+            {t('Pending Proof Verification')}
           </div>
           <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: pendingCount > 0 ? 'var(--amber)' : 'inherit' }}>{pendingCount}</div>
         </div>
         <div className="panel" style={{ padding: 14 }}>
           <div className="faint" style={{ fontSize: 12 }}>
-            Online Gateway Settlements
+            {t('Online Gateway Settlements')}
           </div>
           <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{onlineCount}</div>
         </div>
         <div className="panel" style={{ padding: 14 }}>
           <div className="faint" style={{ fontSize: 12 }}>
-            Total Refunded
+            {t('Total Refunded')}
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{formatMoney(totalRefunded, data.workspace.defaultCurrency)}</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{money(totalRefunded, data.workspace.defaultCurrency)}</div>
         </div>
       </div>
 
@@ -1109,7 +1146,7 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
               setPage(1);
             }}
           >
-            {st ? st.replace('_', ' ') : `All (${allPayments.length})`}
+            {st ? t(st.replace('_', ' ')) : `${t('All')} (${allPayments.length})`}
             {st === 'pending_verification' && pendingCount > 0 ? ` (${pendingCount})` : ''}
           </button>
         ))}
@@ -1117,7 +1154,7 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
         <input
           className="input"
           style={{ width: 190, height: 30, fontSize: 12.5 }}
-          placeholder="Search receipt, ref, client, or email…"
+          placeholder={t('Search receipt, ref, client, or email…')}
           value={searchText}
           onChange={e => {
             setSearchText(e.target.value);
@@ -1134,10 +1171,10 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
             setPage(1);
           }}
         >
-          <option value="paymentDate:desc">Date: Newest</option>
-          <option value="paymentDate:asc">Date: Oldest</option>
-          <option value="amountMinor:desc">Amount: High → Low</option>
-          <option value="amountMinor:asc">Amount: Low → High</option>
+          <option value="paymentDate:desc">{t('Date: Newest')}</option>
+          <option value="paymentDate:asc">{t('Date: Oldest')}</option>
+          <option value="amountMinor:desc">{t('Amount: High → Low')}</option>
+          <option value="amountMinor:asc">{t('Amount: Low → High')}</option>
         </select>
       </div>
 
@@ -1146,21 +1183,21 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
         {payments.length === 0 ? (
           <EmptyState
             icon={<CreditCard size={20} />}
-            title="No payments recorded yet"
-            text="Enable Paystack or Flutterwave in Settings → Payments & WhatsApp, or record manual & offline proof payments."
+            title={t('No payments recorded yet')}
+            text={t('Enable Paystack or Flutterwave in Settings → Payments & WhatsApp, or record manual & offline proof payments.')}
           />
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table className="perm-t" style={{ minWidth: 920 }}>
               <thead>
                 <tr>
-                  <th style={{ textAlign: 'left', paddingLeft: 14 }}>Receipt / Ref</th>
-                  <th style={{ textAlign: 'left' }}>Invoice & Customer</th>
-                  <th style={{ textAlign: 'left' }}>Channel</th>
-                  <th style={{ textAlign: 'left' }}>Status</th>
-                  <th style={{ textAlign: 'left' }}>Date</th>
-                  <th style={{ textAlign: 'right' }}>Amount</th>
-                  <th style={{ textAlign: 'right', paddingRight: 14 }}>Actions</th>
+                  <th style={{ textAlign: 'left', paddingLeft: 14 }}>{t('Receipt / Ref')}</th>
+                  <th style={{ textAlign: 'left' }}>{t('Invoice & Customer')}</th>
+                  <th style={{ textAlign: 'left' }}>{t('Channel')}</th>
+                  <th style={{ textAlign: 'left' }}>{t('Status')}</th>
+                  <th style={{ textAlign: 'left' }}>{t('Date')}</th>
+                  <th style={{ textAlign: 'right' }}>{t('Amount')}</th>
+                  <th style={{ textAlign: 'right', paddingRight: 14 }}>{t('Actions')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1193,11 +1230,11 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
                       <td style={{ textAlign: 'left' }}>
                         <span className="badge">{p.provider}</span>{' '}
                         <span className="muted" style={{ fontSize: 12 }}>
-                          {p.method.replace('_', ' ')}
+                          {t(p.method.replace('_', ' '))}
                         </span>
                       </td>
                       <td style={{ textAlign: 'left' }}>
-                        <span className={`badge ${paymentStatusBadge(p.status)}`}>{p.status.replace('_', ' ')}</span>
+                        <span className={`badge ${paymentStatusBadge(p.status)}`}>{t(p.status.replace('_', ' '))}</span>
                         {p.rejectionReason && (
                           <div className="faint" style={{ fontSize: 11, marginTop: 2 }}>
                             {p.rejectionReason}
@@ -1205,14 +1242,14 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
                         )}
                       </td>
                       <td style={{ textAlign: 'left' }} className="muted">
-                        {p.paymentDate}
+                        {date(p.paymentDate)}
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         <div className="col" style={{ alignItems: 'flex-end' }}>
-                          <strong>{formatMoney(p.amountMinor, p.currency)}</strong>
+                          <strong>{money(p.amountMinor, p.currency)}</strong>
                           {p.refundedMinor > 0 && (
                             <span className="faint" style={{ fontSize: 11 }}>
-                              Refunded: -{formatMoney(p.refundedMinor, p.currency)}
+                              {t('Refunded')}: -{money(p.refundedMinor, p.currency)}
                             </span>
                           )}
                         </div>

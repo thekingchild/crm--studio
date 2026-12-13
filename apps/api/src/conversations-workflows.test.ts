@@ -357,3 +357,31 @@ it('protects policy versions and refuses self-approval at publication or legacy 
   await call(path, edit, 409);
   expect((await call(path)).data.policies).toHaveLength(1);
 });
+
+it('restores a private reply without sending mail, scheduling, or exposing it to an inbox reader', async () => {
+  const { call, reader, logs, customer, workspace, send } = await setup();
+  const recipient = 'case@example.test';
+  await logs.createDeliveryLog({
+    workspaceId: workspace.id,
+    customerId: customer.id,
+    channel: 'email',
+    provider: 'fixture',
+    eventType: 'invoice.sent',
+    recipient,
+    subject: 'Example',
+    bodyPreview: 'Earlier message',
+  });
+  const [thread] = (await call('conversations')).data.threads;
+  const path = 'editor-drafts/email/' + thread.id;
+  const data = { version: 1, kind: 'email', recipient, when: '2032-09-01T11:30', body: 'Private reply', later: true };
+  const save = (payload: unknown, status = 200) => call(path, { revision: null, data: payload }, status, undefined, 'PUT');
+  await save({ ...data, smtpPassword: 'no' }, 400);
+  await save({ ...data, recipient: 'other@example.test' }, 404);
+  await save(data);
+  await call(path, undefined, 403, reader);
+  expect((await call(path)).data.draft.data).toEqual(data);
+  const list = (await call('conversations')).data.threads;
+  expect(list[0].scheduled ?? []).toEqual([]);
+  expect(JSON.stringify(list)).not.toContain(data.body);
+  expect(send).not.toHaveBeenCalled();
+});

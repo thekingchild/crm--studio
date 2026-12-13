@@ -1,3 +1,6 @@
+import { ModalSurface } from '../../components/ModalSurface.js';
+import { RecordTable, TableControls } from '../../components/RecordTable.js';
+import { useTableLayout, type TableSpec } from '../../components/tableLayout.js';
 import { buildWorkspacePath, parseWorkspacePath } from '../../lib/router.js';
 import { customerPolicyFields, type RoleAccess } from '@crm-studio/shared';
 import { CustomerOwner, fieldLabels } from '../platform/RecordAccessPanel.js';
@@ -50,7 +53,7 @@ import {
   type NotificationDeliveryLogDto,
   type PaymentDto,
 } from '@crm-studio/shared';
-import { DatePicker } from '../../components/DatePicker.js';
+import { DatePicker, formatDisplayDate } from '../../components/DatePicker.js';
 import { PaginationBar } from '../../components/PaginationBar.js';
 import { InternationalPhoneInput } from '../../components/PhoneInput.js';
 import { EmptyState, useToast } from '../../components/ui.js';
@@ -135,12 +138,11 @@ function CustomerFormModal({
   }
 
   return (
-    <div className="modal-wrap">
-      <div className="scrim" onClick={onClose} />
+    <ModalSurface className="customer-editor" label={initial ? `Edit Customer — ${initial.companyName}` : 'New Customer'} close={onClose}>
       <form className="modal fx-modal" onSubmit={handleSubmit} style={{ maxWidth: 620 }}>
         <div className="modal-h">
           <h2>{initial ? `Edit Customer — ${initial.companyName}` : 'New Customer'}</h2>
-          <button type="button" className="ibtn ibtn-sm" onClick={onClose}>
+          <button type="button" className="ibtn ibtn-sm" aria-label="Close customer editor" onClick={onClose}>
             <X size={15} />
           </button>
         </div>
@@ -149,22 +151,28 @@ function CustomerFormModal({
           {!rule && !initial && <DuplicateHint identity={{ companyName, email, phone, taxId }} />}
           <div className="grid2" style={{ gap: 10 }}>
             <div className="field">
-              <label className="label">Type</label>
-              <select className="input" value={type} onChange={e => setType(e.target.value as CustomerType)}>
+              <label className="label" htmlFor="customer-type">
+                Type
+              </label>
+              <select className="input" id="customer-type" value={type} onChange={e => setType(e.target.value as CustomerType)}>
                 <option value="company">Company</option>
                 <option value="individual">Individual</option>
               </select>
             </div>
             <div className="field">
-              <label className="label">Status</label>
-              <select className="input" value={status} onChange={e => setStatus(e.target.value as CustomerStatus)}>
+              <label className="label" htmlFor="customer-status">
+                Status
+              </label>
+              <select className="input" id="customer-status" value={status} onChange={e => setStatus(e.target.value as CustomerStatus)}>
                 <option value="active">Active</option>
                 <option value="inactive">Inactive</option>
               </select>
             </div>
             <div className="field">
-              <label className="label">Currency</label>
-              <select className="input" value={currency} onChange={e => setCurrency(e.target.value)}>
+              <label className="label" htmlFor="customer-currency">
+                Currency
+              </label>
+              <select className="input" id="customer-currency" value={currency} onChange={e => setCurrency(e.target.value)}>
                 {Object.entries(CURRENCY_META).map(([cCode, m]) => (
                   <option key={cCode} value={cCode}>
                     {cCode} ({m.symbol})
@@ -174,91 +182,129 @@ function CustomerFormModal({
             </div>
             <div className="field">
               <label className="label">Joining Date</label>
-              <DatePicker value={joinedDate} onChange={setJoinedDate} required />
+              <DatePicker
+                aria-label={'Joining Date ' + (joinedDate ? formatDisplayDate(joinedDate) : 'Select date…')}
+                value={joinedDate}
+                onChange={setJoinedDate}
+                required
+              />
             </div>
           </div>
 
           <div className="grid2" style={{ gap: 10 }}>
             <div className="field">
-              <label className="label">{type === 'company' ? 'Company Name *' : 'Full Name *'}</label>
+              <label className="label" htmlFor="customer-companyName">
+                {type === 'company' ? 'Company Name *' : 'Full Name *'}
+              </label>
               <input
                 className="input"
+                id="customer-companyName"
                 value={companyName}
                 onChange={e => setCompanyName(e.target.value)}
                 placeholder="Paybridge Africa Ltd"
                 required
-                autoFocus
+                data-initial-focus
               />
             </div>
             <div className="field">
-              <label className="label">Customer Code</label>
-              <input className="input" value={code} onChange={e => setCode(e.target.value)} placeholder="Auto-generated if blank" />
+              <label className="label" htmlFor="customer-code">
+                Customer Code
+              </label>
+              <input className="input" id="customer-code" value={code} onChange={e => setCode(e.target.value)} placeholder="Auto-generated if blank" />
             </div>
           </div>
 
           <div className="grid2" style={{ gap: 10 }}>
             {!rule?.fields.email && (
               <div className="field">
-                <label className="label">Billing Email</label>
-                <input type="email" className="input" value={email} onChange={e => setEmail(e.target.value)} placeholder="billing@company.com" />
+                <label className="label" htmlFor="customer-email">
+                  Billing Email
+                </label>
+                <input
+                  type="email"
+                  className="input"
+                  id="customer-email"
+                  value={email}
+                  onChange={e => setEmail(e.target.value)}
+                  placeholder="billing@company.com"
+                />
               </div>
             )}
             {!rule?.fields.taxId && (
               <div className="field">
-                <label className="label">Tax / VAT / TIN</label>
-                <input className="input" value={taxId} onChange={e => setTaxId(e.target.value)} placeholder="TIN-123456" />
+                <label className="label" htmlFor="customer-taxId">
+                  Tax / VAT / TIN
+                </label>
+                <input className="input" id="customer-taxId" value={taxId} onChange={e => setTaxId(e.target.value)} placeholder="TIN-123456" />
               </div>
             )}
             {!rule?.fields.phone && (
               <div className="field">
-                <label className="label">Phone (International)</label>
-                <InternationalPhoneInput value={phone} onChange={setPhone} />
+                <label className="label" htmlFor="customer-phone">
+                  Phone (International)
+                </label>
+                <InternationalPhoneInput id="customer-phone" value={phone} onChange={setPhone} />
               </div>
             )}
             {!rule?.fields.whatsappPhone && (
               <div className="field">
-                <label className="label">WhatsApp Number (E.164)</label>
-                <InternationalPhoneInput value={whatsappPhone} onChange={setWhatsappPhone} whatsappHint />
+                <label className="label" htmlFor="customer-whatsappPhone">
+                  WhatsApp Number (E.164)
+                </label>
+                <InternationalPhoneInput id="customer-whatsappPhone" value={whatsappPhone} onChange={setWhatsappPhone} whatsappHint />
               </div>
             )}
             {!rule?.fields.website && (
               <div className="field">
-                <label className="label">Website</label>
-                <input className="input" value={website} onChange={e => setWebsite(e.target.value)} placeholder="https://company.com" />
+                <label className="label" htmlFor="customer-website">
+                  Website
+                </label>
+                <input className="input" id="customer-website" value={website} onChange={e => setWebsite(e.target.value)} placeholder="https://company.com" />
               </div>
             )}
             {!rule?.fields.billingAddress && (
               <div className="field">
-                <label className="label">Street Address</label>
-                <input className="input" value={street} onChange={e => setStreet(e.target.value)} placeholder="14 Broad Street" />
+                <label className="label" htmlFor="customer-street">
+                  Street Address
+                </label>
+                <input className="input" id="customer-street" value={street} onChange={e => setStreet(e.target.value)} placeholder="14 Broad Street" />
               </div>
             )}
             {!rule?.fields.billingAddress && (
               <div className="field">
-                <label className="label">City</label>
-                <input className="input" value={city} onChange={e => setCity(e.target.value)} placeholder="Lagos" />
+                <label className="label" htmlFor="customer-city">
+                  City
+                </label>
+                <input className="input" id="customer-city" value={city} onChange={e => setCity(e.target.value)} placeholder="Lagos" />
               </div>
             )}
             {!rule?.fields.billingAddress && (
               <div className="field">
-                <label className="label">State / Region</label>
-                <input className="input" value={stateVal} onChange={e => setStateVal(e.target.value)} placeholder="Lagos State" />
+                <label className="label" htmlFor="customer-stateVal">
+                  State / Region
+                </label>
+                <input className="input" id="customer-stateVal" value={stateVal} onChange={e => setStateVal(e.target.value)} placeholder="Lagos State" />
               </div>
             )}
             {!rule?.fields.billingAddress && (
               <div className="field">
-                <label className="label">Country</label>
-                <input className="input" value={country} onChange={e => setCountry(e.target.value)} placeholder="Nigeria" />
+                <label className="label" htmlFor="customer-country">
+                  Country
+                </label>
+                <input className="input" id="customer-country" value={country} onChange={e => setCountry(e.target.value)} placeholder="Nigeria" />
               </div>
             )}
           </div>
 
           {!rule?.fields.notes && (
             <div className="field">
-              <label className="label">Internal Notes</label>
+              <label className="label" htmlFor="customer-notes">
+                Internal Notes
+              </label>
               <textarea
                 className="input"
                 rows={2}
+                id="customer-notes"
                 value={notes}
                 onChange={e => setNotes(e.target.value)}
                 placeholder="Account notes, SLA details, billing preferences…"
@@ -269,10 +315,13 @@ function CustomerFormModal({
           {!rule?.fields.customFields &&
             customFields.map(f => (
               <div key={f.id} className="field">
-                <label className="label">{f.label}</label>
+                <label className="label" htmlFor={'customer-field-' + f.id}>
+                  {f.label}
+                </label>
                 <input
                   className="input"
                   type={f.fieldType === 'number' ? 'number' : f.fieldType === 'date' ? 'date' : 'text'}
+                  id={'customer-field-' + f.id}
                   value={customValues[f.key] ?? ''}
                   onChange={e => setCustomValues(prev => ({ ...prev, [f.key]: e.target.value }))}
                 />
@@ -288,27 +337,53 @@ function CustomerFormModal({
           </button>
         </div>
       </form>
-    </div>
+    </ModalSurface>
   );
 }
 
-export function CustomersPage({
-  defaultCurrency,
-  onSelectCustomer,
-  rule,
-}: {
-  rule?: RoleAccess;
-  defaultCurrency: string;
-  onSelectCustomer: (id: string) => void;
-}) {
+export function customerTable(rule?: RoleAccess): TableSpec {
+  const email = rule?.fields.email !== 'hidden';
+  const whatsapp = rule?.fields.whatsappPhone !== 'hidden';
+  return {
+    label: 'customers',
+    primary: { id: 'companyName', label: 'Customer', width: 195, sortable: true },
+    columns: [
+      { id: 'code', label: 'Code', width: 110, sortable: true },
+      ...(email || whatsapp ? [{ id: 'contact', label: email && whatsapp ? 'Email & WhatsApp' : email ? 'Email' : 'WhatsApp', width: 205 }] : []),
+      { id: 'currency', label: 'Currency', width: 104, sortable: true },
+      { id: 'joinedDate', label: 'Joined', width: 125, sortable: true },
+      ...(!rule
+        ? [
+            { id: 'contacts', label: 'Contacts', width: 102, sortable: true },
+            { id: 'projects', label: 'Projects', width: 102, sortable: true },
+          ]
+        : []),
+      { id: 'status', label: 'Status', width: 115, sortable: true },
+      { id: 'createdAt', label: 'Created', width: 125, sortable: true, hidden: true },
+    ],
+    sortBy: 'createdAt',
+    sortDir: 'desc',
+  };
+}
+
+export function CustomersPage(props: Parameters<typeof CustomerList>[0]) {
+  const { can, session } = useAuth();
+  if (!can('customers:read')) return <p role="alert">Ask a workspace administrator for customer access.</p>;
+  return <CustomerList key={session?.workspace.id + ':' + session?.user.id} {...props} />;
+}
+
+function CustomerList({ defaultCurrency, onSelectCustomer, rule }: { rule?: RoleAccess; defaultCurrency: string; onSelectCustomer: (id: string) => void }) {
   const { can } = useAuth();
   const [q, setQ] = useState('');
   const [statusFilter, setStatusFilter] = useState<'' | 'active' | 'inactive'>('');
-  const [sortOption, setSortOption] = useState('createdAt:desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
-  const [sortBy, sortDir] = sortOption.split(':') as [string, 'asc' | 'desc'];
+  const table = useTableLayout('customers', customerTable(rule), () => setPage(1));
+  const { sortBy, sortDir } = table.layout;
+  const [views, setViews] = useState(false);
+  const savedViews = views && !rule;
   const customersQuery = useCustomers({
+    enabled: !savedViews,
     search: q.trim() || undefined,
     status: statusFilter || undefined,
     sortBy,
@@ -316,13 +391,13 @@ export function CustomersPage({
     page,
     pageSize,
   });
-  const customFieldsQuery = useCustomFields('customer');
   const mut = useCrmMutations();
-
-  const [views, setViews] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [editTarget, setEditTarget] = useState<CustomerDto | null>(null);
   const [showFields, setShowFields] = useState(false);
+  const editing = can('customers:write') && (showNew || !!editTarget);
+  const managingFields = showFields && !rule && can('workspace:manage');
+  const customFieldsQuery = useCustomFields('customer', managingFields || (editing && !rule?.fields.customFields));
 
   // New Custom Field form state
   const [cfLabel, setCfLabel] = useState('');
@@ -355,19 +430,22 @@ export function CustomersPage({
       <div className="ph">
         <div>
           <h1>Customers</h1>
-          <p>{customers.length} client organizations & individuals</p>
+          {!savedViews && customersQuery.isSuccess && <p>{meta?.total ?? customers.length} client organizations & individuals</p>}
         </div>
         <div className="acts">
-          <input
-            className="input"
-            style={{ width: 260 }}
-            placeholder={rule ? 'Search customers…' : 'Search name, code, email, or contact email…'}
-            value={q}
-            onChange={e => {
-              setQ(e.target.value);
-              setPage(1);
-            }}
-          />
+          {!savedViews && (
+            <input
+              aria-label="Search customers"
+              className="input"
+              style={{ width: 260, maxWidth: '100%' }}
+              placeholder={rule ? 'Search customers…' : 'Search name, code, email, or contact email…'}
+              value={q}
+              onChange={e => {
+                setQ(e.target.value);
+                setPage(1);
+              }}
+            />
+          )}
           {!rule && (
             <button className="btn btn-secondary" onClick={() => setViews(!views)}>
               {views ? 'Customer list' : 'Saved views'}
@@ -389,7 +467,7 @@ export function CustomersPage({
         </div>
       </div>
 
-      {views ? (
+      {savedViews ? (
         <SalesList />
       ) : (
         <>
@@ -408,37 +486,17 @@ export function CustomersPage({
               </button>
             ))}
             <span className="sp" />
-            <select
-              className="input"
-              aria-label="Sort customers"
-              style={{ width: 'auto', height: 30, fontSize: 12.5 }}
-              value={sortOption}
-              onChange={e => {
-                setSortOption(e.target.value);
-                setPage(1);
-              }}
-            >
-              <option value="createdAt:desc">Created: Newest</option>
-              <option value="joinedDate:desc">Joined: Newest</option>
-              <option value="joinedDate:asc">Joined: Oldest</option>
-              <option value="companyName:asc">Name: A → Z</option>
-              <option value="companyName:desc">Name: Z → A</option>
-              <option value="status:asc">Status</option>
-            </select>
+            <TableControls table={table} />
           </div>
 
-          {customersQuery.isPending ? (
-            <div className="panel panel-b muted" role="status">
-              Loading customers…
-            </div>
-          ) : customersQuery.isError ? (
+          {customersQuery.isError ? (
             <div className="panel panel-b row wrap" role="alert">
               Couldn't load customers.{' '}
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => void customersQuery.refetch()}>
                 Retry
               </button>
             </div>
-          ) : customers.length === 0 ? (
+          ) : customersQuery.isSuccess && customers.length === 0 ? (
             <section className="panel">
               <EmptyState
                 icon={<Building2 size={20} />}
@@ -454,92 +512,70 @@ export function CustomersPage({
               />
             </section>
           ) : (
-            <div className="panel" style={{ overflowX: 'auto' }}>
-              <table className="perm-t responsive-record-table" role="table" style={{ minWidth: 820 }}>
-                <thead>
-                  <tr role="row">
-                    <th style={{ paddingLeft: 14, textAlign: 'left' }}>Customer</th>
-                    <th style={{ textAlign: 'left' }}>Code</th>
-                    <th style={{ textAlign: 'left' }}>Email & WhatsApp</th>
-                    <th style={{ textAlign: 'left' }}>Currency</th>
-                    <th style={{ textAlign: 'left' }}>Joined</th>
-                    {!rule && (
-                      <>
-                        <th>Contacts</th>
-                        <th>Projects</th>
-                      </>
-                    )}
-                    <th style={{ textAlign: 'left' }}>Status</th>
-                    <th style={{ textAlign: 'right', paddingRight: 14 }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody role="rowgroup">
-                  {customers.map(c => (
-                    <tr role="row" key={c.id} style={{ cursor: 'pointer' }} onClick={() => onSelectCustomer(c.id)}>
-                      <td className="record-table-title" role="cell" style={{ paddingLeft: 14, textAlign: 'left' }}>
-                        <div className="col">
-                          <strong style={{ fontWeight: 500 }}>{c.companyName}</strong>
-                          <span className="faint" style={{ fontSize: 11.5 }}>
-                            {c.type === 'company' ? 'Company' : 'Individual'}
-                            {c.taxId ? ` · Tax ID: ${c.taxId}` : ''}
-                          </span>
-                        </div>
-                      </td>
-                      <td data-label="Code" role="cell" style={{ textAlign: 'left' }}>
-                        <code>{c.code}</code>
-                      </td>
-                      <td data-label="Contact" role="cell" style={{ textAlign: 'left' }}>
-                        <div className="col" style={{ fontSize: 12.5 }}>
+            <div className="panel">
+              <RecordTable
+                table={table}
+                rows={customers}
+                onOpen={c => onSelectCustomer(c.id)}
+                cells={{
+                  companyName: c => (
+                    <div className="col">
+                      <strong style={{ fontWeight: 500 }}>{c.companyName}</strong>
+                      <span className="muted" style={{ fontSize: 11.5 }}>
+                        {c.type === 'company' ? 'Company' : 'Individual'}
+                        {rule?.fields.taxId !== 'hidden' && c.taxId ? ` · Tax ID: ${c.taxId}` : ''}
+                      </span>
+                    </div>
+                  ),
+                  code: c => <code>{c.code}</code>,
+                  contact: c => (
+                    <div className="col">
+                      {rule?.fields.email !== 'hidden' && (
+                        <>
                           <span>{c.email || c.contactEmails?.[0] || '—'}</span>
-                          {c.contactEmails?.some(email => email !== (c.email || c.contactEmails?.[0])) && (
-                            <span className="faint" style={{ fontSize: 11.5 }}>
+                          {!rule && (
+                            <span className="muted">
                               {c.contactEmails
-                                .filter(email => email !== (c.email || c.contactEmails?.[0]))
+                                ?.filter(email => email !== (c.email || c.contactEmails?.[0]))
                                 .slice(0, 2)
                                 .join(', ')}
                             </span>
                           )}
-                          {c.whatsappPhone && <span className="faint">{c.whatsappPhone}</span>}
-                        </div>
-                      </td>
-                      <td data-label="Currency" role="cell" style={{ textAlign: 'left' }}>
-                        <span className="badge">{c.currency}</span>
-                      </td>
-                      <td data-label="Joined" role="cell" style={{ textAlign: 'left', fontSize: 12.5 }} className="muted">
-                        {c.joinedDate || c.createdAt.slice(0, 10)}
-                      </td>
-                      {!rule && (
-                        <>
-                          <td data-label="Contacts" role="cell" className="num">
-                            {c.contactCount}
-                          </td>
-                          <td data-label="Projects" role="cell" className="num">
-                            {c.projectCount}
-                          </td>
                         </>
                       )}
-                      <td data-label="Status" role="cell" style={{ textAlign: 'left' }}>
-                        <span className={`badge ${c.status === 'active' ? 'green' : 'gray'}`}>
-                          <span className="dot" />
-                          {c.status}
-                        </span>
-                      </td>
-                      <td className="record-table-actions" role="cell" style={{ textAlign: 'right', paddingRight: 14 }} onClick={e => e.stopPropagation()}>
-                        <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
-                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => onSelectCustomer(c.id)}>
-                            <Eye size={12} /> View
-                          </button>
-                          {can('customers:write') && (
-                            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditTarget(c)}>
-                              <Pencil size={12} /> Edit
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                      {rule?.fields.whatsappPhone !== 'hidden' && c.whatsappPhone && <span className="muted">{c.whatsappPhone}</span>}
+                    </div>
+                  ),
+                  currency: c => <span className="badge">{c.currency}</span>,
+                  joinedDate: c => c.joinedDate || c.createdAt.slice(0, 10),
+                  contacts: c => c.contactCount,
+                  projects: c => c.projectCount,
+                  status: c => (
+                    <span className={`badge ${c.status === 'active' ? 'green' : 'gray'}`}>
+                      <span className="dot" />
+                      {c.status}
+                    </span>
+                  ),
+                  createdAt: c => c.createdAt.slice(0, 10),
+                }}
+                actions={c => (
+                  <div className="row">
+                    <button type="button" className="btn btn-secondary btn-sm" aria-label={'View ' + c.companyName} onClick={() => onSelectCustomer(c.id)}>
+                      <Eye size={12} /> View
+                    </button>
+                    {can('customers:write') && (
+                      <button type="button" className="btn btn-secondary btn-sm" aria-label={'Edit ' + c.companyName} onClick={() => setEditTarget(c)}>
+                        <Pencil size={12} /> Edit
+                      </button>
+                    )}
+                  </div>
+                )}
+              />
+              {customersQuery.isPending && (
+                <div className="panel-b muted" role="status">
+                  Loading customers…
+                </div>
+              )}
               {meta && (
                 <PaginationBar
                   meta={meta}
@@ -554,7 +590,7 @@ export function CustomersPage({
           )}
         </>
       )}
-      {showNew && (
+      {editing && showNew && (
         <CustomerFormModal
           rule={rule}
           defaultCurrency={defaultCurrency}
@@ -565,7 +601,7 @@ export function CustomersPage({
         />
       )}
 
-      {editTarget && (
+      {editing && editTarget && (
         <CustomerFormModal
           rule={rule}
           initial={editTarget}
@@ -577,51 +613,61 @@ export function CustomersPage({
         />
       )}
 
-      {showFields && (
-        <div className="modal-wrap">
-          <div className="scrim" onClick={() => setShowFields(false)} />
-          <div className="modal fx-modal">
-            <div className="modal-h">
-              <h2>Customer Custom Fields</h2>
-              <button type="button" className="ibtn ibtn-sm" onClick={() => setShowFields(false)}>
-                <X size={15} />
+      {managingFields && (
+        <ModalSurface className="modal record-dialog fx-modal" label="Customer custom fields" close={() => setShowFields(false)}>
+          <div className="modal-h">
+            <h2>Customer Custom Fields</h2>
+            <button type="button" aria-label="Close custom fields" className="ibtn ibtn-sm" onClick={() => setShowFields(false)}>
+              <X size={15} />
+            </button>
+          </div>
+          <div className="modal-b col" style={{ gap: 12 }}>
+            <form onSubmit={submitCustomField} className="row" style={{ gap: 8 }}>
+              <input
+                className="input grow"
+                aria-label="Field label"
+                placeholder="Field label (e.g. Industry)"
+                value={cfLabel}
+                onChange={e => setCfLabel(e.target.value)}
+                required
+              />
+              <select
+                className="input"
+                aria-label="Field type"
+                style={{ width: 110 }}
+                value={cfType}
+                onChange={e => setCfType(e.target.value as 'text' | 'number' | 'date' | 'url')}
+              >
+                <option value="text">Text</option>
+                <option value="number">Number</option>
+                <option value="date">Date</option>
+                <option value="url">URL</option>
+              </select>
+              <button type="submit" className="btn btn-primary btn-sm">
+                Add
               </button>
-            </div>
-            <div className="modal-b col" style={{ gap: 12 }}>
-              <form onSubmit={submitCustomField} className="row" style={{ gap: 8 }}>
-                <input className="input grow" placeholder="Field label (e.g. Industry)" value={cfLabel} onChange={e => setCfLabel(e.target.value)} required />
-                <select className="input" style={{ width: 110 }} value={cfType} onChange={e => setCfType(e.target.value as 'text' | 'number' | 'date' | 'url')}>
-                  <option value="text">Text</option>
-                  <option value="number">Number</option>
-                  <option value="date">Date</option>
-                  <option value="url">URL</option>
-                </select>
-                <button type="submit" className="btn btn-primary btn-sm">
-                  Add
-                </button>
-              </form>
-              <div className="col" style={{ gap: 6 }}>
-                {(customFieldsQuery.data?.fields ?? []).length === 0 ? (
-                  <span className="muted">No custom fields defined yet.</span>
-                ) : (
-                  (customFieldsQuery.data?.fields ?? []).map(f => (
-                    <div key={f.id} className="row" style={{ padding: '6px 10px', borderRadius: 6, background: 'var(--surface-2)' }}>
-                      <strong>{f.label}</strong>
-                      <code style={{ marginLeft: 8, fontSize: 11.5 }}>{f.key}</code>
-                      <span className="sp" />
-                      <span className="badge">{f.fieldType}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-            <div className="modal-f">
-              <button type="button" className="btn btn-secondary" onClick={() => setShowFields(false)}>
-                Close
-              </button>
+            </form>
+            <div className="col" style={{ gap: 6 }}>
+              {(customFieldsQuery.data?.fields ?? []).length === 0 ? (
+                <span className="muted">No custom fields defined yet.</span>
+              ) : (
+                (customFieldsQuery.data?.fields ?? []).map(f => (
+                  <div key={f.id} className="row" style={{ padding: '6px 10px', borderRadius: 6, background: 'var(--surface-2)' }}>
+                    <strong>{f.label}</strong>
+                    <code style={{ marginLeft: 8, fontSize: 11.5 }}>{f.key}</code>
+                    <span className="sp" />
+                    <span className="badge">{f.fieldType}</span>
+                  </div>
+                ))
+              )}
             </div>
           </div>
-        </div>
+          <div className="modal-f">
+            <button type="button" className="btn btn-secondary" onClick={() => setShowFields(false)}>
+              Close
+            </button>
+          </div>
+        </ModalSurface>
       )}
     </div>
   );

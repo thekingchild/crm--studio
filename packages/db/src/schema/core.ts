@@ -131,3 +131,22 @@ export type Role = typeof roles.$inferSelect;
 export type User = typeof users.$inferSelect;
 export type Session = typeof sessions.$inferSelect;
 export type Team = typeof teams.$inferSelect;
+
+export const editorDrafts = pgTable(
+  'editor_drafts',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    editor: text('editor').notNull(),
+    target: text('target').notNull(),
+    revision: uuid('revision').notNull(),
+    data: jsonb('data').$type<import('@crm-studio/shared').EditorData>().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  t => [primaryKey({ columns: [t.workspaceId, t.userId, t.editor, t.target] }), index('editor_drafts_expiry_idx').on(t.expiresAt)],
+);

@@ -1,3 +1,4 @@
+import { useLocale } from '../../components/Localization.js';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   InvoiceDto,
@@ -59,6 +60,7 @@ export function usePayments(filters?: {
 }
 
 export function usePaymentMutations() {
+  const { t } = useLocale();
   const qc = useQueryClient();
   const { toast } = useToast();
 
@@ -70,7 +72,7 @@ export function usePaymentMutations() {
     void qc.invalidateQueries({ queryKey: queryKeys.crm.projectFinancials });
     void qc.invalidateQueries({ queryKey: queryKeys.reports.all });
   };
-  const onError = (err: unknown) => toast(err instanceof Error ? err.message : 'Payment action failed');
+  const onError = (err: unknown) => toast(err instanceof Error ? err.message : t('Payment action failed'));
 
   return {
     saveGateway: useMutation({
@@ -125,7 +127,7 @@ export function usePaymentMutations() {
         }),
       onSuccess: res => {
         invalidateAll();
-        toast(`Payment recorded (${res.payment.receiptNumber ?? res.payment.reference})`);
+        toast(t('Payment recorded ({receipt})', { receipt: res.payment.receiptNumber ?? res.payment.reference }));
       },
       onError,
     }),

@@ -1,3 +1,5 @@
+import { useLocale, StaffLocalization } from './components/Localization.js';
+import { confirmEditorExit } from './components/EditorDraft.js';
 import { Enrollment } from './features/auth/Enrollment.js';
 import { useReminders } from './features/crm/useSales.js';
 import {
@@ -111,10 +113,11 @@ const CalendarView = lazy(() => import('./features/pm/ProjectViews.js').then(m =
 const TimelineView = lazy(() => import('./features/pm/ProjectViews.js').then(m => ({ default: m.TimelineView })));
 
 function PageLoader() {
+  const { t } = useLocale();
   return (
     <div className="page">
       <div className="panel" style={{ padding: 24 }}>
-        <span className="muted">Loading view…</span>
+        <span className="muted">{t('Loading view…')}</span>
       </div>
     </div>
   );
@@ -165,6 +168,7 @@ function WorkspaceShell({
   onChangeAccent: (a: AccentKey) => void;
   onApplyAppearance: (patch: { theme?: UserThemeMode; accent?: UserAccentKey; density?: UserDensity; sidebarDensity?: UserDensity }) => void;
 }) {
+  const { t, plural } = useLocale();
   const { session, logout, can } = useAuth();
   useWorkspaceCustomCode('workspace', Boolean(session));
   const showFinanceApprovals =
@@ -200,21 +204,26 @@ function WorkspaceShell({
   // Sync browser Back / Forward buttons with workspace navigation
   useEffect(() => {
     const onPopState = () => {
+      if (!confirmEditorExit()) {
+        window.history.pushState(nav, '', buildWorkspacePath(nav.route, nav.params));
+        return;
+      }
       const parsed = parseWorkspacePath(window.location.pathname, window.location.search);
       setNav(parsed);
       setDrawerTaskId(parsed.params.task ?? null);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [nav]);
 
   // Keep browser tab title accurate for deep links & history
   useEffect(() => {
     const label = ROUTE_TITLES[nav.route] ?? (nav.route === 'project' ? 'Project' : APP_NAME);
-    document.title = `${label} — ${APP_NAME}`;
-  }, [nav.route]);
+    document.title = `${t(label)} — ${APP_NAME}`;
+  }, [nav.route, t]);
 
   const go = useCallback((route: string, params: Record<string, string> = {}) => {
+    if (!confirmEditorExit()) return;
     setNav({ route, params });
     setMobileNav(false);
     setDrawerTaskId(params.task ?? null);
@@ -248,7 +257,7 @@ function WorkspaceShell({
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen(v => !v);
-      } else if (e.key === 'Escape') {
+      } else if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('dialog[open]')) {
         setPaletteOpen(false);
         closeTask();
         setModal(null);
@@ -278,7 +287,7 @@ function WorkspaceShell({
 
   return (
     <div className={`shell ${collapsed ? 'collapsed' : ''} ${mobileNav ? 'mnav' : ''}`}>
-      <nav className="side" aria-label="Main">
+      <nav className="side" aria-label={t('Main')}>
         <div className="side-top">
           <div className="row" style={{ gap: 2 }}>
             <button type="button" className="ws grow" onClick={() => go('home')}>
@@ -286,12 +295,12 @@ function WorkspaceShell({
               <span className="ws-name trunc">{data?.workspace.name || session.workspace.name || APP_NAME}</span>
             </button>
             {!collapsed && (
-              <button type="button" className="ibtn ibtn-sm hide-m" onClick={() => setCollapsed(true)} aria-label="Collapse sidebar">
+              <button type="button" className="ibtn ibtn-sm hide-m" onClick={() => setCollapsed(true)} aria-label={t('Collapse sidebar')}>
                 <PanelLeft size={15} />
               </button>
             )}
             {mobileNav && (
-              <button type="button" className="ibtn ibtn-sm" onClick={() => setMobileNav(false)} aria-label="Close menu">
+              <button type="button" className="ibtn ibtn-sm" onClick={() => setMobileNav(false)} aria-label={t('Close menu')}>
                 <X size={15} />
               </button>
             )}
@@ -300,93 +309,121 @@ function WorkspaceShell({
 
         <div className="side-scroll">
           {collapsed && (
-            <button type="button" className="sitem" onClick={() => setCollapsed(false)} aria-label="Expand sidebar">
+            <button type="button" className="sitem" onClick={() => setCollapsed(false)} aria-label={t('Expand sidebar')}>
               <PanelLeft size={16} />
             </button>
           )}
 
           <button type="button" className={`sitem ${nav.route === 'home' ? 'on' : ''}`} onClick={() => go('home')}>
             <House size={16} />
-            <span className="trunc">Home</span>
+            <span className="trunc" title={t('Home')}>
+              {t('Home')}
+            </span>
           </button>
           <button type="button" className={`sitem ${nav.route === 'inbox' ? 'on' : ''}`} onClick={() => go('inbox')}>
             <Inbox size={16} />
-            <span className="trunc">Inbox</span>
+            <span className="trunc" title={t('Inbox')}>
+              {t('Inbox')}
+            </span>
             {unreadCount > 0 && <span className="ct dotc">{unreadCount}</span>}
           </button>
           <button type="button" className={`sitem ${nav.route === 'mytasks' ? 'on' : ''}`} onClick={() => go('mytasks')}>
             <CircleCheck size={16} />
-            <span className="trunc">My Tasks</span>
+            <span className="trunc" title={t('My Tasks')}>
+              {t('My Tasks')}
+            </span>
             {myOpenCount > 0 && <span className="ct">{myOpenCount}</span>}
           </button>
 
           {(showFinanceApprovals || can('customers:read') || can('leads:read') || can('campaigns:read') || can('invoices:read') || can('payments:read')) && (
             <div className="sgroup">
-              <div className="sgroup-h">CRM & Sales</div>
+              <div className="sgroup-h">{t('CRM & Sales')}</div>
               {can('customers:read') && (
                 <button type="button" className={`sitem ${nav.route === 'customers' ? 'on' : ''}`} onClick={() => go('customers')}>
                   <Building2 size={16} />
-                  <span className="trunc">Customers</span>
+                  <span className="trunc" title={t('Customers')}>
+                    {t('Customers')}
+                  </span>
                 </button>
               )}
               {can('leads:read') && (
                 <button type="button" className={`sitem ${nav.route === 'leads' ? 'on' : ''}`} onClick={() => go('leads')}>
                   <TrendingUp size={16} />
-                  <span className="trunc">Leads Pipeline</span>
+                  <span className="trunc" title={t('Leads Pipeline')}>
+                    {t('Leads Pipeline')}
+                  </span>
                 </button>
               )}
               {can('campaigns:read') && (
                 <button type="button" className={`sitem ${nav.route === 'campaigns' ? 'on' : ''}`} onClick={() => go('campaigns')}>
                   <Megaphone size={16} />
-                  <span className="trunc">Email Campaigns</span>
+                  <span className="trunc" title={t('Email Campaigns')}>
+                    {t('Email Campaigns')}
+                  </span>
                 </button>
               )}
               {can('proposals:read') && (
                 <button type="button" className={`sitem ${nav.route === 'proposals' ? 'on' : ''}`} onClick={() => go('proposals')}>
                   <FileText size={16} />
-                  <span className="trunc">Proposals</span>
+                  <span className="trunc" title={t('Proposals')}>
+                    {t('Proposals')}
+                  </span>
                 </button>
               )}
               {can('estimates:read') && (
                 <button type="button" className={`sitem ${nav.route === 'estimates' ? 'on' : ''}`} onClick={() => go('estimates')}>
                   <FileSpreadsheet size={16} />
-                  <span className="trunc">Estimates</span>
+                  <span className="trunc" title={t('Estimates')}>
+                    {t('Estimates')}
+                  </span>
                 </button>
               )}
               {can('contracts:read') && (
                 <button type="button" className={`sitem ${nav.route === 'contracts' ? 'on' : ''}`} onClick={() => go('contracts')}>
                   <FileSignature size={16} />
-                  <span className="trunc">Contracts</span>
+                  <span className="trunc" title={t('Contracts')}>
+                    {t('Contracts')}
+                  </span>
                 </button>
               )}
               {can('invoices:read') && (
                 <button type="button" className={`sitem ${nav.route === 'invoices' ? 'on' : ''}`} onClick={() => go('invoices')}>
                   <Receipt size={16} />
-                  <span className="trunc">Invoices & Credits</span>
+                  <span className="trunc" title={t('Invoices & Credits')}>
+                    {t('Invoices & Credits')}
+                  </span>
                 </button>
               )}
               {can('payments:read') && (
                 <button type="button" className={`sitem ${nav.route === 'payments' ? 'on' : ''}`} onClick={() => go('payments')}>
                   <CreditCard size={16} />
-                  <span className="trunc">Payments</span>
+                  <span className="trunc" title={t('Payments')}>
+                    {t('Payments')}
+                  </span>
                 </button>
               )}
               {showFinanceApprovals && (
                 <button type="button" className={`sitem ${nav.route === 'financeApprovals' ? 'on' : ''}`} onClick={() => go('financeApprovals')}>
                   <CircleCheck size={16} />
-                  <span className="trunc">Finance approvals</span>
+                  <span className="trunc" title={t('Finance approvals')}>
+                    {t('Finance approvals')}
+                  </span>
                 </button>
               )}
               {can('expenses:read') && (
                 <button type="button" className={nav.route === 'procurement' ? 'sitem on' : 'sitem'} onClick={() => go('procurement')}>
                   <ShoppingCart size={16} />
-                  <span className="trunc">Procurement</span>
+                  <span className="trunc" title={t('Procurement')}>
+                    {t('Procurement')}
+                  </span>
                 </button>
               )}
               {can('expenses:read') && (
                 <button type="button" className={`sitem ${nav.route === 'expenses' ? 'on' : ''}`} onClick={() => go('expenses')}>
                   <Wallet size={16} />
-                  <span className="trunc">Expenses</span>
+                  <span className="trunc" title={t('Expenses')}>
+                    {t('Expenses')}
+                  </span>
                 </button>
               )}
               {can('tickets:read') && (
@@ -394,11 +431,13 @@ function WorkspaceShell({
                   type="button"
                   className={`sitem ${nav.route === 'helpdesk' ? 'on' : ''}`}
                   onClick={() => go('helpdesk')}
-                  aria-label={helpdeskCounts ? `Helpdesk, ${activeTicketCount} active ${activeTicketCount === 1 ? 'ticket' : 'tickets'}` : 'Helpdesk'}
+                  aria-label={helpdeskCounts ? plural(activeTicketCount, 'Helpdesk, {count} active ticket', 'Helpdesk, {count} active tickets') : t('Helpdesk')}
                   aria-current={nav.route === 'helpdesk' ? 'page' : undefined}
                 >
                   <LifeBuoy size={16} />
-                  <span className="trunc">Helpdesk</span>
+                  <span className="trunc" title={t('Helpdesk')}>
+                    {t('Helpdesk')}
+                  </span>
                   {activeTicketCount > 0 && (
                     <span aria-hidden="true" className="ct dotc helpdesk-count">
                       {activeTicketCount > 99 ? '99+' : activeTicketCount}
@@ -409,55 +448,73 @@ function WorkspaceShell({
               {can('tickets:read') && (
                 <button type="button" className={`sitem ${nav.route === 'kb' ? 'on' : ''}`} onClick={() => go('kb')}>
                   <BookOpen size={16} />
-                  <span className="trunc">Knowledge Base</span>
+                  <span className="trunc" title={t('Knowledge Base')}>
+                    {t('Knowledge Base')}
+                  </span>
                 </button>
               )}
               {can('accounting:read') && (
                 <button type="button" className={`sitem ${nav.route === 'accounting' ? 'on' : ''}`} onClick={() => go('accounting')}>
                   <BookOpen size={16} />
-                  <span className="trunc">Accounting</span>
+                  <span className="trunc" title={t('Accounting')}>
+                    {t('Accounting')}
+                  </span>
                 </button>
               )}
               {can('reports:read') && (
                 <button type="button" className={`sitem ${nav.route === 'reports' ? 'on' : ''}`} onClick={() => go('reports')}>
                   <BarChart3 size={16} />
-                  <span className="trunc">Reports</span>
+                  <span className="trunc" title={t('Reports')}>
+                    {t('Reports')}
+                  </span>
                 </button>
               )}
             </div>
           )}
 
           <div className="sgroup">
-            <div className="sgroup-h">Workspace</div>
+            <div className="sgroup-h">{t('Workspace')}</div>
             <button type="button" className={`sitem ${nav.route === 'projects' ? 'on' : ''}`} onClick={() => go('projects')}>
               <FolderKanban size={16} />
-              <span className="trunc">Projects</span>
+              <span className="trunc" title={t('Projects')}>
+                {t('Projects')}
+              </span>
             </button>
             <button type="button" className={`sitem ${nav.route === 'tasks' ? 'on' : ''}`} onClick={() => go('tasks')}>
               <ListChecks size={16} />
-              <span className="trunc">Tasks</span>
+              <span className="trunc" title={t('Tasks')}>
+                {t('Tasks')}
+              </span>
             </button>
             <button type="button" className={`sitem ${nav.route === 'calendar' ? 'on' : ''}`} onClick={() => go('calendar')}>
               <Calendar size={16} />
-              <span className="trunc">Calendar</span>
+              <span className="trunc" title={t('Calendar')}>
+                {t('Calendar')}
+              </span>
             </button>
             <button type="button" className={`sitem ${nav.route === 'timeline' ? 'on' : ''}`} onClick={() => go('timeline')}>
               <ChartGantt size={16} />
-              <span className="trunc">Timeline</span>
+              <span className="trunc" title={t('Timeline')}>
+                {t('Timeline')}
+              </span>
             </button>
             <button type="button" className={`sitem ${nav.route === 'members' ? 'on' : ''}`} onClick={() => go('members')}>
               <Users size={16} />
-              <span className="trunc">Members & Teams</span>
+              <span className="trunc" title={t('Members & Teams')}>
+                {t('Members & Teams')}
+              </span>
             </button>
             <button type="button" className={`sitem ${nav.route === 'activity' ? 'on' : ''}`} onClick={() => go('activity')}>
               <Activity size={16} />
-              <span className="trunc">Activity</span>
+              <span className="trunc" title={t('Activity')}>
+                {t('Activity')}
+              </span>
             </button>
           </div>
 
           <div className="sgroup">
             <div className="sgroup-h">
-              <span>Projects</span>
+              <span>{t('Projects')}</span>
               <span className="sp" />
               {can('projects:write') && (
                 <button
@@ -467,7 +524,7 @@ function WorkspaceShell({
                     setMobileNav(false);
                     setModal({ type: 'newProject' });
                   }}
-                  aria-label="New project"
+                  aria-label={t('New project')}
                 >
                   <Plus size={14} />
                 </button>
@@ -504,7 +561,7 @@ function WorkspaceShell({
                           e.stopPropagation();
                           setExpandedProjects(prev => ({ ...prev, [p.id]: !prev[p.id] }));
                         }}
-                        aria-label="Expand project"
+                        aria-label={t('Expand project')}
                       >
                         <ChevronRight size={13} className={`chev ${open ? 'open' : ''}`} />
                       </button>
@@ -527,7 +584,7 @@ function WorkspaceShell({
                           onClick={() => go('project', { id: p.id, tab: tabKey })}
                         >
                           <Icon size={14} />
-                          <span>{lbl}</span>
+                          <span>{t(lbl)}</span>
                         </button>
                       ))}
                     </div>
@@ -537,7 +594,9 @@ function WorkspaceShell({
             })}
             <button type="button" className={`sitem ${nav.route === 'archive' ? 'on' : ''}`} onClick={() => go('archive')}>
               <Archive size={16} />
-              <span className="trunc">Archive</span>
+              <span className="trunc" title={t('Archive')}>
+                {t('Archive')}
+              </span>
               {archivedCount > 0 && <span className="ct">{archivedCount}</span>}
             </button>
           </div>
@@ -546,15 +605,21 @@ function WorkspaceShell({
         <div className="side-bot">
           <a href="/portal" target="_blank" rel="noreferrer" className="sitem">
             <ExternalLink size={16} />
-            <span className="trunc">Client Portal</span>
+            <span className="trunc" title={t('Client Portal')}>
+              {t('Client Portal')}
+            </span>
           </a>
           <button type="button" className={`sitem ${nav.route === 'settings' ? 'on' : ''}`} onClick={() => go('settings')}>
             <Settings size={16} />
-            <span className="trunc">Settings</span>
+            <span className="trunc" title={t('Settings')}>
+              {t('Settings')}
+            </span>
           </button>
           <button type="button" className={`sitem ${nav.route === 'profile' ? 'on' : ''}`} onClick={() => go('profile')}>
             <UserIcon size={16} />
-            <span className="trunc">My Profile</span>
+            <span className="trunc" title={t('My Profile')}>
+              {t('My Profile')}
+            </span>
           </button>
           <div
             className={`sitem ${nav.route === 'profile' ? 'on' : ''}`}
@@ -562,7 +627,7 @@ function WorkspaceShell({
             onClick={() => go('profile')}
             role="button"
             tabIndex={0}
-            title="Open profile & preferences"
+            title={t('Open profile & preferences')}
           >
             <Avatar member={session.user} sizeClass="sm" />
             <div className="col grow" style={{ minWidth: 0, gap: 0 }}>
@@ -578,10 +643,10 @@ function WorkspaceShell({
               className="ibtn ibtn-xs"
               onClick={e => {
                 e.stopPropagation();
-                void logout();
+                if (confirmEditorExit()) void logout();
               }}
-              aria-label="Sign out"
-              title="Sign out"
+              aria-label={t('Sign out')}
+              title={t('Sign out')}
               style={{ marginLeft: 'auto' }}
             >
               <LogOut size={13} />
@@ -594,15 +659,15 @@ function WorkspaceShell({
 
       <main className="main" id="main">
         <header className="topbar">
-          <button type="button" className="ibtn" id="mnav-btn" style={{ display: 'none' }} onClick={() => setMobileNav(true)} aria-label="Open menu">
+          <button type="button" className="ibtn" id="mnav-btn" style={{ display: 'none' }} onClick={() => setMobileNav(true)} aria-label={t('Open menu')}>
             <Menu size={17} />
           </button>
           <style>{`@media(max-width:900px){#mnav-btn{display:inline-flex!important}}`}</style>
-          <nav className="crumbs trunc" aria-label="Breadcrumb">
+          <nav className="crumbs trunc" aria-label={t('Breadcrumb')}>
             {currentProject ? (
               <>
                 <button type="button" onClick={() => go('projects')}>
-                  Projects
+                  {t('Projects')}
                 </button>
                 <span className="sep">/</span>
                 <button type="button" className="cur">
@@ -611,18 +676,18 @@ function WorkspaceShell({
               </>
             ) : (
               <button type="button" className="cur">
-                {ROUTE_TITLES[nav.route] ?? 'CRM Studio'}
+                {t(ROUTE_TITLES[nav.route] ?? 'CRM Studio')}
               </button>
             )}
           </nav>
           <span className="sp" />
-          <button type="button" className="topsearch" onClick={() => setPaletteOpen(true)} aria-label="Search and commands">
+          <button type="button" className="topsearch" onClick={() => setPaletteOpen(true)} aria-label={t('Search and commands')}>
             <Search size={14} />
-            <span className="lbltxt">Search or jump to…</span>
+            <span className="lbltxt">{t('Search or jump to…')}</span>
             <span className="kbd">⌘K</span>
           </button>
           <span
-            title={realtime.connected ? 'Live workspace sync connected' : 'Connecting to live workspace sync…'}
+            title={t(realtime.connected ? 'Live workspace sync connected' : 'Connecting to live workspace sync…')}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -641,13 +706,13 @@ function WorkspaceShell({
                 background: realtime.connected ? 'var(--green)' : 'var(--amber)',
               }}
             />
-            {realtime.connected ? 'Live' : 'Sync'}
+            {t(realtime.connected ? 'Live' : 'Sync')}
           </span>
           <button
             type="button"
             className="ibtn"
             onClick={() => go('inbox')}
-            aria-label={unreadCount ? `Notifications (${unreadCount} unread)` : 'Notifications'}
+            aria-label={unreadCount ? plural(unreadCount, '{count} unread notification', '{count} unread notifications') : t('Notifications')}
             style={{ position: 'relative' }}
           >
             <Bell size={16} />
@@ -667,12 +732,12 @@ function WorkspaceShell({
             )}
           </button>
           {can('tasks:write') && (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setModal({ type: 'newTask' })} aria-label="New task">
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setModal({ type: 'newTask' })} aria-label={t('New task')}>
               <Plus size={14} />
-              <span className="hide-m">New</span>
+              <span className="hide-m">{t('New')}</span>
             </button>
           )}
-          <button type="button" className="ibtn" onClick={toggleLightDark} aria-label="Toggle theme">
+          <button type="button" className="ibtn" onClick={toggleLightDark} aria-label={t('Toggle theme')}>
             {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
           </button>
         </header>
@@ -681,7 +746,7 @@ function WorkspaceShell({
           {bootQuery.isLoading || !data ? (
             <div className="page">
               <div className="panel" style={{ padding: 24 }}>
-                <span className="muted">Loading workspace data…</span>
+                <span className="muted">{t('Loading workspace data…')}</span>
               </div>
             </div>
           ) : (
@@ -789,26 +854,26 @@ function WorkspaceShell({
           )}
         </div>
 
-        <nav className="bottomnav" aria-label="Primary">
+        <nav className="bottomnav" aria-label={t('Primary')}>
           <button type="button" className={nav.route === 'home' ? 'on' : ''} onClick={() => go('home')}>
             <LayoutDashboard size={19} />
-            <span>Home</span>
+            <span>{t('Home')}</span>
           </button>
           <button type="button" className={nav.route === 'mytasks' ? 'on' : ''} onClick={() => go('mytasks')}>
             <CircleCheck size={19} />
-            <span>Tasks</span>
+            <span>{t('Tasks')}</span>
           </button>
           <button type="button" className={nav.route === 'projects' ? 'on' : ''} onClick={() => go('projects')}>
             <FolderKanban size={19} />
-            <span>Projects</span>
+            <span>{t('Projects')}</span>
           </button>
           <button type="button" className={nav.route === 'inbox' ? 'on' : ''} onClick={() => go('inbox')}>
             <Inbox size={19} />
-            <span>Inbox</span>
+            <span>{t('Inbox')}</span>
           </button>
           <button type="button" onClick={() => setMobileNav(true)}>
             <Ellipsis size={19} />
-            <span>More</span>
+            <span>{t('More')}</span>
           </button>
         </nav>
       </main>
@@ -1007,7 +1072,16 @@ function AppRouter() {
   return session ? (
     <>
       {prompt}
-      <WorkspaceShell theme={theme} accent={accent} onChangeTheme={setTheme} onChangeAccent={setAccent} onApplyAppearance={applyAppearance} />
+      <StaffLocalization user={session.user}>
+        <WorkspaceShell
+          key={session.workspace.id + ':' + session.user.id}
+          theme={theme}
+          accent={accent}
+          onChangeTheme={setTheme}
+          onChangeAccent={setAccent}
+          onApplyAppearance={applyAppearance}
+        />
+      </StaffLocalization>
     </>
   ) : (
     <AuthScreens theme={effectiveTheme} onToggleTheme={() => setTheme(effectiveTheme === 'light' ? 'dark' : 'light')} />

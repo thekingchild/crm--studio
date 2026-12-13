@@ -17,6 +17,7 @@ const api = createApp({
   env: loadEnv({ NODE_ENV: 'test', STORAGE_LOCAL_DIR: dir, GOTENBERG_URL: 'http://127.0.0.1:1' }),
   pdfRenderer: async () => Buffer.from('%PDF-1.4\n%fixture'),
 });
+api.get('/favicon.svg', serveStatic({ path: 'apps/web/dist/favicon.svg' }));
 api.get('/assets/*', serveStatic({ root: 'apps/web/dist' }));
 api.get('*', serveStatic({ path: 'apps/web/dist/index.html' }));
 const server = serve({ fetch: api.fetch, hostname: '127.0.0.1', port: 0 });
@@ -40,6 +41,37 @@ try {
     defaultCurrency: 'NGN',
     timezone: 'UTC',
   });
+  const owner = await context.newPage();
+  owner.setDefaultTimeout(10000);
+  await owner.route('**/*', route => (new URL(route.request().url()).origin === baseURL ? route.continue() : route.abort()));
+  const cards = owner.locator('.figure-card');
+  const capture = async (page, name) => {
+    if (process.env.DASHBOARD_SCREENSHOTS) await page.screenshot({ path: join(process.env.DASHBOARD_SCREENSHOTS, name + '.png') });
+  };
+  await owner.goto('/');
+  await owner.getByText('No current alerts').waitFor();
+  assert.deepEqual(await cards.locator('h3').allTextContents(), [
+    'Net collections',
+    'Outstanding receivables',
+    'Pipeline value',
+    'Net profit',
+    'Active customers',
+  ]);
+  assert.deepEqual(await cards.locator('.figure-value').allTextContents(), ['₦0.00', '₦0.00', '₦0.00', '₦0.00', '0']);
+  assert.deepEqual(await cards.locator('a').evaluateAll(links => links.map(link => link.pathname)), [
+    '/payments',
+    '/invoices',
+    '/leads',
+    '/payments',
+    '/expenses',
+    '/customers',
+  ]);
+  assert.ok((await cards.last().boundingBox()).y < 600);
+  await capture(owner, 'empty');
+  await owner.locator('.figure-details summary').press('Enter');
+  await owner.locator('.figure-breakdown').getByText('Active projects').waitFor();
+  await cards.last().getByRole('link').press('Enter');
+  await owner.waitForURL('**/customers');
   const { customer } = await request(context, 'customers', { companyName: 'Demo customer' });
   await request(context, 'invoices', {
     customerId: customer.id,
@@ -74,7 +106,14 @@ try {
   const order = page.locator('.layout-item');
   const table = page.getByRole('table', { name: report.name });
   await page.goto('/');
+  const restricted = grid.locator('.figure-card');
+  await grid.getByText('Access limited by role').waitFor();
+  assert.deepEqual(await restricted.locator('h3').allTextContents(), ['Net collections', 'Outstanding receivables']);
+  assert.equal(await grid.locator('[data-widget=metrics] a[href="/expenses"]').count(), 0);
+  await capture(page, 'restricted');
   await button('Customize').click();
+  await field('Key figures date range').selectOption('30d');
+  await field('Key figures width').selectOption('third');
   await button('Reorder Key figures').press('Alt+ArrowUp');
   assert.equal(await order.first().getAttribute('data-widget'), 'metrics');
   await button('Reorder Invoice status').dragTo(order.first());
@@ -92,6 +131,9 @@ try {
   await button('Customize').waitFor();
   await page.reload();
   await table.getByText(/123\.45/).waitFor();
+  await restricted.first().getByText('NGN · Last 30 days').waitFor();
+  await restricted.last().getByText('NGN · Current balance').waitFor();
+  assert.match(await grid.locator('[data-widget=metrics]').getAttribute('class'), /span-third/);
   const selected = await field('Dashboard layout').inputValue();
   assert.ok(selected);
   const first = grid.locator('.dashboard-cell').first();
@@ -118,21 +160,85 @@ try {
   await table.getByText(/123\.45/).waitFor();
   await request(reader, 'reports/custom/saved/' + report.id + '?revision=' + report.revision, undefined, 'DELETE');
   await table.waitFor({ state: 'detached' });
-  await grid.getByText('Outstanding AR').waitFor();
+  await restricted.getByText('Outstanding receivables').waitFor();
   assert.doesNotMatch(await grid.innerText(), /March issued/);
   await request(context, 'roles/' + role.id, { permissions: ['reports:read'] }, 'PATCH');
-  await grid.getByText('Outstanding AR').waitFor({ state: 'detached' });
+  await restricted.getByText('Outstanding receivables').waitFor({ state: 'detached' });
   await button('Customize').waitFor();
-  assert.doesNotMatch(await grid.innerText(), /123\.45|Outstanding AR|Invoice Status|Net Collected/i);
+  assert.doesNotMatch(await grid.innerText(), /123\.45|Outstanding receivables|Invoice Status|Net collections/i);
   await button('Customize').click();
   assert.equal(await field('Invoice status width').count(), 0);
-  const owner = await context.newPage();
-  owner.setDefaultTimeout(10000);
-  await owner.route('**/*', route => (new URL(route.request().url()).origin === baseURL ? route.continue() : route.abort()));
+  await page.getByText('Key figures are restricted for this role.').waitFor();
+  const { pipeline, stages } = await request(context, 'leads/pipeline');
+  await request(context, 'leads', { name: 'Prospect', currency: 'NGN', valueMinor: 98000000, stageId: stages[0].id, pipelineId: pipeline.id });
+  const today = new Date().toISOString().slice(0, 10);
+  const { invoice } = await request(context, 'invoices', {
+    customerId: customer.id,
+    issueDate: today,
+    dueDate: today,
+    currency: 'NGN',
+    status: 'sent',
+    items: [{ name: 'Maintenance', quantity: 1, unitPriceMinor: 55000000 }],
+  });
+  await request(context, 'payments/manual', { invoiceId: invoice.id, method: 'cash', amountMinor: 55000000, reference: 'QA-receipt' });
+  await request(context, 'expenses', { title: 'Hosting', expenseDate: today, amountMinor: 8000000, currency: 'NGN' });
+  await request(context, 'invoices', {
+    customerId: customer.id,
+    issueDate: '2024-05-01',
+    dueDate: '2024-05-31',
+    currency: 'NGN',
+    status: 'sent',
+    items: [{ name: 'Large project', quantity: 1, unitPriceMinor: 123456789000000 }],
+  });
   await owner.goto('/');
+  await owner.getByText('2 overdue invoices').waitFor();
+  await cards.nth(1).getByText('₦1,234,567,890,123.45').waitFor();
+  assert.deepEqual(await cards.locator('.figure-value').allTextContents(), ['₦550,000.00', '₦1,234,567,890,123.45', '₦980,000.00', '₦470,000.00', '1']);
+  const checkCards = async () => {
+    assert.ok(await cards.locator('.figure-value').evaluateAll(nodes => nodes.every(n => n.clientHeight <= parseFloat(getComputedStyle(n).lineHeight) + 1)));
+    assert.deepEqual(
+      await owner
+        .locator('.staff-dashboard,.staff-dashboard .ph,.figure-card,.figure-value,.dashboard-alert')
+        .evaluateAll(nodes => nodes.filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.className)),
+      [],
+    );
+  };
+  await checkCards();
+  await capture(owner, 'busy');
+  // A successful partial response must not turn missing values into zeroes.
+  await owner.route('**/dashboard/summary?*', async route => {
+    const response = await route.fetch();
+    const { summary } = await response.json();
+    delete summary.finance;
+    summary.unavailable = ['finance'];
+    summary.actionCenter = [];
+    await route.fulfill({ response, json: { summary } });
+  });
+  await owner.reload();
+  await owner.getByText('Some figures are unavailable.').waitFor();
+  assert.equal(await cards.getByText('Unavailable', { exact: true }).count(), 3);
+  assert.equal(await owner.getByText('No current alerts').count(), 0);
+  await owner.unroute('**/dashboard/summary?*');
+  await owner.getByRole('button', { name: 'Retry figures' }).click();
+  await cards.nth(3).getByText('₦470,000.00').waitFor();
+  await request(context, 'auth/profile', { name: 'Alexandria'.repeat(7) }, 'PATCH');
+  await owner.reload();
+  await owner
+    .locator('.staff-dashboard h1')
+    .filter({ hasText: /Alexandria/ })
+    .waitFor();
+  await owner.getByRole('button', { name: 'Toggle theme', exact: true }).click();
+  await owner.locator('html[data-theme=dark]').waitFor();
+  await owner.setViewportSize({ width: 390, height: 844 });
+  await cards.last().waitFor();
+  await checkCards();
+  await capture(owner, 'narrow');
+  await owner.setViewportSize({ width: 1366, height: 900 });
+  await checkCards();
+  await capture(owner, 'long-name');
   await owner.getByRole('button', { name: 'Customize', exact: true }).click();
   await owner.setViewportSize({ width: 390, height: 844 });
-  await owner.locator('.dashboard-grid').getByText('Outstanding AR').waitFor();
+  await cards.getByText('Outstanding receivables').waitFor();
   assert.equal(await owner.locator('.staff-dashboard').evaluate(n => n.scrollWidth <= n.clientWidth + 1), true);
   await owner.getByLabel('Available widgets', { exact: true }).selectOption('snapshot');
   await owner.getByRole('button', { name: 'Add widget', exact: true }).click();
@@ -147,7 +253,7 @@ try {
   await grid.getByText('Workspace Snapshot', { exact: true }).waitFor();
   assert.equal(await grid.locator('.dashboard-cell').count(), 1);
   console.log(
-    'Dashboard passed: keyboard, drag, width, dates, save/reload, narrow layouts, reset, live deletion, permission removal and role template publication.',
+    'Dashboard passed: owner figures, source links, large amounts, role restrictions, keyboard, drag, width, dates, save/reload, narrow layouts, reset, live deletion, permission removal and role template publication.',
   );
 } finally {
   await browser?.close();

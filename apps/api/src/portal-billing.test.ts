@@ -124,7 +124,25 @@ async function verify(db?: DbClient) {
     const response = await get(path);
     expect(await response.text()).not.toContain(invoice.publicToken);
   }
+  await call('auth/profile', { prefs: { locale: 'fr-FR', dateFormat: 'DD/MM/YYYY' }, timezone: 'Africa/Lagos' }, owner, 200, 'PATCH');
+  const staffPath = 'customers/' + customer.id + '/statement';
+  const period = '?from=2024-01-01&to=2099-12-31&currency=NGN';
+  const localized = (await (await call(staffPath + period)).json()).statement as CustomerStatementDto;
+  expect(localized).toEqual({
+    ...all,
+    generatedAt: localized.generatedAt,
+    entries: all.entries.map((entry, index) => ({ ...entry, description: localized.entries[index]!.description })),
+  });
+  expect(localized.entries.some(entry => entry.description.startsWith('Facture '))).toBe(true);
+  for (const suffix of ['/html', '/pdf']) {
+    const document = await (await call(staffPath + suffix + period)).text();
+    expect(document).toContain('RELEVÉ DE COMPTE');
+    expect(document).toContain('01/01/2024');
+    expect(document).toContain('40,00\u00a0₦');
+    expect(document).toContain(all.entries[0]!.reference);
+  }
   expect(await (await get(statementPath)).text()).toContain('Payment Refund');
+  await call('auth/profile', { prefs: { locale: 'en-US' } }, owner, 200, 'PATCH');
   await get(receipt.replace(invoice.id, usd.id), 404);
   await get('public/invoice/portal-' + draft.id + '/pdf', 404);
   await access({ invoices: true, credit_notes: true });

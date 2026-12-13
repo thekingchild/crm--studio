@@ -1,10 +1,11 @@
-import { formatMoney, type CustomerStatementDto, type PaperSize } from '@crm-studio/shared';
+import { createLocalization, type RegionalSettings, type CustomerStatementDto, type PaperSize } from '@crm-studio/shared';
 import { isSafePdfImageSrc } from './engagement-templates.js';
 import { escapeHtml, safeCssHexColor } from './studio-minimal.js';
 import { getPaperDimensions, type PdfOfflinePaymentAccount } from './templates.js';
 
 export interface PdfCustomerStatementRenderInput {
   statement: CustomerStatementDto;
+  regional?: RegionalSettings;
   paperSize?: PaperSize;
   workspace: {
     name: string;
@@ -46,6 +47,11 @@ function renderLogo(logoUrl: string | null | undefined, workspaceName: string, a
 
 export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInput): string {
   const { statement: st, workspace, customer } = input;
+  const { locale, t, money, date, day } = createLocalization(input.regional);
+  const display = (iso: string) => (input.regional ? date(iso) : iso);
+  const label = (text: string) => escapeHtml(t(text));
+  // Staff summaries show amounts by category, matching the on-screen statement.
+  const deduction = (minor: number) => escapeHtml(money(input.regional ? minor : -minor, st.currency));
   const safeAccent = safeCssHexColor(workspace.brandColor);
   const accent = safeAccent;
   const dims = getPaperDimensions(input.paperSize ?? 'A4');
@@ -74,17 +80,17 @@ export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInp
                     ? '#fffbeb;color:#b45309'
                     : '#fef2f2;color:#b91c1c';
             return `<tr>
-              <td class="num">${escapeHtml(e.date)}</td>
-              <td><span class="kind-pill" style="background:${kindBg}">${kindLabel}</span></td>
+              <td class="num">${escapeHtml(display(e.date))}</td>
+              <td><span class="kind-pill" style="background:${kindBg}">${label(kindLabel)}</span></td>
               <td class="mono">${escapeHtml(e.reference)}</td>
-              <td>${escapeHtml(e.description)}${e.dueDate ? ` <span class="muted">(Due ${escapeHtml(e.dueDate)})</span>` : ''}</td>
-              <td class="num">${e.debitMinor > 0 ? escapeHtml(formatMoney(e.debitMinor, st.currency)) : '—'}</td>
-              <td class="num" style="color:${e.creditMinor > 0 ? '#047857' : '#64748b'};">${e.creditMinor > 0 ? escapeHtml(formatMoney(e.creditMinor, st.currency)) : '—'}</td>
-              <td class="num strong">${escapeHtml(formatMoney(e.runningBalanceMinor, st.currency))}</td>
+              <td>${escapeHtml(e.description)}${e.dueDate ? ` <span class="muted">(${label('Due')} ${escapeHtml(display(e.dueDate))})</span>` : ''}</td>
+              <td class="num">${e.debitMinor > 0 ? escapeHtml(money(e.debitMinor, st.currency)) : '—'}</td>
+              <td class="num" style="color:${e.creditMinor > 0 ? '#047857' : '#64748b'};">${e.creditMinor > 0 ? escapeHtml(money(input.regional ? -e.creditMinor : e.creditMinor, st.currency)) : '—'}</td>
+              <td class="num strong">${escapeHtml(money(e.runningBalanceMinor, st.currency))}</td>
             </tr>`;
           })
           .join('')
-      : `<tr><td colspan="7" class="empty">No transactions recorded in the selected statement period.</td></tr>`;
+      : `<tr><td colspan="7" class="empty">${label('No transactions recorded in the selected statement period.')}</td></tr>`;
 
   const bankHtml =
     input.offlinePaymentAccounts && input.offlinePaymentAccounts.length > 0
@@ -101,11 +107,11 @@ export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInp
         : '';
 
   return `<!doctype html>
-<html lang="en">
+<html lang="${input.regional ? locale : 'en'}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Statement of Account — ${escapeHtml(customer.companyName)} (${escapeHtml(st.currency)})</title>
+  <title>${label('Statement of Account')} — ${escapeHtml(customer.companyName)} (${escapeHtml(st.currency)})</title>
   <script src="/api/v1/public/print-toolbar.js" defer></script>
   <style>
     @page { size: ${dims.cssSize}; margin: 12mm; }
@@ -142,12 +148,13 @@ export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInp
     .aging-strip .av { font-size: 12.5px; font-weight: 700; margin-top: 2px; }
     table { width: 100%; border-collapse: collapse; margin-top: 18px; }
     th { text-align: left; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.06em; color: #475569; background: #f1f5f9; padding: 9px 8px; border-bottom: 1px solid #cbd5e1; }
-    th.num { text-align: right; }
+    th.num { white-space: normal; text-align: right; }
     td { padding: 8px; border-bottom: 1px solid #eef2f6; vertical-align: top; font-size: 11.5px; }
-    td.num { text-align: right; }
+    .doc, td, th { overflow-wrap: anywhere; }
+    td.num { text-align: right; white-space: normal; }
     tr:nth-child(even) td { background: #fafafa; }
     .empty { text-align: center; color: #64748b; padding: 22px; }
-    .kind-pill { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 600; white-space: nowrap; }
+    .kind-pill { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 600; }
     .bank-box { margin-top: 18px; padding: 12px 14px; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; font-size: 11.5px; }
     .footer { margin-top: 24px; padding-top: 12px; border-top: 1px solid #e2e8f0; font-size: 10.5px; color: #64748b; display: flex; justify-content: space-between; }
   </style>
@@ -155,10 +162,10 @@ export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInp
 <body>
   <div class="toolbar">
     <div>
-      <strong>Statement of Account</strong>
-      <span class="muted"> · ${escapeHtml(customer.companyName)} (${escapeHtml(st.fromDate)} → ${escapeHtml(st.toDate)})</span>
+      <strong>${label('Statement of Account')}</strong>
+      <span class="muted"> · ${escapeHtml(customer.companyName)} (${escapeHtml(display(st.fromDate))} → ${escapeHtml(display(st.toDate))})</span>
     </div>
-    <button type="button" class="tb-btn" data-print-trigger="1">Print / Save PDF</button>
+    <button type="button" class="tb-btn" data-print-trigger="1">${label('Print / Save PDF')}</button>
   </div>
   <div class="sheet">
     <div class="doc">
@@ -167,61 +174,61 @@ export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInp
           ${renderLogo(workspace.logoUrl, workspace.name, accent)}
           <div style="font-size:16px;font-weight:700;">${escapeHtml(workspace.name)}</div>
           ${workspace.companyAddress ? `<div class="muted" style="white-space:pre-line;max-width:300px;font-size:11px;">${escapeHtml(workspace.companyAddress)}</div>` : ''}
-          ${workspace.taxId ? `<div class="muted" style="font-size:11px;">Tax ID: ${escapeHtml(workspace.taxId)}</div>` : ''}
+          ${workspace.taxId ? `<div class="muted" style="font-size:11px;">${label('Tax ID')}: ${escapeHtml(workspace.taxId)}</div>` : ''}
         </div>
         <div style="text-align:right;">
-          <div style="font-size:21px;font-weight:800;letter-spacing:-0.02em;color:${safeAccent};">STATEMENT OF ACCOUNT</div>
-          <div class="muted" style="margin-top:4px;">Period: <strong>${escapeHtml(st.fromDate)}</strong> to <strong>${escapeHtml(st.toDate)}</strong></div>
-          <div class="muted">Currency: <strong>${escapeHtml(st.currency)}</strong></div>
+          <div style="font-size:21px;font-weight:800;letter-spacing:-0.02em;color:${safeAccent};">${label('STATEMENT OF ACCOUNT')}</div>
+          <div class="muted" style="margin-top:4px;">${label('Period')}: <strong>${escapeHtml(display(st.fromDate))}</strong> ${label('to')} <strong>${escapeHtml(display(st.toDate))}</strong></div>
+          <div class="muted">${label('Currency')}: <strong>${escapeHtml(st.currency)}</strong></div>
         </div>
       </div>
 
       <div class="meta-grid">
         <div>
-          <div class="label">Statement For</div>
+          <div class="label">${label('Statement For')}</div>
           <div style="font-size:14px;font-weight:700;">${escapeHtml(customer.companyName)}</div>
           ${customer.email ? `<div class="muted">${escapeHtml(customer.email)}</div>` : ''}
           ${customer.phone ? `<div class="muted">${escapeHtml(customer.phone)}</div>` : ''}
           ${custAddr ? `<div class="muted">${escapeHtml(custAddr)}</div>` : ''}
-          ${customer.taxId ? `<div class="muted">Tax ID: ${escapeHtml(customer.taxId)}</div>` : ''}
+          ${customer.taxId ? `<div class="muted">${label('Tax ID')}: ${escapeHtml(customer.taxId)}</div>` : ''}
         </div>
         <div style="text-align:right;">
-          <div class="label">Closing Balance</div>
+          <div class="label">${label('Closing Balance')}</div>
           <div style="font-size:22px;font-weight:800;color:${st.closingBalanceMinor > 0 ? '#0f172a' : '#047857'};">
-            ${escapeHtml(formatMoney(st.closingBalanceMinor, st.currency))}
+            ${escapeHtml(money(st.closingBalanceMinor, st.currency))}
           </div>
-          <div class="muted" style="font-size:11px;">Generated ${escapeHtml(st.generatedAt.slice(0, 10))}</div>
+          <div class="muted" style="font-size:11px;">${label('Generated')} ${escapeHtml(input.regional ? date(day(new Date(st.generatedAt))) : st.generatedAt.slice(0, 10))}</div>
         </div>
       </div>
 
       <div class="summary-strip">
-        <div class="kpi"><div class="kl">Opening Balance</div><div class="kv">${escapeHtml(formatMoney(st.openingBalanceMinor, st.currency))}</div></div>
-        <div class="kpi"><div class="kl">Invoiced</div><div class="kv">${escapeHtml(formatMoney(st.invoicedMinor, st.currency))}</div></div>
-        <div class="kpi"><div class="kl">Payments</div><div class="kv" style="color:#047857;">-${escapeHtml(formatMoney(st.paidMinor ?? st.paymentsMinor, st.currency))}</div></div>
-        <div class="kpi"><div class="kl">Credits Issued</div><div class="kv" style="color:#b45309;">-${escapeHtml(formatMoney(st.creditsIssuedMinor, st.currency))}</div></div>
-        <div class="kpi"><div class="kl">Refunds</div><div class="kv">${escapeHtml(formatMoney(st.totalRefundedMinor ?? st.refundsMinor, st.currency))}</div></div>
-        <div class="kpi accent"><div class="kl">Closing Balance</div><div class="kv">${escapeHtml(formatMoney(st.closingBalanceMinor, st.currency))}</div></div>
+        <div class="kpi"><div class="kl">${label('Opening Balance')}</div><div class="kv">${escapeHtml(money(st.openingBalanceMinor, st.currency))}</div></div>
+        <div class="kpi"><div class="kl">${label('Invoiced')}</div><div class="kv">${escapeHtml(money(st.invoicedMinor, st.currency))}</div></div>
+        <div class="kpi"><div class="kl">${label('Payments')}</div><div class="kv" style="color:#047857;">${deduction(st.paidMinor ?? st.paymentsMinor)}</div></div>
+        <div class="kpi"><div class="kl">${label('Credits Issued')}</div><div class="kv" style="color:#b45309;">${deduction(st.creditsIssuedMinor)}</div></div>
+        <div class="kpi"><div class="kl">${label('Refunds')}</div><div class="kv">${escapeHtml(money(st.totalRefundedMinor ?? st.refundsMinor, st.currency))}</div></div>
+        <div class="kpi accent"><div class="kl">${label('Closing Balance')}</div><div class="kv">${escapeHtml(money(st.closingBalanceMinor, st.currency))}</div></div>
       </div>
 
-      <p class="muted">Outstanding invoices ${escapeHtml(formatMoney(st.aging.totalOutstandingMinor, st.currency))} · Pending payments ${escapeHtml(formatMoney(st.pendingMinor ?? 0, st.currency))} (excluded from balance)</p>
+      <p class="muted">${label('Outstanding invoices')} ${escapeHtml(money(st.aging.totalOutstandingMinor, st.currency))} · ${label('Pending payments')} ${escapeHtml(money(st.pendingMinor ?? 0, st.currency))} ${label('(excluded from balance)')}</p>
       <div class="aging-strip">
-        <div><div class="al">Current (Not Due)</div><div class="av">${escapeHtml(formatMoney(st.aging.currentMinor, st.currency))}</div></div>
-        <div><div class="al">1 – 30 Days Past Due</div><div class="av">${escapeHtml(formatMoney(st.aging.days1To30Minor, st.currency))}</div></div>
-        <div><div class="al">31 – 60 Days Past Due</div><div class="av">${escapeHtml(formatMoney(st.aging.days31To60Minor, st.currency))}</div></div>
-        <div><div class="al">61 – 90 Days Past Due</div><div class="av">${escapeHtml(formatMoney(st.aging.days61To90Minor, st.currency))}</div></div>
-        <div><div class="al">90+ Days Past Due</div><div class="av" style="color:${st.aging.over90DaysMinor > 0 ? '#b91c1c' : '#0f172a'};">${escapeHtml(formatMoney(st.aging.over90DaysMinor, st.currency))}</div></div>
+        <div><div class="al">${label('Current (Not Due)')}</div><div class="av">${escapeHtml(money(st.aging.currentMinor, st.currency))}</div></div>
+        <div><div class="al">${label('1 – 30 Days Past Due')}</div><div class="av">${escapeHtml(money(st.aging.days1To30Minor, st.currency))}</div></div>
+        <div><div class="al">${label('31 – 60 Days Past Due')}</div><div class="av">${escapeHtml(money(st.aging.days31To60Minor, st.currency))}</div></div>
+        <div><div class="al">${label('61 – 90 Days Past Due')}</div><div class="av">${escapeHtml(money(st.aging.days61To90Minor, st.currency))}</div></div>
+        <div><div class="al">${label('90+ Days Past Due')}</div><div class="av" style="color:${st.aging.over90DaysMinor > 0 ? '#b91c1c' : '#0f172a'};">${escapeHtml(money(st.aging.over90DaysMinor, st.currency))}</div></div>
       </div>
 
       <table>
         <thead>
           <tr>
-            <th style="width:92px;">Date</th>
-            <th style="width:98px;">Type</th>
-            <th style="width:128px;">Reference</th>
-            <th>Details</th>
-            <th class="num" style="width:104px;">Charges</th>
-            <th class="num" style="width:104px;">Payments / Credits</th>
-            <th class="num" style="width:112px;">Balance</th>
+            <th style="width:92px;">${label('Date')}</th>
+            <th style="width:88px;">${label('Type')}</th>
+            <th style="width:105px;">${label('Reference')}</th>
+            <th>${label('Details')}</th>
+            <th class="num" style="width:104px;">${label('Charges')}</th>
+            <th class="num" style="width:104px;">${label('Payments / Credits')}</th>
+            <th class="num" style="width:112px;">${label('Balance')}</th>
           </tr>
         </thead>
         <tbody>
@@ -229,10 +236,10 @@ export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInp
         </tbody>
       </table>
 
-      ${bankHtml ? `<div class="bank-box"><div class="label" style="margin-bottom:4px;">Remittance &amp; Payment Details</div>${bankHtml}</div>` : ''}
+      ${bankHtml ? `<div class="bank-box"><div class="label" style="margin-bottom:4px;">${label('Remittance & Payment Details')}</div>${bankHtml}</div>` : ''}
 
       <div class="footer">
-        <span>${escapeHtml(workspace.footerText || 'Thank you for your business.')}</span>
+        <span>${escapeHtml(workspace.footerText || t('Thank you for your business.'))}</span>
         <span>${escapeHtml(workspace.name)}</span>
       </div>
     </div>

@@ -42,3 +42,5 @@ export * from './privacy.js';
 export * from './credential-rotation.js';
 export * from './project-reviews.js';
 export * from './subscription-events.js';
+export * from './editor-drafts.js';
+export * from './localization.js';

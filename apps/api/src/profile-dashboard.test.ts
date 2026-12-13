@@ -43,6 +43,7 @@ describe('User & Client Profiles, Preferences, and Permission-Aware Interactive 
           density: 'compact',
           sidebarDensity: 'compact',
           defaultLanding: 'projects',
+          locale: 'fr-FR',
           bio: 'Leading client delivery & finance.',
           phone: '+2348012345678',
           notifications: { dailyDigest: true, inAppSounds: true },
@@ -63,6 +64,7 @@ describe('User & Client Profiles, Preferences, and Permission-Aware Interactive 
           density: string;
           sidebarDensity: string;
           defaultLanding: string;
+          locale: string;
           bio: string;
           phone: string;
           notifications: { dailyDigest: boolean; inAppSounds: boolean; emailMentions: boolean };
@@ -75,6 +77,7 @@ describe('User & Client Profiles, Preferences, and Permission-Aware Interactive 
     expect(patched.user.avatarColor).toBe('#1a7f7a');
     expect(patched.user.timezone).toBe('Europe/London');
     expect(patched.user.prefs.theme).toBe('dark');
+    expect(patched.user.prefs.locale).toBe('fr-FR');
     expect(patched.user.prefs.accent).toBe('teal');
     expect(patched.user.prefs.density).toBe('compact');
     expect(patched.user.prefs.bio).toBe('Leading client delivery & finance.');
@@ -83,10 +86,18 @@ describe('User & Client Profiles, Preferences, and Permission-Aware Interactive 
     expect(patched.user.prefs.dashboardWidgets.showActivity).toBe(false);
     expect(patched.user.prefs.dashboardWidgets.showRevenue).toBe(true); // preserved default
 
+    const unsupported = await app.request('/api/v1/auth/profile', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: ownerCookie },
+      body: JSON.stringify({ prefs: { locale: 'unsupported' } }),
+    });
+    expect(unsupported.status).toBe(400);
+
     // GET /auth/profile returns updated user + active sessions
     const profileGet = await app.request('/api/v1/auth/profile', { headers: { cookie: ownerCookie } });
     expect(profileGet.status).toBe(200);
     const profileBody = (await profileGet.json()) as { user: { name: string }; sessions: Array<{ isCurrent: boolean }> };
+    expect(profileBody.user).toMatchObject({ prefs: { locale: 'fr-FR' } });
     expect(profileBody.user.name).toBe('Tunde Adeyemi');
     expect(profileBody.sessions.length).toBeGreaterThanOrEqual(1);
     expect(profileBody.sessions.some(s => s.isCurrent)).toBe(true);

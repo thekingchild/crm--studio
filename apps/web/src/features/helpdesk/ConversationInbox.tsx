@@ -1,3 +1,4 @@
+import { confirmEditorExit } from '../../components/EditorDraft.js';
 import { InboxReply, InboxConversion } from './InboxActions.js';
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -51,9 +52,9 @@ export function ConversationInbox({ data, openTicket }: Props) {
           aria-label="Search conversations"
           placeholder="Search messages and contacts"
           value={search}
-          onChange={e => setSearch(e.target.value)}
+          onChange={e => confirmEditorExit() && setSearch(e.target.value)}
         />
-        <select className="input" aria-label="Conversation queue" value={queue} onChange={e => setQueue(e.target.value)}>
+        <select className="input" aria-label="Conversation queue" value={queue} onChange={e => confirmEditorExit() && setQueue(e.target.value)}>
           <option value="">All conversations</option>
           <option value="mine">Assigned to me</option>
           <option value="unassigned">Unassigned</option>
@@ -65,7 +66,7 @@ export function ConversationInbox({ data, openTicket }: Props) {
             </option>
           ))}
         </select>
-        <select className="input" aria-label="Filter inbox status" value={status} onChange={e => setStatus(e.target.value)}>
+        <select className="input" aria-label="Filter inbox status" value={status} onChange={e => confirmEditorExit() && setStatus(e.target.value)}>
           <option value="">All statuses</option>
           {conversationStatuses.map(s => (
             <option key={s}>{s}</option>
@@ -107,7 +108,7 @@ export function ConversationInbox({ data, openTicket }: Props) {
         <div className="inbox-columns">
           <div className="panel inbox-list">
             {visible.map(t => (
-              <button type="button" key={t.id} aria-pressed={current.id === t.id} onClick={() => setSelected(t.id)}>
+              <button type="button" key={t.id} aria-pressed={current.id === t.id} onClick={() => confirmEditorExit() && setSelected(t.id)}>
                 <strong>{t.subject}</strong>
                 <span className="muted">{t.participants.join(' · ')}</span>
                 <span>{t.messages.at(-1)?.body}</span>
@@ -267,7 +268,7 @@ function Thread({
         </div>
       ))}
       <InboxConversion thread={t} data={data} refresh={refresh} openTicket={openTicket} />
-      <InboxReply thread={t} enabled={emailEnabled} refresh={refresh} />
+      <InboxReply key={t.replyEmail} thread={t} enabled={emailEnabled} refresh={refresh} />
       {save.error && <div role="alert">{save.error.message}</div>}
       {can('tickets:write') ? (
         <form

@@ -125,3 +125,40 @@
   color: var(--text-2);
   margin: 0 0 12px;
 }
+
+.query-state {
+  min-width: 0;
+}
+.query-message {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--s-3);
+  padding: var(--s-4);
+  font-size: var(--fs-sm);
+}
+.query-message p {
+  margin: 0;
+}
+.query-message [role='alert'],
+.field-error {
+  color: var(--red);
+}
+.field-error {
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.query-state .btn[aria-disabled='true'] {
+  opacity: 1;
+  color: var(--text-2);
+}
+.query-state .empty-state {
+  padding: var(--row-h) var(--s-4);
+}
+.query-state .empty-state .glyph {
+  color: var(--text-2);
+}
+.query-state:focus-visible {
+  outline-offset: -2px;
+}

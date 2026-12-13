@@ -15,6 +15,25 @@ test('all tasks are selectable with prerequisites before dependants', () => {
   }
 });
 
+test('installable mode waits for all four staff dashboard batches', () => {
+  const dashboard = Array.from({ length: 12 }, (_, i) => 'DASH' + String(i + 1).padStart(2, '0'));
+  const rows = select(['MOB01']);
+  assert.deepEqual(
+    rows.map(([id]) => id).filter(id => id.startsWith('DASH')),
+    dashboard,
+  );
+  const done = Object.fromEntries(rows.filter(([id]) => id !== 'MOB01' && !dashboard.includes(id)).map(([id]) => [id, 'Existing checks passed']));
+  for (const id of [...dashboard, 'MOB01']) {
+    const work = new Map(select(['MOB01'], { done }));
+    assert.equal(work.get(id), 'READY', id);
+    if (id !== 'MOB01') assert.equal(work.get('MOB01'), 'WAITING');
+    done[id] = 'Fixture passed';
+  }
+  for (const id of dashboard) {
+    assert.equal(new Map(select(['MOB01'], { blocked: { [id]: 'Awaiting verification' } })).get('MOB01'), 'HELD', id);
+  }
+});
+
 test('selecting one goal adds only its prerequisites and deduplicates them', () => {
   assert.deepEqual(select(['BAK05', 'BAK01']), [
     ['BAK01', 'READY'],

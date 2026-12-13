@@ -1,3 +1,4 @@
+import { createLocalization, type RegionalSettings } from '@crm-studio/shared';
 import type { PdfCustomerStatementRenderInput } from '@crm-studio/pdf-templates';
 import type {
   CreditNoteDto,
@@ -13,6 +14,13 @@ import { daysBetweenIso, todayIso } from './billing-helpers.js';
 import type { CrmStore } from './crm-store.js';
 import type { PaymentService } from './payment-service.js';
 import type { PmStore } from './pm-store.js';
+
+interface StatementOptions {
+  fromDate?: string;
+  toDate?: string;
+  currency?: string;
+  regional?: RegionalSettings;
+}
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CURRENCY_RE = /^[A-Z]{3}$/;
@@ -67,15 +75,12 @@ export class StatementService {
     private readonly pmStore: PmStore,
   ) {}
 
-  async buildCustomerStatement(
-    workspaceId: string,
-    customerId: string,
-    opts?: { fromDate?: string; toDate?: string; currency?: string },
-  ): Promise<CustomerStatementDto | null> {
+  async buildCustomerStatement(workspaceId: string, customerId: string, opts?: StatementOptions): Promise<CustomerStatementDto | null> {
     const customer = await this.crmStore.getCustomerById(workspaceId, customerId);
     if (!customer) return null;
 
-    const toDate = parseValidIsoDate(opts?.toDate) ?? todayIso();
+    const { t, day } = createLocalization(opts?.regional);
+    const toDate = parseValidIsoDate(opts?.toDate) ?? (opts?.regional ? day() : todayIso());
     const fromDate = parseValidIsoDate(opts?.fromDate) ?? defaultFromDate(toDate);
 
     const [invoices, creditNotes] = await Promise.all([
@@ -115,7 +120,7 @@ export class StatementService {
           invoiceId: inv.id,
           sortRank: 4,
           reference: inv.invoiceNumber,
-          description: 'Invoice reversal',
+          description: t('Invoice reversal'),
           debitMinor: 0,
           creditMinor: inv.totalMinor,
         });
@@ -126,7 +131,7 @@ export class StatementService {
         invoiceId: inv.id,
         sortRank: 1,
         reference: inv.invoiceNumber,
-        description: `Invoice ${inv.invoiceNumber}`,
+        description: t('Invoice {number}', { number: inv.invoiceNumber }),
         dueDate: inv.dueDate,
         status: inv.status,
         debitMinor: inv.totalMinor,
@@ -136,6 +141,7 @@ export class StatementService {
 
     for (const pay of pays) {
       if (!pay.applied) continue;
+      const number = pay.invoiceNumber || t('invoice');
       const entry = {
         date: pay.paymentDate.slice(0, 10),
         kind: 'payment' as const,
@@ -149,11 +155,16 @@ export class StatementService {
       events.push({
         ...entry,
         id: 'pay-' + pay.id,
-        description: `Payment for ${pay.invoiceNumber} (${pay.method.replace(/_/g, ' ')})`,
+        description: t('Payment for {number} ({method})', { number, method: t(pay.method.replace(/_/g, ' ')) }),
         creditMinor: pay.amountMinor,
       });
       if (pay.withheldMinor)
-        events.push({ ...entry, id: 'wht-' + pay.id, description: `${pay.withholdingCode} withheld for ${pay.invoiceNumber}`, creditMinor: pay.withheldMinor });
+        events.push({
+          ...entry,
+          id: 'wht-' + pay.id,
+          description: t('{code} withheld for {number}', { code: pay.withholdingCode ?? '', number }),
+          creditMinor: pay.withheldMinor,
+        });
       for (const [index, refund] of pay.refunds.entries()) {
         // Withholding receipts can only be reversed in full.
         events.push({
@@ -162,7 +173,7 @@ export class StatementService {
           kind: 'payment_refund',
           date: refund.date,
           sortRank: 4,
-          description: pay.withheldMinor ? 'Bank and withholding reversal' : 'Payment refund for ' + pay.invoiceNumber,
+          description: pay.withheldMinor ? t('Bank and withholding reversal') : t('Payment refund for {number}', { number }),
           debitMinor: refund.amountMinor + (index === 0 && pay.status === 'refunded' ? pay.withheldMinor : 0),
           creditMinor: 0,
         });
@@ -178,7 +189,7 @@ export class StatementService {
           creditNoteId: cn.id,
           sortRank: 4,
           reference: cn.creditNoteNumber,
-          description: 'Credit reversal',
+          description: t('Credit reversal'),
           debitMinor: cn.totalMinor,
           creditMinor: 0,
         });
@@ -189,7 +200,7 @@ export class StatementService {
         creditNoteId: cn.id,
         sortRank: 3,
         reference: cn.creditNoteNumber,
-        description: cn.reason ? `Credit Note (${cn.reason})` : `Credit Note ${cn.creditNoteNumber}`,
+        description: cn.reason ? t('Credit Note ({reason})', { reason: cn.reason }) : t('Credit Note {number}', { number: cn.creditNoteNumber }),
         status: cn.status,
         debitMinor: 0,
         creditMinor: cn.totalMinor,
@@ -202,7 +213,7 @@ export class StatementService {
           creditNoteId: cn.id,
           sortRank: 4,
           reference: ref.reference || cn.creditNoteNumber,
-          description: `Refund on ${cn.creditNoteNumber} (${ref.paymentMode.replace(/_/g, ' ')})`,
+          description: t('Refund on {number} ({method})', { number: cn.creditNoteNumber, method: t(ref.paymentMode.replace(/_/g, ' ')) }),
           debitMinor: ref.amountMinor,
           creditMinor: 0,
         });
@@ -304,7 +315,7 @@ export class StatementService {
   async getStatementRenderInput(
     workspaceId: string,
     customerId: string,
-    opts?: { fromDate?: string; toDate?: string; currency?: string },
+    opts?: StatementOptions,
   ): Promise<{ statement: CustomerStatementDto; renderInput: PdfCustomerStatementRenderInput; paperSize: PaperSize } | null> {
     const [statement, customer, boot, branding, offlineMethods] = await Promise.all([
       this.buildCustomerStatement(workspaceId, customerId, opts),
@@ -332,6 +343,7 @@ export class StatementService {
       statement,
       paperSize: branding.paperSize,
       renderInput: {
+        regional: opts?.regional,
         statement,
         paperSize: branding.paperSize,
         workspace: {

@@ -1,3 +1,4 @@
+import { confirmEditorExit } from '../../components/EditorDraft.js';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -539,30 +540,30 @@ export function HelpdeskPage({
       </div>
 
       <div className="tabs" style={{ marginBottom: 16 }}>
-        <button type="button" className={`tab ${tab === 'tickets' ? 'on' : ''}`} onClick={() => setTab('tickets')}>
+        <button type="button" className={`tab ${tab === 'tickets' ? 'on' : ''}`} onClick={() => confirmEditorExit() && setTab('tickets')}>
           <LifeBuoy size={14} /> Tickets ({tickets.length})
         </button>
-        <button type="button" className={`tab ${tab === 'inbox' ? 'on' : ''}`} onClick={() => setTab('inbox')}>
+        <button type="button" className={`tab ${tab === 'inbox' ? 'on' : ''}`} onClick={() => confirmEditorExit() && setTab('inbox')}>
           <MessageSquare size={14} />
           Shared inbox
         </button>
-        <button type="button" className={`tab ${tab === 'sla' ? 'on' : ''}`} onClick={() => setTab('sla')}>
+        <button type="button" className={`tab ${tab === 'sla' ? 'on' : ''}`} onClick={() => confirmEditorExit() && setTab('sla')}>
           <ShieldCheck size={14} /> SLA Tiers, Contracts &amp; Numbering
         </button>
-        <button type="button" className={`tab ${tab === 'kb' ? 'on' : ''}`} onClick={() => setTab('kb')}>
+        <button type="button" className={`tab ${tab === 'kb' ? 'on' : ''}`} onClick={() => confirmEditorExit() && setTab('kb')}>
           <BookOpen size={14} /> Knowledge Base ({kbArticles.length})
         </button>
-        <button type="button" className={`tab ${tab === 'departments' ? 'on' : ''}`} onClick={() => setTab('departments')}>
+        <button type="button" className={`tab ${tab === 'departments' ? 'on' : ''}`} onClick={() => confirmEditorExit() && setTab('departments')}>
           <Clock size={14} /> Departments ({departments.length})
         </button>
-        <button type="button" className={`tab ${tab === 'canned' ? 'on' : ''}`} onClick={() => setTab('canned')}>
+        <button type="button" className={`tab ${tab === 'canned' ? 'on' : ''}`} onClick={() => confirmEditorExit() && setTab('canned')}>
           <MessageSquare size={14} /> Canned Replies ({cannedReplies.length})
         </button>
-        <button type="button" className={`tab ${tab === 'piping' ? 'on' : ''}`} onClick={() => setTab('piping')}>
+        <button type="button" className={`tab ${tab === 'piping' ? 'on' : ''}`} onClick={() => confirmEditorExit() && setTab('piping')}>
           <Mail size={14} /> Email Piping
         </button>
         {canDeleteTickets && (
-          <button type="button" className={`tab ${tab === 'trash' ? 'on' : ''}`} onClick={() => setTab('trash')}>
+          <button type="button" className={`tab ${tab === 'trash' ? 'on' : ''}`} onClick={() => confirmEditorExit() && setTab('trash')}>
             <Trash2 size={14} /> Trash
           </button>
         )}
@@ -572,6 +573,7 @@ export function HelpdeskPage({
         <ConversationInbox
           data={data}
           openTicket={id => {
+            if (!confirmEditorExit()) return;
             setSearch('');
             setStatusFilter('');
             setPriorityFilter('');

@@ -1,3 +1,4 @@
+import { useLocale } from './Localization.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, X } from 'lucide-react';
@@ -71,13 +72,21 @@ export function DatePicker({
   className = '',
   'aria-label': ariaLabel,
 }: DatePickerProps) {
+  const { locale, t, date, day, weekStartsOn } = useLocale();
+  const offset = weekStartsOn === 'monday' ? 1 : 0;
+  const weekdays = locale === 'fr-FR' ? ['di', 'lu', 'ma', 'me', 'je', 've', 'sa'] : WEEKDAYS;
+  const months = useMemo(() => {
+    if (locale === 'en-US') return MONTH_NAMES;
+    const formatter = new Intl.DateTimeFormat(locale, { month: 'long' });
+    return MONTH_NAMES.map((_, index) => formatter.format(new Date(2000, index, 1)));
+  }, [locale]);
   const canClear = allowClear ?? !required;
   const [open, setOpen] = useState(false);
   const selectedDate = useMemo(() => parseIsoLocal(value), [value]);
-  const todayIso = todayIsoLocal();
+  const todayIso = day();
 
-  const [viewYear, setViewYear] = useState<number>(() => (selectedDate ?? new Date()).getFullYear());
-  const [viewMonth, setViewMonth] = useState<number>(() => (selectedDate ?? new Date()).getMonth());
+  const [viewYear, setViewYear] = useState<number>(() => (selectedDate ?? parseIsoLocal(todayIso)!).getFullYear());
+  const [viewMonth, setViewMonth] = useState<number>(() => (selectedDate ?? parseIsoLocal(todayIso)!).getMonth());
   const [cardPos, setCardPos] = useState<{ top: number; left: number; openUp: boolean }>({
     top: 0,
     left: 0,
@@ -112,7 +121,7 @@ export function DatePicker({
 
   useEffect(() => {
     if (!open) return;
-    const base = selectedDate ?? new Date();
+    const base = selectedDate ?? parseIsoLocal(todayIso)!;
     setViewYear(base.getFullYear());
     setViewMonth(base.getMonth());
     reposition();
@@ -139,11 +148,11 @@ export function DatePicker({
       document.removeEventListener('mousedown', onMouseDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, selectedDate]);
+  }, [open, selectedDate, todayIso]);
 
   const calendarCells = useMemo(() => {
     const firstOfMonth = new Date(viewYear, viewMonth, 1);
-    const startWeekday = firstOfMonth.getDay();
+    const startWeekday = (firstOfMonth.getDay() + 7 - offset) % 7;
     const startDate = new Date(viewYear, viewMonth, 1 - startWeekday);
     const cells: Array<{ iso: string; day: number; inMonth: boolean; isDisabled: boolean }> = [];
     for (let i = 0; i < 42; i++) {
@@ -154,10 +163,10 @@ export function DatePicker({
       cells.push({ iso, day: d.getDate(), inMonth, isDisabled });
     }
     return cells;
-  }, [viewYear, viewMonth, min, max]);
+  }, [viewYear, viewMonth, min, max, offset]);
 
   const presetOptions = useMemo<Array<{ label: string; iso: string }>>(() => {
-    const now = new Date();
+    const now = parseIsoLocal(todayIso)!;
     if (presets === 'none') return [];
     if (presets === 'due') {
       const eom = new Date(now.getFullYear(), now.getMonth() + 1, 0);
@@ -187,7 +196,7 @@ export function DatePicker({
     ];
   }, [presets, todayIso]);
 
-  const currentYear = new Date().getFullYear();
+  const currentYear = Number(todayIso.slice(0, 4));
   const yearOptions = useMemo(() => {
     const minY = Math.min(currentYear - 10, viewYear - 2);
     const maxY = Math.max(currentYear + 10, viewYear + 2);
@@ -214,7 +223,7 @@ export function DatePicker({
           ref={cardRef}
           onMouseDown={e => e.stopPropagation()}
           role="dialog"
-          aria-label="Date selection calendar"
+          aria-label={t('Date selection calendar')}
           style={{
             position: 'fixed',
             top: cardPos.top,
@@ -234,18 +243,18 @@ export function DatePicker({
         >
           {/* Card Header */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-            <button type="button" className="ibtn ibtn-xs" onClick={() => stepMonth(-1)} aria-label="Previous month" style={{ width: 28, height: 28 }}>
+            <button type="button" className="ibtn ibtn-xs" onClick={() => stepMonth(-1)} aria-label={t('Previous month')} style={{ width: 28, height: 28 }}>
               <ChevronLeft size={14} />
             </button>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <select
                 className="input"
-                aria-label="Month"
+                aria-label={t('Month')}
                 value={viewMonth}
                 onChange={e => setViewMonth(Number(e.target.value))}
-                style={{ height: 28, padding: '0 6px', fontSize: 12.5, fontWeight: 600 }}
+                style={{ width: 'auto', height: 28, padding: '0 6px', fontSize: 12.5, fontWeight: 600 }}
               >
-                {MONTH_NAMES.map((name, idx) => (
+                {months.map((name, idx) => (
                   <option key={name} value={idx}>
                     {name}
                   </option>
@@ -253,10 +262,10 @@ export function DatePicker({
               </select>
               <select
                 className="input"
-                aria-label="Year"
+                aria-label={t('Year')}
                 value={viewYear}
                 onChange={e => setViewYear(Number(e.target.value))}
-                style={{ height: 28, padding: '0 6px', fontSize: 12.5, fontWeight: 600 }}
+                style={{ width: 'auto', height: 28, padding: '0 6px', fontSize: 12.5, fontWeight: 600 }}
               >
                 {yearOptions.map(y => (
                   <option key={y} value={y}>
@@ -265,14 +274,14 @@ export function DatePicker({
                 ))}
               </select>
             </div>
-            <button type="button" className="ibtn ibtn-xs" onClick={() => stepMonth(1)} aria-label="Next month" style={{ width: 28, height: 28 }}>
+            <button type="button" className="ibtn ibtn-xs" onClick={() => stepMonth(1)} aria-label={t('Next month')} style={{ width: 28, height: 28 }}>
               <ChevronRight size={14} />
             </button>
           </div>
 
           {/* Weekday labels */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 2, textAlign: 'center' }}>
-            {WEEKDAYS.map(wd => (
+            {[...weekdays.slice(offset), ...weekdays.slice(0, offset)].map(wd => (
               <div key={wd} style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-3)', padding: '2px 0' }}>
                 {wd}
               </div>
@@ -287,6 +296,7 @@ export function DatePicker({
               return (
                 <button
                   key={cell.iso}
+                  aria-label={date(cell.iso)}
                   type="button"
                   disabled={cell.isDisabled}
                   onClick={() => pick(cell.iso)}
@@ -346,7 +356,7 @@ export function DatePicker({
                         fontWeight: 500,
                       }}
                     >
-                      {p.label}
+                      {t(p.label)}
                     </button>
                   );
                 })}
@@ -368,7 +378,7 @@ export function DatePicker({
                     cursor: 'pointer',
                   }}
                 >
-                  Clear
+                  {t('Clear')}
                 </button>
               )}
             </div>
@@ -380,7 +390,7 @@ export function DatePicker({
     : null;
 
   return (
-    <>
+    <span style={{ display: 'inline-flex', position: 'relative', width: style?.width ?? '100%', minWidth: 0 }}>
       <button
         ref={triggerRef}
         type="button"
@@ -399,37 +409,46 @@ export function DatePicker({
           textAlign: 'left',
           cursor: disabled ? 'not-allowed' : 'pointer',
           color: value ? 'var(--text-1)' : 'var(--text-3)',
-          width: '100%',
           ...style,
+          width: '100%',
+          ...(canClear && value && !disabled ? { paddingRight: 30 } : {}),
         }}
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           <CalendarIcon size={13} style={{ flexShrink: 0, color: 'var(--text-3)' }} />
-          <span>{value ? formatDisplayDate(value) : placeholder}</span>
+          <span>{value ? date(value.slice(0, 10)) : t(placeholder)}</span>
         </span>
-        {canClear && value && !disabled && (
-          <span
-            role="button"
-            tabIndex={-1}
-            aria-label="Clear date"
-            onClick={e => {
-              e.stopPropagation();
-              onChange('');
-            }}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--text-3)',
-              borderRadius: 4,
-              padding: 1,
-            }}
-          >
-            <X size={12} />
-          </span>
-        )}
       </button>
+      {canClear && value && !disabled && (
+        <button
+          type="button"
+          aria-label={t('Clear date')}
+          onClick={e => {
+            e.stopPropagation();
+            onChange('');
+          }}
+          style={{
+            position: 'absolute',
+            right: 4,
+            top: '50%',
+            transform: 'translateY(-50%)',
+            width: 24,
+            height: 24,
+            border: 0,
+            background: 'transparent',
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: 'var(--text-3)',
+            borderRadius: 4,
+            padding: 1,
+          }}
+        >
+          <X size={12} />
+        </button>
+      )}
       {cardContent}
-    </>
+    </span>
   );
 }

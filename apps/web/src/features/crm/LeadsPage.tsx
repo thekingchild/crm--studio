@@ -1,3 +1,7 @@
+import { ModalSurface } from '../../components/ModalSurface.js';
+import { RecordTable, TableControls } from '../../components/RecordTable.js';
+import { useTableLayout } from '../../components/tableLayout.js';
+import { BoardMove } from '../../components/BoardMove.js';
 import { Activities } from './Activities.js';
 import { Forecast, Opportunities } from './Opportunities.js';
 import { LeadTools, PipelineEditor, Routing } from './PipelineTools.js';
@@ -17,7 +21,13 @@ function formatLeadValue(leads: LeadDto[], defaultCurrency: string): string {
   return [...totals].map(([currency, minor]) => `${formatMoney(minor, currency)} ${currency}`).join(' · ') || formatMoney(0, defaultCurrency);
 }
 
-export function LeadsPage({
+export function LeadsPage(props: Parameters<typeof LeadPipeline>[0]) {
+  const { can, session } = useAuth();
+  if (!can('leads:read')) return <p role="alert">Ask a workspace administrator for lead access.</p>;
+  return <LeadPipeline key={session?.workspace.id + ':' + session?.user.id} {...props} />;
+}
+
+function LeadPipeline({
   defaultCurrency,
   onOpenCustomer,
   onOpenProject,
@@ -31,6 +41,19 @@ export function LeadsPage({
   const { can } = useAuth();
   const { toast } = useToast();
   const pipeQuery = useLeadsPipeline();
+  const table = useTableLayout('leads', {
+    label: 'leads',
+    primary: { id: 'name', label: 'Lead', width: 185, sortable: true },
+    columns: [
+      { id: 'company', label: 'Company', width: 174, sortable: true },
+      { id: 'stage', label: 'Stage', width: 144, sortable: true },
+      { id: 'value', label: 'Deal value', width: 144, sortable: true },
+      { id: 'status', label: 'Status', width: 104, sortable: true },
+      { id: 'createdAt', label: 'Created', width: 124, sortable: true, hidden: true },
+    ],
+    sortBy: 'createdAt',
+    sortDir: 'desc',
+  });
   const preference = useSalesPreference('pipeline');
   const [pipelineId, setPipelineId] = useState(() => preference.read());
   const [tool, setTool] = useState('');
@@ -71,7 +94,7 @@ export function LeadsPage({
   const [wfName, setWfName] = useState('');
   const [wfSuccess, setWfSuccess] = useState('Thank you! Our team will reach out shortly.');
 
-  if (pipeQuery.isLoading || !pipeQuery.data) {
+  if (pipeQuery.isError || !pipeQuery.data) {
     return (
       <div className="page">
         {pipeQuery.isError ? (
@@ -105,6 +128,33 @@ export function LeadsPage({
     defaultCurrency,
   );
 
+  const canMove = can('leads:write') && !pipeline.archived;
+  const stageName = (lead: LeadDto) => stages.find(stage => stage.id === lead.stageId)?.name ?? '—';
+  function sortedLeads() {
+    const { sortBy, sortDir } = table.layout;
+    function value(lead: LeadDto) {
+      switch (sortBy) {
+        case 'stage':
+          return stageName(lead);
+        case 'company':
+          return lead.company;
+        case 'status':
+          return lead.status;
+        case 'createdAt':
+          return lead.createdAt;
+        default:
+          return lead.name;
+      }
+    }
+    return [...leads].sort((a, b) => {
+      const comparison =
+        sortBy === 'value'
+          ? a.currency.localeCompare(b.currency) || a.valueMinor - b.valueMinor
+          : (value(a) ?? '').localeCompare(value(b) ?? '', undefined, { numeric: true, sensitivity: 'base' });
+      return sortDir === 'asc' ? comparison : -comparison;
+    });
+  }
+
   function onDropStage(e: DragEvent, targetStageId: string) {
     e.preventDefault();
     const id = e.dataTransfer.getData('text/plain') || dragLeadId;
@@ -112,7 +162,7 @@ export function LeadsPage({
     setOverStageId(null);
     if (!id) return;
     const lead = leads.find(x => x.id === id);
-    if (can('leads:write') && !mut.updateLead.isPending && lead && lead.stageId !== targetStageId) {
+    if (canMove && !mut.updateLead.isPending && lead && !lead.convertedCustomerId && lead.stageId !== targetStageId) {
       mut.updateLead.mutate({ id, patch: { stageId: targetStageId } });
     }
   }
@@ -215,7 +265,7 @@ export function LeadsPage({
         </div>
       </div>
 
-      <nav className="sales-nav" aria-label="Sales tools">
+      <nav className="sales-nav lead-nav" aria-label="Sales tools">
         <select className="input" aria-label="Sales pipeline" value={pipeline.id} onChange={e => selectPipeline(e.target.value)}>
           {pipelines.map(p => (
             <option key={p.id} value={p.id}>
@@ -249,11 +299,23 @@ export function LeadsPage({
             {name}
           </button>
         ))}
+        {!tool && view === 'kanban' && canMove && (
+          <BoardMove
+            item="lead"
+            rows={leads.filter(l => !l.convertedCustomerId).map(l => ({ id: l.id, name: l.company ? l.name + ' · ' + l.company : l.name, column: l.stageId }))}
+            columns={stages}
+            busy={mut.updateLead.isPending}
+            move={(id, stageId) => mut.updateLead.mutateAsync({ id, patch: { stageId } })}
+          />
+        )}
+        {!tool && view === 'table' && <TableControls table={table} />}
       </nav>
       {tool === 'Follow-ups' ? (
         <Activities />
       ) : tool === 'Saved views' ? (
-        <SalesList leads={leads} key={pipeline.id} />
+        <div className="lead-list">
+          <SalesList leads={leads} key={pipeline.id} />
+        </div>
       ) : tool === 'Pipelines' ? (
         <PipelineEditor key={pipeline.id} boot={boot} pipeline={pipeline} select={selectPipeline} />
       ) : tool === 'Routing' ? (
@@ -291,7 +353,7 @@ export function LeadsPage({
                       <article
                         key={lead.id}
                         className="card"
-                        draggable={can('leads:write') && !pipeline.archived && !lead.convertedCustomerId && !mut.updateLead.isPending}
+                        draggable={canMove && !lead.convertedCustomerId && !mut.updateLead.isPending}
                         onDragStart={e => {
                           setDragLeadId(lead.id);
                           e.dataTransfer.setData('text/plain', lead.id);
@@ -335,215 +397,218 @@ export function LeadsPage({
           </div>
         </div>
       ) : (
-        <div style={{ padding: '0 var(--gutter) 28px' }}>
+        <div className="lead-list">
           {leads.length === 0 ? (
             <section className="panel">
               <EmptyState icon={<TrendingUp size={20} />} title="No leads yet" text="Add leads manually or embed a Web-to-Lead capture form." />
             </section>
           ) : (
-            <div className="panel" style={{ overflowX: 'auto' }}>
-              <table className="perm-t responsive-record-table" role="table" style={{ minWidth: 740 }}>
-                <thead>
-                  <tr role="row">
-                    <th style={{ paddingLeft: 14, textAlign: 'left' }}>Lead</th>
-                    <th style={{ textAlign: 'left' }}>Company</th>
-                    <th style={{ textAlign: 'left' }}>Stage</th>
-                    <th style={{ textAlign: 'right' }}>Deal Value</th>
-                    <th style={{ textAlign: 'left' }}>Status</th>
-                  </tr>
-                </thead>
-                <tbody role="rowgroup">
-                  {leads.map(l => (
-                    <tr role="row" key={l.id} style={{ cursor: 'pointer' }} onClick={() => setSelectedLead(l.id)}>
-                      <td className="record-table-title" role="cell" style={{ paddingLeft: 14, textAlign: 'left', fontWeight: 500 }}>
-                        <button
-                          type="button"
-                          className="link"
-                          onClick={() => {
-                            setSelectedLead(l.id);
-                            setConvertProjName(`${l.company || l.name} Onboarding`);
-                          }}
-                        >
-                          {l.name}
-                        </button>
-                      </td>
-                      <td data-label="Company" role="cell" style={{ textAlign: 'left' }} className="muted">
-                        {l.company || '—'}
-                      </td>
-                      <td data-label="Stage" role="cell" style={{ textAlign: 'left' }}>
-                        {stages.find(s => s.id === l.stageId)?.name ?? '—'}
-                      </td>
-                      <td data-label="Deal value" role="cell" style={{ textAlign: 'right', fontWeight: 500 }}>
-                        {formatMoney(l.valueMinor, l.currency)}
-                      </td>
-                      <td data-label="Status" role="cell" style={{ textAlign: 'left' }}>
-                        <span className={`badge ${l.status === 'won' ? 'green' : l.status === 'lost' ? 'gray' : ''}`}>{l.status}</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="panel">
+              <RecordTable
+                table={table}
+                rows={sortedLeads()}
+                onOpen={lead => {
+                  setSelectedLead(lead.id);
+                  setConvertProjName(`${lead.company || lead.name} Onboarding`);
+                }}
+                cells={{
+                  name: l => (
+                    <button type="button" className="link">
+                      {l.name}
+                    </button>
+                  ),
+                  company: l => l.company || '—',
+                  stage: stageName,
+                  value: l => formatMoney(l.valueMinor, l.currency),
+                  status: l => <span className={`badge ${l.status === 'won' ? 'green' : l.status === 'lost' ? 'gray' : ''}`}>{l.status}</span>,
+                  createdAt: l => l.createdAt.slice(0, 10),
+                }}
+              />
             </div>
           )}
         </div>
       )}
 
       {liveSelected && (
-        <div id="layer">
-          <div className="drawer-scrim" onClick={() => setSelectedLead(null)} />
-          <aside className="drawer fx-drawer" role="dialog" aria-label={`Lead ${liveSelected.name}`}>
-            <div className="drawer-h">
-              <span className="badge">{liveSelected.status}</span>
-              <strong>{liveSelected.name}</strong>
-              <span className="sp" />
-              <button type="button" className="ibtn ibtn-sm" onClick={() => setSelectedLead(null)}>
-                <X size={16} />
-              </button>
+        <ModalSurface className="drawer lead-drawer fx-drawer" label={`Lead ${liveSelected.name}`} close={() => setSelectedLead(null)}>
+          <div className="drawer-h">
+            <span className="badge">{liveSelected.status}</span>
+            <strong>{liveSelected.name}</strong>
+            <span className="sp" />
+            <button type="button" className="ibtn ibtn-sm" aria-label="Close lead" onClick={() => setSelectedLead(null)}>
+              <X size={16} />
+            </button>
+          </div>
+          <div className="drawer-b col" style={{ gap: 16, padding: '18px 22px', overflowY: 'auto' }}>
+            <div>
+              <h2 style={{ margin: '0 0 4px' }}>{liveSelected.company || liveSelected.name}</h2>
+              <span className="muted">
+                {liveSelected.email || 'No email'} {liveSelected.phone ? `· ${liveSelected.phone}` : ''}
+              </span>
             </div>
-            <div className="drawer-b col" style={{ gap: 16, padding: '18px 22px', overflowY: 'auto' }}>
-              <div>
-                <h2 style={{ margin: '0 0 4px' }}>{liveSelected.company || liveSelected.name}</h2>
-                <span className="muted">
-                  {liveSelected.email || 'No email'} {liveSelected.phone ? `· ${liveSelected.phone}` : ''}
-                </span>
-              </div>
 
-              <div className="grid2" style={{ gap: 10 }}>
-                <div className="field">
-                  <label className="label" htmlFor="lead-pipeline-stage">
-                    Pipeline stage
-                  </label>
-                  <select
-                    className="input"
-                    id="lead-pipeline-stage"
-                    disabled={pipeline.archived || !!liveSelected.convertedCustomerId || !can('leads:write') || mut.updateLead.isPending}
-                    value={liveSelected.stageId}
-                    onChange={e => mut.updateLead.mutate({ id: liveSelected.id, patch: { stageId: e.target.value } })}
-                  >
-                    {stages.map(s => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.probability}%)
-                      </option>
-                    ))}
-                  </select>
+            <div className="grid2" style={{ gap: 10 }}>
+              <div className="field">
+                <label className="label" htmlFor="lead-pipeline-stage">
+                  Pipeline stage
+                </label>
+                <select
+                  className="input"
+                  id="lead-pipeline-stage"
+                  disabled={pipeline.archived || !!liveSelected.convertedCustomerId || !can('leads:write') || mut.updateLead.isPending}
+                  value={liveSelected.stageId}
+                  onChange={e => mut.updateLead.mutate({ id: liveSelected.id, patch: { stageId: e.target.value } })}
+                >
+                  {stages.map(s => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.probability}%)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label className="label">Deal value</label>
+                <div style={{ padding: '8px 10px', borderRadius: 6, background: 'var(--surface-2)', fontWeight: 600 }}>
+                  {formatMoney(liveSelected.valueMinor, liveSelected.currency)}
                 </div>
-                <div className="field">
-                  <label className="label">Deal value</label>
-                  <div style={{ padding: '8px 10px', borderRadius: 6, background: 'var(--surface-2)', fontWeight: 600 }}>
-                    {formatMoney(liveSelected.valueMinor, liveSelected.currency)}
+              </div>
+            </div>
+
+            <LeadTools key={liveSelected.id} lead={liveSelected} boot={boot} select={selectPipeline} editable={can('leads:write') && !pipeline.archived} />
+            <Activities key={'activity' + liveSelected.id} leadId={liveSelected.id} />
+            <Opportunities key={'deals' + liveSelected.id} leadId={liveSelected.id} defaultCurrency={liveSelected.currency} />
+            {liveSelected.notes && (
+              <div className="field">
+                <label className="label">Notes</label>
+                <p style={{ margin: 0, color: 'var(--text-2)' }}>{liveSelected.notes}</p>
+              </div>
+            )}
+
+            <div className="panel" style={{ padding: 14 }}>
+              {liveSelected.convertedCustomerId ? (
+                <div className="col" style={{ gap: 10 }}>
+                  <div className="row" style={{ gap: 6, color: 'var(--green)' }}>
+                    <CheckCircle2 size={16} />
+                    <strong>Converted to Customer</strong>
                   </div>
-                </div>
-              </div>
-
-              <LeadTools key={liveSelected.id} lead={liveSelected} boot={boot} select={selectPipeline} editable={can('leads:write') && !pipeline.archived} />
-              <Activities key={'activity' + liveSelected.id} leadId={liveSelected.id} />
-              <Opportunities key={'deals' + liveSelected.id} leadId={liveSelected.id} defaultCurrency={liveSelected.currency} />
-              {liveSelected.notes && (
-                <div className="field">
-                  <label className="label">Notes</label>
-                  <p style={{ margin: 0, color: 'var(--text-2)' }}>{liveSelected.notes}</p>
-                </div>
-              )}
-
-              <div className="panel" style={{ padding: 14 }}>
-                {liveSelected.convertedCustomerId ? (
-                  <div className="col" style={{ gap: 10 }}>
-                    <div className="row" style={{ gap: 6, color: 'var(--green)' }}>
-                      <CheckCircle2 size={16} />
-                      <strong>Converted to Customer</strong>
-                    </div>
-                    <div className="row" style={{ gap: 8 }}>
+                  <div className="row" style={{ gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        onOpenCustomer(liveSelected.convertedCustomerId!);
+                        setSelectedLead(null);
+                      }}
+                    >
+                      Open Customer 360°
+                    </button>
+                    {liveSelected.convertedProjectId && (
                       <button
                         type="button"
-                        className="btn btn-secondary btn-sm"
+                        className="btn btn-primary btn-sm"
                         onClick={() => {
-                          onOpenCustomer(liveSelected.convertedCustomerId!);
+                          onOpenProject(liveSelected.convertedProjectId!);
                           setSelectedLead(null);
                         }}
                       >
-                        Open Customer 360°
+                        Open Project
                       </button>
-                      {liveSelected.convertedProjectId && (
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          onClick={() => {
-                            onOpenProject(liveSelected.convertedProjectId!);
-                            setSelectedLead(null);
-                          }}
-                        >
-                          Open Project
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="col" style={{ gap: 10 }}>
-                    <strong>1-Click Lead Conversion</strong>
-                    <label className="row" style={{ gap: 8, fontSize: 13 }}>
-                      <input type="checkbox" checked={createProjOnConvert} onChange={e => setCreateProjOnConvert(e.target.checked)} />
-                      Also create a linked Project
-                    </label>
-                    {createProjOnConvert && (
-                      <input className="input" value={convertProjName} onChange={e => setConvertProjName(e.target.value)} placeholder="Project name" />
                     )}
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={mut.convertLead.isPending}
-                      onClick={() =>
-                        mut.convertLead.mutate({
-                          id: liveSelected.id,
-                          createProject: createProjOnConvert,
-                          projectName: convertProjName,
-                        })
-                      }
-                    >
-                      <ArrowRightCircle size={15} /> Convert to Customer {createProjOnConvert ? '+ Project' : ''}
-                    </button>
                   </div>
-                )}
-              </div>
+                </div>
+              ) : (
+                <div className="col" style={{ gap: 10 }}>
+                  <strong>1-Click Lead Conversion</strong>
+                  <label className="row" style={{ gap: 8, fontSize: 13 }}>
+                    <input type="checkbox" checked={createProjOnConvert} onChange={e => setCreateProjOnConvert(e.target.checked)} />
+                    Also create a linked Project
+                  </label>
+                  {createProjOnConvert && (
+                    <input className="input" value={convertProjName} onChange={e => setConvertProjName(e.target.value)} placeholder="Project name" />
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={!can('customers:write') || pipeline.archived || mut.convertLead.isPending}
+                    onClick={() =>
+                      mut.convertLead.mutate({
+                        id: liveSelected.id,
+                        createProject: createProjOnConvert,
+                        projectName: convertProjName,
+                      })
+                    }
+                  >
+                    <ArrowRightCircle size={15} /> Convert to Customer {createProjOnConvert ? '+ Project' : ''}
+                  </button>
+                </div>
+              )}
             </div>
-          </aside>
-        </div>
+          </div>
+        </ModalSurface>
       )}
 
-      {showNewLead && (
-        <div className="modal-wrap">
-          <div className="scrim" onClick={() => setShowNewLead(false)} />
+      {canMove && showNewLead && (
+        <ModalSurface label="New lead" className="record-editor" close={() => setShowNewLead(false)}>
           <form className="modal fx-modal" onSubmit={submitLead}>
             <div className="modal-h">
               <h2>New lead</h2>
-              <button type="button" className="ibtn ibtn-sm" onClick={() => setShowNewLead(false)}>
+              <button type="button" className="ibtn ibtn-sm" aria-label="Close new lead" onClick={() => setShowNewLead(false)}>
                 <X size={15} />
               </button>
             </div>
             <div className="modal-b col" style={{ gap: 12 }}>
               <div className="grid2" style={{ gap: 10 }}>
                 <div className="field">
-                  <label className="label">Contact name</label>
-                  <input className="input" value={lName} onChange={e => setLName(e.target.value)} placeholder="Amaka Bello" required autoFocus />
+                  <label className="label" htmlFor="lead-lName">
+                    Contact name
+                  </label>
+                  <input
+                    className="input"
+                    id="lead-lName"
+                    value={lName}
+                    onChange={e => setLName(e.target.value)}
+                    placeholder="Amaka Bello"
+                    required
+                    data-initial-focus
+                  />
                 </div>
                 <div className="field">
-                  <label className="label">Company</label>
-                  <input className="input" value={lCompany} onChange={e => setLCompany(e.target.value)} placeholder="Lagos Retail Hub" />
+                  <label className="label" htmlFor="lead-lCompany">
+                    Company
+                  </label>
+                  <input className="input" id="lead-lCompany" value={lCompany} onChange={e => setLCompany(e.target.value)} placeholder="Lagos Retail Hub" />
                 </div>
                 <div className="field">
-                  <label className="label">Email</label>
-                  <input type="email" className="input" value={lEmail} onChange={e => setLEmail(e.target.value)} />
+                  <label className="label" htmlFor="lead-lEmail">
+                    Email
+                  </label>
+                  <input type="email" className="input" id="lead-lEmail" value={lEmail} onChange={e => setLEmail(e.target.value)} />
                 </div>
                 <div className="field">
-                  <label className="label">Phone / WhatsApp (E.164)</label>
-                  <InternationalPhoneInput value={lPhone} onChange={setLPhone} whatsappHint />
+                  <label className="label" htmlFor="lead-lPhone">
+                    Phone / WhatsApp (E.164)
+                  </label>
+                  <InternationalPhoneInput id="lead-lPhone" value={lPhone} onChange={setLPhone} whatsappHint />
                 </div>
                 <div className="field">
-                  <label className="label">Deal value</label>
-                  <input type="number" step="0.01" className="input" value={lValue} onChange={e => setLValue(e.target.value)} placeholder="1500000" />
+                  <label className="label" htmlFor="lead-lValue">
+                    Deal value
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    className="input"
+                    id="lead-lValue"
+                    value={lValue}
+                    onChange={e => setLValue(e.target.value)}
+                    placeholder="1500000"
+                  />
                 </div>
                 <div className="field">
-                  <label className="label">Currency</label>
-                  <select className="input" value={lCurrency} onChange={e => setLCurrency(e.target.value)}>
+                  <label className="label" htmlFor="lead-lCurrency">
+                    Currency
+                  </label>
+                  <select className="input" id="lead-lCurrency" value={lCurrency} onChange={e => setLCurrency(e.target.value)}>
                     {Object.keys(CURRENCY_META).map(c => (
                       <option key={c} value={c}>
                         {c}
@@ -552,8 +617,10 @@ export function LeadsPage({
                   </select>
                 </div>
                 <div className="field">
-                  <label className="label">Stage</label>
-                  <select className="input" value={activeStageId} onChange={e => setLStageId(e.target.value)}>
+                  <label className="label" htmlFor="lead-activeStageId">
+                    Stage
+                  </label>
+                  <select className="input" id="lead-activeStageId" value={activeStageId} onChange={e => setLStageId(e.target.value)}>
                     {stages.map(s => (
                       <option key={s.id} value={s.id}>
                         {s.name}
@@ -562,8 +629,10 @@ export function LeadsPage({
                   </select>
                 </div>
                 <div className="field">
-                  <label className="label">Source</label>
-                  <select className="input" value={lSourceId} onChange={e => setLSourceId(e.target.value)}>
+                  <label className="label" htmlFor="lead-lSourceId">
+                    Source
+                  </label>
+                  <select className="input" id="lead-lSourceId" value={lSourceId} onChange={e => setLSourceId(e.target.value)}>
                     <option value="">Select source</option>
                     {sources.map(s => (
                       <option key={s.id} value={s.id}>
@@ -574,8 +643,17 @@ export function LeadsPage({
                 </div>
               </div>
               <div className="field">
-                <label className="label">Notes</label>
-                <textarea className="input" rows={3} value={lNotes} onChange={e => setLNotes(e.target.value)} style={{ height: 'auto', padding: 8 }} />
+                <label className="label" htmlFor="lead-lNotes">
+                  Notes
+                </label>
+                <textarea
+                  className="input"
+                  rows={3}
+                  id="lead-lNotes"
+                  value={lNotes}
+                  onChange={e => setLNotes(e.target.value)}
+                  style={{ height: 'auto', padding: 8 }}
+                />
               </div>
             </div>
             <div className="modal-f">
@@ -587,70 +665,74 @@ export function LeadsPage({
               </button>
             </div>
           </form>
-        </div>
+        </ModalSurface>
       )}
 
-      {showWebForms && (
-        <div className="modal-wrap">
-          <div className="scrim" onClick={() => setShowWebForms(false)} />
-          <div className="modal fx-modal">
-            <div className="modal-h">
-              <h2>Web-to-Lead Capture Forms</h2>
-              <button type="button" className="ibtn ibtn-sm" onClick={() => setShowWebForms(false)}>
-                <X size={15} />
+      {canMove && showWebForms && (
+        <ModalSurface label="Web-to-Lead capture forms" className="modal record-dialog fx-modal" close={() => setShowWebForms(false)}>
+          <div className="modal-h">
+            <h2>Web-to-Lead Capture Forms</h2>
+            <button type="button" className="ibtn ibtn-sm" aria-label="Close web-to-lead capture forms" onClick={() => setShowWebForms(false)}>
+              <X size={15} />
+            </button>
+          </div>
+          <div className="modal-b col" style={{ gap: 14 }}>
+            <form onSubmit={submitWebForm} className="col" style={{ gap: 8 }}>
+              <input
+                className="input"
+                aria-label="Form name"
+                placeholder="Form name (e.g. Website Quote Request)"
+                value={wfName}
+                onChange={e => setWfName(e.target.value)}
+                required
+              />
+              <input
+                className="input"
+                aria-label="Success message"
+                placeholder="Success message"
+                value={wfSuccess}
+                onChange={e => setWfSuccess(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary btn-sm" style={{ alignSelf: 'flex-start' }}>
+                <Plus size={13} /> Generate capture endpoint
               </button>
-            </div>
-            <div className="modal-b col" style={{ gap: 14 }}>
-              <form onSubmit={submitWebForm} className="col" style={{ gap: 8 }}>
-                <input
-                  className="input"
-                  placeholder="Form name (e.g. Website Quote Request)"
-                  value={wfName}
-                  onChange={e => setWfName(e.target.value)}
-                  required
-                />
-                <input className="input" placeholder="Success message" value={wfSuccess} onChange={e => setWfSuccess(e.target.value)} />
-                <button type="submit" className="btn btn-primary btn-sm" style={{ alignSelf: 'flex-start' }}>
-                  <Plus size={13} /> Generate capture endpoint
-                </button>
-              </form>
-              <div className="col" style={{ gap: 8 }}>
-                {forms.map(f => {
-                  const endpoint = `${window.location.origin}/api/v1/public/forms/${f.publicToken}/submit`;
-                  return (
-                    <div key={f.id} className="panel" style={{ padding: 10 }}>
-                      <div className="row" style={{ marginBottom: 6 }}>
-                        <strong>{f.name}</strong>
-                        <span className="sp" />
-                        <span className="badge">{f.submissionCount} submissions</span>
-                      </div>
-                      <div className="row" style={{ gap: 6 }}>
-                        <code className="trunc grow" style={{ fontSize: 11.5, padding: '4px 6px', background: 'var(--surface-2)', borderRadius: 4 }}>
-                          POST {endpoint}
-                        </code>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => {
-                            void navigator.clipboard.writeText(endpoint);
-                            toast('Endpoint URL copied');
-                          }}
-                        >
-                          <Copy size={12} /> Copy
-                        </button>
-                      </div>
+            </form>
+            <div className="col" style={{ gap: 8 }}>
+              {forms.map(f => {
+                const endpoint = `${window.location.origin}/api/v1/public/forms/${f.publicToken}/submit`;
+                return (
+                  <div key={f.id} className="panel" style={{ padding: 10 }}>
+                    <div className="row" style={{ marginBottom: 6 }}>
+                      <strong>{f.name}</strong>
+                      <span className="sp" />
+                      <span className="badge">{f.submissionCount} submissions</span>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-            <div className="modal-f">
-              <button type="button" className="btn btn-secondary" onClick={() => setShowWebForms(false)}>
-                Close
-              </button>
+                    <div className="row" style={{ gap: 6 }}>
+                      <code className="trunc grow" style={{ fontSize: 11.5, padding: '4px 6px', background: 'var(--surface-2)', borderRadius: 4 }}>
+                        POST {endpoint}
+                      </code>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(endpoint);
+                          toast('Endpoint URL copied');
+                        }}
+                      >
+                        <Copy size={12} /> Copy
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
-        </div>
+          <div className="modal-f">
+            <button type="button" className="btn btn-secondary" onClick={() => setShowWebForms(false)}>
+              Close
+            </button>
+          </div>
+        </ModalSurface>
       )}
     </div>
   );

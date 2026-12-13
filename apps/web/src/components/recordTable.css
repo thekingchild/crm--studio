@@ -1,0 +1,191 @@
+.table-controls,
+.column-name,
+.column-move,
+.column-sort,
+.column-width,
+.column-dialog .column-name label {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.table-controls {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.table-controls .input {
+  width: auto;
+  max-width: 100%;
+}
+dialog.column-dialog {
+  position: fixed;
+  width: min(540px, calc(100vw - 24px));
+  max-height: 90dvh;
+  padding: 0;
+  margin: auto;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+dialog.column-dialog::backdrop {
+  background: var(--overlay);
+}
+.column-dialog p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.column-dialog ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.column-dialog li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(135px, 38%) 68px;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: var(--row-h);
+  border-bottom: 1px solid var(--border);
+  padding: var(--s-1) 0;
+}
+.column-name > span {
+  width: 16px;
+  display: flex;
+  color: var(--text-2);
+}
+.column-name [draggable='true'] {
+  cursor: grab;
+}
+.column-dialog .column-name label,
+.column-dialog label.column-width {
+  flex-direction: row;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  cursor: pointer;
+}
+.column-dialog label.column-width {
+  display: flex;
+  min-width: 0;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.column-width input {
+  min-width: 0;
+  flex: 1;
+}
+.column-dialog input {
+  accent-color: var(--accent);
+}
+.column-move .ibtn {
+  width: 30px;
+  height: 30px;
+  color: var(--text);
+}
+.column-move [aria-disabled='true'] {
+  color: var(--text-4);
+  cursor: default;
+}
+.record-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.record-scroll .configurable-table {
+  table-layout: fixed;
+  min-width: 100%;
+  border-spacing: 0;
+  border-collapse: separate;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.configurable-table:is(.perm-t) :is(th, td) {
+  text-align: start;
+  padding: var(--s-1) var(--s-3);
+  height: var(--row-h);
+}
+.configurable-table th {
+  position: relative;
+  background: var(--surface-2);
+}
+.column-sort {
+  font-weight: 600;
+  min-height: var(--h-sm);
+  text-align: start;
+}
+.column-sort svg {
+  flex: none;
+}
+.column-sort:hover {
+  text-decoration: underline;
+}
+.column-grip {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  inset: 4px 0 4px auto;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.column-grip::after {
+  content: '';
+  height: 65%;
+  border-left: 2px solid var(--border-strong);
+}
+.column-grip:is(:focus-visible, :hover)::after {
+  border-color: var(--accent);
+}
+.configurable-table .record-table-title .link {
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.configurable-table .record-table-actions .row {
+  gap: 6px;
+  justify-content: flex-end;
+}
+@media (min-width: 701px) {
+  .configurable-table .record-table-actions {
+    position: sticky;
+    right: 0;
+    background: var(--surface);
+    box-shadow: -1px 0 var(--border);
+    width: 152px;
+  }
+  .configurable-table.perm-t th.record-table-actions {
+    text-align: right;
+    background: var(--surface-2);
+  }
+  .record-scroll:has(.record-table-actions) {
+    scroll-padding-right: 160px;
+  }
+}
+@media (max-width: 700px) {
+  .record-scroll .configurable-table.perm-t {
+    width: 100% !important;
+  }
+  .record-scroll .configurable-table.responsive-record-table thead,
+  .record-scroll .configurable-table.responsive-record-table:focus-within thead:has(:focus-visible) {
+    display: none;
+  }
+  .configurable-table.perm-t td {
+    height: auto;
+  }
+}
+@media (max-width: 520px) {
+  .column-dialog li {
+    grid-template-columns: minmax(0, 1fr) 68px;
+    gap: 2px;
+    padding: var(--s-2) 0;
+  }
+  .column-move {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .column-width {
+    grid-column: 1 / -1;
+    padding-left: 24px;
+  }
+  .column-dialog .modal-f {
+    flex-wrap: wrap;
+  }
+}

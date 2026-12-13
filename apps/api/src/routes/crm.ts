@@ -212,6 +212,14 @@ export function createCrmRoutes(
       ],
       sortAccessors: {
         companyName: r => r.companyName,
+        code: r => r.code,
+        currency: r => r.currency,
+        ...(!recordAccess()
+          ? {
+              contacts: (r: (typeof all)[number]) => r.contactCount,
+              projects: (r: (typeof all)[number]) => r.projectCount,
+            }
+          : {}),
         status: r => r.status,
         joinedDate: r => r.joinedDate,
         createdAt: r => r.createdAt,

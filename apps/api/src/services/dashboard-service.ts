@@ -5,6 +5,7 @@ import {
   normalizeToMrrMinor,
   contributesToMrr,
   convertMinorUnits,
+  dashboardIndicators,
   hasAnyPermission,
   hasPermission,
   TASK_PRIORITY_META,
@@ -170,7 +171,7 @@ export class DashboardService {
     const wantCampaigns = showCampaigns && (!onlySection || onlySection === 'campaigns');
 
     const [currencies, boot, customers] = await Promise.all([
-      this.billingStore.listCurrencies(wsId).catch(() => []),
+      this.billingStore.listCurrencies(wsId),
       this.pmStore.getBootstrap(wsId, auth.user.id),
       can('customers:read') && (wantFinance || wantCrm || wantEngagement || wantHelpdesk) ? this.crmStore.listCustomers(wsId) : Promise.resolve([]),
     ]);
@@ -193,16 +194,33 @@ export class DashboardService {
     const todayStr = new Date().toISOString().slice(0, 10);
     const actionCenter: StaffDashboardActionItem[] = [];
 
-    // Fetch permitted module slices in parallel
+    // A failed read must not produce zero totals or a false all-clear. Publish alerts
+    // only once their source has finished, keeping other sections usable on failure.
+    const unavailable: DashboardSectionKey[] = [];
+    async function read<T>(section: DashboardSectionKey, load: (alerts: StaffDashboardActionItem[]) => Promise<T>) {
+      const alerts: StaffDashboardActionItem[] = [];
+      try {
+        const result = await load(alerts);
+        actionCenter.push(...alerts);
+        return result;
+      } catch {
+        unavailable.push(section);
+        return undefined;
+      }
+    }
     const [finance, crm, engagement, projects, helpdesk, campaigns] = await Promise.all([
       wantFinance
-        ? this.buildFinanceSection(wsId, range, currency, rateMap, toBaseMinor, custMap, todayStr, can, actionCenter, onlySection === 'finance')
-        : Promise.resolve(undefined),
-      wantCrm ? this.buildCrmSection(wsId, range, toBaseMinor, customers, can, actionCenter) : Promise.resolve(undefined),
-      wantEngagement ? this.buildEngagementSection(wsId, range, currency, toBaseMinor, custMap, todayStr, can, actionCenter) : Promise.resolve(undefined),
-      wantProjects ? this.buildProjectsSection(wsId, auth.user.id, range, boot, todayStr, actionCenter, can) : Promise.resolve(undefined),
-      wantHelpdesk ? this.buildHelpdeskSection(wsId, range, custMap, actionCenter) : Promise.resolve(undefined),
-      wantCampaigns ? this.buildCampaignsSection(wsId, range) : Promise.resolve(undefined),
+        ? read('finance', alerts =>
+            this.buildFinanceSection(wsId, range, currency, rateMap, toBaseMinor, custMap, todayStr, can, alerts, onlySection === 'finance'),
+          )
+        : undefined,
+      wantCrm ? read('crm', alerts => this.buildCrmSection(wsId, range, toBaseMinor, customers, can, alerts)) : undefined,
+      wantEngagement
+        ? read('engagement', alerts => this.buildEngagementSection(wsId, range, currency, toBaseMinor, custMap, todayStr, can, alerts))
+        : undefined,
+      wantProjects ? read('projects', alerts => this.buildProjectsSection(wsId, auth.user.id, range, boot, todayStr, alerts, can)) : undefined,
+      wantHelpdesk ? read('helpdesk', alerts => this.buildHelpdeskSection(wsId, range, custMap, alerts)) : undefined,
+      wantCampaigns ? read('campaigns', () => this.buildCampaignsSection(wsId, range)) : undefined,
     ]);
 
     const severityRank = { danger: 0, warning: 1, info: 2, success: 3 };
@@ -212,6 +230,8 @@ export class DashboardService {
       range: { key: range.key, label: range.label, from: range.from, to: range.to },
       currency,
       generatedAt: new Date().toISOString(),
+      indicators: dashboardIndicators(can),
+      unavailable,
       modules: {
         finance: showFinance,
         crm: showCrm,
@@ -459,7 +479,7 @@ export class DashboardService {
       overdueCount,
       mrrMinor,
       expensesMinor,
-      netProfitMinor: netCollectedMinor - expensesMinor,
+      ...(canPay && canExp ? { netProfitMinor: netCollectedMinor - expensesMinor } : {}),
       collectionRatePct,
       monthlyCashflow: buckets.map(b => ({
         month: b.key,
@@ -489,10 +509,8 @@ export class DashboardService {
     actionCenter: StaffDashboardActionItem[],
   ): Promise<StaffDashboardCrmSection> {
     const [pipeline, pendingRegs] = await Promise.all([
-      can('leads:read') ? this.crmStore.getPipelineBootstrap(wsId).catch(() => null) : Promise.resolve(null),
-      can('client_registrations:manage') && this.securityService
-        ? this.securityService.listClientRegistrations(wsId, 'pending').catch(() => [])
-        : Promise.resolve([]),
+      can('leads:read') ? this.crmStore.getPipelineBootstrap(wsId) : Promise.resolve(null),
+      can('client_registrations:manage') && this.securityService ? this.securityService.listClientRegistrations(wsId, 'pending') : Promise.resolve([]),
     ]);
 
     const stages = pipeline?.stages ?? [];
@@ -681,7 +699,7 @@ export class DashboardService {
     const tasksInRange = activeTasks.filter(t => inRange(t.updatedAt || t.createdAt, range));
     const projectMap = new Map(activeProjects.map(p => [p.id, p]));
 
-    const timeEntries = can('projects:read') ? await this.crmStore.listTimeEntries(wsId).catch(() => []) : [];
+    const timeEntries = can('projects:read') ? await this.crmStore.listTimeEntries(wsId) : [];
     const billableMinutes = timeEntries.filter(te => te.isBillable && inRange(te.startedAt, range)).reduce((sum, te) => sum + te.durationMinutes, 0);
 
     const openTasks = activeTasks.filter(t => t.status !== 'done');
@@ -792,7 +810,7 @@ export class DashboardService {
     custMap: Map<string, string>,
     actionCenter: StaffDashboardActionItem[],
   ): Promise<StaffDashboardHelpdeskSection> {
-    const tickets = await this.helpdeskStore.listTickets(wsId).catch(() => []);
+    const tickets = await this.helpdeskStore.listTickets(wsId);
     const open = tickets.filter(t => t.status !== 'closed');
     const urgent = open.filter(t => t.priority === 'urgent');
     const unassigned = open.filter(t => !t.assignedToId);
@@ -860,7 +878,7 @@ export class DashboardService {
     if (!this.campaignStore) {
       return { campaignsSentInRange: 0, emailsSentInRange: 0, avgOpenRatePct: 0, avgClickRatePct: 0, recentCampaigns: [] };
     }
-    const all = await this.campaignStore.listCampaigns(wsId).catch(() => []);
+    const all = await this.campaignStore.listCampaigns(wsId);
     const inWin = all.filter(c => inRange(c.completedAt || c.startedAt || c.updatedAt, range));
     const sent = inWin.filter(c => c.sentCount > 0 || c.status === 'sent');
     const emailsSentInRange = sent.reduce((sum, c) => sum + c.sentCount, 0);

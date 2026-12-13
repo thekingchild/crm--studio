@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { MemoryCrmStore } from './services/crm-store.js';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 const path = 'dashboard/layouts';
@@ -142,4 +143,41 @@ it('keeps issue and due dates independent and accounts for older amounts on long
   const long = await finance('2020-01-01', '2024-03-31');
   expect(long.upcomingDueInvoices).toEqual([]);
   expect(long.monthlyCashflow.reduce((sum: number, b: { invoicedMinor: number }) => sum + b.invoicedMinor, 0)).toBe(3702);
+});
+
+it('selects indicators with the current role and never calculates profit from a single permitted input', async () => {
+  const { send, reader, role, read } = await fixture();
+  const summary = async () => (await send('dashboard/summary', undefined, reader)).summary;
+  const owner = (await send('dashboard/summary')).summary;
+  expect(owner.indicators.slice(0, 5)).toEqual(['collections', 'receivables', 'pipeline', 'profit', 'customers']);
+  expect(owner.finance.netProfitMinor).toBe(0);
+  expect(owner.unavailable).toEqual([]);
+  const analyst = await summary();
+  expect(analyst.indicators).toEqual(['collections', 'receivables']);
+  expect(analyst.finance).not.toHaveProperty('netProfitMinor');
+  await send('roles/' + role.id, { permissions: ['expenses:read'] }, undefined, 'PATCH');
+  expect((await read()).available).toContain('metrics');
+  const costs = await summary();
+  expect(costs.indicators).toEqual(['expenses']);
+  expect(costs.finance).not.toHaveProperty('netProfitMinor');
+  await send('roles/' + role.id, { permissions: ['projects:read', 'tasks:read', 'tickets:read'] }, undefined, 'PATCH');
+  expect((await summary()).indicators).toEqual(['projects', 'tasks', 'tickets']);
+});
+
+it('distinguishes a failed pipeline read from an empty workspace and recovers on retry', async () => {
+  const { send } = await fixture();
+  const pipeline = vi.spyOn(MemoryCrmStore.prototype, 'getPipelineBootstrap').mockRejectedValueOnce(new Error('internal error'));
+  try {
+    const { summary } = await send('dashboard/summary');
+    expect(summary.unavailable).toEqual(['crm']);
+    expect(summary).not.toHaveProperty('crm');
+    expect(summary.indicators).toContain('pipeline');
+    expect(summary.finance.netCollectedMinor).toBe(0);
+    expect(JSON.stringify(summary)).not.toContain('internal error');
+    const retry = await send('dashboard/summary');
+    expect(retry.summary.unavailable).toEqual([]);
+    expect(retry.summary.crm.pipelineValueMinor).toBe(0);
+  } finally {
+    pipeline.mockRestore();
+  }
 });

@@ -326,9 +326,16 @@ describe('Phase 2 sales workflows', () => {
     const { staff } = await member();
     const view = { entity: 'customers', name: 'My list', scope: 'personal', search: '', status: '', sort: 'name', columns: ['status'] };
     await request('sales/views', view);
-    await request('sales/views', { ...view, scope: 'team' });
-    expect((await staff('sales/overview')).views).toHaveLength(1);
-    const ids = await Promise.all(['First', 'Second'].map(async companyName => (await request('customers', { companyName })).customer.id));
+    const layout = { version: 1, widths: { name: 212, status: 120 }, sortBy: 'status', sortDir: 'desc' };
+    await request('sales/views', { ...view, scope: 'team', layout, columns: ['status', 'email'] });
+    expect((await staff('sales/overview')).views).toMatchObject([{ layout, columns: ['status', 'email'] }]);
+    await staff('sales/views', { ...view, scope: 'team', layout }, 'POST', 403);
+    await request('sales/views', { ...view, layout: { ...layout, widths: { notes: 180 } } }, 'POST', 400);
+    await request('sales/views', { ...view, layout: { ...layout, version: 2 } }, 'POST', 400);
+    const ids = await Promise.all(
+      ['First', 'Second'].map(async (companyName, i) => (await request('customers', { companyName, code: i ? 'A01' : 'Z01' })).customer.id),
+    );
+    expect((await request('customers?sortBy=code&sortDir=asc&pageSize=1')).customers).toMatchObject([{ id: ids[1] }]);
     const change = { entity: 'customers', ids, action: { kind: 'status', status: 'inactive' } };
     await staff('sales/bulk', change, 'POST', 403);
     const { results } = await request('sales/bulk', change);

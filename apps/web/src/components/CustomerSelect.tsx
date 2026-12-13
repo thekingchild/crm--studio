@@ -1,3 +1,4 @@
+import { useLocale } from './Localization.js';
 import React, { useMemo } from 'react';
 import type { CustomerDto } from '@crm-studio/shared';
 import { useCustomers } from '../features/crm/useCrm';
@@ -11,6 +12,7 @@ export interface CustomerSelectProps {
     Pick<CustomerDto, 'id' | 'companyName'> & Partial<Pick<CustomerDto, 'code' | 'email' | 'phone' | 'status' | 'currency' | 'contactEmails' | 'contactNames'>>
   >;
   placeholder?: string;
+  'aria-label'?: string;
   allowClear?: boolean;
   clearLabel?: string;
   disabled?: boolean;
@@ -24,12 +26,14 @@ export function CustomerSelect({
   placeholder = 'Search & select customer…',
   allowClear = false,
   clearLabel = '— No customer —',
+  'aria-label': ariaLabel,
   disabled = false,
   style,
 }: CustomerSelectProps) {
   const query = useCustomers({ enabled: !propCustomers });
   const list = propCustomers ?? query.data?.customers ?? [];
 
+  const { t } = useLocale();
   const options = useMemo<SearchableSelectOption[]>(
     () =>
       list.map(c => ({
@@ -47,16 +51,16 @@ export function CustomerSelect({
       options={options}
       value={value}
       onChange={onChange}
-      placeholder={placeholder}
-      searchPlaceholder="Search customer by name, code, email, or contact email…"
-      emptyText="No matching customers"
+      placeholder={t(placeholder)}
+      searchPlaceholder={t('Search customer by name, code, email, or contact email…')}
+      emptyText={t('No matching customers')}
       allowClear={allowClear}
       clearLabel={clearLabel}
       disabled={disabled}
       sortable
       defaultSort="asc"
       style={style}
-      aria-label="Customer"
+      aria-label={ariaLabel ? [ariaLabel, options.find(o => o.value === value)?.label].filter(Boolean).join(', ') : value ? undefined : t('Customer')}
     />
   );
 }

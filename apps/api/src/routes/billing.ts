@@ -1595,8 +1595,9 @@ export function createBillingRoutes(
     if (!statementService) return c.json({ error: 'Statement service unavailable' }, 503);
     const customerId = c.req.param('id');
     if (!UUID_RE.test(customerId)) return c.json({ error: 'Invalid customerId' }, 400);
-    const { workspace } = c.get('auth');
+    const { workspace, user } = c.get('auth');
     const statement = await statementService.buildCustomerStatement(workspace.id, customerId, {
+      regional: { locale: user.prefs?.locale, dateFormat: user.prefs?.dateFormat, timezone: user.timezone },
       fromDate: c.req.query('from') || undefined,
       toDate: c.req.query('to') || undefined,
       currency: c.req.query('currency') || undefined,
@@ -1609,8 +1610,9 @@ export function createBillingRoutes(
     if (!statementService) return c.json({ error: 'Statement service unavailable' }, 503);
     const customerId = c.req.param('id');
     if (!UUID_RE.test(customerId)) return c.json({ error: 'Invalid customerId' }, 400);
-    const { workspace } = c.get('auth');
+    const { workspace, user } = c.get('auth');
     const data = await statementService.getStatementRenderInput(workspace.id, customerId, {
+      regional: { locale: user.prefs?.locale, dateFormat: user.prefs?.dateFormat, timezone: user.timezone },
       fromDate: c.req.query('from') || undefined,
       toDate: c.req.query('to') || undefined,
       currency: c.req.query('currency') || undefined,
@@ -1626,8 +1628,9 @@ export function createBillingRoutes(
     if (!statementService) return c.json({ error: 'Statement service unavailable' }, 503);
     const customerId = c.req.param('id');
     if (!UUID_RE.test(customerId)) return c.json({ error: 'Invalid customerId' }, 400);
-    const { workspace } = c.get('auth');
+    const { workspace, user } = c.get('auth');
     const data = await statementService.getStatementRenderInput(workspace.id, customerId, {
+      regional: { locale: user.prefs?.locale, dateFormat: user.prefs?.dateFormat, timezone: user.timezone },
       fromDate: c.req.query('from') || undefined,
       toDate: c.req.query('to') || undefined,
       currency: c.req.query('currency') || undefined,

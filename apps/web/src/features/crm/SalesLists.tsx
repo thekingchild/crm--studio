@@ -1,7 +1,11 @@
+import { RecordTable, TableControls } from '../../components/RecordTable.js';
+import { resolveLayout, type TableSpec, type TableLayout } from '../../components/tableLayout.js';
+import { QueryState } from '../../components/InteractionState.js';
 import { useState } from 'react';
 import {
   duplicateFields,
   viewSchema,
+  salesViewColumns,
   type BulkRequest,
   type BulkResult,
   type CustomerDto,
@@ -14,14 +18,60 @@ import { useOverview, useSalesPreference, useSalesAction } from './useSales.js';
 import { useCustomers } from './useCrm.js';
 
 type Filters = Omit<SalesView, 'id' | 'userId'>;
-const columns = ['email', 'phone', 'owner', 'status', 'tags', 'createdAt'] as const;
+const fields = {
+  email: { label: 'Email', width: 208 },
+  phone: { label: 'Phone', width: 150 },
+  owner: { label: 'Owner', width: 156 },
+  status: { label: 'Status', width: 110 },
+  tags: { label: 'Tags', width: 150 },
+  createdAt: { label: 'Created', width: 124 },
+};
+
+function viewTable(entity: Filters['entity']): TableSpec {
+  return {
+    label: entity + ' in saved views',
+    primary: { id: 'name', label: 'Name', width: 200, sortable: true },
+    columns: salesViewColumns.map(id => ({ id, ...fields[id], hidden: id === 'phone' || id === 'createdAt', sortable: true })),
+    minColumns: 1,
+    sortBy: 'name',
+    sortDir: 'asc',
+  };
+}
+
+export function viewLayout(view: Filters) {
+  const legacyDate = view.sort === 'newest' || view.sort === 'oldest';
+  const sortBy = legacyDate ? 'createdAt' : view.sort;
+  const layout = view.layout?.version === 1 ? view.layout : { version: 1, sortBy, sortDir: view.sort === 'newest' ? 'desc' : 'asc' };
+  return resolveLayout(viewTable(view.entity), { ...layout, columns: view.columns });
+}
+
+export function withLayout(view: Filters, layout: TableLayout): Filters {
+  const { version, columns, widths, sortDir, sortBy } = resolveLayout(viewTable(view.entity), layout);
+  return {
+    entity: view.entity,
+    name: view.name,
+    scope: view.scope,
+    status: view.status,
+    search: view.search,
+    columns: columns as Filters['columns'],
+    sort: sortBy === 'createdAt' ? (sortDir === 'desc' ? 'newest' : 'oldest') : sortBy === 'status' ? 'status' : 'name',
+    layout: { version, widths, sortDir, sortBy: sortBy as NonNullable<Filters['layout']>['sortBy'] },
+  };
+}
+
 export function SalesList({ leads }: { leads?: LeadDto[] }) {
-  const { can } = useAuth();
+  const { can, session } = useAuth();
   const entity = leads ? 'leads' : 'customers';
-  const customers = useCustomers({ enabled: !leads });
-  const { data } = useOverview();
+  if (!can(leads ? 'leads:read' : 'customers:read')) return <p role="alert">You do not have access to this list.</p>;
+  return <ViewList key={[session?.workspace.id, session?.user.id, entity].join(':')} leads={leads} entity={entity} />;
+}
+
+function ViewList({ leads, entity }: { leads?: LeadDto[]; entity: Filters['entity'] }) {
+  const { can } = useAuth();
+  const overview = useOverview();
+  const customers = useCustomers({ enabled: !leads && overview.isSuccess && !overview.data.access });
   const prefs = useSalesPreference(entity + '-filters');
-  const [filters, setFilters] = useState<Filters>(() => {
+  const [stored, setFilters] = useState<Filters>(() => {
     try {
       const saved = viewSchema.parse(JSON.parse(prefs.read() ?? ''));
       if (saved.entity === entity) return saved;
@@ -30,6 +80,9 @@ export function SalesList({ leads }: { leads?: LeadDto[] }) {
     }
     return { name: 'My view', entity, scope: 'personal', search: '', sort: 'name', status: '', columns: ['email', 'owner', 'status', 'tags'] };
   });
+  const filters: Filters = { ...stored, scope: can('workspace:manage') ? stored.scope : 'personal' };
+  const layout = viewLayout(filters);
+  const table = { spec: viewTable(entity), layout, apply: (value: TableLayout) => update(withLayout(filters, value)) };
   const [selected, setSelected] = useState<string[]>([]);
   const [page, setPage] = useState(1);
   const [action, setAction] = useState<BulkRequest['action']>({ kind: 'tag', tag: '' });
@@ -39,11 +92,13 @@ export function SalesList({ leads }: { leads?: LeadDto[] }) {
   const status = leads ? (['open', 'won', 'lost'] as const) : (['active', 'inactive'] as const);
   const [preview, setPreview] = useState<BulkResult[]>();
   function update(fields: Partial<Filters>) {
-    const next = { ...filters, ...fields };
-    if (!next.columns.length) return;
+    if (save.isSuccess || save.isError) save.reset();
+    const changed = { ...filters, ...fields };
+    const next = withLayout(changed, viewLayout(changed));
     setFilters(next);
     prefs.save(JSON.stringify(next));
-    setPage(1);
+    if (next.search !== filters.search || next.status !== filters.status || next.layout?.sortBy !== layout.sortBy || next.layout?.sortDir !== layout.sortDir)
+      setPage(1);
   }
   function select(ids: string[]) {
     setSelected([...new Set(ids)]);
@@ -71,7 +126,21 @@ export function SalesList({ leads }: { leads?: LeadDto[] }) {
       },
     );
   }
-  if (!data) return <p>Loading views…</p>;
+  const data = overview.data;
+  if (!data || overview.isError)
+    return (
+      <QueryState label="saved views" query={overview} valid={false}>
+        {null}
+      </QueryState>
+    );
+  if (data.access) return <p role="alert">Saved views are unavailable under your current access policy.</p>;
+  if (!leads && (!customers.isSuccess || !Array.isArray(customers.data?.customers)))
+    return (
+      <QueryState label="customers" query={customers} valid={false}>
+        {null}
+      </QueryState>
+    );
+  const sortKey = layout.sortBy as 'name' | Filters['columns'][number];
   const rows = (leads ?? customers.data?.customers ?? [])
     .map(r => {
       const labels = data.labels.find(l => l.entity === entity && l.recordId === r.id);
@@ -88,19 +157,15 @@ export function SalesList({ leads }: { leads?: LeadDto[] }) {
       };
     })
     .filter(r => (!filters.status || filters.status === r.status) && Object.values(r).join(' ').toLowerCase().includes(filters.search.trim().toLowerCase()))
-    .sort((a, b) =>
-      filters.sort === 'name'
-        ? a.name.localeCompare(b.name)
-        : filters.sort === 'status'
-          ? a.status.localeCompare(b.status)
-          : (filters.sort === 'oldest' ? 1 : -1) * a.createdAt.localeCompare(b.createdAt),
+    .sort(
+      (a, b) => (layout.sortDir === 'asc' ? 1 : -1) * (a[sortKey] ?? '').localeCompare(b[sortKey] ?? '', undefined, { numeric: true, sensitivity: 'base' }),
     );
   const visible = rows.slice((page - 1) * 20, page * 20);
   const ownerName = (id?: string | null) => data.people.find(u => u.id === id)?.name ?? 'Unassigned';
   const ready = preview?.filter(r => r.result === 'ready').length ?? 0;
   return (
     <section className="sales panel sales-tools">
-      <h3>Saved views and bulk actions</h3>
+      <h2>Saved views and bulk actions</h2>
       <div className="sales-grid">
         <label>
           Apply saved view
@@ -109,7 +174,10 @@ export function SalesList({ leads }: { leads?: LeadDto[] }) {
             value=""
             onChange={e => {
               const v = data.views.find(v => v.id === e.target.value);
-              if (v) update({ ...v, scope: can('workspace:manage') ? v.scope : 'personal' });
+              if (v && v.entity === entity) {
+                update({ ...withLayout(v, viewLayout(v)), scope: can('workspace:manage') ? v.scope : 'personal' });
+                setPage(1);
+              }
             }}
           >
             <option value="">Choose a view</option>
@@ -124,7 +192,7 @@ export function SalesList({ leads }: { leads?: LeadDto[] }) {
         </label>
         <label>
           Search records
-          <input className="input" value={filters.search} onChange={e => update({ search: e.target.value })} />
+          <input maxLength={150} className="input" value={filters.search} onChange={e => update({ search: e.target.value })} />
         </label>
         <label>
           Status
@@ -135,27 +203,8 @@ export function SalesList({ leads }: { leads?: LeadDto[] }) {
             ))}
           </select>
         </label>
-        <label>
-          Sort
-          <select className="input" value={filters.sort} onChange={e => update({ sort: e.target.value as Filters['sort'] })}>
-            {['name', 'status', 'newest', 'oldest'].map(k => (
-              <option key={k}>{k}</option>
-            ))}
-          </select>
-        </label>
       </div>
-      <div className="sales-row">
-        {columns.map(k => (
-          <label key={k} className="sales-check">
-            <input
-              type="checkbox"
-              checked={filters.columns.includes(k)}
-              onChange={e => update({ columns: e.target.checked ? [...filters.columns, k] : filters.columns.filter(x => x !== k) })}
-            />
-            {k === 'createdAt' ? 'created' : k}
-          </label>
-        ))}
-      </div>
+      <TableControls table={table} />
       <div className="sales-row">
         <input aria-label="View name" className="input" value={filters.name} onChange={e => update({ name: e.target.value })} />
         <select aria-label="Visibility" className="input" value={filters.scope} onChange={e => update({ scope: e.target.value as Filters['scope'] })}>
@@ -165,7 +214,7 @@ export function SalesList({ leads }: { leads?: LeadDto[] }) {
         <button
           className="btn btn-secondary btn-sm"
           disabled={save.isPending || !filters.name.trim()}
-          onClick={() => save.mutate({ path: 'views', body: filters })}
+          onClick={() => save.mutate({ path: 'views', body: withLayout(filters, layout) })}
         >
           Save as new view
         </button>
@@ -269,38 +318,35 @@ export function SalesList({ leads }: { leads?: LeadDto[] }) {
           ))}
         </div>
       )}
-      <div className="sales-results">
-        <table>
-          <thead>
-            <tr>
-              <th>Name</th>
-              {filters.columns.map(c => (
-                <th key={c}>{c === 'createdAt' ? 'created' : c}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map(r => (
-              <tr key={r.id}>
-                <td>
-                  {canEdit && (
-                    <input
-                      type="checkbox"
-                      aria-label={'Select ' + r.name}
-                      checked={selected.includes(r.id)}
-                      onChange={e => select(e.target.checked ? [...selected, r.id] : selected.filter(id => id !== r.id))}
-                    />
-                  )}{' '}
-                  <a href={(leads ? '/leads?id=' : '/customers/') + r.id}>{r.name}</a>
-                </td>
-                {filters.columns.map(c => (
-                  <td key={c}>{c === 'createdAt' ? r.createdAt.slice(0, 10) : r[c] || '—'}</td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      {visible.length ? (
+        <RecordTable
+          table={table}
+          rows={visible}
+          cells={{
+            name: r => (
+              <div className="sales-row">
+                {canEdit && (
+                  <input
+                    type="checkbox"
+                    aria-label={'Select ' + r.name}
+                    checked={selected.includes(r.id)}
+                    onChange={e => select(e.target.checked ? [...selected, r.id] : selected.filter(id => id !== r.id))}
+                  />
+                )}
+                <a href={(leads ? '/leads?id=' : '/customers/') + r.id}>{r.name}</a>
+              </div>
+            ),
+            email: r => r.email || '—',
+            phone: r => r.phone || '—',
+            status: r => r.status,
+            owner: r => r.owner,
+            tags: r => r.tags || '—',
+            createdAt: r => r.createdAt.slice(0, 10),
+          }}
+        />
+      ) : (
+        <p role="status">No records on this page. Check your filters or page.</p>
+      )}
       <div className="sales-row">
         <button className="btn btn-secondary btn-sm" onClick={() => setPage(page - 1)} disabled={page === 1}>
           Previous

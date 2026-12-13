@@ -82,8 +82,9 @@ export function useCustomer360(customerId: string | null) {
   });
 }
 
-export function useCustomFields(entity?: CustomFieldEntity) {
+export function useCustomFields(entity?: CustomFieldEntity, enabled = true) {
   return useQuery<{ fields: CustomFieldDefinitionDto[] }>({
+    enabled,
     queryKey: ['crm-custom-fields', entity ?? 'all'],
     queryFn: () => apiFetch(`/api/v1/custom-fields${entity ? `?entity=${entity}` : ''}`),
   });

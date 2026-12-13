@@ -1,3 +1,4 @@
+import { DrizzleEditorDraftStore } from './services/editor-drafts.js';
 import { serve } from '@hono/node-server';
 import { runMigrations } from '@crm-studio/db';
 import { createApp, createRuntimeDeps } from './app.js';
@@ -16,6 +17,13 @@ if (shouldAutoMigrate) {
 
 const deps = createRuntimeDeps(env);
 const app = createApp(deps);
+const drafts = new DrizzleEditorDraftStore(deps.db!);
+function purgeDrafts() {
+  void drafts.purge(new Date()).catch(() => writeStructuredLog('error', 'Editor draft cleanup failed.'));
+}
+purgeDrafts();
+const draftSweep = setInterval(purgeDrafts, 3600000);
+draftSweep.unref();
 
 const server = serve({ fetch: app.fetch, port: env.API_PORT }, info => {
   writeStructuredLog('info', `Listening on http://0.0.0.0:${info.port}`, { env: env.NODE_ENV, storage: env.STORAGE_DRIVER });
@@ -23,6 +31,7 @@ const server = serve({ fetch: app.fetch, port: env.API_PORT }, info => {
 
 async function shutdown(signal: string) {
   writeStructuredLog('info', `Received ${signal}, shutting down gracefully...`);
+  clearInterval(draftSweep);
   server.close();
   await deps.close?.();
   process.exit(0);

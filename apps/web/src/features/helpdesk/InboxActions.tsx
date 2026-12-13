@@ -1,3 +1,4 @@
+import { useEditorDraft } from '../../components/EditorDraft.js';
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import type { CannedReplyDto, ConversationThread, ConvertConversation, WorkspaceBootstrapPayload } from '@crm-studio/shared';
@@ -22,6 +23,11 @@ export function InboxReply({ thread: t, refresh, enabled }: Props & { enabled: b
       : !enabled
         ? 'Enable an email provider in Settings to send or schedule replies.'
         : '';
+  const draft = useEditorDraft(unavailable ? null : t.id, { kind: 'email', version: 1, recipient: t.replyEmail ?? '', body, when, later }, d => {
+    edit(d.body);
+    setLater(d.later);
+    setWhen(d.when);
+  });
   const snippets = useQuery({
     queryKey: ['canned-replies', session?.workspace.id],
     queryFn: () => apiFetch<{ cannedReplies: CannedReplyDto[] }>('/api/v1/tickets/canned-replies'),
@@ -34,14 +40,16 @@ export function InboxReply({ thread: t, refresh, enabled }: Props & { enabled: b
         method: 'POST',
         body: JSON.stringify({ requestId, body, ...(later ? { sendAt: new Date(when).toISOString(), recipient: t.replyEmail } : {}) }),
       }),
+    onError: draft.resume,
     onSuccess: async result => {
       if (result.reply || ['sent', 'delivered', 'read'].includes(result.status ?? '')) {
+        await draft.finish();
         setBody('');
         setId(crypto.randomUUID());
         setPreview(false);
         setWhen('');
         setLater(false);
-      }
+      } else draft.resume();
       await refresh();
     },
   });
@@ -85,12 +93,14 @@ export function InboxReply({ thread: t, refresh, enabled }: Props & { enabled: b
         <details>
           <summary style={{ cursor: 'pointer', color: 'var(--accent)' }}>Reply by email to {t.replyEmail}</summary>
           <form
+            inert={draft.submitting}
             className="col"
-            onSubmit={e => {
+            onSubmit={async e => {
               e.preventDefault();
-              if (!send.isPending && validTime && body.trim() && (!later || preview)) send.mutate();
+              if (!send.isPending && validTime && body.trim() && (!later || preview) && (await draft.prepare())) send.mutate();
             }}
           >
+            {draft.panel}
             <label>
               Canned reply
               <select
@@ -164,7 +174,10 @@ export function InboxReply({ thread: t, refresh, enabled }: Props & { enabled: b
               <button className="btn btn-secondary" type="button" disabled={!body.trim() || send.isPending || !validTime} onClick={() => setPreview(!preview)}>
                 {preview ? 'Hide preview' : 'Preview reply'}
               </button>
-              <button className="btn btn-primary" disabled={!body.trim() || !validTime || send.isPending || !!send.data || (later && !preview)}>
+              <button
+                className="btn btn-primary"
+                disabled={draft.blocked || !body.trim() || !validTime || send.isPending || !!send.data || (later && !preview)}
+              >
                 {later ? 'Schedule reply' : 'Send email reply'}
               </button>
             </div>

@@ -110,6 +110,7 @@ import {
   ticketDepartments,
   timeEntries,
   users,
+  editorDrafts,
   webhookDeliveries,
   webhookEndpoints,
   webToLeadForms,
@@ -216,6 +217,7 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'workspaces', table: workspaces, scope: 'workspace_self' },
   { name: 'roles', table: roles, scope: 'workspace_id' },
   { name: 'users', table: users, scope: 'workspace_id' },
+  { name: 'editor_drafts', table: editorDrafts, scope: 'workspace_id' },
   { name: 'teams', table: teams, scope: 'workspace_id' },
   { name: 'team_members', table: teamMembers, scope: 'team_id' },
   { name: 'customer_groups', table: customerGroups, scope: 'workspace_id' },
@@ -964,6 +966,7 @@ export class BackupService {
                 rows = (await tx.select().from(descTable.table).where(eq(descTable.table.id, workspaceId))) as Record<string, unknown>[];
               } else if (descTable.scope === 'workspace_id') {
                 rows = (await tx.select().from(descTable.table).where(eq(descTable.table.workspaceId, workspaceId))) as Record<string, unknown>[];
+                if (descTable.name === 'editor_drafts') rows = rows.filter(row => row.expiresAt instanceof Date && row.expiresAt.getTime() > Date.now());
               } else if (descTable.scope === 'team_id') {
                 rows = teamIds.length
                   ? ((await tx.select().from(descTable.table).where(inArray(descTable.table.teamId, teamIds))) as Record<string, unknown>[])
@@ -1495,7 +1498,9 @@ export class BackupService {
 
           const replay = new Set<string>();
           for (const descTable of BACKUP_TABLES) {
-            const rawRows = archive.tables[descTable.name] ?? [];
+            const rawRows = (archive.tables[descTable.name] ?? []).filter(
+              row => descTable.name !== 'editor_drafts' || Date.parse(String(row.expiresAt)) > Date.now(),
+            );
             if (rawRows.length === 0) {
               restoredCounts[descTable.name] = 0;
               continue;

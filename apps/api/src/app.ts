@@ -1,3 +1,5 @@
+import { editorDraftRoutes } from './routes/editor-drafts.js';
+import { DrizzleEditorDraftStore, MemoryEditorDraftStore } from './services/editor-drafts.js';
 import { credentialRoutes } from './routes/credential-rotation.js';
 import { CredentialStore } from './services/credential-store.js';
 import { CredentialRotation } from './services/credential-rotation.js';
@@ -792,6 +794,17 @@ export function createApp(deps: AppDependencies) {
   app.route(
     '/api/v1',
     createHelpdeskRoutes(authService, helpdeskStore, notificationService, webhookDispatcher, onAutomationEvent, deps.helpdeskQueueDispatcher, crmStore),
+  );
+  app.route(
+    '/api/v1/editor-drafts',
+    editorDraftRoutes(
+      authService,
+      deps.db ? new DrizzleEditorDraftStore(deps.db) : new MemoryEditorDraftStore(),
+      billingStore,
+      engagementStore,
+      crmStore,
+      inbox,
+    ),
   );
   app.route('/api/v1/conversations', createConversationRoutes(authService, inbox, inboxTransaction));
   app.route('/api/v1', createAutomationRoutes(authService, automationService));

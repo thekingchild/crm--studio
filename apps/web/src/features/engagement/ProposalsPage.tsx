@@ -1,3 +1,4 @@
+import { useEditorDraft } from '../../components/EditorDraft.js';
 import {
   ArrowDown,
   ArrowRightLeft,
@@ -303,11 +304,36 @@ export function ProposalsPage({
     });
   })();
 
-  function handleSaveProposal(sendNow = false) {
+  const draft = useEditorDraft(
+    !editing ? null : editing === 'new' ? 'new' : editing.id,
+    {
+      kind: 'proposal',
+      version: 1,
+      sourceUpdatedAt: editing && editing !== 'new' ? editing.updatedAt : null,
+      customerId,
+      title,
+      currency,
+      issueDate,
+      expiryDate,
+      blocks,
+      templateId,
+    },
+    d => {
+      setCustomerId(d.customerId);
+      setTitle(d.title);
+      setCurrency(d.currency);
+      setIssueDate(d.issueDate);
+      setExpiryDate(d.expiryDate);
+      setBlocks(d.blocks);
+      setTemplateId(d.templateId);
+    },
+  );
+  async function handleSaveProposal(sendNow = false) {
     if (!customerId || !title.trim()) {
       toast('Please select a customer and enter a proposal title');
       return;
     }
+    if (!(await draft.prepare())) return;
     const payload = {
       customerId,
       templateId,
@@ -319,8 +345,10 @@ export function ProposalsPage({
     };
     if (editing === 'new') {
       mut.createProposal.mutate(payload, {
+        onError: draft.resume,
         onSuccess: ({ proposal }) => {
           if (sendNow) mut.sendProposal.mutate(proposal.id);
+          void draft.finish();
           setEditing(null);
         },
       });
@@ -328,8 +356,10 @@ export function ProposalsPage({
       mut.updateProposal.mutate(
         { id: editing.id, body: payload },
         {
+          onError: draft.resume,
           onSuccess: () => {
             if (sendNow) mut.sendProposal.mutate(editing.id);
+            void draft.finish();
             setEditing(null);
           },
         },
@@ -392,14 +422,20 @@ export function ProposalsPage({
   // ---- Visual Block-Based Proposal Editor View ----
   if (editing !== null) {
     return (
-      <div className="page wide">
+      <div className="page wide" inert={draft.submitting}>
         <div className="ph">
           <div>
             <h1>{editing === 'new' ? 'Visual Proposal Designer' : `Editing ${editing.proposalNumber}`}</h1>
             <p>Compose interactive block-based proposals with TipTap rich text, optional pricing add-ons, milestones, and e-signature</p>
           </div>
           <div className="acts">
-            <button type="button" className="btn btn-secondary" onClick={() => setEditing(null)}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                if (draft.mayClose()) setEditing(null);
+              }}
+            >
               Back to list
             </button>
             <button type="button" className="btn btn-secondary" onClick={() => setShowSaveTpl(true)}>
@@ -409,7 +445,7 @@ export function ProposalsPage({
               type="button"
               className="btn btn-secondary"
               onClick={() => handleSaveProposal(false)}
-              disabled={mut.createProposal.isPending || mut.updateProposal.isPending}
+              disabled={draft.blocked || mut.createProposal.isPending || mut.updateProposal.isPending}
             >
               Save draft
             </button>
@@ -418,7 +454,7 @@ export function ProposalsPage({
                 type="button"
                 className="btn btn-primary"
                 onClick={() => handleSaveProposal(true)}
-                disabled={mut.createProposal.isPending || mut.updateProposal.isPending}
+                disabled={draft.blocked || mut.createProposal.isPending || mut.updateProposal.isPending}
               >
                 <Send size={14} /> Save &amp; Send
               </button>
@@ -426,8 +462,9 @@ export function ProposalsPage({
           </div>
         </div>
 
+        {draft.panel}
         <div className="panel" style={{ padding: 16, marginBottom: 14 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '2fr 1.5fr 1fr 1fr 1fr', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(170px,100%),1fr))', gap: 10 }}>
             <div className="field">
               <label className="label">Proposal title</label>
               <input className="input" value={title} onChange={e => setTitle(e.target.value)} placeholder="e.g. Web Platform Redesign" />

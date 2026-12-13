@@ -334,6 +334,8 @@ Portable restores pause schedules and discard temporary downloads. After a datab
 
 Deploy the API before the web app. Staff can save personal views in **Home → Customize**. Role managers can publish built-in widget defaults from the same editor. To undo a role change, choose **Manage role templates → Clear template**. Staff can return to their default without deleting saved layouts.
 
+On **Home**, expand **More figures** to see secondary metrics. A restricted card requires a role review. For unavailable data, retry the affected figures or alerts. A source failure can leave other sections usable. See [Staff Home priorities](roadmap/phase-six-checks.md#dash01--staff-home-priorities) for the time basis, source permissions and rollout order.
+
 REP04 uses existing user preferences and workspace settings. Both restore paths preserve them. No extra database migration or queue is needed. Keep the events stream working so access changes reach open dashboards. See the [dashboard guide](roadmap/phase-five-checks.md#rep04--dashboard-layouts) for widget dates, access checks and rollback.
 
 ## Change API key permissions
@@ -520,3 +522,21 @@ Under **Settings → API, Webhooks & MCP → Outgoing Webhooks**, choose the sub
 Use **Payload** to check the schedule, reason and effective date. Use **Retry** after a failed delivery or **Replay** to repeat a successful subscription delivery. Compare the event ID with the receiver’s processing log before repeating a side effect. Pausing an endpoint stops dispatch. Re-enabling it can release previously queued deliveries. Events that occur while the endpoint is inactive are not queued for that endpoint.
 
 Before rollback, suspend subscription writes and billing scans. Drain subscription deliveries or pause the affected endpoints, stop the worker and take a verified backup. Keep the subscription state, accepted changes, invoices and webhook deliveries together. Older workers cannot dispatch pending subscription events. After a restore, keep delivery paused until the receiver’s event IDs and current provisioning state have been reconciled with CRM. Check active schedules and overdue balances against activity since the snapshot before resuming scans.
+
+## Editor recovery copies
+
+Apply migration `0053_colossal_ezekiel.sql` before deploying matching API, web and shared packages. Verify that the API can read and write `editor_drafts`. A staff session with read and write access to the editor can retrieve only its own copies. Inbox replies also require customer read access and outbound conversation access. API keys, public links and MCP agents cannot retrieve these copies.
+
+The private endpoint is `/api/v1/editor-drafts/{invoice|proposal|email}/{target}`. Use `new` or the document UUID for a document, and the conversation ID for email. GET reads a copy. PUT accepts versioned editor data and a revision, with a null revision only for creation. DELETE requires the exact revision. HTTP 409 requires checking the latest copy or original document before proceeding. None of these requests performs delivery or document issuance. See the [editor recovery guide](roadmap/phase-six-checks.md#ux03--protect-unsaved-work).
+
+Copies expire seven days after the last successful save. Reads and revision updates exclude expired rows immediately. The API purges expired rows on startup and hourly. Investigate any **Editor draft cleanup failed** log entry and verify database connectivity and migration state. If the API is offline, the next startup resumes cleanup. A staff member can discard a copy early. Staff or workspace deletion cascades to its copies.
+
+Treat recovery text as confidential customer data. Portable archives include unexpired copies even when provider secrets are excluded. Restore skips expired copies and accepts older archives without this table. Discarding a copy does not rewrite existing archives or database dumps. Protect those files under the workspace backup retention policy. Never enter credentials in editor text.
+
+To roll back, retain a verified database dump and restore the previous API and web bundles with their matching shared package. Leave the additive table in place. Earlier versions ignore it and omit recovery copies from new portable archives. If the older API remains in service, arrange equivalent hourly cleanup of expired rows with `DELETE FROM editor_drafts WHERE expires_at <= now()`. No worker queue needs draining. After re-enabling the feature, reopen a synthetic draft and verify that recovery creates no document or outbound message.
+
+## Staff language and regional formats
+
+In **My Profile → Preferences & Layout**, select **Français (France)** under **Language** and save. To return to English, choose **Mon profil → Préférences et affichage → Langue → English (United States)** and save. The same page controls the date format and first day of the week. The time zone is under **Profile & Role**.
+
+The [UX04 pilot](roadmap/phase-six-checks.md#ux04--localize-the-interface) includes manual payments and staff statement downloads. In French use a comma for decimals, for example `1 234,56` for NGN. Enter whole units for XOF. The language setting leaves invoice currency, identifiers and ledger amounts unchanged. Check the language before sharing a downloaded statement. Customer email and portal documents keep their existing language.

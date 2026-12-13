@@ -1,3 +1,5 @@
+import { translate } from '@crm-studio/shared';
+import { useLocale } from '../../components/Localization.js';
 import { QRCodeSVG } from 'qrcode.react';
 import { Bell, Check, KeyRound, LayoutGrid, Monitor, Moon, Palette, Save, Shield, ShieldCheck, Sliders, Sun, User as UserIcon } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -78,6 +80,7 @@ export function UserProfilePage({
   onApplyAppearance?: (patch: { theme?: UserThemeMode; accent?: UserAccentKey; density?: UserDensity; sidebarDensity?: UserDensity }) => void;
 }) {
   const { session, setSession, refresh } = useAuth();
+  const { t } = useLocale();
   const { toast } = useToast();
 
   const resolvedInit: ProfileSectionKey =
@@ -203,6 +206,7 @@ export function UserProfilePage({
             density: prefs.density,
             sidebarDensity: prefs.sidebarDensity,
             defaultLanding: prefs.defaultLanding,
+            locale: prefs.locale,
             dateFormat: prefs.dateFormat,
             weekStartsOn: prefs.weekStartsOn,
             dashboardWidgets: prefs.dashboardWidgets,
@@ -216,9 +220,9 @@ export function UserProfilePage({
         density: prefs.density,
         sidebarDensity: prefs.sidebarDensity,
       });
-      toast('Preferences saved');
+      toast(translate(prefs.locale, 'Preferences saved'));
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Unable to save preferences');
+      toast(err instanceof Error ? err.message : t('Unable to save preferences'));
     } finally {
       setSavingPrefs(false);
     }
@@ -237,9 +241,9 @@ export function UserProfilePage({
         }),
       });
       setSession(updated);
-      toast('Notification preferences saved');
+      toast(t('Notification preferences saved'));
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Unable to save notification preferences');
+      toast(err instanceof Error ? err.message : t('Unable to save notification preferences'));
     } finally {
       setSavingNotifs(false);
     }
@@ -340,18 +344,18 @@ export function UserProfilePage({
   return (
     <div className="set">
       <nav className="set-nav" aria-label="Profile sections">
-        <div className="gh">Account</div>
+        <div className="gh">{t('Account')}</div>
         <button type="button" className={`sitem ${sec === 'identity' ? 'on' : ''}`} onClick={() => setSec('identity')}>
-          <UserIcon size={15} /> Profile &amp; Role
+          <UserIcon size={15} /> {t('Profile & Role')}
         </button>
         <button type="button" className={`sitem ${sec === 'preferences' ? 'on' : ''}`} onClick={() => setSec('preferences')}>
-          <Sliders size={15} /> Preferences &amp; Layout
+          <Sliders size={15} /> {t('Preferences & Layout')}
         </button>
         <button type="button" className={`sitem ${sec === 'notifications' ? 'on' : ''}`} onClick={() => setSec('notifications')}>
-          <Bell size={15} /> Notifications
+          <Bell size={15} /> {t('Notifications')}
         </button>
         <button type="button" className={`sitem ${sec === 'security' ? 'on' : ''}`} onClick={() => setSec('security')}>
-          <Shield size={15} /> Password, 2FA &amp; Sessions
+          <Shield size={15} /> {t('Password, 2FA & Sessions')}
         </button>
       </nav>
 
@@ -359,7 +363,7 @@ export function UserProfilePage({
         <div className="set-in">
           {sec === 'identity' && (
             <>
-              <h1>My Profile</h1>
+              <h1>{t('My Profile')}</h1>
               <p className="lead">Manage your personal identity, contact details, timezone, and inspect your active workspace permissions.</p>
 
               <div className="panel" style={{ padding: 18, marginBottom: 18 }}>
@@ -531,13 +535,28 @@ export function UserProfilePage({
 
           {sec === 'preferences' && (
             <form onSubmit={savePreferences}>
-              <h1>Preferences &amp; Workspace Layout</h1>
-              <p className="lead">Personalize appearance, interface density, regional formatting, and your landing dashboard widgets.</p>
+              <h1>{t('Preferences & Workspace Layout')}</h1>
+              <p className="lead">{t('Personalize appearance, interface density, regional formatting, and your landing dashboard widgets.')}</p>
+              <label className="field" style={{ maxWidth: 320, marginBottom: 18 }}>
+                <span className="label">{t('Language')}</span>
+                <select
+                  className="input"
+                  value={prefs.locale}
+                  onChange={e => setPrefs(p => ({ ...p, locale: e.target.value === 'fr-FR' ? 'fr-FR' : 'en-US' }))}
+                >
+                  <option value="en-US" lang="en-US">
+                    English (United States)
+                  </option>
+                  <option value="fr-FR" lang="fr-FR">
+                    Français (France)
+                  </option>
+                </select>
+              </label>
 
               <div className="sblock" style={{ marginTop: 0 }}>
                 <div className="row" style={{ gap: 6, marginBottom: 8 }}>
                   <Palette size={15} />
-                  <h2 style={{ margin: 0 }}>Theme &amp; Accent</h2>
+                  <h2 style={{ margin: 0 }}>{t('Theme & Accent')}</h2>
                 </div>
                 <div className="themecards" style={{ marginTop: 10 }}>
                   {(
@@ -557,7 +576,7 @@ export function UserProfilePage({
                       }}
                     >
                       <span className="row" style={{ fontWeight: 500, fontSize: 13, gap: 6 }}>
-                        <Icon size={14} /> {label}
+                        <Icon size={14} /> {t(label)}
                       </span>
                     </button>
                   ))}
@@ -565,7 +584,7 @@ export function UserProfilePage({
 
                 <div style={{ marginTop: 14 }}>
                   <div className="label" style={{ marginBottom: 8 }}>
-                    Accent color
+                    {t('Accent color')}
                   </div>
                   <div className="swatches">
                     {ACCENT_SWATCHES.map(a => (
@@ -578,7 +597,7 @@ export function UserProfilePage({
                           setPrefs(p => ({ ...p, accent: a.key }));
                           onApplyAppearance?.({ accent: a.key });
                         }}
-                        title={a.label}
+                        title={t(a.label)}
                       >
                         {prefs.accent === a.key && <Check size={12} />}
                       </button>
@@ -588,10 +607,10 @@ export function UserProfilePage({
               </div>
 
               <div className="sblock">
-                <h2>Density &amp; Navigation</h2>
+                <h2>{t('Density & Navigation')}</h2>
                 <div className="grid2" style={{ gap: 14, maxWidth: 560, marginTop: 10 }}>
                   <div className="field">
-                    <label className="label">Table &amp; list density</label>
+                    <label className="label">{t('Table & list density')}</label>
                     <select
                       className="input"
                       value={prefs.density}
@@ -601,12 +620,12 @@ export function UserProfilePage({
                         onApplyAppearance?.({ density });
                       }}
                     >
-                      <option value="comfortable">Comfortable (Default)</option>
-                      <option value="compact">Compact (Higher information density)</option>
+                      <option value="comfortable">{t('Comfortable (Default)')}</option>
+                      <option value="compact">{t('Compact (Higher information density)')}</option>
                     </select>
                   </div>
                   <div className="field">
-                    <label className="label">Sidebar row density</label>
+                    <label className="label">{t('Sidebar row density')}</label>
                     <select
                       className="input"
                       value={prefs.sidebarDensity}
@@ -616,12 +635,12 @@ export function UserProfilePage({
                         onApplyAppearance?.({ sidebarDensity });
                       }}
                     >
-                      <option value="comfortable">Comfortable</option>
-                      <option value="compact">Compact</option>
+                      <option value="comfortable">{t('Comfortable')}</option>
+                      <option value="compact">{t('Compact')}</option>
                     </select>
                   </div>
                   <div className="field">
-                    <label className="label">Default landing page</label>
+                    <label className="label">{t('Default landing page')}</label>
                     <select
                       className="input"
                       value={prefs.defaultLanding}
@@ -629,13 +648,13 @@ export function UserProfilePage({
                     >
                       {LANDING_OPTIONS.map(o => (
                         <option key={o.value} value={o.value}>
-                          {o.label}
+                          {t(o.label)}
                         </option>
                       ))}
                     </select>
                   </div>
                   <div className="field">
-                    <label className="label">Date format</label>
+                    <label className="label">{t('Date format')}</label>
                     <select className="input" value={prefs.dateFormat} onChange={e => setPrefs(p => ({ ...p, dateFormat: e.target.value as UserDateFormat }))}>
                       {USER_DATE_FORMATS.map(fmt => (
                         <option key={fmt} value={fmt}>
@@ -645,14 +664,14 @@ export function UserProfilePage({
                     </select>
                   </div>
                   <div className="field">
-                    <label className="label">Calendar week starts on</label>
+                    <label className="label">{t('Calendar week starts on')}</label>
                     <select
                       className="input"
                       value={prefs.weekStartsOn}
                       onChange={e => setPrefs(p => ({ ...p, weekStartsOn: e.target.value as 'monday' | 'sunday' }))}
                     >
-                      <option value="monday">Monday</option>
-                      <option value="sunday">Sunday</option>
+                      <option value="monday">{t('Monday')}</option>
+                      <option value="sunday">{t('Sunday')}</option>
                     </select>
                   </div>
                 </div>
@@ -661,10 +680,10 @@ export function UserProfilePage({
               <div className="sblock">
                 <div className="row" style={{ gap: 6, marginBottom: 6 }}>
                   <LayoutGrid size={15} />
-                  <h2 style={{ margin: 0 }}>Dashboard Widgets</h2>
+                  <h2 style={{ margin: 0 }}>{t('Dashboard Widgets')}</h2>
                 </div>
                 <p className="muted" style={{ fontSize: 12.5, marginTop: 0, marginBottom: 12 }}>
-                  Choose which panels to show in your role default. Customize named layouts separately on the dashboard.
+                  {t('Choose which panels to show in your role default. Customize named layouts separately on the dashboard.')}
                 </p>
                 <div className="grid2" style={{ gap: 10, maxWidth: 580 }}>
                   {(
@@ -690,9 +709,9 @@ export function UserProfilePage({
                         style={{ marginTop: 2 }}
                       />
                       <span className="col" style={{ gap: 2 }}>
-                        <strong style={{ fontSize: 13 }}>{label}</strong>
+                        <strong style={{ fontSize: 13 }}>{t(label)}</strong>
                         <span className="muted" style={{ fontSize: 11.5 }}>
-                          {desc}
+                          {t(desc)}
                         </span>
                       </span>
                     </label>
@@ -702,7 +721,7 @@ export function UserProfilePage({
 
               <div style={{ marginTop: 18 }}>
                 <button type="submit" className="btn btn-primary" disabled={savingPrefs}>
-                  <Save size={14} /> {savingPrefs ? 'Saving…' : 'Save preferences'}
+                  <Save size={14} /> {t(savingPrefs ? 'Saving…' : 'Save preferences')}
                 </button>
               </div>
             </form>
@@ -710,8 +729,8 @@ export function UserProfilePage({
 
           {sec === 'notifications' && (
             <form onSubmit={saveNotifications}>
-              <h1>Personal Notification Preferences</h1>
-              <p className="lead">Control which workspace events trigger email updates and in-app alerts for your account.</p>
+              <h1>{t('Personal Notification Preferences')}</h1>
+              <p className="lead">{t('Control which workspace events trigger email updates and in-app alerts for your account.')}</p>
 
               <div className="col" style={{ gap: 10, maxWidth: 580 }}>
                 {(
@@ -743,9 +762,9 @@ export function UserProfilePage({
                         }
                       />
                       <span className="col grow" style={{ gap: 2 }}>
-                        <strong style={{ fontSize: 13.5 }}>{label}</strong>
+                        <strong style={{ fontSize: 13.5 }}>{t(label)}</strong>
                         <span className="muted" style={{ fontSize: 12 }}>
-                          {desc}
+                          {t(desc)}
                         </span>
                       </span>
                     </label>
@@ -754,7 +773,7 @@ export function UserProfilePage({
 
               <div style={{ marginTop: 18 }}>
                 <button type="submit" className="btn btn-primary" disabled={savingNotifs}>
-                  <Save size={14} /> {savingNotifs ? 'Saving…' : 'Save notification preferences'}
+                  <Save size={14} /> {t(savingNotifs ? 'Saving…' : 'Save notification preferences')}
                 </button>
               </div>
             </form>

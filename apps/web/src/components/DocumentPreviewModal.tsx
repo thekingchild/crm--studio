@@ -1,3 +1,4 @@
+import { useLocale } from './Localization.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, ExternalLink, Loader2, Printer, X } from 'lucide-react';
 
@@ -16,6 +17,7 @@ export interface DocumentPreviewModalProps {
 }
 
 export function DocumentPreviewModal({ open, title, subtitle, htmlUrl, postBody, pdfUrl, pdfFilename = 'document.pdf', onClose }: DocumentPreviewModalProps) {
+  const { t } = useLocale();
   const [html, setHtml] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,7 +44,7 @@ export function DocumentPreviewModal({ open, title, subtitle, htmlUrl, postBody,
         });
         if (!res.ok) {
           const text = await res.text().catch(() => '');
-          let msg = `Preview failed (HTTP ${res.status})`;
+          let msg = t('Preview failed (HTTP {status})', { status: res.status });
           try {
             const parsed = JSON.parse(text) as { error?: string };
             if (parsed.error) msg = parsed.error;
@@ -54,7 +56,7 @@ export function DocumentPreviewModal({ open, title, subtitle, htmlUrl, postBody,
         const docHtml = await res.text();
         if (!cancelled) setHtml(docHtml);
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Unable to load preview');
+        if (!cancelled) setError(err instanceof Error ? err.message : t('Unable to load preview'));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -63,7 +65,7 @@ export function DocumentPreviewModal({ open, title, subtitle, htmlUrl, postBody,
     return () => {
       cancelled = true;
     };
-  }, [open, htmlUrl, bodyKey]);
+  }, [open, htmlUrl, bodyKey, t]);
 
   if (!open) return null;
 
@@ -95,10 +97,10 @@ export function DocumentPreviewModal({ open, title, subtitle, htmlUrl, postBody,
       if (!res.ok) {
         const payload = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
         if (payload.code === 'PDF_ENGINE_UNAVAILABLE' || res.status === 503) {
-          setPdfNotice('PDF renderer (Gotenberg) is currently unavailable — use "Print / Save as PDF" right here for an identical PDF.');
+          setPdfNotice(t('PDF renderer (Gotenberg) is currently unavailable — use "Print / Save as PDF" right here for an identical PDF.'));
           return;
         }
-        throw new Error(payload.error || `PDF download failed (HTTP ${res.status})`);
+        throw new Error(payload.error || t('PDF download failed (HTTP {status})', { status: res.status }));
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
@@ -110,7 +112,7 @@ export function DocumentPreviewModal({ open, title, subtitle, htmlUrl, postBody,
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 30_000);
     } catch (err) {
-      setPdfNotice(err instanceof Error ? err.message : 'PDF download failed. You can still use Print → Save as PDF.');
+      setPdfNotice(err instanceof Error ? err.message : t('PDF download failed. You can still use Print → Save as PDF.'));
     } finally {
       setDownloadingPdf(false);
     }
@@ -148,17 +150,17 @@ export function DocumentPreviewModal({ open, title, subtitle, htmlUrl, postBody,
           </div>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-sm" onClick={handlePrint} disabled={!html || loading}>
-              <Printer size={13} /> Print / Save PDF
+              <Printer size={13} /> {t('Print / Save PDF')}
             </button>
             <button type="button" className="btn btn-sm" onClick={handleOpenNewTab} disabled={!html && !htmlUrl}>
-              <ExternalLink size={13} /> New Tab
+              <ExternalLink size={13} /> {t('New Tab')}
             </button>
             {pdfUrl && (
               <button type="button" className="btn btn-sm btn-primary" onClick={handleDownloadPdf} disabled={downloadingPdf}>
-                {downloadingPdf ? <Loader2 size={13} className="spin" /> : <Download size={13} />} Download PDF
+                {downloadingPdf ? <Loader2 size={13} className="spin" /> : <Download size={13} />} {t('Download PDF')}
               </button>
             )}
-            <button type="button" className="btn btn-sm btn-ghost" onClick={onClose} title="Close">
+            <button type="button" className="btn btn-sm btn-ghost" onClick={onClose} title={t('Close')}>
               <X size={15} />
             </button>
           </div>
@@ -181,11 +183,11 @@ export function DocumentPreviewModal({ open, title, subtitle, htmlUrl, postBody,
         <div style={{ flex: 1, position: 'relative', background: '#e5e7eb', overflow: 'hidden' }}>
           {loading ? (
             <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, color: '#374151', fontSize: 13 }}>
-              <Loader2 size={16} /> Rendering preview…
+              <Loader2 size={16} /> {t('Rendering preview…')}
             </div>
           ) : error ? (
             <div style={{ padding: 28, textAlign: 'center', color: 'var(--red)' }}>
-              <div style={{ fontWeight: 600, marginBottom: 6 }}>Preview could not be loaded</div>
+              <div style={{ fontWeight: 600, marginBottom: 6 }}>{t('Preview could not be loaded')}</div>
               <div style={{ fontSize: 12.5, color: 'var(--text-2)' }}>{error}</div>
             </div>
           ) : (

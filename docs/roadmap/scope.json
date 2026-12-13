@@ -1,5 +1,5 @@
 {
-  "include": ["SUB05"],
+  "include": ["DASH01", "DASH02", "DASH03", "DASH04", "DASH05", "DASH06", "DASH07", "DASH08", "DASH09", "DASH10", "DASH11", "DASH12", "MOB01"],
   "defer": {
     "POR05": "Deferred at user request. Revisit when portal booking and feedback are requested.",
     "POR06": "Deferred at user request. Revisit when portal branding or custom domains are requested.",
@@ -15,6 +15,11 @@
     "FIN04": "phase-three-checks.md · Native response imports, published examples and offline checks passed. Run check-settlement.mjs on redacted Paystack and Flutterwave sandbox captures and verify dashboard net and fee fields separately."
   },
   "done": {
+    "DASH01": "phase-six-checks.md · Verified owner and limited-role figures, current and period labels, source links, unavailable data and retry, large balances, dark mode and saved layouts in API, web and Chrome checks.",
+    "UX04": "phase-six-checks.md · French staff pilot. Verified profile persistence, localized navigation and forms, NGN and XOF entry, Chrome mobile accessibility, statement totals in print and on screen, and PostgreSQL 16 portal isolation.",
+    "UX03": "phase-six-checks.md · Private invoice, proposal and shared inbox recovery. Verified competing tabs, validation, expired sessions, no delivery, PostgreSQL 16 upgrade, archive restore and seven-day purge.",
+    "UX02": "phase-six-checks.md · Customer and lead tables, CRM08 layouts and keyboard board moves. Verified removed and denied fields, compact Chrome, axe, memory API tests and PostgreSQL 16 round trips.",
+    "UX01": "phase-six-checks.md · Custom Fields and Estimates pilot. Seven web regressions, simulated failures, denied reads, keyboard recovery, Chrome desktop and mobile layouts, axe and Orca checks.",
     "SUB05": "phase-five-checks.md · Verified signed lifecycle replay with a simulated receiver, worker races, restricted access, PostgreSQL 16 restore, converted and standalone MRR, churn, currency separation and desktop and mobile Chrome.",
     "SUB04": "phase-five-checks.md · Verified staff offers, restricted access, stale prices, concurrent changes, email delivery with a simulated provider, PostgreSQL 16 restore and desktop and mobile Chrome.",
     "SUB03": "phase-five-checks.md · Verified recovery holds, payment links, reminder races, late success, duplicate callbacks, bounded retries and withdrawal with simulated Paystack, PostgreSQL 16 restore and desktop and mobile Chrome. Live collection remains off by default.",
