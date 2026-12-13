@@ -138,6 +138,11 @@ export class MemoryBillingStore implements BillingStore {
   private currencies: Array<Scoped<WorkspaceCurrencyDto>> = [];
   private catalog: Array<Scoped<CatalogItemDto>> = [];
   private invoicesList: Array<Scoped<InvoiceDto>> = [];
+
+  privacyInvoices(ws: string, customerId: string) {
+    return this.invoicesList.filter(i => i.workspaceId === ws && i.customerId === customerId).map(({ id, invoiceNumber }) => ({ id, invoiceNumber }));
+  }
+
   private readonly recurringInFlight = new Set<string>();
   private recurringList: Array<Scoped<RecurringInvoiceDto> & { createdById: string; editedById?: string; updatedAt?: string }> = [];
   private estimatesList: Array<Scoped<EstimateDto>> = [];

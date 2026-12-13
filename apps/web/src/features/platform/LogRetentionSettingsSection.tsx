@@ -14,7 +14,7 @@ function formatBytes(bytes: number): string {
 
 export function LogRetentionSettingsSection() {
   const qc = useQueryClient();
-  const overviewQuery = useQuery<{ overview: LogOverviewDto }>({
+  const overviewQuery = useQuery<{ overview: LogOverviewDto; privacy?: { contacts: number; registrations: number; held: number; due: number } }>({
     queryKey: ['logs', 'overview'],
     queryFn: () => apiFetch('/api/v1/logs/overview'),
   });
@@ -81,6 +81,19 @@ export function LogRetentionSettingsSection() {
         </button>
       </div>
 
+      {overviewQuery.data?.privacy && (
+        <section className="panel col" style={{ gap: 8, padding: 16 }}>
+          <strong>Personal data retention</strong>
+          <span>
+            {overviewQuery.data.privacy.contacts} contact profiles and {overviewQuery.data.privacy.registrations} linked registrations meet the age limits.{' '}
+            {overviewQuery.data.privacy.due} contacts due for review and {overviewQuery.data.privacy.held} on hold.
+          </span>
+          <span>Log cleanup leaves these records intact. An owner must review each erasure.</span>
+          <a className="link" href="/settings/privacy">
+            Review privacy requests and periods
+          </a>
+        </section>
+      )}
       <SecurityAuditPanel />
 
       {notice && (

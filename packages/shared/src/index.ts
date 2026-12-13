@@ -37,3 +37,4 @@ export * from './backup-s3.js';
 export * from './security-audit.js';
 export * from './record-access.js';
 export * from './sign-in.js';
+export * from './privacy.js';

@@ -357,6 +357,42 @@ Alert on `security_audit_append_failed` and `X-Audit-Status: failed`. The HTTP a
 4. To disable the pilot, clear the checkbox for the role and save. This restores normal role permissions. Revert shared team changes separately. There are no new queues to drain. Preserve the owner column and settings if rolling back code. Older versions cannot enforce these rules, so suspend affected sessions, keys and scheduled reports before reverting.
 5. Portable backups include the policy in workspace settings, team membership and customer owners. Restoring data from before SEC02 leaves the pilot disabled and older customers unassigned. Keep restricted users and integrations offline until an owner has verified and reapplied the intended access.
 
+## Contact privacy and retention
+
+Open **Settings → Privacy requests** at `/settings/privacy`. Use separate administrator and owner accounts. The workflow covers a single CRM contact identified by its workspace and contact ID. A shared customer, a name or an email match does not establish identity.
+
+### Review periods and holds
+
+The owner sets review periods in days for contact profiles and directly linked client registrations. Both start off. Use **Preview retention** to inspect the counts before saving. Age starts at creation, using 24-hour days. A contact is due when either period is reached. The queue counts the person once and excludes active holds. **Logs & Retention** shows owners the counts separately from ordinary log cleanup. No scheduled job erases contacts. Leave either period blank to turn it off.
+
+Choose periods using the workspace's documented business purpose, jurisdiction and retention obligations. The owner records the decision by saving the preview. To preserve a contact for a dispute, investigation or legal obligation, select the contact, choose the reason and **Place hold**. This cancels pending erasure and removes the contact from the due list. A reviewed export is still possible. Release only when the obligation ends and submit a new request. Holds here govern this privacy workflow. Coordinate other deletion paths, staff access, provider retention and litigation preservation separately.
+
+### Respond to a request
+
+1. An administrator verifies identity in person or through a previously verified channel. Confirm the contact on the correct customer account and resolve duplicates before proceeding. The recorded method is a staff attestation. Keep supporting evidence in an approved restricted system. Never paste identity documents into CRM notes.
+2. Choose **Export** or **Erasure** and **Preview impact**. Check the selected contact, linked rows, financial holds, portal credentials and external records. Select the verification method and **Submit for review**. Only one request per contact can be pending.
+3. A different person signed in as owner opens **Review export** or **Review erasure**. Independently confirm identity, authority, holds and scope. Reject disputed or changed requests. A preview expires after ten minutes. Refresh and preview again after another decision. If the underlying records changed, reject and have the administrator resubmit.
+4. Approve an export to download a single JSON file. Inspect it before securely delivering it to the verified requester. The service does not email the file or save a reusable download URL. A failed or lost download requires checking the decision and, if completed, submitting a new request. For an erasure, pause affected sends and imports, then confirm permanent redaction. Refresh other open CRM screens.
+5. Review **Past decisions** and the `privacy` security audit events. Record outstanding manual work in the external case file. A completed CRM action covers only the scope below.
+
+### Data map and exceptions
+
+| Records                                                                                                      | Export and erasure handling                                                                                                                                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Contact profile, opt-ins and portal access                                                                   | Export contact details, creation date and preferences. Erasure replaces names and addresses, clears contact details and authentication data, disables opt-ins and portal access, and revokes sessions and magic links.                                    |
+| Linked registration and campaign recipient                                                                   | Export only creation dates and statuses. Redact registration details and credentials, recipient addresses and tracking data. Skip pending recipients. Already dispatched messages and independent suppression records require separate handling.          |
+| Customer, other contacts, leads, projects, invoices, tax and payment history                                 | Excluded from the export. All customer invoices are protected by the financial retention rule. Only staff see invoice references in the preview. Preserve accounting evidence and review any personal fields separately, especially individual customers. |
+| Tickets, correspondence, free text, custom fields, documents, files, processor copies and downloaded exports | Separate review for personal information and third-party content. Use the applicable retention and redaction process for each system.                                                                                                                     |
+| Logs, audits and decision history                                                                            | Existing log policies and signed audit retention remain separate. The workspace retains contact IDs, actor IDs, verification method, times and outcomes for review and restore. Limit access and review the need to keep this evidence.                   |
+
+### Recovery and rollback
+
+Existing archives can contain earlier personal data. Restrict access, track copies and expire them under the approved archive policy. The application does not rewrite old archives. Same-workspace PostgreSQL portable restores retain current decisions and holds, cancel pending requests and reapply completed erasures inside the restore transaction. An archive restored into a fresh installation only contains decisions known at backup time. A raw database restore bypasses application replay.
+
+Keep a separate protected register of completed erasures, outstanding holds and archive dates. Before fresh-install, cross-workspace or raw database recovery, isolate the restored system, keep sends and external access disabled, reconcile the register, reapply missing restrictions and confirm redactions before reopening. Review imported and provider data again after recovery.
+
+To suspend the workflow, clear the periods, reject pending requests and stop submitting new ones. Preserve the decision register before rolling back application code. Older builds cannot enforce replay. Approved erasure is irreversible through the UI. No migration or worker drain is needed for this feature.
+
 ## Staff sign-in policy and recovery
 
 Workspace owners manage this under **Settings → 2FA & Sessions → Workspace sign-in policy** at `/settings/security`. Both controls start off. Choose roles for authenticator enforcement, a network allowlist for all staff, or both. This covers password and Google staff sign-in and current interactive sessions. API keys, MCP, client portal sessions and public links use separate credentials and access rules.

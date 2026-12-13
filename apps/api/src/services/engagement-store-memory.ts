@@ -80,6 +80,19 @@ export class MemoryEngagementStore implements EngagementStore {
   private commentsList: Array<EngagementCommentDto & { workspaceId: string; documentType: 'proposal' | 'contract'; documentId: string }> = [];
   private portalSessionsList: StoredPortalSession[] = [];
   private portalMagicLinksList: StoredPortalMagicLink[] = [];
+
+  privacyAccess(ws: string, id: string) {
+    const matches = (r: { workspaceId: string; contactId: string }) => r.workspaceId === ws && r.contactId === id;
+    return {
+      sessions: this.portalSessionsList.filter(matches).length,
+      magicLinks: this.portalMagicLinksList.filter(matches).length,
+      revoke: () => {
+        this.portalSessionsList = this.portalSessionsList.filter(s => !matches(s));
+        this.portalMagicLinksList = this.portalMagicLinksList.filter(s => !matches(s));
+      },
+    };
+  }
+
   private discussionsList: Array<ProjectDiscussionDto & { workspaceId: string }> = [];
   private ticketsList: Array<PortalTicketDto & { workspaceId: string }> = [];
   private ticketSeq = 1000;

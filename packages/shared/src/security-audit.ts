@@ -29,6 +29,7 @@ export const auditResources = [
   'audit',
   'record_access',
   'sign_in_policy',
+  'privacy',
   'factor_recovery',
   'authenticator',
   'ledger',

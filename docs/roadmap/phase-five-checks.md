@@ -267,3 +267,30 @@ Run `pnpm --filter @crm-studio/api exec vitest run src/sign-in.test.ts`. The Pos
 - Chromium used separate synthetic owner and staff sessions. Checked the mobile settings panel in dark mode, the compiled recovery rehearsal command, immediate enforcement, deferring and returning during grace, keyboard enrollment, QR and manual setup, permitted customer access, member reset and rejection of the previous session.
 
 Live Google credentials, production proxies and external deployments were outside the local checks.
+
+## SEC04 · Deferred
+
+The Keycloak OIDC pilot is preserved separately against `aa8fcf0`. SEC04 was deferred by request before the SAML pass. Resume from the saved pilot, reconcile shared settings and roadmap files with later changes, then run both providers' checks. SEC05 has no dependency on this pilot.
+
+## SEC05 · Contact privacy and retention
+
+Started from SEC03 commit `aa8fcf0` with Node 24 and pnpm 10. The initial regression received HTTP 404 for the privacy endpoint. The [operations guide](../OPERATIONS.md#contact-privacy-and-retention) maps data, exceptions, identity confirmation, retention, manual follow-up, rollback and recovery.
+
+### SEC05.1 · Retention
+
+Owners preview and approve separate contact and linked registration age thresholds. The default is off. Due contacts appear in the workspace queue. Held contacts are excluded. The existing log overview includes owner-only counts and links to the review workflow. Automated log pruning does not remove contact data. No duration was assumed for a particular jurisdiction.
+
+### SEC05.2 · Reviewed requests
+
+GET `/api/v1/privacy` returns the workspace directory and decisions. POST accepts the strict shared `privacyAction` contract. The surface requires an administrator or owner staff session with customer read and write, invoice read and security management access. Record restrictions still apply. No key, MCP or portal access is granted.
+
+- Administrators use `preview` and `submit` with the verified identity method. A separate owner uses `review` and `approve` or `reject`. Owner actions also include `hold`, `forecast` and `policy`. Signed previews are bound to actor, workspace, revision and impact. The server rechecks the data on approval. The JSON export bypasses idempotency storage.
+- Decisions are stored in workspace settings. The PostgreSQL transaction serializes decisions and applies redaction and portal revocation with the decision. Memory mode uses a synchronous workspace update. Archive recovery preserves same-workspace decisions, cancels pending reviews and reapplies completed erasures. No new tables, scheduled jobs or migration steps are required.
+
+### SEC05.3 · Verification
+
+Run `pnpm --filter @crm-studio/api exec vitest run src/privacy.test.ts`. For the database case, set `PRIVACY_TEST_DATABASE_URL` to a migrated **empty disposable PostgreSQL database**. The test performs an actual restore of synthetic records.
+
+- Memory and PostgreSQL 16 passed denied staff and API key checks, identity confirmation, dry run, age previews, stale and expired tickets, hold and release, pending cancellation, independent review, duplicate approvals and redacted audit checks. The export omitted a sibling contact, shared customer data, invoice notes and credentials. Pending campaign redaction was exercised in memory.
+- Two migration runs left 49 applied migrations. PostgreSQL verified portal session and magic link revocation. Restoring a passphrase-protected archive created before erasure preserved the sibling, protected invoice, subsequent hold and review periods. It reapplied contact and registration redaction.
+- Chromium used separate owner and administrator sessions, keyboard controls, dark mode and a 390-pixel viewport. Checked policy preview and save, holds, JSON download isolation, approval, erasure, protected records and Logs & Retention. No production data or provider records were changed.

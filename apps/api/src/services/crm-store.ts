@@ -2641,6 +2641,11 @@ export class MemoryCrmStore implements CrmStore {
   private groups: Array<CustomerGroupDto & { workspaceId: string }> = [];
   private custs: Array<CustomerDto & { workspaceId: string }> = [];
   private contactsList: Array<ContactDto & { workspaceId: string; portalPasswordHash: string | null }> = [];
+
+  privacyContacts(ws: string, id?: string) {
+    return this.contactsList.filter(c => c.workspaceId === ws && (!id || c.id === id));
+  }
+
   private vaultList: Array<CustomerVaultItemDto & { workspaceId: string; secretEnc: string }> = [];
   private customFields: Array<CustomFieldDefinitionDto & { workspaceId: string }> = [];
   private pipelines: Array<SalesPipeline & { workspaceId: string }> = [];

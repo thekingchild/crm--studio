@@ -1,3 +1,5 @@
+import { forecastPrivacy } from '../services/privacy-service.js';
+import type { PrivacyStore } from '../services/privacy-store.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import { LOG_RETENTION_CATEGORIES, runLogPruneSchema, updateLogRetentionPolicySchema, type LogRetentionCategory } from '@crm-studio/shared';
@@ -6,7 +8,7 @@ import type { AuthService } from '../services/auth-service.js';
 import type { LogRetentionService } from '../services/log-retention-service.js';
 import type { PlatformStore } from '../services/platform-store.js';
 
-export function createLogManagementRoutes(authService: AuthService, logService: LogRetentionService, platformStore?: PlatformStore) {
+export function createLogManagementRoutes(authService: AuthService, logService: LogRetentionService, platformStore?: PlatformStore, privacy?: PrivacyStore) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
 
@@ -32,6 +34,13 @@ export function createLogManagementRoutes(authService: AuthService, logService: 
   router.get('/logs/overview', requirePermission('workspace:manage'), async c => {
     const { workspace } = c.get('auth');
     const overview = await logService.getOverview(workspace.id);
+    if (privacy && c.get('actorType') === 'user' && c.get('auth').user.role.key === 'owner') {
+      const summary = await privacy.run(workspace.id, undefined, (state, rows) => {
+        const { contacts, registrations, held, due } = forecastPrivacy(state, rows, state.periods);
+        return { body: { contacts, registrations, held, due: due.length } };
+      });
+      return c.json({ overview, privacy: summary.body });
+    }
     return c.json({ overview });
   });
 

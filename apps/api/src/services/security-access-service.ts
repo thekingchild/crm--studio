@@ -141,6 +141,10 @@ export class SecurityAccessError extends Error {
 export class SecurityAccessService {
   private readonly memoryRegistrations: ClientRegistrationRow[] = [];
 
+  privacyRegistrations(ws: string, id?: string) {
+    return this.memoryRegistrations.filter(r => r.workspaceId === ws && r.contactId && (!id || r.contactId === id));
+  }
+
   constructor(
     private readonly db: DbClient | undefined,
     private readonly env: Env,

@@ -443,7 +443,9 @@ export class MemoryAuthStore implements AuthStore {
   async updateWorkspaceSettings(workspaceId: string, updater: (current: Record<string, unknown>) => Record<string, unknown>) {
     const ws = this.workspacesList.find(w => w.id === workspaceId);
     if (!ws) return null;
-    ws.settingsJson = updater((ws.settingsJson ?? {}) as Record<string, unknown>);
+    const next = updater(ws.settingsJson ?? {});
+    if (next === ws.settingsJson) return ws;
+    ws.settingsJson = next;
     ws.updatedAt = new Date();
     return ws;
   }

@@ -1,3 +1,4 @@
+import { readPrivacy, erasedIds, redactSubject, restorePrivacy } from './privacy-redaction.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import {
@@ -1447,6 +1448,7 @@ export class BackupService {
             await tx.delete(workspaces).where(eq(workspaces.id, targetId));
           }
 
+          const replay = new Set<string>();
           for (const descTable of BACKUP_TABLES) {
             const rawRows = archive.tables[descTable.name] ?? [];
             if (rawRows.length === 0) {
@@ -1455,7 +1457,12 @@ export class BackupService {
             }
             const rowsToInsert = rawRows.map(r => {
               const row = reviveDatesForDrizzleRow(reencryptRow(descTable.name, r));
-              if (descTable.name === 'workspaces') row.settingsJson = restoreBackupS3(row.settingsJson as Record<string, unknown>, destinationSettings);
+              if (descTable.name === 'workspaces') {
+                const settings = restoreBackupS3(row.settingsJson as Record<string, unknown>, destinationSettings);
+                const merged = restorePrivacy(settings, sourceId === targetId ? destinationSettings : undefined);
+                row.settingsJson = merged;
+                for (const id of erasedIds(readPrivacy(merged))) replay.add(id);
+              }
               if (descTable.name === 'recurring_invoices') row.lastGeneratedInvoiceId = null;
               return row;
             });
@@ -1484,6 +1491,9 @@ export class BackupService {
               })),
             );
           }
+          // Reapply completed erasures before any restored contact can be read.
+          for (const id of replay) await redactSubject(tx, sourceId, id);
+          if (replay.size) warnings.push('Completed contact erasures were reapplied. Review external archives and linked systems before reopening access.');
           restoreCommitMayHaveSucceeded = true;
         });
       } else {
@@ -1505,7 +1515,7 @@ export class BackupService {
           await this.authStore.updateWorkspaceSettings(targetWs.id, current => {
             const { leaseUntil } = this.extractStoredSettings(current);
             if (leaseUntil && Date.parse(leaseUntil) > Date.now()) throw new Error('Wait for the current backup to finish before restoring.');
-            return restoreBackupS3(wsData.settingsJson as Record<string, unknown>, current);
+            return restorePrivacy(restoreBackupS3(wsData.settingsJson as Record<string, unknown>, current), sourceId === targetWs?.id ? current : undefined);
           });
           resultWorkspaceId = targetWs.id;
           restoredCounts.workspaces = 1;

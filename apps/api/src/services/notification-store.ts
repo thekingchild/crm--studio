@@ -844,7 +844,7 @@ export class DrizzleNotificationStore implements NotificationStore {
     await this.db
       .update(workspaces)
       .set({
-        settingsJson: { ...existingSettings, notificationPolicy: next },
+        settingsJson: sql`${workspaces.settingsJson} || ${JSON.stringify({ notificationPolicy: next })}::jsonb`,
         updatedAt: new Date(),
       })
       .where(eq(workspaces.id, workspaceId));

@@ -243,6 +243,11 @@ export class MemoryCampaignStore implements CampaignStore {
   private templates: MemTemplateRow[] = [];
   private campaigns: MemCampaignRow[] = [];
   private recipients: MemRecipientRow[] = [];
+
+  privacyRecipients(ws: string, id: string) {
+    return this.recipients.filter(c => c.workspaceId === ws && c.contactId === id);
+  }
+
   private unsubscribes: MemUnsubRow[] = [];
 
   private toSenderDto(row: MemSenderRow, volumes?: { sentToday: number; sentLastHour: number }): CampaignSenderProfileDto {

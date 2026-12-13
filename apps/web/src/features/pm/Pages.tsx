@@ -70,6 +70,7 @@ const DeveloperSettingsSection = lazy(() => import('../platform/DeveloperSetting
 const CustomFieldsSettingsSection = lazy(() => import('../platform/CustomFieldsSettingsSection.js').then(m => ({ default: m.CustomFieldsSettingsSection })));
 const AutomationsSettingsSection = lazy(() => import('../platform/AutomationsSettingsSection.js').then(m => ({ default: m.AutomationsSettingsSection })));
 const DepartmentsSettingsPanel = lazy(() => import('../helpdesk/DepartmentsSettingsPanel.js').then(m => ({ default: m.DepartmentsSettingsPanel })));
+const PrivacySettings = lazy(() => import('../platform/PrivacySettings.js'));
 const LogRetentionSettingsSection = lazy(() => import('../platform/LogRetentionSettingsSection.js').then(m => ({ default: m.LogRetentionSettingsSection })));
 const CustomCodeSettingsSection = lazy(() => import('../platform/CustomCodeSettingsSection.js').then(m => ({ default: m.CustomCodeSettingsSection })));
 const PerfexMigrationSection = lazy(() => import('../platform/PerfexMigrationSection.js').then(m => ({ default: m.PerfexMigrationSection })));
@@ -914,6 +915,7 @@ export type SettingsSectionKey =
   | 'health'
   | 'backup'
   | 'logs'
+  | 'privacy'
   | 'data'
   | 'migration';
 
@@ -934,6 +936,7 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionKey>([
   'health',
   'backup',
   'logs',
+  'privacy',
   'data',
   'migration',
 ]);
@@ -958,6 +961,12 @@ export function SettingsPage({
   const { session, can, refresh } = useAuth();
   const { toast } = useToast();
   const mut = usePmMutations();
+  const canReviewPrivacy =
+    ['owner', 'admin'].includes(session?.user.role.key ?? '') &&
+    can('security:manage') &&
+    can('customers:read') &&
+    can('customers:write') &&
+    can('invoices:read');
   const resolvedInitial: SettingsSectionKey =
     initialSection && VALID_SETTINGS_SECTIONS.has(initialSection as SettingsSectionKey) ? (initialSection as SettingsSectionKey) : 'workspace';
   const [sec, setSecState] = useState<SettingsSectionKey>(resolvedInitial);
@@ -1132,6 +1141,12 @@ export function SettingsPage({
         <button type="button" className={`sitem ${sec === 'backup' ? 'on' : ''}`} onClick={() => setSec('backup')}>
           <DatabaseBackup size={15} /> Backup &amp; Restore
         </button>
+        {canReviewPrivacy && (
+          <button type="button" className={`sitem ${sec === 'privacy' ? 'on' : ''}`} onClick={() => setSec('privacy')}>
+            <ShieldCheck size={15} />
+            Privacy requests
+          </button>
+        )}
         <button type="button" className={`sitem ${sec === 'logs' ? 'on' : ''}`} onClick={() => setSec('logs')}>
           <HardDrive size={15} /> Logs &amp; Retention
         </button>
@@ -1394,6 +1409,7 @@ export function SettingsPage({
             {sec === 'health' && (can('workspace:manage') ? <SystemHealthSection /> : <p>Workspace management permission required.</p>)}
             {sec === 'backup' && <BackupRestoreSection />}
 
+            {sec === 'privacy' && (canReviewPrivacy ? <PrivacySettings /> : <p role="alert">Privacy requests require owner or administrator access.</p>)}
             {sec === 'logs' && <LogRetentionSettingsSection />}
 
             {sec === 'data' && <DataTransferSection />}

@@ -289,7 +289,7 @@ export class DrizzleLogRetentionService implements LogRetentionService {
     await this.db
       .update(workspaces)
       .set({
-        settingsJson: { ...existingSettings, logRetention: next },
+        settingsJson: sql`${workspaces.settingsJson} || ${JSON.stringify({ logRetention: next })}::jsonb`,
         updatedAt: new Date(),
       })
       .where(eq(workspaces.id, workspaceId));

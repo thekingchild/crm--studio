@@ -1,3 +1,5 @@
+import { privacyRoutes } from './routes/privacy.js';
+import { DrizzlePrivacyStore, MemoryPrivacyStore } from './services/privacy-store.js';
 import { staffConnection } from './services/sign-in.js';
 import { signInRoutes } from './routes/sign-in.js';
 import { DrizzleExecutionStore, MemoryExecutionStore, WorkflowExecutions } from './services/workflow-executions.js';
@@ -627,6 +629,15 @@ export function createApp(deps: AppDependencies) {
     deps.securityAudit ??
     new SecurityAudit(deps.db ? new DrizzleAuditStore(deps.db) : new MemoryAuditStore(), deps.env.AUDIT_SIGNING_KEY ?? deps.env.ENCRYPTION_KEY);
   app.use('/api/v1/*', captureAudit(securityAudit));
+  const privacyStore = deps.db
+    ? new DrizzlePrivacyStore(deps.db)
+    : crmStore instanceof MemoryCrmStore &&
+        billingStore instanceof MemoryBillingStore &&
+        campaignStore instanceof MemoryCampaignStore &&
+        engagementStore instanceof MemoryEngagementStore
+      ? new MemoryPrivacyStore(authStore, crmStore, billingStore, campaignStore, engagementStore, securityService)
+      : undefined;
+  app.route('/api/v1/privacy', privacyRoutes(authService, privacyStore, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/security-audit', securityAuditRoutes(authService, securityAudit));
   app.use('/api/v1/*', createRealtimeBroadcastMiddleware(authService, realtimeBus));
 
@@ -730,7 +741,7 @@ export function createApp(deps: AppDependencies) {
     );
   });
   app.route('/api/v1', createBackupRoutes(authService, backupService, platformStore));
-  app.route('/api/v1', createLogManagementRoutes(authService, logRetentionService, platformStore));
+  app.route('/api/v1', createLogManagementRoutes(authService, logRetentionService, platformStore, privacyStore));
   app.route('/api/v1', createSecurityAdminRoutes(authService, securityService, deps.env));
   app.route('/api/v1', createMemberRoutes(authService, notificationService, deps.env));
   app.route('/api/v1', createPmRoutes(authService, pmStore, webhookDispatcher));
