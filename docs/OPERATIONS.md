@@ -653,3 +653,25 @@ Each new processing attempt uses one of the shared 100 daily reviews. Identical 
 The server checks the original file digest and normalized vendor and reference. Without a reference it also checks vendor, date, currency and total. If a retry reports an existing expense or an attachment upload fails after saving, inspect **Expenses** before trying again. A duplicate warning requires manual investigation. Choose **Close** to discard an unsaved review. Disable document extraction to invalidate open reviews. Saved drafts and attachments follow existing expense permissions and backup rules.
 
 Use `PUT /api/v1/assistant` with `{"enabled":true,"documentExtraction":true}` to opt in. Under `/api/v1/assistant/documents`, GET reports availability, POST raw file bytes to `/extract` for proposals and POST the corrected fields, net lines, tax, signed review token and explicit confirmation to `/confirm`. See OpenAPI for the strict draft schema. Tokens expire after ten minutes and are scoped to the reviewer, workspace and settings revision.
+
+## Collections assistant
+
+Enable the workspace assistant under **Settings → Workspace → Workspace assistant**. The owner can turn on **Allow report questions** and **Allow overdue invoice review** independently. Open **Reports → Collections assistant** as a staff member with `reports:read`, `invoices:read` and `payments:read`. API keys and CRM-only roles cannot use this tab.
+
+Both tools run locally, even with a connected model. Neither sends questions, customer names or balances to a provider. Each valid question preview and each overdue list uses one of the 100 daily workspace reviews. Asking for clarification, running the reviewed report and dismissing a suggestion use no further reviews. The allowance resets at midnight UTC.
+
+### Ask about collections
+
+1. Choose an example or enter a question such as “How much did we bill and collect in NGN by customer in March 2024?” Use a calendar month and year, a year, an ISO range such as “2024-03-01 to 2024-03-31” or “last 30 complete dates”. A phrase such as `for "Acme"` matches part of the customer name. Check for multiple matches. A missing currency keeps separate totals for each currency.
+2. Choose **Preview definition**. Check the issue dates, customer filter, grouping, currency, measures and comparison. The source is the custom collections report. It measures receipts through day 30 after invoice issue. Recent issue dates without that much follow-up are excluded from both comparison periods. “Open at day 30” can differ from the balance today. Use **AR Aging** for a dated receivables view.
+3. Choose **Run reviewed report**. Open any available figure to inspect its source ledger and follow invoice or payment links. The assistant cannot save, share, schedule or export a report. Use **Custom reports** for the ordinary controls and their existing permissions.
+
+Questions use a limited English and French vocabulary. Unsupported wording or an ambiguous date, currency or grouping requires clarification. Edits clear the preview. Previews expire after ten minutes, on a UTC date change or after assistant settings change. If interrupted, reopen the tab and preview the question again. No question history is saved.
+
+### Review overdue invoices
+
+Choose **Review overdue invoices**. The list shows the five oldest eligible open invoices with positive balances, using the workspace calendar day. An invoice must be at least seven days overdue. A reminder or net successful payment within the past seven days pauses its suggestion. High confidence means at least 30 days overdue. Medium confidence means 7–29 days. These labels reflect age, not a prediction of payment. Amounts retain the invoice currency and never determine order.
+
+Check each linked invoice for disputes, arrangements or recent activity before deciding what to do. **Dismiss** hides a row from the current list. Restore dismissed rows or run a fresh review to see current eligibility. Reviewing never sends a reminder, modifies a balance, assigns leads or merges records. A built-in check disables suggestions when the rules fail the [synthetic comparison](roadmap/phase-six-checks.md#ai06--overdue-invoice-review). Owners can turn either tool off immediately. Disabling the whole assistant clears both opt-ins. The ordinary reports and invoice pages remain available.
+
+The staff API exposes availability at `GET /api/v1/assistant/collections`. Under that path, POST a question to `/preview`, then the returned query and token with `confirmed` set to true to `/run`. POST an empty JSON object to `/priorities` for a fresh review. See OpenAPI for request schemas.

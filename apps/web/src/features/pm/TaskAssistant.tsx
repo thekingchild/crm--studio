@@ -23,6 +23,8 @@ export function AssistantSettings() {
     mutationFn: (settings: {
       enabled: boolean;
       documentExtraction?: boolean;
+      reportQuestions?: boolean;
+      overdueReview?: boolean;
       customerSummaries?: boolean;
       communication?: { kind: CommunicationKind; enabled: boolean };
     }) => apiFetch<AssistantStatus>(path, { method: 'PUT', body: JSON.stringify(settings) }),
@@ -59,6 +61,19 @@ export function AssistantSettings() {
           />
           {status.enabled && (
             <>
+              <strong>{t('Collections assistant')}</strong>
+              <p>{t('Process questions and overdue reviews locally. Each preview or shortlist uses one review. No reports are shared or reminders sent.')}</p>
+              {(['reportQuestions', 'overdueReview'] as const).map(option => (
+                <label key={option}>
+                  <input
+                    type="checkbox"
+                    disabled={change.isPending || query.isFetching}
+                    checked={status[option] ?? false}
+                    onChange={e => change.mutate({ enabled: true, [option]: e.target.checked })}
+                  />{' '}
+                  {t(option === 'reportQuestions' ? 'Allow report questions' : 'Allow overdue invoice review')}
+                </label>
+              ))}
               <strong>{t('Invoices and receipts')}</strong>
               <p>{t('Read PDF and image files on this server. Each job uses one review. Staff must check the details before saving a draft.')}</p>
               <label>

@@ -1,3 +1,4 @@
+import { collectionsAssistantFr } from './collections-assistant-fr.js';
 import { documentAssistantFr } from './document-assistant-fr.js';
 import { communicationAssistantFr } from './communication-assistant-fr.js';
 import { assistantProviderFr } from './assistant-provider-fr.js';
@@ -11,6 +12,7 @@ import { dashboardFollowUpsFr } from './dashboard-followups-fr.js';
 import { dashboardChartsFr } from './dashboard-charts-fr.js';
 
 export const french: Readonly<Record<string, string>> = {
+  ...collectionsAssistantFr,
   ...dashboardGoalsFr,
   ...customerAssistantFr,
   ...assistantProviderFr,

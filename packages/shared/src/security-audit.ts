@@ -34,6 +34,8 @@ export const auditResources = [
   'assistant',
   'assistant_provider',
   'customer_summaries',
+  'report_questions',
+  'overdue_review',
   'document_extraction',
   'reply_suggestions',
   'proposal_drafts',

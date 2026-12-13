@@ -5,12 +5,16 @@ export const assistantSettingsSchema = z
   .strictObject({
     enabled: z.boolean(),
     customerSummaries: z.boolean().optional(),
+    reportQuestions: z.boolean().optional(),
+    overdueReview: z.boolean().optional(),
     documentExtraction: z.boolean().optional(),
     communication: z.strictObject({ kind: z.enum(communicationKinds), enabled: z.boolean() }).optional(),
   })
   .refine(
     input =>
-      [input.communication, input.customerSummaries, input.documentExtraction].filter(option => option !== undefined).length <= 1 &&
+      [input.reportQuestions, input.overdueReview, input.communication, input.customerSummaries, input.documentExtraction].filter(
+        option => option !== undefined,
+      ).length <= 1 &&
       (!input.communication || input.enabled),
   );
 export const assistantReviewSchema = z.strictObject({ taskId: z.uuid() });
@@ -51,6 +55,8 @@ export type AssistantStatus = {
   connection?: AssistantEndpoint & { hasKey: boolean };
   enabled: boolean;
   customerSummaries?: boolean;
+  reportQuestions?: boolean;
+  overdueReview?: boolean;
   documentExtraction?: boolean;
   communications?: CommunicationKind[];
   used?: number;

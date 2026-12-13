@@ -1,6 +1,9 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  reportQuestionSchema,
+  runQuestionSchema,
+  overdueReviewSchema,
   communicationSelectionSchema,
   documentConfirmationSchema,
   communicationCheckSchema,
@@ -41,6 +44,23 @@ import {
 import type { Env } from '../config/env.js';
 
 export function buildOpenApiSpec(appUrl: string) {
+  const collectionsOperation = (summary: string, schema?: z.ZodType) => ({
+    summary,
+    tags: ['Reports'],
+    security: [{ sessionCookie: [] }],
+    description:
+      'Requires staff report, invoice and payment read access. Preview and priority requests each reserve a workspace review. Run requires the exact signed preview within ten minutes. No sharing, delivery or export actions.',
+    ...(schema ? { requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(schema, { io: 'input' }) } } } } : {}),
+    responses: {
+      '200': { description: summary },
+      '400': { description: 'Invalid request' },
+      '403': { description: 'Disabled or denied' },
+      '409': { description: 'Preview changed or expired' },
+      '422': { description: 'Clarify question or narrow scope' },
+      '429': { description: 'Review limit reached' },
+      '503': { description: 'Review unavailable' },
+    },
+  });
   const customerAssistantOperation = (summary: string, schema?: z.ZodType) => ({
     tags: ['CRM'],
     summary,
@@ -422,6 +442,12 @@ export function buildOpenApiSpec(appUrl: string) {
           },
         },
       },
+      '/api/v1/assistant/collections': { get: collectionsOperation('Check collections assistant availability') },
+      '/api/v1/assistant/collections/preview': {
+        post: collectionsOperation('Interpret a collections question without reading financial records', reportQuestionSchema),
+      },
+      '/api/v1/assistant/collections/run': { post: collectionsOperation('Run a confirmed custom collections report', runQuestionSchema) },
+      '/api/v1/assistant/collections/priorities': { post: collectionsOperation('Review up to five overdue invoices', overdueReviewSchema) },
       '/api/v1/assistant/documents': {
         get: {
           tags: ['CRM'],

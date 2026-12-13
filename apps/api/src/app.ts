@@ -1,3 +1,4 @@
+import { collectionsAssistantRoutes } from './routes/collections-assistant.js';
 import { documentAssistantRoutes } from './routes/document-assistant.js';
 import { communicationAssistantRoutes } from './routes/communication-assistant.js';
 import { AssistantConnector } from './services/assistant-provider.js';
@@ -693,6 +694,7 @@ export function createApp(deps: AppDependencies) {
     helpdesk: helpdeskStore,
     sales,
   };
+  app.route('/api/v1/assistant/collections', collectionsAssistantRoutes(authService, reportService, billingStore, paymentService, deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/assistant/documents', documentAssistantRoutes(authService, crmStore, deps.env.ENCRYPTION_KEY, deps.documentReader));
   const connector = new AssistantConnector(deps.env.ENCRYPTION_KEY, deps.assistantRequest);
   app.route(

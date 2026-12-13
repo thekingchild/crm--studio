@@ -413,3 +413,41 @@ The [review panel](../../apps/web/src/features/crm/DocumentReview.tsx) populates
 - Run `CHROME_CHANNEL=chrome node apps/api/qa/document-assistant.mjs` after building with the existing QA dependencies. The [browser test](../../apps/api/qa/document-assistant.mjs) generates its own two-page PDF and uses a local, in-memory workspace.
 - Chrome verified owner opt-in, unreadable file handling, extraction across two pages and confirmation reset after a net amount edit. A confirmed save created a draft and a repeated upload triggered a duplicate warning. The ambiguous date review fit a 360-pixel viewport. These checks used synthetic documents and local tools. No hosted model or production deployment was involved.
 - Workspace type checking, tests, lint, formatting, production build and all six planner checks passed. The OCR check used temporary English recognition tools on Linux. The updated API container image was not built.
+
+## AI05 · Collections questions
+
+The planner selected AI05 and AI06 on December 13, 2026 at `36a120d` on `main`. AI01 and REP02 had passed. The first [integration test](../../apps/api/src/collections-assistant.test.ts) returned 404 before the API route existed. See the [operations guide](../OPERATIONS.md#collections-assistant) for setup, examples and disabling either tool.
+
+### AI05.1 · Definition and report
+
+The [question parser](../../apps/api/src/services/report-question.ts) translates a small English and French vocabulary into the strict REP02 definition. It rejects unknown terms and competing date ranges, groups and currencies. The [staff route](../../apps/api/src/routes/collections-assistant.ts) calculates the comparable issue window before accessing any invoice. It signs the exact definition for one reviewer, workspace, settings revision and UTC day for up to ten minutes. A confirmed run calls the same `previewCustomReport` service as the manual report. The [review screen](../../apps/web/src/features/reports/CollectionsAssistant.tsx) uses the existing results table and source ledger. No query language, provider prompt, saved definition, export, delivery or sharing operation is accepted.
+
+### AI05.2 · Verification
+
+- Run `pnpm --filter @crm-studio/api exec vitest run src/collections-assistant.test.ts src/services/overdue-review.test.ts`. Set `COLLECTIONS_ASSISTANT_TEST_DATABASE_URL` only for an empty migrated disposable PostgreSQL database. All seven checks passed with PostgreSQL 16 enabled.
+- The manual and assisted reports returned the same amounts on a March 2024 invoice, 12,500 NGN minor units billed and 3,500 collected. Tests confirm no report ran before confirmation. Invalid dates, unsupported measures, modified filters, extra fields, a different reviewer, missing read permissions and API keys were rejected. Turning the feature off during execution withheld the result. The original report remained available.
+
+## AI06 · Overdue invoice review
+
+The first use case is overdue collections. The [ranking function](../../apps/api/src/services/overdue-review.ts) uses the existing invoice and payment stores with read access only. It excludes closed, zero-balance and recent invoices. Recent reminders and net successful payments defer review for seven days. The oldest eligible invoices come first. Amounts are shown in their original currencies. Confidence is a rule based on elapsed days. Dismissal only changes the current screen.
+
+### AI06.1 · Baseline and evaluation
+
+The [regression set](../../apps/api/src/services/overdue-review.test.ts) checks a synthetic queue of eight overdue invoices as of March 31, 2026. With five available slots, the expected choices were invoices 63, 38, 27, 14 and 7 days late. The two oldest already had a reminder yesterday or a payment six days ago. The newest was only six days late. The 27-day invoice reached the seven-day reminder boundary. These labels are engineering examples. They have not been evaluated on live customer outcomes.
+
+| Five review slots                     | Useful | Missed | Incorrect | External calls |
+| ------------------------------------- | -----: | -----: | --------: | -------------: |
+| Oldest first                          |      3 |      2 |         2 |              0 |
+| Oldest eligible after activity checks |      5 |      0 |         0 |              0 |
+
+The API enables the shortlist only if it improves useful selections without increasing misses, incorrect flags or external calls. Both approaches run locally. Each requested shortlist uses one workspace review. Tests exercise each failure threshold, workspace time zones, settled and failed payments, positive balances, status exclusions and the five-item limit.
+
+### AI06.2 · Side effects and recovery
+
+The same PostgreSQL test checked the invoice list before and after the review. A direct database query confirmed the remaining 9,000 minor units and zero reminders. The route accepts only an empty object for priorities and receives no lead, merge, contact or payment mutation methods. It cannot assign ownership or initiate collections. No database migration is required.
+
+### AI05 and AI06 exit checks
+
+Run `CHROME_CHANNEL=chrome node apps/api/qa/collections-assistant.mjs` after building. The [Chrome check](../../apps/api/qa/collections-assistant.mjs) uses synthetic data and an in-memory workspace. It verifies both owner controls, an unclear period, invalidation after editing, the confirmed report and a linked ledger with 3,500 minor units. Dismissing and restoring the invoice leaves its balance untouched. Reloading removes the question and list. The French dark layout fits a 360-pixel screen. Disabling the assistant leaves the manual report accessible.
+
+The ordinary workflow requires selecting filters and measures in Custom reports, then reading the ledger. AI05 prepares the filters and uses that same ledger after review. AI06 narrows the initial overdue list while the ordinary invoice list remains the place to check every balance and make decisions. Neither feature uses a remote provider. Workspace type checking, tests, lint, formatting and production build passed. No live records, physical mobile device or production deployment were used.

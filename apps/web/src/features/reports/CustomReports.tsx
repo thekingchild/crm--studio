@@ -1,3 +1,4 @@
+import { useLocale } from '../../components/Localization.js';
 import { ReportDeliveryPanel } from './ReportDeliveryPanel.js';
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -111,7 +112,6 @@ function ReportEditor({
   const [query, setQuery] = useState<CustomReportQuery>(() => saved?.query ?? initialQuery());
   const [teamId, setTeamId] = useState(saved?.teamId ?? '');
   const [name, setName] = useState(saved?.name ?? '');
-  const [ledger, setLedger] = useState<ReportLedgerSelection | null>(null);
   const [confirm, setConfirm] = useState(false);
   const readOnly = saved && !saved.owned;
   const [dirty, setDirty] = useState(false);
@@ -132,7 +132,6 @@ function ReportEditor({
     setQuery({ ...query, ...patch });
     setDirty(true);
     setReady(false);
-    setLedger(null);
   };
   const write = useMutation({
     mutationFn: async (remove: boolean) => {
@@ -325,73 +324,91 @@ function ReportEditor({
               ))}
             </div>
           </div>
-          {report.comparableDays < report.requestedDays && (
-            <p role="status" style={{ paddingInline: 16 }}>
-              Incomplete period · {report.comparableDays} of {report.requestedDays} issue dates have 30 complete days of follow-up.
-            </p>
-          )}
-          {!report.rows.length ? (
-            <p style={{ paddingInline: 16 }}>No matching invoices. Try earlier dates or fewer filters.</p>
-          ) : (
-            <div style={{ overflowX: 'auto' }}>
-              <table className="perm-t" aria-label="Custom report preview">
-                <thead>
-                  <tr>
-                    <th>Issue dates</th>
-                    {query.groupBy !== 'currency' && <th>{query.groupBy === 'month' ? 'Issue month' : 'Customer'}</th>}
-                    <th>Currency</th>
-                    {query.measures.map(m => (
-                      <th key={m}>{collectionMeasures[m].label}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.rows.map(row => {
-                    const range = report[row.period]!;
-                    return (
-                      <tr key={row.group}>
-                        <td>
-                          {row.period === 'current' ? 'Selected' : 'Previous'}
-                          <div className="muted">
-                            {range.from} to {range.to}
-                          </div>
-                        </td>
-                        {query.groupBy !== 'currency' && <td>{row.label}</td>}
-                        <td>{row.currency}</td>
-                        {query.measures.map((m, i) => {
-                          const value = displayMeasure(m, row.values[i]!, row.currency);
-                          const label = collectionMeasures[m].label + ' · ' + row.label + ' · ' + row.currency + ' · ' + range.from;
-                          return (
-                            <td key={m}>
-                              {row.values[i] === null ? (
-                                value
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="report-source-link"
-                                  aria-label={'View source records for ' + label}
-                                  onClick={() => setLedger({ metric: m, group: row.group, label })}
-                                >
-                                  {value}
-                                </button>
-                              )}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-          <div className="muted" style={{ padding: 16 }}>
-            Average days includes invoices fully paid by day 30. N/A means none qualified. Select Excluded to review credits, withholding and unreconciled
-            receipts.
-          </div>
-          {ledger && <ReportLedgerModal report="custom" filters={filters} selection={ledger} onClose={() => setLedger(null)} canReadInvoices />}
+          <CollectionResults report={report} query={query} filters={filters} />
         </>
       )}
+    </>
+  );
+}
+
+export function CollectionResults({ report, query, filters }: { report: CustomReportPreview; query: CustomReportQuery; filters: string }) {
+  const { t, money } = useLocale();
+  const [ledger, setLedger] = useState<ReportLedgerSelection | null>(null);
+  return (
+    <>
+      {report.comparableDays < report.requestedDays && (
+        <p role="status" style={{ paddingInline: 16 }}>
+          {t('Incomplete period · {count} of {total} issue dates have 30 complete days of follow-up.', {
+            count: report.comparableDays,
+            total: report.requestedDays,
+          })}
+        </p>
+      )}
+      {!report.rows.length ? (
+        <p style={{ paddingInline: 16 }}>{t('No matching invoices. Try earlier dates or fewer filters.')}</p>
+      ) : (
+        <div style={{ overflowX: 'auto' }}>
+          <table className="perm-t" aria-label={t('Custom report preview')}>
+            <thead>
+              <tr>
+                <th>{t('Issue dates')}</th>
+                {query.groupBy !== 'currency' && <th>{t(query.groupBy === 'month' ? 'Issue month' : 'Customer')}</th>}
+                <th>{t('Currency')}</th>
+                {query.measures.map(m => (
+                  <th key={m}>{t(collectionMeasures[m].label)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {report.rows.map(row => {
+                const range = report[row.period]!;
+                return (
+                  <tr key={row.group}>
+                    <td>
+                      {t(row.period === 'current' ? 'Selected' : 'Previous')}
+                      <div className="muted">
+                        {range.from} to {range.to}
+                      </div>
+                    </td>
+                    {query.groupBy !== 'currency' && <td>{row.label}</td>}
+                    <td>{row.currency}</td>
+                    {query.measures.map((m, i) => {
+                      const value =
+                        row.values[i] != null && collectionMeasures[m].unit === 'money'
+                          ? money(row.values[i]!, row.currency)
+                          : displayMeasure(m, row.values[i]!, row.currency);
+                      const label = t(collectionMeasures[m].label) + ' · ' + row.label + ' · ' + row.currency + ' · ' + range.from;
+                      return (
+                        <td key={m}>
+                          {row.values[i] === null ? (
+                            value
+                          ) : (
+                            <button
+                              type="button"
+                              className="report-source-link"
+                              aria-label={t('View source records for {label}', { label })}
+                              onClick={() => setLedger({ metric: m, group: row.group, label })}
+                            >
+                              {value}
+                            </button>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {report.rows.length > 0 && (query.measures.includes('average_days') || query.measures.includes('excluded')) && (
+        <div className="muted" style={{ padding: 16 }}>
+          {query.measures.includes('average_days') && t('Average days includes invoices fully paid by day 30. N/A means none qualified.')}{' '}
+          {query.measures.includes('excluded') && t('Select Excluded to review credits, withholding and unreconciled receipts.')}
+        </div>
+      )}
+      {ledger && <ReportLedgerModal report="custom" filters={filters} selection={ledger} onClose={() => setLedger(null)} canReadInvoices />}
     </>
   );
 }

@@ -1,3 +1,6 @@
+import { CollectionsAssistant, collectionsAssistantPath } from './CollectionsAssistant.js';
+import { ListChecks } from 'lucide-react';
+import type { CollectionsOptions } from '@crm-studio/shared';
 import { SubscriptionRevenue } from './SubscriptionRevenue.js';
 import { useQuery } from '@tanstack/react-query';
 import { SlidersHorizontal, BarChart3, Clock, Download, Eye, FileDown, FolderKanban, Percent, Receipt, TrendingUp, Wallet } from 'lucide-react';
@@ -29,6 +32,7 @@ type ReportTab =
   | 'revenue-mrr'
   | 'ar-aging'
   | 'collections'
+  | 'assistant'
   | 'custom'
   | 'tax-summary'
   | 'income-expenses'
@@ -71,7 +75,21 @@ export function ReportsPage({ params = {} }: { params?: Record<string, string> }
   const [selectedTab, setTab] = useState<ReportTab>(
     initial === 'ar-aging' || initial === 'income-expenses' || initial === 'sales-pipeline' || initial === 'collections' ? initial : 'revenue-mrr',
   );
-  const tab = (selectedTab === 'collections' || selectedTab === 'custom') && !canCollect ? 'revenue-mrr' : selectedTab;
+  const options = useQuery({
+    queryKey: ['collections-assistant', session?.workspace.id, session?.user.id],
+    queryFn: ({ signal }) => apiFetch<CollectionsOptions>(collectionsAssistantPath, { signal }),
+    enabled: canCollect,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: 'always',
+  });
+  const assistant = canCollect && options.isSuccess && (options.data.reportQuestions || options.data.overdueReview) ? options.data : null;
+  const tab =
+    selectedTab === 'assistant' && !assistant
+      ? 'revenue-mrr'
+      : (selectedTab === 'collections' || selectedTab === 'custom') && !canCollect
+        ? 'revenue-mrr'
+        : selectedTab;
   const calendarDate = (raw: string | undefined, fallback: string) =>
     raw && /^\d{4}-\d{2}-\d{2}$/.test(raw) && Number.isFinite(Date.parse(raw)) && new Date(raw).toISOString().startsWith(raw) ? raw : fallback;
   const [from, setFrom] = useState(calendarDate(params.from, yearStart));
@@ -157,7 +175,7 @@ export function ReportsPage({ params = {} }: { params?: Record<string, string> }
           <h1>Reports &amp; Analytics</h1>
           <p>Open a report figure to see the records and amounts behind it.</p>
         </div>
-        {tab !== 'custom' && (
+        {tab !== 'custom' && tab !== 'assistant' && (
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             {tab === 'collections' && (
               <button
@@ -207,6 +225,7 @@ export function ReportsPage({ params = {} }: { params?: Record<string, string> }
             ['revenue-mrr', 'Revenue & MRR', BarChart3],
             ['ar-aging', 'AR Aging', Receipt],
             ['collections', 'Collections', Clock],
+            ['assistant', t('Collections assistant'), ListChecks],
             ['custom', 'Custom reports', SlidersHorizontal],
             ['tax-summary', 'Tax Summary', Percent],
             ['income-expenses', 'Income vs Expenses', Wallet],
@@ -215,7 +234,7 @@ export function ReportsPage({ params = {} }: { params?: Record<string, string> }
             ['sales-pipeline', 'Sales Pipeline', TrendingUp],
           ] as const
         )
-          .filter(([k]) => (k !== 'collections' && k !== 'custom') || canCollect)
+          .filter(([k]) => (k === 'assistant' ? !!assistant : (k !== 'collections' && k !== 'custom') || canCollect))
           .map(([k, label, Icon]) => (
             <button key={k} type="button" className={`tab ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>
               <Icon size={14} /> {label}
@@ -223,6 +242,9 @@ export function ReportsPage({ params = {} }: { params?: Record<string, string> }
           ))}
       </div>
 
+      {tab === 'assistant' && assistant && (
+        <CollectionsAssistant key={[session?.workspace.id, session?.user.id, assistant.revision].join('/')} options={assistant} />
+      )}
       {tab === 'custom' && <CustomReports key={session?.user.id} />}
       {tab === 'collections' &&
         (!validRange ? (
@@ -917,7 +939,7 @@ export function ReportsPage({ params = {} }: { params?: Record<string, string> }
         </div>
       )}
 
-      {selectedTab === tab && ledgerSelection && (
+      {tab !== 'assistant' && selectedTab === tab && ledgerSelection && (
         <ReportLedgerModal
           report={tab}
           filters={qs}
