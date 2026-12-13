@@ -1,14 +1,16 @@
 import {
-  normalizeClientPortalPreferences,
+  contactPortalPreferences,
+  assignedPortalPermissions,
+  portalAccessPreview,
   normalizePortalPermissions,
   normalizeProjectPortalVisibility,
   type ClientPortalPreferencesDto,
   type ContractDto,
   type CreditNoteDto,
   type EstimateDto,
-  type InvoiceDto,
-  type PaymentDto,
+  type PmProjectDto,
   type PortalDashboardPayload,
+  type PortalInvoicesDto,
   type PortalImpersonationInfo,
   type PortalPermissionKey,
   type PortalProfileDto,
@@ -25,14 +27,32 @@ import { generateOpaqueToken, hashPassword, sha256Hex, verifyPassword } from '..
 import type { BillingStore } from './billing-store.js';
 import type { CrmStore } from './crm-store.js';
 import { EngagementError, type EngagementStore } from './engagement-store.js';
+import type { FileStore } from './file-store.js';
 import type { HelpdeskStore } from './helpdesk-store.js';
 import type { NotificationService } from './notification-service.js';
 import type { PaymentService } from './payment-service.js';
+import { reviewIdentity } from './project-reviews.js';
+import { customerBalances } from './statement-service.js';
 import type { PmStore } from './pm-store.js';
 
 export const PORTAL_SESSION_COOKIE_NAME = 'crm_studio_portal_session';
 const PORTAL_SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 14; // 14 days
 const PORTAL_MAGIC_LINK_TTL_MS = 1000 * 60 * 30; // 30 minutes
+
+// A portal URL identifies a document, but is never a public bearer credential.
+function portalDocument<T extends { id: string; publicToken: string }>(doc: T): T {
+  return { ...doc, publicToken: 'portal-' + doc.id };
+}
+
+export function portalCreditNote(note: CreditNoteDto, allowInvoices: boolean): CreditNoteDto {
+  return {
+    ...portalDocument(note),
+    liveTax: undefined,
+    sourceInvoiceId: allowInvoices ? note.sourceInvoiceId : null,
+    allocations: allowInvoices ? note.allocations.map(a => ({ ...a, notes: '' })) : [],
+    refunds: note.refunds.map(r => ({ ...r, bankAccountId: undefined, notes: '' })),
+  };
+}
 
 export class PortalService {
   constructor(
@@ -43,16 +63,8 @@ export class PortalService {
     private readonly paymentService: PaymentService,
     private readonly helpdeskStore?: HelpdeskStore,
     private readonly notificationService?: NotificationService,
+    private readonly fileStore?: FileStore,
   ) {}
-
-  private extractContactPrefs(customFields: Record<string, unknown> | undefined, contactId: string): ClientPortalPreferencesDto {
-    const bag =
-      customFields && typeof customFields.__portalPrefs === 'object' && customFields.__portalPrefs
-        ? (customFields.__portalPrefs as Record<string, unknown>)
-        : {};
-    const raw = bag[contactId] && typeof bag[contactId] === 'object' ? (bag[contactId] as Record<string, unknown>) : undefined;
-    return normalizeClientPortalPreferences(raw);
-  }
 
   private async buildSessionPayload(
     workspaceId: string,
@@ -70,7 +82,7 @@ export class PortalService {
     if (!detail) return null;
 
     const c = record.contact;
-    const preferences = this.extractContactPrefs(detail.customer.customFields, c.id);
+    const preferences = contactPortalPreferences(detail.customer.customFields, c.id);
     return {
       contact: {
         id: c.id,
@@ -111,11 +123,12 @@ export class PortalService {
       this.crmStore.getContactAuthRecord(session.workspace.id, session.contact.id),
       this.crmStore.getCustomer360(session.workspace.id, session.customer.id),
     ]);
-    if (!record || !detail) {
+    if (!record?.contact.portalEnabled || record.contact.customerId !== session.customer.id || !detail) {
       throw new EngagementError(404, 'PROFILE_NOT_FOUND', 'Client profile not found');
     }
     const c = record.contact;
     const cust = detail.customer;
+    const billing = c.isPrimary || session.contact.permissions.invoices || session.contact.permissions.credit_notes;
     return {
       contact: {
         id: c.id,
@@ -141,12 +154,12 @@ export class PortalService {
         phone: cust.phone,
         whatsappPhone: cust.whatsappPhone,
         website: cust.website,
-        taxId: cust.taxId,
+        taxId: billing ? cust.taxId : '',
         currency: cust.currency,
-        billingAddress: cust.billingAddress ?? {},
-        shippingAddress: cust.shippingAddress ?? {},
+        billingAddress: billing ? (cust.billingAddress ?? {}) : {},
+        shippingAddress: billing ? (cust.shippingAddress ?? {}) : {},
       },
-      preferences: this.extractContactPrefs(cust.customFields, c.id),
+      preferences: contactPortalPreferences(cust.customFields, c.id),
     };
   }
 
@@ -174,6 +187,8 @@ export class PortalService {
     },
   ): Promise<{ profile: PortalProfileDto; session: PortalSessionPayload }> {
     const wsId = session.workspace.id;
+    if (input.company && !session.contact.isPrimary)
+      throw new EngagementError(403, 'PORTAL_PERMISSION_DENIED', 'Only the primary contact can edit company details.');
     const contactPatch: Record<string, unknown> = {};
     if (input.firstName !== undefined) contactPatch.firstName = input.firstName;
     if (input.lastName !== undefined) contactPatch.lastName = input.lastName;
@@ -213,22 +228,14 @@ export class PortalService {
     }
 
     if (input.preferences) {
-      const currentPrefs = this.extractContactPrefs(detail.customer.customFields, session.contact.id);
-      const nextPrefs = normalizeClientPortalPreferences({ ...currentPrefs, ...input.preferences });
-      const existingCustom = { ...(detail.customer.customFields ?? {}) };
-      const existingBag =
-        existingCustom.__portalPrefs && typeof existingCustom.__portalPrefs === 'object'
-          ? { ...(existingCustom.__portalPrefs as Record<string, unknown>) }
-          : {};
-      existingBag[session.contact.id] = nextPrefs;
-      custPatch.customFields = { ...existingCustom, __portalPrefs: existingBag };
+      await this.crmStore.savePortalPreferences(wsId, session.customer.id, session.contact.id, input.preferences);
     }
 
     if (Object.keys(custPatch).length > 0) {
       await this.crmStore.updateCustomer(wsId, session.customer.id, custPatch);
     }
 
-    const nextSession = await this.buildSessionPayload(wsId, session.contact.id);
+    const nextSession = await this.buildSessionPayload(wsId, session.contact.id, session.impersonation);
     if (!nextSession) throw new EngagementError(403, 'PORTAL_DISABLED', 'Portal access is disabled');
     const profile = await this.getProfile(nextSession);
     return { profile, session: nextSession };
@@ -246,25 +253,40 @@ export class PortalService {
       }
     }
     const newHash = await hashPassword(input.newPassword);
-    await this.crmStore.updateContactPortalAccess(session.workspace.id, session.contact.id, {
-      portalEnabled: record.contact.portalEnabled,
+    const updated = await this.crmStore.updateContactPortalAccess(session.workspace.id, session.contact.id, {
       portalPasswordHash: newHash,
     });
+    if (!updated) throw new EngagementError(403, 'PORTAL_DISABLED', 'Portal access is disabled');
   }
 
   async configureContactPortalAccess(
     workspaceId: string,
     contactId: string,
-    input: { portalEnabled: boolean; password?: string; passwordHash?: string; permissions?: Record<string, boolean> },
+    input: { portalEnabled: boolean; revoke?: boolean; password?: string; passwordHash?: string; permissions?: Record<string, boolean> },
   ) {
+    const record = await this.crmStore.getContactAuthRecord(workspaceId, contactId);
+    if (!record) throw new EngagementError(404, 'CONTACT_NOT_FOUND', 'Contact not found');
+    const { contact } = record;
     const passwordHash = input.passwordHash ?? (input.password ? await hashPassword(input.password) : undefined);
-    const permissions = input.permissions ? normalizePortalPermissions(input.permissions) : undefined;
+    const permissions = input.revoke
+      ? assignedPortalPermissions()
+      : input.permissions
+        ? contact.isPrimary && input.permissions.documents === undefined && input.permissions.approvals === undefined
+          ? normalizePortalPermissions(input.permissions)
+          : assignedPortalPermissions(input.permissions)
+        : portalAccessPreview(contact).suggested;
+    // Also purge old credentials before enabling a contact disabled by an older server.
+    if (!contact.portalEnabled && input.portalEnabled) await this.engagementStore.revokePortalAccess(workspaceId, contactId);
     const updated = await this.crmStore.updateContactPortalAccess(workspaceId, contactId, {
       portalEnabled: input.portalEnabled,
-      ...(passwordHash ? { portalPasswordHash: passwordHash } : {}),
-      ...(permissions ? { portalPermissions: permissions } : {}),
+      portalPasswordHash: input.revoke ? null : passwordHash,
+      portalPermissions: {
+        ...permissions,
+        ...(!input.portalEnabled ? (input.revoke ? { revoked: true } : { suspended: true }) : {}),
+      },
     });
     if (!updated) throw new EngagementError(404, 'CONTACT_NOT_FOUND', 'Contact not found');
+    if (!input.portalEnabled || (passwordHash && contact.portalEnabled)) await this.engagementStore.revokePortalAccess(workspaceId, contactId);
     return updated;
   }
 
@@ -274,6 +296,8 @@ export class PortalService {
     customerId: string,
     meta?: { ipAddress?: string; userAgent?: string },
   ): Promise<{ token: string; session: PortalSessionPayload }> {
+    const session = await this.buildSessionPayload(workspaceId, contactId);
+    if (!session || session.customer.id !== customerId) throw new EngagementError(403, 'PORTAL_DISABLED', 'Portal access is disabled for this contact');
     const token = generateOpaqueToken(32);
     await this.engagementStore.createPortalSession({
       workspaceId,
@@ -284,8 +308,6 @@ export class PortalService {
       ipAddress: meta?.ipAddress,
       userAgent: meta?.userAgent,
     });
-    const session = await this.buildSessionPayload(workspaceId, contactId);
-    if (!session) throw new EngagementError(403, 'PORTAL_DISABLED', 'Portal access is disabled for this contact');
     return { token, session };
   }
 
@@ -478,7 +500,8 @@ export class PortalService {
           expiresAt: stored.expiresAt,
         }
       : null;
-    return this.buildSessionPayload(stored.workspaceId, stored.contactId, impersonation);
+    const session = await this.buildSessionPayload(stored.workspaceId, stored.contactId, impersonation);
+    return session?.customer.id === stored.customerId ? session : null;
   }
 
   async logout(rawToken: string): Promise<{
@@ -532,15 +555,26 @@ export class PortalService {
     const visibleProjects = (boot?.projects ?? []).filter(
       p => p.customerId === custId && !p.isArchived && normalizeProjectPortalVisibility(p.portalVisibility).visibleInPortal,
     );
-    const clientProposals = proposals.filter(p => p.status !== 'draft');
-    const clientEstimates = estimates.filter(e => e.status !== 'draft').map(doc => ({ ...doc, internalNotes: '' }));
-    const clientInvoices = invoices.filter(i => i.status !== 'draft').map(doc => ({ ...doc, internalNotes: '' }));
-    const clientContracts = contracts.filter(c => c.status !== 'draft');
+    const clientProposals = proposals.filter(p => p.status !== 'draft').map(portalDocument);
+    const clientEstimates = estimates
+      .filter(e => e.status !== 'draft')
+      .map(doc => ({ ...doc, internalNotes: '' }))
+      .map(portalDocument);
+    const clientInvoices = invoices
+      .filter(i => i.status !== 'draft')
+      .map(doc => ({ ...doc, internalNotes: '' }))
+      .map(portalDocument);
+    const clientContracts = contracts.filter(c => c.status !== 'draft').map(portalDocument);
 
     const unpaidInvoices = clientInvoices.filter(i => i.balanceDueMinor > 0 && i.status !== 'void');
-    const outstandingBalanceMinor = unpaidInvoices.reduce((s, i) => s + i.balanceDueMinor, 0);
-    const totalPaidMinor = clientInvoices.reduce((s, i) => s + i.amountPaidMinor, 0);
-    const availableCreditMinor = creditNotes.filter(cn => cn.status !== 'draft' && cn.status !== 'void').reduce((s, cn) => s + cn.remainingMinor, 0);
+    // The legacy dashboard charts and scalar fields represent one currency.
+    const currency = session.customer.currency || session.workspace.defaultCurrency || 'NGN';
+    const currencyInvoices = clientInvoices.filter(i => i.currency === currency && i.status !== 'void');
+    const outstandingBalanceMinor = currencyInvoices.reduce((s, i) => s + i.balanceDueMinor, 0);
+    const totalPaidMinor = currencyInvoices.reduce((s, i) => s + i.amountPaidMinor, 0);
+    const availableCreditMinor = creditNotes
+      .filter(cn => cn.currency === currency && cn.status !== 'draft' && cn.status !== 'void')
+      .reduce((s, cn) => s + cn.remainingMinor, 0);
     const todayStr = new Date().toISOString().slice(0, 10);
 
     // 6-month billing history for interactive chart
@@ -557,8 +591,7 @@ export class PortalService {
           const label = monthNames[Math.max(0, Number(mm) - 1)] ?? ym;
           let invoicedMinor = 0;
           let paidMinor = 0;
-          for (const inv of clientInvoices) {
-            if (inv.status === 'void') continue;
+          for (const inv of currencyInvoices) {
             if (inv.issueDate.slice(0, 7) === ym) {
               invoicedMinor += inv.totalMinor;
               paidMinor += inv.amountPaidMinor;
@@ -577,8 +610,7 @@ export class PortalService {
     };
     const invBuckets = new Map<string, { count: number; amountMinor: number }>();
     if (perms.invoices) {
-      for (const inv of clientInvoices) {
-        if (inv.status === 'void') continue;
+      for (const inv of currencyInvoices) {
         const key = inv.balanceDueMinor > 0 && inv.dueDate < todayStr ? 'overdue' : inv.status === 'viewed' ? 'sent' : inv.status;
         const bucket = invBuckets.get(key) ?? { count: 0, amountMinor: 0 };
         bucket.count += 1;
@@ -597,10 +629,11 @@ export class PortalService {
     // Visible project summaries & upcoming milestones
     const projectSummaries = perms.projects
       ? visibleProjects.slice(0, 6).map(p => {
-          const pTasks = (boot?.tasks ?? []).filter(t => t.projectId === p.id && !t.isArchived);
+          const visibility = normalizeProjectPortalVisibility(p.portalVisibility);
+          const pTasks = visibility.showTasks ? (boot?.tasks ?? []).filter(t => t.projectId === p.id && !t.isArchived) : [];
           const doneTasks = pTasks.filter(t => t.status === 'done').length;
-          const totalMilestones = p.milestones.length;
-          const completedMilestones = p.milestones.filter(m => Boolean(m.completedAt)).length;
+          const totalMilestones = visibility.showMilestones ? p.milestones.length : 0;
+          const completedMilestones = visibility.showMilestones ? p.milestones.filter(m => Boolean(m.completedAt)).length : 0;
           return {
             id: p.id,
             key: p.key,
@@ -630,6 +663,19 @@ export class PortalService {
 
     // Actionable items for client
     const actionItems: NonNullable<PortalDashboardPayload['actionItems']> = [];
+    const pending = await this.pendingReviews(session, visibleProjects);
+    for (const project of visibleProjects) {
+      const count = pending.get(project.id);
+      if (count)
+        actionItems.push({
+          id: 'review-' + project.id,
+          kind: 'review',
+          severity: 'info',
+          title: project.name,
+          subtitle: count === 1 ? '1 milestone needs your review' : count + ' milestones need your review',
+          portalRoute: 'projects',
+        });
+    }
     if (perms.invoices) {
       const overdueInvs = unpaidInvoices.filter(i => i.dueDate < todayStr);
       if (overdueInvs.length > 0) {
@@ -654,7 +700,7 @@ export class PortalService {
         });
       }
     }
-    if (perms.contracts) {
+    if (perms.contracts && perms.approvals) {
       const awaitingSig = clientContracts.filter(c => ['sent', 'viewed'].includes(c.status));
       if (awaitingSig.length > 0) {
         actionItems.push({
@@ -668,7 +714,7 @@ export class PortalService {
         });
       }
     }
-    if (perms.proposals) {
+    if (perms.proposals && perms.approvals) {
       const awaitingProp = clientProposals.filter(p => ['sent', 'viewed'].includes(p.status));
       if (awaitingProp.length > 0) {
         actionItems.push({
@@ -682,7 +728,7 @@ export class PortalService {
         });
       }
     }
-    if (perms.estimates) {
+    if (perms.estimates && perms.approvals) {
       const awaitingEst = clientEstimates.filter(e => ['sent', 'viewed'].includes(e.status));
       if (awaitingEst.length > 0) {
         actionItems.push({
@@ -715,14 +761,14 @@ export class PortalService {
         activeProjects: visibleProjects.length,
         openProposals: clientProposals.filter(p => ['sent', 'viewed'].includes(p.status)).length,
         openEstimates: clientEstimates.filter(e => ['sent', 'viewed'].includes(e.status)).length,
-        unpaidInvoicesCount: unpaidInvoices.length,
+        unpaidInvoicesCount: currencyInvoices.filter(i => i.balanceDueMinor > 0).length,
         outstandingBalanceMinor,
         totalPaidMinor,
         availableCreditMinor,
         activeContracts: clientContracts.filter(c => ['signed', 'active', 'expiring_soon'].includes(c.status)).length,
         pendingSignatureContracts: clientContracts.filter(c => ['sent', 'viewed'].includes(c.status)).length,
         openTickets: tickets.filter(t => t.status !== 'closed').length,
-        currency: session.customer.currency || session.workspace.defaultCurrency || 'NGN',
+        currency,
       },
       recentInvoices: clientInvoices.slice(0, 5).map(i => ({
         id: i.id,
@@ -782,6 +828,25 @@ export class PortalService {
     };
   }
 
+  private async pendingReviews(session: PortalSessionPayload, projects: PmProjectDto[]) {
+    const counts = new Map<string, number>();
+    const permissions = session.contact.permissions;
+    if (session.impersonation || !permissions.projects || !permissions.documents || !permissions.approvals) return counts;
+    const ids = projects
+      .filter(p => {
+        const vis = normalizeProjectPortalVisibility(p.portalVisibility);
+        return vis.visibleInPortal && vis.showMilestones && vis.showFiles;
+      })
+      .map(p => p.id);
+    if (!ids.length) return counts;
+    const hash = reviewIdentity(session.contact);
+    for (const head of await this.pmStore.reviewHeads(session.workspace.id, ids)) {
+      if (head.status === 'pending' && head.customerId === session.customer.id && head.reviewerId === session.contact.id && head.reviewerHash === hash)
+        counts.set(head.projectId, (counts.get(head.projectId) ?? 0) + 1);
+    }
+    return counts;
+  }
+
   async listProjects(session: PortalSessionPayload): Promise<PortalProjectDetailDto[]> {
     this.assertPermission(session, 'projects');
     const boot = await this.pmStore.getBootstrap(session.workspace.id, '');
@@ -789,13 +854,21 @@ export class PortalService {
       p => p.customerId === session.customer.id && !p.isArchived && normalizeProjectPortalVisibility(p.portalVisibility).visibleInPortal,
     );
 
+    const pending = await this.pendingReviews(session, companyProjects);
     const results: PortalProjectDetailDto[] = [];
     for (const p of companyProjects) {
       const visibility = normalizeProjectPortalVisibility(p.portalVisibility);
-      const projectTasks = boot.tasks.filter(t => t.projectId === p.id && !t.isArchived);
-      const projectFiles = boot.files.filter(f => f.projectId === p.id);
+      const projectTasks = visibility.showTasks ? boot.tasks.filter(t => t.projectId === p.id && !t.isArchived) : [];
+      visibility.showFiles &&= session.contact.permissions.documents;
+      const projectFiles =
+        visibility.showFiles && this.fileStore
+          ? (await this.fileStore.listFiles(session.workspace.id, { projectId: p.id })).filter(
+              f => !f.taskId && f.storageKey.startsWith('workspaces/' + session.workspace.id + '/files/'),
+            )
+          : [];
       const discussions = visibility.showDiscussions ? await this.engagementStore.listProjectDiscussions(session.workspace.id, p.id, true) : [];
       results.push({
+        pendingReviews: pending.get(p.id),
         id: p.id,
         key: p.key,
         name: p.name,
@@ -847,37 +920,50 @@ export class PortalService {
   async listProposals(session: PortalSessionPayload): Promise<ProposalDto[]> {
     this.assertPermission(session, 'proposals');
     const all = await this.engagementStore.listProposals(session.workspace.id, { customerId: session.customer.id });
-    return all.filter(p => p.status !== 'draft');
+    return all.filter(p => p.status !== 'draft').map(portalDocument);
   }
 
   async listEstimates(session: PortalSessionPayload): Promise<EstimateDto[]> {
     this.assertPermission(session, 'estimates');
     const all = await this.billingStore.listEstimates(session.workspace.id, { customerId: session.customer.id });
-    return all.filter(e => e.status !== 'draft').map(doc => ({ ...doc, internalNotes: '' }));
+    return all
+      .filter(e => e.status !== 'draft')
+      .map(doc => ({ ...doc, internalNotes: '' }))
+      .map(portalDocument);
   }
 
-  async listInvoicesAndPayments(session: PortalSessionPayload): Promise<{ invoices: InvoiceDto[]; payments: PaymentDto[] }> {
+  async listInvoicesAndPayments(session: PortalSessionPayload): Promise<PortalInvoicesDto> {
     this.assertPermission(session, 'invoices');
-    const [invoices, payments] = await Promise.all([
+    const [all, credits] = await Promise.all([
       this.billingStore.listInvoices(session.workspace.id, { customerId: session.customer.id }),
-      this.paymentService.listPayments(session.workspace.id, { customerId: session.customer.id }),
+      session.contact.permissions.credit_notes ? this.listCreditNotes(session) : Promise.resolve([]),
     ]);
-    return {
-      invoices: invoices.filter(i => i.status !== 'draft').map(doc => ({ ...doc, internalNotes: '' })),
-      payments,
-    };
+    const invoices = all.filter(i => i.status !== 'draft').map(i => portalDocument({ ...i, internalNotes: '', liveTax: undefined }));
+    const payments = await this.paymentService.listCustomerPayments(session.workspace.id, session.customer.id, invoices);
+    const invoiceIds = new Set(invoices.map(i => i.id));
+    const appliedCredits = credits.flatMap(c =>
+      c.allocations
+        .filter(a => invoiceIds.has(a.invoiceId))
+        .map(a => ({
+          invoiceId: a.invoiceId,
+          creditNoteId: c.id,
+          creditNoteNumber: c.creditNoteNumber,
+          amountMinor: a.amountMinor,
+        })),
+    );
+    return { invoices, payments, balances: customerBalances(invoices, payments, credits), appliedCredits };
   }
 
   async listCreditNotes(session: PortalSessionPayload): Promise<CreditNoteDto[]> {
     this.assertPermission(session, 'credit_notes');
     const all = await this.billingStore.listCreditNotes(session.workspace.id, { customerId: session.customer.id });
-    return all.filter(cn => cn.status !== 'draft');
+    return all.filter(cn => cn.status !== 'draft').map(cn => portalCreditNote(cn, session.contact.permissions.invoices));
   }
 
   async listContracts(session: PortalSessionPayload): Promise<ContractDto[]> {
     this.assertPermission(session, 'contracts');
     const all = await this.engagementStore.listContracts(session.workspace.id, { customerId: session.customer.id });
-    return all.filter(c => c.status !== 'draft');
+    return all.filter(c => c.status !== 'draft').map(portalDocument);
   }
 
   async listTickets(session: PortalSessionPayload): Promise<PortalTicketDto[]> {
@@ -889,6 +975,7 @@ export class PortalService {
   }
 
   async listPublicDepartments(session: PortalSessionPayload): Promise<PortalPublicDepartmentDto[]> {
+    this.assertPermission(session, 'tickets');
     if (this.helpdeskStore) {
       return this.helpdeskStore.listPublicDepartments(session.workspace.id);
     }
@@ -908,6 +995,7 @@ export class PortalService {
     },
   ): Promise<PortalTicketDto> {
     this.assertPermission(session, 'tickets');
+    if (input.projectId && !(await this.getProjectDetail(session, input.projectId))) throw new EngagementError(404, 'PROJECT_NOT_FOUND', 'Project not found');
     if (this.helpdeskStore) {
       const created = await this.helpdeskStore.createTicket({
         workspaceId: session.workspace.id,

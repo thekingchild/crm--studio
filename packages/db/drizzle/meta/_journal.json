@@ -344,6 +344,13 @@
       "when": 1797149993454,
       "tag": "0048_silly_rictor",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1797162797021,
+      "tag": "0049_warm_zodiak",
+      "breakpoints": true
     }
   ]
 }

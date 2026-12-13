@@ -1309,6 +1309,10 @@ export class MemoryEngagementStore implements EngagementStore {
 
   // ---- 5.3 Portal Sessions, Magic Links, Project Discussions & Tickets ----
 
+  async revokePortalAccess(workspaceId: string, contactId: string) {
+    this.privacyAccess(workspaceId, contactId).revoke();
+  }
+
   async createPortalSession(input: {
     workspaceId: string;
     contactId: string;

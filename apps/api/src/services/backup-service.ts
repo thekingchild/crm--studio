@@ -87,6 +87,7 @@ import {
   projectDiscussions,
   projectMembers,
   projectMilestones,
+  projectReviewVersions,
   projects,
   proposals,
   proposalTemplates,
@@ -226,6 +227,7 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'projects', table: projects, scope: 'workspace_id' },
   { name: 'project_members', table: projectMembers, scope: 'project_id' },
   { name: 'project_milestones', table: projectMilestones, scope: 'workspace_id' },
+  { name: 'project_review_versions', table: projectReviewVersions, scope: 'workspace_id' },
   { name: 'tasks', table: tasks, scope: 'workspace_id' },
   { name: 'subtasks', table: subtasks, scope: 'workspace_id' },
   { name: 'task_comments', table: taskComments, scope: 'workspace_id' },
@@ -461,6 +463,7 @@ function computeArchiveChecksum(archive: BackupArchivePayload): string {
 
 const ARCHIVE_FILE_COLUMNS = [
   { table: 'files', key: 'storageKey', mime: 'mimeType' },
+  { table: 'project_review_versions', key: 'storageKey', mime: 'mimeType' },
   { table: 'payments', key: 'proofFileKey', mime: 'proofFileMime' },
   { table: 'expenses', key: 'receiptStorageKey', mime: 'receiptMimeType' },
 ] as const;
@@ -1389,6 +1392,7 @@ export class BackupService {
         if (bytes.byteLength !== entry.sizeBytes || bytes.byteLength > MAX_SINGLE_FILE_BYTES) throw new Error('Invalid archive file size');
         const proofPrefix = `workspaces/${sourceId}/payment-proofs/`;
         let key = `workspaces/${sourceId}/restored/${randomUUID()}`;
+        if (entry.storageKey.startsWith(`workspaces/${sourceId}/reviews/`)) key = `workspaces/${sourceId}/reviews/${randomUUID()}`;
         if (entry.storageKey.startsWith(proofPrefix)) {
           const invoiceId = entry.storageKey.slice(proofPrefix.length).split('/')[0];
           if (!invoiceId || !(archive.tables.invoices ?? []).some(invoice => invoice.id === invoiceId)) {

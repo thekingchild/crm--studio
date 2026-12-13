@@ -1745,6 +1745,14 @@ export class DrizzleEngagementStore implements EngagementStore {
 
   // ---- 5.3 Portal Sessions, Magic Links, Project Discussions & Tickets ----
 
+  async revokePortalAccess(workspaceId: string, contactId: string) {
+    await this.db.transaction(async tx => {
+      for (const table of [portalSessions, portalMagicLinks]) {
+        await tx.delete(table).where(and(eq(table.workspaceId, workspaceId), eq(table.contactId, contactId)));
+      }
+    });
+  }
+
   async createPortalSession(input: {
     workspaceId: string;
     contactId: string;

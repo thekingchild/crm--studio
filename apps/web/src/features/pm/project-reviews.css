@@ -1,0 +1,57 @@
+.project-reviews {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-sm);
+}
+.project-reviews h2,
+.review-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.project-reviews summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 500;
+}
+.project-reviews label:has(.input),
+.project-reviews label:has(input[type='file']),
+.review-form,
+.review-version {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.project-reviews input,
+.project-reviews select {
+  min-width: 0;
+  max-width: 100%;
+}
+.project-reviews input[type='file'] {
+  font-size: 12px;
+}
+.project-reviews textarea.input {
+  height: auto;
+  resize: vertical;
+}
+.review-version {
+  border-top: 1px solid var(--divider);
+  padding-top: 12px;
+}
+.review-form,
+.review-comment {
+  padding: 12px;
+  background: var(--surface-2);
+  border-radius: 8px;
+  margin-top: 6px;
+}
+.review-comment {
+  border-left: 2px solid var(--accent);
+}
+.review-body {
+  white-space: pre-wrap;
+}
+.project-reviews [role='alert'] {
+  color: var(--red);
+}

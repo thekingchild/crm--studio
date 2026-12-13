@@ -680,6 +680,7 @@ export interface PublicDocumentCustomerDto {
 }
 
 export interface PublicInvoicePayload {
+  portalAccess?: { documents: boolean; approvals: boolean };
   documentType: 'invoice';
   invoice: InvoiceDto;
   workspace: PublicDocumentWorkspaceDto;
@@ -693,6 +694,7 @@ export interface PublicInvoicePayload {
 }
 
 export interface PublicEstimatePayload {
+  portalAccess?: { documents: boolean; approvals: boolean };
   documentType: 'estimate';
   estimate: EstimateDto;
   workspace: PublicDocumentWorkspaceDto;
@@ -703,6 +705,7 @@ export interface PublicEstimatePayload {
 }
 
 export interface PublicCreditNotePayload {
+  portalAccess?: { documents: boolean; approvals: boolean };
   documentType: 'credit_note';
   creditNote: CreditNoteDto;
   workspace: PublicDocumentWorkspaceDto;
@@ -843,10 +846,29 @@ export interface BulkActionResultDto {
   failed: Array<{ id: string; error: string }>;
 }
 
+export interface PortalInvoicesDto {
+  invoices: InvoiceDto[];
+  payments: import('./payments.js').CustomerPaymentDto[];
+  balances: PortalBillingBalance[];
+  appliedCredits: Pick<CreditAllocationDto, 'invoiceId' | 'creditNoteId' | 'creditNoteNumber' | 'amountMinor'>[];
+}
+
+export interface PortalBillingBalance {
+  currency: string;
+  outstandingMinor: number;
+  pendingMinor: number;
+  paidMinor: number;
+  refundedMinor: number;
+  availableCreditMinor: number;
+}
+
 export interface CustomerStatementEntryDto {
+  invoiceId?: string;
+  creditNoteId?: string;
+  paymentId?: string; // A receipt exists for this payment.
   id: string;
   date: string;
-  kind: 'invoice' | 'payment' | 'credit_note' | 'credit_refund';
+  kind: 'invoice' | 'payment' | 'payment_refund' | 'credit_note' | 'credit_refund';
   reference: string;
   description: string;
   dueDate?: string;
@@ -875,7 +897,11 @@ export interface CustomerStatementDto {
   toDate: string;
   openingBalanceMinor: number;
   invoicedMinor: number;
+  /** Net payments after payment reversals. refundsMinor covers credit note refunds only. */
   paymentsMinor: number;
+  paidMinor?: number;
+  totalRefundedMinor?: number;
+  pendingMinor?: number;
   creditsIssuedMinor: number;
   refundsMinor: number;
   closingBalanceMinor: number;

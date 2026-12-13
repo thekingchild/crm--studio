@@ -156,6 +156,8 @@ export function createIdempotencyMiddleware(platformStore: PlatformStore, authSe
 
     const reqPath = c.req.path;
     if (
+      // Never replay an earlier authorization for an exact-version decision or upload.
+      /^\/api\/v1\/(?:portal\/)?projects\/[^/]+\/reviews(?:\/[^/]+\/decision)?\/?$/.test(reqPath) ||
       IDEMPOTENCY_EXCLUDED_PREFIXES.some(prefix => reqPath === prefix || reqPath.startsWith(prefix)) ||
       IDEMPOTENCY_EXCLUDED_SUBSTRINGS.some(sub => reqPath.includes(sub))
     ) {
@@ -176,22 +178,28 @@ export function createIdempotencyMiddleware(platformStore: PlatformStore, authSe
     let actorScope: string | null = null;
     let scopeFingerprint = '';
 
-    if (staffOrApiToken.startsWith('crm_live_')) {
+    if (c.get('portalDocument')) {
+      const session = c.get('portalDocument').session;
+      workspaceId = session.workspace.id;
+      actorScope = 'portal:' + session.contact.id + ':' + session.customer.id;
+      scopeFingerprint = JSON.stringify(session.contact.permissions);
+    } else if (reqPath.startsWith('/api/v1/portal/')) {
+      const portalToken = bearerToken || portalCookieMatch?.[1];
+      if (portalToken && portalService) {
+        const portalSession = await portalService.resolveSession(portalToken);
+        if (portalSession) {
+          workspaceId = portalSession.workspace.id;
+          scopeFingerprint = JSON.stringify(portalSession.contact.permissions);
+          actorScope = `portal:${portalSession.contact.id}:${portalSession.customer.id}`;
+        }
+      }
+    } else if (staffOrApiToken.startsWith('crm_live_')) {
       const resolved = await authService.resolveApiKeySession(staffOrApiToken);
       if (resolved) {
         workspaceId = resolved.session.workspace.id;
         actorScope = `api_key:${resolved.apiKey.id}`;
         // Keep the same idempotency slot so a permission change cannot replay old data or repeat a write.
         scopeFingerprint = JSON.stringify([...resolved.apiKey.scopes].sort());
-      }
-    } else if (reqPath.startsWith('/api/v1/portal/')) {
-      const portalToken = portalCookieMatch?.[1] || bearerToken;
-      if (portalToken && portalService) {
-        const portalSession = await portalService.resolveSession(portalToken);
-        if (portalSession) {
-          workspaceId = portalSession.workspace.id;
-          actorScope = `portal:${portalSession.contact.id}:${portalSession.customer.id}`;
-        }
       }
     } else if (staffOrApiToken) {
       const resolved = await authService.resolveSession(staffOrApiToken);

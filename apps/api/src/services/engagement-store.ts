@@ -223,6 +223,8 @@ export interface EngagementStore {
   getPublicContractRenderEnvelope(token: string, appUrl: string): Promise<ContractRenderEnvelope | null>;
 
   // 5.3 Portal Sessions, Magic Links, Project Discussions & Tickets
+  revokePortalAccess(workspaceId: string, contactId: string): Promise<void>;
+
   createPortalSession(input: {
     workspaceId: string;
     contactId: string;

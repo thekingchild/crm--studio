@@ -1,3 +1,4 @@
+import { documentToken, portalRender } from '../middleware/portal-documents.js';
 import { FinanceConflict } from '@crm-studio/db';
 import { runFinanceCommand, financeError } from '../services/finance-approvals.js';
 import { Hono, type Context } from 'hono';
@@ -125,7 +126,7 @@ export function createPublicPaymentRoutes(paymentService: PaymentService, pdfSer
   router.post('/invoice/:token/pay/initialize', async c => {
     try {
       const body = initializeOnlinePaymentSchema.parse(await c.req.json());
-      const res = await paymentService.initializePublicOnlinePayment(c.req.param('token'), body, env.APP_URL);
+      const res = await paymentService.initializePublicOnlinePayment(documentToken(c), body, env.APP_URL, c.req.param('token'));
       return c.json(res, 201);
     } catch (err) {
       return handlePaymentError(c, err);
@@ -135,7 +136,7 @@ export function createPublicPaymentRoutes(paymentService: PaymentService, pdfSer
   router.post('/invoice/:token/pay/verify', async c => {
     try {
       const body = verifyOnlinePaymentSchema.parse(await c.req.json());
-      const res = await paymentService.verifyPublicOnlinePayment(c.req.param('token'), body, env.APP_URL);
+      const res = await paymentService.verifyPublicOnlinePayment(documentToken(c), body, env.APP_URL);
       if (webhookDispatcher && res.settledWorkspaceId) {
         await emitOnlineSettlement(webhookDispatcher, res.settledWorkspaceId, res.payment, res.invoice);
       }
@@ -158,9 +159,9 @@ export function createPublicPaymentRoutes(paymentService: PaymentService, pdfSer
   router.post('/invoice/:token/pay/offline', async c => {
     try {
       const body = reportOfflinePaymentSchema.parse(await c.req.json());
-      const res = await paymentService.reportPublicOfflinePayment(c.req.param('token'), body);
+      const res = await paymentService.reportPublicOfflinePayment(documentToken(c), body);
       if (webhookDispatcher) {
-        const envp = await paymentService.getPublicReceiptRenderEnvelope(c.req.param('token'), res.payment.id, env.APP_URL);
+        const envp = await paymentService.getPublicReceiptRenderEnvelope(documentToken(c), res.payment.id, env.APP_URL);
         const wsId = envp?.workspaceId;
         if (wsId) {
           await webhookDispatcher.emit(wsId, 'payment.offline_submitted', {
@@ -181,22 +182,22 @@ export function createPublicPaymentRoutes(paymentService: PaymentService, pdfSer
   });
 
   router.get('/invoice/:token/payments/:paymentId/receipt', async c => {
-    const payload = await paymentService.getPublicReceiptPayload(c.req.param('token'), c.req.param('paymentId'), env.APP_URL);
+    const payload = await paymentService.getPublicReceiptPayload(documentToken(c), c.req.param('paymentId'), env.APP_URL);
     if (!payload) return c.json({ error: 'Receipt not found' }, 404);
     return c.json(payload);
   });
 
   router.get('/invoice/:token/payments/:paymentId/receipt/html', async c => {
-    const envp = await paymentService.getPublicReceiptRenderEnvelope(c.req.param('token'), c.req.param('paymentId'), env.APP_URL);
+    const envp = await paymentService.getPublicReceiptRenderEnvelope(documentToken(c), c.req.param('paymentId'), env.APP_URL);
     if (!envp) return c.json({ error: 'Receipt not found' }, 404);
-    return c.html(pdfService.renderReceiptHtml(envp));
+    return c.html(pdfService.renderReceiptHtml(portalRender(c, envp)));
   });
 
   router.get('/invoice/:token/payments/:paymentId/receipt/pdf', async c => {
-    const envp = await paymentService.getPublicReceiptRenderEnvelope(c.req.param('token'), c.req.param('paymentId'), env.APP_URL);
+    const envp = await paymentService.getPublicReceiptRenderEnvelope(documentToken(c), c.req.param('paymentId'), env.APP_URL);
     if (!envp) return c.json({ error: 'Receipt not found' }, 404);
     try {
-      const { bytes, filename, cacheHit } = await pdfService.renderReceiptPdf(envp);
+      const { bytes, filename, cacheHit } = await pdfService.renderReceiptPdf(portalRender(c, envp));
       return new Response(Buffer.from(bytes), {
         status: 200,
         headers: {

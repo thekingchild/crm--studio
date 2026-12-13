@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizePortalPermissions, normalizeProjectPortalVisibility, proposalBlockSchema, resolveMergeFields } from './engagement.js';
+import { portalAccessPreview, normalizePortalPermissions, normalizeProjectPortalVisibility, proposalBlockSchema, resolveMergeFields } from './engagement.js';
 
 describe('Phase 5 shared engagement helpers', () => {
   it('resolves customer, workspace, document, and contract merge fields cleanly', () => {
@@ -41,4 +41,13 @@ describe('Phase 5 shared engagement helpers', () => {
     });
     expect(parsed.success).toBe(true);
   });
+});
+
+it('previews saved legacy grants without modifying them and starts secondary invitations with no access', () => {
+  const portalPermissions = { tickets: false };
+  const legacy = portalAccessPreview({ isPrimary: true, portalEnabled: true, portalPermissions });
+  expect(legacy.legacy).toBe(true);
+  expect(legacy.suggested).toMatchObject({ invoices: true, documents: true, approvals: true, tickets: false });
+  expect(portalPermissions).toEqual({ tickets: false });
+  expect(Object.values(portalAccessPreview({ isPrimary: false, portalEnabled: false }).suggested).some(Boolean)).toBe(false);
 });

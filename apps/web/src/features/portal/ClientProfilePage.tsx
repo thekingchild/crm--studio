@@ -41,7 +41,9 @@ const PERM_LABELS: Record<string, string> = {
   estimates: 'Estimates',
   invoices: 'Invoices & Payments',
   credit_notes: 'Credit Notes',
-  contracts: 'Contracts & E-Sign',
+  contracts: 'Contracts',
+  documents: 'Documents & files',
+  approvals: 'Approvals & signing',
   tickets: 'Support Tickets',
 };
 
@@ -241,6 +243,7 @@ export function ClientProfilePage({
   const initials = `${firstName[0] ?? ''}${lastName[0] ?? ''}`.toUpperCase() || session.contact.email[0]?.toUpperCase() || 'C';
   const pwStrength = evaluatePasswordStrength(newPassword);
   const canEditCompany = Boolean(profile?.contact.isPrimary ?? session.contact.isPrimary);
+  const showCompany = canEditCompany || session.contact.permissions.invoices || session.contact.permissions.credit_notes;
 
   return (
     <div className="set">
@@ -249,9 +252,11 @@ export function ClientProfilePage({
         <button type="button" className={`sitem ${tab === 'personal' ? 'on' : ''}`} onClick={() => setTab('personal')}>
           <UserIcon size={15} /> Personal Profile
         </button>
-        <button type="button" className={`sitem ${tab === 'company' ? 'on' : ''}`} onClick={() => setTab('company')}>
-          <Building2 size={15} /> Company &amp; Billing
-        </button>
+        {showCompany && (
+          <button type="button" className={`sitem ${tab === 'company' ? 'on' : ''}`} onClick={() => setTab('company')}>
+            <Building2 size={15} /> Company &amp; Billing
+          </button>
+        )}
         <button type="button" className={`sitem ${tab === 'preferences' ? 'on' : ''}`} onClick={() => setTab('preferences')}>
           <Bell size={15} /> Preferences &amp; Alerts
         </button>

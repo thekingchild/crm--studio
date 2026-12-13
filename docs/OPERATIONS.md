@@ -462,3 +462,19 @@ docker compose -f deploy/docker-compose.yml exec api node dist/recover-owner.js 
 This disables **both staff requirements workspace-wide**, clears only the specified active owner's authenticator and revokes that owner's sessions. It leaves passwords, other staff authenticators and portal access unchanged. The audit event and changes commit together. A database or audit failure rolls back the operation. Sign in with the owner's password, enroll a replacement authenticator, repair the network configuration, review the audit entry and repeat preview and rehearsal before reopening access.
 
 **Restore or downgrade.** Portable archives contain the policy and its original deadlines in workspace settings. Verify the destination proxy configuration and signing keys before allowing traffic. Archives excluding secrets can leave enrolled users without usable authenticator secrets. Use operator recovery for owners and owner-assisted recovery for members. Older archives without this policy start with both controls off. To roll back while signed in, clear all selected roles and network restrictions, preview and save. Preserve existing authenticators. Older binaries cannot enforce the policy. Keep affected traffic restricted until controls are restored. No additional queue or scheduled job requires draining.
+
+## Manage individual client portal access
+
+Upgrade the web app, API and worker together. Review project visibility and existing shared files first. Under **Customers → Customer → Contacts → Portal Access**, review the migration preview and select the sections each contact needs. Grant downloads and signing separately. Save, reopen the editor and choose **Email one-time invitation**. Confirm that the intended contact can open the link and that a restricted contact cannot open a copied portal URL.
+
+Clear **Enable portal sign-in** and choose **Suspend access** to stop access temporarily. **Revoke access** also clears the password and grants. Check any independently shared public links separately. See the [POR01 access matrix and recovery procedure](roadmap/phase-five-checks.md#por01--individual-portal-access) before rollback or restoring a backup made before a permission change.
+
+## Review portal billing
+
+Open **Invoices & Payments** in the client portal to check balances separately by currency. Use a month link to open the matching statement, then follow a ledger reference to the underlying document. Compare it with **Customers → Customer → Sales → Account Statement & AR Aging** for the same dates and currency. Check unused credit before comparing invoice totals with the account balance. Pending transfers do not reduce the balance. See the [billing reconciliation guide](roadmap/phase-five-checks.md#por02--billing-self-service) for refund dates, access requirements and rollback.
+
+## Deploy milestone reviews
+
+Take a backup with attachments, apply migration `0049_warm_zodiak` with `pnpm db:migrate` and release the API and web app together. This adds `project_review_versions`. No new worker queue is required. Include files in portable backups and preserve the private `workspaces/<workspace-id>/reviews/` objects alongside database dumps. A database dump alone cannot recover review files.
+
+Check **Projects → Project → Overview → Milestone reviews** with a test customer. Confirm that the designated contact can download the file, another contact cannot, and replacing an approved version reopens the milestone. See the [review workflow and rollback checks](roadmap/phase-five-checks.md#por04--milestone-reviews) before reverting or restoring.

@@ -227,6 +227,27 @@ export interface PaymentDto {
   updatedAt: string;
 }
 
+export type CustomerPaymentDto = Pick<
+  PaymentDto,
+  | 'id'
+  | 'invoiceId'
+  | 'invoiceNumber'
+  | 'receiptNumber'
+  | 'reference'
+  | 'method'
+  | 'provider'
+  | 'status'
+  | 'currency'
+  | 'amountMinor'
+  | 'refundedMinor'
+  | 'paymentDate'
+> & {
+  applied: boolean;
+  withheldMinor: number;
+  withholdingCode?: string;
+  refunds: { date: string; amountMinor: number }[];
+};
+
 export interface PublicPaymentSummaryDto {
   withheldMinor?: number;
   id: string;

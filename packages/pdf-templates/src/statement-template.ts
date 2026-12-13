@@ -55,7 +55,16 @@ export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInp
     st.entries.length > 0
       ? st.entries
           .map(e => {
-            const kindLabel = e.kind === 'invoice' ? 'Invoice' : e.kind === 'payment' ? 'Payment' : e.kind === 'credit_note' ? 'Credit Note' : 'Credit Refund';
+            const kindLabel =
+              e.kind === 'invoice'
+                ? 'Invoice'
+                : e.kind === 'payment'
+                  ? 'Payment'
+                  : e.kind === 'credit_note'
+                    ? 'Credit Note'
+                    : e.kind === 'payment_refund'
+                      ? 'Payment Refund'
+                      : 'Credit Refund';
             const kindBg =
               e.kind === 'invoice'
                 ? '#eef2ff;color:#3730a3'
@@ -122,7 +131,7 @@ export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInp
     .strong { font-weight: 700; color: #0f172a; }
     .meta-grid { display: flex; justify-content: space-between; gap: 20px; margin-top: 18px; }
     .label { font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.08em; color: #64748b; font-weight: 700; margin-bottom: 4px; }
-    .summary-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-top: 18px; }
+    .summary-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 18px; }
     .kpi { border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 8px; padding: 10px 12px; }
     .kpi.accent { background: #0f172a; border-color: #0f172a; color: #fff; }
     .kpi .kl { font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.06em; color: #64748b; font-weight: 700; }
@@ -177,7 +186,7 @@ export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInp
           ${customer.taxId ? `<div class="muted">Tax ID: ${escapeHtml(customer.taxId)}</div>` : ''}
         </div>
         <div style="text-align:right;">
-          <div class="label">Closing Balance Due</div>
+          <div class="label">Closing Balance</div>
           <div style="font-size:22px;font-weight:800;color:${st.closingBalanceMinor > 0 ? '#0f172a' : '#047857'};">
             ${escapeHtml(formatMoney(st.closingBalanceMinor, st.currency))}
           </div>
@@ -188,11 +197,13 @@ export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInp
       <div class="summary-strip">
         <div class="kpi"><div class="kl">Opening Balance</div><div class="kv">${escapeHtml(formatMoney(st.openingBalanceMinor, st.currency))}</div></div>
         <div class="kpi"><div class="kl">Invoiced</div><div class="kv">${escapeHtml(formatMoney(st.invoicedMinor, st.currency))}</div></div>
-        <div class="kpi"><div class="kl">Payments</div><div class="kv" style="color:#047857;">-${escapeHtml(formatMoney(st.paymentsMinor, st.currency))}</div></div>
+        <div class="kpi"><div class="kl">Payments</div><div class="kv" style="color:#047857;">-${escapeHtml(formatMoney(st.paidMinor ?? st.paymentsMinor, st.currency))}</div></div>
         <div class="kpi"><div class="kl">Credits Issued</div><div class="kv" style="color:#b45309;">-${escapeHtml(formatMoney(st.creditsIssuedMinor, st.currency))}</div></div>
-        <div class="kpi accent"><div class="kl">Balance Due</div><div class="kv">${escapeHtml(formatMoney(st.closingBalanceMinor, st.currency))}</div></div>
+        <div class="kpi"><div class="kl">Refunds</div><div class="kv">${escapeHtml(formatMoney(st.totalRefundedMinor ?? st.refundsMinor, st.currency))}</div></div>
+        <div class="kpi accent"><div class="kl">Closing Balance</div><div class="kv">${escapeHtml(formatMoney(st.closingBalanceMinor, st.currency))}</div></div>
       </div>
 
+      <p class="muted">Outstanding invoices ${escapeHtml(formatMoney(st.aging.totalOutstandingMinor, st.currency))} · Pending payments ${escapeHtml(formatMoney(st.pendingMinor ?? 0, st.currency))} (excluded from balance)</p>
       <div class="aging-strip">
         <div><div class="al">Current (Not Due)</div><div class="av">${escapeHtml(formatMoney(st.aging.currentMinor, st.currency))}</div></div>
         <div><div class="al">1 – 30 Days Past Due</div><div class="av">${escapeHtml(formatMoney(st.aging.days1To30Minor, st.currency))}</div></div>

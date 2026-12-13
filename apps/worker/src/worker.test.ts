@@ -740,3 +740,48 @@ it('bounds backfill, drains initial unseen messages and restarts on a changed UI
   expect(client.checkpoint).toEqual({ validity: '8', lastUid: '62' });
   expect(queries).toEqual([{ seen: false }, { seq: '36:*' }, { seen: false }, { uid: '61:*' }, { seen: false }]);
 });
+
+it('rechecks contact rights and preferences for queued invoices, statements and receipts', async () => {
+  for (const change of ['suspended', 'opted-out', 'denied', 'statement', 'receipt']) {
+    const { db } = createMockDb({
+      notificationDeliveryLogs: [
+        {
+          id: 'job',
+          workspaceId: 'ws',
+          customerId: 'company',
+          contactId: 'person',
+          channel: 'email',
+          eventType: change === 'receipt' ? 'payment.receipt' : 'invoice.sent',
+          documentType: change === 'statement' ? 'statement' : change === 'receipt' ? 'payment_receipt' : 'invoice',
+          status: 'queued',
+          recipient: 'person@example.test',
+          subject: 'Invoice',
+          attempts: 0,
+          payloadJson: {},
+        },
+      ],
+      emailProviderConfigs: [{ workspaceId: 'ws', provider: 'smtp', enabled: true, fromName: 'Office', fromEmail: 'office@example.test' }],
+      customers: [{ id: 'company', customFieldsJson: { __portalPrefs: { person: { notifyInvoiceIssued: change !== 'opted-out' } } } }],
+      contacts: [
+        {
+          id: 'person',
+          email: 'person@example.test',
+          emailOptIn: true,
+          portalEnabled: change !== 'suspended',
+          portalPermissionsJson: {
+            suspended: change === 'suspended',
+            invoices: change !== 'denied',
+            credit_notes: change !== 'statement',
+            documents: change !== 'receipt',
+          },
+        },
+      ],
+    });
+    const job = () =>
+      processEmailNotificationJob(db, { workspaceId: 'ws', logId: 'job' }, 'test-key', fetch, async () => {
+        throw new Error('Delivery must be skipped');
+      });
+    expect((await job()).status).toBe('skipped');
+    expect((await job()).status).toBe('skipped');
+  }
+});

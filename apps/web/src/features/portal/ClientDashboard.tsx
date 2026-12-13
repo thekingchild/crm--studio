@@ -171,7 +171,7 @@ export function ClientDashboard({
                   style={{ padding: 15, textAlign: 'left', cursor: 'pointer', width: '100%' }}
                 >
                   <div className="row muted" style={{ fontSize: 12, gap: 6 }}>
-                    <Receipt size={14} /> Outstanding Balance
+                    <Receipt size={14} /> Outstanding · {currency}
                   </div>
                   <div
                     style={{
@@ -196,7 +196,7 @@ export function ClientDashboard({
                   style={{ padding: 15, textAlign: 'left', cursor: 'pointer', width: '100%' }}
                 >
                   <div className="row muted" style={{ fontSize: 12, gap: 6 }}>
-                    <CreditCard size={14} /> Total Paid
+                    <CreditCard size={14} /> Net paid · {currency}
                   </div>
                   <div style={{ fontSize: 22, fontWeight: 700, marginTop: 5, fontVariantNumeric: 'tabular-nums', color: 'var(--green)' }}>
                     {formatMoney(dashboard.summary.totalPaidMinor, currency)}
@@ -285,7 +285,7 @@ export function ClientDashboard({
               <section className="panel" style={{ padding: 16 }}>
                 <div className="row" style={{ marginBottom: 12 }}>
                   <div>
-                    <h3 style={{ margin: 0, fontSize: 14.5 }}>Billing &amp; Payment History (Last 6 Months)</h3>
+                    <h3 style={{ margin: 0, fontSize: 14.5 }}>Invoices and net payments by issue month · {currency}</h3>
                     <div className="muted" style={{ fontSize: 12 }}>
                       Track issued invoices against completed payments
                     </div>
@@ -309,7 +309,7 @@ export function ClientDashboard({
               <section className="panel" style={{ padding: 16 }}>
                 <div className="row" style={{ marginBottom: 12 }}>
                   <div>
-                    <h3 style={{ margin: 0, fontSize: 14.5 }}>Invoice Status</h3>
+                    <h3 style={{ margin: 0, fontSize: 14.5 }}>Invoice status · {currency}</h3>
                     <div className="muted" style={{ fontSize: 12 }}>
                       Hover or click any status slice
                     </div>

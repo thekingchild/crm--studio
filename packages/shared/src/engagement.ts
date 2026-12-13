@@ -352,6 +352,7 @@ export interface EngagementCommentDto {
 }
 
 export interface PublicProposalPayload {
+  portalAccess?: { documents: boolean; approvals: boolean };
   proposal: ProposalDto;
   resolvedBlocks: ProposalBlock[];
   workspace: {
@@ -499,6 +500,7 @@ export interface ContractDto {
 }
 
 export interface PublicContractPayload {
+  portalAccess?: { documents: boolean; approvals: boolean };
   contract: ContractDto;
   workspace: {
     name: string;
@@ -525,7 +527,17 @@ export interface PublicContractPayload {
 // 5.3 Authenticated Client Portal (/portal)
 // ============================================================================
 
-export const PORTAL_PERMISSION_KEYS = ['projects', 'proposals', 'estimates', 'invoices', 'credit_notes', 'contracts', 'tickets'] as const;
+export const PORTAL_PERMISSION_KEYS = [
+  'projects',
+  'proposals',
+  'estimates',
+  'invoices',
+  'credit_notes',
+  'contracts',
+  'tickets',
+  'documents',
+  'approvals',
+] as const;
 export type PortalPermissionKey = (typeof PORTAL_PERMISSION_KEYS)[number];
 
 export type PortalPermissionsMap = Record<PortalPermissionKey, boolean>;
@@ -538,6 +550,8 @@ export const DEFAULT_PORTAL_PERMISSIONS: PortalPermissionsMap = {
   credit_notes: true,
   contracts: true,
   tickets: true,
+  documents: true,
+  approvals: true,
 };
 
 export const PROJECT_PORTAL_VISIBILITY_KEYS = [
@@ -571,6 +585,22 @@ export function normalizePortalPermissions(raw?: Record<string, boolean> | null)
   return out;
 }
 
+// Existing records predate explicit document and approval grants. Preserve their
+// effective access on read. New secondary assignments are an explicit allowlist.
+export function assignedPortalPermissions(raw: Record<string, boolean> = {}): PortalPermissionsMap {
+  const out = { ...DEFAULT_PORTAL_PERMISSIONS };
+  for (const key of PORTAL_PERMISSION_KEYS) out[key] = raw[key] === true;
+  return out;
+}
+
+export function portalAccessPreview(contact: { portalEnabled: boolean; isPrimary: boolean; portalPermissions?: Record<string, boolean> }) {
+  const raw = contact.portalPermissions;
+  const legacy = contact.portalEnabled && PORTAL_PERMISSION_KEYS.some(key => typeof raw?.[key] !== 'boolean');
+  const current = normalizePortalPermissions(raw);
+  const suggested = contact.isPrimary || contact.portalEnabled || raw?.suspended ? current : assignedPortalPermissions(raw);
+  return { legacy, current, suggested };
+}
+
 export function normalizeProjectPortalVisibility(raw?: Record<string, boolean> | null): ProjectPortalVisibility {
   const out = { ...DEFAULT_PROJECT_PORTAL_VISIBILITY };
   if (!raw) return out;
@@ -582,11 +612,14 @@ export function normalizeProjectPortalVisibility(raw?: Record<string, boolean> |
   return out;
 }
 
-export const updateContactPortalAccessSchema = z.object({
-  portalEnabled: z.boolean(),
-  password: z.string().min(8, 'Password must be at least 8 characters').max(128).optional(),
-  permissions: z.record(z.string(), z.boolean()).optional(),
-});
+export const updateContactPortalAccessSchema = z
+  .object({
+    portalEnabled: z.boolean(),
+    revoke: z.boolean().optional(),
+    password: z.string().min(8, 'Password must be at least 8 characters').max(128).optional(),
+    permissions: z.record(z.string(), z.boolean()).optional(),
+  })
+  .refine(v => !v.revoke || (!v.portalEnabled && !v.password && !v.permissions), 'Revocation cannot include sign-in, a password or grants');
 
 export const portalLoginSchema = z.object({
   email: z.string().trim().email('Valid email is required').toLowerCase(),
@@ -700,6 +733,69 @@ export function normalizeClientPortalPreferences(raw?: Record<string, unknown> |
     notifyProjectUpdates: typeof src.notifyProjectUpdates === 'boolean' ? src.notifyProjectUpdates : DEFAULT_CLIENT_PORTAL_PREFERENCES.notifyProjectUpdates,
     notifyTicketReplies: typeof src.notifyTicketReplies === 'boolean' ? src.notifyTicketReplies : DEFAULT_CLIENT_PORTAL_PREFERENCES.notifyTicketReplies,
   };
+}
+
+export function contactPortalPreferences(customFields: Record<string, unknown> | undefined, contactId: string) {
+  const bag = customFields?.__portalPrefs;
+  const raw = bag && typeof bag === 'object' ? (bag as Record<string, unknown>)[contactId] : undefined;
+  return normalizeClientPortalPreferences(raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined);
+}
+
+interface NoticeContact {
+  id: string;
+  email: string;
+  emailOptIn: boolean;
+  portalEnabled: boolean;
+  portalPermissions?: Record<string, boolean>;
+}
+interface PortalNotice {
+  contactId?: string | null;
+  eventType: string;
+  documentType?: string | null;
+  recipient: string;
+}
+
+// Recheck at delivery (including queue and retry) since preferences and access can change after scheduling.
+export function allowsPortalNotice(contact: NoticeContact, fields: Record<string, unknown>, log: PortalNotice) {
+  if (log.eventType === 'portal.magic_link') return contact.portalEnabled && contact.email.toLowerCase() === log.recipient.toLowerCase();
+  if (!contact.portalEnabled && !contact.portalPermissions?.revoked && !contact.portalPermissions?.suspended) return true;
+  const prefs = contactPortalPreferences(fields, contact.id);
+  const rights = normalizePortalPermissions(contact.portalPermissions);
+  const active = contact.portalEnabled;
+  switch (log.eventType) {
+    case 'invoice.sent':
+    case 'invoice.upcoming':
+    case 'invoice.overdue':
+    case 'payment.receipt':
+      return active && prefs.notifyInvoiceIssued && rights.invoices && rights.documents && (log.documentType !== 'statement' || rights.credit_notes);
+    case 'credit_note.sent':
+      return active && rights.credit_notes && rights.documents && prefs.notifyInvoiceIssued;
+    // A public signing link would otherwise grant approval outside this session.
+    case 'proposal.sent':
+      return active && rights.proposals && rights.documents && rights.approvals && prefs.notifyProposalSent;
+    case 'estimate.sent':
+      return active && rights.estimates && rights.documents && rights.approvals && prefs.notifyProposalSent;
+    case 'contract.renewal_alert':
+    case 'contract.sent':
+      return active && rights.contracts && rights.documents && rights.approvals && prefs.notifyProposalSent;
+    case 'ticket.created':
+      return active && rights.tickets;
+    case 'ticket.replied':
+      return active && rights.tickets && prefs.notifyTicketReplies;
+    default:
+      return true;
+  }
+}
+
+export function allowsPortalEmail(contacts: NoticeContact[], fields: Record<string, unknown>, log: PortalNotice, recipients: string[]) {
+  const addresses = new Set(recipients.map(address => address.trim().toLowerCase()));
+  if (log.contactId && !contacts.some(contact => contact.id === log.contactId)) return false;
+  return contacts.every(contact => {
+    const addressed = addresses.has(contact.email.toLowerCase());
+    if (!addressed && contact.id !== log.contactId) return true;
+    if (addressed && contact.portalEnabled && !contact.emailOptIn && log.eventType !== 'portal.magic_link') return false;
+    return allowsPortalNotice(contact, fields, log);
+  });
 }
 
 const portalAddressPatchSchema = z.object({
@@ -828,6 +924,7 @@ export interface ProjectDiscussionDto {
 }
 
 export interface PortalProjectDetailDto {
+  pendingReviews?: number;
   id: string;
   key: string;
   name: string;
@@ -967,7 +1064,7 @@ export interface PortalDashboardPayload {
   }>;
   actionItems?: Array<{
     id: string;
-    kind: 'invoice' | 'proposal' | 'contract' | 'estimate' | 'ticket';
+    kind: 'invoice' | 'proposal' | 'contract' | 'estimate' | 'ticket' | 'review';
     severity: 'warning' | 'info' | 'danger';
     title: string;
     subtitle: string;

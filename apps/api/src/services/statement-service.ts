@@ -1,5 +1,13 @@
 import type { PdfCustomerStatementRenderInput } from '@crm-studio/pdf-templates';
-import type { CustomerStatementDto, CustomerStatementEntryDto, PaperSize } from '@crm-studio/shared';
+import type {
+  CreditNoteDto,
+  CustomerPaymentDto,
+  InvoiceDto,
+  PortalBillingBalance,
+  CustomerStatementDto,
+  CustomerStatementEntryDto,
+  PaperSize,
+} from '@crm-studio/shared';
 import type { BillingStore } from './billing-store.js';
 import { daysBetweenIso, todayIso } from './billing-helpers.js';
 import type { CrmStore } from './crm-store.js';
@@ -22,6 +30,35 @@ function defaultFromDate(toDate: string): string {
   return `${year}-01-01`;
 }
 
+function isPending(payment: CustomerPaymentDto) {
+  return payment.status === 'pending' || payment.status === 'pending_verification';
+}
+
+export function customerBalances(invoices: InvoiceDto[], payments: CustomerPaymentDto[], credits: CreditNoteDto[]): PortalBillingBalance[] {
+  const balances = new Map<string, PortalBillingBalance>();
+  function row(currency: string) {
+    let value = balances.get(currency);
+    if (!value) {
+      value = { currency, outstandingMinor: 0, paidMinor: 0, pendingMinor: 0, refundedMinor: 0, availableCreditMinor: 0 };
+      balances.set(currency, value);
+    }
+    return value;
+  }
+  for (const i of invoices) if (i.status !== 'draft' && i.status !== 'void') row(i.currency).outstandingMinor += i.balanceDueMinor;
+  for (const payment of payments) {
+    if (isPending(payment)) row(payment.currency).pendingMinor += payment.amountMinor;
+    if (!payment.applied) continue;
+    row(payment.currency).paidMinor += payment.amountMinor + payment.withheldMinor;
+    row(payment.currency).refundedMinor += payment.refundedMinor + (payment.status === 'refunded' ? payment.withheldMinor : 0);
+  }
+  for (const credit of credits) {
+    if (credit.status === 'draft' || credit.status === 'void') continue;
+    row(credit.currency).availableCreditMinor += credit.remainingMinor;
+    row(credit.currency).refundedMinor += credit.refundedMinor;
+  }
+  return [...balances.values()].sort((a, b) => a.currency.localeCompare(b.currency));
+}
+
 export class StatementService {
   constructor(
     private readonly billingStore: BillingStore,
@@ -41,11 +78,14 @@ export class StatementService {
     const toDate = parseValidIsoDate(opts?.toDate) ?? todayIso();
     const fromDate = parseValidIsoDate(opts?.fromDate) ?? defaultFromDate(toDate);
 
-    const [allInvoices, allPayments, allCreditNotes] = await Promise.all([
+    const [invoices, creditNotes] = await Promise.all([
       this.billingStore.listInvoices(workspaceId, { customerId }),
-      this.paymentService.listPayments(workspaceId, { customerId }),
       this.billingStore.listCreditNotes(workspaceId, { customerId }),
     ]);
+
+    const allInvoices = invoices.filter(i => i.status !== 'draft' && (i.status !== 'void' || i.liveTax));
+    const allCreditNotes = creditNotes.filter(c => c.status !== 'draft' && (c.status !== 'void' || c.liveTax));
+    const allPayments = await this.paymentService.listCustomerPayments(workspaceId, customerId, allInvoices);
 
     const currencySet = new Set<string>();
     if (customer.currency) currencySet.add(customer.currency.toUpperCase());
@@ -56,29 +96,14 @@ export class StatementService {
     const requestedCurrency = opts?.currency?.trim().toUpperCase() ?? '';
     const currency = (CURRENCY_RE.test(requestedCurrency) ? requestedCurrency : customer.currency || availableCurrencies[0] || 'NGN').toUpperCase();
 
-    const invs = allInvoices.filter(i => (i.status !== 'void' || i.liveTax) && i.currency.toUpperCase() === currency);
-    const pays = allPayments.filter(p => ['succeeded', 'partially_refunded', 'refunded'].includes(p.status) && p.currency.toUpperCase() === currency);
-    const cns = allCreditNotes.filter(c => (c.status !== 'void' || c.liveTax) && c.currency.toUpperCase() === currency);
+    const invs = allInvoices.filter(i => i.currency.toUpperCase() === currency);
+    const pays = allPayments.filter(p => p.currency.toUpperCase() === currency);
+    const cns = allCreditNotes.filter(c => c.currency.toUpperCase() === currency);
+    const pendingMinor = pays
+      .filter(p => isPending(p) && p.paymentDate >= fromDate && p.paymentDate.slice(0, 10) <= toDate)
+      .reduce((sum, p) => sum + p.amountMinor, 0);
 
-    // Collect ledger events: invoices (debit), payments (credit, net of refunds or separate refund? We track gross payment credit minus refunded if refunded, or track net settled amount; plus credit notes as credits and credit refunds as debits).
-    // Standard AR statement:
-    // + Invoice total (debit)
-    // - Net payment received = amountMinor - refundedMinor (credit)
-    // - Credit note issued (credit)
-    // + Credit note cash refund (debit, returns unused credit cash to customer -> balance increases toward 0)
-    interface RawEvent {
-      id: string;
-      date: string;
-      kind: CustomerStatementEntryDto['kind'];
-      sortRank: number;
-      reference: string;
-      description: string;
-      dueDate?: string;
-      status?: string;
-      debitMinor: number;
-      creditMinor: number;
-    }
-
+    type RawEvent = Omit<CustomerStatementEntryDto, 'runningBalanceMinor'> & { sortRank: number };
     const events: RawEvent[] = [];
 
     for (const inv of invs) {
@@ -87,6 +112,7 @@ export class StatementService {
           id: 'void-' + inv.id,
           date: inv.voidedAt.slice(0, 10),
           kind: 'invoice',
+          invoiceId: inv.id,
           sortRank: 4,
           reference: inv.invoiceNumber,
           description: 'Invoice reversal',
@@ -97,6 +123,7 @@ export class StatementService {
         id: `inv-${inv.id}`,
         date: inv.issueDate.slice(0, 10),
         kind: 'invoice',
+        invoiceId: inv.id,
         sortRank: 1,
         reference: inv.invoiceNumber,
         description: `Invoice ${inv.invoiceNumber}`,
@@ -108,44 +135,38 @@ export class StatementService {
     }
 
     for (const pay of pays) {
-      const wht = pay.metadata.withholding as import('@crm-studio/shared').WithholdingReceipt | undefined;
-      if (wht) {
-        const entry = {
-          date: pay.paymentDate.slice(0, 10),
-          kind: 'payment' as const,
-          sortRank: 2,
-          reference: pay.receiptNumber || pay.reference,
-          status: pay.status,
-          debitMinor: 0,
-        };
-        events.push({ ...entry, id: 'bank-' + pay.id, description: 'Bank receipt for ' + pay.invoiceNumber, creditMinor: pay.amountMinor });
-        if (wht.withheldMinor)
-          events.push({ ...entry, id: 'wht-' + pay.id, description: wht.code + ' withheld for ' + pay.invoiceNumber, creditMinor: wht.withheldMinor });
-        if (pay.status === 'refunded' && pay.refundedAt)
-          events.push({
-            ...entry,
-            id: 'reversal-' + pay.id,
-            date: pay.refundedAt.slice(0, 10),
-            sortRank: 3,
-            description: 'Bank and withholding reversal',
-            debitMinor: wht.grossMinor,
-            creditMinor: 0,
-          });
-        continue;
-      }
-      const netPaid = Math.max(0, pay.amountMinor - (pay.refundedMinor ?? 0));
-      if (netPaid <= 0) continue;
-      events.push({
-        id: `pay-${pay.id}`,
+      if (!pay.applied) continue;
+      const entry = {
         date: pay.paymentDate.slice(0, 10),
-        kind: 'payment',
+        kind: 'payment' as const,
         sortRank: 2,
+        invoiceId: pay.invoiceId,
+        paymentId: pay.receiptNumber ? pay.id : undefined,
         reference: pay.receiptNumber || pay.reference,
-        description: `Payment${pay.invoiceNumber ? ` for ${pay.invoiceNumber}` : ''} (${pay.method.replace(/_/g, ' ')})`,
         status: pay.status,
         debitMinor: 0,
-        creditMinor: netPaid,
+      };
+      events.push({
+        ...entry,
+        id: 'pay-' + pay.id,
+        description: `Payment for ${pay.invoiceNumber} (${pay.method.replace(/_/g, ' ')})`,
+        creditMinor: pay.amountMinor,
       });
+      if (pay.withheldMinor)
+        events.push({ ...entry, id: 'wht-' + pay.id, description: `${pay.withholdingCode} withheld for ${pay.invoiceNumber}`, creditMinor: pay.withheldMinor });
+      for (const [index, refund] of pay.refunds.entries()) {
+        // Withholding receipts can only be reversed in full.
+        events.push({
+          ...entry,
+          id: `refund-${pay.id}-${index}`,
+          kind: 'payment_refund',
+          date: refund.date,
+          sortRank: 4,
+          description: pay.withheldMinor ? 'Bank and withholding reversal' : 'Payment refund for ' + pay.invoiceNumber,
+          debitMinor: refund.amountMinor + (index === 0 && pay.status === 'refunded' ? pay.withheldMinor : 0),
+          creditMinor: 0,
+        });
+      }
     }
 
     for (const cn of cns) {
@@ -154,6 +175,7 @@ export class StatementService {
           id: 'void-' + cn.id,
           date: cn.updatedAt.slice(0, 10),
           kind: 'credit_note',
+          creditNoteId: cn.id,
           sortRank: 4,
           reference: cn.creditNoteNumber,
           description: 'Credit reversal',
@@ -164,6 +186,7 @@ export class StatementService {
         id: `cn-${cn.id}`,
         date: cn.issueDate.slice(0, 10),
         kind: 'credit_note',
+        creditNoteId: cn.id,
         sortRank: 3,
         reference: cn.creditNoteNumber,
         description: cn.reason ? `Credit Note (${cn.reason})` : `Credit Note ${cn.creditNoteNumber}`,
@@ -176,6 +199,7 @@ export class StatementService {
           id: `cref-${ref.id}`,
           date: ref.refundDate.slice(0, 10),
           kind: 'credit_refund',
+          creditNoteId: cn.id,
           sortRank: 4,
           reference: ref.reference || cn.creditNoteNumber,
           description: `Refund on ${cn.creditNoteNumber} (${ref.paymentMode.replace(/_/g, ' ')})`,
@@ -189,7 +213,8 @@ export class StatementService {
 
     let openingBalanceMinor = 0;
     let invoicedMinor = 0;
-    let paymentsMinor = 0;
+    let paidMinor = 0;
+    let paymentRefundsMinor = 0;
     let creditsIssuedMinor = 0;
     let refundsMinor = 0;
     const entries: CustomerStatementEntryDto[] = [];
@@ -207,22 +232,13 @@ export class StatementService {
       }
       running += ev.debitMinor - ev.creditMinor;
       if (ev.kind === 'invoice') invoicedMinor += ev.debitMinor - ev.creditMinor;
-      else if (ev.kind === 'payment') paymentsMinor += ev.creditMinor - ev.debitMinor;
+      else if (ev.kind === 'payment') paidMinor += ev.creditMinor;
+      else if (ev.kind === 'payment_refund') paymentRefundsMinor += ev.debitMinor;
       else if (ev.kind === 'credit_note') creditsIssuedMinor += ev.creditMinor - ev.debitMinor;
       else if (ev.kind === 'credit_refund') refundsMinor += ev.debitMinor;
 
-      entries.push({
-        id: ev.id,
-        date: ev.date,
-        kind: ev.kind,
-        reference: ev.reference,
-        description: ev.description,
-        dueDate: ev.dueDate,
-        status: ev.status,
-        debitMinor: ev.debitMinor,
-        creditMinor: ev.creditMinor,
-        runningBalanceMinor: running,
-      });
+      const { sortRank: _rank, ...entry } = ev;
+      entries.push({ ...entry, runningBalanceMinor: running });
     }
 
     const closingBalanceMinor = entries.length > 0 ? entries[entries.length - 1]!.runningBalanceMinor : openingBalanceMinor;
@@ -237,16 +253,29 @@ export class StatementService {
       totalOutstandingMinor: 0,
     };
 
+    // Undo later allocations against today's stored balance. This preserves
+    // imported opening amounts even when the original receipts aren't available.
+    const later = new Map<string, number>();
+    const adjust = (id: string, minor: number) => later.set(id, (later.get(id) ?? 0) + minor);
+    for (const ev of events) {
+      if (ev.invoiceId && ev.date > toDate && ev.kind !== 'invoice') adjust(ev.invoiceId, ev.creditMinor - ev.debitMinor);
+    }
+    for (const cn of cns)
+      for (const allocation of cn.allocations) {
+        if (allocation.createdAt.slice(0, 10) > toDate) adjust(allocation.invoiceId, allocation.amountMinor);
+      }
     for (const inv of invs) {
-      if (inv.balanceDueMinor <= 0) continue;
       if (inv.issueDate.slice(0, 10) > toDate) continue;
+      const due =
+        inv.status === 'void' ? (inv.voidedAt && inv.voidedAt.slice(0, 10) > toDate ? inv.totalMinor : 0) : inv.balanceDueMinor + (later.get(inv.id) ?? 0);
+      if (due <= 0) continue;
       const daysPast = daysBetweenIso(inv.dueDate.slice(0, 10), toDate);
-      aging.totalOutstandingMinor += inv.balanceDueMinor;
-      if (daysPast <= 0) aging.currentMinor += inv.balanceDueMinor;
-      else if (daysPast <= 30) aging.days1To30Minor += inv.balanceDueMinor;
-      else if (daysPast <= 60) aging.days31To60Minor += inv.balanceDueMinor;
-      else if (daysPast <= 90) aging.days61To90Minor += inv.balanceDueMinor;
-      else aging.over90DaysMinor += inv.balanceDueMinor;
+      aging.totalOutstandingMinor += due;
+      if (daysPast <= 0) aging.currentMinor += due;
+      else if (daysPast <= 30) aging.days1To30Minor += due;
+      else if (daysPast <= 60) aging.days31To60Minor += due;
+      else if (daysPast <= 90) aging.days61To90Minor += due;
+      else aging.over90DaysMinor += due;
     }
 
     return {
@@ -259,7 +288,10 @@ export class StatementService {
       toDate,
       openingBalanceMinor,
       invoicedMinor,
-      paymentsMinor,
+      paymentsMinor: paidMinor - paymentRefundsMinor,
+      paidMinor,
+      totalRefundedMinor: paymentRefundsMinor + refundsMinor,
+      pendingMinor,
       creditsIssuedMinor,
       refundsMinor,
       closingBalanceMinor,

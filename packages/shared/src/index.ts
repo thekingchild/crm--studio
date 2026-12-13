@@ -39,3 +39,4 @@ export * from './record-access.js';
 export * from './sign-in.js';
 export * from './privacy.js';
 export * from './credential-rotation.js';
+export * from './project-reviews.js';

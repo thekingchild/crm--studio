@@ -1,5 +1,6 @@
 import { recordAccess, deniedFields } from '../services/record-access.js';
-import { fxMinor } from '@crm-studio/shared';
+import type { PortalService } from '../services/portal-service.js';
+import { fxMinor, assignedPortalPermissions, normalizePortalPermissions } from '@crm-studio/shared';
 import { Procurement } from '../services/procurement.js';
 import { orderDecisionSchema, purchaseOrderSchema, receiptSchema, supplierInvoiceSchema, supplierSchema } from '@crm-studio/shared';
 import { expenseInbox, candidates, reviewers } from '../services/expense-approvals.js';
@@ -111,6 +112,7 @@ export function createCrmRoutes(
   storageService?: StorageService,
   billingStore?: BillingStore,
   onAutomationEvent?: (workspaceId: string, trigger: string, payload: Record<string, unknown>) => void,
+  portalService?: PortalService,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   const requireAuth = createRequireAuth(authService);
@@ -301,6 +303,9 @@ export function createCrmRoutes(
       }
       const contact = await crmStore.createContact(workspace.id, c.req.param('id'), {
         ...body,
+        ...(body.portalEnabled || body.portalPermissions
+          ? { portalPermissions: body.isPrimary ? normalizePortalPermissions(body.portalPermissions) : assignedPortalPermissions(body.portalPermissions) }
+          : {}),
         ...(whatsappConsentRecorded ? { whatsappConsentAt: new Date().toISOString(), whatsappConsentSource: 'staff' } : {}),
       });
       if (!contact) return c.json({ error: 'Customer not found' }, 404);
@@ -330,11 +335,18 @@ export function createCrmRoutes(
       if ((body.whatsappVerified || whatsappConsentRecorded) && !/^\+[1-9]\d{6,14}$/.test(body.whatsappPhone ?? '')) {
         return c.json({ error: 'Confirm an international WhatsApp number before enabling ticket acknowledgments.' }, 400);
       }
-      const contact = await crmStore.updateContact(
+      const { portalEnabled, portalPermissions, ...profile } = body;
+      const prior = body.email !== undefined ? await crmStore.getContactAuthRecord(workspace.id, c.req.param('id')) : null;
+      const changedIdentity =
+        prior && prior.contact.email !== body.email && (prior.contact.portalEnabled || prior.portalPasswordHash || prior.contact.portalPermissions?.suspended);
+      if (changedIdentity && !managePortal) throw new PortalIdentityPermissionError();
+      if (changedIdentity && portalService)
+        await portalService.configureContactPortalAccess(workspace.id, prior.contact.id, { portalEnabled: false, revoke: true });
+      let contact = await crmStore.updateContact(
         workspace.id,
         c.req.param('id'),
         {
-          ...body,
+          ...profile,
           ...(whatsappConsentRecorded !== undefined
             ? {
                 whatsappConsentAt: whatsappConsentRecorded ? new Date().toISOString() : null,
@@ -345,6 +357,12 @@ export function createCrmRoutes(
         !managePortal,
       );
       if (!contact) return c.json({ error: 'Contact not found' }, 404);
+      if (portalService && !changedIdentity && (portalEnabled !== undefined || portalPermissions)) {
+        contact = await portalService.configureContactPortalAccess(workspace.id, contact.id, {
+          portalEnabled: portalEnabled ?? contact.portalEnabled,
+          permissions: portalPermissions,
+        });
+      }
       await webhookDispatcher?.emit(workspace.id, 'contact.updated', {
         contactId: contact.id,
         customerId: contact.customerId,

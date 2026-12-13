@@ -40,6 +40,7 @@ import {
 import { getPaperDimensions, renderBillingDocumentHtml, renderHtmlToPdf, type PdfDocumentRenderInput } from '@crm-studio/pdf-templates';
 import {
   COUNTED_WHATSAPP_STATUSES,
+  allowsPortalEmail,
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_HEARTBEAT_KEY,
   EMAIL_TICKET_CREATED_EVENT_PREFIX,
@@ -1105,6 +1106,38 @@ export async function processEmailNotificationJob(
     const recipient = cleanStrip(payload.to || log.recipient);
     const ccList = Array.isArray(payload.cc) ? payload.cc.map(cleanStrip).filter(Boolean) : [];
     const bccList = Array.isArray(payload.bcc) ? payload.bcc.map(cleanStrip).filter(Boolean) : [];
+    if (log.customerId && log.contactId) {
+      const [customer] = await db
+        .select({ customFieldsJson: customers.customFieldsJson })
+        .from(customers)
+        .where(and(eq(customers.workspaceId, data.workspaceId), eq(customers.id, log.customerId)))
+        .limit(1);
+      const recipients = await db
+        .select({
+          id: contacts.id,
+          email: contacts.email,
+          emailOptIn: contacts.emailOptIn,
+          portalEnabled: contacts.portalEnabled,
+          portalPermissionsJson: contacts.portalPermissionsJson,
+        })
+        .from(contacts)
+        .where(and(eq(contacts.workspaceId, data.workspaceId), eq(contacts.customerId, log.customerId)));
+      if (
+        !customer ||
+        !allowsPortalEmail(
+          recipients.map(c => ({ ...c, portalPermissions: c.portalPermissionsJson })),
+          customer.customFieldsJson,
+          log,
+          [recipient, ...ccList, ...bccList],
+        )
+      ) {
+        await db
+          .update(notificationDeliveryLogs)
+          .set({ status: 'skipped', errorMessage: 'Contact access or notification preferences prevent delivery.', updatedAt: new Date() })
+          .where(sending);
+        return { status: 'skipped' };
+      }
+    }
     const subject = cleanStrip(payload.subject || log.subject);
     const html = payload.html || log.bodyPreview;
     const text = payload.text || log.bodyPreview;

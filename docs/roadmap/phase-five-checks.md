@@ -323,3 +323,86 @@ Session, encryption and audit signing keys require separate recovery procedures.
 - Run `pnpm --filter @crm-studio/api exec vitest run src/credential-rotation.test.ts src/security-rotation.test.ts src/backup-s3.test.ts src/security-audit.test.ts`. For database coverage, run each rotation file separately with `ROTATION_TEST_DATABASE_URL` pointing to its own empty migrated database. The audit file uses `AUDIT_TEST_DATABASE_URL`. Run only on disposable instances.
 - Synthetic checks cover failed tests, active credential availability, encrypted rollback, duplicate keys, API scope preservation, expired or edited drafts, concurrent decisions, retirement, stale versions, owner-only access, redaction, preference changes and alert deduplication. Chromium covered desktop, keyboard controls, a 390-pixel dark layout, invalid input, switching, rollback, reactivation, retirement, the owner inbox and preference persistence.
 - Local verification uses simulated providers. Live account permissions, old archive access, callback acceptance, Google sign-in, Turnstile challenge completion and revocation at external providers require operator verification with the intended accounts.
+
+## POR01 · Individual portal access
+
+Started on clean main at `c77ee46`, Node 24.14.0 and pnpm 10.32.1. The original secondary-contact test returned 200 for projects when staff had specified invoices and estimates only. Old portal responses also contained permanent public document tokens.
+
+### POR01.1 · Review access
+
+Open **Customers → Customer → Contacts → Portal Access**. The staff editor requires customer write and impersonation permissions. Existing primary contacts retain company editing. Configure the defaults for new registrations separately in client registration settings. Existing sparse permission maps keep their defaults until reviewed. The migration preview shows the current grants and a summary of proposed changes without writing data. New secondary contacts start with profile access only.
+
+| Grant                           | Scope                                                                                                  |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Invoices and payments           | Customer invoices, payments and checkout. Statements also require credit notes.                        |
+| Credit notes                    | Customer credit notes.                                                                                 |
+| Projects                        | Visible, unarchived customer projects, subject to each project's visibility settings.                  |
+| Proposals, estimates, contracts | Each section can be enabled separately for review.                                                     |
+| Documents and files             | Downloads in permitted sections, receipts, print views and shared project files when Show Files is on. |
+| Approvals and signing           | Accept or decline permitted proposals and estimates, or sign permitted contracts.                      |
+| Support tickets                 | Customer tickets, departments and replies. Staff-only replies stay private.                            |
+
+### POR01.2 · Contact lifecycle and links
+
+- Use an interactive staff session with `customers:impersonate` for `PUT /api/v1/contacts/:id/portal`. Send `portalEnabled` and a complete boolean map under `permissions`. An omitted map keeps the saved grants. Legacy primary maps retain the old defaults. Existing customers and contacts need no database rewrite.
+- Enable sign-in, save the selections and reopen the editor to email a one-time invitation. The existing `POST /api/v1/contacts/:id/portal/magic-link` route needs `customers:write` and an approved email provider. The link expires after 30 minutes. The staff response contains delivery status only.
+- Disable sign-in to suspend and invalidate sessions and unused links. Resume keeps the password and grants. To revoke, send `{"portalEnabled":false,"revoke":true}`. Revocation clears the password and grants. A change to an active or suspended sign-in address requires a fresh access review.
+- Portal document references use `portal-<id>`. The server checks the current workspace, customer, section, document status and requested action. Print and PDF renders use separate cache entries. An independently distributed public link still works outside the portal. Revoking a contact cannot retract a previously shared public URL, email attachment or downloaded copy.
+- **Profile → Preferences & Alerts** stores contact preferences separately. Email and WhatsApp delivery check the current contact's applicable permissions and preferences. Document emails that would share unrestricted signing or download links are skipped when the contact lacks those rights. Ticket replies use the ticket contact. These changes do not add new project notification events or subscribe every contact to company mail.
+
+### POR01.3 · Verification and rollback
+
+- Run `pnpm --filter @crm-studio/api exec vitest run src/portal-access.test.ts`. Set `PORTAL_TEST_DATABASE_URL` only for a migrated, **empty disposable database**. Memory and PostgreSQL 16 passed primary and secondary rights, unrelated customer and direct URL isolation, statement and project downloads, estimate decisions, impersonation, suspension, revocation, one-time links, simultaneous preference saves and fake email delivery. PostgreSQL also exercised a passphrase-protected restore. PDF rendering used a test renderer.
+- Shared tests cover the legacy preview. Worker tests recheck suspension, preference changes and permission removal on queued email and replay. After building, run `CHROME_CHANNEL=chrome node apps/api/qa/portal-access.mjs` with the existing QA dependencies. Chrome covered separate staff and portal sessions, keyboard activation, restricted navigation, theme switching, 390-pixel layout, suspension, resume and revocation.
+- Deploy the web app, API and worker together. Review shared project files and permissions before rollout. The existing contacts and customer custom fields carry grants and preferences in archives. Sessions and magic links are excluded. No schema change or new queue is required. Before rollback, pause deliveries, suspend contacts who rely on the new restrictions, and review pending messages. Older releases ignore the new download and signing restrictions. Keep those contacts disabled until compatible enforcement is available. When restoring an earlier archive, reapply subsequent suspensions, revocations and permission changes before reopening the portal.
+
+## POR02 · Billing self-service
+
+Started on main at `c77ee46` with the local POR01 implementation in place, Node 24.14.0 and pnpm 10.32.1. The original portal payment history had no receipt links. Its dashboard combined currencies, and the statement service included drafts and used today's invoice balance for historical aging. The first regression run returned EUR in the selector for a customer whose only EUR invoice was a draft.
+
+### POR02.1 · Follow a payment
+
+- Open **Invoices & Payments** to review each currency. Select a currency's statement for the year to date, or select a month beside an invoice, receipt or credit note for that calendar month. Switch dates or currency in **Account Statement**. The PDF and preview use the same inclusive dates and currency. The dashboard cards and charts use the customer's currency. The invoice list covers all currencies.
+- Open a ledger reference to see its invoice, receipt or credit note. Payments and payment refunds also link to the invoice. A credit refund opens its originating credit note. Select a refund date in the payment or credit list to review that month. Follow allocations between the invoice and credit lists. Links open in another tab to preserve the selected period. On narrow screens, **Open menu** exposes the same permission-filtered navigation.
+- A contact needs invoices and credit notes for a statement. Viewing an individual section requires that section's grant. Opening receipts, print views or PDFs also requires documents. The server rechecks the contact and ownership when opening each link. Previously downloaded copies and separately distributed public links follow the [POR01 rules](#por01--individual-portal-access).
+
+### POR02.2 · Reconcile the figures
+
+Amounts are integer minor units. The invoice page shows current balances, while a statement shows activity within its period and open invoices as of its end. **Paid** counts verified allocations before refunds, including withholding. **Pending** includes open checkout attempts and transfers awaiting review in the selected period. It is informational and uses current payment status. Failed, rejected and unapplied captures cannot reduce a balance.
+
+**Refunded** includes processed payment reversals, reversed withholding and permitted credit refunds. A payment reversal uses the processor's effective date or the recorded confirmation or offline submission date. For older imports without individual refund dates, the unitemized remainder uses the last refund date, falling back to the payment date when necessary. Historical credit allocations use the stored allocation timestamp. Unavailable historical dates cannot be reconstructed.
+
+**Outstanding** is the sum due on individual invoices. Unallocated overpayments appear once as credit notes. Issuing credit reduces the account balance. Applying it to an invoice reduces that invoice's outstanding amount without a second account credit. Closing balance equals opening balance plus invoices and refunds, less gross paid and credits issued. A negative result is a net credit.
+
+The staff and portal statement endpoints share `StatementService`. The API retains net `paymentsMinor` and credit-only `refundsMinor`. New fields are `paidMinor`, `pendingMinor` and `totalRefundedMinor`. The ledger adds `payment_refund` and document IDs. The portal invoice endpoint returns `balances`, `appliedCredits` and a customer-safe payment projection without internal processing data, staff notes or proof URLs.
+
+### POR02.3 · Verification and rollback
+
+- Run `pnpm --filter @crm-studio/api exec vitest run src/portal-billing.test.ts src/portal-access.test.ts src/billing-phase2.test.ts src/tax-review.test.ts src/payments.test.ts`. For PostgreSQL 16 set `PORTAL_BILLING_TEST_DATABASE_URL` only for a fresh, migrated, disposable database and run the billing file separately. The API test compares the entire staff and client statement except generation time and checks explicit totals.
+- The NGN example starts with a 100.00 invoice, 60.00 allocated and 20.00 issued as overpayment credit. A payment refund of 15.00, credit refund of 5.00 and credit allocation of 10.00 leave 45.00 outstanding and 5.00 unused credit. The closing balance is 40.00. A pending transfer for 9.00 and a USD invoice for 100.00 have no effect on that NGN balance. After rejection of the transfer and a refund of the remaining 45.00, a repeated refund request left the closing balance at 85.00 with 90.00 outstanding. Both memory and PostgreSQL 16 passed. The worker test skipped queued statements and receipts on first delivery and replay after the relevant permission was removed.
+- After building, run `CHROME_CHANNEL=chrome node apps/api/qa/portal-access.mjs`. Desktop and 390-pixel Chrome passed keyboard navigation, theme switching, switching currency, receipt links, refund dates, leap-year month boundaries and loss of download access. The checks use synthetic staff and contact accounts, a test PDF renderer and local payments. No processor, live email provider or production PDF service is required.
+- Release the API, web app and shared templates together. No schema, archive or queue changes are needed. Roll back those components together to the POR01 version. Earlier statements use the previous refund timing and aging rules and can show drafts. Review historical exports and restrict statement access before reverting. No transaction reversal is needed.
+
+## POR04 · Milestone reviews
+
+Started on main at `c77ee46` with the local POR01 and POR02 changes, Node 24.14.0 and pnpm 10.32.1. The initial regression test received 404 when staff tried to list project reviews. POR03 remains deferred.
+
+### POR04.1 · Request a review
+
+1. Link an unarchived project to a customer. Enable portal visibility, milestones and files. Give the intended contact active portal access with projects, documents and approvals. Staff need `projects:read` and `customers:read` to open reviews and `projects:write` to publish or comment.
+2. Open **Projects → Project → Overview → Milestone reviews**. Choose an existing milestone or create one. Select one reviewer, upload a file, add an optional message and choose **Request review**. The request appears on the reviewer's dashboard and project card. No email is sent.
+3. Sign in directly as the contact. Open **Projects**, select the project and download the current version. Staff impersonation cannot open reviews. Staff notes stay internal unless **Share with reviewer** is selected. Shared discussion requires project discussions to be visible. Posting as the reviewer also requires client comments to be enabled.
+4. Choose **Request changes** and describe the change, or choose **Approve milestone** and confirm. Approval completes the milestone. To revise the file or change reviewer, publish a replacement. This reopens the milestone and requires another decision.
+
+### POR04.2 · Version and access rules
+
+The staff upload endpoint `POST /api/v1/projects/:id/reviews` accepts multipart fields `milestoneId`, `reviewerId`, `file` and optional `message`. To replace a version, include its ID as `replacesId`. Each version has a separate private object outside the shared project file list. Downloads and decisions verify the file's SHA-256 digest. A missing or altered file requires recovery or replacement.
+
+The portal decision endpoint `POST /api/v1/portal/projects/:id/reviews/:reviewId/decision` accepts the version number, `approve` or `request_changes` as the decision, and a comment required for changes. A stale decision or replacement returns 409. Refresh before retrying. Only the current reviewer can see their own shared history, matched by contact ID and sign-in address. Only staff can download historical versions. Previously downloaded copies cannot be recalled.
+
+### POR04.3 · Verification and rollback
+
+- Run `pnpm --filter @crm-studio/api exec vitest run src/project-reviews.test.ts`. Set `REVIEW_TEST_DATABASE_URL` only for an empty, migrated, disposable database. The PostgreSQL test restores an encrypted archive with attachments. It invalidates the previous session and checks the restored approval history and current file after sign-in.
+- In memory and PostgreSQL 16, verify wrong-contact and wrong-customer access, staff API permissions, hidden notes, file integrity, disabled visibility, revocation, replacement and reassignment. Two simultaneous decisions must produce one approval and one conflict. Two simultaneous replacements must produce one pending version and one conflict.
+- After building, run `CHROME_CHANNEL=chrome node apps/api/qa/portal-access.mjs` with the existing QA dependencies. The synthetic staff and client sessions exercise a change request, a replacement, denial of an old download, mobile approval and shared history. File checks use local storage.
+- Before rollout, follow the [operations guide](../OPERATIONS.md#deploy-milestone-reviews). To roll back, pause reviews and take a backup with files. Retain the table and stored versions. The earlier release retains milestone completion dates but cannot show review details or back them up. Restore review archives on a compatible release. Reconcile subsequent decisions, replacements and access changes before reopening the portal.

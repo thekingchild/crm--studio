@@ -1,7 +1,13 @@
+import { z } from 'zod';
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
 import {
+  MAX_PORTABLE_BACKUP_FILE_MIB,
+  projectReviewSchema,
+  reviewDecisionSchema,
+  reviewCommentSchema,
+  reviewMilestoneSchema,
   changePortalPasswordSchema,
   createPortalTicketReplySchema,
   createPortalTicketSchema,
@@ -19,6 +25,8 @@ import {
 import type { Env } from '../config/env.js';
 import { createRequireAuth, extractSessionToken, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import { extractTrustedClientIp } from '../middleware/security.js';
+import type { FileStore } from '../services/file-store.js';
+import type { StorageService } from '../services/storage-service.js';
 import type { AuthService } from '../services/auth-service.js';
 import { EngagementError, type EngagementStore } from '../services/engagement-store.js';
 import type { PlatformStore } from '../services/platform-store.js';
@@ -27,6 +35,8 @@ import type { PmStore } from '../services/pm-store.js';
 import { PORTAL_SESSION_COOKIE_NAME, type PortalService } from '../services/portal-service.js';
 import type { RealtimeEventBus } from '../services/realtime-bus.js';
 import { SecurityAccessError, type SecurityAccessService } from '../services/security-access-service.js';
+import { sanitizeFileName, validateUpload } from './files.js';
+import type { ProjectReviews } from '../services/project-reviews.js';
 import type { StatementService } from '../services/statement-service.js';
 
 function handlePortalError(c: Context, err: unknown) {
@@ -56,6 +66,7 @@ function createRequirePortalAuth(portalService: PortalService) {
     if (!session) {
       return c.json({ error: 'Portal session expired or invalid', code: 'PORTAL_SESSION_INVALID' }, 401);
     }
+    c.header('Cache-Control', 'private, no-store');
     c.set('portal', session);
     c.set('portalToken', token);
     await next();
@@ -72,6 +83,31 @@ function setPortalCookie(c: Context, token: string, env: Env, maxAgeSeconds = 60
   });
 }
 
+async function reviewResponse(c: Context, action: () => Promise<unknown>, status: 200 | 201 = 200) {
+  if (!z.uuid().safeParse(c.req.param('id')).success) return c.json({ error: 'Invalid project ID.' }, 400);
+  c.header('Cache-Control', 'private, no-store');
+  try {
+    const result = await action();
+    if (result instanceof Response) return result;
+    return c.json(result as object, status);
+  } catch (e) {
+    if (e instanceof z.ZodError) return c.json({ error: e.issues[0]?.message || 'Invalid review.' }, 400);
+    if (e instanceof EngagementError) return handlePortalError(c, e);
+    return c.json({ error: 'The review service is unavailable. Refresh and try again.' }, 503);
+  }
+}
+
+function reviewAttachment({ bytes, name }: { bytes: Uint8Array; name: string }) {
+  return new Response(Buffer.from(bytes), {
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(name),
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'private, no-store',
+    },
+  });
+}
+
 /** Staff-side management routes for Contact Portal access, Project Portal visibility & discussions, and Support Tickets. */
 export function createStaffPortalManagementRoutes(
   authService: AuthService,
@@ -80,6 +116,7 @@ export function createStaffPortalManagementRoutes(
   pmStore: PmStore,
   env: Env,
   platformStore?: PlatformStore,
+  reviews?: ProjectReviews,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(authService));
@@ -193,6 +230,59 @@ export function createStaffPortalManagementRoutes(
     }
   });
 
+  router.post('/projects/:id/milestones', requirePermission('projects:write'), c =>
+    reviewResponse(c, async () => {
+      const { workspace, user } = c.get('auth');
+      const id = c.req.param('id');
+      const input = reviewMilestoneSchema.parse(await c.req.json().catch(() => null));
+      const project = (await pmStore.getBootstrap(workspace.id, user.id)).projects.find(p => p.id === id && !p.isArchived);
+      if (!project) return c.json({ error: 'Project not found.' }, 404);
+      const milestone = await pmStore.createMilestone(workspace.id, id, input);
+      return c.json({ milestone }, 201);
+    }),
+  );
+  if (reviews) {
+    const staff = (c: Context<{ Variables: AuthContextVariables }>) => ({
+      workspaceId: c.get('auth').workspace.id,
+      staffId: c.get('auth').user.id,
+      projectId: c.req.param('id')!,
+    });
+    router.use('/projects/:id/reviews/*', requirePermission('projects:read'), requirePermission('customers:read'));
+    router.get('/projects/:id/reviews', c => reviewResponse(c, () => reviews.list(staff(c))));
+    router.get('/projects/:id/reviews/:reviewId/download', c =>
+      reviewResponse(c, async () => reviewAttachment(await reviews.download(staff(c), c.req.param('reviewId')))),
+    );
+    router.post('/projects/:id/reviews', requirePermission('projects:write'), c =>
+      reviewResponse(
+        c,
+        async () => {
+          const form = await c.req.formData().catch(() => null);
+          const file = form?.get('file');
+          if (!form || !(file instanceof File)) return c.json({ error: 'Choose a file to review.' }, 400);
+          const input = projectReviewSchema.parse({
+            milestoneId: form.get('milestoneId'),
+            reviewerId: form.get('reviewerId'),
+            replacesId: form.get('replacesId') ?? undefined,
+            message: form.get('message') ?? '',
+          });
+          const limit = Math.min(env.MAX_UPLOAD_MB, MAX_PORTABLE_BACKUP_FILE_MIB);
+          if (file.size > limit * 1024 * 1024) return c.json({ error: 'File exceeds the upload limit.' }, 400);
+          const name = sanitizeFileName(file.name);
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const mimeType = file.type || 'application/octet-stream';
+          const error = await validateUpload(name, mimeType, bytes, limit);
+          if (error) return c.json({ error }, 400);
+          const review = await reviews.publish(staff(c), input, { bytes, name, mimeType });
+          return { review };
+        },
+        201,
+      ),
+    );
+    router.post('/projects/:id/reviews/:reviewId/comments', requirePermission('projects:write'), c =>
+      reviewResponse(c, async () => reviews.comment(staff(c), c.req.param('reviewId'), reviewCommentSchema.parse(await c.req.json().catch(() => null))), 201),
+    );
+  }
+
   router.patch('/projects/:id/portal-visibility', requirePermission('projects:write'), async c => {
     const parsed = updateProjectPortalVisibilitySchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid portal visibility settings' }, 400);
@@ -239,6 +329,9 @@ export function createPortalRoutes(
   statementService?: StatementService,
   pdfService?: PdfService,
   realtimeBus?: RealtimeEventBus,
+  files?: FileStore,
+  storage?: StorageService,
+  reviews?: ProjectReviews,
 ) {
   const router = new Hono();
 
@@ -389,6 +482,49 @@ export function createPortalRoutes(
     }
   });
 
+  if (reviews) {
+    const client = (c: Context<{ Variables: PortalContextVariables }>) => ({
+      workspaceId: c.get('portal').workspace.id,
+      portal: c.get('portal'),
+      projectId: c.req.param('id')!,
+    });
+    authed.get('/projects/:id/reviews', c => reviewResponse(c, () => reviews.list(client(c))));
+    authed.get('/projects/:id/reviews/:reviewId/download', c =>
+      reviewResponse(c, async () => reviewAttachment(await reviews.download(client(c), c.req.param('reviewId')))),
+    );
+    authed.post('/projects/:id/reviews/:reviewId/comments', c =>
+      reviewResponse(c, async () => reviews.comment(client(c), c.req.param('reviewId'), reviewCommentSchema.parse(await c.req.json().catch(() => null))), 201),
+    );
+    authed.post('/projects/:id/reviews/:reviewId/decision', c =>
+      reviewResponse(c, async () => reviews.decide(client(c), c.req.param('reviewId'), reviewDecisionSchema.parse(await c.req.json().catch(() => null)))),
+    );
+  }
+
+  authed.get('/projects/:id/files/:fileId/download', async c => {
+    try {
+      const session = c.get('portal');
+      portalService.assertPermission(session, 'documents');
+      const project = await portalService.getProjectDetail(session, c.req.param('id'));
+      const fileId = c.req.param('fileId');
+      if (!project?.files.some(f => f.id === fileId)) return c.json({ error: 'Shared file not found' }, 404);
+      const file = await files?.getFile(session.workspace.id, fileId);
+      if (!file || file.projectId !== project.id || file.taskId || !file.storageKey.startsWith('workspaces/' + session.workspace.id + '/files/'))
+        return c.json({ error: 'Shared file not found' }, 404);
+      const bytes = await storage?.getObject(file.storageKey);
+      if (!bytes) return c.json({ error: 'Stored file unavailable' }, 404);
+      return new Response(Buffer.from(bytes), {
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(file.name),
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'private, no-store',
+        },
+      });
+    } catch (err) {
+      return handlePortalError(c, err);
+    }
+  });
+
   authed.post('/projects/:id/discussions', async c => {
     const parsed = createProjectDiscussionSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid discussion message' }, 400);
@@ -489,11 +625,30 @@ export function createPortalRoutes(
     }
   });
 
+  authed.use('/statement/*', async (c, next) => {
+    const { permissions } = c.get('portal').contact;
+    if (!permissions.invoices || !permissions.credit_notes || (!c.req.path.endsWith('/statement') && !permissions.documents)) {
+      return c.json({ error: 'Statements require invoices and credit notes. Downloads also require documents.', code: 'FORBIDDEN' }, 403);
+    }
+    const parsed = z
+      .object({
+        from: z.iso.date().optional(),
+        to: z.iso.date().optional(),
+        currency: z
+          .string()
+          .regex(/^[a-z]{3}$/i)
+          .optional(),
+      })
+      .safeParse(c.req.query());
+    if (!parsed.success || (parsed.data.from && parsed.data.from > (parsed.data.to ?? new Date().toISOString().slice(0, 10)))) {
+      return c.json({ error: 'Choose a valid statement period and currency.' }, 400);
+    }
+    c.header('Cache-Control', 'private, no-store');
+    await next();
+  });
+
   authed.get('/statement', async c => {
     const portal = c.get('portal');
-    if (!portal.contact.permissions.invoices) {
-      return c.json({ error: 'Missing portal permission: invoices', code: 'FORBIDDEN' }, 403);
-    }
     if (!statementService) return c.json({ error: 'Statement service unavailable' }, 503);
     const statement = await statementService.buildCustomerStatement(portal.workspace.id, portal.customer.id, {
       fromDate: c.req.query('from') || undefined,
@@ -506,9 +661,6 @@ export function createPortalRoutes(
 
   authed.get('/statement/html', async c => {
     const portal = c.get('portal');
-    if (!portal.contact.permissions.invoices) {
-      return c.json({ error: 'Missing portal permission: invoices', code: 'FORBIDDEN' }, 403);
-    }
     if (!statementService || !pdfService) return c.json({ error: 'Statement service unavailable' }, 503);
     const data = await statementService.getStatementRenderInput(portal.workspace.id, portal.customer.id, {
       fromDate: c.req.query('from') || undefined,
@@ -527,9 +679,6 @@ export function createPortalRoutes(
 
   authed.get('/statement/pdf', async c => {
     const portal = c.get('portal');
-    if (!portal.contact.permissions.invoices) {
-      return c.json({ error: 'Missing portal permission: invoices', code: 'FORBIDDEN' }, 403);
-    }
     if (!statementService || !pdfService) return c.json({ error: 'Statement service unavailable' }, 503);
     const data = await statementService.getStatementRenderInput(portal.workspace.id, portal.customer.id, {
       fromDate: c.req.query('from') || undefined,
@@ -540,7 +689,7 @@ export function createPortalRoutes(
     try {
       const { bytes, filename } = await pdfService.renderCustomerStatementPdf(
         data.renderInput,
-        `Statement_${data.statement.fromDate}_${data.statement.toDate}`,
+        `Statement_${data.statement.currency}_${data.statement.fromDate}_${data.statement.toDate}`,
       );
       const disp = c.req.query('disposition') === 'inline' ? 'inline' : 'attachment';
       return new Response(Buffer.from(bytes), {

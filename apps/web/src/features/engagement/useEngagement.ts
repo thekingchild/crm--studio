@@ -256,8 +256,13 @@ export function useEngagementMutations() {
   });
 
   const configureContactPortal = useMutation({
-    mutationFn: ({ contactId, body }: { contactId: string; body: { portalEnabled: boolean; password?: string; permissions?: Record<string, boolean> } }) =>
-      apiFetch<{ contact: ContactDto }>(`/api/v1/contacts/${contactId}/portal`, { method: 'PUT', body: JSON.stringify(body) }),
+    mutationFn: ({
+      contactId,
+      body,
+    }: {
+      contactId: string;
+      body: { portalEnabled: boolean; revoke?: boolean; password?: string; permissions?: Record<string, boolean> };
+    }) => apiFetch<{ contact: ContactDto }>(`/api/v1/contacts/${contactId}/portal`, { method: 'PUT', body: JSON.stringify(body) }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.crm.customer360() });
       toast('Client portal access updated');

@@ -1,3 +1,4 @@
+import { documentToken } from '../middleware/portal-documents.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { hasPermission, MAX_PORTABLE_BACKUP_FILE_MIB, type AuthSessionPayload } from '@crm-studio/shared';
@@ -38,12 +39,12 @@ const DISALLOWED_DETECTED_MIMES = new Set([
   'text/javascript',
 ]);
 
-function sanitizeFileName(raw: string): string {
+export function sanitizeFileName(raw: string): string {
   const base = path.basename(raw || 'upload.bin').replace(/[^a-zA-Z0-9._ -]/g, '_');
   return base.slice(0, 160) || 'upload.bin';
 }
 
-async function validateUpload(name: string, mimeType: string, bytes: Uint8Array, maxMb: number): Promise<string | null> {
+export async function validateUpload(name: string, mimeType: string, bytes: Uint8Array, maxMb: number): Promise<string | null> {
   const sizeBytes = bytes.byteLength;
   const maxBytes = maxMb * 1024 * 1024;
   if (sizeBytes <= 0) return 'Uploaded file is empty.';
@@ -242,7 +243,7 @@ export function createPublicFileRoutes(billingStore: BillingStore, fileStore: Fi
   // Allows clients on /p/invoice/:token to upload proof-of-payment receipts safely
   router.post('/invoice/:token/proof-upload', async c => {
     try {
-      const ref = await billingStore.getInvoiceByPublicToken(c.req.param('token'));
+      const ref = await billingStore.getInvoiceByPublicToken(documentToken(c));
       if (!ref) return c.json({ error: 'Invoice not found', code: 'NOT_FOUND' }, 404);
       const proofPrefix = `workspaces/${ref.workspaceId}/payment-proofs/${ref.invoice.id}/`;
       const existingProofs = (await fileStore.listFiles(ref.workspaceId)).filter(f => f.storageKey.startsWith(proofPrefix));

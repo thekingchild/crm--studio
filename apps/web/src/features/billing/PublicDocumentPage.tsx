@@ -328,7 +328,10 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
         : payload.creditNote.creditNoteNumber;
 
   // Live recalculated totals for estimates if optional add-ons are toggled before acceptance
-  const estimateCanAct = payload.documentType === 'estimate' && !['accepted', 'invoiced', 'declined', 'expired'].includes(payload.estimate.status);
+  const estimateCanAct =
+    payload.portalAccess?.approvals !== false &&
+    payload.documentType === 'estimate' &&
+    !['accepted', 'invoiced', 'declined', 'expired'].includes(payload.estimate.status);
 
   const liveTotals =
     payload.documentType === 'estimate' && estimateCanAct
@@ -442,15 +445,20 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                 <CreditCard size={14} /> Pay {formatMoney(payload.invoice.balanceDueMinor, doc.currency)}
               </button>
             )}
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
-              <Printer size={14} /> Print
-            </button>
-            <a href={htmlUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
-              <ExternalLink size={14} /> Full Print View
-            </a>
-            <a href={pdfUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
-              <Download size={14} /> PDF
-            </a>
+            {payload.portalAccess?.documents !== false && (
+              <>
+                {' '}
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
+                  <Printer size={14} /> Print
+                </button>
+                <a href={htmlUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                  <ExternalLink size={14} /> Full Print View
+                </a>
+                <a href={pdfUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                  <Download size={14} /> PDF
+                </a>
+              </>
+            )}
           </div>
         </div>
 
@@ -1132,7 +1140,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                           {formatMoney(p.withheldMinor, p.currency)} withheld {p.status === 'refunded' ? '(reversed)' : ''}
                         </small>
                       )}
-                      {p.receiptHtmlUrl && (
+                      {payload.portalAccess?.documents !== false && p.receiptHtmlUrl && (
                         <>
                           <a href={`/p/receipt/${token}/${p.id}`} className="btn btn-secondary btn-sm pub-no-print">
                             <ExternalLink size={12} /> Receipt Link
@@ -1146,7 +1154,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                           </button>
                         </>
                       )}
-                      {p.receiptPdfUrl && (
+                      {payload.portalAccess?.documents !== false && p.receiptPdfUrl && (
                         <a href={toSameOriginApiUrl(p.receiptPdfUrl)} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm pub-no-print">
                           <Download size={12} /> PDF
                         </a>

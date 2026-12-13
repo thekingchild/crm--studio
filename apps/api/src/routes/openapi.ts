@@ -7,6 +7,12 @@ import {
   APP_DESCRIPTION,
   APP_NAME,
   updateApiKeyScopesSchema,
+  updateContactPortalAccessSchema,
+  PORTAL_PERMISSION_KEYS,
+  projectReviewSchema,
+  reviewCommentSchema,
+  reviewMilestoneSchema,
+  reviewDecisionSchema,
   PERMISSIONS,
   layoutCommandSchema,
   backupS3DraftSchema,
@@ -31,6 +37,66 @@ export function buildOpenApiSpec(appUrl: string) {
       '400': { description: 'Invalid request' },
       '403': { description: 'Insufficient access' },
       '409': { description: 'Integrity failure or stale retention request' },
+    },
+  });
+  const portalRead = (summary: string, description: string, statement = false) => ({
+    get: {
+      tags: ['Engagement & Portal'],
+      summary,
+      description,
+      security: [{ portalCookie: [] }],
+      ...(statement
+        ? {
+            parameters: ['from', 'to', 'currency'].map(name => ({
+              name,
+              in: 'query',
+              schema: name === 'currency' ? { type: 'string', pattern: '^[A-Za-z]{3}$' } : { type: 'string', format: 'date' },
+            })),
+          }
+        : {}),
+      responses: {
+        '200': { description: 'Customer billing result' },
+        '400': { description: 'Invalid statement period or currency' },
+        '401': { description: 'Portal login required' },
+        '403': { description: 'Contact permissions required' },
+      },
+    },
+  });
+  const reviewOperation = (summary: string, portal: boolean, version: boolean, schema?: z.ZodType, created = false) => ({
+    summary,
+    tags: ['Engagement & Portal'],
+    security: portal ? [{ portalCookie: [] }] : [{ sessionCookie: [] }, { apiKeyHeader: [] }, { bearerApiKey: [] }],
+    description: portal
+      ? 'Requires the assigned contact with projects, documents and approvals. Staff impersonation is excluded.'
+      : schema === reviewMilestoneSchema
+        ? 'Creating a milestone requires projects:write.'
+        : 'Review access requires projects:read and customers:read. Changes require projects:write.',
+    parameters: (version ? ['id', 'reviewId'] : ['id']).map(name => ({ name, in: 'path', required: true, schema: { type: 'string', format: 'uuid' } })),
+    ...(schema
+      ? {
+          requestBody: {
+            required: true,
+            content:
+              schema === projectReviewSchema
+                ? {
+                    'multipart/form-data': {
+                      schema: {
+                        type: 'object',
+                        properties: { ...z.toJSONSchema(projectReviewSchema, { io: 'input' }).properties, file: { type: 'string', format: 'binary' } },
+                        required: ['milestoneId', 'reviewerId', 'file'],
+                      },
+                    },
+                  }
+                : { 'application/json': { schema: z.toJSONSchema(schema, { io: 'input' }) } },
+          },
+        }
+      : {}),
+    responses: {
+      [created ? '201' : '200']: { description: summary },
+      '400': { description: 'Invalid input' },
+      '403': { description: 'Insufficient access' },
+      '404': { description: 'Review not visible' },
+      '409': { description: 'Review changed or file unavailable' },
     },
   });
   const baseUrl = appUrl.replace(/\/+$/, '');
@@ -73,6 +139,7 @@ export function buildOpenApiSpec(appUrl: string) {
           name: 'X-API-Key',
           description: 'Alternative header for Scoped API keys (crm_live_...)',
         },
+        portalCookie: { type: 'apiKey', in: 'cookie', name: 'crm_studio_portal_session' },
         sessionCookie: {
           type: 'apiKey',
           in: 'cookie',
@@ -262,6 +329,66 @@ export function buildOpenApiSpec(appUrl: string) {
           summary: 'Get Customer 360° profile',
           parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
           responses: { '200': { description: 'Customer 360° payload' }, '404': { description: 'Not found' } },
+        },
+      },
+      '/api/v1/projects/{id}/milestones': { post: reviewOperation('Create a project milestone', false, false, reviewMilestoneSchema, true) },
+      '/api/v1/projects/{id}/reviews': {
+        get: reviewOperation('List reviews and eligible reviewers', false, false),
+        post: reviewOperation('Request review with a new private upload. Supply replacesId for replacements.', false, false, projectReviewSchema, true),
+      },
+      '/api/v1/projects/{id}/reviews/{reviewId}/download': { get: reviewOperation('Download a private review version', false, true) },
+      '/api/v1/projects/{id}/reviews/{reviewId}/comments': {
+        post: reviewOperation('Add a reviewer comment or staff note', false, true, reviewCommentSchema, true),
+      },
+      '/api/v1/portal/projects/{id}/reviews': { get: reviewOperation('Read assigned reviews and shared comments', true, false) },
+      '/api/v1/portal/projects/{id}/reviews/{reviewId}/download': { get: reviewOperation('Download the current version', true, true) },
+      '/api/v1/portal/projects/{id}/reviews/{reviewId}/comments': {
+        post: reviewOperation('Comment on the current request', true, true, reviewCommentSchema.pick({ body: true }), true),
+      },
+      '/api/v1/portal/projects/{id}/reviews/{reviewId}/decision': {
+        post: reviewOperation('Approve or request changes to the specified version', true, true, reviewDecisionSchema),
+      },
+      '/api/v1/portal/invoices': portalRead(
+        'List invoices and payment history',
+        'Requires invoices access. Returns balances per currency, payments and permitted credit allocations. Paid is gross. Pending payments have no effect on outstanding amounts.',
+      ),
+      '/api/v1/portal/credit-notes': portalRead('List credits and refunds', 'Requires credit notes access. Linked allocations also require invoices access.'),
+      '/api/v1/portal/statement': portalRead(
+        'Read an account statement',
+        'Requires invoice and credit note access. The selected period is inclusive. paidMinor and totalRefundedMinor are gross period amounts. pendingMinor is excluded from the balance.',
+        true,
+      ),
+      '/api/v1/portal/statement/html': portalRead('Preview a statement', 'Requires invoice, credit note and document access.', true),
+      '/api/v1/portal/statement/pdf': portalRead('Download a statement', 'Requires invoice, credit note and document access.', true),
+      '/api/v1/contacts/{id}/portal': {
+        put: {
+          tags: ['Engagement & Portal'],
+          summary: 'Set, suspend or revoke contact portal access',
+          security: [{ sessionCookie: [] }],
+          description:
+            'Interactive staff with customers:impersonate. Send a complete permission map using ' +
+            PORTAL_PERMISSION_KEYS.join(', ') +
+            '. Set portalEnabled to false for suspension. Add revoke=true to remove credentials and grants.',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+          requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(updateContactPortalAccessSchema, { io: 'input' }) } } },
+          responses: {
+            '200': { description: 'Contact with saved grants' },
+            '400': { description: 'Invalid access request' },
+            '403': { description: 'Insufficient access' },
+          },
+        },
+      },
+      '/api/v1/contacts/{id}/portal/magic-link': {
+        post: {
+          tags: ['Engagement & Portal'],
+          summary: 'Email an enabled contact a one-time portal invitation',
+          description: 'Requires customers:write. Link expires after 30 minutes.',
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+          responses: {
+            '201': { description: 'Invitation accepted for delivery' },
+            '400': { description: 'Sign-in disabled' },
+            '503': { description: 'Email unavailable' },
+          },
         },
       },
       '/api/v1/leads': {

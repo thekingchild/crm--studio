@@ -1,5 +1,7 @@
 import { Download, Mail, Printer, Receipt, RefreshCw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { PortalDocumentLinks } from './PortalDocumentLinks.js';
 import { formatMoney, type CustomerStatementDto, type SendDocumentOptionsDto } from '@crm-studio/shared';
 import { DatePicker } from '../../components/DatePicker.js';
 import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
@@ -18,20 +20,35 @@ function defaultRange(preset: '30d' | '90d' | 'month' | 'ytd') {
     return { from: `${to.slice(0, 7)}-01`, to };
   }
   const days = preset === '90d' ? 90 : 30;
-  const fromD = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+  const fromD = new Date(Date.now() - (days - 1) * 86_400_000).toISOString().slice(0, 10);
   return { from: fromD, to };
 }
 
-export function CustomerStatementPanel({ mode, customerId, customerName }: { mode: 'staff' | 'portal'; customerId?: string; customerName?: string }) {
+export function CustomerStatementPanel({
+  mode,
+  customerId,
+  customerName,
+  allowDownloads = true,
+  initialPeriod,
+  contactId,
+}: {
+  allowDownloads?: boolean;
+  initialPeriod?: { currency: string; date?: string };
+  contactId?: string;
+  mode: 'staff' | 'portal';
+  customerId?: string;
+  customerName?: string;
+}) {
   const { toast } = useToast();
   const mut = useBillingMutations();
-  const initial = defaultRange('ytd');
+  const date = initialPeriod?.date;
+  const initial =
+    date && /^\d{4}-(0[1-9]|1[0-2])-/.test(date)
+      ? { from: date.slice(0, 7) + '-01', to: new Date(Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)), 0)).toISOString().slice(0, 10) }
+      : defaultRange('ytd');
   const [fromDate, setFromDate] = useState(initial.from);
   const [toDate, setToDate] = useState(initial.to);
-  const [currency, setCurrency] = useState('');
-  const [statement, setStatement] = useState<CustomerStatementDto | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [currency, setCurrency] = useState(initialPeriod?.currency ?? '');
   const [showPreview, setShowPreview] = useState(false);
   const [showSendModal, setShowSendModal] = useState(false);
 
@@ -42,30 +59,21 @@ export function CustomerStatementPanel({ mode, customerId, customerName }: { mod
   if (currency) qs.set('currency', currency);
   const queryStr = qs.toString() ? `?${qs.toString()}` : '';
 
-  async function loadStatement() {
-    if (mode === 'staff' && !customerId) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await apiFetch<{ statement: CustomerStatementDto }>(`${basePath}${queryStr}`);
-      setStatement(res.statement);
-      if (!currency && res.statement.currency) {
-        setCurrency(res.statement.currency);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load statement');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    void loadStatement();
-  }, [mode, customerId, fromDate, toDate, currency]);
-
+  const valid = !!fromDate && !!toDate && fromDate <= toDate;
+  const query = useQuery({
+    queryKey: ['customer-statement', basePath, contactId, queryStr],
+    queryFn: ({ signal }) => apiFetch<{ statement: CustomerStatementDto }>(basePath + queryStr, { signal }),
+    enabled: valid && (mode === 'portal' || !!customerId),
+    gcTime: 0,
+    staleTime: 0,
+    retry: false,
+  });
+  const error = !valid ? 'Choose a start date on or before the end date.' : query.error?.message;
+  const statement = error ? null : query.data?.statement;
   const activeCurrency = statement?.currency || currency || 'NGN';
-  const htmlUrl = `${basePath}/html${queryStr}`;
-  const pdfUrl = `${basePath}/pdf${queryStr}`;
+  const documentQuery = new URLSearchParams({ from: fromDate, to: toDate, currency: activeCurrency });
+  const htmlUrl = `${basePath}/html?${documentQuery}`;
+  const pdfUrl = `${basePath}/pdf?${documentQuery}`;
 
   function applyPreset(preset: '30d' | '90d' | 'month' | 'ytd') {
     const r = defaultRange(preset);
@@ -132,15 +140,19 @@ export function CustomerStatementPanel({ mode, customerId, customerName }: { mod
             </select>
           )}
           <span className="sp" />
-          <button type="button" className="ibtn ibtn-xs" onClick={() => void loadStatement()} title="Refresh statement" disabled={loading}>
+          <button type="button" className="ibtn ibtn-xs" onClick={() => void query.refetch()} title="Refresh statement" disabled={!valid || query.isFetching}>
             <RefreshCw size={13} />
           </button>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowPreview(true)} disabled={!statement}>
-            <Printer size={13} /> Print / Preview
-          </button>
-          <a href={pdfUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
-            <Download size={13} /> Download PDF
-          </a>
+          {allowDownloads && statement && (
+            <>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowPreview(true)} disabled={!statement}>
+                <Printer size={13} /> Print / Preview
+              </button>
+              <a href={pdfUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                <Download size={13} /> Download PDF
+              </a>
+            </>
+          )}
           {mode === 'staff' && customerId && (
             <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowSendModal(true)} disabled={!statement}>
               <Mail size={13} /> Email Statement
@@ -149,6 +161,8 @@ export function CustomerStatementPanel({ mode, customerId, customerName }: { mod
         </div>
       </div>
 
+      {query.isLoading && <div role="status">Loading statement…</div>}
+      {mode === 'portal' && !allowDownloads && <div className="muted">Downloads and receipts require document access.</div>}
       {error && (
         <div className="panel" style={{ padding: 12, color: 'var(--red)', fontSize: 13 }}>
           {error}
@@ -157,41 +171,33 @@ export function CustomerStatementPanel({ mode, customerId, customerName }: { mod
 
       {statement && (
         <>
-          {/* Summary Strip */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(155px, 1fr))', gap: 10 }}>
-            <div className="panel" style={{ padding: '10px 12px' }}>
-              <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase' }}>
-                Opening Balance
+          <strong>
+            {activeCurrency} · {statement.fromDate} – {statement.toDate}
+          </strong>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(155px,100%), 1fr))', gap: 10 }}>
+            {(
+              [
+                ['Opening balance', statement.openingBalanceMinor],
+                ['Invoiced', statement.invoicedMinor],
+                ['Paid', statement.paidMinor ?? statement.paymentsMinor],
+                ['Credits issued', statement.creditsIssuedMinor],
+                ['Refunded', statement.totalRefundedMinor ?? statement.refundsMinor],
+                ['Closing balance', statement.closingBalanceMinor],
+                ['Outstanding invoices', statement.aging.totalOutstandingMinor],
+                ['Pending payments', statement.pendingMinor ?? 0],
+              ] as const
+            ).map(([label, value]) => (
+              <div className="panel" key={label} style={{ padding: '10px 12px' }}>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  {label}
+                </div>
+                <div style={{ fontSize: 17, fontWeight: 700, marginTop: 3, overflowWrap: 'anywhere', fontVariantNumeric: 'tabular-nums' }}>
+                  {formatMoney(value, activeCurrency)}
+                </div>
               </div>
-              <div style={{ fontSize: 17, fontWeight: 700, marginTop: 3 }}>{formatMoney(statement.openingBalanceMinor, activeCurrency)}</div>
-            </div>
-            <div className="panel" style={{ padding: '10px 12px' }}>
-              <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase' }}>
-                Invoiced
-              </div>
-              <div style={{ fontSize: 17, fontWeight: 700, marginTop: 3 }}>{formatMoney(statement.invoicedMinor, activeCurrency)}</div>
-            </div>
-            <div className="panel" style={{ padding: '10px 12px' }}>
-              <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase' }}>
-                Payments Received
-              </div>
-              <div style={{ fontSize: 17, fontWeight: 700, marginTop: 3, color: 'var(--green)' }}>-{formatMoney(statement.paymentsMinor, activeCurrency)}</div>
-            </div>
-            <div className="panel" style={{ padding: '10px 12px' }}>
-              <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase' }}>
-                Credits Applied / Issued
-              </div>
-              <div style={{ fontSize: 17, fontWeight: 700, marginTop: 3, color: 'var(--amber, #d97706)' }}>
-                -{formatMoney(statement.creditsIssuedMinor, activeCurrency)}
-              </div>
-            </div>
-            <div className="panel" style={{ padding: '10px 12px', borderLeft: '3px solid var(--accent)' }}>
-              <div className="faint" style={{ fontSize: 10.5, textTransform: 'uppercase' }}>
-                Closing Balance Due
-              </div>
-              <div style={{ fontSize: 17, fontWeight: 800, marginTop: 3 }}>{formatMoney(statement.closingBalanceMinor, activeCurrency)}</div>
-            </div>
+            ))}
           </div>
+          <div className="muted">Closing balance includes unused credits. A negative balance means credit on the account. Pending payments are excluded.</div>
 
           {/* 5-Bucket AR Aging */}
           <div className="panel" style={{ padding: '10px 14px' }}>
@@ -264,13 +270,32 @@ export function CustomerStatementPanel({ mode, customerId, customerName }: { mod
                       <td style={{ textAlign: 'left' }}>
                         <span
                           className={`badge ${
-                            entry.kind === 'payment' ? 'green' : entry.kind === 'credit_note' ? 'amber' : entry.kind === 'credit_refund' ? 'red' : ''
+                            entry.kind === 'payment' ? 'green' : entry.kind === 'credit_note' ? 'amber' : entry.kind.endsWith('_refund') ? 'red' : ''
                           }`}
                         >
                           {entry.kind.replace('_', ' ')}
                         </span>
                       </td>
-                      <td style={{ textAlign: 'left', fontFamily: 'var(--font-mono)', fontSize: 12 }}>{entry.reference}</td>
+                      <td style={{ textAlign: 'left', fontFamily: 'var(--font-mono)', fontSize: 12 }}>
+                        {mode === 'portal' ? (
+                          <>
+                            {entry.paymentId && !allowDownloads ? (
+                              entry.reference
+                            ) : (
+                              <PortalDocumentLinks {...entry} label={entry.reference} allowDownloads={allowDownloads} />
+                            )}
+                            {entry.invoiceId && entry.kind.startsWith('payment') && (
+                              <div>
+                                <a style={{ color: 'var(--accent)' }} href={'/p/invoice/portal-' + entry.invoiceId} target="_blank" rel="noreferrer">
+                                  Open invoice
+                                </a>
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          entry.reference
+                        )}
+                      </td>
                       <td style={{ textAlign: 'left' }}>
                         {entry.description}
                         {entry.dueDate ? <span className="faint"> · Due {entry.dueDate}</span> : null}
@@ -289,13 +314,13 @@ export function CustomerStatementPanel({ mode, customerId, customerName }: { mod
         </>
       )}
 
-      {showPreview && statement && (
+      {allowDownloads && showPreview && statement && (
         <DocumentPreviewModal
           open={showPreview}
           title={`Statement — ${statement.customerName}`}
           htmlUrl={htmlUrl}
           pdfUrl={pdfUrl}
-          pdfFilename={`Statement_${statement.fromDate}_${statement.toDate}.pdf`}
+          pdfFilename={`Statement_${statement.currency}_${statement.fromDate}_${statement.toDate}.pdf`}
           onClose={() => setShowPreview(false)}
         />
       )}

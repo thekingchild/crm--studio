@@ -14,6 +14,7 @@ import {
   LifeBuoy,
   LogOut,
   Mail,
+  Menu,
   MessageSquare,
   Moon,
   Paperclip,
@@ -33,10 +34,7 @@ import {
   evaluatePasswordStrength,
   formatMoney,
   type ContractDto,
-  type CreditNoteDto,
   type EstimateDto,
-  type InvoiceDto,
-  type PaymentDto,
   type PortalDashboardPayload,
   type PortalProjectDetailDto,
   type PortalPublicDepartmentDto,
@@ -52,13 +50,15 @@ import {
 import { SafeHtml } from '../../components/SafeHtml.js';
 import { TurnstileWidget } from '../../components/TurnstileWidget.js';
 import { EmptyState, useToast } from '../../components/ui.js';
-import { apiFetch } from '../../lib/api.js';
+import { apiFetch, ApiClientError } from '../../lib/api.js';
 import { useWorkspaceCustomCode } from '../../lib/customCode.js';
 import { toSameOriginApiUrl } from '../../lib/publicUrl.js';
 import { contractStatusBadge } from '../engagement/ContractsPage.js';
 import { proposalStatusBadge } from '../engagement/ProposalsPage.js';
 import { CustomerStatementPanel } from '../billing/CustomerStatementPanel.js';
 import { ClientDashboard, type ClientDashboardRoute } from './ClientDashboard.js';
+import { ProjectReviews } from '../pm/ProjectReviews.js';
+import { PortalBilling } from './PortalBilling.js';
 import { ClientProfilePage } from './ClientProfilePage.js';
 
 type PortalRoute = ClientDashboardRoute | 'statement';
@@ -102,6 +102,7 @@ export function PortalApp({
   const [regPendingMsg, setRegPendingMsg] = useState<string | null>(null);
 
   // Navigation & data state
+  const [mobileNav, setMobileNav] = useState(false);
   const [route, setRoute] = useState<PortalRoute>('dashboard');
   const [dashboard, setDashboard] = useState<PortalDashboardPayload | null>(null);
   const [projects, setProjects] = useState<PortalProjectDetailDto[]>([]);
@@ -109,9 +110,11 @@ export function PortalApp({
   const [discussionBody, setDiscussionBody] = useState('');
   const [proposals, setProposals] = useState<ProposalDto[]>([]);
   const [estimates, setEstimates] = useState<EstimateDto[]>([]);
-  const [invoices, setInvoices] = useState<InvoiceDto[]>([]);
-  const [payments, setPayments] = useState<PaymentDto[]>([]);
-  const [creditNotes, setCreditNotes] = useState<CreditNoteDto[]>([]);
+  const [statementPeriod, setStatementPeriod] = useState<{ currency: string; date?: string }>();
+  function openStatement(currency: string, date?: string) {
+    setStatementPeriod({ currency, date });
+    setRoute('statement');
+  }
   const [contracts, setContracts] = useState<ContractDto[]>([]);
   const [tickets, setTickets] = useState<PortalTicketDto[]>([]);
   const [departments, setDepartments] = useState<PortalPublicDepartmentDto[]>([]);
@@ -166,6 +169,36 @@ export function PortalApp({
     }
   }, []);
 
+  // A staff access change can happen while a portal tab is open. Clear cached
+  // sections before rendering a different identity or permission set.
+  useEffect(() => {
+    if (!session) return;
+    let disposed = false;
+    const check = async () => {
+      if (document.hidden || disposed) return;
+      try {
+        const { session: current } = await apiFetch<{ session: PortalSessionPayload }>('/api/v1/portal/auth/me');
+        if (
+          !disposed &&
+          (current.contact.id !== session.contact.id ||
+            current.customer.id !== session.customer.id ||
+            current.contact.isPrimary !== session.contact.isPrimary ||
+            JSON.stringify(current.contact.permissions) !== JSON.stringify(session.contact.permissions))
+        )
+          window.location.reload();
+      } catch (err) {
+        if (!disposed && err instanceof ApiClientError && err.status === 401) window.location.reload();
+      }
+    };
+    window.addEventListener('focus', check);
+    const timer = window.setInterval(check, 30000);
+    return () => {
+      disposed = true;
+      window.removeEventListener('focus', check);
+      window.clearInterval(timer);
+    };
+  }, [session]);
+
   async function loadRouteData(target: PortalRoute, activeSession: PortalSessionPayload) {
     try {
       if (target === 'dashboard') {
@@ -179,13 +212,6 @@ export function PortalApp({
       } else if (target === 'estimates' && activeSession.contact.permissions.estimates) {
         const res = await apiFetch<{ estimates: EstimateDto[] }>('/api/v1/portal/estimates');
         setEstimates(res.estimates);
-      } else if (target === 'invoices' && activeSession.contact.permissions.invoices) {
-        const res = await apiFetch<{ invoices: InvoiceDto[]; payments: PaymentDto[] }>('/api/v1/portal/invoices');
-        setInvoices(res.invoices);
-        setPayments(res.payments);
-      } else if (target === 'credit_notes' && activeSession.contact.permissions.credit_notes) {
-        const res = await apiFetch<{ creditNotes: CreditNoteDto[] }>('/api/v1/portal/credit-notes');
-        setCreditNotes(res.creditNotes);
       } else if (target === 'contracts' && activeSession.contact.permissions.contracts) {
         const res = await apiFetch<{ contracts: ContractDto[] }>('/api/v1/portal/contracts');
         setContracts(res.contracts);
@@ -203,6 +229,10 @@ export function PortalApp({
         }
       }
     } catch (err) {
+      if (err instanceof ApiClientError && (err.status === 401 || err.status === 403)) {
+        window.location.reload();
+        return;
+      }
       toast(err instanceof Error ? err.message : 'Unable to load portal data');
     }
   }
@@ -307,6 +337,13 @@ export function PortalApp({
     const res = await apiFetch<{ wasImpersonating?: boolean; returnUrl?: string }>('/api/v1/portal/auth/logout', { method: 'POST' }).catch(() => null);
     setSession(null);
     setDashboard(null);
+    setRoute('dashboard');
+    setProjects([]);
+    setProposals([]);
+    setEstimates([]);
+    setContracts([]);
+    setTickets([]);
+    setDepartments([]);
     if (res?.wasImpersonating && res.returnUrl) {
       window.location.assign(res.returnUrl);
     }
@@ -664,8 +701,20 @@ export function PortalApp({
   const selectedTicket = selectedTicketId ? (tickets.find(t => t.id === selectedTicketId) ?? null) : null;
 
   return (
-    <div className="shell">
-      <nav className="side" aria-label="Client Portal">
+    <div
+      className={mobileNav ? 'shell mnav' : 'shell'}
+      onKeyDown={e => {
+        if (e.key === 'Escape') setMobileNav(false);
+      }}
+    >
+      <nav
+        className="side"
+        id="portal-menu"
+        aria-label="Client Portal"
+        onClick={e => {
+          if ((e.target as Element).closest('button,a,[role="button"]')) setMobileNav(false);
+        }}
+      >
         <div className="side-top">
           <div className="ws">
             <img src="/favicon.svg" alt="" width={22} height={22} style={{ borderRadius: 5 }} />
@@ -710,9 +759,15 @@ export function PortalApp({
               <button type="button" className={`sitem ${route === 'invoices' ? 'on' : ''}`} onClick={() => setRoute('invoices')}>
                 <Receipt size={16} /> <span>Invoices &amp; Payments</span>
               </button>
-              <button type="button" className={`sitem ${route === 'statement' ? 'on' : ''}`} onClick={() => setRoute('statement')}>
-                <FileText size={16} /> <span>Account Statement</span>
-              </button>
+              {perms.credit_notes && (
+                <button
+                  type="button"
+                  className={`sitem ${route === 'statement' ? 'on' : ''}`}
+                  onClick={() => openStatement(session.customer.currency || session.workspace.defaultCurrency)}
+                >
+                  <FileText size={16} /> <span>Account Statement</span>
+                </button>
+              )}
             </>
           )}
           {perms.credit_notes && (
@@ -778,6 +833,7 @@ export function PortalApp({
         </div>
       </nav>
 
+      {mobileNav && <button type="button" className="side-scrim" aria-label="Close menu" onClick={() => setMobileNav(false)} />}
       <main className="main">
         {session.impersonation && (
           <div
@@ -813,6 +869,16 @@ export function PortalApp({
           </div>
         )}
         <header className="topbar">
+          <button
+            type="button"
+            aria-label="Open menu"
+            aria-expanded={mobileNav}
+            aria-controls="portal-menu"
+            className="ibtn portal-menu-toggle"
+            onClick={() => setMobileNav(true)}
+          >
+            <Menu size={18} />
+          </button>
           <nav className="crumbs">
             <span className="cur" style={{ fontWeight: 600 }}>
               {session.customer.companyName} · {route.replace('_', ' ').replace(/\b\w/g, m => m.toUpperCase())}
@@ -824,7 +890,7 @@ export function PortalApp({
           </button>
         </header>
 
-        <div className="content">
+        <div className="content" key={route}>
           {route === 'dashboard' && (
             <ClientDashboard
               session={session}
@@ -865,7 +931,20 @@ export function PortalApp({
                     </div>
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 14 }}>
+                  {perms.documents && perms.approvals && !session.impersonation && (
+                    <div style={{ marginBottom: 14 }}>
+                      <ProjectReviews
+                        key={selectedProject.id}
+                        projectId={selectedProject.id}
+                        milestones={selectedProject.milestones}
+                        visibility={selectedProject.visibility}
+                        canWrite
+                        contactId={session.contact.id}
+                        onChange={() => void loadRouteData('projects', session)}
+                      />
+                    </div>
+                  )}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(340px,100%), 1fr))', gap: 14 }}>
                     {selectedProject.visibility.showMilestones && (
                       <section className="panel" style={{ padding: 16 }}>
                         <h3 style={{ marginTop: 0 }}>Milestones</h3>
@@ -921,7 +1000,9 @@ export function PortalApp({
                           <div className="col" style={{ gap: 6 }}>
                             {selectedProject.files.map(f => (
                               <div key={f.id} className="row" style={{ padding: '7px 10px', borderRadius: 6, background: 'var(--surface-2)' }}>
-                                <span className="trunc">{f.name}</span>
+                                <a className="link trunc" href={`/api/v1/portal/projects/${selectedProject.id}/files/${f.id}/download`}>
+                                  {f.name}
+                                </a>
                                 <span className="sp" />
                                 <span className="muted" style={{ fontSize: 11.5 }}>
                                   {Math.round(f.sizeBytes / 1024)} KB
@@ -998,6 +1079,14 @@ export function PortalApp({
                           key={p.id}
                           className="panel col"
                           style={{ padding: 16, gap: 10, cursor: 'pointer' }}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedProjectId(p.id);
+                            }
+                          }}
                           onClick={() => setSelectedProjectId(p.id)}
                         >
                           <div className="row">
@@ -1005,6 +1094,7 @@ export function PortalApp({
                             <span className="sp" />
                             <span className="badge">{p.status}</span>
                           </div>
+                          {p.pendingReviews && <strong style={{ color: 'var(--accent)' }}>{p.pendingReviews} awaiting your review</strong>}
                           <div>
                             <h3 style={{ margin: '0 0 4px' }}>{p.name}</h3>
                             <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
@@ -1032,7 +1122,7 @@ export function PortalApp({
               <div className="ph">
                 <div>
                   <h1>Proposals</h1>
-                  <p>Review interactive proposals, customize optional add-ons, and sign online</p>
+                  <p>Review proposals and available options.</p>
                 </div>
               </div>
               <div className="panel" style={{ overflowX: 'auto' }}>
@@ -1061,11 +1151,13 @@ export function PortalApp({
                         <td style={{ textAlign: 'right', paddingRight: 14 }}>
                           <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
                             <a className="btn btn-primary btn-sm" href={`/p/proposal/${p.publicToken}`} target="_blank" rel="noreferrer">
-                              <ExternalLink size={12} /> Review &amp; Sign
+                              <ExternalLink size={12} /> {perms.approvals ? 'Review & Sign' : 'View'}
                             </a>
-                            <a className="ibtn ibtn-xs" href={`/api/v1/public/proposal/${p.publicToken}/pdf`} target="_blank" rel="noreferrer" title="PDF">
-                              <Download size={13} />
-                            </a>
+                            {perms.documents && (
+                              <a className="ibtn ibtn-xs" href={`/api/v1/public/proposal/${p.publicToken}/pdf`} target="_blank" rel="noreferrer" title="PDF">
+                                <Download size={13} />
+                              </a>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1088,7 +1180,7 @@ export function PortalApp({
               <div className="ph">
                 <div>
                   <h1>Estimates</h1>
-                  <p>Review, accept, or decline project quotes</p>
+                  <p>Review project quotes.</p>
                 </div>
               </div>
               <div className="panel" style={{ overflowX: 'auto' }}>
@@ -1114,11 +1206,13 @@ export function PortalApp({
                         <td style={{ textAlign: 'right', paddingRight: 14 }}>
                           <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
                             <a className="btn btn-primary btn-sm" href={`/p/estimate/${est.publicToken}`} target="_blank" rel="noreferrer">
-                              <ExternalLink size={12} /> View / Accept
+                              <ExternalLink size={12} /> {perms.approvals ? 'View / Accept' : 'View'}
                             </a>
-                            <a className="ibtn ibtn-xs" href={`/api/v1/public/estimate/${est.publicToken}/pdf`} target="_blank" rel="noreferrer">
-                              <Download size={13} />
-                            </a>
+                            {perms.documents && (
+                              <a className="ibtn ibtn-xs" href={`/api/v1/public/estimate/${est.publicToken}/pdf`} target="_blank" rel="noreferrer">
+                                <Download size={13} />
+                              </a>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1136,164 +1230,24 @@ export function PortalApp({
             </div>
           )}
 
-          {route === 'invoices' && perms.invoices && (
-            <div className="page wide">
-              <div className="ph">
-                <div>
-                  <h1>Invoices &amp; Payments</h1>
-                  <p>Pay invoices online via Paystack/Flutterwave, upload bank transfer proof, and download receipts</p>
-                </div>
-              </div>
-              <div className="panel" style={{ overflowX: 'auto', marginBottom: 16 }}>
-                <table className="perm-t" style={{ minWidth: 740 }}>
-                  <thead>
-                    <tr>
-                      <th style={{ textAlign: 'left', paddingLeft: 14 }}>Invoice #</th>
-                      <th style={{ textAlign: 'left' }}>Status</th>
-                      <th style={{ textAlign: 'left' }}>Due Date</th>
-                      <th style={{ textAlign: 'right' }}>Total</th>
-                      <th style={{ textAlign: 'right' }}>Balance Due</th>
-                      <th style={{ textAlign: 'right', paddingRight: 14 }}>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {invoices.map(inv => (
-                      <tr key={inv.id}>
-                        <td style={{ paddingLeft: 14, fontWeight: 600 }}>{inv.invoiceNumber}</td>
-                        <td>
-                          <span className="badge">{inv.status}</span>
-                        </td>
-                        <td>{inv.dueDate}</td>
-                        <td style={{ textAlign: 'right' }}>{formatMoney(inv.totalMinor, inv.currency)}</td>
-                        <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(inv.balanceDueMinor, inv.currency)}</td>
-                        <td style={{ textAlign: 'right', paddingRight: 14 }}>
-                          <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
-                            <a className="btn btn-primary btn-sm" href={`/p/invoice/${inv.publicToken}`} target="_blank" rel="noreferrer">
-                              {inv.balanceDueMinor > 0 ? 'Pay Now' : 'View'}
-                            </a>
-                            <a
-                              className="ibtn ibtn-xs"
-                              href={`/api/v1/public/invoice/${inv.publicToken}/pdf`}
-                              target="_blank"
-                              rel="noreferrer"
-                              title="Invoice PDF"
-                            >
-                              <Download size={13} />
-                            </a>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                    {invoices.length === 0 && (
-                      <tr>
-                        <td colSpan={6} style={{ textAlign: 'center', padding: 24 }} className="muted">
-                          No invoices yet.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              <h3 style={{ margin: '0 0 10px' }}>Payment History &amp; Receipts</h3>
-              <div className="panel" style={{ overflowX: 'auto' }}>
-                <table className="perm-t" style={{ minWidth: 640 }}>
-                  <thead>
-                    <tr>
-                      <th style={{ textAlign: 'left', paddingLeft: 14 }}>Receipt / Ref</th>
-                      <th style={{ textAlign: 'left' }}>Date</th>
-                      <th style={{ textAlign: 'left' }}>Method</th>
-                      <th style={{ textAlign: 'left' }}>Status</th>
-                      <th style={{ textAlign: 'right', paddingRight: 14 }}>Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {payments.map(pay => (
-                      <tr key={pay.id}>
-                        <td style={{ paddingLeft: 14, fontFamily: 'var(--mono)', fontSize: 12.5 }}>{pay.receiptNumber || pay.reference}</td>
-                        <td>{pay.paymentDate}</td>
-                        <td>{pay.method}</td>
-                        <td>
-                          <span className="badge">{pay.status}</span>
-                        </td>
-                        <td style={{ textAlign: 'right', paddingRight: 14, fontWeight: 600 }}>{formatMoney(pay.amountMinor, pay.currency)}</td>
-                      </tr>
-                    ))}
-                    {payments.length === 0 && (
-                      <tr>
-                        <td colSpan={5} style={{ textAlign: 'center', padding: 20 }} className="muted">
-                          No recorded payments yet.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+          {((route === 'invoices' && perms.invoices) || (route === 'credit_notes' && perms.credit_notes)) && (
+            <PortalBilling session={session} section={route} openStatement={openStatement} openCredits={() => setRoute('credit_notes')} />
           )}
-
-          {route === 'statement' && perms.invoices && (
+          {route === 'statement' && perms.invoices && perms.credit_notes && (
             <div className="page wide">
               <div className="ph">
                 <div>
                   <h1>Account Statement</h1>
-                  <p>View your opening balance, invoices, payments, credits, AR aging, and downloadable PDF statements.</p>
+                  <p>Choose a period and currency. Open a reference to see the related invoice, receipt or credit note.</p>
                 </div>
               </div>
-              <CustomerStatementPanel mode="portal" customerName={session.customer.companyName} />
-            </div>
-          )}
-
-          {route === 'credit_notes' && perms.credit_notes && (
-            <div className="page wide">
-              <div className="ph">
-                <div>
-                  <h1>Credit Notes</h1>
-                  <p>Available customer credits and refund records</p>
-                </div>
-              </div>
-              <div className="panel" style={{ overflowX: 'auto' }}>
-                <table className="perm-t" style={{ minWidth: 640 }}>
-                  <thead>
-                    <tr>
-                      <th style={{ textAlign: 'left', paddingLeft: 14 }}>Credit Note #</th>
-                      <th style={{ textAlign: 'left' }}>Status</th>
-                      <th style={{ textAlign: 'right' }}>Total</th>
-                      <th style={{ textAlign: 'right' }}>Remaining</th>
-                      <th style={{ textAlign: 'right', paddingRight: 14 }}>View</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {creditNotes.map(cn => (
-                      <tr key={cn.id}>
-                        <td style={{ paddingLeft: 14, fontWeight: 600 }}>{cn.creditNoteNumber}</td>
-                        <td>
-                          <span className="badge">{cn.status}</span>
-                        </td>
-                        <td style={{ textAlign: 'right' }}>{formatMoney(cn.totalMinor, cn.currency)}</td>
-                        <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(cn.remainingMinor, cn.currency)}</td>
-                        <td style={{ textAlign: 'right', paddingRight: 14 }}>
-                          <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
-                            <a className="btn btn-secondary btn-sm" href={`/p/credit-note/${cn.publicToken}`} target="_blank" rel="noreferrer">
-                              <ExternalLink size={12} /> Open
-                            </a>
-                            <a className="btn btn-secondary btn-sm" href={`/api/v1/public/credit-note/${cn.publicToken}/pdf`} target="_blank" rel="noreferrer">
-                              <Download size={12} /> PDF
-                            </a>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                    {creditNotes.length === 0 && (
-                      <tr>
-                        <td colSpan={5} style={{ textAlign: 'center', padding: 24 }} className="muted">
-                          No credit notes available.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+              <CustomerStatementPanel
+                contactId={session.contact.id}
+                initialPeriod={statementPeriod}
+                allowDownloads={perms.documents}
+                mode="portal"
+                customerName={session.customer.companyName}
+              />
             </div>
           )}
 
@@ -1302,7 +1256,7 @@ export function PortalApp({
               <div className="ph">
                 <div>
                   <h1>Contracts</h1>
-                  <p>Review legal agreements, sign electronically, and download signed audit certificates</p>
+                  <p>Review agreements and signature status.</p>
                 </div>
               </div>
               <div className="panel" style={{ overflowX: 'auto' }}>
@@ -1333,18 +1287,20 @@ export function PortalApp({
                         <td style={{ textAlign: 'right', paddingRight: 14 }}>
                           <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
                             <a className="btn btn-primary btn-sm" href={`/p/contract/${c.publicToken}`} target="_blank" rel="noreferrer">
-                              {c.signedAt ? 'View' : 'Review & Sign'}
+                              {!perms.approvals || c.signedAt ? 'View' : 'Review & Sign'}
                             </a>
-                            <a
-                              className="ibtn ibtn-xs"
-                              href={`/api/v1/public/contract/${c.publicToken}/pdf`}
-                              target="_blank"
-                              rel="noreferrer"
-                              title="Contract PDF"
-                            >
-                              <Download size={13} />
-                            </a>
-                            {c.signedAt && (
+                            {perms.documents && (
+                              <a
+                                className="ibtn ibtn-xs"
+                                href={`/api/v1/public/contract/${c.publicToken}/pdf`}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="Contract PDF"
+                              >
+                                <Download size={13} />
+                              </a>
+                            )}
+                            {perms.documents && c.signedAt && (
                               <a
                                 className="ibtn ibtn-xs"
                                 href={`/api/v1/public/contract/${c.publicToken}/certificate-pdf`}

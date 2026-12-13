@@ -1,6 +1,7 @@
 import { bigint, boolean, date, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { teams, users, workspaces } from './core.js';
-import { customers } from './crm.js';
+import { customers, contacts } from './crm.js';
+import type { ReviewComment, ProjectReviewDto } from '@crm-studio/shared';
 
 export const projects = pgTable(
   'projects',
@@ -278,4 +279,40 @@ export const reportSchedules = pgTable(
     fileEnc: text('file_enc'),
   },
   t => [index('report_schedules_due').on(t.workspaceId, t.nextAt)],
+);
+
+// One immutable upload per request. The highest version for a milestone is current.
+export const projectReviewVersions = pgTable(
+  'project_review_versions',
+  {
+    id: uuid('id').primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    milestoneId: uuid('milestone_id')
+      .notNull()
+      .references(() => projectMilestones.id, { onDelete: 'cascade' }),
+    customerId: uuid('customer_id')
+      .notNull()
+      .references(() => customers.id, { onDelete: 'cascade' }),
+    reviewerId: uuid('reviewer_id').references(() => contacts.id, { onDelete: 'set null' }),
+    reviewerHash: text('reviewer_hash').notNull(),
+    requestedById: uuid('requested_by_id').references(() => users.id, { onDelete: 'set null' }),
+    version: integer('version').notNull(),
+    storageKey: text('storage_key'),
+    name: text('name').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+    sha256: text('sha256').notNull(),
+    message: text('message').notNull(),
+    status: text('status').$type<ProjectReviewDto['status']>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
+    decidedAt: timestamp('decided_at', { withTimezone: true, mode: 'string' }),
+    decisionComment: text('decision_comment').notNull().default(''),
+    comments: jsonb('comments').$type<ReviewComment[]>().notNull().default([]),
+  },
+  t => [uniqueIndex('review_milestone_version_uidx').on(t.workspaceId, t.projectId, t.milestoneId, t.version)],
 );

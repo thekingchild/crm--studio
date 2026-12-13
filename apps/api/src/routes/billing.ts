@@ -1,3 +1,4 @@
+import { documentToken, portalRender } from '../middleware/portal-documents.js';
 import type { TaxReviews } from '../services/tax-review.js';
 import { AccountingError } from '../services/accounting-service.js';
 import { taxInvoiceSchema, taxCreditSchema, liveInvoiceTax, liveCreditTax, withholdingFor } from '@crm-studio/shared';
@@ -150,7 +151,7 @@ export function createPublicBillingRoutes(
 
   // Branded Public Invoice JSON
   router.get('/invoice/:token', async c => {
-    const token = c.req.param('token');
+    const token = documentToken(c);
     const track = c.req.query('track') !== '0';
     const payload = await billingStore.getPublicInvoice(token, env.APP_URL, track);
     if (!payload) return c.json({ error: 'Invoice not found' }, 404);
@@ -171,7 +172,7 @@ export function createPublicBillingRoutes(
   // Branded Public Estimate JSON
   router.get('/estimate/:token', async c => {
     const track = c.req.query('track') !== '0';
-    const payload = await billingStore.getPublicEstimate(c.req.param('token'), env.APP_URL, track);
+    const payload = await billingStore.getPublicEstimate(documentToken(c), env.APP_URL, track);
     if (!payload) return c.json({ error: 'Estimate not found' }, 404);
     return c.json({ ...payload, estimate: { ...payload.estimate, internalNotes: '' } });
   });
@@ -182,14 +183,14 @@ export function createPublicBillingRoutes(
       const body = acceptEstimateSchema.parse(await c.req.json());
       const ip = c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || '127.0.0.1';
       const userAgent = c.req.header('user-agent') || '';
-      const result = await billingStore.acceptPublicEstimate(c.req.param('token'), {
+      const result = await billingStore.acceptPublicEstimate(documentToken(c), {
         ...body,
         ipAddress: ip,
         userAgent,
       });
       if (!result) return c.json({ error: 'Estimate not found' }, 404);
       if (webhookDispatcher) {
-        const wsRef = await billingStore.getPublicDocumentRenderEnvelope('estimate', c.req.param('token'), env.APP_URL);
+        const wsRef = await billingStore.getPublicDocumentRenderEnvelope('estimate', documentToken(c), env.APP_URL);
         if (wsRef?.workspaceId) {
           await webhookDispatcher.emit(wsRef.workspaceId, 'estimate.accepted', {
             estimateId: result.estimate.id,
@@ -227,10 +228,10 @@ export function createPublicBillingRoutes(
   router.post('/estimate/:token/decline', async c => {
     try {
       const body = declineEstimateSchema.parse(await c.req.json());
-      const estimate = await billingStore.declinePublicEstimate(c.req.param('token'), body.reason);
+      const estimate = await billingStore.declinePublicEstimate(documentToken(c), body.reason);
       if (!estimate) return c.json({ error: 'Estimate not found' }, 404);
       if (webhookDispatcher) {
-        const wsRef = await billingStore.getPublicDocumentRenderEnvelope('estimate', c.req.param('token'), env.APP_URL);
+        const wsRef = await billingStore.getPublicDocumentRenderEnvelope('estimate', documentToken(c), env.APP_URL);
         if (wsRef?.workspaceId) {
           await webhookDispatcher.emit(wsRef.workspaceId, 'estimate.declined', {
             estimateId: estimate.id,
@@ -249,7 +250,7 @@ export function createPublicBillingRoutes(
   // Branded Public Credit Note JSON
   router.get('/credit-note/:token', async c => {
     const track = c.req.query('track') !== '0';
-    const payload = await billingStore.getPublicCreditNote(c.req.param('token'), env.APP_URL, track);
+    const payload = await billingStore.getPublicCreditNote(documentToken(c), env.APP_URL, track);
     if (!payload) return c.json({ error: 'Credit note not found' }, 404);
     return c.json({ ...payload, creditNote: { ...payload.creditNote, liveTax: undefined } });
   });
@@ -260,7 +261,7 @@ export function createPublicBillingRoutes(
       const docType = parsePublicDocType(c.req.param('type'));
       if (!docType) return c.json({ error: 'Invalid document type' }, 400);
       const body = createDocumentCommentSchema.parse(await c.req.json());
-      const comment = await billingStore.addPublicDocumentComment(docType, c.req.param('token'), body);
+      const comment = await billingStore.addPublicDocumentComment(docType, documentToken(c), body);
       if (!comment) return c.json({ error: 'Document not found' }, 404);
       return c.json({ comment }, 201);
     } catch (err) {
@@ -272,9 +273,9 @@ export function createPublicBillingRoutes(
   router.get('/:type/:token/html', async c => {
     const docType = parsePublicDocType(c.req.param('type'));
     if (!docType) return c.json({ error: 'Invalid document type' }, 400);
-    const envelope = await billingStore.getPublicDocumentRenderEnvelope(docType, c.req.param('token'), env.APP_URL);
+    const envelope = await billingStore.getPublicDocumentRenderEnvelope(docType, documentToken(c), env.APP_URL);
     if (!envelope) return c.json({ error: 'Document not found' }, 404);
-    const html = pdfService.renderHtml(envelope);
+    const html = pdfService.renderHtml(portalRender(c, envelope));
     return c.html(html);
   });
 
@@ -282,10 +283,10 @@ export function createPublicBillingRoutes(
   router.get('/:type/:token/pdf', async c => {
     const docType = parsePublicDocType(c.req.param('type'));
     if (!docType) return c.json({ error: 'Invalid document type' }, 400);
-    const envelope = await billingStore.getPublicDocumentRenderEnvelope(docType, c.req.param('token'), env.APP_URL);
+    const envelope = await billingStore.getPublicDocumentRenderEnvelope(docType, documentToken(c), env.APP_URL);
     if (!envelope) return c.json({ error: 'Document not found' }, 404);
     try {
-      const { bytes, filename, cacheHit } = await pdfService.renderPdf(envelope);
+      const { bytes, filename, cacheHit } = await pdfService.renderPdf(portalRender(c, envelope));
       return new Response(Buffer.from(bytes), {
         status: 200,
         headers: {

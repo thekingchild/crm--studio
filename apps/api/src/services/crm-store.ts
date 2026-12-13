@@ -46,6 +46,8 @@ import {
   computeExpenseTax,
   type AddressDto,
   type ContactDto,
+  type ClientPortalPreferencesDto,
+  contactPortalPreferences,
   type CustomerDto,
   type CustomerGroupDto,
   type CustomerStatus,
@@ -194,10 +196,11 @@ export interface CrmStore {
   deleteContact(workspaceId: string, contactId: string): Promise<boolean>;
   getContactAuthRecord(workspaceId: string, contactId: string): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null>;
   findContactByEmailForPortal(email: string): Promise<{ workspaceId: string; contact: ContactDto; portalPasswordHash: string | null } | null>;
+  savePortalPreferences(workspaceId: string, customerId: string, contactId: string, preferences: Partial<ClientPortalPreferencesDto>): Promise<void>;
   updateContactPortalAccess(
     workspaceId: string,
     contactId: string,
-    input: { portalEnabled: boolean; portalPasswordHash?: string; portalPermissions?: Record<string, boolean> },
+    input: { portalEnabled?: boolean; portalPasswordHash?: string | null; portalPermissions?: Record<string, boolean> },
   ): Promise<ContactDto | null>;
 
   createVaultItem(
@@ -1197,10 +1200,23 @@ export class DrizzleCrmStore implements CrmStore {
     };
   }
 
+  async savePortalPreferences(workspaceId: string, customerId: string, contactId: string, preferences: Partial<ClientPortalPreferencesDto>) {
+    // Merge only this contact's keys in the database so simultaneous profile saves cannot overwrite siblings.
+    const fields = customers.customFieldsJson;
+    await this.db
+      .update(customers)
+      .set({
+        customFieldsJson: sql`jsonb_set(${fields}, '{__portalPrefs}', coalesce(${fields}->'__portalPrefs', '{}'::jsonb) ||
+        jsonb_build_object(${contactId}::text, coalesce(${fields}->'__portalPrefs'->${contactId}::text, '{}'::jsonb) || ${JSON.stringify(preferences)}::jsonb))`,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(customers.workspaceId, workspaceId), eq(customers.id, customerId)));
+  }
+
   async updateContactPortalAccess(
     workspaceId: string,
     contactId: string,
-    input: { portalEnabled: boolean; portalPasswordHash?: string; portalPermissions?: Record<string, boolean> },
+    input: { portalEnabled?: boolean; portalPasswordHash?: string | null; portalPermissions?: Record<string, boolean> },
   ): Promise<ContactDto | null> {
     const [c] = await this.db
       .update(contacts)
@@ -1210,7 +1226,13 @@ export class DrizzleCrmStore implements CrmStore {
         ...(input.portalPermissions !== undefined ? { portalPermissionsJson: input.portalPermissions } : {}),
         updatedAt: new Date(),
       })
-      .where(and(eq(contacts.id, contactId), eq(contacts.workspaceId, workspaceId)))
+      .where(
+        and(
+          eq(contacts.id, contactId),
+          eq(contacts.workspaceId, workspaceId),
+          input.portalEnabled === undefined ? eq(contacts.portalEnabled, true) : undefined,
+        ),
+      )
       .returning();
     if (!c) return null;
     return {
@@ -2979,14 +3001,27 @@ export class MemoryCrmStore implements CrmStore {
     return { workspaceId: wsId, portalPasswordHash, contact: { ...dto, hasPortalPassword: Boolean(portalPasswordHash) } };
   }
 
+  async savePortalPreferences(workspaceId: string, customerId: string, contactId: string, preferences: Partial<ClientPortalPreferencesDto>) {
+    const customer = this.custs.find(c => c.workspaceId === workspaceId && c.id === customerId);
+    if (!customer) return;
+    const bag = customer.customFields?.__portalPrefs;
+    customer.customFields = {
+      ...customer.customFields,
+      __portalPrefs: {
+        ...(bag && typeof bag === 'object' ? bag : {}),
+        [contactId]: { ...contactPortalPreferences(customer.customFields, contactId), ...preferences },
+      },
+    };
+  }
+
   async updateContactPortalAccess(
     workspaceId: string,
     contactId: string,
-    input: { portalEnabled: boolean; portalPasswordHash?: string; portalPermissions?: Record<string, boolean> },
+    input: { portalEnabled?: boolean; portalPasswordHash?: string | null; portalPermissions?: Record<string, boolean> },
   ): Promise<ContactDto | null> {
     const c = this.contactsList.find(x => x.workspaceId === workspaceId && x.id === contactId);
-    if (!c) return null;
-    c.portalEnabled = input.portalEnabled;
+    if (!c || (input.portalEnabled === undefined && !c.portalEnabled)) return null;
+    if (input.portalEnabled !== undefined) c.portalEnabled = input.portalEnabled;
     if (input.portalPasswordHash !== undefined) c.portalPasswordHash = input.portalPasswordHash;
     if (input.portalPermissions !== undefined) c.portalPermissions = input.portalPermissions;
     c.hasPortalPassword = Boolean(c.portalPasswordHash);

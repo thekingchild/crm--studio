@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, CheckCircle2, Copy, Globe, KeyRound, ShieldCheck, UserCheck, UserPlus, XCircle } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
+import { DEFAULT_PORTAL_PERMISSIONS } from '@crm-studio/shared';
 import type { ClientRegistrationDto, RoleDto, SecuritySettingsDto, TurnstileFormsConfig } from '@crm-studio/shared';
 import { EmptyState, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
@@ -14,6 +15,8 @@ const PORTAL_PERM_LABELS: Array<[string, string]> = [
   ['credit_notes', 'Credit Notes'],
   ['contracts', 'Contracts'],
   ['tickets', 'Support Tickets'],
+  ['documents', 'Documents & files'],
+  ['approvals', 'Approvals & signing'],
 ];
 
 const TURNSTILE_SURFACE_LABELS: Array<[keyof TurnstileFormsConfig, string, string]> = [
@@ -67,15 +70,7 @@ export function SecurityAccessSettingsSection() {
   const [rApprovalMode, setRApprovalMode] = useState<'auto' | 'manual'>('manual');
   const [rAllowGoogle, setRAllowGoogle] = useState(true);
   const [rDefaultType, setRDefaultType] = useState<'company' | 'individual'>('company');
-  const [rPortalPerms, setRPortalPerms] = useState<Record<string, boolean>>({
-    projects: true,
-    proposals: true,
-    estimates: true,
-    invoices: true,
-    credit_notes: true,
-    contracts: true,
-    tickets: true,
-  });
+  const [rPortalPerms, setRPortalPerms] = useState<Record<string, boolean>>(DEFAULT_PORTAL_PERMISSIONS);
   const [rWelcomeMsg, setRWelcomeMsg] = useState('');
   const [rNotifyAdmin, setRNotifyAdmin] = useState(true);
 

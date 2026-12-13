@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
   activityLogs,
+  contacts,
+  projectReviewVersions,
   and,
   asc,
   desc,
@@ -38,7 +40,18 @@ import type {
   WorkspaceBootstrapPayload,
 } from '@crm-studio/shared';
 
+import type { ReviewAction, ReviewContact, ReviewVersion } from './project-reviews.js';
+
+type ReviewHead = Pick<ReviewVersion, 'projectId' | 'milestoneId' | 'customerId' | 'reviewerId' | 'reviewerHash' | 'status'>;
 export interface PmStore {
+  reviewHeads(ws: string, projectIds: string[]): Promise<ReviewHead[]>;
+  withProjectReviews<T>(
+    ws: string,
+    projectId: string,
+    readContacts: (customerId: string) => Promise<ReviewContact[]>,
+    action: ReviewAction<T>,
+  ): Promise<T | null>;
+
   listTeamsForUser(workspaceId: string, userId: string): Promise<{ id: string; name: string; isMember: boolean }[]>;
   setTeamMembers(ws: string, teamId: string, ids: string[]): Promise<boolean>;
   teamMemberIds(workspaceId: string, teamId: string): Promise<string[]>;
@@ -638,6 +651,77 @@ export class DrizzlePmStore implements PmStore {
     return deleted.length > 0;
   }
 
+  async reviewHeads(ws: string, projectIds: string[]) {
+    if (!projectIds.length) return [];
+    const r = projectReviewVersions;
+    return this.db
+      .selectDistinctOn([r.projectId, r.milestoneId], {
+        projectId: r.projectId,
+        milestoneId: r.milestoneId,
+        customerId: r.customerId,
+        reviewerId: r.reviewerId,
+        reviewerHash: r.reviewerHash,
+        status: r.status,
+      })
+      .from(r)
+      .where(and(eq(r.workspaceId, ws), inArray(r.projectId, projectIds)))
+      .orderBy(r.projectId, r.milestoneId, desc(r.version));
+  }
+
+  async withProjectReviews<T>(
+    ws: string,
+    projectId: string,
+    _readContacts: (id: string) => Promise<ReviewContact[]>,
+    action: ReviewAction<T>,
+  ): Promise<T | null> {
+    return this.db.transaction(async tx => {
+      // Lock the parent even for the first upload, which has no version row yet.
+      const [project] = await tx
+        .select()
+        .from(projects)
+        .where(and(eq(projects.workspaceId, ws), eq(projects.id, projectId)))
+        .for('update');
+      if (!project?.customerId || project.isArchived) return null;
+      const people = await tx
+        .select({
+          id: contacts.id,
+          email: contacts.email,
+          firstName: contacts.firstName,
+          lastName: contacts.lastName,
+          portalEnabled: contacts.portalEnabled,
+          portalPermissions: contacts.portalPermissionsJson,
+        })
+        .from(contacts)
+        .where(and(eq(contacts.workspaceId, ws), eq(contacts.customerId, project.customerId)))
+        .for('share');
+      const milestones = await tx
+        .select({ id: projectMilestones.id })
+        .from(projectMilestones)
+        .where(and(eq(projectMilestones.workspaceId, ws), eq(projectMilestones.projectId, projectId)));
+      const versions = await tx
+        .select()
+        .from(projectReviewVersions)
+        .where(and(eq(projectReviewVersions.workspaceId, ws), eq(projectReviewVersions.projectId, projectId)))
+        .orderBy(desc(projectReviewVersions.version));
+      const { result, save, completion } = action({ customerId: project.customerId, visibility: project.portalVisibilityJson, people, milestones, versions });
+      if (save) {
+        if (versions.some(v => v.id === save.id)) {
+          const { status, decidedAt, decisionComment, comments } = save;
+          await tx
+            .update(projectReviewVersions)
+            .set({ status, decidedAt, decisionComment, comments })
+            .where(and(eq(projectReviewVersions.workspaceId, ws), eq(projectReviewVersions.projectId, projectId), eq(projectReviewVersions.id, save.id)));
+        } else await tx.insert(projectReviewVersions).values(save);
+        if (completion !== undefined)
+          await tx
+            .update(projectMilestones)
+            .set({ completedAt: completion })
+            .where(and(eq(projectMilestones.workspaceId, ws), eq(projectMilestones.projectId, projectId), eq(projectMilestones.id, save.milestoneId)));
+      }
+      return result;
+    });
+  }
+
   async createMilestone(workspaceId: string, projectId: string, input: { name: string; dueDate?: string | null }) {
     const [m] = await this.db
       .insert(projectMilestones)
@@ -1227,6 +1311,35 @@ export class MemoryPmStore implements PmStore {
     this.projectsList = this.projectsList.filter(p => !(p.id === projectId && p.workspaceId === workspaceId));
     this.tasksList = this.tasksList.filter(t => !(t.projectId === projectId && t.workspaceId === workspaceId));
     return this.projectsList.length < before;
+  }
+
+  private readonly reviewVersions = new Map<string, ReviewVersion>();
+  async reviewHeads(ws: string, projectIds: string[]) {
+    const latest = new Map<string, ReviewVersion>();
+    for (const v of this.reviewVersions.values()) {
+      if (v.workspaceId === ws && projectIds.includes(v.projectId) && v.version > (latest.get(v.milestoneId)?.version ?? 0)) latest.set(v.milestoneId, v);
+    }
+    return [...latest.values()];
+  }
+  async withProjectReviews<T>(
+    ws: string,
+    projectId: string,
+    readContacts: (id: string) => Promise<ReviewContact[]>,
+    action: ReviewAction<T>,
+  ): Promise<T | null> {
+    const project = this.projectsList.find(p => p.workspaceId === ws && p.id === projectId);
+    const customerId = project?.customerId;
+    if (!project || !customerId) return null;
+    const people = await readContacts(customerId);
+    // The current-version check and both writes run synchronously.
+    if (!this.projectsList.includes(project) || project.customerId !== customerId || project.isArchived) return null;
+    const versions = [...this.reviewVersions.values()].filter(v => v.workspaceId === ws && v.projectId === projectId).sort((a, b) => b.version - a.version);
+    const { result, save, completion } = action({ customerId, visibility: project.portalVisibility ?? {}, people, milestones: project.milestones, versions });
+    if (save) {
+      this.reviewVersions.set(save.id, save);
+      if (completion !== undefined) project.milestones.find(m => m.id === save.milestoneId)!.completedAt = completion?.toISOString() ?? null;
+    }
+    return result;
   }
 
   async createMilestone(workspaceId: string, projectId: string, input: { name: string; dueDate?: string | null }) {

@@ -191,7 +191,8 @@ export function PublicProposalPage({ token }: { token: string }) {
   const pdfUrl = toSameOriginApiUrl(payload.pdfUrl);
   const htmlUrl = toSameOriginApiUrl(payload.htmlUrl ?? `/api/v1/public/proposal/${token}/html`);
   const logoSrc = toSameOriginApiUrl(workspace.logoUrl);
-  const locked = proposal.status === 'accepted' || proposal.status === 'converted' || proposal.status === 'declined';
+  const locked =
+    payload.portalAccess?.approvals === false || proposal.status === 'accepted' || proposal.status === 'converted' || proposal.status === 'declined';
   const totals = liveTotals ?? {
     subtotalMinor: proposal.subtotalMinor,
     discountMinor: proposal.discountMinor,
@@ -486,15 +487,20 @@ export function PublicProposalPage({ token }: { token: string }) {
             <span className="badge">{proposal.status.toUpperCase()}</span>
           </div>
           <div className="pub-prop-actions">
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
-              <Printer size={13} /> Print
-            </button>
-            <a className="btn btn-secondary btn-sm" href={htmlUrl} target="_blank" rel="noreferrer">
-              <ExternalLink size={13} /> Full Print View
-            </a>
-            <a className="btn btn-primary btn-sm" href={pdfUrl} target="_blank" rel="noreferrer">
-              <Download size={13} /> Download PDF
-            </a>
+            {payload.portalAccess?.documents !== false && (
+              <>
+                {' '}
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
+                  <Printer size={13} /> Print
+                </button>
+                <a className="btn btn-secondary btn-sm" href={htmlUrl} target="_blank" rel="noreferrer">
+                  <ExternalLink size={13} /> Full Print View
+                </a>
+                <a className="btn btn-primary btn-sm" href={pdfUrl} target="_blank" rel="noreferrer">
+                  <Download size={13} /> Download PDF
+                </a>
+              </>
+            )}
           </div>
         </div>
 
@@ -578,6 +584,8 @@ export function PublicProposalPage({ token }: { token: string }) {
                   </p>
                 )}
               </div>
+            ) : payload.portalAccess?.approvals === false ? (
+              <p className="muted">Your contact has view-only access to this document.</p>
             ) : (
               <form className="col" style={{ gap: 14 }} onSubmit={handleAccept}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10 }}>

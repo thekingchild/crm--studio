@@ -61,6 +61,7 @@ import { createOpenApiRoutes } from './routes/openapi.js';
 import { createPaymentRoutes, createPaymentWebhookRoutes, createPublicPaymentRoutes } from './routes/payments.js';
 import { createPlatformRoutes } from './routes/platform.js';
 import { createPmRoutes } from './routes/pm.js';
+import { portalDocuments } from './middleware/portal-documents.js';
 import { createPortalRoutes, createStaffPortalManagementRoutes } from './routes/portal.js';
 import { createRealtimeBroadcastMiddleware, createRealtimeRoutes } from './routes/realtime.js';
 import { MemorySavedReportStore, DrizzleSavedReportStore } from './services/saved-report-store.js';
@@ -101,6 +102,7 @@ import {
 } from './services/perfex-migration-service.js';
 import { DrizzlePlatformStore, MemoryPlatformStore, type PlatformStore } from './services/platform-store.js';
 import { DrizzlePmStore, MemoryPmStore, type PmStore } from './services/pm-store.js';
+import { ProjectReviews } from './services/project-reviews.js';
 import { PortalService } from './services/portal-service.js';
 import { StatementService } from './services/statement-service.js';
 import { createBullMqDispatchers, type HelpdeskQueueDispatcher } from './services/queue-producers.js';
@@ -542,8 +544,9 @@ export function createApp(deps: AppDependencies) {
     deps.env.APP_URL,
   );
   const realtimeBus = deps.realtimeBus ?? new RealtimeEventBus();
+  const reviews = new ProjectReviews(pmStore, crmStore, storageService);
   const portalService =
-    deps.portalService ?? new PortalService(engagementStore, crmStore, pmStore, billingStore, paymentService, helpdeskStore, notificationService);
+    deps.portalService ?? new PortalService(engagementStore, crmStore, pmStore, billingStore, paymentService, helpdeskStore, notificationService, fileStore);
   const backupService =
     deps.backupService ??
     new BackupService(
@@ -628,6 +631,7 @@ export function createApp(deps: AppDependencies) {
   const records = recordAccessMiddleware(authService, pmStore);
   app.use('/api/v1/*', records);
   app.use('/mcp', records);
+  app.use('/api/v1/public/:type/:token/*', portalDocuments(portalService, billingStore, engagementStore));
   app.use('/api/v1/*', createIdempotencyMiddleware(platformStore, authService, portalService));
   const securityAudit =
     deps.securityAudit ??
@@ -706,7 +710,10 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/public', createPublicPaymentRoutes(paymentService, pdfService, deps.env, webhookDispatcher));
   app.route('/api/v1/public', createPublicFileRoutes(billingStore, fileStore, storageService, deps.env));
   app.route('/api/v1/public', createPublicCampaignRoutes(campaignService));
-  app.route('/api/v1/portal', createPortalRoutes(portalService, deps.env, securityService, platformStore, statementService, pdfService, realtimeBus));
+  app.route(
+    '/api/v1/portal',
+    createPortalRoutes(portalService, deps.env, securityService, platformStore, statementService, pdfService, realtimeBus, fileStore, storageService, reviews),
+  );
   app.route('/api/v1/auth', createPublicAuthAccessRoutes(securityService, deps.env));
   app.route('/api/v1/auth', createFreshInstallRestoreRoutes(authService, backupService, deps.env.ENCRYPTION_KEY));
   app.route(
@@ -753,7 +760,7 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1', createMemberRoutes(authService, notificationService, deps.env));
   app.route('/api/v1', createPmRoutes(authService, pmStore, webhookDispatcher));
   app.route('/api/v1', financeRoutes(authService, billingStore.finance, crmStore));
-  app.route('/api/v1', createCrmRoutes(authService, crmStore, webhookDispatcher, storageService, billingStore, onAutomationEvent));
+  app.route('/api/v1', createCrmRoutes(authService, crmStore, webhookDispatcher, storageService, billingStore, onAutomationEvent, portalService));
   app.route(
     '/api/v1',
     createBillingRoutes(
@@ -792,7 +799,7 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1', createAccountingRoutes(authService, accountingService, platformStore, bankStatements, settlements, taxReviews, planning));
   app.route('/api/v1', createReportRoutes(authService, reportService, pdfService, savedReports, pmStore, reportDelivery));
   app.route('/api/v1', createDashboardRoutes(authService, dashboardService, new DashboardLayoutService(authStore, savedReports, pmStore)));
-  app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env, platformStore));
+  app.route('/api/v1', createStaffPortalManagementRoutes(authService, portalService, engagementStore, pmStore, deps.env, platformStore, reviews));
 
   app.notFound(c => c.json({ error: 'Not found', path: c.req.path }, 404));
 

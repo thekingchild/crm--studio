@@ -18,6 +18,7 @@ import {
   type OfflinePaymentMethodDto,
   type OnlinePaymentInitResultDto,
   type PaymentDto,
+  type CustomerPaymentDto,
   type PaymentGatewayConfigDto,
   type PaymentMethod,
   type PaymentMode,
@@ -772,6 +773,7 @@ export class PaymentService {
       callbackUrl?: string;
     },
     appUrl: string,
+    returnToken = publicToken,
   ): Promise<OnlinePaymentInitResultDto> {
     const found = await this.billingStore.getInvoiceByPublicToken(publicToken);
     if (!found) throw new PaymentError(404, 'INVOICE_NOT_FOUND', 'Invoice not found');
@@ -804,7 +806,7 @@ export class PaymentService {
     const payerName = input.payerName?.trim() || customer?.companyName || 'Customer';
     const reference = generatePaymentReference(input.provider, invoice.invoiceNumber);
     const base = appUrl.replace(/\/$/, '');
-    const callbackUrl = input.callbackUrl || `${base}/p/invoice/${publicToken}?payment_provider=${input.provider}&payment_ref=${encodeURIComponent(reference)}`;
+    const callbackUrl = input.callbackUrl || `${base}/p/invoice/${returnToken}?payment_provider=${input.provider}&payment_ref=${encodeURIComponent(reference)}`;
 
     const adapter = this.gateways.get(input.provider);
     const creds = this.toCredentials(gwRow);
@@ -2085,6 +2087,50 @@ export class PaymentService {
   }
 
   // --- Ledger Queries, Proof Download & Receipt Rendering ---
+
+  // Only the allocated principal and dated reversals belong on customer accounts.
+  // Never serialize processor evidence, staff notes or proof storage references.
+  async listCustomerPayments(workspaceId: string, customerId: string, invoices: InvoiceDto[]): Promise<CustomerPaymentDto[]> {
+    const visible = new Map(invoices.filter(i => i.customerId === customerId && i.status !== 'draft').map(i => [i.id, i]));
+    const payments = await this.repo.listPayments(workspaceId, { customerId });
+    const result: CustomerPaymentDto[] = [];
+    for (const p of payments) {
+      const invoice = visible.get(p.invoiceId);
+      if (!invoice || invoice.currency !== p.currency) continue;
+      const applied = ['succeeded', 'partially_refunded', 'refunded'].includes(p.status) && p.metadata.unappliedCapture !== true;
+      const withholding = p.metadata.withholding as WithholdingReceipt | undefined;
+      const refunds: CustomerPaymentDto['refunds'] = [];
+      let remaining = p.refundedMinor;
+      for (const intent of Object.values(refundIntents(p))) {
+        if (intent.status !== 'processed' || !(intent.amountMinor > 0 && intent.amountMinor <= remaining)) continue;
+        const date = intent.effectiveAt ?? intent.confirmedAt ?? intent.submittedAt;
+        if (!date) continue;
+        refunds.push({ date: date.slice(0, 10), amountMinor: intent.amountMinor });
+        remaining -= intent.amountMinor;
+      }
+      // Older imports may only have the aggregate refund and last refund date.
+      if (remaining > 0) refunds.push({ date: (p.refundedAt ?? p.paymentDate).slice(0, 10), amountMinor: remaining });
+      result.push({
+        id: p.id,
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        receiptNumber: applied ? p.receiptNumber : null,
+        reference: p.reference,
+        method: p.method,
+        provider: p.provider,
+        status: p.status,
+        currency: p.currency,
+        amountMinor: p.amountMinor,
+        refundedMinor: p.refundedMinor,
+        paymentDate: p.paymentDate,
+        applied,
+        withheldMinor: withholding?.withheldMinor ?? 0,
+        withholdingCode: withholding?.code,
+        refunds,
+      });
+    }
+    return result;
+  }
 
   async listPayments(workspaceId: string, filters?: { invoiceId?: string; customerId?: string; status?: string; provider?: string }): Promise<PaymentDto[]> {
     const rows = await this.repo.listPayments(workspaceId, filters);

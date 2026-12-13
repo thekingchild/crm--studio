@@ -45,6 +45,8 @@ import {
   StatusIcon,
 } from '../../components/ui.js';
 import { ProjectFinancialsTab, ProjectTimesheetsTab } from '../crm/ProjectFinancialsTab.js';
+import { ProjectReviews } from './ProjectReviews.js';
+import { useAuth } from '../auth/AuthContext.js';
 import { ProjectFilesTab } from './ProjectFilesTab.js';
 import { useEngagementMutations, useProjectDiscussions } from '../engagement/useEngagement.js';
 import type { ActiveModal } from './Modals.js';
@@ -422,6 +424,7 @@ export function ProjectDetailPage({
   const [taskFilters, setTaskFilters] = useState(EMPTY_TASK_FILTERS);
   const [selectedMilestoneId, setSelectedMilestoneId] = useState<string>();
   const selectedMilestone = project.milestones.find(milestone => milestone.id === selectedMilestoneId);
+  const { can } = useAuth();
   const portalVis = normalizeProjectPortalVisibility(project.portalVisibility);
   const memberMap = new Map(data.members.map(m => [m.id, m]));
   const projectTasks = data.tasks.filter(t => t.projectId === project.id && !t.isArchived);
@@ -586,6 +589,15 @@ export function ProjectDetailPage({
                     )}
                   </div>
                 </section>
+                {project.customerId && !project.isArchived && can('projects:read') && can('customers:read') && (
+                  <ProjectReviews
+                    key={project.id}
+                    projectId={project.id}
+                    milestones={project.milestones}
+                    visibility={portalVis}
+                    canWrite={can('projects:write')}
+                  />
+                )}
               </div>
 
               <div className="stack" style={{ alignSelf: 'start' }}>

@@ -1,3 +1,4 @@
+import { documentToken, portalRender } from '../middleware/portal-documents.js';
 import { FinanceConflict } from '@crm-studio/db';
 import { runFinanceCommand, financeError } from '../services/finance-approvals.js';
 import { Hono, type Context } from 'hono';
@@ -429,7 +430,7 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
   // ---- Public Proposal URLs ----
   router.get('/proposal/:token', async c => {
     const track = c.req.query('track') !== '0';
-    const payload = await store.getPublicProposal(c.req.param('token'), env.APP_URL, track);
+    const payload = await store.getPublicProposal(documentToken(c), env.APP_URL, track);
     if (!payload) return c.json({ error: 'Proposal not found' }, 404);
     return c.json(payload);
   });
@@ -438,14 +439,14 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
     const parsed = acceptProposalSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid acceptance details' }, 400);
     try {
-      const proposal = await store.acceptPublicProposal(c.req.param('token'), {
+      const proposal = await store.acceptPublicProposal(documentToken(c), {
         ...parsed.data,
         ipAddress: getClientIp(c),
         userAgent: c.req.header('user-agent'),
       });
       if (!proposal) return c.json({ error: 'Proposal not found' }, 404);
       if (webhookDispatcher) {
-        const envp = await store.getPublicProposalRenderEnvelope(c.req.param('token'), env.APP_URL);
+        const envp = await store.getPublicProposalRenderEnvelope(documentToken(c), env.APP_URL);
         if (envp?.workspaceId) {
           await webhookDispatcher.emit(envp.workspaceId, 'proposal.accepted', {
             proposalId: proposal.id,
@@ -464,10 +465,10 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
     const parsed = declineProposalSchema.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid decline payload' }, 400);
     try {
-      const proposal = await store.declinePublicProposal(c.req.param('token'), parsed.data.reason, parsed.data.documentVersion);
+      const proposal = await store.declinePublicProposal(documentToken(c), parsed.data.reason, parsed.data.documentVersion);
       if (!proposal) return c.json({ error: 'Proposal not found' }, 404);
       if (webhookDispatcher) {
-        const envp = await store.getPublicProposalRenderEnvelope(c.req.param('token'), env.APP_URL);
+        const envp = await store.getPublicProposalRenderEnvelope(documentToken(c), env.APP_URL);
         if (envp?.workspaceId) {
           await webhookDispatcher.emit(envp.workspaceId, 'proposal.declined', {
             proposalId: proposal.id,
@@ -486,25 +487,25 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
   router.post('/proposal/:token/comments', async c => {
     const parsed = createDocumentCommentSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid comment' }, 400);
-    const comment = await store.addPublicProposalComment(c.req.param('token'), parsed.data);
+    const comment = await store.addPublicProposalComment(documentToken(c), parsed.data);
     if (!comment) return c.json({ error: 'Proposal not found' }, 404);
     return c.json({ comment }, 201);
   });
 
   router.get('/proposal/:token/html', async c => {
-    const envp = await store.getPublicProposalRenderEnvelope(c.req.param('token'), env.APP_URL);
+    const envp = await store.getPublicProposalRenderEnvelope(documentToken(c), env.APP_URL);
     if (!envp) return c.json({ error: 'Proposal not found' }, 404);
-    return c.html(pdfService.renderProposalHtml(envp));
+    return c.html(pdfService.renderProposalHtml(portalRender(c, envp)));
   });
 
   router.get('/proposal/:token/pdf', async c => {
-    const envp = await store.getPublicProposalRenderEnvelope(c.req.param('token'), env.APP_URL);
+    const envp = await store.getPublicProposalRenderEnvelope(documentToken(c), env.APP_URL);
     if (!envp) return c.json({ error: 'Proposal not found' }, 404);
     if (c.req.query('format') === 'html') {
-      return c.html(pdfService.renderProposalHtml(envp));
+      return c.html(pdfService.renderProposalHtml(portalRender(c, envp)));
     }
     try {
-      const { bytes, filename, cacheHit } = await pdfService.renderProposalPdf(envp);
+      const { bytes, filename, cacheHit } = await pdfService.renderProposalPdf(portalRender(c, envp));
       return new Response(Buffer.from(bytes), {
         status: 200,
         headers: {
@@ -521,7 +522,7 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
   // ---- Public Contract URLs ----
   router.get('/contract/:token', async c => {
     const track = c.req.query('track') !== '0';
-    const payload = await store.getPublicContract(c.req.param('token'), env.APP_URL, track);
+    const payload = await store.getPublicContract(documentToken(c), env.APP_URL, track);
     if (!payload) return c.json({ error: 'Contract not found' }, 404);
     return c.json(payload);
   });
@@ -530,7 +531,7 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
     const parsed = signContractSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid signature payload' }, 400);
     try {
-      const contract = await store.signPublicContract(c.req.param('token'), {
+      const contract = await store.signPublicContract(documentToken(c), {
         documentVersion: parsed.data.documentVersion,
         signerName: parsed.data.signerName,
         signerEmail: parsed.data.signerEmail,
@@ -542,7 +543,7 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
       });
       if (!contract) return c.json({ error: 'Contract not found' }, 404);
       if (webhookDispatcher) {
-        const envp = await store.getPublicContractRenderEnvelope(c.req.param('token'), env.APP_URL);
+        const envp = await store.getPublicContractRenderEnvelope(documentToken(c), env.APP_URL);
         if (envp?.workspaceId) {
           await webhookDispatcher.emit(envp.workspaceId, 'contract.signed', {
             contractId: contract.id,
@@ -560,25 +561,25 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
   router.post('/contract/:token/comments', async c => {
     const parsed = createDocumentCommentSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid comment' }, 400);
-    const comment = await store.addPublicContractComment(c.req.param('token'), parsed.data);
+    const comment = await store.addPublicContractComment(documentToken(c), parsed.data);
     if (!comment) return c.json({ error: 'Contract not found' }, 404);
     return c.json({ comment }, 201);
   });
 
   router.get('/contract/:token/html', async c => {
-    const envp = await store.getPublicContractRenderEnvelope(c.req.param('token'), env.APP_URL);
+    const envp = await store.getPublicContractRenderEnvelope(documentToken(c), env.APP_URL);
     if (!envp) return c.json({ error: 'Contract not found' }, 404);
-    return c.html(pdfService.renderContractHtml(envp));
+    return c.html(pdfService.renderContractHtml(portalRender(c, envp)));
   });
 
   router.get('/contract/:token/pdf', async c => {
-    const envp = await store.getPublicContractRenderEnvelope(c.req.param('token'), env.APP_URL);
+    const envp = await store.getPublicContractRenderEnvelope(documentToken(c), env.APP_URL);
     if (!envp) return c.json({ error: 'Contract not found' }, 404);
     if (c.req.query('format') === 'html') {
-      return c.html(pdfService.renderContractHtml(envp));
+      return c.html(pdfService.renderContractHtml(portalRender(c, envp)));
     }
     try {
-      const { bytes, filename, cacheHit } = await pdfService.renderContractPdf(envp);
+      const { bytes, filename, cacheHit } = await pdfService.renderContractPdf(portalRender(c, envp));
       return new Response(Buffer.from(bytes), {
         status: 200,
         headers: {
@@ -593,13 +594,13 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
   });
 
   router.get('/contract/:token/certificate-pdf', async c => {
-    const envp = await store.getPublicContractRenderEnvelope(c.req.param('token'), env.APP_URL);
+    const envp = await store.getPublicContractRenderEnvelope(documentToken(c), env.APP_URL);
     if (!envp) return c.json({ error: 'Contract not found' }, 404);
     if (c.req.query('format') === 'html') {
-      return c.html(pdfService.renderContractCertificateHtml(envp));
+      return c.html(pdfService.renderContractCertificateHtml(portalRender(c, envp)));
     }
     try {
-      const { bytes, filename, cacheHit } = await pdfService.renderContractCertificatePdf(envp);
+      const { bytes, filename, cacheHit } = await pdfService.renderContractCertificatePdf(portalRender(c, envp));
       return new Response(Buffer.from(bytes), {
         status: 200,
         headers: {

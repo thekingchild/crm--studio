@@ -1,6 +1,8 @@
 import type { PdfCustomerStatementRenderInput } from '@crm-studio/pdf-templates';
 import {
   COUNTED_WHATSAPP_STATUSES,
+  allowsPortalNotice,
+  allowsPortalEmail,
   DEFAULT_NOTIFICATION_TEMPLATES,
   formatMoney,
   getSampleNotificationVariables,
@@ -1280,6 +1282,19 @@ export class NotificationService {
             ]
           : [];
 
+      if (log.customerId && log.contactId && this.deps.crmStore) {
+        const detail = await this.deps.crmStore.getCustomer360(workspaceId, log.customerId);
+        const recipients = [payload.to, ...(payload.cc ?? []), ...(payload.bcc ?? [])];
+        if (!detail || !allowsPortalEmail(detail.contacts, detail.customer.customFields, log, recipients)) {
+          const skipped = await this.store.updateDeliveryLog(
+            workspaceId,
+            logId,
+            { status: 'skipped', errorMessage: 'Contact access or notification preferences prevent delivery.' },
+            sending,
+          );
+          return skipped?.dto ?? claimed.dto;
+        }
+      }
       if (transient && !(await transient.authorize())) {
         const skipped = await this.store.updateDeliveryLog(workspaceId, logId, { status: 'skipped' }, sending);
         return skipped?.dto ?? claimed.dto;
@@ -1372,11 +1387,13 @@ export class NotificationService {
     const contact = matchingContacts.find(row => row.id === log.contactId) ?? matchingContacts[0];
     const consent = log.eventType === 'ticket.created' ? contact?.id === log.contactId && contact?.whatsappVerified : contact?.whatsappConsentAt;
     const policyReason =
-      !isTest && (!consent || !contact?.whatsappOptIn)
-        ? 'This WhatsApp destination has no active, recorded consent for this notification.'
-        : !policy.whatsappEnabled || !policy.whatsappAllowedEventTypes.includes(log.eventType)
-          ? 'WhatsApp or this event is disabled in Notification Limits.'
-          : null;
+      !isTest && customer && contact && !allowsPortalNotice(contact, customer.customer.customFields, log)
+        ? 'Contact access or notification preferences prevent delivery.'
+        : !isTest && (!consent || !contact?.whatsappOptIn)
+          ? 'This WhatsApp destination has no active, recorded consent for this notification.'
+          : !policy.whatsappEnabled || !policy.whatsappAllowedEventTypes.includes(log.eventType)
+            ? 'WhatsApp or this event is disabled in Notification Limits.'
+            : null;
     if (policyReason) {
       const updated = await this.store.updateDeliveryLog(workspaceId, logId, { status: 'skipped', errorMessage: policyReason }, expected);
       return updated?.dto ?? log;
@@ -2156,8 +2173,10 @@ export class NotificationService {
       `Statement of Account (${statement.fromDate} to ${statement.toDate})\n` +
       `Opening Balance: ${formatMoney(statement.openingBalanceMinor, statement.currency)}\n` +
       `Invoiced: ${formatMoney(statement.invoicedMinor, statement.currency)}\n` +
-      `Payments Received: ${formatMoney(statement.paymentsMinor, statement.currency)}\n` +
-      `Closing Balance Due: ${formatMoney(statement.closingBalanceMinor, statement.currency)}`;
+      `Payments Received: ${formatMoney(statement.paidMinor ?? statement.paymentsMinor, statement.currency)}\n` +
+      `Credits issued ${formatMoney(statement.creditsIssuedMinor, statement.currency)}\n` +
+      `Refunds ${formatMoney(statement.totalRefundedMinor ?? statement.refundsMinor, statement.currency)}\n` +
+      `Closing balance ${formatMoney(statement.closingBalanceMinor, statement.currency)}`;
 
     return this.dispatch({
       workspaceId,
@@ -2214,7 +2233,7 @@ export class NotificationService {
       this.resolveCustomerRecipients(workspaceId, info.customerId),
       this.getWorkspaceName(workspaceId),
       eventType === 'ticket.created' && channels.includes('whatsapp') ? this.store.getTemplate(workspaceId, eventType, 'whatsapp') : null,
-      eventType === 'ticket.created' && channels.includes('whatsapp') ? this.deps.crmStore?.getCustomer360(workspaceId, info.customerId) : null,
+      this.deps.crmStore?.getCustomer360(workspaceId, info.customerId),
     ]);
     const contactId = info.contactId ?? recipient.contactId;
     const ticketContact = customer?.contacts.find(contact => contact.id === contactId);
@@ -2229,7 +2248,7 @@ export class NotificationService {
       channels: channels.filter(c => c === 'email' || Boolean(whatsappPhone)),
       customerId: info.customerId,
       contactId,
-      recipientEmail: recipient.email,
+      recipientEmail: ticketContact?.email ?? recipient.email,
       recipientPhone: whatsappPhone,
       documentType: 'ticket',
       documentId: info.ticketId,

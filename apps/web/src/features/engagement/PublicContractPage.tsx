@@ -177,19 +177,24 @@ export function PublicContractPage({ token }: { token: string }) {
             <span className="badge">{contract.status.replace('_', ' ').toUpperCase()}</span>
           </div>
           <div className="pub-ctr-actions">
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
-              <Printer size={13} /> Print
-            </button>
-            <a className="btn btn-secondary btn-sm" href={htmlUrl} target="_blank" rel="noreferrer">
-              <ExternalLink size={13} /> Full Print View
-            </a>
-            <a className="btn btn-secondary btn-sm" href={pdfUrl} target="_blank" rel="noreferrer">
-              <Download size={13} /> Contract PDF
-            </a>
-            {certificatePdfUrl && (
-              <a className="btn btn-primary btn-sm" href={certificatePdfUrl} target="_blank" rel="noreferrer">
-                <Award size={13} /> Audit Certificate PDF
-              </a>
+            {payload.portalAccess?.documents !== false && (
+              <>
+                {' '}
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
+                  <Printer size={13} /> Print
+                </button>
+                <a className="btn btn-secondary btn-sm" href={htmlUrl} target="_blank" rel="noreferrer">
+                  <ExternalLink size={13} /> Full Print View
+                </a>
+                <a className="btn btn-secondary btn-sm" href={pdfUrl} target="_blank" rel="noreferrer">
+                  <Download size={13} /> Contract PDF
+                </a>
+                {certificatePdfUrl && (
+                  <a className="btn btn-primary btn-sm" href={certificatePdfUrl} target="_blank" rel="noreferrer">
+                    <Award size={13} /> Audit Certificate PDF
+                  </a>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -357,6 +362,8 @@ export function PublicContractPage({ token }: { token: string }) {
                   </div>
                 )}
               </div>
+            ) : payload.portalAccess?.approvals === false ? (
+              <p className="muted">Your contact has view-only access to this document.</p>
             ) : (
               <form className="col" style={{ gap: 14 }} onSubmit={handleSign}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10 }}>
