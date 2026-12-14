@@ -40,7 +40,7 @@ export function paymentStatusBadge(status: string): string {
 export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { invoices: InvoiceDto[]; defaultInvoiceId?: string; onClose: () => void }) {
   const { t, locale, day, date, money, decimal, parseMoney } = useLocale();
   const payableInvoices = invoices.filter(i => !['draft', 'void', 'cancelled'].includes(i.status) && i.balanceDueMinor > 0);
-  const initialInv = payableInvoices.find(i => i.id === defaultInvoiceId) ?? payableInvoices[0];
+  const initialInv = defaultInvoiceId ? payableInvoices.find(i => i.id === defaultInvoiceId) : payableInvoices[0];
 
   const [invoiceId, setInvoiceId] = useState(initialInv?.id ?? '');
   const selectedInv = payableInvoices.find(i => i.id === invoiceId);
@@ -309,6 +309,8 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
     setCustomerId(nextId);
     setBatchRate('');
     setAllocMajors({});
+    setTotalAmountMajor('');
+    setCreateCreditForOverpayment(false);
     const nextOpen = payable.filter(i => i.customerId === nextId);
     const nextCust = customers.find(c => c.id === nextId);
     setCurrency(nextOpen[0]?.currency || nextCust?.currency || 'NGN');
@@ -415,6 +417,8 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
                       setCurrency(e.target.value);
                       setBatchRate('');
                       setAllocMajors({});
+                      setTotalAmountMajor('');
+                      setCreateCreditForOverpayment(false);
                     }}
                   >
                     {currenciesForCustomer.map(c => (

@@ -165,6 +165,7 @@ export class MemoryBillingStore implements BillingStore {
   private currencies: Array<Scoped<WorkspaceCurrencyDto>> = [];
   private catalog: Array<Scoped<CatalogItemDto>> = [];
   private invoicesList: Array<Scoped<InvoiceDto>> = [];
+  private convertedInvoiceIds = new Set<string>();
 
   privacyInvoices(ws: string, customerId: string) {
     return this.invoicesList.filter(i => i.workspaceId === ws && i.customerId === customerId).map(({ id, invoiceNumber }) => ({ id, invoiceNumber }));
@@ -777,6 +778,7 @@ export class MemoryBillingStore implements BillingStore {
     if (input.liveTax && this.invoicesList.some(r => r.workspaceId === workspaceId && r.liveTax?.requestId === input.liveTax!.requestId))
       throw new BillingError(409, 'TAX_DUPLICATE', 'This tax document is already recorded');
     this.invoicesList.unshift(inv);
+    if (input.conversionSource) this.convertedInvoiceIds.add(inv.id);
     await this.recordDocument(inv);
     const { workspaceId: _w, ...dto } = inv;
     return dto;
@@ -916,6 +918,7 @@ export class MemoryBillingStore implements BillingStore {
     if (inv.status !== 'void' || inv.liveTax || inv.recurringScheduleId || inv.sourceEstimateId || inv.amountPaidMinor || inv.creditsAppliedMinor)
       throw new BillingError(409, 'INVOICE_PROTECTED', 'Only standalone void invoices without tax filings or settlements can be removed.');
     if (
+      this.convertedInvoiceIds.has(invoiceId) ||
       this.allocations.some(a => a.invoiceId === invoiceId) ||
       this.estimatesList.some(e => e.convertedInvoiceId === invoiceId) ||
       this.creditNotesList.some(c => c.workspaceId === workspaceId && c.sourceInvoiceId === invoiceId) ||

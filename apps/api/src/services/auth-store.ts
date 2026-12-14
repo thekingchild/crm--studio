@@ -464,6 +464,10 @@ export class DrizzleAuthStore implements AuthStore {
   async consumePasswordReset(id: string, passwordHash: string) {
     return this.db.transaction(async tx => {
       const now = new Date();
+      // Lock the user first, in the same order as suspension. Two links must not both succeed.
+      const [target] = await tx.select({ userId: passwordResetTokens.userId }).from(passwordResetTokens).where(eq(passwordResetTokens.id, id));
+      if (!target) return false;
+      await tx.select({ id: users.id }).from(users).where(eq(users.id, target.userId)).for('update');
       const [reset] = await tx
         .update(passwordResetTokens)
         .set({ usedAt: now })
@@ -476,6 +480,10 @@ export class DrizzleAuthStore implements AuthStore {
         .where(and(eq(users.id, reset.userId), sql`${users.status} in ('active','invited')`))
         .returning({ id: users.id });
       if (!changed) return false;
+      await tx
+        .update(passwordResetTokens)
+        .set({ usedAt: now })
+        .where(and(eq(passwordResetTokens.userId, reset.userId), isNull(passwordResetTokens.usedAt)));
       await tx.delete(sessions).where(eq(sessions.userId, reset.userId));
       return true;
     });
@@ -776,7 +784,7 @@ export class MemoryAuthStore implements AuthStore {
     const user = this.usersList.find(r => r.id === record?.userId);
     const now = new Date();
     if (!record || !user || !['active', 'invited'].includes(user.status) || record.usedAt || record.expiresAt <= now) return false;
-    record.usedAt = now;
+    for (const token of this.resetsList) if (token.userId === user.id && !token.usedAt) token.usedAt = now;
     user.status = 'active';
     user.passwordHash = passwordHash;
     this.sessionsList = this.sessionsList.filter(s => s.userId !== user.id);

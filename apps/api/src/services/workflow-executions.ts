@@ -484,19 +484,20 @@ export class WorkflowExecutions {
         if (decision || run.state === 'approval') return cancel('Approval request missing');
         run.dueAt = new Date(now.getTime() + policy.timeoutHours * 3600000).toISOString();
         run.reviewFingerprint = fingerprint;
+        const reviewerName = reviewer.role.key === 'owner' ? 'Workspace administrator' : reviewer.name;
         (run.reviews ??= []).push({
           id: randomUUID(),
           step: index,
           policy,
           request: gate.request,
-          reviewerName: reviewer.name,
+          reviewerName,
           requestedAt: now.toISOString(),
           expiresAt: run.dueAt,
           action: action.type,
           recipients,
           preview: structuredClone(plan.preview),
         });
-        return this.save(ws, run, 'approval', 'Waiting for ' + reviewer.name);
+        return this.save(ws, run, 'approval', 'Waiting for ' + reviewerName);
       }
       if (run.reviewFingerprint !== fingerprint || review.policy.id !== policy.id || review.policy.version !== policy.version)
         return cancel('Approval inputs changed');

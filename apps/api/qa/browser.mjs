@@ -1225,6 +1225,30 @@ try {
   await page.goto('/invoices');
   await page.getByLabel('Issue period').selectOption('7');
   assert.equal(await page.getByLabel('Issue period').inputValue(), '7');
+  step = 'submit and approve a new expense';
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await page.goto('/expenses');
+  await button('Record Expense').click();
+  await page.getByPlaceholder(/AWS Production Hosting/).fill('Local transport receipt');
+  await page.getByLabel('Expense amount', { exact: true }).fill('120');
+  const completed = page.waitForResponse(response => response.request().method() === 'POST' && /\/expenses\/[^/]+\/status$/.test(response.url()));
+  await page.locator('form').getByRole('button', { name: 'Submit and approve', exact: true }).click();
+  assert.equal((await (await completed).json()).expense.status, 'approved');
+  step = 'manage a new staff account without email';
+  await page.goto('/members');
+  await button('Add member').click();
+  await button('Create directly').click();
+  const form = page.locator('form').filter({ hasText: 'Initial password' });
+  await form.locator('input[autofocus], input:not([type])').first().fill('Example Operator');
+  await form.locator('input[type=email]').fill('operator@example.test');
+  await form.locator('input[type=password]').fill(password);
+  await button('Create member').click();
+  const operatorRow = page.getByRole('row').filter({ hasText: 'Example Operator' });
+  for (const action of ['Suspend', 'Restore', 'Remove']) {
+    page.once('dialog', dialog => dialog.accept());
+    await operatorRow.getByRole('button', { name: action, exact: true }).click();
+  }
+  await operatorRow.waitFor({ state: 'detached' });
   console.log('Browser journeys passed');
 } catch (error) {
   // Keep failure artifacts free of HTTP headers, credentials, URLs and form values.

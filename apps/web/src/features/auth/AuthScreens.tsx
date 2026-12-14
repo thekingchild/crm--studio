@@ -190,7 +190,7 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
           ...(forgotTurnstileOn && turnstileToken ? { turnstileToken } : {}),
         }),
       });
-      if (res.devResetToken) setResetToken(res.devResetToken);
+      setResetToken(res.devResetToken ?? '');
       setView('forgot-sent');
     } catch (err) {
       if (forgotTurnstileOn) setTurnstileResetKey(k => k + 1);
@@ -791,6 +791,8 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
               type="button"
               className="btn btn-ghost"
               onClick={() => {
+                setResetToken('');
+                setNewPassword('');
                 window.history.replaceState(null, '', '/login');
                 setView('forgot');
                 clearErrors();

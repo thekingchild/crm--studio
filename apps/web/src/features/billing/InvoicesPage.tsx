@@ -735,7 +735,7 @@ export function InvoicesPage({
           .sort(([left], [right]) => left.localeCompare(right))
           .map(([currency, minor]) => formatMoney(minor, currency))
           .join(' · ')
-      : formatMoney(0, data.workspace.defaultCurrency);
+      : formatMoney(0, (tab !== 'recurring' && currencyFilter) || data.workspace.defaultCurrency);
   }
 
   const scheduleTaxes = new Map(taxes.map(t => [t.id, t]));
@@ -975,7 +975,7 @@ export function InvoicesPage({
           </div>
           <div className="panel" style={{ padding: 14 }}>
             <div className="faint" style={{ fontSize: 12 }}>
-              Collected (Paid)
+              Paid (including withholding)
             </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>
               {invoicesQuery.isSuccess ? formatTotals(invoiceSummary.map(([currency, totals]) => [currency, totals.paid])) : '—'}
@@ -1792,11 +1792,13 @@ export function InvoicesPage({
                     Duplicate
                   </button>
                 )}
-                {detailQuery.data.invoice.status !== 'void' && detailQuery.data.invoice.balanceDueMinor > 0 && (
-                  <button type="button" className="btn btn-primary btn-sm" onClick={() => setManualPaymentInvoiceId(detailQuery.data!.invoice.id)}>
-                    <CreditCard size={13} /> Record Payment
-                  </button>
-                )}
+                {can('payments:write') &&
+                  !['void', 'draft', 'cancelled'].includes(detailQuery.data.invoice.status) &&
+                  detailQuery.data.invoice.balanceDueMinor > 0 && (
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => setManualPaymentInvoiceId(detailQuery.data!.invoice.id)}>
+                      <CreditCard size={13} /> Record Payment
+                    </button>
+                  )}
                 {detailQuery.data.invoice.liveTax && (
                   <>
                     <span className="badge green">Tax v{detailQuery.data.invoice.liveTax.rules.version}</span>
@@ -2873,7 +2875,11 @@ export function InvoicesPage({
       )}
 
       {manualPaymentInvoiceId && (
-        <ManualPaymentModal invoices={allInvoices} defaultInvoiceId={manualPaymentInvoiceId} onClose={() => setManualPaymentInvoiceId(null)} />
+        <ManualPaymentModal
+          invoices={detailQuery.data?.invoice.id === manualPaymentInvoiceId ? [detailQuery.data.invoice] : []}
+          defaultInvoiceId={manualPaymentInvoiceId}
+          onClose={() => setManualPaymentInvoiceId(null)}
+        />
       )}
       {previewDoc && (
         <DocumentPreviewModal

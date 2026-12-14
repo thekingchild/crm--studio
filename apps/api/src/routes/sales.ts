@@ -83,7 +83,9 @@ export function createSalesRoutes(deps: SalesDependencies) {
     if ([q.leadId, q.customerId, q.queue].filter(Boolean).length !== 1) return c.json({ error: 'Select one queue or record' }, 400);
     if ((q.leadId || q.customerId) && !read(user, q.leadId)) return c.json({ error: 'Access denied' }, 403);
     const now = new Date();
-    const owners = q.queue === 'reminders' ? [] : await people(ws, user.role.key === 'owner');
+    const directory = q.queue === 'reminders' ? [] : await auth.listMembers(ws);
+    const eligible = staff(directory);
+    const owners = staff(directory.filter(m => user.role.key === 'owner' || m.role.key !== 'owner'));
     const rows = await sales.list(ws, {
       leadId: q.leadId,
       customerId: q.customerId,
@@ -94,7 +96,7 @@ export function createSalesRoutes(deps: SalesDependencies) {
       .filter(a => {
         if (!read(user, a.leadId)) return false;
         if (!q.queue) return true;
-        if (q.queue === 'unassigned') return !owners.some(o => o.id === a.ownerId && (a.leadId ? o.leads : o.customers));
+        if (q.queue === 'unassigned') return !eligible.some(o => o.id === a.ownerId && (a.leadId ? o.leads : o.customers));
         if (a.ownerId !== user.id) return false;
         if (q.queue === 'reminders') return true;
         if (q.queue === 'overdue') return new Date(a.dueAt) < now;

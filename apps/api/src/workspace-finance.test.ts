@@ -93,9 +93,11 @@ async function exercise(url?: string) {
     expect(JSON.stringify((await request('members')).data)).not.toContain(staff.email);
     const email = staff.email;
     await request('members/invite', { name: 'Returning', email, roleId }, 201, admin);
+    const earlier = (await request('auth/forgot-password', { email }, 200, '')).data.devResetToken;
     const token = (await request('auth/forgot-password', { email }, 200, '')).data.devResetToken;
     await request('auth/reset-password', { token, password }, 200, '');
     await request('auth/reset-password', { token, password }, 400, '');
+    await request('auth/reset-password', { token: earlier, password }, 400, '');
     expect((await request('auth/me', undefined, 200, await login(email))).data.user.status).toBe('active');
   } finally {
     if (database) {

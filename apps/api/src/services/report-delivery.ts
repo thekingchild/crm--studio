@@ -60,7 +60,13 @@ export class ReportDelivery {
     const workspace = await this.auth.getWorkspaceById(ws);
     if (!workspace) return [];
     const { rules } = readRecordPolicy(workspace.settingsJson);
-    return users.filter(user => !rules[user.roleId] && allowed.has(user.id) && permitted(ws, user, byId.get(user.roleId)));
+    return users.filter(
+      user =>
+        (user.id === ownerId || byId.get(user.roleId)?.key !== 'owner') &&
+        !rules[user.roleId] &&
+        allowed.has(user.id) &&
+        permitted(ws, user, byId.get(user.roleId)),
+    );
   }
 
   async details(report: StoredReport): Promise<ReportScheduleDetails> {

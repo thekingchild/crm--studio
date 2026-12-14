@@ -974,7 +974,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
               !review &&
               form.status === 'submitted' &&
               approvalPolicy &&
-              (permitsImmediate(form.currency, statementMinor(form.amount, form.currency) ?? 0) ? (
+              (permitsImmediate(form.currency, formPreview.totalMinor) ? (
                 <button type="submit" value="approve" disabled={saveMut.isPending} className="btn btn-primary btn-sm">
                   Submit and approve
                 </button>

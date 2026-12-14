@@ -541,5 +541,10 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
 
     const deniedContractsRes = await app.request('/api/v1/portal/contracts', { headers: { cookie: portalCookie } });
     expect(deniedContractsRes.status).toBe(403);
+    const linked = '/api/v1/invoices/' + converted.proposal.convertedInvoiceId;
+    expect(
+      (await app.request(linked + '/void', { method: 'POST', headers: { cookie: staffCookie, 'content-type': 'application/json' }, body: '{}' })).status,
+    ).toBe(200);
+    expect((await app.request(linked, { method: 'DELETE', headers: { cookie: staffCookie } })).status).toBe(409);
   });
 });
