@@ -61,7 +61,7 @@ export function createPmRoutes(authService: AuthService, pmStore: PmStore, webho
   router.get('/workspace/bootstrap', async c => {
     try {
       const { user, workspace } = c.get('auth');
-      const data = visibleProjects(await pmStore.getBootstrap(workspace.id, user.id), user.id);
+      const data = visibleProjects(await pmStore.getBootstrap(workspace.id, user.id), user.id, c.get('actorType') === 'user');
       if (recordAccess()) return c.json({ ...data, projects: [], tasks: [], files: [], activity: [], notifications: [] });
       const canReadProjects = user.role.key === 'owner' || hasPermission(user.role.permissions, 'projects:read');
       const inactive = new Set(data.projects.filter(p => p.isArchived || p.status === 'complete').map(p => p.id));

@@ -1,3 +1,4 @@
+import { localDay } from '@crm-studio/shared';
 import { brandImageType, cleanIntroduction, uploadedBrandImage } from '../services/site-branding.js';
 import type { EngagementStore } from '../services/engagement-store.js';
 import {
@@ -318,6 +319,21 @@ export function createPublicBillingRoutes(
   return router;
 }
 
+const issuedRange = z
+  .object({
+    from: z.iso.date().optional(),
+    to: z.iso.date().optional(),
+    currency: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z]{3}$/)
+      .optional(),
+  })
+  .refine(r => !r.from || !r.to || r.from <= r.to);
+function issuedWithin(doc: { issueDate: string; currency: string }, range: z.infer<typeof issuedRange>) {
+  return (!range.currency || doc.currency === range.currency) && (!range.from || doc.issueDate >= range.from) && (!range.to || doc.issueDate <= range.to);
+}
 export function createBillingRoutes(
   authService: AuthService,
   engagement: EngagementStore,
@@ -762,20 +778,28 @@ export function createBillingRoutes(
   // --- 3.3 Invoices & Recurring Billing ---
 
   router.get('/invoices', requirePermission('invoices:read'), async c => {
+    const range = issuedRange.safeParse(c.req.query());
+    if (!range.success) return c.json({ error: 'Check currency and issue date range.' }, 400);
     const { workspace } = c.get('auth');
     const q = (c.req.query('q') || c.req.query('search') || '').trim();
     const emailFilter = (c.req.query('email') || '').trim().toLowerCase();
     const needEmailMap = Boolean(q || emailFilter);
+    const today = localDay(new Date(), workspace.timezone);
+    const overdue = (invoice: { status: string; balanceDueMinor: number; dueDate: string }) =>
+      !['draft', 'void'].includes(invoice.status) && invoice.balanceDueMinor > 0 && invoice.dueDate < today;
+    const overdueOnly = c.req.query('status') === 'overdue';
     const [allInvoices, custEmailMap] = await Promise.all([
       billingStore.listInvoices(workspace.id, {
         customerId: c.req.query('customerId') || undefined,
         projectId: c.req.query('projectId') || undefined,
-        status: c.req.query('status') || undefined,
+        status: overdueOnly ? undefined : c.req.query('status') || undefined,
       }),
       needEmailMap ? buildCustomerEmailMap(crmStore, workspace.id) : Promise.resolve(new Map()),
     ]);
-    const all = emailFilter ? allInvoices.filter(i => customerMatchesEmail(custEmailMap.get(i.customerId), emailFilter)) : allInvoices;
-    const { items, meta } = applyListQuery(all, parseListQuery(c), {
+    const all = (emailFilter ? allInvoices.filter(i => customerMatchesEmail(custEmailMap.get(i.customerId), emailFilter)) : allInvoices).filter(
+      doc => issuedWithin(doc, range.data) && (!overdueOnly || overdue(doc)),
+    );
+    const { items, meta, matched } = applyListQuery(all, parseListQuery(c), {
       searchFields: i => [i.invoiceNumber, i.customerName, i.status, i.currency, i.notes, ...customerSearchTokens(custEmailMap, i.customerId)],
       sortAccessors: {
         issueDate: i => i.issueDate,
@@ -786,12 +810,12 @@ export function createBillingRoutes(
       },
     });
     const summary = new Map<string, { outstanding: number; paid: number; overdue: number; drafts: number; overdueCount: number; draftCount: number }>();
-    for (const invoice of all) {
+    for (const invoice of matched) {
       if (invoice.status === 'void') continue;
       const totals = summary.get(invoice.currency) ?? { outstanding: 0, paid: 0, overdue: 0, drafts: 0, overdueCount: 0, draftCount: 0 };
-      totals.outstanding += invoice.balanceDueMinor;
+      if (invoice.status !== 'draft') totals.outstanding += invoice.balanceDueMinor;
       totals.paid += invoice.amountPaidMinor;
-      if (invoice.status === 'overdue') {
+      if (overdue(invoice)) {
         totals.overdue += invoice.balanceDueMinor;
         totals.overdueCount++;
       }
@@ -986,6 +1010,21 @@ export function createBillingRoutes(
     }
   });
 
+  router.delete('/invoices/:id', requirePermission('invoices:delete'), async c => {
+    try {
+      const { workspace, user } = c.get('auth');
+      if (c.get('actorType') !== 'user' || !['owner', 'admin'].includes(user.role.key))
+        return c.json({ error: 'An administrator with invoice deletion permission is required.' }, 403);
+      const id = z.uuid().parse(c.req.param('id'));
+      if ((await paymentService?.listPayments(workspace.id, { invoiceId: id }))?.length)
+        return c.json({ error: 'Keep invoices with payment history void.' }, 409);
+      if (!(await billingStore.deleteVoidInvoice(workspace.id, id))) return c.json({ error: 'Invoice not found' }, 404);
+      c.set('auditChange', { action: 'retention', resource: 'finance', resourceId: id, after: { dataset: 'invoices', status: 'deleted' } });
+      return c.json({ deleted: true });
+    } catch (err) {
+      return handleBillingError(c, err);
+    }
+  });
   router.post('/invoices/:id/void', requirePermission('invoices:write'), async c => {
     try {
       const { user, workspace } = c.get('auth');
@@ -1390,6 +1429,8 @@ export function createBillingRoutes(
   // --- 3.5 Credit Notes ---
 
   router.get('/credit-notes', requirePermission('credit_notes:read'), async c => {
+    const range = issuedRange.safeParse(c.req.query());
+    if (!range.success) return c.json({ error: 'Check currency and issue date range.' }, 400);
     const { workspace } = c.get('auth');
     const q = (c.req.query('q') || c.req.query('search') || '').trim();
     const emailFilter = (c.req.query('email') || '').trim().toLowerCase();
@@ -1401,8 +1442,10 @@ export function createBillingRoutes(
       }),
       needEmailMap ? buildCustomerEmailMap(crmStore, workspace.id) : Promise.resolve(new Map()),
     ]);
-    const all = emailFilter ? allCn.filter(cn => customerMatchesEmail(custEmailMap.get(cn.customerId), emailFilter)) : allCn;
-    const { items, meta } = applyListQuery(all, parseListQuery(c), {
+    const all = (emailFilter ? allCn.filter(cn => customerMatchesEmail(custEmailMap.get(cn.customerId), emailFilter)) : allCn).filter(doc =>
+      issuedWithin(doc, range.data),
+    );
+    const { items, meta, matched } = applyListQuery(all, parseListQuery(c), {
       searchFields: cn => [cn.creditNoteNumber, cn.customerName, cn.status, cn.notes, ...customerSearchTokens(custEmailMap, cn.customerId)],
       sortAccessors: {
         issueDate: cn => cn.issueDate,
@@ -1410,7 +1453,7 @@ export function createBillingRoutes(
       },
     });
     const summary = new Map<string, { issued: number; available: number; applied: number; refunded: number }>();
-    for (const note of all) {
+    for (const note of matched) {
       if (note.status === 'void' || note.status === 'draft') continue;
       const totals = summary.get(note.currency) ?? { issued: 0, available: 0, applied: 0, refunded: 0 };
       totals.issued += note.totalMinor;

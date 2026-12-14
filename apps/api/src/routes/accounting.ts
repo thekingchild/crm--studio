@@ -36,6 +36,9 @@ import {
   accountingAccountSchema,
   accountingJournalSchema,
   accountingLedgerFilterSchema,
+  financialYearSchema,
+  financialYearEnd,
+  financialYears,
 } from '@crm-studio/shared';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import { AccountingError, type AccountingService } from '../services/accounting-service.js';
@@ -87,6 +90,24 @@ export function createAccountingRoutes(
   const draft = requirePermission('accounting:draft');
   const post = requirePermission('accounting:post');
 
+  router.get('/accounting/financial-years', read, async c => {
+    const ws = await authService.getWorkspaceRaw(c.get('auth').workspace.id);
+    return c.json({ years: financialYears(ws?.settingsJson ?? {}) });
+  });
+  router.post('/accounting/financial-years', read, accounts, async c => {
+    const { workspace } = c.get('auth');
+    const input = financialYearSchema.parse(await c.req.json());
+    const year = { ...input, to: financialYearEnd(input.from) };
+    const saved = await authService.updateWorkspaceSettings(workspace.id, settings => {
+      const years = financialYears(settings);
+      if (years.some(y => y.name.toLowerCase() === year.name.toLowerCase() || (y.from <= year.to && year.from <= y.to)))
+        throw new AccountingError(409, 'Choose a unique financial year name and non-overlapping dates.');
+      return { ...settings, financialYears: [...years, year].sort((a, b) => b.from.localeCompare(a.from)) };
+    });
+    if (!saved) return c.json({ error: 'Workspace unavailable' }, 404);
+    c.set('auditChange', { action: 'integration', resource: 'ledger', after: { status: 'created', through: Date.parse(year.to) } });
+    return c.json({ year }, 201);
+  });
   router.get('/accounting/payment-postings/:id', read, requirePermission('payments:read'), async c => {
     const { workspace } = c.get('auth');
     return c.json(await accounting.paymentPostings(workspace, uuid.parse(c.req.param('id'))));
@@ -420,6 +441,7 @@ export function createAccountingRoutes(
         row.offsetAccounts.join(', '),
         row.memo,
       ]),
+      ['', '', 'Filtered totals', '', '', ledger.filteredDebitMinor, ledger.filteredCreditMinor, '', ledger.currency],
       ['', '', 'Period totals', '', '', ledger.debitMinor, ledger.creditMinor, '', ledger.currency],
       ['', '', 'Closing', '', '', '', '', ledger.closingMinor, ledger.currency],
     ];

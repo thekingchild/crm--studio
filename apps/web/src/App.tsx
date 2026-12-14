@@ -1057,6 +1057,8 @@ function AppRouter() {
 
   const effectiveTheme: 'light' | 'dark' = theme === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : theme;
 
+  if (window.location.pathname === '/reset-password')
+    return <AuthScreens theme={effectiveTheme} onToggleTheme={() => setTheme(effectiveTheme === 'light' ? 'dark' : 'light')} />;
   if (publicRoute?.kind === 'portal') {
     return (
       <Suspense fallback={<PageLoader />}>

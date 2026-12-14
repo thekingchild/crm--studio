@@ -128,6 +128,7 @@ export class AuthService {
     const ws = await this.store.getWorkspaceById(resolved.workspaceId);
     if (!ws) return null;
     const creator = resolved.createdById ? await this.store.getUserById(resolved.createdById) : null;
+    if (resolved.createdById && (!creator || creator.workspaceId !== ws.id || creator.status !== 'active')) return null;
     let scopes = resolved.scopes;
     const policy = readRecordPolicy(ws.settingsJson);
     if (Object.keys(policy.rules).length) {
@@ -274,7 +275,7 @@ export class AuthService {
       throw new AuthError(401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
     }
 
-    if (user.status === 'deactivated') {
+    if (!['active', 'invited'].includes(user.status)) {
       throw new AuthError(403, 'ACCOUNT_DEACTIVATED', 'This account has been deactivated. Contact an administrator.');
     }
 
@@ -287,7 +288,8 @@ export class AuthService {
     if (!allowedNetwork(policy)) throw new AuthError(403, 'STAFF_NETWORK_DENIED', 'This network is not permitted for staff sign-in.');
     const factor = user.totpEnabled ? user.totpSecretEnc : null;
     this.assertLoginTotp(user, input.totpCode);
-    await this.store.updateUser(user.id, { lastActiveAt: new Date(), status: 'active' });
+    if (!(await this.store.updateUser(user.id, { lastActiveAt: new Date(), status: 'active' }, true)))
+      throw new AuthError(403, 'ACCOUNT_DEACTIVATED', 'Account unavailable.');
     const { sessionToken, expiresAt } = await this.issueSession(user.id, input.rememberMe ?? true, meta, factor);
     return {
       sessionToken,
@@ -345,7 +347,7 @@ export class AuthService {
     }
 
     const user = await this.store.getUserById(session.userId);
-    if (!user || user.status === 'deactivated') return null;
+    if (!user || !['active', 'invited'].includes(user.status)) return null;
 
     const [role, ws] = await Promise.all([this.store.getRoleById(user.roleId), this.store.getWorkspaceById(user.workspaceId)]);
     if (!role || !ws) return null;
@@ -385,7 +387,7 @@ export class AuthService {
 
   async requestPasswordReset(email: string): Promise<{ resetToken: string | null; workspaceId: string | null; userName: string | null }> {
     const user = await this.store.getUserByEmail(email);
-    if (!user || user.status === 'deactivated') {
+    if (!user || !['active', 'invited'].includes(user.status)) {
       return { resetToken: null, workspaceId: null, userName: null };
     }
     const rawToken = generateOpaqueToken(32);
@@ -541,20 +543,22 @@ export class AuthService {
   async listMembers(workspaceId: string): Promise<AuthUserSummary[]> {
     const [members, rolesList] = await Promise.all([this.store.listUsers(workspaceId), this.store.listRoles(workspaceId)]);
     const roleMap = new Map(rolesList.map(r => [r.id, r]));
-    return members.map(m => {
-      const role = roleMap.get(m.roleId) ?? {
-        id: m.roleId,
-        workspaceId,
-        key: 'member',
-        name: 'Member',
-        description: '',
-        permissions: [],
-        isSystem: false,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-      return toUserSummary(m, role);
-    });
+    return members
+      .filter(m => m.status !== 'removed')
+      .map(m => {
+        const role = roleMap.get(m.roleId) ?? {
+          id: m.roleId,
+          workspaceId,
+          key: 'member',
+          name: 'Member',
+          description: '',
+          permissions: [],
+          isSystem: false,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        return toUserSummary(m, role);
+      });
   }
 
   private assertPermissionsWithinCallerScope(
@@ -573,6 +577,7 @@ export class AuthService {
     workspaceId: string,
     input: { email: string; name: string; title?: string; roleId: string },
     caller?: { id: string; role: { id: string; key: string; permissions: readonly string[] } },
+    directPassword?: string,
   ): Promise<{ member: AuthUserSummary; temporaryPassword: string }> {
     const existing = await this.store.getUserByEmail(input.email);
     if (existing) {
@@ -595,17 +600,30 @@ export class AuthService {
       workspaceId,
       roleId: role.id,
       email: input.email,
-      passwordHash: await hashPassword(temporaryPassword),
+      passwordHash: await hashPassword(directPassword ?? temporaryPassword),
       name: input.name,
       title: input.title ?? '',
       avatarColor,
-      status: 'invited',
+      status: directPassword ? 'active' : 'invited',
     });
 
     return {
       member: toUserSummary(user, role),
       temporaryPassword,
     };
+  }
+
+  async changeMemberAccess(caller: AuthUserSummary, id: string, status: 'active' | 'deactivated' | 'removed') {
+    const member = await this.store.getUserById(id);
+    if (!member || member.workspaceId !== caller.workspaceId || member.status === 'removed') throw new AuthError(404, 'MEMBER_NOT_FOUND', 'Member not found.');
+    const role = await this.store.getRoleById(member.roleId);
+    if (!role || role.workspaceId !== caller.workspaceId || role.key === 'owner' || id === caller.id)
+      throw new AuthError(403, 'MEMBER_PROTECTED', 'This account cannot be managed here.');
+    this.assertPermissionsWithinCallerScope(caller, role.permissions);
+    if (status === 'active' && member.status !== 'deactivated') throw new AuthError(409, 'NOT_SUSPENDED', 'Only suspended members can be restored.');
+    const removedRoleId =
+      status === 'removed' ? ((await this.store.listRoles(member.workspaceId)).find(r => r.key === 'guest')?.id ?? member.roleId) : undefined;
+    if (!(await this.store.changeAccess(member, status, removedRoleId))) throw new AuthError(409, 'MEMBER_CHANGED', 'Member changed. Refresh and retry.');
   }
 
   async updateMemberRole(
@@ -615,7 +633,7 @@ export class AuthService {
     caller?: { id: string; role: { id: string; key: string; permissions: readonly string[] } },
   ): Promise<AuthUserSummary> {
     const [member, newRole] = await Promise.all([this.store.getUserById(memberId), this.store.getRoleById(roleId)]);
-    if (!member || member.workspaceId !== workspaceId) {
+    if (!member || member.status === 'removed' || member.workspaceId !== workspaceId) {
       throw new AuthError(404, 'MEMBER_NOT_FOUND', 'Member not found.');
     }
     if (!newRole || newRole.workspaceId !== workspaceId) {
@@ -646,6 +664,7 @@ export class AuthService {
     const [rolesList, members] = await Promise.all([this.store.listRoles(workspaceId), this.store.listUsers(workspaceId)]);
     const countMap = new Map<string, number>();
     for (const m of members) {
+      if (m.status === 'removed') continue;
       countMap.set(m.roleId, (countMap.get(m.roleId) ?? 0) + 1);
     }
     return rolesList.map(r => ({
@@ -739,7 +758,7 @@ export class AuthService {
     });
     if (!updated) throw new AuthError(404, 'ROLE_NOT_FOUND', 'Role not found.');
     const members = await this.store.listUsers(workspaceId);
-    const memberCount = members.filter(m => m.roleId === updated.id).length;
+    const memberCount = members.filter(m => m.status !== 'removed' && m.roleId === updated.id).length;
     return {
       id: updated.id,
       workspaceId: updated.workspaceId,
@@ -824,16 +843,23 @@ export class AuthService {
       if (user.workspaceId !== ws.id || (user.googleSub && user.googleSub !== profile.sub)) {
         throw new AuthError(403, 'GOOGLE_IDENTITY_MISMATCH', 'The Google identity does not match this staff account.');
       }
-      if (user.status === 'deactivated') {
+      if (!['active', 'invited'].includes(user.status)) {
         throw new AuthError(403, 'ACCOUNT_DEACTIVATED', 'This account has been deactivated. Contact an administrator.');
       }
       this.assertLoginTotp(user, options.totpCode);
-      await this.store.updateUser(user.id, {
-        googleSub: profile.sub,
-        avatarUrl: profile.picture ?? user.avatarUrl,
-        lastActiveAt: new Date(),
-        status: 'active',
-      });
+      if (
+        !(await this.store.updateUser(
+          user.id,
+          {
+            googleSub: profile.sub,
+            avatarUrl: profile.picture ?? user.avatarUrl,
+            lastActiveAt: new Date(),
+            status: 'active',
+          },
+          true,
+        ))
+      )
+        throw new AuthError(403, 'ACCOUNT_DEACTIVATED', 'Account unavailable.');
     } else {
       if (!options.allowSignup) {
         throw new AuthError(

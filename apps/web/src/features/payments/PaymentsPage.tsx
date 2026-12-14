@@ -39,7 +39,7 @@ export function paymentStatusBadge(status: string): string {
 
 export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { invoices: InvoiceDto[]; defaultInvoiceId?: string; onClose: () => void }) {
   const { t, locale, day, date, money, decimal, parseMoney } = useLocale();
-  const payableInvoices = invoices.filter(i => i.status !== 'void' && i.balanceDueMinor > 0);
+  const payableInvoices = invoices.filter(i => !['draft', 'void', 'cancelled'].includes(i.status) && i.balanceDueMinor > 0);
   const initialInv = payableInvoices.find(i => i.id === defaultInvoiceId) ?? payableInvoices[0];
 
   const [invoiceId, setInvoiceId] = useState(initialInv?.id ?? '');
@@ -66,7 +66,7 @@ export function ManualPaymentModal({ invoices, defaultInvoiceId, onClose }: { in
   const booked = foreign && amt > 0 ? Number(fxMinor(BigInt(amt), BigInt(selectedInv.exchangeRateMicros), currency, base)) : 0;
   const invalidRate = foreign && (!rate || !Number.isSafeInteger(receipt) || !Number.isSafeInteger(booked) || amt <= 0 || amt > selectedInv.balanceDueMinor);
   const withheld = selectedInv ? withholdingFor(selectedInv, amt) : 0;
-  const invalidAmount = amt <= 0 || (taxable && !!selectedInv && (amt > selectedInv.balanceDueMinor || amt <= withheld));
+  const invalidAmount = amt <= 0 || !selectedInv || amt > selectedInv.balanceDueMinor || (taxable && amt <= withheld);
   function handleSelectInvoice(nextId: string) {
     setOfflineMethodId('');
     setInvoiceId(nextId);
@@ -301,7 +301,7 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
   const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
-  const [createCreditForOverpayment, setCreateCreditForOverpayment] = useState(canIssueCredit);
+  const [createCreditForOverpayment, setCreateCreditForOverpayment] = useState(false);
   const [allocMajors, setAllocMajors] = useState<Record<string, string>>({});
 
   function handleCustomerChange(nextId: string) {
@@ -336,17 +336,22 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
   const allocationsMinor = openInvoices
     .map(inv => ({
       invoiceId: inv.id,
-      amountMinor: Math.min(inv.balanceDueMinor, Math.max(0, statementMinor(allocMajors[inv.id] ?? '', activeCurrency) ?? 0)),
+      amountMinor: statementMinor(allocMajors[inv.id] ?? '', activeCurrency) ?? 0,
     }))
     .filter(a => a.amountMinor > 0);
   const totalAllocatedMinor = allocationsMinor.reduce((s, a) => s + a.amountMinor, 0);
   const excessMinor = Math.max(0, totalMinor - totalAllocatedMinor);
   const overAllocated = totalAllocatedMinor > totalMinor;
-  const invalidAllocations = openInvoices.some(inv => allocMajors[inv.id] && statementMinor(allocMajors[inv.id]!, activeCurrency) === null);
+  const invalidAllocations = openInvoices.some(inv => {
+    const value = allocMajors[inv.id];
+    if (!value) return false;
+    const amount = statementMinor(value, activeCurrency);
+    return amount === null || amount < 0 || amount > inv.balanceDueMinor;
+  });
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (!customerId || totalMinor <= 0 || overAllocated || invalidAllocations || (foreign && !rate)) return;
+    if (!customerId || totalMinor <= 0 || (excessMinor > 0 && !createCreditForOverpayment) || overAllocated || invalidAllocations || (foreign && !rate)) return;
     mut.recordLumpSumPayment.mutate(
       {
         customerId,
@@ -361,7 +366,7 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
         payerEmail: selectedCustObj?.email || '',
         notes: notes.trim(),
         allocations: allocationsMinor,
-        autoAllocateFifo: allocationsMinor.length === 0,
+        autoAllocateFifo: false,
         createCreditForOverpayment,
       },
       { onSuccess: onClose },
@@ -479,7 +484,7 @@ export function LumpSumPaymentModal({ invoices, defaultCustomerId, onClose }: { 
               <small>One receipt rate applies to every allocation and any overpayment credit.</small>
             </label>
           )}
-          {invalidAllocations && <p role="alert">Check the number of decimal places on each allocation.</p>}
+          {invalidAllocations && <p role="alert">Check each allocation’s precision and remaining invoice balance.</p>}
           {/* Open Invoices Allocation Table */}
           <div className="panel" style={{ padding: 12, background: 'var(--surface-2)' }}>
             <div className="row" style={{ gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>

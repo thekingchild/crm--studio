@@ -1,3 +1,4 @@
+import { htmlToPlainText } from '../../components/ticket-text.js';
 import { confirmEditorExit } from '../../components/EditorDraft.js';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -70,19 +71,6 @@ const TICKET_STATUS_LABELS: Record<PortalTicketStatus, string> = {
   on_hold: 'On hold',
   closed: 'Closed',
 };
-
-function htmlToPlainText(html: string): string {
-  return html
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li|h[1-6]|blockquote)>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
 
 function slaBadge(state: 'met' | 'on_track' | 'at_risk' | 'breached' | 'paused' | 'none', mins: number | null, label: string) {
   if (state === 'none') return null;

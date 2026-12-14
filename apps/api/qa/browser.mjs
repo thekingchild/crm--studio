@@ -1180,9 +1180,25 @@ try {
   await reader.close();
   step = 'restricted staff';
   const email = 'staff@example.test';
-  const { temporaryPassword } = await request(context, 'members/invite', { email, name: 'Example Staff', roleId: roles.find(r => r.key === 'member').id });
+  await request(context, 'members/invite', { email, name: 'Example Staff', roleId: roles.find(r => r.key === 'member').id });
   const staff = await browser.newContext({ baseURL });
-  await request(staff, 'auth/login', { email, password: temporaryPassword });
+  step = 'activate invited staff from a password setup link';
+  const { devResetToken } = await request(staff, 'auth/forgot-password', { email });
+  const activate = await staff.newPage();
+  await activate.goto('/reset-password?token=' + encodeURIComponent(devResetToken));
+  await activate.getByRole('heading', { name: 'Choose a new password' }).waitFor({ timeout: 10000 });
+  await activate.waitForURL('**/reset-password');
+  assert.equal(await activate.locator('#r-token').count(), 0);
+  await activate.getByLabel('New password', { exact: true }).fill(password);
+  await activate.getByRole('button', { name: 'Set password', exact: true }).click();
+  await activate.getByRole('heading', { name: 'Password updated' }).waitFor({ timeout: 10000 });
+  await activate.close();
+  await request(staff, 'auth/login', { email, password });
+  assert.equal(
+    (await request(staff, 'workspace/bootstrap')).members.some(m => m.role.key === 'owner'),
+    false,
+  );
+  step = 'restricted staff';
   for (const path of [
     'backups',
     'system/health',
@@ -1198,6 +1214,17 @@ try {
   const staffPage = await staff.newPage();
   await staffPage.goto('/settings/backup');
   await staffPage.getByText(/backups:manage/).waitFor({ timeout: 10000 });
+  step = 'create and apply a financial year';
+  await page.goto('/accounting?tab=years');
+  await page.getByLabel('Year name').fill('FY 2026');
+  await page.getByLabel('First month').fill('2026-04');
+  await button('Create financial year').click();
+  await button('Financial reports').click();
+  await page.waitForURL(url => url.searchParams.get('from') === '2026-04-01' && url.searchParams.get('to') === '2027-03-31');
+  step = 'filter invoices by issue date';
+  await page.goto('/invoices');
+  await page.getByLabel('Issue period').selectOption('7');
+  assert.equal(await page.getByLabel('Issue period').inputValue(), '7');
   console.log('Browser journeys passed');
 } catch (error) {
   // Keep failure artifacts free of HTTP headers, credentials, URLs and form values.

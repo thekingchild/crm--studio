@@ -1,3 +1,4 @@
+import { htmlToPlainText as plainText } from '../../components/ticket-text.js';
 import {
   ArrowLeft,
   Award,
@@ -47,6 +48,7 @@ import {
   type UserDensity,
   type UserThemeMode,
 } from '@crm-studio/shared';
+import { RichTextEditor } from '../../components/RichTextEditor.js';
 import { SafeHtml } from '../../components/SafeHtml.js';
 import { TurnstileWidget } from '../../components/TurnstileWidget.js';
 import { EmptyState, useToast } from '../../components/ui.js';
@@ -126,7 +128,6 @@ export function PortalApp({
   const [tDept, setTDept] = useState('General Support');
   const [tPriority, setTPriority] = useState<PortalTicketPriority>('medium');
   const [tDesc, setTDesc] = useState('');
-
   async function refreshSession() {
     setLoadingAuth(true);
     try {
@@ -376,7 +377,8 @@ export function PortalApp({
 
   async function handleCreateTicket(e: FormEvent) {
     e.preventDefault();
-    if (!session || !tSubject.trim() || !tDesc.trim()) return;
+    if (!session || !tSubject.trim()) return;
+    if (!plainText(tDesc)) return toast('Describe the issue before sending.');
     try {
       const chosenDept = departments.find(d => d.id === tDeptId);
       await apiFetch('/api/v1/portal/tickets', {
@@ -386,7 +388,8 @@ export function PortalApp({
           departmentId: chosenDept?.id ?? null,
           department: chosenDept?.name ?? tDept,
           priority: tPriority,
-          description: tDesc.trim(),
+          description: plainText(tDesc),
+          descriptionHtml: tDesc,
         }),
       });
       setShowNewTicket(false);
@@ -401,11 +404,12 @@ export function PortalApp({
 
   async function handleReplyTicket(e: FormEvent) {
     e.preventDefault();
-    if (!session || !selectedTicketId || !replyBody.trim()) return;
+    if (!session || !selectedTicketId) return;
+    if (!plainText(replyBody)) return toast('Write a reply before sending.');
     try {
       await apiFetch(`/api/v1/portal/tickets/${selectedTicketId}/replies`, {
         method: 'POST',
-        body: JSON.stringify({ body: replyBody.trim() }),
+        body: JSON.stringify({ body: plainText(replyBody), bodyHtml: replyBody }),
       });
       setReplyBody('');
       toast('Reply sent');
@@ -1382,14 +1386,7 @@ export function PortalApp({
                       </section>
                     ))}
                     <form className="panel col" style={{ padding: 16, gap: 10 }} onSubmit={handleReplyTicket}>
-                      <textarea
-                        className="input"
-                        rows={3}
-                        placeholder="Write a reply…"
-                        value={replyBody}
-                        onChange={e => setReplyBody(e.target.value)}
-                        required
-                      />
+                      <RichTextEditor value={replyBody} onChange={setReplyBody} showMergeFields={false} minHeight={110} />
                       <div>
                         <button type="submit" className="btn btn-primary btn-sm">
                           <Send size={13} /> Send reply
@@ -1422,7 +1419,14 @@ export function PortalApp({
                       </thead>
                       <tbody>
                         {tickets.map(t => (
-                          <tr key={t.id} style={{ cursor: 'pointer' }} onClick={() => setSelectedTicketId(t.id)}>
+                          <tr
+                            key={t.id}
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => {
+                              setReplyBody('');
+                              setSelectedTicketId(t.id);
+                            }}
+                          >
                             <td style={{ paddingLeft: 14 }}>
                               <div style={{ fontWeight: 600 }}>{t.subject}</div>
                               <div className="muted" style={{ fontSize: 11.5 }}>
@@ -1506,7 +1510,7 @@ export function PortalApp({
                       </div>
                       <div className="field">
                         <label className="label">Description</label>
-                        <textarea className="input" rows={4} value={tDesc} onChange={e => setTDesc(e.target.value)} required />
+                        <RichTextEditor value={tDesc} onChange={setTDesc} showMergeFields={false} minHeight={145} />
                       </div>
                     </div>
                     <div className="modal-f">

@@ -73,7 +73,7 @@ export function createAutomationRoutes(authService: AuthService, automationServi
 
   router.get('/automations/review-policies', requirePermission('workspace:manage'), async c => {
     if (!automationService.flows) return c.json({ error: 'Workflows unavailable' }, 503);
-    return c.json(await automationService.flows.options(c.get('auth').workspace.id));
+    return c.json(await automationService.flows.options(c.get('auth').workspace.id, c.get('auth').user.role.key === 'owner'));
   });
   router.post('/automations/review-policies', requirePermission('workspace:manage'), async c => {
     if (c.get('actorType') !== 'user') return c.json({ error: 'Use a staff session' }, 403);

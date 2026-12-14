@@ -36,7 +36,7 @@ export function applyListQuery<T>(
     searchFields?: (item: T) => Array<string | number | null | undefined>;
     sortAccessors?: Record<string, (item: T) => string | number | null | undefined>;
   } = {},
-): { items: T[]; meta: PaginationMeta } {
+): { items: T[]; matched: T[]; meta: PaginationMeta } {
   let filtered = rows;
 
   if (query.search && opts.searchFields) {
@@ -50,7 +50,7 @@ export function applyListQuery<T>(
     });
   }
 
-  if (query.sortBy && opts.sortAccessors?.[query.sortBy]) {
+  if (query.sortBy && opts.sortAccessors && Object.hasOwn(opts.sortAccessors, query.sortBy)) {
     const accessor = opts.sortAccessors[query.sortBy]!;
     const dir = query.sortDir === 'asc' ? 1 : -1;
     filtered = [...filtered].sort((a, b) => {
@@ -68,6 +68,7 @@ export function applyListQuery<T>(
   if (!query.isPaginated) {
     return {
       items: filtered,
+      matched: filtered,
       meta: {
         total,
         page: 1,
@@ -85,6 +86,7 @@ export function applyListQuery<T>(
 
   return {
     items,
+    matched: filtered,
     meta: {
       total,
       page: safePage,

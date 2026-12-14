@@ -322,6 +322,7 @@ export function expenseStatusPermission(status: ExpenseStatus) {
 }
 
 export const updateExpenseStatusSchema = z.object({
+  approveNow: z.boolean().optional(),
   varianceReason: z.string().trim().max(500).optional(),
   reviewToken: z.string().uuid().optional(),
   status: z.enum(EXPENSE_STATUSES),

@@ -1,3 +1,5 @@
+import { localDay } from '@crm-studio/shared';
+import { issuePeriod, issuePeriods } from './issue-period.js';
 import { useLocale } from '../../components/Localization.js';
 import { useEditorDraft } from '../../components/EditorDraft.js';
 import { SubscriptionChanges } from './SubscriptionChanges.js';
@@ -107,7 +109,7 @@ export function InvoicesPage({
   initialRecurringId?: string;
   initialCreate?: boolean;
 }) {
-  const { can } = useAuth();
+  const { can, session } = useAuth();
   const { toast } = useToast();
   const [tab, setTab] = useState<'invoices' | 'recurring' | 'credits' | 'catalog'>(initialRecurringId ? 'recurring' : 'invoices');
   const [recurringFilter, setRecurringFilter] = useState(initialRecurringId);
@@ -116,6 +118,14 @@ export function InvoicesPage({
   const [currencyFilter, setCurrencyFilter] = useState('');
   const [fromDateFilter, setFromDateFilter] = useState('');
   const [toDateFilter, setToDateFilter] = useState('');
+  const [period, setPeriod] = useState('');
+  const rangeFilters = { from: fromDateFilter, to: toDateFilter, currency: currencyFilter };
+  function resetPages() {
+    setPage(1);
+    setCnPage(1);
+    setSelectedInvIds([]);
+  }
+
   const [searchText, setSearchText] = useState('');
   const [invSort, setInvSort] = useState('issueDate:desc');
   const [page, setPage] = useState(1);
@@ -164,6 +174,7 @@ export function InvoicesPage({
   const [invSortBy, invSortDir] = invSort.split(':') as [string, 'asc' | 'desc'];
   const [cnSortBy, cnSortDir] = cnSort.split(':') as [string, 'asc' | 'desc'];
   const invoicesQuery = useInvoices({
+    ...rangeFilters,
     ...(statusFilter ? { status: statusFilter } : {}),
     ...(customerFilter ? { customerId: customerFilter } : {}),
     ...(searchText.trim() ? { search: searchText.trim() } : {}),
@@ -177,6 +188,7 @@ export function InvoicesPage({
   const recurringQuery = useRecurringInvoices();
   const recurringHistoryQuery = useRecurringHistory(historyRecurringId);
   const creditNotesQuery = useCreditNotes({
+    ...rangeFilters,
     ...(cnStatusFilter ? { status: cnStatusFilter } : {}),
     ...(cnSearchText.trim() ? { search: cnSearchText.trim() } : {}),
     sortBy: cnSortBy,
@@ -184,23 +196,13 @@ export function InvoicesPage({
     page: cnPage,
     pageSize: 25,
   });
-  const allCreditsQuery = useCreditNotes({ pageSize: 1 });
+
   const customersQuery = useCustomers();
   const taxesQuery = useTaxRates();
   const catalogQuery = useCatalogItems();
   const mut = useBillingMutations();
 
-  const rawInvoices = invoicesQuery.data?.invoices ?? [];
-  const invoices = useMemo(
-    () =>
-      rawInvoices.filter(inv => {
-        if (currencyFilter && inv.currency !== currencyFilter) return false;
-        if (fromDateFilter && inv.issueDate < fromDateFilter) return false;
-        if (toDateFilter && inv.issueDate > toDateFilter) return false;
-        return true;
-      }),
-    [rawInvoices, currencyFilter, fromDateFilter, toDateFilter],
-  );
+  const invoices = invoicesQuery.data?.invoices ?? [];
   const allInvoices = allInvoicesQuery.data?.invoices ?? [];
   const schedules = recurringQuery.data?.schedules ?? [];
   const managed = schedules.find(s => s.id === manageId);
@@ -722,8 +724,8 @@ export function InvoicesPage({
     void navigator.clipboard.writeText(url).then(() => toast('Public link copied to clipboard'), fallback);
   }
 
-  const invoiceSummary = Object.entries(allInvoicesQuery.data?.summary ?? {});
-  const creditSummary = Object.entries(allCreditsQuery.data?.summary ?? {});
+  const invoiceSummary = Object.entries(invoicesQuery.data?.summary ?? {});
+  const creditSummary = Object.entries(creditNotesQuery.data?.summary ?? {});
   const overdueCount = invoiceSummary.reduce((total, [, value]) => total + value.overdueCount, 0);
   const draftCount = invoiceSummary.reduce((total, [, value]) => total + value.draftCount, 0);
 
@@ -822,6 +824,72 @@ export function InvoicesPage({
         </div>
       </div>
 
+      {(tab === 'invoices' || tab === 'credits') && (
+        <div className="row" style={{ flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+          <strong>Issue date</strong>
+          <select
+            className="input"
+            aria-label="Issue period"
+            style={{ width: 'auto' }}
+            value={period}
+            onChange={e => {
+              const key = e.target.value;
+              setPeriod(key);
+              resetPages();
+              if (key === 'custom') return;
+              const range = issuePeriod(key, localDay(new Date(), data.workspace.timezone));
+              setFromDateFilter(range.from);
+              setToDateFilter(range.to);
+            }}
+          >
+            {Object.entries(issuePeriods).map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <DatePicker
+            value={fromDateFilter}
+            onChange={v => {
+              setPeriod('custom');
+              setFromDateFilter(v);
+              resetPages();
+            }}
+            placeholder="Issued from…"
+            presets="range"
+            style={{ width: 148 }}
+          />
+          <DatePicker
+            value={toDateFilter}
+            onChange={v => {
+              setPeriod('custom');
+              setToDateFilter(v);
+              resetPages();
+            }}
+            placeholder="Issued to…"
+            presets="range"
+            style={{ width: 148 }}
+          />
+          <select
+            className="input"
+            aria-label="Currency filter"
+            style={{ width: 'auto' }}
+            value={currencyFilter}
+            onChange={e => {
+              setCurrencyFilter(e.target.value);
+              resetPages();
+            }}
+          >
+            <option value="">All currencies</option>
+            {Object.keys(CURRENCY_META).map(c => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+          {fromDateFilter && toDateFilter && fromDateFilter > toDateFilter && <span role="alert">Choose a start date before the end date.</span>}
+        </div>
+      )}
       {/* Tab-Contextual Summary KPIs */}
       {tab === 'recurring' ? (
         <div className="billing-overview-grid">
@@ -859,7 +927,7 @@ export function InvoicesPage({
               Total Credits Issued
             </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
-              {allCreditsQuery.isSuccess ? formatTotals(creditSummary.map(([currency, totals]) => [currency, totals.issued])) : '—'}
+              {creditNotesQuery.isSuccess ? formatTotals(creditSummary.map(([currency, totals]) => [currency, totals.issued])) : '—'}
             </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
@@ -867,7 +935,7 @@ export function InvoicesPage({
               Available Customer Credit
             </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--accent)' }}>
-              {allCreditsQuery.isSuccess ? formatTotals(creditSummary.map(([currency, totals]) => [currency, totals.available])) : '—'}
+              {creditNotesQuery.isSuccess ? formatTotals(creditSummary.map(([currency, totals]) => [currency, totals.available])) : '—'}
             </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
@@ -875,7 +943,7 @@ export function InvoicesPage({
               Applied to Invoices
             </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>
-              {allCreditsQuery.isSuccess ? formatTotals(creditSummary.map(([currency, totals]) => [currency, totals.applied])) : '—'}
+              {creditNotesQuery.isSuccess ? formatTotals(creditSummary.map(([currency, totals]) => [currency, totals.applied])) : '—'}
             </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
@@ -883,7 +951,7 @@ export function InvoicesPage({
               Cash Refunded
             </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
-              {allCreditsQuery.isSuccess ? formatTotals(creditSummary.map(([currency, totals]) => [currency, totals.refunded])) : '—'}
+              {creditNotesQuery.isSuccess ? formatTotals(creditSummary.map(([currency, totals]) => [currency, totals.refunded])) : '—'}
             </div>
           </div>
         </div>
@@ -894,7 +962,7 @@ export function InvoicesPage({
               Outstanding AR
             </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
-              {allInvoicesQuery.isSuccess ? formatTotals(invoiceSummary.map(([currency, totals]) => [currency, totals.outstanding])) : '—'}
+              {invoicesQuery.isSuccess ? formatTotals(invoiceSummary.map(([currency, totals]) => [currency, totals.outstanding])) : '—'}
             </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
@@ -902,7 +970,7 @@ export function InvoicesPage({
               Overdue ({overdueCount})
             </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: overdueCount > 0 ? 'var(--red)' : 'inherit' }}>
-              {allInvoicesQuery.isSuccess ? formatTotals(invoiceSummary.map(([currency, totals]) => [currency, totals.overdue])) : '—'}
+              {invoicesQuery.isSuccess ? formatTotals(invoiceSummary.map(([currency, totals]) => [currency, totals.overdue])) : '—'}
             </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
@@ -910,7 +978,7 @@ export function InvoicesPage({
               Collected (Paid)
             </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--green)' }}>
-              {allInvoicesQuery.isSuccess ? formatTotals(invoiceSummary.map(([currency, totals]) => [currency, totals.paid])) : '—'}
+              {invoicesQuery.isSuccess ? formatTotals(invoiceSummary.map(([currency, totals]) => [currency, totals.paid])) : '—'}
             </div>
           </div>
           <div className="panel" style={{ padding: 14 }}>
@@ -918,7 +986,7 @@ export function InvoicesPage({
               Drafts ({draftCount})
             </div>
             <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
-              {allInvoicesQuery.isSuccess ? formatTotals(invoiceSummary.map(([currency, totals]) => [currency, totals.drafts])) : '—'}
+              {invoicesQuery.isSuccess ? formatTotals(invoiceSummary.map(([currency, totals]) => [currency, totals.drafts])) : '—'}
             </div>
           </div>
         </div>
@@ -926,13 +994,13 @@ export function InvoicesPage({
 
       <div className="tabs" style={{ marginBottom: 14 }}>
         <button type="button" className={`tab ${tab === 'invoices' ? 'on' : ''}`} onClick={() => setTab('invoices')}>
-          <Receipt size={14} /> Invoices ({allInvoicesQuery.data?.meta?.total ?? allInvoices.length})
+          <Receipt size={14} /> Invoices ({invoicesQuery.data?.meta?.total ?? invoices.length})
         </button>
         <button type="button" className={`tab ${tab === 'recurring' ? 'on' : ''}`} onClick={() => setTab('recurring')}>
           <RefreshCw size={14} /> Recurring ({schedules.length})
         </button>
         <button type="button" className={`tab ${tab === 'credits' ? 'on' : ''}`} onClick={() => setTab('credits')}>
-          <CreditCard size={14} /> Credit Notes ({allCreditsQuery.data?.meta?.total ?? creditNotes.length})
+          <CreditCard size={14} /> Credit Notes ({creditNotesQuery.data?.meta?.total ?? creditNotes.length})
         </button>
         <button type="button" className={`tab ${tab === 'catalog' ? 'on' : ''}`} onClick={() => setTab('catalog')}>
           <Layers size={14} /> Products & Services ({catalog.length})
@@ -985,34 +1053,6 @@ export function InvoicesPage({
                   placeholder="Filter by customer…"
                 />
               </div>
-              <DatePicker
-                value={fromDateFilter}
-                onChange={setFromDateFilter}
-                placeholder="Issued from…"
-                presets="range"
-                style={{ width: 148, height: 32, fontSize: 12.5 }}
-              />
-              <DatePicker
-                value={toDateFilter}
-                onChange={setToDateFilter}
-                placeholder="Issued to…"
-                presets="range"
-                style={{ width: 148, height: 32, fontSize: 12.5 }}
-              />
-              <select
-                className="input"
-                aria-label="Currency filter"
-                style={{ width: 'auto', height: 32, fontSize: 12.5 }}
-                value={currencyFilter}
-                onChange={e => setCurrencyFilter(e.target.value)}
-              >
-                <option value="">All currencies</option>
-                {Object.keys(CURRENCY_META).map(c => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
               <span className="sp" />
               <select
                 className="input"
@@ -1790,6 +1830,30 @@ export function InvoicesPage({
                     }}
                   >
                     Issue Credit Note
+                  </button>
+                )}
+                {detailQuery.data.invoice.status === 'void' && can('invoices:delete') && ['owner', 'admin'].includes(session?.user.role.key ?? '') && (
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    disabled={mut.deleteVoidInvoice.isPending}
+                    onClick={() => {
+                      const inv = detailQuery.data!.invoice;
+                      if (
+                        window.confirm(
+                          'Permanently delete void invoice ' +
+                            inv.invoiceNumber +
+                            ' and its comments? This cannot be undone. Ledger and audit history will remain.',
+                        )
+                      )
+                        mut.deleteVoidInvoice.mutate(inv.id, {
+                          onSuccess: () => {
+                            setSelectedInvoiceId(null);
+                            resetPages();
+                          },
+                        });
+                    }}
+                  >
+                    <Trash2 size={13} /> Delete void invoice
                   </button>
                 )}
                 {detailQuery.data.invoice.status !== 'void' &&

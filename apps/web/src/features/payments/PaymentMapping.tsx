@@ -44,7 +44,7 @@ function MappingEditor({ config, methods, chart, canSave }: { config: Config; me
   const [review, setReview] = useState(false);
   const client = useQueryClient();
   const { toast } = useToast();
-  const channels = methods.filter(m => m.methodType !== 'cash');
+  const channels = methods.filter(m => m.methodType !== 'cash' && (m.isActive || config.routes.offline[m.id]));
   const offline = Object.fromEntries(channels.filter(m => routes.offline[m.id]).map(m => [m.id, routes.offline[m.id]!]));
   const save = useMutation({
     mutationFn: () =>
@@ -58,9 +58,10 @@ function MappingEditor({ config, methods, chart, canSave }: { config: Config; me
     const a = chart.accounts.find(a => a.id === id);
     return a ? a.number + ' · ' + a.name : 'Select a posting account';
   };
-  function field(label: string, value: string, role: 'bank' | 'clearing' | 'fee', set: (v: string) => void, inherit = false) {
+  function field(label: string, value: string, role: 'bank' | 'clearing' | 'fee', set: (v: string) => void, inherit = false, inactive = false) {
     const eligible = chart.accounts.filter(
       a =>
+        (!inactive || a.id === value) &&
         !a.isGroup &&
         !a.archived &&
         (!a.currency || a.currency === chart.currency) &&
@@ -111,11 +112,12 @@ function MappingEditor({ config, methods, chart, canSave }: { config: Config; me
           {channels.map(m => (
             <div key={m.id}>
               {field(
-                m.name + ' · ' + m.currency,
+                m.name + ' · ' + m.currency + (m.isActive ? '' : ' · inactive'),
                 routes.offline[m.id] ?? '',
                 'bank',
                 id => setRoutes({ ...routes, offline: { ...routes.offline, [m.id]: id } }),
                 true,
+                !m.isActive,
               )}
             </div>
           ))}

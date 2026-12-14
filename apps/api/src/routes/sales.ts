@@ -66,8 +66,8 @@ export function createSalesRoutes(deps: SalesDependencies) {
     if (e instanceof SalesConflict) return c.json({ error: e.message }, 409);
     throw e;
   });
-  async function people(ws: string) {
-    return staff(await auth.listMembers(ws));
+  async function people(ws: string, showOwner = true) {
+    return staff((await auth.listMembers(ws)).filter(m => showOwner || m.role.key !== 'owner'));
   }
   async function validOwner(ws: string, ownerId: string | null, lead: unknown) {
     return !ownerId || (await people(ws)).some(u => u.id === ownerId && (lead ? u.leads : u.customers));
@@ -83,7 +83,7 @@ export function createSalesRoutes(deps: SalesDependencies) {
     if ([q.leadId, q.customerId, q.queue].filter(Boolean).length !== 1) return c.json({ error: 'Select one queue or record' }, 400);
     if ((q.leadId || q.customerId) && !read(user, q.leadId)) return c.json({ error: 'Access denied' }, 403);
     const now = new Date();
-    const owners = q.queue === 'reminders' ? [] : await people(ws);
+    const owners = q.queue === 'reminders' ? [] : await people(ws, user.role.key === 'owner');
     const rows = await sales.list(ws, {
       leadId: q.leadId,
       customerId: q.customerId,
@@ -151,7 +151,7 @@ export function createSalesRoutes(deps: SalesDependencies) {
     const access = recordAccess(ws);
     const result: SalesOverview = {
       ...(access ? { access: access.rule } : {}),
-      people: await people(ws),
+      people: await people(ws, user.role.key === 'owner'),
       teams: manager(user) && boot ? boot.teams.map(({ id, name }) => ({ id, name })) : [],
       deals: deals(all)
         .map(r => r.deal)

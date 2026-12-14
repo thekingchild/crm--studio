@@ -94,7 +94,9 @@ export async function customerTimeline(
     add('communication', digest(key), log.sentAt ?? log.createdAt, log.channel + ' · ' + log.eventType, log.status, '/customers/' + customerId + '?tab=comms');
   }
   const all = [...events.values()];
-  const actors = members.filter(m => all.some(e => e.actorId === m.id)).map(({ id, name }) => ({ id, name }));
+  const actors = members
+    .filter(m => (user.role.key === 'owner' || m.role.key !== 'owner') && all.some(e => e.actorId === m.id))
+    .map(({ id, name }) => ({ id, name }));
   const filtered = all.filter(e => !q.actor || q.actor === (e.actorId ?? 'unknown')).sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
   return {
     events: filtered.slice((q.page - 1) * q.size, q.page * q.size),

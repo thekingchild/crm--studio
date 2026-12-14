@@ -378,6 +378,9 @@ function NewTeamModal({ onClose }: { onClose: () => void }) {
 }
 
 function InviteMemberModal({ onClose }: { onClose: () => void }) {
+  const [direct, setDirect] = useState(false);
+  const [password, setPassword] = useState('');
+
   const qc = useQueryClient();
   const { toast } = useToast();
   const rolesQuery = useQuery<{ roles: Array<{ id: string; key: string; name: string }> }>({
@@ -393,20 +396,23 @@ function InviteMemberModal({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
 
   const selectableRoles = (rolesQuery.data?.roles ?? []).filter(r => r.key !== 'owner');
-  const activeRoleId = roleId || selectableRoles[0]?.id || '';
+  const activeRoleId = roleId || selectableRoles.find(r => r.key === 'member')?.id || selectableRoles[0]?.id || '';
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setErr(null);
     setBusy(true);
     try {
-      const res = await apiFetch<{ temporaryPassword: string }>('/api/v1/members/invite', {
+      const res = await apiFetch<{ temporaryPassword?: string }>(direct ? '/api/v1/members' : '/api/v1/members/invite', {
         method: 'POST',
-        body: JSON.stringify({ name, email, title, roleId: activeRoleId }),
+        body: JSON.stringify({ name, email, title, roleId: activeRoleId, password: direct ? password : undefined }),
       });
-      setCreatedPassword(res.temporaryPassword);
+      setPassword('');
+      if (res.temporaryPassword) setCreatedPassword(res.temporaryPassword);
+      else onClose();
+      void qc.invalidateQueries({ queryKey: ['workspace-roles'] });
       void qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
-      toast(`Invited ${name}`);
+      toast(direct ? 'Member created' : res.temporaryPassword ? 'Member added' : 'Invitation sent');
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : 'Invite failed');
     } finally {
@@ -419,7 +425,7 @@ function InviteMemberModal({ onClose }: { onClose: () => void }) {
       <div className="scrim" onClick={onClose} />
       <form className="modal fx-modal" onSubmit={submit}>
         <div className="modal-h">
-          <h2>Invite member</h2>
+          <h2>Add member</h2>
           <button type="button" className="ibtn ibtn-sm" onClick={onClose} aria-label="Close">
             <X size={15} />
           </button>
@@ -429,13 +435,45 @@ function InviteMemberModal({ onClose }: { onClose: () => void }) {
             <div className="col" style={{ gap: 10 }}>
               <div className="alert info">
                 <span>
-                  Member created! Share this one-time temporary password securely with <strong>{email}</strong>:
+                  Member created! Share this temporary password securely with <strong>{email}</strong>:
                 </span>
               </div>
               <code style={{ padding: 10, borderRadius: 6, background: 'var(--surface-2)', fontSize: 14, userSelect: 'all' }}>{createdPassword}</code>
             </div>
           ) : (
             <>
+              <div className="tabs">
+                {[false, true].map(d => (
+                  <button
+                    key={String(d)}
+                    type="button"
+                    className={'tab ' + (direct === d ? 'on' : '')}
+                    onClick={() => {
+                      setDirect(d);
+                      setPassword('');
+                      setErr(null);
+                    }}
+                  >
+                    {d ? 'Create directly' : 'Email invitation'}
+                  </button>
+                ))}
+              </div>
+              {direct && (
+                <label className="field">
+                  Initial password
+                  <input
+                    className="input"
+                    type="password"
+                    required
+                    minLength={8}
+                    maxLength={128}
+                    value={password}
+                    onChange={e => setPassword(e.target.value)}
+                    autoComplete="new-password"
+                  />
+                  <span className="hint">Use 8 or more characters with a letter and a number or symbol. Share it securely. No email will be sent.</span>
+                </label>
+              )}
               {err && <div className="alert danger">{err}</div>}
               <div className="field">
                 <label className="label">Full name</label>
@@ -475,7 +513,7 @@ function InviteMemberModal({ onClose }: { onClose: () => void }) {
                 Cancel
               </button>
               <button type="submit" className="btn btn-primary" disabled={busy || !activeRoleId}>
-                {busy ? 'Inviting…' : 'Send invite'}
+                {busy ? 'Saving…' : direct ? 'Create member' : 'Send invite'}
               </button>
             </>
           )}

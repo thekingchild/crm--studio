@@ -258,8 +258,9 @@ export class WorkflowExecutions {
     const runs = await this.runs.list(ws, undefined, reviewerId);
     return runs.map(run => (reviewerId ? { ...progress(run), reviews: run.reviews?.slice(-1) } : progress(run)));
   }
-  async options(ws: string) {
+  async options(ws: string, showOwner = true) {
     const reviewers = (await this.deps.auth.listMembers(ws))
+      .filter(m => showOwner || m.role.key !== 'owner')
       .filter(m => m.status === 'active' && (allowed(m, 'workspace:manage') || allowed(m, 'workflows:approve')))
       .map(({ id, name }) => ({ id, name }));
     return { reviewers, policies: await this.runs.policies(ws) };

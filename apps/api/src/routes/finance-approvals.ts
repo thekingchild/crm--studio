@@ -49,7 +49,7 @@ export function financeRoutes(auth: AuthService, store: FinanceStore, crm: CrmSt
     const names = new Map(customers.map(customer => [customer.id, customer.companyName]));
     const current = Object.fromEntries(policies) as FinanceInbox['policies'];
     const result: FinanceInbox = {
-      reviewers: manager || reviewer ? pool : [],
+      reviewers: manager || reviewer ? pool.filter(r => user.role.key === 'owner' || !members.some(m => m.id === r.id && m.role.key === 'owner')) : [],
       policies: manager
         ? current
         : {

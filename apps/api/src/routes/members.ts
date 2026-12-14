@@ -6,6 +6,7 @@ import {
   createRoleSchema,
   deleteRoleSchema,
   inviteMemberSchema,
+  passwordSchema,
   updateMemberRoleSchema,
   updateRolePermissionsSchema,
 } from '@crm-studio/shared';
@@ -35,7 +36,37 @@ export function createMemberRoutes(authService: AuthService, notificationService
     try {
       const { workspace } = c.get('auth');
       const members = await authService.listMembers(workspace.id);
-      return c.json({ members });
+      return c.json({ members: members.filter(m => m.role.key !== 'owner' || (m.id === c.get('auth').user.id && c.get('actorType') === 'user')) });
+    } catch (err) {
+      return handleRouteError(c, err);
+    }
+  });
+
+  router.post('/members', requirePermission('members:manage'), async c => {
+    if (c.get('actorType') !== 'user') return c.json({ error: 'Staff sign-in required.' }, 403);
+    try {
+      const { workspace, user } = c.get('auth');
+      const { password, ...body } = inviteMemberSchema.extend({ password: passwordSchema }).parse(await c.req.json());
+      const { member } = await authService.inviteMember(workspace.id, body, user, password);
+      c.set('auditChange', { action: 'privilege', resource: 'member', resourceId: member.id, after: { roleId: member.role.id, status: 'created' } });
+      return c.json({ member }, 201);
+    } catch (err) {
+      return handleRouteError(c, err);
+    }
+  });
+  router.on(['PATCH', 'DELETE'], '/members/:id', requirePermission('members:manage'), async c => {
+    if (c.get('actorType') !== 'user') return c.json({ error: 'Staff sign-in required.' }, 403);
+    try {
+      const status = c.req.method === 'DELETE' ? 'removed' : z.object({ status: z.enum(['active', 'deactivated']) }).parse(await c.req.json()).status;
+      const id = z.uuid().parse(c.req.param('id'));
+      await authService.changeMemberAccess(c.get('auth').user, id, status);
+      c.set('auditChange', {
+        action: 'privilege',
+        resource: 'member',
+        resourceId: id,
+        after: { status: status === 'removed' ? 'deleted' : status === 'active' ? 'restored' : 'revoked' },
+      });
+      return c.json({ status });
     } catch (err) {
       return handleRouteError(c, err);
     }
@@ -59,7 +90,7 @@ export function createMemberRoutes(authService: AuthService, notificationService
       if (notificationService) {
         const safeName = result.member.name.replace(/[<>&"]/g, '');
         const safeWs = workspace.name.replace(/[<>&"]/g, '');
-        const safeInviter = inviter.name.replace(/[<>&"]/g, '');
+        const safeInviter = inviter.role.key === 'owner' ? 'Your workspace administrator' : inviter.name.replace(/[<>&"]/g, '');
         const safeRole = result.member.role.name.replace(/[<>&"]/g, '');
         const log = await notificationService
           .sendTransactionalEmail(workspace.id, {
@@ -107,7 +138,11 @@ export function createMemberRoutes(authService: AuthService, notificationService
     try {
       const { workspace } = c.get('auth');
       const roles = await authService.listRoles(workspace.id);
-      return c.json({ roles, permissionCatalog: PERMISSION_CATALOG, presets: CUSTOM_ROLE_PRESETS });
+      return c.json({
+        roles: c.get('auth').user.role.key === 'owner' ? roles : roles.filter(r => r.key !== 'owner'),
+        permissionCatalog: PERMISSION_CATALOG,
+        presets: CUSTOM_ROLE_PRESETS,
+      });
     } catch (err) {
       return handleRouteError(c, err);
     }

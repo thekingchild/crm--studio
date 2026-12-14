@@ -409,6 +409,7 @@ export interface CrmStore {
     reviewToken?: string,
     delegateId?: string,
     varianceReason?: string,
+    approveNow?: boolean,
   ): Promise<{ expense: ExpenseDto; changed: boolean } | null>;
   attachExpenseReceipt(
     workspaceId: string,
@@ -2444,6 +2445,7 @@ export class DrizzleCrmStore implements CrmStore {
     reviewToken?: string,
     delegateId?: string,
     varianceReason?: string,
+    approveNow?: boolean,
   ): Promise<{ expense: ExpenseDto; changed: boolean } | null> {
     const members = (await this.directory?.(workspaceId)) ?? [];
     const scope = and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId));
@@ -2451,7 +2453,7 @@ export class DrizzleCrmStore implements CrmStore {
       const [current] = await tx.select().from(expenses).where(scope).for('update').limit(1);
       if (!current) return null;
       const policy = status === 'submitted' && !delegateId ? await this.getExpensePolicy(workspaceId, tx) : emptyPolicy;
-      const decision = expenseDecision(current, actorId, status, rejectionReason, policy, members, reviewToken, delegateId, varianceReason);
+      const decision = expenseDecision(current, actorId, status, rejectionReason, policy, members, reviewToken, delegateId, varianceReason, approveNow);
       if (!decision) return { expense: this.mapExpenseRow(current), changed: false };
       const [updated] = await tx
         .update(expenses)
@@ -3727,11 +3729,12 @@ export class MemoryCrmStore implements CrmStore {
     reviewToken?: string,
     delegateId?: string,
     varianceReason?: string,
+    approveNow?: boolean,
   ) {
     const members = (await this.directory?.(workspaceId)) ?? [];
     const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
     if (!e) return null;
-    const rate = status === 'approved' ? await this.foreignRate(workspaceId, e.currency) : null;
+    const rate = status === 'approved' || approveNow ? await this.foreignRate(workspaceId, e.currency) : null;
     const decision = expenseDecision(
       e,
       actorId,
@@ -3742,6 +3745,7 @@ export class MemoryCrmStore implements CrmStore {
       reviewToken,
       delegateId,
       varianceReason,
+      approveNow,
     );
     if (!decision) return { expense: this.stripMemExpense(e), changed: false };
     Object.assign(e, decision);

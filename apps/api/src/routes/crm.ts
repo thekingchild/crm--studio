@@ -668,7 +668,9 @@ export function createCrmRoutes(
       authService.listMembers(workspace.id),
       crmStore.listExpenses(workspace.id, { status: 'submitted' }),
     ]);
-    return c.json(expenseInbox(policy, members, expenses, user.id, manager));
+    const inbox = expenseInbox(policy, members, expenses, user.id, manager);
+    if (user.role.key !== 'owner') inbox.reviewers = inbox.reviewers.filter(r => !members.some(m => m.id === r.id && m.role.key === 'owner'));
+    return c.json(inbox);
   });
 
   router.put('/expenses/approvals/policy', requirePermission('workspace:manage'), async c => {
@@ -736,6 +738,9 @@ export function createCrmRoutes(
     try {
       const { user, workspace } = c.get('auth');
       const body = updateExpenseStatusSchema.parse(await c.req.json());
+      if (body.approveNow && (c.get('actorType') !== 'user' || !can(user, 'expenses:approve') || !can(user, 'expenses:read') || !can(user, 'expenses:write')))
+        return c.json({ error: 'Submit and approve requires write and approval permissions.' }, 403);
+
       if (user.role.key !== 'owner' && !hasPermission(user.role.permissions, expenseStatusPermission(body.status))) {
         return c.json({ error: 'Missing permission for this expense action' }, 403);
       }
@@ -748,12 +753,13 @@ export function createCrmRoutes(
         body.reviewToken,
         undefined,
         body.varianceReason,
+        body.approveNow,
       );
       if (!outcome) return c.json({ error: 'Expense not found' }, 404);
       const { expense, changed } = outcome;
       if (changed) c.set('auditChange', { action: 'approval', resource: 'expense', resourceId: expense.id, after: { status: expense.status } });
 
-      if (changed && body.status === 'submitted') {
+      if (changed && expense.status === 'submitted' && body.status === 'submitted') {
         onAutomationEvent?.(workspace.id, 'expense.submitted', expense as unknown as Record<string, unknown>);
       } else if (changed && expense.status === 'approved') {
         onAutomationEvent?.(workspace.id, 'expense.approved', expense as unknown as Record<string, unknown>);

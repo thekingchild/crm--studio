@@ -1410,6 +1410,31 @@ export class DrizzleBillingStore implements BillingStore {
     });
   }
 
+  async deleteVoidInvoice(workspaceId: string, invoiceId: string) {
+    return this.db.transaction(async tx => {
+      const scope = and(eq(invoices.id, invoiceId), eq(invoices.workspaceId, workspaceId));
+      const [inv] = await tx.select().from(invoices).where(scope).for('update');
+      if (!inv) return false;
+      if (inv.status !== 'void' || inv.liveTax || inv.recurringScheduleId || inv.sourceEstimateId || inv.amountPaidMinor || inv.creditsAppliedMinor)
+        throw new BillingError(409, 'INVOICE_PROTECTED', 'Only standalone void invoices without tax filings or settlements can be removed.');
+      const [links] = await tx.execute<{ linked: boolean }>(sql`select (
+ exists(select 1 from ${payments} where ${payments.invoiceId}=${invoiceId}) or
+ exists(select 1 from ${creditNotes} where ${creditNotes.sourceInvoiceId}=${invoiceId}) or
+ exists(select 1 from ${creditAllocations} where ${creditAllocations.invoiceId}=${invoiceId}) or
+ exists(select 1 from ${estimates} where ${estimates.convertedInvoiceId}=${invoiceId}) or
+ exists(select 1 from ${proposals} where ${proposals.convertedInvoiceId}=${invoiceId}) or
+ exists(select 1 from ${timeEntries} where ${timeEntries.billedInvoiceId}=${invoiceId}) or
+ exists(select 1 from ${expenses} where ${expenses.billedInvoiceId}=${invoiceId})
+ ) as linked`);
+      if (links?.linked) throw new BillingError(409, 'INVOICE_LINKED', 'This invoice has linked records. Keep it void for the audit trail.');
+      await this.replaceLineItems(workspaceId, 'invoice', invoiceId, [], tx);
+      await tx
+        .delete(documentComments)
+        .where(and(eq(documentComments.workspaceId, workspaceId), eq(documentComments.documentType, 'invoice'), eq(documentComments.documentId, invoiceId)));
+      await tx.delete(invoices).where(scope);
+      return true;
+    });
+  }
   async voidInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null> {
     const existing = await this.getInvoice(workspaceId, invoiceId);
     if (!existing) return null;

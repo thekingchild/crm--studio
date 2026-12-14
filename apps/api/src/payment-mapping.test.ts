@@ -60,6 +60,18 @@ async function exercise(postgres: boolean) {
     const { temporaryPassword } = (await send('members/invite', { email, name: 'User', roleId: role.id }, 201)).data;
     const reader = (await send('auth/login', { email, password: temporaryPassword }, 200, '')).cookie;
     await send(mapping, body, 403, reader);
+
+    const setActive = async (isActive: boolean) => {
+      const response = await app.request('/api/v1/payments/offline-methods/' + channel.id, {
+        method: 'PATCH',
+        headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ isActive }),
+      });
+      expect(response.status).toBe(200);
+    };
+    await setActive(false);
+    await send(mapping, body, 409);
+    await setActive(true);
     await send(mapping, body);
     await send(mapping, body, 409);
     for (const method of ['PATCH', 'DELETE']) {
@@ -87,6 +99,23 @@ async function exercise(postgres: boolean) {
     ).data;
     const payment = { invoiceId: invoice.id, method: 'bank_transfer', offlineMethodId: channel.id, amountMinor: 30000, paymentDate: today };
     await send('payments/manual', { ...payment, offlineMethodId: crypto.randomUUID() }, 400);
+    await send('payments/manual', { ...payment, amountMinor: 50001 }, 400);
+    await send(
+      'payments/lump-sum',
+      {
+        customerId: customer.id,
+        method: 'bank_transfer',
+        offlineMethodId: channel.id,
+        paymentDate: today,
+        currency: 'NGN',
+        totalAmountMinor: 60000,
+        allocations: [
+          { invoiceId: invoice.id, amountMinor: 30000 },
+          { invoiceId: invoice.id, amountMinor: 30000 },
+        ],
+      },
+      400,
+    );
     const receipt = (await send('payments/manual', payment, 201)).data.payment;
     routes.offline[channel.id] = second;
     await send(mapping, { ...body, revision: 1 });
@@ -128,6 +157,16 @@ async function exercise(postgres: boolean) {
     const forecast = (await send('accounting/cash-forecast', { currency: 'NGN', days: 30, delayDays: 0, collectionBps: 10000, openingMinor: null })).data;
     expect(forecast.openingMinor).toBe(41000);
     expect(forecast.openingAccounts).toContainEqual(expect.objectContaining({ id: first, balanceMinor: 24000 }));
+
+    const draft = (await send('expenses', { ...bill, status: 'draft' }, 201)).data.expense;
+    const statusPath = 'expenses/' + draft.id + '/status';
+    const immediate = { status: 'submitted', approveNow: true };
+    await send(statusPath, immediate, 403, reader);
+    const approved = (await send(statusPath, immediate)).data.expense;
+    expect(approved.status).toBe('approved');
+    expect(approved.decisions.slice(-2).map((d: { to: string }) => d.to)).toEqual(['submitted', 'approved']);
+    await send(statusPath, immediate, 409);
+    expect(await balance(second)).toBe(14000);
     const asset = {
       action: 'acquire',
       tag: 'FA-13',
@@ -163,7 +202,7 @@ async function exercise(postgres: boolean) {
       },
       201,
     );
-    expect(await balance(second)).toBe(24000);
+    expect(await balance(second)).toBe(21000);
   } finally {
     if (database) {
       if (ws) await database.db.delete(workspaces).where(eq(workspaces.id, ws));

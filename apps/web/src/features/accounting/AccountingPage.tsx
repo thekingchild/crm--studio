@@ -1,3 +1,5 @@
+import { PaymentMappingPanel } from '../payments/PaymentMapping.js';
+import { useOfflinePaymentMethods } from '../payments/usePayments.js';
 import { FixedAssets } from './FixedAssets.js';
 import { Budgets } from './Budgets.js';
 import { CashForecast } from './CashForecast.js';
@@ -7,6 +9,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, ChevronDown, ChevronRight, Download, Folder, Plus } from 'lucide-react';
 import {
   ACCOUNT_CLASSES,
+  financialYearEnd,
+  type FinancialYear,
   formatMoney,
   type AccountingAccountDto,
   type AccountingAccountInput,
@@ -887,10 +891,107 @@ function PostingQueue({ canRetry }: { canRetry: boolean }) {
   );
 }
 
+function PaymentAccounts({ canSave }: { canSave: boolean }) {
+  const methods = useOfflinePaymentMethods();
+  if (methods.isPending) return <p>Loading payment channels…</p>;
+  if (methods.error) return <p role="alert">{methods.error.message}</p>;
+  return <PaymentMappingPanel methods={methods.data.methods} canSave={canSave} />;
+}
+function YearCalendar({ params, go, manage }: { params: Record<string, string>; go: Navigate; manage: boolean }) {
+  const [month, setMonth] = useState(localDate().slice(0, 4) + '-01');
+  const [name, setName] = useState('');
+  const path = '/api/v1/accounting/financial-years';
+  const years = useQuery({ queryKey: ['accounting', 'financial-years'], queryFn: () => apiFetch<{ years: FinancialYear[] }>(path) });
+  const add = useMutation({
+    mutationFn: () => apiFetch(path, { method: 'POST', body: JSON.stringify({ name, from: month + '-01' }) }),
+    onSuccess: () => {
+      setName('');
+      void years.refetch();
+    },
+  });
+  const list = years.data?.years ?? [];
+  function open(tab: string, y: FinancialYear) {
+    const { page: _, ...rest } = params;
+    go('accounting', { ...rest, tab, from: y.from, to: y.to });
+  }
+  if (years.error) return <p role="alert">{years.error.message}</p>;
+  if (params.tab !== 'years')
+    return (
+      <div className="accounting-filters">
+        <label className="field">
+          <span className="label">Financial year</span>
+          <select
+            className="input"
+            value={list.find(y => y.from === params.from && y.to === params.to)?.from ?? ''}
+            onChange={e => {
+              const y = list.find(y => y.from === e.target.value);
+              if (y) open(params.tab!, y);
+            }}
+          >
+            <option value="" disabled>
+              Custom dates
+            </option>
+            {list.map(y => (
+              <option value={y.from} key={y.from}>
+                {y.name} · {y.from} – {y.to}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="button" className="btn btn-secondary" onClick={() => go('accounting', { tab: 'years' })}>
+          Financial calendar
+        </button>
+      </div>
+    );
+  return (
+    <div className="panel" style={{ padding: 18 }}>
+      <h2>Financial years</h2>
+      <p>Set a twelve-month reporting period. Choose a year to open the ledger or financial reports. Period close controls posting locks separately.</p>
+      {manage && (
+        <form
+          className="accounting-filters"
+          onSubmit={e => {
+            e.preventDefault();
+            add.mutate();
+          }}
+        >
+          <label className="field">
+            Year name
+            <input className="input" value={name} maxLength={60} placeholder="FY 2026/27" required onChange={e => setName(e.target.value)} />
+          </label>
+          <label className="field">
+            First month
+            <input type="month" min="1900-01" max="9998-12" value={month} className="input" required onChange={e => setMonth(e.target.value)} />
+          </label>
+          <span>{/^\d{4}-(0[1-9]|1[0-2])$/.test(month) && 'Ends ' + financialYearEnd(month + '-01')}</span>
+          <button className="btn btn-primary" disabled={!name.trim() || add.isPending}>
+            Create financial year
+          </button>
+        </form>
+      )}
+      {add.error && <p role="alert">{add.error.message}</p>}
+      {years.isSuccess && !list.length && <p>No financial years yet.</p>}
+      {list.map(y => (
+        <div key={y.from} className="accounting-filters">
+          <strong>{y.name}</strong>
+          <span>
+            {y.from} – {y.to}
+          </span>
+          {['ledger', 'reports'].map(t => (
+            <button key={t} className="btn btn-secondary" onClick={() => open(t, y)}>
+              {t === 'ledger' ? 'General ledger' : 'Financial reports'}
+            </button>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function AccountingPage({ params, go, can }: { params: Record<string, string>; go: Navigate; can: (permission: Permission) => boolean }) {
   const [form, setForm] = useState<(Partial<AccountingAccountInput> & { id?: string; systemKey?: string | null }) | null>(null);
   const tab = params.tab || 'chart';
-  const needsChart = tab !== 'tax' && tab !== 'periods';
+  const needsChart = tab !== 'mapping' && tab !== 'years' && tab !== 'tax' && tab !== 'periods';
   const canBudget = can('projects:read');
   const canForecast = can('invoices:read') && can('expenses:read');
   const canSettle = can('accounting:reconcile') && can('payments:read');
@@ -917,6 +1018,7 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
         {(
           [
             ['chart', 'Chart of Accounts'],
+            ...(can('payments:read') ? [['mapping', 'Payment accounts'] as const] : []),
             ['ledger', 'General Ledger'],
             ['journals', 'Journals'],
             ['reports', 'Financial Reports'],
@@ -926,6 +1028,7 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
             ['tax', 'Tax & withholding'],
             ['fx', 'Foreign exchange'],
             ['periods', 'Period close'],
+            ['years', 'Financial years'],
             ...(canSettle ? [['settlements', 'Settlements'] as const] : []),
             ...(can('accounting:reconcile') ? [['statements', 'Bank reconciliation'] as const] : []),
           ] as const
@@ -934,12 +1037,16 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
             key={id}
             className={`btn ${tab === id ? 'btn-primary' : 'btn-secondary'}`}
             aria-current={tab === id ? 'page' : undefined}
-            onClick={() => go('accounting', { tab: id })}
+            onClick={() =>
+              go('accounting', { tab: id, ...(['ledger', 'reports'].includes(id) && params.from && params.to ? { from: params.from, to: params.to } : {}) })
+            }
           >
             {label}
           </button>
         ))}
       </nav>
+      {['ledger', 'reports', 'years'].includes(tab) && <YearCalendar params={params} go={go} manage={can('accounting:accounts')} />}
+      {tab === 'mapping' && can('payments:read') && <PaymentAccounts canSave={can('workspace:manage') && can('accounting:accounts')} />}
       {tab === 'periods' && <PeriodClose />}
       {tab === 'tax' && <TaxReview canSave={can('accounting:accounts')} />}
       {needsChart && chart.isPending && <p role="status">Loading accounts…</p>}

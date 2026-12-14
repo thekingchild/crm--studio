@@ -84,7 +84,7 @@ export function PolicyEditor({
         <p>
           {finance
             ? 'Saving a new version invalidates outstanding approvals for this action. Currencies without bands need no additional review.'
-            : 'Changes apply to new submissions. Currencies without bands use one independent approver.'}
+            : 'Changes apply to new submissions. Without a band, staff who can both write and approve can submit and approve together. Other submissions need an independent reviewer.'}
         </p>
       </div>
       {bands.map((band, i) => (

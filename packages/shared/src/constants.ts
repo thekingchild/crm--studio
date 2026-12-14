@@ -1,5 +1,5 @@
 export const APP_NAME = 'CRM Studio';
-export const APP_VERSION = '1.7.0';
+export const APP_VERSION = '1.8.0';
 export const APP_DESCRIPTION = 'A calm, structured CRM, Project Management, and Invoicing workspace.';
 
 export const DOCUMENT_TYPES = ['invoice', 'estimate', 'proposal', 'credit_note', 'contract', 'payment_receipt', 'ticket'] as const;
@@ -252,7 +252,7 @@ export const PERMISSION_CATALOG: PermissionCatalogEntry[] = [
     key: 'expenses:approve',
     group: 'Payments & Expenses',
     label: 'Approve Expenses',
-    description: 'Approve or reject submitted expenses from other staff',
+    description: 'Review expenses and, with write access, submit and approve expenses outside review policies',
     risk: 'elevated',
   },
   {

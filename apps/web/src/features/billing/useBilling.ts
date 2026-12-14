@@ -56,6 +56,9 @@ export function useCatalogItems() {
 }
 
 export function useInvoices(filters?: {
+  from?: string;
+  to?: string;
+  currency?: string;
   customerId?: string;
   projectId?: string;
   status?: string;
@@ -66,6 +69,7 @@ export function useInvoices(filters?: {
   pageSize?: number;
 }) {
   const qs = new URLSearchParams();
+  for (const key of ['from', 'to', 'currency'] as const) if (filters?.[key]) qs.set(key, filters[key]);
   if (filters?.customerId) qs.set('customerId', filters.customerId);
   if (filters?.projectId) qs.set('projectId', filters.projectId);
   if (filters?.status) qs.set('status', filters.status);
@@ -183,6 +187,9 @@ export function useEstimateDetail(estimateId: string | null) {
 }
 
 export function useCreditNotes(filters?: {
+  from?: string;
+  to?: string;
+  currency?: string;
   customerId?: string;
   status?: string;
   search?: string;
@@ -192,6 +199,7 @@ export function useCreditNotes(filters?: {
   pageSize?: number;
 }) {
   const qs = new URLSearchParams();
+  for (const key of ['from', 'to', 'currency'] as const) if (filters?.[key]) qs.set(key, filters[key]);
   if (filters?.customerId) qs.set('customerId', filters.customerId);
   if (filters?.status) qs.set('status', filters.status);
   if (filters?.search) qs.set('search', filters.search);
@@ -323,6 +331,14 @@ export function useBillingMutations() {
         if (failed) toast(failed.errorMessage || `Invoice ${failed.channel} delivery ${failed.status}`);
         else if (res.deliveries.length === 0) toast('Invoice updated. No notification was sent.');
         else toast(`Invoice ${res.invoice.invoiceNumber} ${res.deliveries.some(delivery => delivery.status === 'queued') ? 'queued' : 'sent'}`);
+      },
+      onError,
+    }),
+    deleteVoidInvoice: useMutation({
+      mutationFn: (id: string) => apiFetch('/api/v1/invoices/' + id, { method: 'DELETE' }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Voided invoice removed');
       },
       onError,
     }),

@@ -40,7 +40,9 @@ function StrengthMeter({ password }: { password: string }) {
 
 export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
   const { needsSetup, publicWorkspace, apiOffline, setSession, refresh } = useAuth();
-  const [view, setView] = useState<AuthView>(needsSetup ? 'setup' : 'login');
+  const [linkToken] = useState(() => (window.location.pathname === '/reset-password' ? new URLSearchParams(window.location.search).get('token') : null));
+
+  const [view, setView] = useState<AuthView>(linkToken ? 'reset' : needsSetup ? 'setup' : 'login');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -62,7 +64,7 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
   const [setupPassword, setSetupPassword] = useState('');
 
   // Reset state
-  const [resetToken, setResetToken] = useState('');
+  const [resetToken, setResetToken] = useState(linkToken ?? '');
   const [newPassword, setNewPassword] = useState('');
 
   // Public auth config (Google OAuth, Turnstile, Client Registration, Workspace Logo)
@@ -81,6 +83,7 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
       .then(cfg => setAuthCfg(cfg))
       .catch(() => null);
     const params = new URLSearchParams(window.location.search);
+    if (params.has('token') && window.location.pathname === '/reset-password') window.history.replaceState(null, '', '/reset-password');
     const oauthErr = params.get('auth_error');
     if (params.get('google_totp') === '1') {
       setGoogleTotp(true);
@@ -206,6 +209,8 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
         method: 'POST',
         body: JSON.stringify({ token: resetToken, password: newPassword }),
       });
+      setResetToken('');
+      setNewPassword('');
       setView('reset-done');
     } catch (err) {
       if (err instanceof ApiClientError) {
@@ -756,12 +761,14 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
                 <span>{error}</span>
               </div>
             )}
-            <div className="field">
-              <label className="label" htmlFor="r-token">
-                Reset token
-              </label>
-              <input id="r-token" className="input input-lg" value={resetToken} onChange={e => setResetToken(e.target.value)} required />
-            </div>
+            {!linkToken && (
+              <div className="field">
+                <label className="label" htmlFor="r-token">
+                  Reset token
+                </label>
+                <input id="r-token" className="input input-lg" value={resetToken} onChange={e => setResetToken(e.target.value)} required />
+              </div>
+            )}
             <div className="field">
               <label className="label" htmlFor="r-pw">
                 New password
@@ -778,7 +785,18 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
               <StrengthMeter password={newPassword} />
             </div>
             <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy}>
-              {busy ? 'Updating…' : 'Reset password'}
+              {busy ? 'Updating…' : 'Set password'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => {
+                window.history.replaceState(null, '', '/login');
+                setView('forgot');
+                clearErrors();
+              }}
+            >
+              Request a fresh link
             </button>
           </form>
         )}
@@ -796,6 +814,10 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
               type="button"
               className="btn btn-primary btn-lg btn-block"
               onClick={() => {
+                if (linkToken) {
+                  window.location.replace('/login');
+                  return;
+                }
                 setPassword('');
                 setView('login');
               }}

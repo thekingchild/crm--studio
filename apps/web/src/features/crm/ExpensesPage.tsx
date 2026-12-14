@@ -33,7 +33,7 @@ import { apiFetch } from '../../lib/api.js';
 import { queryKeys } from '../../lib/queryKeys.js';
 import { ExpenseDetails } from './ExpenseDetails.js';
 import { STATUS_META, PAYMENT_LABELS, ViewExpenseButton } from './expenseUi.js';
-import { ExpenseApprovals, expenseAmount } from './ExpenseApprovals.js';
+import { ExpenseApprovals, expenseAmount, useExpenseInbox } from './ExpenseApprovals.js';
 import { useAuth } from '../auth/AuthContext.js';
 
 interface ExpenseFormState {
@@ -95,6 +95,10 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
   const qc = useQueryClient();
   const canWrite = can('expenses:write');
   const canApprove = can('expenses:approve');
+  const canPost = canApprove && can('expenses:write') && can('expenses:read');
+  const approvalPolicy = useExpenseInbox(canPost).data?.policy;
+  const permitsImmediate = (currency: string, minor: number) =>
+    canPost && approvalPolicy && !approvalPolicy.bands.some(b => b.currency === currency.toUpperCase() && minor >= b.fromMinor);
   const canDelete = can('expenses:delete');
   const canReimburse = can('expenses:reimburse');
   const canInvoice = can('invoices:write');
@@ -243,11 +247,11 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
   }
 
   const saveMut = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (approveNow: boolean) => {
       const amountMinor = statementMinor(form.amount, form.currency);
       if (amountMinor === null) throw new Error('Enter a valid amount for ' + form.currency);
       if (form.paymentMode === 'accounts_payable' && form.dueOn < form.expenseDate) throw new Error('Choose a payment due date on or after the expense date');
-      const submitAfterUpload = !review && !editingId && pendingReceiptFile && form.status === 'submitted';
+      const submitAfterUpload = !review && !editingId && (pendingReceiptFile || approveNow) && form.status === 'submitted';
       if (amountMinor <= 0) throw new Error('Amount must be greater than zero');
       const payload = {
         title: form.title.trim(),
@@ -299,13 +303,14 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
         });
         saved = res.expense;
       }
-      if (pendingReceiptFile) {
+      if (pendingReceiptFile || submitAfterUpload) {
         try {
-          await uploadReceiptFile(saved.id, pendingReceiptFile);
+          if (pendingReceiptFile) await uploadReceiptFile(saved.id, pendingReceiptFile);
+          setPendingReceiptFile(null);
           if (submitAfterUpload) {
             const result = await apiFetch<{ expense: ExpenseDto }>(`/api/v1/expenses/${saved.id}/status`, {
               method: 'POST',
-              body: JSON.stringify({ status: 'submitted' }),
+              body: JSON.stringify({ status: 'submitted', approveNow }),
             });
             saved = result.expense;
           }
@@ -321,14 +326,17 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
     },
     onSuccess: saved => {
       void qc.invalidateQueries({ queryKey: queryKeys.crm.expenses });
+      void qc.invalidateQueries({ queryKey: ['accounting'] });
       toast(
-        review
-          ? t('Expense draft saved.')
-          : editingId && form.status === 'submitted' && saved.status === 'draft'
-            ? 'Saved as draft. Submit again for approval.'
-            : editingId
-              ? 'Expense updated'
-              : 'Expense recorded',
+        saved.status === 'approved'
+          ? 'Expense approved and recorded'
+          : review
+            ? t('Expense draft saved.')
+            : editingId && form.status === 'submitted' && saved.status === 'draft'
+              ? 'Saved as draft. Submit again for approval.'
+              : editingId
+                ? 'Expense updated'
+                : 'Expense recorded',
       );
       setReview(undefined);
       setApproval(undefined);
@@ -363,13 +371,14 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
   });
 
   const statusMut = useMutation({
-    mutationFn: ({ id, status, rejectionReason }: { id: string; status: ExpenseStatus; rejectionReason?: string }) =>
+    mutationFn: ({ id, status, rejectionReason, approveNow }: { id: string; status: ExpenseStatus; rejectionReason?: string; approveNow?: boolean }) =>
       apiFetch<{ expense: ExpenseDto }>(`/api/v1/expenses/${id}/status`, {
         method: 'POST',
-        body: JSON.stringify({ status, rejectionReason }),
+        body: JSON.stringify({ status, rejectionReason, approveNow }),
       }),
     onSuccess: res => {
       void qc.invalidateQueries({ queryKey: queryKeys.crm.expenses });
+      void qc.invalidateQueries({ queryKey: ['accounting'] });
       toast(`Expense marked as ${STATUS_META[res.expense.status].label}`);
     },
     onError: (err: Error) => toast(err.message),
@@ -483,7 +492,8 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
 
   function handleFormSubmit(ev: FormEvent) {
     ev.preventDefault();
-    if (!saveMut.isPending && (!review || (confirmed && corrected?.balanced && !duplicate))) saveMut.mutate();
+    if (!saveMut.isPending && (!review || (confirmed && corrected?.balanced && !duplicate)))
+      saveMut.mutate((ev.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'approve');
   }
 
   const details = detailId && (
@@ -812,7 +822,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                 ) && <p role="alert">Possible duplicate supplier invoice. Check existing vendor bills before saving.</p>}
             </div>
             <div className="field">
-              <label className="label">Initial Status</label>
+              <label className="label">Save as</label>
               <select
                 className="input"
                 disabled={Boolean(editingId || review)}
@@ -821,7 +831,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
               >
                 {EXPENSE_STATUSES.filter(st => st === 'draft' || st === 'submitted' || st === form.status).map(st => (
                   <option key={st} value={st}>
-                    {STATUS_META[st].label}
+                    {st === 'submitted' ? 'Submit for review' : STATUS_META[st].label}
                   </option>
                 ))}
               </select>
@@ -949,8 +959,28 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
               className="btn btn-primary btn-sm"
               disabled={saveMut.isPending || (!!review && (!confirmed || duplicate || !corrected?.balanced))}
             >
-              {saveMut.isPending ? 'Saving…' : review ? t('Confirm and save draft') : editingId ? 'Save Changes' : 'Save Expense'}
+              {saveMut.isPending
+                ? 'Saving…'
+                : review
+                  ? t('Confirm and save draft')
+                  : editingId
+                    ? 'Save changes'
+                    : form.status === 'draft'
+                      ? 'Save draft'
+                      : 'Submit for review'}
             </button>
+            {canPost &&
+              !editingId &&
+              !review &&
+              form.status === 'submitted' &&
+              approvalPolicy &&
+              (permitsImmediate(form.currency, statementMinor(form.amount, form.currency) ?? 0) ? (
+                <button type="submit" value="approve" disabled={saveMut.isPending} className="btn btn-primary btn-sm">
+                  Submit and approve
+                </button>
+              ) : (
+                <span className="hint">This amount requires a separate reviewer.</span>
+              ))}
           </div>
         </form>
       )}
@@ -1140,6 +1170,17 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                       )}
                       <div className="row" style={{ gap: 4, justifyContent: 'flex-end' }}>
                         <ViewExpenseButton onClick={() => setDetailId(exp.id)} />
+                        {permitsImmediate(exp.currency, exp.amountMinor) &&
+                          !exp.purchase &&
+                          (st === 'draft' || st === 'rejected' || (st === 'submitted' && !exp.approval && exp.userId === session?.user.id)) && (
+                            <button
+                              className="btn btn-primary btn-sm"
+                              disabled={statusMut.isPending}
+                              onClick={() => statusMut.mutate({ id: exp.id, status: 'submitted', approveNow: true })}
+                            >
+                              {st === 'submitted' ? 'Approve now' : 'Submit and approve'}
+                            </button>
+                          )}
                         {canWrite && (st === 'draft' || (!exp.purchase && st === 'rejected')) && (
                           <button
                             type="button"

@@ -909,6 +909,24 @@ export class MemoryBillingStore implements BillingStore {
     return dto;
   }
 
+  async deleteVoidInvoice(workspaceId: string, invoiceId: string) {
+    const [expenses, time] = await Promise.all([this.crmStore.listExpenses(workspaceId), this.crmStore.listTimeEntries(workspaceId)]);
+    const inv = this.invoicesList.find(i => i.workspaceId === workspaceId && i.id === invoiceId);
+    if (!inv) return false;
+    if (inv.status !== 'void' || inv.liveTax || inv.recurringScheduleId || inv.sourceEstimateId || inv.amountPaidMinor || inv.creditsAppliedMinor)
+      throw new BillingError(409, 'INVOICE_PROTECTED', 'Only standalone void invoices without tax filings or settlements can be removed.');
+    if (
+      this.allocations.some(a => a.invoiceId === invoiceId) ||
+      this.estimatesList.some(e => e.convertedInvoiceId === invoiceId) ||
+      this.creditNotesList.some(c => c.workspaceId === workspaceId && c.sourceInvoiceId === invoiceId) ||
+      [...expenses, ...time].some(r => r.billedInvoiceId === invoiceId)
+    )
+      throw new BillingError(409, 'INVOICE_LINKED', 'This invoice has linked records. Keep it void for the audit trail.');
+    this.comments = this.comments.filter(c => c.workspaceId !== workspaceId || c.documentType !== 'invoice' || c.documentId !== invoiceId);
+    this.reminders = this.reminders.filter(r => r.workspaceId !== workspaceId || r.invoiceId !== invoiceId);
+    this.invoicesList = this.invoicesList.filter(i => i !== inv);
+    return true;
+  }
   async voidInvoice(workspaceId: string, invoiceId: string, _actorId: string | null): Promise<InvoiceDto | null> {
     const found = this.invoicesList.find(i => i.id === invoiceId && i.workspaceId === workspaceId);
     if (!found) return null;

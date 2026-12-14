@@ -146,3 +146,21 @@ export interface AccountingReportDto {
     creditMinor?: number;
   }>;
 }
+
+export const financialYearSchema = z.strictObject({
+  name: z.string().trim().min(1).max(60),
+  from: z.iso.date().refine(d => d >= '1900-01-01' && d < '9999-01-01' && d.endsWith('-01'), 'Select the first day of a month.'),
+});
+export type FinancialYear = z.infer<typeof financialYearSchema> & { to: string };
+export function financialYearEnd(from: string) {
+  const date = new Date(from + 'T00:00:00Z');
+  date.setUTCFullYear(date.getUTCFullYear() + 1);
+  date.setUTCDate(0);
+  return date.toISOString().slice(0, 10);
+}
+export function financialYears(settings: Record<string, unknown>) {
+  return financialYearSchema
+    .extend({ to: z.iso.date() })
+    .array()
+    .parse(settings.financialYears ?? []);
+}

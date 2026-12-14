@@ -146,9 +146,23 @@ export function expenseDecision(
   token?: string,
   delegateId?: string,
   varianceReason?: string,
+  approveNow = false,
 ) {
   const from = e.status as ExpenseStatus;
   let approval = e.approval ?? null;
+  if (approveNow) {
+    if (to !== 'submitted' || delegateId || token || e.purchase || !['draft', 'rejected', 'submitted'].includes(from))
+      throw new ExpenseWorkflowError(409, 'Only ordinary unposted expenses can be submitted and approved.');
+    if (!members.some(m => m.id === actorId && m.status === 'active' && can(m, 'expenses:write') && can(m, 'expenses:read') && can(m, 'expenses:approve')))
+      throw new ExpenseWorkflowError(403, 'Expense write and approval permissions are required.');
+    if ((from === 'submitted' && approval) || policy.bands.some(b => b.currency === e.currency.toUpperCase() && b.fromMinor <= e.amountMinor))
+      throw new ExpenseWorkflowError(409, 'This amount requires separate review. Choose Submit for review.');
+    const at = new Date().toISOString();
+    const decisions = [...(e.decisions ?? [])];
+    if (from !== 'submitted') decisions.push({ from, to: 'submitted', action: 'submitted', actorId, at });
+    decisions.push({ from: 'submitted', to: 'approved', action: 'approved', actorId, at });
+    return { status: 'approved' as const, approval: null, decisions, rejectionReason: '' };
+  }
   const isReview = to === 'approved' || to === 'rejected' || !!delegateId;
   if (isReview && (token || approval) && (from !== 'submitted' || !approval || token !== approval.token))
     throw new ExpenseWorkflowError(409, 'This review has changed. Refresh the inbox.');

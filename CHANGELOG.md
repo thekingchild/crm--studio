@@ -3,6 +3,27 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] — 2026-12-14
+
+### Accounting and expenses
+
+- Users with expense read, write and approval permissions can choose **Submit and approve**. Configured approval bands and purchase reviews still require independent decisions. Other users can save a draft or submit for review.
+- **Accounting → Payment accounts** shows how receipts, clearing balances and fees reach the ledger. Inactive methods cannot be remapped until reactivated. Manual payments check outstanding balances, and batch payments require explicit confirmation to issue a credit for unallocated money.
+- Create named, non-overlapping financial years starting in any month. Apply a year to the general ledger and financial reports. Posting locks remain under Period close. Ledger exports now distinguish filtered totals from period totals.
+- **Invoices & Credits** supports rolling windows, calendar periods and custom dates. Totals use the full filtered result by currency. Drafts no longer inflate receivables. Overdue balances use the workspace date.
+- Administrators with invoice deletion permission can remove standalone void invoices. Linked records, settlements, tax history and recurring invoices remain protected. Posted accounting history and the audit trail are retained.
+
+### Members and customer support
+
+- Staff with member management permission can create accounts directly, suspend access, restore access and remove accounts within their permission scope. Removal revokes access and anonymizes the member record while preserving business history.
+- Other users no longer see owner accounts in member lists, assignment pickers or reviewer directories. Invitation links open password setup and activate the account when the password is saved.
+- Customers can format ticket descriptions and replies in the portal. Rich text is sanitized and accompanied by plain text.
+
+### Security and upgrade
+
+- Retains route-specific content security policies, unifies production secret validation and updates esbuild. Suspended and removed accounts lose access through sessions and user-linked API keys.
+- Back up the workspace and encryption key before upgrading. Deploy matching API, worker and web builds. No new database migration is required for this version. Verify the public APP_URL before sending invitations.
+
 ## [1.7.0] — 2026-12-13
 
 ### Added

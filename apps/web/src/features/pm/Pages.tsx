@@ -533,9 +533,40 @@ export function ProjectsPage({
 }
 
 export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPayload; onOpenModal: (m: ActiveModal) => void }) {
-  const { can } = useAuth();
+  const { can, session } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
+  const [changing, setChanging] = useState(false);
+  async function changeAccess(id: string, name: string, action: 'Remove' | 'Suspend' | 'Restore') {
+    if (
+      !window.confirm(
+        action +
+          ' ' +
+          name +
+          '? ' +
+          (action === 'Remove'
+            ? 'This permanently removes their login and personal profile. Historical records stay intact.'
+            : action === 'Suspend'
+              ? 'All sessions will end.'
+              : 'Sign-in will be enabled.'),
+      )
+    )
+      return;
+    setChanging(true);
+    try {
+      await apiFetch(
+        '/api/v1/members/' + id,
+        action === 'Remove' ? { method: 'DELETE' } : { method: 'PATCH', body: JSON.stringify({ status: action === 'Suspend' ? 'deactivated' : 'active' }) },
+      );
+      await qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
+      await qc.invalidateQueries({ queryKey: ['workspace-roles'] });
+      toast('Member access updated');
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not change access');
+    } finally {
+      setChanging(false);
+    }
+  }
   const [tab, setTab] = useState<'members' | 'teams' | 'roles'>('members');
   const rolesQuery = useQuery<{ roles: Array<{ id: string; key: string; name: string; permissions: string[] }> }>({
     queryKey: ['workspace-roles'],
@@ -571,7 +602,7 @@ export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPay
                 <Plus size={14} /> New team
               </button>
               <button type="button" className="btn btn-primary" onClick={() => onOpenModal({ type: 'inviteMember' })}>
-                <UserPlus size={14} /> Invite member
+                <UserPlus size={14} /> Add member
               </button>
             </>
           )}
@@ -619,7 +650,7 @@ export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPay
                     {m.title || '—'}
                   </td>
                   <td style={{ textAlign: 'left' }}>
-                    {can('members:manage') && m.role.key !== 'owner' && allRoles.length > 0 ? (
+                    {can('members:manage') && m.id !== session?.user.id && m.role.key !== 'owner' && allRoles.length > 0 ? (
                       <select
                         className="input"
                         style={{ width: 'auto', height: 28, fontSize: 12.5 }}
@@ -641,8 +672,22 @@ export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPay
                   <td style={{ textAlign: 'left' }}>
                     <span className={`badge ${m.status === 'active' ? 'green' : 'amber'}`}>
                       <span className="dot" />
-                      {m.status}
+                      {m.status === 'deactivated' ? 'Suspended' : m.status}
                     </span>
+                    {can('members:manage') && m.id !== session?.user.id && m.role.key !== 'owner' && (
+                      <>
+                        <button
+                          className="btn btn-sm btn-secondary"
+                          disabled={changing}
+                          onClick={() => void changeAccess(m.id, m.name, m.status === 'deactivated' ? 'Restore' : 'Suspend')}
+                        >
+                          {m.status === 'deactivated' ? 'Restore' : 'Suspend'}
+                        </button>
+                        <button className="btn btn-sm btn-ghost" disabled={changing} onClick={() => void changeAccess(m.id, m.name, 'Remove')}>
+                          Remove
+                        </button>
+                      </>
+                    )}
                   </td>
                 </tr>
               ))}

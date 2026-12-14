@@ -968,7 +968,7 @@ export class ReportService {
     const range = defaultRange(opts?.from, opts?.to);
     const [{ currency, boot }, timeEntries] = await Promise.all([this.getWorkspaceInfo(workspaceId), this.crmStore.listTimeEntries(workspaceId)]);
 
-    const memberMap = new Map(boot.members.map(m => [m.id, m]));
+    const memberMap = new Map(boot.members.filter(m => m.role.key !== 'owner' && m.status !== 'removed').map(m => [m.id, m]));
     const projectRateMap = new Map(boot.projects.map(p => [p.id, p.hourlyRateMinor ?? 0]));
 
     const agg = new Map<

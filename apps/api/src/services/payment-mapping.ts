@@ -5,7 +5,14 @@ import type { AccountingState, AccountingEvent } from './accounting-store.js';
 export class MappingError extends Error {}
 export function bankAccount(state: AccountingState, id: string) {
   const a = state.accounts.get(id);
-  return !!a && !a.isGroup && !a.archived && a.accountClass === 'asset' && (a.systemKey === 'bank' || mappedRole(state.settings?.channelMap, id) === 'bank');
+  return (
+    !!a &&
+    !a.isGroup &&
+    !a.archived &&
+    a.accountClass === 'asset' &&
+    (!a.currency || a.currency === state.settings?.currency) &&
+    (a.systemKey === 'bank' || mappedRole(state.settings?.channelMap, id) === 'bank')
+  );
 }
 export function routing(state: AccountingState): PaymentRoutes {
   const stored = state.settings?.channelMap;
@@ -51,6 +58,8 @@ export function setRouting(
   for (const [id, account] of Object.entries(routes.offline)) {
     const method = methods.find(m => m.id === id);
     if (!method || method.methodType === 'cash') throw new MappingError('Choose a bank or mobile channel from this workspace.');
+    if (!method.isActive && previous?.routes.offline[id] !== account)
+      throw new MappingError('Reactivate this payment method before changing its bank account.');
     verify(account, 'bank');
   }
   for (const g of [routes.paystack, routes.flutterwave]) {
@@ -103,7 +112,7 @@ export async function validPaymentBank(
   const [row] = await source.execute<{
     ok: boolean;
   }>(sql`select exists(select 1 from accounting_accounts a join accounting_settings s on s.workspace_id=a.workspace_id
- where a.workspace_id=${workspaceId}::uuid and a.id=${bankId}::uuid and not a.archived and not a.is_group and a.account_class='asset'
+ where a.workspace_id=${workspaceId}::uuid and a.id=${bankId}::uuid and not a.archived and not a.is_group and a.account_class='asset' and (a.currency is null or a.currency=s.currency)
  and (a.system_key='bank' or (s.channel_map->'bankIds') ? a.id::text)) as ok`);
   return row?.ok === true;
 }

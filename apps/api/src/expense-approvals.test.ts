@@ -65,6 +65,9 @@ it('freezes gross currency bands and requires fresh, independent decisions befor
   };
   const expense = await create(10000, { taxRateBps: 1000, isBillable: true, customerId: customer.id });
   const path = 'expenses/' + expense.id;
+  await request(path + '/status', 'POST', { status: 'submitted', approveNow: true }, owner, 409);
+  const covered = await create(11000, { status: 'draft' });
+  await request('expenses/' + covered.id + '/status', 'POST', { status: 'submitted', approveNow: true }, owner, 409);
   const token = expense.approval!.token;
   expect(expense.approval?.band.steps).toHaveLength(2);
   const decide = (session: string, status: string, reviewToken?: string, expected = 200, rejectionReason?: string) =>

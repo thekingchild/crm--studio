@@ -502,6 +502,7 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
         department: 'Technical Delivery',
         priority: 'high',
         description: 'Can we use our existing wildcard SSL cert?',
+        descriptionHtml: '<p>Can we use our existing <strong>wildcard SSL</strong> cert?</p><script>removed</script>',
       }),
     });
     expect(createTicketRes.status).toBe(201);
@@ -519,6 +520,15 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
     expect(portalTickets.tickets[0]?.status).toBe('answered');
     expect(portalTickets.tickets[0]?.replies).toHaveLength(1);
 
+    expect(portalTickets.tickets[0]).toMatchObject({ descriptionHtml: expect.stringContaining('<strong>wildcard SSL</strong>') });
+    expect(JSON.stringify(portalTickets)).not.toContain('<script>');
+    const customerReply = await app.request('/api/v1/portal/tickets/' + ticket.id + '/replies', {
+      method: 'POST',
+      headers: { cookie: portalCookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ body: 'Thank you', bodyHtml: '<p><em>Thank you</em></p>' }),
+    });
+    expect(customerReply.status).toBe(201);
+    expect(await customerReply.text()).toContain('<em>Thank you</em>');
     // Per-Contact Permission Revocation Enforcement
     await app.request(`/api/v1/contacts/${contactA.id}/portal`, {
       method: 'PUT',

@@ -33,7 +33,27 @@ export const WORKSPACE_INITIALIZATION_LOCK = 'crm_studio_workspace_initializatio
 export class WorkspaceAlreadyInitializedError extends Error {}
 
 type PushBinding = Pick<Session, 'pushEndpointHash' | 'pushEndpointEnc'>;
+export type AccessChange = 'active' | 'deactivated' | 'removed';
+function accessPatch(status: AccessChange, removedRoleId?: string) {
+  return status === 'removed'
+    ? {
+        status,
+        name: 'Removed member',
+        roleId: removedRoleId,
+        title: '',
+        email: randomUUID() + '@removed.invalid',
+        passwordHash: '',
+        googleSub: null,
+        avatarUrl: null,
+        totpSecretEnc: null,
+        totpEnabled: false,
+        prefsJson: {},
+      }
+    : { status };
+}
 export interface AuthStore {
+  changeAccess(member: User, status: AccessChange, removedRoleId?: string): Promise<boolean>;
+
   setSessionPush(session: Session, binding: PushBinding): Promise<boolean>;
   // Compare the pending secret and revoke old sessions in the same operation.
   changeFactor(workspaceId: string, userId: string, expectedSecret: string | null, keepTokenHash: string | null): Promise<boolean>;
@@ -94,6 +114,7 @@ export interface AuthStore {
         | 'prefsJson'
       >
     >,
+    requireEnabled?: boolean,
   ): Promise<User | null>;
 
   createSession(input: { userId: string; tokenHash: string; ipAddress?: string; userAgent?: string; expiresAt: Date }): Promise<Session>;
@@ -286,6 +307,19 @@ export class DrizzleAuthStore implements AuthStore {
     return rows.length === 1;
   }
 
+  async changeAccess(member: User, status: AccessChange, removedRoleId?: string) {
+    return this.db.transaction(async tx => {
+      const [updated] = await tx
+        .update(users)
+        .set({ ...accessPatch(status, removedRoleId), updatedAt: new Date() })
+        .where(and(eq(users.id, member.id), eq(users.workspaceId, member.workspaceId), eq(users.roleId, member.roleId), eq(users.status, member.status)))
+        .returning({ id: users.id });
+      if (!updated) return false;
+      await tx.delete(sessions).where(eq(sessions.userId, member.id));
+      await tx.delete(passwordResetTokens).where(eq(passwordResetTokens.userId, member.id));
+      return true;
+    });
+  }
   async updateUser(
     id: string,
     patch: Partial<
@@ -306,11 +340,12 @@ export class DrizzleAuthStore implements AuthStore {
         | 'prefsJson'
       >
     >,
+    requireEnabled?: boolean,
   ) {
     const [user] = await this.db
       .update(users)
       .set({ ...patch, ...(patch.prefsJson ? { prefsJson: sql`${users.prefsJson} || ${JSON.stringify(patch.prefsJson)}::jsonb` } : {}), updatedAt: new Date() })
-      .where(eq(users.id, id))
+      .where(and(eq(users.id, id), ne(users.status, 'removed'), requireEnabled ? sql`${users.status} in ('active','invited')` : undefined))
       .returning();
     return user ?? null;
   }
@@ -435,7 +470,12 @@ export class DrizzleAuthStore implements AuthStore {
         .where(and(eq(passwordResetTokens.id, id), isNull(passwordResetTokens.usedAt), gt(passwordResetTokens.expiresAt, now)))
         .returning({ userId: passwordResetTokens.userId });
       if (!reset) return false;
-      await tx.update(users).set({ passwordHash }).where(eq(users.id, reset.userId));
+      const [changed] = await tx
+        .update(users)
+        .set({ passwordHash, status: 'active', updatedAt: now })
+        .where(and(eq(users.id, reset.userId), sql`${users.status} in ('active','invited')`))
+        .returning({ id: users.id });
+      if (!changed) return false;
       await tx.delete(sessions).where(eq(sessions.userId, reset.userId));
       return true;
     });
@@ -444,6 +484,17 @@ export class DrizzleAuthStore implements AuthStore {
 
 /** In-memory AuthStore for deterministic unit and integration testing without a live Postgres instance. */
 export class MemoryAuthStore implements AuthStore {
+  async changeAccess(member: User, status: AccessChange, removedRoleId?: string) {
+    const row = this.usersList.find(
+      u => u.id === member.id && u.workspaceId === member.workspaceId && u.roleId === member.roleId && u.status === member.status,
+    );
+    if (!row) return false;
+    Object.assign(row, accessPatch(status, removedRoleId), { updatedAt: new Date() });
+    this.sessionsList = this.sessionsList.filter(s => s.userId !== member.id);
+    this.resetsList = this.resetsList.filter(r => r.userId !== member.id);
+    return true;
+  }
+
   private workspacesList: Workspace[] = [];
   private rolesList: Role[] = [];
   private usersList: User[] = [];
@@ -630,9 +681,10 @@ export class MemoryAuthStore implements AuthStore {
         | 'prefsJson'
       >
     >,
+    requireEnabled?: boolean,
   ) {
     const user = this.usersList.find(u => u.id === id);
-    if (!user) return null;
+    if (!user || user.status === 'removed' || (requireEnabled && !['active', 'invited'].includes(user.status))) return null;
     Object.assign(user, patch, { ...(patch.prefsJson ? { prefsJson: { ...user.prefsJson, ...patch.prefsJson } } : {}), updatedAt: new Date() });
     return user;
   }
@@ -723,8 +775,9 @@ export class MemoryAuthStore implements AuthStore {
     const record = this.resetsList.find(r => r.id === id);
     const user = this.usersList.find(r => r.id === record?.userId);
     const now = new Date();
-    if (!record || !user || record.usedAt || record.expiresAt <= now) return false;
+    if (!record || !user || !['active', 'invited'].includes(user.status) || record.usedAt || record.expiresAt <= now) return false;
     record.usedAt = now;
+    user.status = 'active';
     user.passwordHash = passwordHash;
     this.sessionsList = this.sessionsList.filter(s => s.userId !== user.id);
     return true;
