@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   billingReminders,
   contacts,
@@ -40,6 +40,7 @@ import {
   processOverdueInvoicesJob,
   processPerfexMigrationJob,
   processRecurringScanJob,
+  startWorkers,
   type NotificationQueueHooks,
 } from './index.js';
 
@@ -124,6 +125,18 @@ function createMockDb(seed: Record<string, unknown[]>) {
 }
 
 describe('CRM Studio Background Worker Execution', () => {
+  it('rejects padded short keys and production placeholders before creating queues', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    try {
+      for (const key of ['a'.repeat(29).padStart(32), 'replace-with-'.padEnd(40, '0'), 'dev-encryption-key-change-in-production']) {
+        vi.stubEnv('ENCRYPTION_KEY', key);
+        expect(() => startWorkers()).toThrow(/ENCRYPTION_KEY/);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('parses RFC 822 plain, HTML, and multipart MIME messages and extracts ticket numbers', async () => {
     expect(extractTicketNumber('Re: [#TKT-00042] Cannot download PDF')).toBe('TKT-00042');
     expect(extractTicketNumber('New billing inquiry')).toBeNull();

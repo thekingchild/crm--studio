@@ -1,3 +1,4 @@
+import { assertProductionSecret } from '@crm-studio/shared';
 import { z } from 'zod';
 
 const booleanEnv = z.union([z.boolean(), z.string()]).transform(v => (typeof v === 'boolean' ? v : ['1', 'true', 'yes', 'on'].includes(v.toLowerCase())));
@@ -58,28 +59,13 @@ export function loadEnv(raw: Record<string, string | undefined> = process.env): 
   return envSchema.parse(raw);
 }
 
-const WEAK_SECRET_PATTERNS = [/changeme/i, /replace-with/i, /^dev-/i, /example/i, /secret123/i];
-
 /**
  * Refuses to boot in NODE_ENV=production if SESSION_SECRET or ENCRYPTION_KEY are weak or default placeholders.
  */
 export function assertProductionSecrets(env: Env): void {
   if (env.NODE_ENV !== 'production') return;
 
-  const check = (name: 'SESSION_SECRET' | 'ENCRYPTION_KEY' | 'AUDIT_SIGNING_KEY', val: string) => {
-    if (!val || val.trim().length < 32) {
-      throw new Error(`[crm-studio/security] ${name} must be at least 32 characters in production. Generate with: openssl rand -hex 32`);
-    }
-    for (const pat of WEAK_SECRET_PATTERNS) {
-      if (pat.test(val)) {
-        throw new Error(
-          `[crm-studio/security] ${name} appears to be a default placeholder. Replace it with a strong random secret before running in production.`,
-        );
-      }
-    }
-  };
-
-  check('SESSION_SECRET', env.SESSION_SECRET);
-  check('ENCRYPTION_KEY', env.ENCRYPTION_KEY);
-  if (env.AUDIT_SIGNING_KEY) check('AUDIT_SIGNING_KEY', env.AUDIT_SIGNING_KEY);
+  assertProductionSecret('SESSION_SECRET', env.SESSION_SECRET);
+  assertProductionSecret('ENCRYPTION_KEY', env.ENCRYPTION_KEY);
+  if (env.AUDIT_SIGNING_KEY) assertProductionSecret('AUDIT_SIGNING_KEY', env.AUDIT_SIGNING_KEY);
 }

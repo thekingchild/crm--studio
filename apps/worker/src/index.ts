@@ -1,4 +1,4 @@
-import { RENEWAL_GRACE_DAYS, OPEN_INVOICE_STATUSES, renewalReminderDue, openTerm } from '@crm-studio/shared';
+import { assertProductionSecret, RENEWAL_GRACE_DAYS, OPEN_INVOICE_STATUSES, renewalReminderDue, openTerm } from '@crm-studio/shared';
 import { reconcileSubscriptionHolds, queueSubscriptionEvent, applyDueSubscription, renewalSuspended, isSubscription } from '@crm-studio/db';
 import { DrizzleFinanceStore, recurringApproval } from '@crm-studio/db';
 import { assertSafeOutboundUrl, requestPublicUrl } from '@crm-studio/shared/node-outbound';
@@ -1614,14 +1614,6 @@ function parseWorkerRedisConnection(redisUrl: string): ConnectionOptions {
   };
 }
 
-function assertWorkerProductionSecrets(encryptionKey: string): void {
-  if (process.env.NODE_ENV !== 'production') return;
-  const insecure = !encryptionKey || encryptionKey.length < 32 || encryptionKey.includes('change-in-production') || encryptionKey.startsWith('changeme_');
-  if (insecure) {
-    throw new Error('CRITICAL: ENCRYPTION_KEY must be set to a strong >=32-character secret in production (matching the API service).');
-  }
-}
-
 export function startWorkers() {
   const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
   const databaseUrl = process.env.DATABASE_URL || 'postgresql://crmstudio:crmstudio_dev_pass@localhost:5432/crmstudio';
@@ -1631,7 +1623,7 @@ export function startWorkers() {
   const internalApiUrl = process.env.INTERNAL_API_URL || 'http://localhost:4000';
   const encryptionKey = process.env.ENCRYPTION_KEY || 'dev-encryption-key-change-in-production';
 
-  assertWorkerProductionSecrets(encryptionKey);
+  if (process.env.NODE_ENV === 'production') assertProductionSecret('ENCRYPTION_KEY', encryptionKey);
 
   // Pass plain ConnectionOptions so each BullMQ Worker & Queue owns its own isolated Redis connection
   const connectionOptions = parseWorkerRedisConnection(redisUrl);

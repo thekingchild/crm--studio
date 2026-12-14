@@ -50,3 +50,4 @@ export * from './editor-drafts.js';
 export * from './localization.js';
 
 export * from './document-assistant.js';
+export * from './production-secret.js';

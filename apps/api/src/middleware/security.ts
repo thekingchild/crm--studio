@@ -45,11 +45,13 @@ export function createSecurityHeadersMiddleware(env: Env) {
       c.req.path.endsWith('/preview.pdf') ||
       (c.req.path.includes('/templates/') && c.req.path.endsWith('/preview'));
 
+    // Browsers enforce each CSP. Keep stricter route policies alongside the global defaults.
     if (isPrintHtmlPreview) {
       c.header('X-Frame-Options', 'SAMEORIGIN');
       c.header(
         'Content-Security-Policy',
         "default-src 'self'; img-src 'self' data: blob: https: http:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self'; frame-ancestors 'self'",
+        { append: true },
       );
       return;
     }
@@ -61,11 +63,13 @@ export function createSecurityHeadersMiddleware(env: Env) {
       c.header(
         'Content-Security-Policy',
         "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' data: https://cdn.jsdelivr.net https://fonts.gstatic.com; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; connect-src 'self'; frame-ancestors 'none'",
+        { append: true },
       );
     } else {
       c.header(
         'Content-Security-Policy',
         "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self' https://challenges.cloudflare.com; frame-src 'self' https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; frame-ancestors 'none'",
+        { append: true },
       );
     }
   });

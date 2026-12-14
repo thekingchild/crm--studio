@@ -1,3 +1,7 @@
 packages:
   - 'apps/*'
   - 'packages/*'
+
+overrides:
+  # Drizzle Kit's legacy loader still requests a pre-GHSA-67mh-4wv8-2f99 release.
+  '@esbuild-kit/core-utils@3.3.2>esbuild': 0.25.12

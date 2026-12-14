@@ -56,6 +56,12 @@ describe('Production Readiness Hardening', () => {
       ENCRYPTION_KEY: 'b'.repeat(48),
     });
     expect(() => assertProductionSecrets(strongProd)).not.toThrow();
+    const placeholders = ['change-in-production'.padEnd(48, '0'), '  DEV-'.padEnd(48, '0'), 'replace-with-'.padEnd(48, '0'), 'a'.repeat(31).padStart(48)];
+    for (const name of ['SESSION_SECRET', 'ENCRYPTION_KEY', 'AUDIT_SIGNING_KEY']) {
+      for (const placeholder of placeholders) {
+        expect(() => assertProductionSecrets({ ...strongProd, [name]: placeholder })).toThrow(name);
+      }
+    }
   });
 
   it('stores, retrieves, deletes, and health-checks objects in LocalStorageService and S3StorageService (SigV4)', async () => {

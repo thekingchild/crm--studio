@@ -239,6 +239,10 @@ describe('Phase 2 Pro Billing Upgrades', () => {
       headers: { cookie: portalCookie },
     });
     expect(portalStmtRes.status).toBe(200);
+    const portalHtml = await app.request('/api/v1/portal/statement/html', { headers: { cookie: portalCookie } });
+    expect(portalHtml.status).toBe(200);
+    expect(portalHtml.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(portalHtml.headers.get('x-frame-options')).toBe('SAMEORIGIN');
     const portalStmt = (await portalStmtRes.json()) as {
       statement: { customerId: string; invoicedMinor: number };
     };
@@ -416,6 +420,8 @@ describe('Phase 2 Pro Billing Upgrades', () => {
     expect(staffStmtHtmlRes.headers.get('x-content-type-options')).toBe('nosniff');
     expect(staffStmtHtmlRes.headers.get('content-security-policy')).toContain("script-src 'self'");
     expect(staffStmtHtmlRes.headers.get('content-security-policy')).toContain("frame-ancestors 'self'");
+    expect(staffStmtHtmlRes.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(staffStmtHtmlRes.headers.get('content-security-policy')).toContain("default-src 'self'");
 
     const badLumpAllocRes = await app.request('/api/v1/payments/lump-sum', {
       method: 'POST',

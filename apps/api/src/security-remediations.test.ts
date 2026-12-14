@@ -373,6 +373,9 @@ describe('Security Remediations Regression Suite (P0 & P1)', () => {
     expect(dlRes.status).toBe(200);
     expect(dlRes.headers.get('content-disposition')).toContain('attachment;');
     expect(dlRes.headers.get('x-content-type-options')).toBe('nosniff');
+    const proofPolicy = dlRes.headers.get('content-security-policy');
+    expect(proofPolicy).toContain("default-src 'none'; sandbox");
+    expect(proofPolicy).toContain("frame-ancestors 'none'");
 
     // 3. Reject SVG upload in /api/v1/billing/branding/logo
     const svgLogoRes = await app.request('/api/v1/billing/branding/logo', {
