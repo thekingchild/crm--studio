@@ -15,8 +15,8 @@ const base: CommissionRule = {
   levyBase: 'income',
 };
 
-export async function settlementFixture(dir: string, db?: DbClient, corrections = false) {
-  const fixture = await placementFixture(dir, db, corrections ? 'corrections' : 'transfers');
+export async function settlementFixture(dir: string, db?: DbClient, corrections: boolean | 'reports' = false) {
+  const fixture = await placementFixture(dir, db, corrections === 'reports' ? 'reports' : corrections ? 'corrections' : 'transfers');
   const { send, call, list, cmd, reviewer, active, submit, store, workspace } = fixture;
   const assigned = (await (await call('customers', { companyName: 'Assigned studio', currency: 'NGN' }, 201, reviewer)).json()) as { customer: { id: string } };
   const transfers = 'brokerage/transfers',
@@ -26,7 +26,10 @@ export async function settlementFixture(dir: string, db?: DbClient, corrections 
   const { today } = await reg();
   const action = (name: string, rev: number) => ({ ...cmd(name, rev), setupRevision: 7 });
   const getState = () => store.transaction(workspace.id, { register: true }, tx => tx.events);
-  await send(path, { ...action('propose', 0), rule: { ...base, effectiveFrom: today, vat: 'inclusive', vatBps: 750 } });
+  await send(path, {
+    ...action('propose', 0),
+    rule: { ...base, effectiveFrom: today, ...(corrections === 'reports' ? {} : { vat: 'inclusive', vatBps: 750 }) },
+  });
   await call(path, { ...action('approve', 1), reason: 'Checked rule' }, 200, reviewer);
   async function place(earn = true, customerId = assigned.customer.id, valueDate = today, withholding?: CommissionInput['withholding']) {
     const p = await submit({ ...active, requestId: randomUUID(), placement: { ...active.placement, customerId } });

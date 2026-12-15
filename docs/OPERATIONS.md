@@ -331,6 +331,26 @@ Use synthetic contacts and fake transports in the [isolated fixture](roadmap/pha
 
 Before rollback or recovery, pause workers, retain current delivery evidence and take a full encrypted backup including secrets. Preserve the key or Migration Passphrase. Restore in isolation with a compatible build. Portable restore retains the history, withdraws active document releases and flags pending sends for provider review. Reconcile any activity since the snapshot before reauthorising access and resuming workers. Stripped backups cannot recover private PDFs or delivery evidence.
 
+### Brokerage dashboard and review exports
+
+Use **Insurance Brokerage → Dashboard** in the synthetic rehearsal. Off and setup workspaces have no business report. During wind-down and archival, permitted readers can still review history. No dashboard operation posts a transaction or sends a document.
+
+1. Select **From** and **Through** in the workspace calendar. Both days are included. Narrow the report by insurer, customer, class or policy. Reset returns to the current month through today. A policy link opens the current record. A later entry with an earlier value date can change a prior report. Compare **Posted** and **Recorded** and check statement sign-off again.
+2. Review **Period activity**. The first issued debit note creates demand once. Applied premiums include allocations, exclude unapplied money and reverse on the correction date. A cancellation removes outstanding demand. An approved cancellation, a funded return and a cleared refund are distinct stages in the return register. Never sum the stages as a single cash flow.
+3. Compare **Balances at** with the client trial balance, insurer statements and aged remittances. Balances include opening entries. The oldest applicable receipt determines the review date of each remaining insurer amount. Reservations, disputes and unresolved corrections can limit transfers. Open the follow-up list for overdue notices, missing policy numbers, cover and risk delivery, and unsuperseded renewals within 90 days. Review unresolved bank matches in **Reconciliation**.
+4. Clear policy filters to include firm-wide office income and service activity. Check the posted service, commission and other income lines against office journals. Resolve pending postings in Accounting. Invoices and net payments explain sales separately. A client receipt, remittance or office transfer creates no additional income. Check missing currency rates before relying on service amounts.
+5. Download the filtered CSVs for review. Amounts are integer NGN kobo. Preserve the period, filters and source references with each extract. The version 1 regulatory mappings are internal drafts. No reviewed form is installed. Do not file them. The scope column distinguishes workspace, assigned and filtered rows. Only a complete register can use a reviewed mapping. It requires a form version, authority, named reviewer, date and an effective interval covering the entire period.
+
+The API accepts staff sessions at `GET /api/v1/brokerage/reports` and `GET /api/v1/brokerage/reports/:register/export.csv`. Supply `from` and `through` as ISO dates. Optional filters are `insurerId`, `policyId`, `customerId` and `insuranceClass`. Use `combined=1` only for the unfiltered dashboard. Download names come from the response's `exports` list. Every download rechecks the current grants and is withheld if the export audit fails.
+
+| View                                                                                       | Required access                                                                           |
+| ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| Premium, return and renewal registers                                                      | Brokerage read with customer read. Non-owners see their assigned customers only.          |
+| Insurer statements, client movements, aged remittances, commission, tax and draft mappings | Also accounting read.                                                                     |
+| Statement matches and reconciliation exceptions                                            | Also brokerage reconcile with full register visibility.                                   |
+| Firm-wide breakdown                                                                        | Complete customer and register visibility, accounting, reports, invoice and payment read. |
+| CSV                                                                                        | The corresponding view and the separate brokerage export grant.                           |
+
 ## Accounting cutover and Perfex imports
 
 Open **Accounting → Chart of Accounts** to initialize and review the numbered starter chart. **View Ledger** on a group includes every descendant account. Financial reports use posted journals. Review the posting queue before closing a period and retry blocked entries after fixing the accounting date or currency configuration.

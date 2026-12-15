@@ -13,7 +13,7 @@ import { MemoryPaymentRepository } from '../src/services/payment-repo.js';
 export async function placementFixture(
   dir: string,
   db?: DbClient,
-  collections: boolean | 'commission' | 'transfers' | 'corrections' | 'policies' | 'delivery' = false,
+  collections: boolean | 'commission' | 'transfers' | 'corrections' | 'policies' | 'delivery' | 'reports' = false,
   providers: Pick<AppDependencies, 'emailTransports' | 'whatsappProvider'> = {},
 ) {
   const config = () => loadEnv({ NODE_ENV: 'test', STORAGE_LOCAL_DIR: dir, ENCRYPTION_KEY: randomUUID(), GOTENBERG_URL: process.env.INS01_GOTENBERG });
@@ -159,7 +159,8 @@ export async function placementFixture(
         ...(collections ? ['verify', 'notify'] : []),
         ...(collections === 'commission' || collections === 'transfers' ? ['recognise', 'reviewRules'] : []),
         ...(collections === 'transfers' ? ['approve', 'settle'] : []),
-        ...(collections === 'corrections'
+        ...(collections === 'reports' ? ['export'] : []),
+        ...(collections === 'corrections' || collections === 'reports'
           ? ['correct', 'recognise', 'approve', 'settle', 'reviewRules', 'reconcile']
           : collections === 'policies'
             ? ['correct']
@@ -173,7 +174,7 @@ export async function placementFixture(
         'read',
         'approve',
         'documents',
-        ...(collections === 'commission' || collections === 'transfers' || collections === 'corrections' ? ['reviewRules'] : []),
+        ...(collections === 'commission' || collections === 'transfers' || collections === 'corrections' || collections === 'reports' ? ['reviewRules'] : []),
       ],
     },
   ];

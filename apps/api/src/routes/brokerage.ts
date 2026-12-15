@@ -1,6 +1,15 @@
+import type { BrokerageReports } from '../services/brokerage-reports.js';
+import { registerCsv } from '../services/brokerage-exports.js';
 import type { InsuranceDelivery } from '../services/brokerage-delivery.js';
 import { z } from 'zod';
-import { closingDateSchema, statementImportSchema, statementCommitSchema, statementReviewSchema } from '@crm-studio/shared';
+import {
+  brokerageReportFilter,
+  brokerageRegisters,
+  closingDateSchema,
+  statementImportSchema,
+  statementCommitSchema,
+  statementReviewSchema,
+} from '@crm-studio/shared';
 import type { ClientStatementService } from '../services/brokerage-statements.js';
 import type { CorrectionService } from '../services/brokerage-corrections.js';
 import type { TransferService } from '../services/brokerage-transfers.js';
@@ -23,6 +32,7 @@ export function brokerageRoutes(
   corrections: CorrectionService,
   statements: ClientStatementService,
   deliveries: InsuranceDelivery,
+  reports: BrokerageReports,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(auth), async (c, next) => {
@@ -34,6 +44,25 @@ export function brokerageRoutes(
     if (err instanceof z.ZodError || err instanceof SyntaxError) return c.json({ error: 'Check the statement, review or date.' }, 400);
     if (err instanceof BrokerageError || err instanceof AccountingError) return c.json({ error: err.message }, err.status);
     return c.json({ error: 'Brokerage operation unavailable. Retry later.' }, 503);
+  });
+  router.get('/reports', async c => {
+    const { workspace, user } = c.get('auth');
+    const filter = brokerageReportFilter.parse(c.req.query());
+    return c.json(await reports.report(workspace.id, user.id, filter));
+  });
+  router.get('/reports/:register/export.csv', async c => {
+    const { workspace, user } = c.get('auth');
+    const filter = brokerageReportFilter.parse(c.req.query());
+    const register = z.enum(brokerageRegisters).parse(c.req.param('register'));
+    const report = await reports.report(workspace.id, user.id, filter, register);
+    const draft = register === 'regulatory' && report.finance?.forms.some(f => f.status === 'Draft') ? 'DRAFT-' : '';
+    const csv = registerCsv(register, report);
+    c.set('auditChange', { action: 'export', resource: 'report', after: { format: 'csv', dataset: 'brokerage' } });
+    return c.body(csv, 200, {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="' + draft + register + '-' + filter.from + '-' + filter.through + '.csv"',
+      'X-Content-Type-Options': 'nosniff',
+    });
   });
   router.get('/delivery', async c => {
     const { workspace, user } = c.get('auth');

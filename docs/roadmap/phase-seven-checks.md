@@ -13,7 +13,7 @@ pnpm --filter @crm-studio/api exec vitest run src/insurance-examples.test.ts src
 bash apps/api/qa/insurance-baseline.sh
 ```
 
-The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair, an INS03 posting and restore pair, an INS04 policy and restore pair, an INS05 collection and restore pair, an INS06 commission and restore pair, an INS07 transfer and restore pair, an INS08 correction and restore pair, an INS09 reconciliation and restore pair and an INS10 delivery and restore pair in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
+The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair, an INS03 posting and restore pair, an INS04 policy and restore pair, an INS05 collection and restore pair, an INS06 commission and restore pair, an INS07 transfer and restore pair, an INS08 correction and restore pair, an INS09 reconciliation and restore pair, an INS10 delivery and restore pair and an INS11 reporting database in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
 
 ### INS01.1 · Synthetic development preview
 
@@ -162,6 +162,17 @@ Started from `a67d586` on 15 December 2026. Migration `0063_first_gwen_stacy` ad
 5. **Chrome.** Staff released a debit note by keyboard and previewed a message addressed to the selected contact. The staff view fit a 360-pixel viewport. The portal showed only that debit note. Download succeeded with private caching disabled and returned 404 after revocation. Starting the renewal removed the 59-day expiry reminder. The previous policy linked back to its draft.
 
 Live activation remains blocked. The tests use synthetic workspaces and fake providers.
+
+## INS11 · Dashboard and review exports
+
+Started from `4d86c22` on 15 December 2026. The [report tests](../../apps/api/src/insurance-reports.test.ts) use the [isolated runner](../../apps/api/qa/insurance-baseline.sh) and [dashboard procedure](../OPERATIONS.md#brokerage-dashboard-and-review-exports). This read path requires no new database migration. The isolated PostgreSQL 16 and Gotenberg 8 run passed all 45 checks.
+
+1. **Mixed business.** Issue and pay a ₦200,000 service invoice for the insured customer. Apply ₦1,000,000 premium and earn ₦50,000 commission. Reserve and transfer ₦50,000. Remit ₦400,000, check the ₦550,000 insurer balance, then remit the remainder. Verify zero client cash and liabilities, sign the two statements and compare the client and office trial balances account by account. Posted income and office cash each reach ₦250,000. Ordinary sales and collections each remain ₦200,000.
+2. **Periods.** Check the next day's opening, a late value date before the original debit note and the invalidated statement. No new demand arises from a document revision. A cancelled policy has no renewal reminder. The posted return reverses the original commission and creates a refund liability without paying it.
+3. **Access.** Verify the nine downloads, draft labels, filter intersections, export denial and a role-bound grant with an out-of-scope policy ID. A reader with customer access can export assigned premiums without receiving any accounting rows. API keys and attempts to schedule a brokerage dataset fail. The enabled customer assistant cites the service invoice and omits the policy. The ordinary customer timeline and search also exclude it.
+4. **Chrome.** Open the dashboard by keyboard. Filtering to Motor and moving the start date past the receipt changed period collections to zero while ₦1,000,000 remained in the client bank. The CSV matched the filters. Policy drill-down reached the debit note and the combined view fit a 360-pixel viewport. The regulatory CSV downloaded with a draft filename.
+
+Reviewed regulatory forms remain outstanding. Live activation remains blocked.
 
 ## Money and posting examples
 

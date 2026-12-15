@@ -1,6 +1,7 @@
 import { renderHtmlToPdf } from '@crm-studio/pdf-templates';
 import { ClientStatementService } from './services/brokerage-statements.js';
 import { InsuranceDelivery } from './services/brokerage-delivery.js';
+import { BrokerageReports } from './services/brokerage-reports.js';
 import { brokerageRoutes } from './routes/brokerage.js';
 import { CorrectionService } from './services/brokerage-corrections.js';
 import { TransferService } from './services/brokerage-transfers.js';
@@ -719,6 +720,7 @@ export function createApp(deps: AppDependencies) {
       new CorrectionService(brokerageStore, deps.env.ENCRYPTION_KEY),
       clientStatements,
       insuranceDelivery,
+      new BrokerageReports(brokerageStore, deps.env.ENCRYPTION_KEY, reportService),
     ),
   );
   app.route('/api/v1/privacy', privacyRoutes(authService, privacyStore, deps.env.ENCRYPTION_KEY));

@@ -1,3 +1,4 @@
+import type { ServiceActivity } from '@crm-studio/shared';
 import { addBalance, agingBucket, emptyAging, reportConverter } from './report-finance.js';
 import { subscriptionMovements } from './subscription-revenue.js';
 import { todayIso } from './billing-helpers.js';
@@ -244,7 +245,23 @@ export class ReportService {
     };
   }
 
-  async getRevenueMrrReport(workspaceId: string, opts?: ReportFilters, ledger?: LedgerCapture): Promise<RevenueMrrReportDto> {
+  async getServiceActivity(workspaceId: string, from: string, to: string): Promise<ServiceActivity> {
+    const rows: ServiceActivity['rows'] = [];
+    const { currency, totals, missingRates } = await this.getRevenueMrrReport(
+      workspaceId,
+      { from, to },
+      {
+        add({ kind, id, label, invoiceId, date }, values) {
+          if (kind !== 'invoice' && kind !== 'payment') return;
+          const amountMinor = kind === 'invoice' ? values.invoiced : values.collected;
+          if (amountMinor !== undefined) rows.push({ kind, id, label, invoiceId, date, amountMinor });
+        },
+      },
+    );
+    return { currency, rows, invoicedMinor: totals.invoicedMinor, collectedMinor: totals.netCollectedMinor, missingRates: missingRates ?? [] };
+  }
+
+  async getRevenueMrrReport(workspaceId: string, opts?: ReportFilters, ledger?: Pick<LedgerCapture, 'add'>): Promise<RevenueMrrReportDto> {
     const range = defaultRange(opts?.from, opts?.to);
     const missingRates = new Set<string>();
     const [{ currency, toBaseMinor, rateMap }, invoices, payments, recurring, taxRates, customers, prices, changes] = await Promise.all([

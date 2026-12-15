@@ -1,3 +1,4 @@
+import { BrokerageDashboard } from './BrokerageDashboard.js';
 import { Delivery, deliveryPath, uncertainDeliveries } from './Delivery.js';
 import type { DeliveryDesk } from '@crm-studio/shared';
 import { ReconciliationDesk } from './ReconciliationDesk.js';
@@ -25,7 +26,19 @@ import { TransferDesk } from './Transfers.js';
 import { CommissionDesk, PolicyEarnings } from './Commission.js';
 import { Collections, collectionLabel } from './Collections.js';
 const path = '/api/v1/brokerage/policies';
-type Page = 'delivery' | 'reconciliation' | 'corrections' | 'edit' | 'transfers' | 'commission' | 'collections' | 'register' | 'insurers' | 'new' | 'policy';
+type Page =
+  | 'dashboard'
+  | 'delivery'
+  | 'reconciliation'
+  | 'corrections'
+  | 'edit'
+  | 'transfers'
+  | 'commission'
+  | 'collections'
+  | 'register'
+  | 'insurers'
+  | 'new'
+  | 'policy';
 type Submit = (input: object, after?: Page) => void;
 export function PolicyDesk({ access }: { access: BrokerageAccess }) {
   const t = useText();
@@ -161,6 +174,11 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
       </header>
       <fieldset className="br-body" disabled={busy}>
         <nav className="br-steps" aria-label={t('Insurance', 'Assurance')}>
+          {!setup && access.permissions.includes('read') && (
+            <button className="btn" aria-current={view === 'dashboard' ? 'page' : undefined} onClick={() => open('dashboard')}>
+              {t('Dashboard', 'Tableau de bord')}
+            </button>
+          )}
           {!setup && (
             <button className="btn" aria-current={view === 'register' || view === 'policy' ? 'page' : undefined} onClick={() => open('register')}>
               {t('Premium register', 'Registre des primes')}
@@ -238,6 +256,9 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
           <p role="alert" className="br-error">
             {error}
           </p>
+        )}
+        {view === 'dashboard' && !setup && access.permissions.includes('read') && (
+          <BrokerageDashboard data={data} onPolicy={id => open('policy', id)} onReview={() => open('reconciliation')} />
         )}
         {view === 'delivery' &&
           deliveryEnabled &&

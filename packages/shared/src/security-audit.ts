@@ -59,7 +59,7 @@ const values = z.object({
     .optional(),
   decision: z.enum(['approve', 'reject']).optional(),
   format: z.enum(['csv', 'html', 'pdf', 'xlsx', 'gzip', 'json']).optional(),
-  dataset: z.enum([...REPORT_TYPES, 'customers', 'leads', 'catalog', 'expenses', 'invoices', 'estimates']).optional(),
+  dataset: z.enum([...REPORT_TYPES, 'brokerage', 'customers', 'leads', 'catalog', 'expenses', 'invoices', 'estimates']).optional(),
   provider: z.enum(['paystack', 'flutterwave', 'offline']).optional(),
   count: z.int().nonnegative().optional(),
   through: z.int().nonnegative().optional(),

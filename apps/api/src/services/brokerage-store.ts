@@ -37,7 +37,7 @@ import { BrokerageError } from './brokerage-error.js';
 import { bankAccount } from './payment-mapping.js';
 
 export type Revision = typeof brokerageRevisions.$inferSelect;
-export type Staff = BrokerageMember & { roleKey: string };
+export type Staff = BrokerageMember & { roleKey: string; accounting: boolean; services: boolean };
 export type Directory = { brandColor: string; members: Staff[]; currency: string; timezone: string; accounts: { id: string; name: string }[] };
 export type ClientEvent = typeof brokerageEvents.$inferSelect;
 export type OutboxRow = typeof brokerageOutbox.$inferSelect;
@@ -134,13 +134,18 @@ export interface BrokerageStore {
 function choices(
   workspace: Pick<typeof workspaces.$inferSelect, 'defaultCurrency' | 'brandColor' | 'timezone' | 'settingsJson'>,
   state: Parameters<typeof bankAccount>[0],
-  staff: (Omit<Staff, 'eligible'> & { permissions: string[] })[],
+  staff: (Omit<Staff, 'eligible' | 'accounting' | 'services'> & { permissions: string[] })[],
 ): Directory {
   // SEC02 restricted roles only have access to the supported CRM operations.
   const { rules } = readRecordPolicy(workspace.settingsJson);
   const members = staff
     .filter(m => m.roleKey === 'owner' || !rules[m.roleId])
-    .map(({ permissions, ...m }) => ({ ...m, eligible: eligibleBrokeragePermissions(m.roleKey, permissions) }));
+    .map(({ permissions, ...m }) => ({
+      ...m,
+      eligible: eligibleBrokeragePermissions(m.roleKey, permissions),
+      accounting: m.roleKey === 'owner' || permissions.includes('accounting:read'),
+      services: m.roleKey === 'owner' || ['reports:read', 'invoices:read', 'payments:read'].every(p => permissions.includes(p)),
+    }));
   const accounts = [...state.accounts.values()]
     .filter(a => state.settings?.currency === 'NGN' && bankAccount(state, a.id))
     .map(a => ({ id: a.id, name: a.number + ' · ' + a.name }));

@@ -273,5 +273,5 @@ export function clientReview(data: Books, through: string, after: string | null,
   }
   snapshot.signed.sort((a, b) => a.id.localeCompare(b.id));
   snapshot.exceptions.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-  return { snapshot, insurers: [...insurers.values()] };
+  return { snapshot, insurers: [...insurers.values()], clientMatches: client.signed };
 }
