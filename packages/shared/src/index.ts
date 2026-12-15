@@ -51,3 +51,4 @@ export * from './localization.js';
 
 export * from './document-assistant.js';
 export * from './production-secret.js';
+export * from './brokerage.js';

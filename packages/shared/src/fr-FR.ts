@@ -108,6 +108,8 @@ export const french: Readonly<Record<string, string>> = {
   'Finance approvals': 'Validations financières',
   Helpdesk: 'Assistance',
   'Knowledge Base': 'Base de connaissances',
+  'Insurance Brokerage': 'Courtage en assurance',
+  'Business Modules': 'Modules métier',
   'Reports & Analytics': 'Rapports et analyses',
   Accounting: 'Comptabilité',
   'CRM & Sales': 'CRM et ventes',

@@ -504,6 +504,7 @@ export interface AuthUserSummary {
 }
 
 export interface AuthWorkspaceSummary {
+  brokerage?: import('./brokerage.js').BrokerageAccess;
   id: string;
   name: string;
   slug: string;

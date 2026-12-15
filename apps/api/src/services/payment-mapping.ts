@@ -3,7 +3,7 @@ import { mappedRole, type PaymentMapping, type PaymentRoutes, type OfflinePaymen
 import type { AccountingState, AccountingEvent } from './accounting-store.js';
 
 export class MappingError extends Error {}
-export function bankAccount(state: AccountingState, id: string) {
+export function bankAccount(state: Pick<AccountingState, 'accounts' | 'settings'>, id: string) {
   const a = state.accounts.get(id);
   return (
     !!a &&

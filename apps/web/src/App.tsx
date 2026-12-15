@@ -40,6 +40,7 @@ import {
   Plus,
   Receipt,
   Search,
+  ShieldCheck,
   Settings,
   ShoppingCart,
   SquareKanban,
@@ -112,6 +113,7 @@ const PublicKbPage = lazy(() => import('./features/helpdesk/PublicKbPage.js').th
 const PaymentsPage = lazy(() => import('./features/payments/PaymentsPage.js').then(m => ({ default: m.PaymentsPage })));
 const PublicReceiptPage = lazy(() => import('./features/payments/PublicReceiptPage.js').then(m => ({ default: m.PublicReceiptPage })));
 const PortalApp = lazy(() => import('./features/portal/PortalApp.js').then(m => ({ default: m.PortalApp })));
+const BrokeragePage = lazy(() => import('./features/brokerage/BrokeragePage.js').then(m => ({ default: m.BrokeragePage })));
 const AccountingPage = lazy(() => import('./features/accounting/AccountingPage.js').then(m => ({ default: m.AccountingPage })));
 const ReportsPage = lazy(() => import('./features/reports/ReportsPage.js').then(m => ({ default: m.ReportsPage })));
 const ProjectDetailPage = lazy(() => import('./features/pm/ProjectViews.js').then(m => ({ default: m.ProjectDetailPage })));
@@ -159,6 +161,7 @@ const ROUTE_TITLES: Record<string, string> = {
   kb: 'Knowledge Base',
   reports: 'Reports & Analytics',
   accounting: 'Accounting',
+  brokerage: 'Insurance Brokerage',
 };
 
 function WorkspaceShell({
@@ -177,6 +180,7 @@ function WorkspaceShell({
   const { t, plural } = useLocale();
   const { session, logout, can } = useAuth();
   useWorkspaceCustomCode('workspace', Boolean(session));
+  const brokerage = session?.workspace.brokerage;
   const showFinanceApprovals =
     can('finance:approve') ||
     can('workspace:manage') ||
@@ -470,6 +474,12 @@ function WorkspaceShell({
                   <span className="trunc" title={t('Knowledge Base')}>
                     {t('Knowledge Base')}
                   </span>
+                </button>
+              )}
+              {brokerage && brokerage.status !== 'off' && brokerage.permissions.length > 0 && (
+                <button type="button" className={'sitem ' + (nav.route === 'brokerage' ? 'on' : '')} onClick={() => go('brokerage')}>
+                  <ShieldCheck size={16} />
+                  <span className="trunc">{t('Insurance Brokerage')}</span>
                 </button>
               )}
               {can('accounting:read') && (
@@ -883,6 +893,7 @@ function WorkspaceShell({
               )}
               {nav.route === 'kb' && <HelpdeskPage data={data} initialTab="kb" onOpenTask={openTask} />}
               {nav.route === 'reports' && <ReportsPage params={nav.params} />}
+              {nav.route === 'brokerage' && <BrokeragePage />}
               {nav.route === 'accounting' && <AccountingPage params={nav.params} go={go} can={can} />}
             </Suspense>
           )}

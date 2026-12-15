@@ -240,6 +240,15 @@ curl -fsS http://localhost:8080/health/ready
 | Emails/Webhooks stuck in `queued`            | `worker` container not running or Redis memory evicted  | Check `docker compose logs worker`; verify Redis has `--maxmemory-policy noeviction`                |
 | Google OAuth callback error                  | Redirect URI mismatch                                   | Copy exact callback URL from **Settings → Google, Turnstile & Clients** into Google Cloud Console   |
 
+## Insurance brokerage setup
+
+Back up the workspace and preserve `ENCRYPTION_KEY`. Apply migration `0055_cuddly_tyger_tiger` before starting the matching API, web and worker builds. Existing workspaces and archives without brokerage history start with the module off. Ordinary onboarding, accounting and billing need no changes.
+
+1. An owner opens **Settings → Business Modules → Insurance Brokerage** at `/settings/modules`. Choose **Start setup** and use test data. Enter only bank names and the last four digits. Select an existing eligible NGN Office Bank if available. Setup creates no accounts. Live activation remains blocked pending [bank separation and rule approvals](roadmap/phase-seven-checks.md#rules-to-confirm-before-live-use).
+2. Grant individual staff access under **Staff**. Editing setup, downloading a synthetic preview and reading history are separate rights. Choose distinct requesters and reviewers. Review grants after any staff or role change. Restricted CRM roles remain outside setup. Save to apply a revocation. If a draft conflicts, reload the current revision and review other changes before saving again.
+3. To stop setup, choose **Cancel setup**. This clears the current draft and grants, retains history and leaves no scheduled work to drain. Before reverting code, preserve the table and a verified backup. Older builds cannot display or back up this history.
+4. Include secrets in portable backups to retain drafts and grants. Use the original key or export with a Migration Passphrase for a new key. A secrets-excluded archive keeps revision metadata only. After restoring, check history, role assignments and account mappings before continuing. If the key is unavailable, recover it before editing setup. Ordinary sign-in stays available.
+
 ## Accounting cutover and Perfex imports
 
 Open **Accounting → Chart of Accounts** to initialize and review the numbered starter chart. **View Ledger** on a group includes every descendant account. Financial reports use posted journals. Review the posting queue before closing a period and retry blocked entries after fixing the accounting date or currency configuration.

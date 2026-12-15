@@ -17,6 +17,7 @@ for attempt in {1..60}; do
   sleep 0.5
 done
 for name in ngn usd sale; do docker exec "$pg" createdb -U postgres "ins01_$name"; done
+for name in setup restore; do docker exec "$pg" createdb -U postgres "ins02_$name"; done
 export INS01_POSTGRES="postgres://postgres:$password@$(docker port "$pg" 5432/tcp)"
 export INS01_GOTENBERG="http://$(docker port "$pdf" 3000/tcp)"
-pnpm exec vitest run src/insurance-baseline.test.ts src/insurance-examples.test.ts
+pnpm exec vitest run src/insurance-baseline.test.ts src/insurance-examples.test.ts src/insurance-setup.test.ts

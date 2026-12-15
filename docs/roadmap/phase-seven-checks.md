@@ -13,7 +13,7 @@ pnpm --filter @crm-studio/api exec vitest run src/insurance-examples.test.ts src
 bash apps/api/qa/insurance-baseline.sh
 ```
 
-The [runner](../../apps/api/qa/insurance-baseline.sh) creates three databases in a disposable container and binds both services to loopback. It stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
+The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases plus an INS02 upgrade and restore pair in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
 
 ### INS01.1 · Synthetic development preview
 
@@ -58,6 +58,19 @@ Issuing and collecting the premium through ordinary invoicing after the paid ser
 All 21 focused checks passed with the disposable runner. The default Vitest run covers 15 accounting examples and three memory cases. The runner adds the same three application cases on PostgreSQL with real PDF rendering. An early run tried to recreate the existing VAT code and PostgreSQL rejected the duplicate. Both stores now use the seeded rate. The balance check also caught a premature zero office balance after insurer recovery. The corrected fixture carries the commission until the office returns it.
 
 Rollback consists of reverting the test and documentation changes. No schema, runtime, queue, provider or archive format changes are required. Live brokerage posting, professional approval and production restore remain outside this check.
+
+## INS02 · Workspace setup and access
+
+Started from `3b53b6e` on 15 December 2026. Previously the authenticated workspace, router, stores and archive had no brokerage setup. Reproduce the [setup checks](../../apps/api/src/insurance-setup.test.ts) with `pnpm --filter @crm-studio/api exec vitest run src/insurance-setup.test.ts` for memory and permission tests. The disposable runner above passed all **25 checks**, including the 21 INS01 regressions.
+
+1. **Discovery and lifecycle.** The owner starts at **Settings → Business Modules**. An absent configuration, a cancelled setup and a restored pre-module archive all showed Off. Starting setup revealed the staff route `/brokerage`. Cancellation removed the current draft and grants. Restarting produced a blank draft and preserved the revision trail. The service rejected activation. The permission tests exercised all five states, including stopping new placements and renewals during wind-down and limiting archived access to authorised reads, exports and audit.
+2. **Guided setup.** A synthetic owner entered the licence, separate bank details, tax and commission assumptions, document prefixes and staff rights. The review showed missing bank mapping and independent review. At 5% inclusive of the example VAT rate, the sample showed ₦46,511.63 income and ₦950,000 due to the insurer. Setup left the chart, journals, invoices, credits, payments and accounting events empty. After ordinary accounting initialised the chart, selecting its eligible Office Bank left the chart unchanged.
+3. **Access and storage.** Active membership, role identity and underlying permissions constrain each grant. A delegated manager edited the draft but could neither grant access nor cancel. A preview and history reader saw no draft, bank list or grant details. Role change during rendering prevented PDF delivery, and revoked staff lost access using the same session. The test renderer captures synthetic HTML. No job is scheduled or document issued. A requester cannot approve their own transfer. The [service](../../apps/api/src/services/brokerage.ts) rejects stale revisions, conflicting retries, another workspace’s user and bank, API keys, portal sessions and direct unauthorised requests. Simultaneous identical starts stored one revision.
+4. **Upgrade and recovery.** PostgreSQL 16 applied migration 0055 to an existing 0054 workspace and safely repeated the migration command. Brokerage stayed off. Memory and PostgreSQL both recovered encrypted setup and role-bound access on a fresh installation using a migration passphrase and a new key. Gotenberg rendered a preview after PostgreSQL recovery. Extracted PDF text included the synthetic label and excluded the licence number. Secrets-excluded exports omitted the snapshots. With the wrong key, staff retained ordinary CRM access and setup returned 503. Follow the [operations guide](../OPERATIONS.md#insurance-brokerage-setup) for cancellation, key recovery and rollback.
+
+Chrome checked English light mode at 1350×870 and French dark mode at 360×800. The off-state direct URL returned an unavailable message. Keyboard activation opened setup. A draft survived reload, the 7.5% example left ₦925,000 due and activation was disabled. All six steps fit both mobile routes without horizontal scrolling. A second edit caused a stale-save warning and reload recovered the newer name. Confirming cancellation returned to Off with history available.
+
+INS03 owns account creation, separate bank verification and posting boundaries. INS04 owns insurer terms and policy records. Professional decisions from INS01 remain open. Live activation, final archival with obligations, provider delivery and production recovery remain outside this setup check.
 
 ## Money and posting examples
 

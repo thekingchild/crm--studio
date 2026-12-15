@@ -11,3 +11,4 @@ export * from './pm.js';
 export * from './finance-approvals.js';
 export * from './communications.js';
 export * from './security-audit.js';
+export * from './brokerage.js';

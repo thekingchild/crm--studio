@@ -1,3 +1,7 @@
+import { renderHtmlToPdf } from '@crm-studio/pdf-templates';
+import { brokerageRoutes } from './routes/brokerage.js';
+import { BrokerageService } from './services/brokerage.js';
+import { DrizzleBrokerageStore, MemoryBrokerageStore } from './services/brokerage-store.js';
 import { collectionsAssistantRoutes } from './routes/collections-assistant.js';
 import { documentAssistantRoutes } from './routes/document-assistant.js';
 import { communicationAssistantRoutes } from './routes/communication-assistant.js';
@@ -457,6 +461,13 @@ export function createApp(deps: AppDependencies) {
     };
   }
   const accountingStore = deps.db ? new DrizzleAccountingStore(deps.db) : new MemoryAccountingStore(paymentRepo);
+  const memoryBrokerage = deps.db ? undefined : new MemoryBrokerageStore(authStore, accountingStore);
+  const brokerage = new BrokerageService(
+    deps.db ? new DrizzleBrokerageStore(deps.db) : memoryBrokerage!,
+    deps.env.ENCRYPTION_KEY,
+    deps.pdfRenderer ?? (opts => renderHtmlToPdf({ ...opts, gotenbergUrl: deps.env.GOTENBERG_URL })),
+  );
+  authService.brokerageSummary = user => brokerage.summary(user);
   const paymentService =
     deps.paymentService ??
     new PaymentService(
@@ -586,6 +597,7 @@ export function createApp(deps: AppDependencies) {
       deps.env.ENCRYPTION_KEY,
       webhookDispatcher,
       createBackupStorage(deps.env, storageService),
+      memoryBrokerage,
     );
   const logRetentionService: LogRetentionService = deps.db ? new DrizzleLogRetentionService(deps.db) : new MemoryLogRetentionService(platformStore);
   const securityService =
@@ -677,6 +689,7 @@ export function createApp(deps: AppDependencies) {
         engagementStore instanceof MemoryEngagementStore
       ? new MemoryPrivacyStore(authStore, crmStore, billingStore, campaignStore, engagementStore, securityService)
       : undefined;
+  app.route('/api/v1/brokerage', brokerageRoutes(authService, brokerage));
   app.route('/api/v1/privacy', privacyRoutes(authService, privacyStore, deps.env.ENCRYPTION_KEY));
   const credentialStore = new CredentialStore(authStore, { notificationStore, campaignStore, helpdeskStore, platformStore, paymentRepo }, deps.db);
   app.route('/api/v1/credential-rotations', credentialRoutes(authService, new CredentialRotation(credentialStore, deps.env.ENCRYPTION_KEY)));

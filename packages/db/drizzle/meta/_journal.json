@@ -386,6 +386,13 @@
       "when": 1797183545534,
       "tag": "0054_messy_prowler",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797345106716,
+      "tag": "0055_cuddly_tyger_tiger",
+      "breakpoints": true
     }
   ]
 }

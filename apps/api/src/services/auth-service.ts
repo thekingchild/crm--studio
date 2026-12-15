@@ -8,6 +8,7 @@ import {
   type AuthSessionPayload,
   type AuthUserSummary,
   type AuthWorkspaceSummary,
+  type BrokerageAccess,
   type Permission,
   type RoleDto,
   type UserPreferencesDto,
@@ -111,6 +112,23 @@ export class AuthService {
     private readonly encryptionKey: string,
     private readonly appName = 'CRM Studio',
   ) {}
+
+  brokerageSummary?: (user: AuthUserSummary) => Promise<BrokerageAccess>;
+
+  async withModules(session: AuthSessionPayload): Promise<AuthSessionPayload> {
+    if (!this.brokerageSummary || session.user.role.key === 'api_key' || session.signIn?.enrollmentRequired) return session;
+    try {
+      const brokerage = await this.brokerageSummary(session.user);
+      if (brokerage.permissions.length && session.user.role.key !== 'owner') {
+        const ws = await this.store.getWorkspaceById(session.workspace.id);
+        if (!ws || readRecordPolicy(ws.settingsJson).rules[session.user.role.id]) return session;
+      }
+      return { ...session, workspace: { ...session.workspace, brokerage } };
+    } catch {
+      // A missing migration or unavailable encryption key must not lock staff out of ordinary CRM.
+      return session;
+    }
+  }
 
   setApiKeyResolver(resolver: ApiKeyResolverFn): void {
     this.apiKeyResolver = resolver;
@@ -259,10 +277,10 @@ export class AuthService {
     return {
       sessionToken,
       expiresAt,
-      session: {
+      session: await this.withModules({
         user: toUserSummary(user, ownerRole),
         workspace: toWorkspaceSummary(ws),
-      },
+      }),
     };
   }
 
@@ -294,11 +312,11 @@ export class AuthService {
     return {
       sessionToken,
       expiresAt,
-      session: {
+      session: await this.withModules({
         signIn: enrollment(policy, role.id, user.totpEnabled),
         user: toUserSummary({ ...user, status: 'active' }, role),
         workspace: toWorkspaceSummary(ws),
-      },
+      }),
     };
   }
 
@@ -909,11 +927,11 @@ export class AuthService {
       sessionToken,
       expiresAt,
       created,
-      session: {
+      session: await this.withModules({
         signIn: enrollment(policy, role.id, user.totpEnabled),
         user: toUserSummary({ ...user, status: 'active' }, role),
         workspace: toWorkspaceSummary(ws),
-      },
+      }),
     };
   }
 

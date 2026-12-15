@@ -114,14 +114,14 @@ export function createAuthRoutes(
     }
   });
 
-  router.get('/me', requireAuth, c => {
+  router.get('/me', requireAuth, async c => {
     c.header('Cache-Control', 'no-store');
-    return c.json(c.get('auth'));
+    return c.json(await authService.withModules(c.get('auth')));
   });
 
   router.get('/profile', requireAuth, requireStaffSession, async c => {
     try {
-      const auth = c.get('auth');
+      const auth = await authService.withModules(c.get('auth'));
       const token = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'));
       const sessions = await authService.listSessions(auth.user.id, token);
       return c.json({
@@ -139,7 +139,7 @@ export function createAuthRoutes(
       const { user } = c.get('auth');
       const body = updateMyProfileSchema.parse(await c.req.json());
       const session = await authService.updateMyProfile(user.id, body);
-      return c.json({ ...session, signIn: c.get('auth').signIn });
+      return c.json(await authService.withModules({ ...session, signIn: c.get('auth').signIn }));
     } catch (err) {
       return handleRouteError(c, err);
     }

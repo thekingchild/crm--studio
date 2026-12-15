@@ -58,9 +58,11 @@ import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
 import type { ActiveModal } from './Modals.js';
 import { ListView, TableView } from './ProjectViews.js';
+import { useLocale } from '../../components/Localization.js';
 import { TaskFilters, filterTasks, type TaskFiltersValue } from './TaskFilters.js';
 import { BOOTSTRAP_KEY, useInboxNotifications, usePmMutations } from './useWorkspace.js';
 
+const BrokeragePage = lazy(() => import('../brokerage/BrokeragePage.js').then(m => ({ default: m.BrokeragePage })));
 const BillingSettingsSection = lazy(() => import('../billing/BillingSettingsSection.js').then(m => ({ default: m.BillingSettingsSection })));
 const NotificationSettingsSection = lazy(() =>
   import('../notifications/NotificationSettingsSection.js').then(m => ({ default: m.NotificationSettingsSection })),
@@ -946,6 +948,7 @@ export function ArchivePage({ data }: { data: WorkspaceBootstrapPayload }) {
 }
 
 export type SettingsSectionKey =
+  | 'modules'
   | 'workspace'
   | 'appearance'
   | 'security'
@@ -968,6 +971,7 @@ export type SettingsSectionKey =
   | 'migration';
 
 const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionKey>([
+  'modules',
   'workspace',
   'appearance',
   'security',
@@ -1008,6 +1012,7 @@ export function SettingsPage({
   onChangeAccent: (a: AccentKey) => void;
 }) {
   const { session, can, refresh } = useAuth();
+  const { t } = useLocale();
   const { toast } = useToast();
   const mut = usePmMutations();
   const canReviewPrivacy =
@@ -1137,6 +1142,14 @@ export function SettingsPage({
   const sections = (
     [
       ['General', 'workspace', 'Workspace', '', Building2, true],
+      [
+        'General',
+        'modules',
+        t('Business Modules'),
+        'insurance brokerage courtage assurance',
+        ShieldCheck,
+        session?.user.role.key === 'owner' || session?.workspace.brokerage?.permissions.includes('manage'),
+      ],
       ['General', 'appearance', 'Appearance', '', Palette, true],
       ['Security & Access', 'security', '2FA & Sessions', 'authentication password devices', Shield, true],
       ['Security & Access', 'access', 'Google, Turnstile & Clients', 'portal login registration', Globe, true],
@@ -1472,6 +1485,7 @@ export function SettingsPage({
             {sec === 'roles' && session?.user.role.key === 'owner' && <RecordAccessPanel />}
             {sec === 'roles' && <RolesSettingsSection />}
 
+            {sec === 'modules' && <BrokeragePage settings />}
             {sec === 'billing' && <BillingSettingsSection />}
 
             {sec === 'integrations' && <PaymentSettingsSection />}

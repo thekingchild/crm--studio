@@ -1,3 +1,6 @@
+import type { MemoryBrokerageStore } from './brokerage-store.js';
+import { brokerageDraftSchema, brokerageStates } from '@crm-studio/shared';
+import { readSnapshot } from './brokerage.js';
 import { brandImageType, uploadedBrandImage } from './site-branding.js';
 import { z } from 'zod';
 import { readPrivacy, erasedIds, redactSubject, restorePrivacy } from './privacy-redaction.js';
@@ -6,6 +9,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import {
   activityLogs,
   accountingAccounts,
+  brokerageRevisions,
   accountingPeriodDecisions,
   accountingBudgets,
   accountingAssetEvents,
@@ -195,6 +199,7 @@ const MAX_SINGLE_FILE_BYTES = MAX_PORTABLE_BACKUP_FILE_MIB * 1024 * 1024;
 
 // Encrypted fields mapped by table name
 const ENCRYPTED_COLUMNS: Record<string, string[]> = {
+  brokerage_revisions: ['snapshotEnc'],
   users: ['totpSecretEnc'],
   customer_vault_items: ['secretEnc'],
   payment_gateway_configs: ['secretKeyEnc', 'webhookSecretEnc', 'encryptionKeyEnc'],
@@ -250,6 +255,7 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'expense_approval_policies', table: expenseApprovalPolicies, scope: 'workspace_id' },
   { name: 'expense_categories', table: expenseCategories, scope: 'workspace_id' },
   { name: 'accounting_settings', table: accountingSettings, scope: 'workspace_id' },
+  { name: 'brokerage_revisions', table: brokerageRevisions, scope: 'workspace_id' },
   { name: 'accounting_period_decisions', table: accountingPeriodDecisions, scope: 'workspace_id' },
   { name: 'accounting_asset_events', table: accountingAssetEvents, scope: 'workspace_id' },
   { name: 'accounting_budgets', table: accountingBudgets, scope: 'workspace_id' },
@@ -366,6 +372,19 @@ export function computeNextBackupRunAt(
 }
 
 const ISO_DATE_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+const brokerageRevisionSchema = z.strictObject({
+  workspaceId: z.uuid(),
+  revision: z.int().positive(),
+  status: z.enum(brokerageStates),
+  action: z.enum(['start', 'cancel', 'save', 'activate', 'suspend', 'archive', 'reopen']),
+  actorId: z.uuid(),
+  requestId: z.uuid(),
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  fields: z.array(z.union([brokerageDraftSchema.keyof(), z.literal('grants')])),
+  snapshotEnc: z.string().min(1).nullable(),
+  createdAt: z.date(),
+});
 
 function reviveDatesForDrizzleRow(row: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -616,6 +635,7 @@ export class BackupService {
     private readonly encryptionKey: string,
     private readonly webhookDispatcher?: WebhookDispatcher,
     private readonly backupStorage?: BackupStorage,
+    private readonly memoryBrokerage?: MemoryBrokerageStore,
   ) {
     this.s3 = new BackupS3(authStore, encryptionKey, backupStorage);
   }
@@ -1063,6 +1083,18 @@ export class BackupService {
           }
           return row;
         });
+        const revisions = await this.memoryBrokerage?.read(workspaceId, Number.MAX_SAFE_INTEGER);
+        if (revisions?.length) {
+          tablesData.brokerage_revisions = revisions.map(row => {
+            const snapshotEnc = !includeSecrets
+              ? null
+              : row.snapshotEnc && passphrase
+                ? PORTABLE_PREFIX + encryptSecret(decryptSecret(row.snapshotEnc, this.encryptionKey), passphrase)
+                : row.snapshotEnc;
+            return serializeRow({ ...row, snapshotEnc });
+          });
+          tableCounts.brokerage_revisions = revisions.length;
+        }
         tableCounts.workspaces = tablesData.workspaces.length;
         tableCounts.roles = tablesData.roles.length;
         tableCounts.users = tablesData.users.length;
@@ -1435,6 +1467,12 @@ export class BackupService {
       return row;
     };
 
+    // Validate protected configuration before replacing any workspace data.
+    const revisions = (archive.tables.brokerage_revisions ?? []).map(raw => {
+      const row = brokerageRevisionSchema.parse(reviveDatesForDrizzleRow(reencryptRow('brokerage_revisions', raw)));
+      const snapshot = readSnapshot(row, this.encryptionKey);
+      return { row, snapshot };
+    });
     const staged: string[] = [];
     let restoreCommitMayHaveSucceeded = false;
     let filesRestored = 0;
@@ -1536,7 +1574,8 @@ export class BackupService {
               restoredCounts[descTable.name] = 0;
               continue;
             }
-            const rowsToInsert = rawRows.map(r => {
+            const rowsToInsert = rawRows.map((r, index) => {
+              if (descTable.name === 'brokerage_revisions') return revisions[index]!.row;
               const row = reviveDatesForDrizzleRow(reencryptRow(descTable.name, r));
               if (descTable.name === 'workspaces') {
                 const settings = restoreBackupS3(row.settingsJson as Record<string, unknown>, destinationSettings);
@@ -1635,6 +1674,7 @@ export class BackupService {
           }
           restoredCounts.roles = (archive.tables.roles ?? []).length;
 
+          const userIds = new Map<string, string>();
           let usersRestored = 0;
           for (const rawUser of archive.tables.users ?? []) {
             const u = reencryptRow('users', rawUser);
@@ -1644,6 +1684,7 @@ export class BackupService {
             if (!mappedRoleId) continue;
             const existingUser = await this.authStore.getUserByEmail(email);
             if (existingUser) {
+              userIds.set(String(u.id), existingUser.id);
               await this.authStore.updateUser(existingUser.id, {
                 name: String(u.name ?? existingUser.name),
                 title: String(u.title ?? ''),
@@ -1653,7 +1694,7 @@ export class BackupService {
                 totpEnabled: Boolean(u.totpEnabled),
               });
             } else {
-              await this.authStore.createUser({
+              const created = await this.authStore.createUser({
                 workspaceId: targetWs.id,
                 roleId: mappedRoleId,
                 email,
@@ -1664,10 +1705,21 @@ export class BackupService {
                 timezone: String(u.timezone ?? 'UTC'),
                 status: String(u.status ?? 'active'),
               });
+              userIds.set(String(u.id), created.id);
             }
             usersRestored += 1;
           }
           restoredCounts.users = usersRestored;
+          // Memory restore allocates new staff/role IDs. Never match by display name.
+          this.memoryBrokerage?.restore(
+            targetWs.id,
+            revisions.map(({ row, snapshot }) => {
+              const grants = snapshot.grants.map(g => ({ ...g, userId: userIds.get(g.userId) ?? g.userId, roleId: roleIdMap.get(g.roleId) ?? g.roleId }));
+              const snapshotEnc = row.snapshotEnc ? encryptSecret(JSON.stringify({ ...snapshot, grants }), this.encryptionKey) : null;
+              return { ...row, workspaceId: resultWorkspaceId, actorId: userIds.get(row.actorId) ?? row.actorId, snapshotEnc };
+            }),
+          );
+          if (revisions.length) restoredCounts.brokerage_revisions = revisions.length;
         });
       }
     } catch (error) {
