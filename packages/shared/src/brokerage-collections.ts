@@ -87,6 +87,7 @@ export interface CollectionView {
   lateVerification: boolean;
   missed: boolean;
   remittanceAlert: boolean;
+  insurerSettled: boolean;
   deadlines: ReturnType<typeof collectionDeadlines>;
   state: 'pending' | 'unmatched' | 'reviewOnly' | 'prepared' | NoticeEntry['action'];
   log: NoticeEntry[];

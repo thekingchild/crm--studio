@@ -49,8 +49,10 @@ export function bankEvidence(ws: string, reference: string) {
   return sha256Hex(JSON.stringify([ws, 'bank', reference.normalize('NFKC').toUpperCase().replace(/\s+/g, '')]));
 }
 
-export function clientLines(kind: ClientEvent['kind'], amountMinor: number, allocation?: number | null): ClientLine[] {
+export function clientLines(kind: ClientEvent['kind'], amountMinor: number, allocation?: number | null, disputedMinor = 0): ClientLine[] {
   const lines: ClientLine[] = [];
+  if (!Number.isSafeInteger(disputedMinor) || disputedMinor < 0 || disputedMinor > amountMinor || (disputedMinor && kind !== 'remittance'))
+    conflict('Invalid disputed balance.');
   if (kind === 'receipt' || kind === 'unmatched' || kind === 'allocation') {
     const applied = allocation ?? amountMinor;
     if (!Number.isSafeInteger(applied) || applied < 0 || applied > amountMinor || (kind === 'unmatched' && applied !== 0))
@@ -60,7 +62,9 @@ export function clientLines(kind: ClientEvent['kind'], amountMinor: number, allo
     if (applied < amountMinor) lines.push({ account: 'unapplied', debitMinor: 0, creditMinor: amountMinor - applied });
   } else {
     const [debit, credit] = accounts[kind];
-    lines.push({ account: debit, debitMinor: amountMinor, creditMinor: 0 }, { account: credit, debitMinor: 0, creditMinor: amountMinor });
+    if (amountMinor > disputedMinor) lines.push({ account: debit, debitMinor: amountMinor - disputedMinor, creditMinor: 0 });
+    if (disputedMinor) lines.push({ account: 'dueToOffice', debitMinor: disputedMinor, creditMinor: 0 });
+    lines.push({ account: credit, debitMinor: 0, creditMinor: amountMinor });
   }
   const total = journalTotals(lines);
   if (total.debitMinor <= 0 || total.debitMinor !== total.creditMinor) conflict('Client entries must balance.');
@@ -175,6 +179,7 @@ export class BrokeragePostingService {
       }
       if (
         tx.prior ||
+        tx.transfers.some(r => r.requestId === requestId) ||
         tx.commissions.some(r => r.requestId === requestId) ||
         tx.collections.some(r => r.requestId === requestId || r.bankHash === evidenceHash) ||
         tx.records.some(r => r.requestId === requestId) ||
@@ -190,6 +195,7 @@ export class BrokeragePostingService {
       // Real deposits must use the reviewed commission path. A dispute
       // restricts office transfers only, never remittance to the insurer.
       if (kind === 'commission' && events.some(e => e.allocatedMinor != null)) conflict('Preview the reviewed commission for this placement.');
+      if ((kind === 'transfer' || kind === 'remittance') && events.some(e => e.allocatedMinor != null)) conflict('Use the reviewed transfer workflow.');
       if (kind === 'transfer') {
         const decision = tx.commissions
           .filter(r => r.policyId === policyId && (r.action === 'hold' || r.action === 'release'))
@@ -234,6 +240,7 @@ export class BrokeragePostingService {
         journalId: null,
         originId: null,
         allocatedMinor: null,
+        settlement: null,
         commission: null,
         document: document ?? null,
       };

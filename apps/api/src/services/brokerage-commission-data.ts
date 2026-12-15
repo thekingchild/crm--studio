@@ -13,6 +13,7 @@ import {
 } from '@crm-studio/shared';
 import type { BookTransaction, CommissionRecord } from './brokerage-store.js';
 import { decryptSecret } from '../lib/crypto.js';
+import { reservations } from './brokerage-transfer-data.js';
 import { policyBalances } from './brokerage-posting.js';
 
 export const commissionSnapshot = z.discriminatedUnion('action', [
@@ -81,6 +82,7 @@ export function commissionRegister(
     const rows = tx.commissions.filter(r => r.policyId === p.id).sort((a, b) => a.revision - b.revision);
     const events = tx.events.filter(e => e.policyId === p.id);
     const balances = policyBalances(events);
+    const reserved = reservations(tx.transfers, p.id, now);
     const history: PolicyCommission['history'] = [],
       entries: PolicyCommission['entries'] = [];
     for (const row of rows) {
@@ -127,9 +129,9 @@ export function commissionRegister(
       earnedMinor: balances.earned,
       // Transfer reservations belong to the approval workflow. Recognition
       // alone neither reserves a payment nor increases Office Bank cash.
-      reservedMinor: 0,
+      reservedMinor: reserved.office - reserved.disputed,
       transferredMinor: events.filter(e => e.kind === 'transfer').reduce((n, e) => planningSum(n, e.amountMinor), 0),
-      availableMinor: held ? 0 : balances.dueToOffice,
+      availableMinor: held ? 0 : balances.dueToOffice - reserved.office,
     });
   }
   register.schedule = [...schedule.values()].sort((a, b) => b.period.localeCompare(a.period) || b.ruleVersion - a.ruleVersion);

@@ -17,10 +17,11 @@ import { useAuth } from '../auth/AuthContext.js';
 import { useToast } from '../../components/ui.js';
 
 import { Field, fields, useText } from './PolicyFields.js';
+import { TransferDesk } from './Transfers.js';
 import { CommissionDesk, PolicyEarnings } from './Commission.js';
 import { Collections, collectionLabel } from './Collections.js';
 const path = '/api/v1/brokerage/policies';
-type Page = 'commission' | 'collections' | 'register' | 'insurers' | 'new' | 'policy';
+type Page = 'transfers' | 'commission' | 'collections' | 'register' | 'insurers' | 'new' | 'policy';
 type Submit = (input: object, after?: Page) => void;
 export function PolicyDesk({ access }: { access: BrokerageAccess }) {
   const t = useText();
@@ -157,6 +158,16 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
               )}
             </button>
           )}
+          {data.transfers && (
+            <button className="btn" aria-current={view === 'transfers' ? 'page' : undefined} onClick={() => open('transfers')}>
+              {t('Transfers', 'Virements')}
+              {data.transfers.requests.some(r => r.canDecide || r.status === 'uncertain') && (
+                <span className="br-urgent" aria-hidden>
+                  !
+                </span>
+              )}
+            </button>
+          )}
           <button className="btn" aria-current={view === 'insurers' ? 'page' : undefined} onClick={() => open('insurers')}>
             {t('Insurers', 'Assureurs')}
           </button>
@@ -172,6 +183,7 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
             {error}
           </p>
         )}
+        {view === 'transfers' && data.transfers && <TransferDesk data={data} reg={data.transfers} reload={query.refetch} selected={selected} />}
         {view === 'commission' && data.commission && (
           <CommissionDesk reg={data.commission} data={data} reload={query.refetch} openPolicy={id => open('policy', id)} />
         )}
@@ -230,6 +242,11 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
               <ArrowLeft size={14} />
               {t('All placements', 'Tous les placements')}
             </button>
+            {data.transfers?.canRequest && data.transfers.balances.some(b => b.policyId === current.id) && (
+              <button className="btn btn-secondary" onClick={() => open('transfers', current.id)}>
+                {t('View transfers', 'Voir les virements')}
+              </button>
+            )}
             <PolicyDetails
               collect={collect}
               reload={query.refetch}
@@ -293,6 +310,40 @@ function Insurers({ data, submit, selected, select }: { data: PolicyRegister; su
               ))}
             </select>
           </label>
+          {data.canManage && (
+            <details key={'beneficiary' + insurer.id + insurer.revision}>
+              <summary>{t('Set or change bank beneficiary', 'Définir ou modifier le bénéficiaire bancaire')}</summary>
+              <p className="muted">
+                {t(
+                  'Verify the account independently. A change invalidates existing remittance approvals.',
+                  'Vérifiez le compte indépendamment. Toute modification invalide les autorisations de règlement en cours.',
+                )}
+              </p>
+              <form
+                onSubmit={e => {
+                  const v = fields(e);
+                  submit(
+                    {
+                      action: 'beneficiary',
+                      revision: insurer.revision,
+                      insurerId: insurer.id,
+                      beneficiary: { bank: v('bank'), accountName: v('accountName'), accountNumber: v('accountNumber') },
+                      reason: v('reason'),
+                    },
+                    'insurers',
+                  );
+                }}
+              >
+                <div className="br-grid">
+                  <Field name="bank" label={t('Bank', 'Banque')} />
+                  <Field name="accountName" label={t('Beneficiary', 'Bénéficiaire')} />
+                  <Field name="accountNumber" label={t('Account number · 10 digits', 'Numéro de compte · 10 chiffres')} />
+                  <Field name="reason" label={t('Reason and verification', 'Motif et vérification')} />
+                </div>
+                <button className="btn btn-primary">{t('Save beneficiary', 'Enregistrer le bénéficiaire')}</button>
+              </form>
+            </details>
+          )}
           {!!insurer.recipients.length && <h3>{t('Authorised recipients', 'Destinataires autorisés')}</h3>}
           {insurer.recipients.map(r => (
             <div className="br-actions" key={r.id}>
@@ -563,7 +614,13 @@ function PolicyDetails({
   const latest = p.notes.at(-1);
   const base = { revision: p.revision, policyId: p.id };
   const when = (iso: string) => new Date(iso).toLocaleString(locale);
+  const balance = data.transfers?.balances.find(b => b.policyId === p.id);
   const pending = t('Pending', 'En attente');
+  const settlement = data.collections.some(r => r.policyId === p.id && r.insurerSettled)
+    ? t('Allocated premium settled', 'Prime affectée réglée')
+    : balance?.reservedInsurerMinor
+      ? t('Reserved', 'Réservé')
+      : t('Pending', 'En attente');
   const totals = collectionTotals(data.collections, p.id);
   const commission = data.commission?.policies.find(s => s.policyId === p.id);
   const states = [
@@ -588,7 +645,7 @@ function PolicyDetails({
       t('Notification', 'Notification'),
       totals.outstanding ? totals.outstanding + ' ' + t('pending', 'en attente') : totals.notices ? t('Delivered', 'Remise') : t('Not sent', 'Non envoyée'),
     ],
-    [t('Settlement', 'Règlement'), pending],
+    [t('Settlement', 'Règlement'), settlement],
     [t('Renewal', 'Renouvellement'), t('Not started', 'À préparer') + ' · ' + date(p.expiry)],
   ];
   function log(e: FormEvent<HTMLFormElement>, risk: boolean) {

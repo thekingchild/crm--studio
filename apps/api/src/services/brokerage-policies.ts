@@ -16,6 +16,7 @@ import {
 } from '@crm-studio/shared';
 import { decryptSecret, encryptSecret, sha256Hex } from '../lib/crypto.js';
 import { brokerageAccess, BrokerageError, currentGrants, readSnapshot } from './brokerage.js';
+import { balanceFor, transferRegister } from './brokerage-transfer-data.js';
 import { commissionRegister } from './brokerage-commission-data.js';
 import { collectionViews } from './brokerage-collection-data.js';
 import { checkBooks } from './brokerage-books.js';
@@ -30,7 +31,12 @@ function conflict(message = 'Record changed. Refresh before continuing.'): never
   throw new BrokerageError(409, message);
 }
 const recordSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('insurer'), insurer: insurerSchema, beneficiary: clientInstructionsSchema.extend({ bank: z.string() }).optional() }),
+  z.strictObject({
+    kind: z.literal('insurer'),
+    insurer: insurerSchema,
+    beneficiaryReason: z.string().optional(),
+    beneficiary: clientInstructionsSchema.extend({ bank: z.string() }).optional(),
+  }),
   z.strictObject({ kind: z.literal('policy'), policy: insurancePolicySchema, debit: debitDetailsSchema.optional() }),
 ]);
 type RecordData = z.infer<typeof recordSchema>;
@@ -88,19 +94,27 @@ export function policyContext(tx: BookTransaction, actorId: string, key: string)
   // The stores return descending revisions. Keep the individual historical rows
   // for idempotent results and downloads, never as additional unpaid premiums.
   for (const row of tx.records) if (!rows.has(row.entityId) && row.snapshotEnc) rows.set(row.entityId, row);
+  const beneficiaries = new Map<string, { accountName: string; accountNumber: string; bank: string }>();
   const insurers = new Map<string, Insurer>();
   const policies = new Map<string, InsurancePolicy>();
   for (const row of rows.values()) {
     if (row.kind === 'policy' && (!read || !row.customerId || !customerIds.has(row.customerId))) continue;
     const data = readRecord(row, key);
-    if (data.kind === 'insurer') insurers.set(row.entityId, data.insurer);
-    else policies.set(row.entityId, data.policy);
+    if (data.kind === 'insurer') {
+      insurers.set(row.entityId, data.insurer);
+      if (data.beneficiary) beneficiaries.set(row.entityId, data.beneficiary);
+    } else policies.set(row.entityId, data.policy);
+  }
+  const settled = new Set<string>();
+  for (const p of policies.values()) {
+    const { amounts, balance } = balanceFor(tx, p, new Date());
+    if (amounts.received && !amounts.insurerPayable && (!balance.held || !amounts.dueToOffice)) settled.add(p.id);
   }
   const register: PolicyRegister = {
     setupRevision: scope.revision,
     canVerify,
     canNotify,
-    collections: read ? collectionViews(tx.collections, policies, key, canVerify, canNotify) : [],
+    collections: read ? collectionViews(tx.collections, policies, key, canVerify, canNotify, settled) : [],
     canPlace,
     canManage,
     canPreview,
@@ -126,7 +140,7 @@ export function policyContext(tx: BookTransaction, actorId: string, key: string)
     const id = randomUUID();
     return { ...input, id, revision: 1, customer: customer.companyName, insurer: insurer.name, reference: 'TMP-' + id.toUpperCase(), notes: [], agreement };
   }
-  return { register, scope, snapshot, eligible, rows, insurers, policies, placement, brand };
+  return { register, scope, snapshot, eligible, rows, insurers, policies, placement, brand, beneficiaries };
 }
 const result = (row: PolicyRecord) => ({ id: row.entityId, revision: row.revision, number: row.number, at: row.createdAt.toISOString() });
 
@@ -138,7 +152,9 @@ export class PolicyService {
   ) {}
   list(ws: string, actorId: string) {
     return this.store.transaction(ws, { register: true }, tx => {
-      const { register, scope, policies } = policyContext(tx, actorId, this.key);
+      const ctx = policyContext(tx, actorId, this.key);
+      const { register, scope, policies } = ctx;
+      register.transfers = transferRegister(tx, ctx, actorId, this.key);
       register.commission = commissionRegister(tx, scope, policies, this.key);
       return register;
     });
@@ -151,7 +167,7 @@ export class PolicyService {
     const { requestId, setupRevision, revision, action } = input;
     return this.store.transaction(ws, { requestId, register: true }, tx => {
       const { register, scope, snapshot, eligible, rows, insurers, policies, placement, brand } = policyContext(tx, actorId, this.key);
-      const insurerAction = action === 'insurer' || action === 'recipients' || action === 'agreement';
+      const insurerAction = action === 'beneficiary' || action === 'insurer' || action === 'recipients' || action === 'agreement';
       const permitted = insurerAction ? register.canManage : action === 'place' || action === 'number' ? register.canPlace : register.canDocument;
       if (!permitted) deny();
       const old = 'policyId' in input ? (policies.get(input.policyId) ?? deny()) : undefined;
@@ -163,6 +179,7 @@ export class PolicyService {
       }
       if (
         tx.prior ||
+        tx.transfers.some(r => r.requestId === requestId) ||
         tx.commissions.some(r => r.requestId === requestId) ||
         tx.collections.some(r => r.requestId === requestId) ||
         tx.events.some(e => e.requestId === requestId) ||
@@ -180,13 +197,16 @@ export class PolicyService {
           insurer: { id: randomUUID(), revision: 1, name: input.name, recipients: [{ ...input.recipient, id: randomUUID() }], agreements: [] },
           beneficiary: input.beneficiary,
         };
-      } else if (action === 'agreement' || action === 'recipients') {
+      } else if (action === 'beneficiary' || action === 'agreement' || action === 'recipients') {
         const row = rows.get(input.insurerId) ?? deny();
         const current = readRecord(row, this.key);
         if (current.kind !== 'insurer' || row.revision !== revision) conflict();
         const insurer = current.insurer;
         insurer.revision++;
-        if (action === 'agreement') {
+        if (action === 'beneficiary') {
+          current.beneficiary = input.beneficiary;
+          current.beneficiaryReason = input.reason;
+        } else if (action === 'agreement') {
           const a = input.agreement;
           if (a.commissionBps > a.limitBps) conflict('Agreed commission exceeds the class limit.');
           insurer.agreements.push({ ...a, version: insurer.agreements.length + 1 });

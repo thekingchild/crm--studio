@@ -11,6 +11,7 @@ import {
   brokerageDeliveries,
   brokerageCollections,
   brokerageCommissions,
+  brokerageTransfers,
   offlinePaymentMethods,
   desc,
   eq,
@@ -34,6 +35,7 @@ export type Staff = BrokerageMember & { roleKey: string };
 export type Directory = { brandColor: string; members: Staff[]; currency: string; timezone: string; accounts: { id: string; name: string }[] };
 export type ClientEvent = typeof brokerageEvents.$inferSelect;
 export type Delivery = typeof brokerageDeliveries.$inferSelect;
+export type TransferRecord = typeof brokerageTransfers.$inferSelect;
 export type CommissionRecord = typeof brokerageCommissions.$inferSelect;
 export type CollectionRecord = typeof brokerageCollections.$inferSelect;
 export type PolicyRecord = typeof brokerageRecords.$inferSelect;
@@ -44,6 +46,7 @@ export type PolicyDirectory = {
 export interface BookRecords {
   records?: PolicyRecord[];
   collections?: CollectionRecord[];
+  transfers?: TransferRecord[];
   commissions?: CommissionRecord[];
   book?: Book;
   events: ClientEvent[];
@@ -61,6 +64,9 @@ export interface BookTransaction {
   records: PolicyRecord[];
   collections: CollectionRecord[];
   appendCollection?: CollectionRecord;
+  transfers: TransferRecord[];
+  appendTransfer?: TransferRecord;
+  posts?: { event: ClientEvent; delivery?: Delivery }[];
   commissions: CommissionRecord[];
   appendCommission?: CommissionRecord;
   clients?: PolicyDirectory;
@@ -174,6 +180,15 @@ export class DrizzleBrokerageStore implements BrokerageStore {
             .from(d)
             .where(and(eq(d.workspaceId, ws), eq(d.documentId, document.id), eq(d.version, document.version)))
         )[0];
+      const t = brokerageTransfers;
+      const transfers =
+        lookup.register || requestId
+          ? await tx
+              .select()
+              .from(t)
+              .where(and(eq(t.workspaceId, ws), lookup.register ? undefined : eq(t.requestId, requestId!)))
+              .orderBy(desc(t.revision))
+          : [];
       const m = brokerageCommissions;
       const commissions =
         lookup.register || requestId
@@ -243,6 +258,7 @@ export class DrizzleBrokerageStore implements BrokerageStore {
             duplicateDocument,
             records,
             collections,
+            transfers,
             commissions,
             clients,
           };
@@ -256,10 +272,11 @@ export class DrizzleBrokerageStore implements BrokerageStore {
       }
       if (change.appendRecord) await tx.insert(r).values(change.appendRecord);
       if (change.append) await tx.insert(table).values(change.append);
-      if (change.post) {
-        await tx.insert(e).values(change.post.event);
-        if (change.post.delivery) await tx.insert(d).values(change.post.delivery);
+      for (const post of change.posts ?? (change.post ? [change.post] : [])) {
+        await tx.insert(e).values(post.event);
+        if (post.delivery) await tx.insert(d).values(post.delivery);
       }
+      if (change.appendTransfer) await tx.insert(t).values(change.appendTransfer);
       if (change.appendCommission) await tx.insert(m).values(change.appendCommission);
       if (change.appendCollection) await tx.insert(c).values(change.appendCollection);
       return result;
@@ -312,6 +329,7 @@ export class MemoryBrokerageStore implements BrokerageStore {
             ledger,
             records: current.records ?? [],
             collections: current.collections ?? [],
+            transfers: current.transfers ?? [],
             commissions: current.commissions ?? [],
             clients: lookup.register ? crm?.policyDirectory(ws) : undefined,
             head: revisions[0],
@@ -329,15 +347,17 @@ export class MemoryBrokerageStore implements BrokerageStore {
           };
           const result = decide(change);
           // Replace immutable records in the staged ledger only after every check succeeds.
-          if (change.append || change.post || change.appendRecord || change.appendCollection || change.appendCommission)
+          const posts = change.posts ?? (change.post ? [change.post] : []);
+          if (change.append || posts.length || change.appendTransfer || change.appendRecord || change.appendCollection || change.appendCommission)
             ledger.brokerage = {
+              transfers: change.appendTransfer ? [change.appendTransfer, ...change.transfers] : current.transfers,
               commissions: change.appendCommission ? [change.appendCommission, ...change.commissions] : current.commissions,
               collections: change.appendCollection ? [change.appendCollection, ...change.collections] : current.collections,
               records: change.appendRecord ? [change.appendRecord, ...change.records] : current.records,
               book: change.book,
               revisions: change.append ? [change.append, ...revisions] : revisions,
-              events: change.post ? [change.post.event, ...events] : events,
-              deliveries: change.post?.delivery ? [change.post.delivery, ...deliveries] : deliveries,
+              events: [...posts.map(p => p.event), ...events],
+              deliveries: [...posts.flatMap(p => (p.delivery ? [p.delivery] : [])), ...deliveries],
             };
           return result;
         },

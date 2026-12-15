@@ -56,6 +56,13 @@ export const policyCommandSchema = z.discriminatedUnion('action', [
     recipient,
     beneficiary: clientInstructionsSchema.extend({ bank: text(80) }).optional(),
   }),
+  z.strictObject({
+    ...command,
+    action: z.literal('beneficiary'),
+    insurerId: z.uuid(),
+    beneficiary: clientInstructionsSchema.extend({ bank: text(80) }),
+    reason: text(300),
+  }),
   z.strictObject({ ...command, action: z.literal('recipients'), insurerId: z.uuid(), recipients: z.array(recipient).min(1).max(30) }),
   z.strictObject({ ...command, action: z.literal('agreement'), insurerId: z.uuid(), agreement }),
   z.strictObject({ ...command, action: z.literal('place'), placement: placementSchema }),
@@ -102,6 +109,7 @@ export const insurancePolicySchema = placementSchema.safeExtend({
 });
 export type InsurancePolicy = z.infer<typeof insurancePolicySchema>;
 export interface PolicyRegister {
+  transfers?: import('./brokerage-transfers.js').TransferRegister;
   commission?: import('./brokerage-commission.js').CommissionRegister;
   collections: import('./brokerage-collections.js').CollectionView[];
   canVerify: boolean;

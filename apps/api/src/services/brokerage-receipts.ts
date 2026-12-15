@@ -107,6 +107,7 @@ function post(tx: BookTransaction, ctx: Context, row: CollectionRecord, data: Co
     originId: held ?? null,
     lines: clientLines(kind, amountMinor, applied),
     journalId: null,
+    settlement: null,
     commission: null,
     document: policy ? { id: data.id, kind: 'receipt', version: 1, audience: 'customer', recipientId: policy.customerId } : null,
   };
@@ -205,6 +206,7 @@ export class CollectionService {
         setupRevision !== scope.revision ||
         revision !== (current?.revision ?? 0) ||
         tx.prior ||
+        tx.transfers.some(r => r.requestId === requestId) ||
         tx.commissions.some(r => r.requestId === requestId) ||
         tx.events.some(e => e.requestId === requestId) ||
         tx.records.some(r => r.requestId === requestId)

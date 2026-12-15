@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { readTransfer, allocationEvidence, canAdvanceTransfer } from './brokerage-transfer-data.js';
 import { readCommission } from './brokerage-commission-data.js';
 import { commissionAmountsSchema, commissionShare, type CommissionEntry, type CommissionVersion } from '@crm-studio/shared';
 import { readRecord } from './brokerage-policies.js';
@@ -67,6 +68,8 @@ export function restoreBooks(tables: Tables) {
       holds.delete(e.originId!);
     } else if (e.originId) fail();
     if (
+      (e.settlement && e.kind !== 'remittance' && e.kind !== 'transfer') ||
+      (!e.settlement && (e.kind === 'remittance' || e.kind === 'transfer') && policy.some(p => p.allocatedMinor != null)) ||
       e.clientBankId !== book.clientBankId ||
       !active.has(e.setupRevision) ||
       requests.has(e.requestId) ||
@@ -85,7 +88,7 @@ export function restoreBooks(tables: Tables) {
       fail();
     requests.add(e.requestId);
     evidence.add(e.evidenceHash);
-    const expected = clientLines(e.kind, e.amountMinor, e.allocatedMinor);
+    const expected = clientLines(e.kind, e.amountMinor, e.allocatedMinor, e.settlement?.disputedMinor);
     if (
       e.lines.length !== expected.length ||
       expected.some((l, i) => l.account !== e.lines[i]?.account || l.debitMinor !== e.lines[i]?.debitMinor || l.creditMinor !== e.lines[i]?.creditMinor)
@@ -160,7 +163,7 @@ const recordRow = z.strictObject({
   requestId: z.uuid(),
   actorId: z.uuid(),
   digest: z.string().regex(/^[a-f0-9]{64}$/),
-  action: z.enum(['insurer', 'recipients', 'agreement', 'place', 'number', 'issue', 'replace', 'riskDelivery', 'fileCover', 'coverDelivery']),
+  action: z.enum(['insurer', 'beneficiary', 'recipients', 'agreement', 'place', 'number', 'issue', 'replace', 'riskDelivery', 'fileCover', 'coverDelivery']),
   sequence: z.int().positive().nullable(),
   number: z
     .string()
@@ -184,7 +187,7 @@ export function restoreRecords(tables: Tables, source: string, raw: Tables[strin
     if (
       row.workspaceId !== source ||
       !setups.has(row.setupRevision) ||
-      (row.kind === 'insurer') !== ['insurer', 'agreement', 'recipients'].includes(row.action) ||
+      (row.kind === 'insurer') !== ['insurer', 'beneficiary', 'agreement', 'recipients'].includes(row.action) ||
       (row.revision === 1) !== ['insurer', 'place'].includes(row.action) ||
       (isNote && ((row.action === 'replace') !== lastNote.has(row.entityId) || !row.number?.endsWith('-' + String(row.sequence).padStart(4, '0')))) ||
       requests.has(row.requestId) ||
@@ -410,6 +413,121 @@ export function restoreCommissions(tables: Tables, source: string, records: Poli
       entries.set(id, history);
     }
     events.delete(e.id);
+  }
+  if (events.size) fail();
+  return rows;
+}
+
+const transferRow = recordRow.omit({ entityId: true, customerId: true, kind: true, sequence: true, number: true, action: true }).extend({
+  transferId: z.uuid(),
+  kind: z.enum(['remittance', 'transfer']),
+  action: z.enum(['request', 'approve', 'reject', 'confirm', 'uncertain', 'failed']),
+  fingerprint: recordRow.shape.digest,
+  expiresAt: z.date(),
+  bankHash: recordRow.shape.digest.nullable(),
+  advice: recordRow.shape.number,
+  allocations: z
+    .array(z.strictObject({ policyId: z.uuid(), amountMinor: z.int().positive(), disputedMinor: z.int().nonnegative() }))
+    .min(1)
+    .max(50),
+});
+export function restoreTransfers(tables: Tables, source: string, records: PolicyRecord[], raw: Tables[string], key: string) {
+  const rows = raw.map(r => transferRow.parse(r));
+  type Row = (typeof rows)[number];
+  const active = new Set(tables.brokerage_revisions?.filter(r => r.status === 'active' || r.status === 'winding_down').map(r => r.revision));
+  const events = new Set(((tables.brokerage_events ?? []) as ClientEvent[]).filter(e => e.settlement));
+  const policies = new Set(records.filter(r => r.kind === 'policy').map(r => r.entityId));
+  const requests = new Set<string>(),
+    refs = new Set((tables.brokerage_collections ?? []).map(r => r.bankHash).filter(Boolean)),
+    advice = new Set<string>();
+  const history = new Map<string, Row[]>();
+  for (const row of [...rows].sort((a, b) => a.revision - b.revision)) {
+    const { transferId, allocations, action, kind, bankHash } = row;
+    const chain = history.get(transferId) ?? [];
+    const prior = chain.at(-1),
+      first = chain[0];
+    if (
+      row.workspaceId !== source ||
+      !active.has(row.setupRevision) ||
+      requests.has(row.requestId) ||
+      row.revision !== chain.length + 1 ||
+      !first !== (action === 'request') ||
+      !!bankHash !== (action === 'confirm') ||
+      !!row.advice !== (action === 'confirm' && kind === 'remittance') ||
+      (kind === 'transfer' && allocations.length !== 1) ||
+      new Set(allocations.map(a => a.policyId)).size !== allocations.length ||
+      allocations.some(a => !policies.has(a.policyId) || a.disputedMinor > a.amountMinor || (kind === 'transfer' && a.disputedMinor))
+    )
+      fail();
+    requests.add(row.requestId);
+    if (first && prior) {
+      if (
+        prior.createdAt > row.createdAt ||
+        row.expiresAt.getTime() !== first.expiresAt.getTime() ||
+        kind !== first.kind ||
+        row.fingerprint !== first.fingerprint ||
+        !isDeepStrictEqual(first.allocations, allocations) ||
+        ((action === 'approve' || action === 'confirm') && first.setupRevision !== row.setupRevision) ||
+        !canAdvanceTransfer(prior, action, row.createdAt) ||
+        ((action === 'approve' || action === 'reject') && row.actorId === first.actorId)
+      )
+        fail();
+    } else if (row.expiresAt <= row.createdAt) fail();
+    chain.push(row);
+    history.set(transferId, chain);
+    const data = row.snapshotEnc ? readTransfer(row, key) : undefined;
+    const total = allocations.reduce((n, a) => n + a.amountMinor, 0);
+    if (!Number.isSafeInteger(total)) fail();
+    if (data?.action === 'request') {
+      const { plan } = data;
+      if (
+        plan.setupRevision !== row.setupRevision ||
+        plan.kind !== kind ||
+        total !== plan.amountMinor ||
+        !isDeepStrictEqual(
+          allocations,
+          plan.allocations.map(({ policyId, amountMinor, disputedMinor }) => ({ policyId, amountMinor, disputedMinor })),
+        )
+      )
+        fail();
+      for (const a of plan.allocations) {
+        const saved = records.find(p => p.entityId === a.policyId && p.revision === a.policyRevision);
+        if (!saved?.snapshotEnc) return fail();
+        const p = readRecord(saved, key);
+        if (p.kind !== 'policy' || p.policy.insurerId !== plan.insurerId || !p.policy.notes.length) fail();
+      }
+    }
+    if (!bankHash) continue;
+    if (refs.has(bankHash) || (row.advice && advice.has(row.advice))) fail();
+    refs.add(bankHash);
+    if (row.advice) advice.add(row.advice);
+    if (
+      data?.action === 'confirm' &&
+      (bankEvidence(source, data.bank.reference) !== bankHash || data.bank.amountMinor !== total || !!data.officeEvidence !== (kind === 'transfer'))
+    )
+      fail();
+    let insurer: string | null = null;
+    for (const [index, a] of allocations.entries()) {
+      const e = [...events].find(e => e.settlement?.transferId === transferId && e.policyId === a.policyId);
+      if (
+        !e ||
+        e.workspaceId !== source ||
+        e.actorId !== row.actorId ||
+        e.digest !== row.digest ||
+        e.setupRevision !== row.setupRevision ||
+        e.kind !== kind ||
+        e.amountMinor !== a.amountMinor ||
+        e.settlement?.disputedMinor !== a.disputedMinor ||
+        e.evidenceHash !== allocationEvidence(bankHash, a.policyId, index) ||
+        (index === 0 && e.requestId !== row.requestId) ||
+        (insurer && e.insurerId !== insurer) ||
+        (data?.action === 'confirm' && e.postingDate !== data.bank.valueDate) ||
+        (index === 0 && row.advice ? e.document?.id !== transferId || e.document.version !== 1 : !!e.document)
+      )
+        return fail();
+      insurer = e.insurerId;
+      events.delete(e);
+    }
   }
   if (events.size) fail();
   return rows;

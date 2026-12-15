@@ -1,3 +1,4 @@
+import type { TransferService } from '../services/brokerage-transfers.js';
 import type { CommissionService } from '../services/brokerage-commissions.js';
 import type { CollectionService } from '../services/brokerage-receipts.js';
 import { AccountingError } from '../services/accounting-service.js';
@@ -13,6 +14,7 @@ export function brokerageRoutes(
   policies: PolicyService,
   collections: CollectionService,
   commissions: CommissionService,
+  transfers: TransferService,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(auth), async (c, next) => {
@@ -23,6 +25,19 @@ export function brokerageRoutes(
   router.onError((err, c) => {
     if (err instanceof BrokerageError || err instanceof AccountingError) return c.json({ error: err.message }, err.status);
     return c.json({ error: 'Brokerage operation unavailable. Retry later.' }, 503);
+  });
+  router.post('/transfers/preview', async c => {
+    const { user, workspace } = c.get('auth');
+    return c.json(await transfers.preview(workspace.id, user.id, await c.req.json().catch(() => null)));
+  });
+  router.post('/transfers', async c => {
+    const { user, workspace } = c.get('auth');
+    return c.json(await transfers.command(workspace.id, user.id, await c.req.json().catch(() => null)));
+  });
+  router.get('/transfers/:id/advice.pdf', async c => {
+    const { user, workspace } = c.get('auth');
+    const bytes = await transfers.pdf(workspace.id, user.id, c.req.param('id'));
+    return c.body(new Uint8Array(bytes), 200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="remittance-advice.pdf"' });
   });
   router.post('/commissions/preview', async c => {
     const { user, workspace } = c.get('auth');

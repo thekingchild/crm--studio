@@ -10,7 +10,7 @@ import { MemoryAccountingStore } from '../src/services/accounting-store.js';
 import { DrizzleBrokerageStore, MemoryBrokerageStore } from '../src/services/brokerage-store.js';
 import { MemoryPaymentRepository } from '../src/services/payment-repo.js';
 
-export async function placementFixture(dir: string, db?: DbClient, collections: boolean | 'commission' = false) {
+export async function placementFixture(dir: string, db?: DbClient, collections: boolean | 'commission' | 'transfers' = false) {
   const config = () => loadEnv({ NODE_ENV: 'test', STORAGE_LOCAL_DIR: dir, ENCRYPTION_KEY: randomUUID(), GOTENBERG_URL: process.env.INS01_GOTENBERG });
   const env = config(),
     auth = new MemoryAuthStore(),
@@ -27,13 +27,14 @@ export async function placementFixture(dir: string, db?: DbClient, collections: 
       };
   const app = createApp({ env, db, ...(db ? {} : { authStore: auth, paymentRepo: payments, memoryAccounting: memory }), pdfRenderer });
   let cookie = '';
-  async function call(path: string, body?: unknown, status = 200, session = cookie, method = body ? 'POST' : 'GET') {
+  async function call(path: string, body?: unknown, status: number | number[] = 200, session = cookie, method = body ? 'POST' : 'GET') {
     const response = await app.request('/api/v1/' + path, {
       method,
       headers: { cookie: session, 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
-    expect(response.status, path + ' ' + (response.status === status ? '' : (await response.clone().text()).slice(0, 180))).toBe(status);
+    const expected = Array.isArray(status) ? status : [status];
+    expect(expected, path + ' ' + (expected.includes(response.status) ? '' : (await response.clone().text()).slice(0, 180))).toContain(response.status);
     if (!cookie) cookie = response.headers.get('set-cookie')!.split(';')[0]!;
     return response;
   }
@@ -136,10 +137,15 @@ export async function placementFixture(dir: string, db?: DbClient, collections: 
         'documents',
         'request',
         ...(collections ? ['verify', 'notify'] : []),
-        ...(collections === 'commission' ? ['recognise', 'reviewRules'] : []),
+        ...(collections === 'commission' || collections === 'transfers' ? ['recognise', 'reviewRules'] : []),
+        ...(collections === 'transfers' ? ['approve', 'settle'] : []),
       ],
     },
-    { userId: member.id, roleId, permissions: ['read', 'approve', 'documents', ...(collections === 'commission' ? ['reviewRules'] : [])] },
+    {
+      userId: member.id,
+      roleId,
+      permissions: ['read', 'approve', 'documents', ...(collections === 'commission' || collections === 'transfers' ? ['reviewRules'] : [])],
+    },
   ];
   await send(setup, { ...cmd('save', 1), draft, grants });
   const numbers = { commissionReceivable: '1310', commissionIncome: '4300', vatPayable: '2150', withholdingRecoverable: '1520' };

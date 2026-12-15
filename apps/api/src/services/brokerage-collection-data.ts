@@ -53,6 +53,7 @@ export function collectionViews(
   key: string,
   canVerify: boolean,
   canNotify: boolean,
+  settled: Set<string>,
   now = new Date(),
 ) {
   const seen = new Set<string>();
@@ -71,7 +72,8 @@ export function collectionViews(
     const due = Date.parse(deadlines.noticeDueAt);
     const missed = state !== 'reviewOnly' && (state === 'delivered' ? Date.parse(latest!.at) > due : now.valueOf() > due);
     const lateVerification = !!verifiedAt && Date.parse(verifiedAt) > due;
-    const remittanceAlert = state !== 'reviewOnly' && localDay(now, data.timezone) >= deadlines.alertOn;
+    const insurerSettled = !!(verifiedAt && allocatedMinor && data.policyId && settled.has(data.policyId));
+    const remittanceAlert = !insurerSettled && state !== 'reviewOnly' && localDay(now, data.timezone) >= deadlines.alertOn;
     const escalated = !!reviewMinor || state === 'unmatched' || state === 'failed' || (state !== 'delivered' && missed) || remittanceAlert;
     views.push({
       id: data.id,
@@ -94,6 +96,7 @@ export function collectionViews(
       lateVerification,
       missed,
       remittanceAlert,
+      insurerSettled,
       state,
       log: canNotify ? log : [],
     });

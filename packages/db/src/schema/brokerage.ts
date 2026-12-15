@@ -54,6 +54,7 @@ export const brokerageEvents = pgTable(
     customerId: uuid('customer_id'),
     insurerId: uuid('insurer_id'),
     originId: uuid('origin_id'),
+    settlement: jsonb('settlement').$type<{ transferId: string; disputedMinor: number }>(),
     commission: jsonb('commission').$type<import('@crm-studio/shared').CommissionAmounts>(),
     allocatedMinor: bigint('allocated_minor', { mode: 'number' }),
     revision: integer('revision').notNull(),
@@ -184,5 +185,34 @@ export const brokerageCommissions = pgTable(
       .where(sql`${t.policyId} is null`),
     uniqueIndex('brokerage_commission_revision_uidx').on(t.workspaceId, t.policyId, t.revision),
     uniqueIndex('brokerage_commission_event_uidx').on(t.workspaceId, t.eventId),
+  ],
+);
+
+// Append-only decisions. Retain the reservation and links even in a stripped archive.
+export const brokerageTransfers = pgTable(
+  'brokerage_transfers',
+  {
+    workspaceId: workspace(),
+    transferId: uuid('transfer_id').notNull(),
+    revision: integer('revision').notNull(),
+    requestId: uuid('request_id').notNull(),
+    actorId: uuid('actor_id').notNull(),
+    setupRevision: integer('setup_revision').notNull(),
+    action: text('action').notNull().$type<import('@crm-studio/shared').TransferCommand['action']>(),
+    kind: text('kind').notNull().$type<import('@crm-studio/shared').TransferKind>(),
+    fingerprint: text('fingerprint').notNull(),
+    digest: text('digest').notNull(),
+    allocations: jsonb('allocations').notNull().$type<{ policyId: string; amountMinor: number; disputedMinor: number }[]>(),
+    bankHash: text('bank_hash'),
+    advice: text('advice'),
+    snapshotEnc: text('snapshot_enc'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  t => [
+    primaryKey({ columns: [t.workspaceId, t.transferId, t.revision] }),
+    uniqueIndex('brokerage_transfer_request_uidx').on(t.workspaceId, t.requestId),
+    uniqueIndex('brokerage_transfer_bank_uidx').on(t.workspaceId, t.bankHash),
+    uniqueIndex('brokerage_advice_uidx').on(t.workspaceId, t.advice),
   ],
 );

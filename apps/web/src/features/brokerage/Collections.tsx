@@ -184,7 +184,14 @@ function Receipt({ data, policy, collect, openPolicy, row: r }: Props & { row: C
             </div>
           </dl>
           <p className={r.remittanceAlert ? 'br-urgent' : 'muted'}>
-            {t('Remittance alert', 'Alerte de reversement')} · {date(d.alertOn)} · {t('Owner', 'Responsable')} · {r.owner}
+            {r.insurerSettled ? (
+              t('Allocated premium settled', 'Prime affectée réglée')
+            ) : (
+              <>
+                {t('Remittance alert', 'Alerte de reversement')} · {date(d.alertOn)}
+              </>
+            )}{' '}
+            · {t('Owner', 'Responsable')} · {r.owner}
           </p>
           <p className="muted">
             {t('Provisional dates from', 'Dates provisoires à partir du')} {date(d.anchor)} ({d.timezone}).{' '}

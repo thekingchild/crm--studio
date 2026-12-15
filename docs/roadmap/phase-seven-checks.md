@@ -13,7 +13,7 @@ pnpm --filter @crm-studio/api exec vitest run src/insurance-examples.test.ts src
 bash apps/api/qa/insurance-baseline.sh
 ```
 
-The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair, an INS03 posting and restore pair, an INS04 policy and restore pair, an INS05 collection and restore pair and an INS06 commission and restore pair in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
+The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair, an INS03 posting and restore pair, an INS04 policy and restore pair, an INS05 collection and restore pair, an INS06 commission and restore pair and an INS07 transfer and restore pair in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
 
 ### INS01.1 · Synthetic development preview
 
@@ -115,6 +115,17 @@ Started from clean `main` at `6760aa8` on 15 December 2026 with Node 24.14.0 and
 4. **Staff screens.** Chrome at 1350×870 displayed the verified premium in the missing-rule queue. The proposer had no review button. A different staff member approved the example inclusive rule. The accountant preview showed ₦46,511.63 income, ₦3,488.37 VAT, ₦465.12 levy on income and ₦950,000 remaining payable. Keyboard confirmation posted both books. A subsequent dispute held the ₦50,000 available for transfer without reducing earnings. Release restored availability. At 360×800 in French dark mode the expiring rule, allocated premium, hold history and journal reference fit without horizontal overflow.
 
 See [rehearsal and rollback](../OPERATIONS.md#commission-and-tax-rehearsal). Rate choices, scope, rounding, withholding evidence and levy treatment are synthetic and need [professional review](#rules-to-confirm-before-live-use). No funds moved. INS07 owns reservations and transfers. INS08 owns reversal actions and must use the saved calculation and rule version. Live activation and production recovery remain outside these checks.
+
+## INS07 · Insurer and office transfers
+
+Started from `39047b6` on 15 December 2026. The [transfer tests](../../apps/api/src/insurance-transfers.test.ts) use assigned synthetic customers, independent staff sessions and disposable books. The [runner](../../apps/api/qa/insurance-baseline.sh) passed 37 checks with PostgreSQL 16 and Gotenberg 8. Migration `0060_worried_nick_fury` leaves earlier events intact.
+
+1. **Approval and reservation.** The requester could not review their own payment. The reviewer could neither initiate a request nor see a group containing an unassigned customer. A change of beneficiary with the same suffix invalidated the earlier preview. Rejection released the reservation. Two competing full office requests reserved ₦50,000 once. A simulated clock advance past 24 hours freed a pending amount and retained a debit under investigation. Evidence of no debit released a separate reservation.
+2. **Payment order and allocations.** With two ₦1,000,000 receipts, each inclusive commission was ₦50,000 including ₦3,488.37 VAT. A ₦400,000 partial remittance left ₦550,000 due. An extra kobo failed. One office payment followed that remittance. The other preceded any remittance on its policy. One ₦1,500,000 insurer payment then cleared ₦550,000 and ₦950,000. Both office journals debited Office Bank and credited receivables without additional income. Another grouped payment remitted the full allocated funds for an unearned and a disputed commission. The earlier disputed receivable remains for separate correction review.
+3. **Evidence and recovery.** The service rejected a missing statement, a missing Office Bank credit, an amount mismatch, a future value date and a repeated bank reference under a new request ID. An injected PostgreSQL failure rolled back the grouped payment. Replaying the command and retrying a failed PDF render added no new postings. Gotenberg rendered one advice with the original date and bank reference. A stripped archive omitted private evidence. Removing approval or settlement records failed validation. A passphrase restore under a new key preserved the advice and allowed staff to resolve the outstanding investigation in both stores.
+4. **Staff screens.** Chrome at 1350×870 prefilled ₦950,000 and previewed ₦400,000 with masked bank details, tax effects and ₦550,000 remaining. The requester submitted by keyboard, another user approved, and staff recorded an uncertain outcome followed by confirmation. The history showed RA-0001. At 360×800 in French dark mode the office preview fit without horizontal scrolling. Confirmation using both bank entries left zero available to transfer and ₦550,000 due to the insurer.
+
+See [rehearsal and rollback](../OPERATIONS.md#insurer-and-office-transfer-rehearsal). The 24-hour expiry is a rehearsal assumption. One-sided clearance stays under investigation pending reviewed treatment of funds in transit. No live payment, automatic delivery or bank integration was used.
 
 ## Money and posting examples
 

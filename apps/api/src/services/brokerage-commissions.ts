@@ -14,6 +14,7 @@ import { encryptSecret, sha256Hex } from '../lib/crypto.js';
 import { assertOpen } from './accounting-service.js';
 import { BrokerageError } from './brokerage-error.js';
 import { checkBooks } from './brokerage-books.js';
+import { reservations } from './brokerage-transfer-data.js';
 import { policyContext } from './brokerage-policies.js';
 import { commissionRegister, commissionSnapshot } from './brokerage-commission-data.js';
 import { clientLines, commissionLines, policyBalances, postOfficeJournal } from './brokerage-posting.js';
@@ -80,7 +81,8 @@ function calculate(tx: BookTransaction, ctx: Context, actorId: string, input: Co
     if (error instanceof ZodError || error instanceof PlanningRangeError) conflict('The calculated deduction is outside the eligible amount range.');
     throw error;
   }
-  if (amounts.deductionMinor > balance.insurerPayable) conflict('Insufficient eligible insurer balance.');
+  if (amounts.deductionMinor > balance.insurerPayable - reservations(tx.transfers, p.id, new Date()).insurer)
+    conflict('Insufficient eligible insurer balance.');
   if (!!amounts.withholdingMinor !== !!input.withholding) conflict('Check the payer and certificate against the withholding amount.');
   const evidenceHash = sha256Hex(JSON.stringify(['commission', p.id, balance.received]));
   if (tx.events.some(e => e.evidenceHash === evidenceHash)) conflict();
@@ -123,7 +125,12 @@ export class CommissionService {
         if (prior.actorId !== actorId || prior.digest !== digest) conflict('Request ID already used.');
         return result(prior);
       }
-      if (setupRevision !== ctx.scope.revision || tx.prior || [...tx.events, ...tx.records, ...tx.collections].some(r => r.requestId === requestId)) conflict();
+      if (
+        setupRevision !== ctx.scope.revision ||
+        tx.prior ||
+        [...tx.events, ...tx.records, ...tx.collections, ...tx.transfers].some(r => r.requestId === requestId)
+      )
+        conflict();
       if ('policyRevision' in input && policy) {
         if (input.policyRevision !== policy.revision || revision !== policyState(reg, policy).revision) conflict();
       } else if (revision !== reg.revision) conflict();
@@ -173,6 +180,7 @@ export class CommissionService {
           revision: events.length + 1,
           kind: 'commission',
           amountMinor,
+          settlement: null,
           commission: amounts,
           lines: clientLines('commission', amountMinor),
           allocatedMinor: null,
