@@ -215,7 +215,12 @@ export class BrokerageService {
         if (prior.actorId !== actorId || prior.digest !== digest) conflict();
         return prior;
       }
-      if (scope.revision !== input.revision || tx.records.some(r => r.requestId === input.requestId) || tx.events.some(e => e.requestId === input.requestId))
+      if (
+        scope.revision !== input.revision ||
+        tx.collections.some(r => r.requestId === input.requestId) ||
+        tx.records.some(r => r.requestId === input.requestId) ||
+        tx.events.some(e => e.requestId === input.requestId)
+      )
         conflict();
       const status = nextState(scope.status, input.action);
       let next = empty();

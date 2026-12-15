@@ -16,6 +16,7 @@ import {
 } from '@crm-studio/shared';
 import { decryptSecret, encryptSecret, sha256Hex } from '../lib/crypto.js';
 import { brokerageAccess, BrokerageError, currentGrants, readSnapshot } from './brokerage.js';
+import { collectionViews } from './brokerage-collection-data.js';
 import { checkBooks } from './brokerage-books.js';
 import { debitDetailsSchema, debitHtml } from './brokerage-debit.js';
 import type { BookTransaction, BrokerageStore, PolicyRecord } from './brokerage-store.js';
@@ -47,7 +48,7 @@ export function readRecord(row: PolicyRecord, key: string) {
   return data;
 }
 
-function context(tx: BookTransaction, actorId: string, key: string) {
+export function policyContext(tx: BookTransaction, actorId: string, key: string) {
   const actor = tx.directory.members.find(m => m.id === actorId) ?? deny();
   const snapshot = readSnapshot(tx.head, key);
   const scope = brokerageAccess(actor, tx.head, snapshot);
@@ -58,6 +59,8 @@ function context(tx: BookTransaction, actorId: string, key: string) {
   const read = !setup && permissions.includes('read');
   if (!canManage && !canPreview && !read) deny();
   const canPlace = read && permissions.includes('place');
+  const canVerify = read && permissions.includes('verify');
+  const canNotify = read && permissions.includes('notify');
   const canDocument = read && permissions.includes('documents');
   const { draft, verification, instructions } = snapshot;
   const today = localDay(new Date(), tx.directory.timezone);
@@ -94,6 +97,9 @@ function context(tx: BookTransaction, actorId: string, key: string) {
   }
   const register: PolicyRegister = {
     setupRevision: scope.revision,
+    canVerify,
+    canNotify,
+    collections: read ? collectionViews(tx.collections, policies, key, canVerify, canNotify) : [],
     canPlace,
     canManage,
     canPreview,
@@ -104,7 +110,7 @@ function context(tx: BookTransaction, actorId: string, key: string) {
       name: c.companyName,
       contacts: contactsByCustomer.get(c.id) ?? [],
     })),
-    insurers: [...insurers.values()].map(i => (canManage || canDocument ? i : { ...i, recipients: [] })),
+    insurers: [...insurers.values()].map(i => (canManage || canDocument || canNotify ? i : { ...i, recipients: [] })),
     policies: [...policies.values()],
   };
   function placement(input: Placement): InsurancePolicy {
@@ -130,7 +136,7 @@ export class PolicyService {
     private render: PdfRendererFn,
   ) {}
   list(ws: string, actorId: string) {
-    return this.store.transaction(ws, { register: true }, tx => context(tx, actorId, this.key).register);
+    return this.store.transaction(ws, { register: true }, tx => policyContext(tx, actorId, this.key).register);
   }
   command(ws: string, actorId: string, raw: unknown) {
     const parsed = policyCommandSchema.safeParse(raw);
@@ -139,7 +145,7 @@ export class PolicyService {
     const digest = sha256Hex(JSON.stringify(input));
     const { requestId, setupRevision, revision, action } = input;
     return this.store.transaction(ws, { requestId, register: true }, tx => {
-      const { register, scope, snapshot, eligible, rows, insurers, policies, placement, brand } = context(tx, actorId, this.key);
+      const { register, scope, snapshot, eligible, rows, insurers, policies, placement, brand } = policyContext(tx, actorId, this.key);
       const insurerAction = action === 'insurer' || action === 'recipients' || action === 'agreement';
       const permitted = insurerAction ? register.canManage : action === 'place' || action === 'number' ? register.canPlace : register.canDocument;
       if (!permitted) deny();
@@ -150,7 +156,8 @@ export class PolicyService {
         if (prior.actorId !== actorId || prior.digest !== digest || !prior.snapshotEnc) conflict();
         return result(prior);
       }
-      if (tx.prior || tx.events.some(e => e.requestId === requestId) || scope.revision !== setupRevision) conflict();
+      if (tx.prior || tx.collections.some(r => r.requestId === requestId) || tx.events.some(e => e.requestId === requestId) || scope.revision !== setupRevision)
+        conflict();
       let data: RecordData;
       const now = new Date();
       let sequence: number | null = null,
@@ -267,7 +274,7 @@ export class PolicyService {
   async pdf(ws: string, actorId: string, request: { number: string } | { preview: unknown }) {
     const authorize = () =>
       this.store.transaction(ws, { register: true }, tx => {
-        const { register, scope, policies, placement, brand } = context(tx, actorId, this.key);
+        const { register, scope, policies, placement, brand } = policyContext(tx, actorId, this.key);
         if ('preview' in request) {
           if (!register.canPreview && !register.canPlace) deny();
           const input = policyPreviewSchema.safeParse(request.preview);

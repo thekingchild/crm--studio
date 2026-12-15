@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,160 +5,39 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { expect, it } from 'vitest';
 import { createDb, runMigrations, type DbClient } from '@crm-studio/db';
-import {
-  newBrokerageDraft,
-  type PolicyRegister,
-  type AuthSessionPayload,
-  type BookPreview,
-  type AccountingAccountDto,
-  type AccountingReportDto,
-} from '@crm-studio/shared';
+import type { PolicyRegister, AccountingReportDto } from '@crm-studio/shared';
 import { createApp } from './app.js';
-import { loadEnv } from './config/env.js';
-import { MemoryAuthStore } from './services/auth-store.js';
-import { MemoryAccountingStore } from './services/accounting-store.js';
-import { DrizzleBrokerageStore, MemoryBrokerageStore } from './services/brokerage-store.js';
-import { MemoryPaymentRepository } from './services/payment-repo.js';
+import { placementFixture } from '../qa/insurance-placement.js';
 import { restoreRecords } from './services/brokerage-archive.js';
 
 async function exercise(dir: string, db?: DbClient, target?: DbClient) {
-  const config = () => loadEnv({ NODE_ENV: 'test', STORAGE_LOCAL_DIR: dir, ENCRYPTION_KEY: randomUUID(), GOTENBERG_URL: process.env.INS01_GOTENBERG });
-  const env = config(),
-    auth = new MemoryAuthStore(),
-    payments = new MemoryPaymentRepository(),
-    memory = new MemoryAccountingStore(payments);
-  const store = db ? new DrizzleBrokerageStore(db) : new MemoryBrokerageStore(auth, memory, payments);
-  let failed = false;
-  let revokeDuringRender: (() => Promise<void>) | undefined;
-  const pdfRenderer = db
-    ? undefined
-    : async ({ html }: { html: string }) => {
-        if (failed) throw new Error('renderer offline');
-        await revokeDuringRender?.();
-        return Buffer.from(html);
-      };
-  const app = createApp({ env, db, ...(db ? {} : { authStore: auth, paymentRepo: payments, memoryAccounting: memory }), pdfRenderer });
-  let cookie = '';
-  async function call(path: string, body?: unknown, status = 200, session = cookie, method = body ? 'POST' : 'GET') {
-    const response = await app.request('/api/v1/' + path, {
-      method,
-      headers: { cookie: session, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    expect(response.status, path + ' ' + (response.status === status ? '' : (await response.clone().text()).slice(0, 180))).toBe(status);
-    if (!cookie) cookie = response.headers.get('set-cookie')!.split(';')[0]!;
-    return response;
-  }
-  async function send<T = unknown>(path: string, body?: unknown, status = 200) {
-    return (await call(path, body, status)).json() as Promise<T>;
-  }
-  const credentials = { email: 'owner@ins04.test', password: 'StrongPassword1!' };
-  const { user, workspace } = await send<AuthSessionPayload>(
-    'auth/setup',
-    {
-      workspaceName: 'Policy fixture',
-      defaultCurrency: 'NGN',
-      timezone: 'Africa/Lagos',
-      adminName: 'Owner',
-      adminEmail: credentials.email,
-      password: credentials.password,
-    },
-    201,
-  );
-  const path = 'brokerage/policies',
-    setup = 'brokerage/setup',
-    debit = 'brokerage/debit-notes/';
-  const list = () => send<PolicyRegister>(path);
-  const cmd = (action: string, revision: number) => ({ requestId: randomUUID(), action, revision });
-  const submit = (body: object, status = 200) => send<{ id: string; revision: number; number: string }>(path, body, status);
-  await call(path, undefined, 403);
-  const { customer } = await send<{ customer: { id: string } }>('customers', { companyName: 'Design Studio', currency: 'NGN' }, 201);
-  const customerId = customer.id;
-  const { contact } = await send<{ contact: { id: string } }>(
-    'customers/' + customerId + '/contacts',
-    { firstName: 'Reader', email: 'reader@ins04.test' },
-    201,
-  );
-  const roleId = (await send<{ roles: { id: string; key: string }[] }>('roles')).roles.find(r => r.key === 'admin')!.id;
-  const email = 'reviewer@ins04.test';
-  const { member, temporaryPassword } = await send<{ member: { id: string }; temporaryPassword: string }>(
-    'members/invite',
-    { name: 'Reviewer', roleId, email },
-    201,
-  );
-  const reviewer = (await call('auth/login', { email, password: temporaryPassword }, 200, '')).headers.get('set-cookie')!.split(';')[0]!;
-  await send(setup, cmd('start', 0));
-  await call(path, undefined, 403, reviewer);
-  const insurer = await submit({
-    ...cmd('insurer', 0),
-    setupRevision: 1,
-    name: 'Example Insurer',
-    recipient: { name: 'Risk desk', email: 'risk@ins04.test' },
-    beneficiary: { bank: 'Private Bank', accountNumber: '1234500000', accountName: 'Private insurer' },
-  });
-  const agreement = { insuranceClass: 'Motor', effectiveFrom: '2025-01-01', terms: 'Signed terms A', commissionBps: 500, limitBps: 600 };
-  const terms = { ...cmd('agreement', 1), setupRevision: 1, insurerId: insurer.id, agreement };
-  await submit({ ...terms, agreement: { ...agreement, commissionBps: 601 } }, 409);
-  await submit(terms);
-  const placement = {
+  const {
+    config,
+    env,
+    store,
+    renderer,
+    pdfRenderer,
+    call,
+    send,
+    cookie,
+    credentials,
+    workspace,
+    path,
+    debit,
+    list,
+    cmd,
+    submit,
     customerId,
-    insurerId: insurer.id,
-    agreementVersion: 1,
-    commissionBps: 500,
-    premiumMinor: 100000000,
-    risk: 'Fleet <script>alert(1)</script>',
-    inception: '2026-06-01',
-    expiry: '2027-05-31',
-    due: '2026-05-28',
-  };
-  const pdf = async (response: Response) => {
-    expect(response.headers.get('cache-control')).toContain('no-store');
-    const bytes = Buffer.from(await response.arrayBuffer());
-    return db ? execFileSync('pdftotext', ['-', '-'], { input: bytes, encoding: 'utf8' }) : bytes.toString();
-  };
-  const preview = await pdf(await call(path + '/preview.pdf', { placement, setupRevision: 1 }));
-  expect(preview).toContain('Synthetic preview');
-  expect(preview).not.toContain('DN-0001');
-  expect(preview).not.toContain('1234500000');
-  if (!db) expect(preview).not.toContain('<script>');
-  const place = { ...cmd('place', 0), setupRevision: 1, placement };
-  await submit(place, 403);
-  expect((await list()).policies).toHaveLength(0);
-  const chart = await send<{ accounts: AccountingAccountDto[] }>('accounting/accounts');
-  const draft = {
-    ...newBrokerageDraft(),
-    firm: 'Sample brokerage',
-    licence: 'Test licence',
-    expiresOn: '2099-12-31',
-    officeAccountId: chart.accounts.find(a => a.systemKey === 'bank')!.id,
-    clientBank: { name: 'Test Bank', last4: '0123' },
-    officeBank: { name: 'Office', last4: '5432' },
-    commissionBps: 400,
-    vat: 'none',
-    withholdingBps: 0,
-    levyBps: 0,
-  };
-  const grants = [
-    { userId: user.id, roleId: user.role.id, permissions: ['read', 'place', 'documents', 'request'] },
-    { userId: member.id, roleId, permissions: ['read', 'approve', 'documents'] },
-  ];
-  await send(setup, { ...cmd('save', 1), draft, grants });
-  const numbers = { commissionReceivable: '1310', commissionIncome: '4300', vatPayable: '2150', withholdingRecoverable: '1520' };
-  const { token } = await send<BookPreview>('brokerage/books/preview', numbers);
-  await send(setup, { ...cmd('provision', 2), numbers, token });
-  await send(setup, { ...cmd('verifyBank', 3), bank: 'client', evidence: 'client proof' });
-  await send(setup, { ...cmd('verifyBank', 4), bank: 'office', evidence: 'office proof' });
-  const instructions = { accountName: 'Premium account', accountNumber: '0000000123' };
-  await send(setup, { ...cmd('instructions', 5), instructions: { ...instructions, accountNumber: '0000005432' } }, 409);
-  await send(setup, { ...cmd('instructions', 5), instructions });
-  expect(JSON.stringify(await send(setup))).not.toContain(instructions.accountNumber);
-  await send(setup, cmd('activate', 6), 409);
-  // The only live state comes from the disposable fixture, never the setup API.
-  const [head] = await store.read(workspace.id, 1);
-  await store.transaction(workspace.id, {}, tx => {
-    tx.append = { ...head!, revision: 7, action: 'activate', status: 'active', requestId: randomUUID() };
-  });
-  const active = { ...place, setupRevision: 7 };
+    contact,
+    reviewer,
+    agreement,
+    terms,
+    placement,
+    pdf,
+    instructions,
+    head,
+    active,
+  } = await placementFixture(dir, db);
   const attempt = (patch: object, status: number) => submit({ ...active, placement: { ...placement, ...patch } }, status);
   await attempt({ customerId: randomUUID() }, 403);
   await attempt({ insurerId: randomUUID() }, 403);
@@ -218,9 +96,9 @@ async function exercise(dir: string, db?: DbClient, target?: DbClient) {
   await submit({ ...issue, requestId: randomUUID(), revision: 2 }, 409);
   await call(debit + one.number, undefined, 403, reviewer);
   if (!db) {
-    failed = true;
+    renderer.failed = true;
     await call(debit + one.number, undefined, 503);
-    failed = false;
+    renderer.failed = false;
   }
   const original = await pdf(await call(debit + one.number));
   for (const value of [
@@ -304,7 +182,7 @@ async function exercise(dir: string, db?: DbClient, target?: DbClient) {
   await submit({ ...change('replace', 7), setupRevision: 8, replaces: 'DN-0003', reason: 'Incomplete' }, 409);
   expect(await pdf(await call(debit + one.number))).toEqual(original);
   if (!db) {
-    revokeDuringRender = () => changeAccess(9, null);
+    renderer.revoke = () => changeAccess(9, null);
     await call(debit + one.number, undefined, 403);
   }
 }

@@ -4,7 +4,8 @@ import { isBrokerageControl, brokerageKinds, brokerageDocumentSchema, controlKey
 import type { AccountingSettings, AccountRecord, JournalRecord } from './accounting-store.js';
 import type { BookRecords, ClientEvent, Delivery } from './brokerage-store.js';
 import type { Book } from './brokerage-bank.js';
-import { clientLines, policyBalances } from './brokerage-posting.js';
+import { readCollection } from './brokerage-collection-data.js';
+import { bankEvidence, clientLines, policyBalances } from './brokerage-posting.js';
 import { bankAccount } from './payment-mapping.js';
 
 type Tables = Record<string, Record<string, unknown>[]>;
@@ -47,6 +48,7 @@ export function restoreBooks(tables: Tables) {
       fail();
   }
   const policies = new Map<string, ClientEvent[]>();
+  const holds = new Map(events.filter(e => e.kind === 'unmatched').map(e => [e.id, e]));
   const pending = new Map(deliveries.map(d => [d.eventId, d]));
   if (pending.size !== deliveries.length) fail();
   const linked = new Set<string>();
@@ -54,14 +56,24 @@ export function restoreBooks(tables: Tables) {
     evidence = new Set<string>();
   const active = new Set(tables.brokerage_revisions?.filter(r => r.status === 'active' || r.status === 'winding_down').map(r => r.revision));
   for (const e of [...events].sort((a, b) => a.revision - b.revision)) {
-    const policy = policies.get(e.policyId) ?? [];
+    const group = e.policyId ?? e.id;
+    const policy = policies.get(group) ?? [];
+    if (e.kind === 'allocation') {
+      const held = e.originId && holds.get(e.originId);
+      if (!held || held.amountMinor !== e.amountMinor || held.postingDate > e.postingDate) fail();
+      holds.delete(e.originId!);
+    } else if (e.originId) fail();
     if (
       e.clientBankId !== book.clientBankId ||
       !active.has(e.setupRevision) ||
       requests.has(e.requestId) ||
       evidence.has(e.evidenceHash) ||
-      (policy.length > 0 && policy[policy.length - 1]!.postingDate > e.postingDate) ||
-      !brokerageKinds.includes(e.kind) ||
+      policy.some(
+        previous => previous.postingDate > e.postingDate && !(e.kind === 'receipt' && (previous.kind === 'receipt' || previous.kind === 'allocation')),
+      ) ||
+      (e.kind === 'unmatched'
+        ? e.policyId !== null || e.insurerId !== null || e.customerId !== null
+        : !e.policyId || !e.insurerId || !e.customerId || (e.kind !== 'allocation' && !brokerageKinds.includes(e.kind))) ||
       e.revision !== policy.length + 1 ||
       (policy[0] && (policy[0].insurerId !== e.insurerId || policy[0].customerId !== e.customerId)) ||
       !Number.isSafeInteger(e.amountMinor) ||
@@ -70,14 +82,14 @@ export function restoreBooks(tables: Tables) {
       fail();
     requests.add(e.requestId);
     evidence.add(e.evidenceHash);
-    const expected = clientLines(e.kind, e.amountMinor);
+    const expected = clientLines(e.kind, e.amountMinor, e.allocatedMinor);
     if (
-      e.lines.length !== 2 ||
+      e.lines.length !== expected.length ||
       expected.some((l, i) => l.account !== e.lines[i]?.account || l.debitMinor !== e.lines[i]?.debitMinor || l.creditMinor !== e.lines[i]?.creditMinor)
     )
       fail();
     policy.push(e);
-    policies.set(e.policyId, policy);
+    policies.set(group, policy);
     if (e.kind === 'commission' || e.kind === 'transfer') {
       const journal = e.journalId && journals.get(e.journalId);
       const { commissionReceivable, commissionIncome } = book.controls;
@@ -108,7 +120,7 @@ export function restoreBooks(tables: Tables) {
         d.version !== doc.version ||
         d.status !== 'pending' ||
         !(
-          (e.kind === 'receipt' && doc.kind === 'receipt' && doc.audience === 'customer') ||
+          ((e.kind === 'receipt' || e.kind === 'allocation') && doc.kind === 'receipt' && doc.audience === 'customer') ||
           (e.kind === 'remittance' && doc.kind === 'advice' && doc.audience === 'insurer')
         ) ||
         doc.recipientId !== (doc.audience === 'customer' ? e.customerId : e.insurerId)
@@ -185,5 +197,92 @@ export function restoreRecords(tables: Tables, source: string, raw: Tables[strin
     }
     if (row.sequence) sequences.add(row.sequence);
   }
+  return rows;
+}
+
+const number = z
+  .string()
+  .regex(/^[A-Z0-9-]{1,32}$/)
+  .nullable();
+const collectionRow = recordRow.omit({ entityId: true, customerId: true, kind: true, sequence: true, number: true, action: true }).extend({
+  collectionId: z.uuid(),
+  policyId: z.uuid().nullable(),
+  bankHash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .nullable(),
+  eventId: z.uuid().nullable(),
+  receipt: number,
+  credit: number,
+  action: z.enum(['recordProof', 'verify', 'allocate', 'review', 'dispatch', 'failed', 'delivered']),
+});
+export function restoreCollections(tables: Tables, source: string, raw: Tables[string], key: string) {
+  const rows = raw.map(r => collectionRow.parse(r));
+  const history = new Map<string, typeof rows>();
+  const refs = new Set<string>(),
+    numbers = new Set<string>(),
+    requests = new Set<string>();
+  const policies = new Map(tables.brokerage_records?.filter(r => r.action === 'place').map(r => [r.entityId, r.customerId]));
+  const active = new Set(tables.brokerage_revisions?.filter(r => r.status === 'active' || r.status === 'winding_down').map(r => r.revision));
+  const events = new Map(((tables.brokerage_events ?? []) as ClientEvent[]).filter(e => e.allocatedMinor != null).map(e => [e.id, e]));
+  for (const row of [...rows].sort((a, b) => a.revision - b.revision)) {
+    const prev = history.get(row.collectionId) ?? [];
+    const last = prev.at(-1);
+    const event = row.eventId ? events.get(row.eventId) : undefined;
+    if (
+      row.workspaceId !== source ||
+      !active.has(row.setupRevision) ||
+      requests.has(row.requestId) ||
+      row.revision !== prev.length + 1 ||
+      (row.policyId && !policies.has(row.policyId)) ||
+      !last !== (row.action === 'recordProof') ||
+      !last !== !!row.bankHash ||
+      (last && row.action !== 'allocate' && last.policyId !== row.policyId) ||
+      (row.action === 'verify' && last?.action !== 'recordProof') ||
+      (row.action === 'allocate' && (!last || last.action !== 'verify' || last.policyId || !row.policyId)) ||
+      !!row.eventId !== (row.action === 'verify' || row.action === 'allocate') ||
+      (row.eventId &&
+        (!event ||
+          event.workspaceId !== source ||
+          event.requestId !== row.requestId ||
+          event.digest !== row.digest ||
+          event.actorId !== row.actorId ||
+          event.policyId !== row.policyId ||
+          event.setupRevision !== row.setupRevision ||
+          (row.policyId && (policies.get(row.policyId) !== event.customerId || event.document?.id !== row.collectionId)) ||
+          (row.action === 'allocate'
+            ? event.kind !== 'allocation' || event.originId !== last?.eventId
+            : event.kind !== (row.policyId ? 'receipt' : 'unmatched') || event.evidenceHash !== prev[0]?.bankHash))) ||
+      !!row.receipt !== !!(event && row.policyId) ||
+      !!row.credit !== !!event?.allocatedMinor
+    )
+      fail();
+    requests.add(row.requestId);
+    if (row.bankHash) {
+      if (refs.has(row.bankHash)) fail();
+      refs.add(row.bankHash);
+    }
+    for (const n of [row.receipt, row.credit])
+      if (n) {
+        if (numbers.has(n)) fail();
+        numbers.add(n);
+      }
+    if (row.snapshotEnc) {
+      const data = readCollection(row, key);
+      const verified = event ?? [...prev].reverse().find(r => r.eventId);
+      if (
+        bankEvidence(source, data.bank.reference) !== (prev[0] ?? row).bankHash ||
+        (event && (data.bank.amountMinor !== event.amountMinor || data.allocatedMinor !== event.allocatedMinor)) ||
+        (verified && (data.reviewMinor + data.allocatedMinor !== data.bank.amountMinor || !data.verifiedAt)) ||
+        (data.document?.receipt ?? null) !== (row.receipt ?? prev.find(r => r.receipt)?.receipt ?? null) ||
+        (data.document?.credit ?? null) !== (row.credit ?? prev.find(r => r.credit)?.credit ?? null) ||
+        (!row.eventId && last && data.log.at(-1)?.action !== row.action)
+      )
+        fail();
+    }
+    if (row.eventId) events.delete(row.eventId);
+    history.set(row.collectionId, [...prev, row]);
+  }
+  if (events.size) fail();
   return rows;
 }

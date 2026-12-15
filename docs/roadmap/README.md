@@ -27,7 +27,7 @@ The [dashboard plan](06-productivity.md#staff-dashboard-enhancements) follows UX
 
 ### Phase 7 · Optional insurance brokerage
 
-The [implementation plan](07-insurance-brokerage.md) covers INS01–INS12. See the [regression baseline and synthetic accounting examples](phase-seven-checks.md#ins01--regression-baseline), [workspace setup and access checks](phase-seven-checks.md#ins02--workspace-setup-and-access), [client and office book checks](phase-seven-checks.md#ins03--separate-client-and-office-books) and [policy and debit note checks](phase-seven-checks.md#ins04--insurers-and-policy-debit-notes). Run `node docs/roadmap/plan.mjs docs/roadmap/insurance-scope.json` to preview the [brokerage selection](insurance-scope.json) without changing the current batch.
+The [implementation plan](07-insurance-brokerage.md) covers INS01–INS12. See the [regression baseline and synthetic accounting examples](phase-seven-checks.md#ins01--regression-baseline), [workspace setup and access checks](phase-seven-checks.md#ins02--workspace-setup-and-access), [client and office book checks](phase-seven-checks.md#ins03--separate-client-and-office-books), [policy and debit note checks](phase-seven-checks.md#ins04--insurers-and-policy-debit-notes) and [receipt and insurer notice checks](phase-seven-checks.md#ins05--premium-receipts-and-insurer-notices). Run `node docs/roadmap/plan.mjs docs/roadmap/insurance-scope.json` to preview the [brokerage selection](insurance-scope.json) without changing the current batch.
 
 ## Choose an outcome
 

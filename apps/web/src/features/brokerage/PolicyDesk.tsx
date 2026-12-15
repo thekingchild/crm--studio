@@ -1,8 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Download, Plus, ShieldCheck } from 'lucide-react';
-import { useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import {
   effectiveAgreement,
+  collectionCommandSchema,
+  collectionTotals,
   policyCommandSchema,
   policyPreviewSchema,
   type BrokerageAccess,
@@ -14,49 +16,11 @@ import { useLocale } from '../../components/Localization.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useToast } from '../../components/ui.js';
 
-function useText() {
-  const { locale } = useLocale();
-  return (en: string, fr: string) => (locale === 'fr-FR' ? fr : en);
-}
+import { Field, fields, useText } from './PolicyFields.js';
+import { Collections, collectionLabel } from './Collections.js';
 const path = '/api/v1/brokerage/policies';
-type Page = 'register' | 'insurers' | 'new' | 'policy';
+type Page = 'collections' | 'register' | 'insurers' | 'new' | 'policy';
 type Submit = (input: object, after?: Page) => void;
-function fields(event: FormEvent<HTMLFormElement>) {
-  event.preventDefault();
-  const values = new FormData(event.currentTarget);
-  return (key: string) => String(values.get(key) ?? '').trim();
-}
-function Field({
-  name,
-  label,
-  type = 'text',
-  optional = false,
-  children,
-}: {
-  name: string;
-  label: string;
-  type?: string;
-  optional?: boolean;
-  children?: ReactNode;
-}) {
-  const props = { name, required: !optional, className: 'input' };
-  return (
-    <label className="field">
-      {label}
-      {children ? (
-        <select {...props}>
-          <option value="">—</option>
-          {children}
-        </select>
-      ) : type === 'textarea' ? (
-        <textarea {...props} rows={3} maxLength={2000} />
-      ) : (
-        <input {...props} autoComplete="off" type={type === 'decimal' ? 'text' : type} inputMode={type === 'decimal' ? 'decimal' : undefined} />
-      )}
-    </label>
-  );
-}
-
 export function PolicyDesk({ access }: { access: BrokerageAccess }) {
   const t = useText();
   const { session } = useAuth();
@@ -71,6 +35,7 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
     queryKey: ['brokerage-policies', session?.workspace.id, session?.user.id, session?.user.role.id, access.revision],
     queryFn: ({ signal }) => apiFetch<PolicyRegister>(path, { signal }),
     gcTime: 0,
+    refetchInterval: access.status === 'active' || access.status === 'winding_down' ? 60000 : false,
     retry: false,
   });
   const data = query.data;
@@ -93,20 +58,24 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
   const current = data.policies.find(p => p.id === selected);
   const view = page === 'new' && !canPlace && !canPreview ? 'insurers' : page;
   const invalid = t('Check dates, amounts, recipients and required fields.', 'Vérifiez les dates, montants, destinataires et champs requis.');
-  async function submit(input: object, after?: Page) {
+  const collect = (input: object) => submit(input, undefined, true);
+  async function submit(input: object, after?: Page, collection = false) {
     if (busy) return;
     setBusy(true);
     setError('');
     try {
       const key = JSON.stringify([input, setupRevision]);
       if (retry.current?.key !== key) retry.current = { key, requestId: crypto.randomUUID() };
-      const parsed = policyCommandSchema.safeParse({ ...input, setupRevision, requestId: retry.current.requestId });
+      const parsed = (collection ? collectionCommandSchema : policyCommandSchema).safeParse({ ...input, setupRevision, requestId: retry.current.requestId });
       if (!parsed.success) throw new Error(invalid);
-      const result = await apiFetch<{ id: string; number: string | null }>(path, { method: 'POST', body: JSON.stringify(parsed.data) });
+      const result = await apiFetch<{ id: string; number?: string | null; receipt?: string | null }>(collection ? '/api/v1/brokerage/collections' : path, {
+        method: 'POST',
+        body: JSON.stringify(parsed.data),
+      });
       retry.current = null;
       await query.refetch();
       if (after) open(after, result.id);
-      toast(result.number ?? t('Saved', 'Enregistré'));
+      toast(result.number ?? result.receipt ?? t('Saved', 'Enregistré'));
     } catch (e) {
       setError(e instanceof Error ? e.message : invalid);
       await query.refetch();
@@ -137,6 +106,7 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
       setBusy(false);
     }
   }
+  const escalated = data.collections.filter(c => c.escalated).length;
   const setup = access.status === 'setup';
   return (
     <>
@@ -167,6 +137,12 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
               {t('Premium register', 'Registre des primes')}
             </button>
           )}
+          {!setup && access.permissions.includes('read') && (
+            <button className="btn" aria-current={view === 'collections' ? 'page' : undefined} onClick={() => open('collections')}>
+              {t('Receipts and notices', 'Encaissements et avis')}
+              {escalated > 0 && <span className="br-urgent">{escalated}</span>}
+            </button>
+          )}
           <button className="btn" aria-current={view === 'insurers' ? 'page' : undefined} onClick={() => open('insurers')}>
             {t('Insurers', 'Assureurs')}
           </button>
@@ -182,6 +158,7 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
             {error}
           </p>
         )}
+        {view === 'collections' && <Collections data={data} collect={collect} openPolicy={id => open('policy', id)} />}
         {view === 'insurers' && <Insurers data={data} submit={submit} selected={selected} select={select} />}
         {view === 'new' &&
           (!data.insurers.some(i => i.agreements.length) ? (
@@ -224,7 +201,7 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
                 </span>
                 <span>
                   <strong>{money(p.premiumMinor, 'NGN')}</strong>
-                  <small>{t('Unpaid', 'Impayée')}</small>
+                  <small>{collectionLabel(data, p, t)}</small>
                 </span>
               </button>
             ))}
@@ -236,7 +213,13 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
               <ArrowLeft size={14} />
               {t('All placements', 'Tous les placements')}
             </button>
-            <PolicyDetails data={data} policy={current} submit={submit} downloadable={data.canDocument || access.permissions.includes('export')} />
+            <PolicyDetails
+              collect={collect}
+              data={data}
+              policy={current}
+              submit={submit}
+              downloadable={data.canDocument || access.permissions.includes('export')}
+            />
           </>
         )}
       </fieldset>
@@ -534,7 +517,19 @@ function NewPolicy({ data, submit, preview }: { data: PolicyRegister; submit: Su
   );
 }
 
-function PolicyDetails({ data, policy: p, submit, downloadable }: { data: PolicyRegister; policy: InsurancePolicy; submit: Submit; downloadable: boolean }) {
+function PolicyDetails({
+  data,
+  policy: p,
+  submit,
+  downloadable,
+  collect,
+}: {
+  collect: (input: object) => void;
+  data: PolicyRegister;
+  policy: InsurancePolicy;
+  submit: Submit;
+  downloadable: boolean;
+}) {
   const { money, date, decimal, locale } = useLocale();
   const t = useText();
   const customer = data.customers.find(c => c.id === p.customerId);
@@ -543,8 +538,9 @@ function PolicyDetails({ data, policy: p, submit, downloadable }: { data: Policy
   const base = { revision: p.revision, policyId: p.id };
   const when = (iso: string) => new Date(iso).toLocaleString(locale);
   const pending = t('Pending', 'En attente');
+  const totals = collectionTotals(data.collections, p.id);
   const states = [
-    [t('Collection', 'Encaissement'), t('Unpaid', 'Impayée')],
+    [t('Collection', 'Encaissement'), collectionLabel(data, p, t)],
     [t('Placement', 'Placement'), p.riskDelivery ? t('Awaiting confirmation', 'Confirmation attendue') : t('Risk delivery pending', 'Risque à transmettre')],
     [
       t('Cover', 'Couverture'),
@@ -554,7 +550,10 @@ function PolicyDetails({ data, policy: p, submit, downloadable }: { data: Policy
           ? t('Document filed', 'Document classé')
           : t('Awaiting original', 'Original attendu'),
     ],
-    [t('Notification', 'Notification'), t('Not sent', 'Non envoyée')],
+    [
+      t('Notification', 'Notification'),
+      totals.outstanding ? totals.outstanding + ' ' + t('pending', 'en attente') : totals.notices ? t('Delivered', 'Remise') : t('Not sent', 'Non envoyée'),
+    ],
     [t('Settlement', 'Règlement'), pending],
     [t('Renewal', 'Renouvellement'), t('Not started', 'À préparer') + ' · ' + date(p.expiry)],
   ];
@@ -690,6 +689,7 @@ function PolicyDetails({ data, policy: p, submit, downloadable }: { data: Policy
           )
         )}
       </section>
+      {latest && <Collections data={data} policy={p} collect={collect} />}
       <section className="sblock">
         <h2>{t('Risk information to insurer', 'Risque transmis à l’assureur')}</h2>
         {delivery(true)}

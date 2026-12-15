@@ -36,25 +36,45 @@ function conflict(message: string): never {
   throw new BrokerageError(409, message);
 }
 
-export function clientLines(kind: BrokerageKind, amountMinor: number): ClientLine[] {
-  const [debit, credit] = accounts[kind];
-  const lines = [
-    { account: debit, debitMinor: amountMinor, creditMinor: 0 },
-    { account: credit, debitMinor: 0, creditMinor: amountMinor },
-  ];
+export function bankEvidence(ws: string, reference: string) {
+  return sha256Hex(JSON.stringify([ws, 'bank', reference.normalize('NFKC').toUpperCase().replace(/\s+/g, '')]));
+}
+
+export function clientLines(kind: ClientEvent['kind'], amountMinor: number, allocation?: number | null): ClientLine[] {
+  const lines: ClientLine[] = [];
+  if (kind === 'receipt' || kind === 'unmatched' || kind === 'allocation') {
+    const applied = allocation ?? amountMinor;
+    if (!Number.isSafeInteger(applied) || applied < 0 || applied > amountMinor || (kind === 'unmatched' && applied !== 0))
+      conflict('Invalid receipt allocation.');
+    lines.push({ account: kind === 'allocation' ? 'unapplied' : 'clientBank', debitMinor: amountMinor, creditMinor: 0 });
+    if (applied) lines.push({ account: 'insurerPayable', debitMinor: 0, creditMinor: applied });
+    if (applied < amountMinor) lines.push({ account: 'unapplied', debitMinor: 0, creditMinor: amountMinor - applied });
+  } else {
+    const [debit, credit] = accounts[kind];
+    lines.push({ account: debit, debitMinor: amountMinor, creditMinor: 0 }, { account: credit, debitMinor: 0, creditMinor: amountMinor });
+  }
   const total = journalTotals(lines);
   if (total.debitMinor <= 0 || total.debitMinor !== total.creditMinor) conflict('Client entries must balance.');
   return lines;
 }
-
 export function policyBalances(events: ClientEvent[]) {
-  const balance = { clientBank: 0, insurerPayable: 0, dueToOffice: 0, received: 0, earned: 0 };
+  const balance = { clientBank: 0, insurerPayable: 0, dueToOffice: 0, unapplied: 0, received: 0, earned: 0 };
+  const held = new Set(events.filter(e => e.kind === 'unmatched').map(e => e.id));
   for (const event of events) {
-    if (event.kind === 'receipt') balance.received += event.amountMinor;
+    if (event.kind === 'receipt' || event.kind === 'allocation') balance.received += event.allocatedMinor ?? event.amountMinor;
     if (event.kind === 'commission') balance.earned += event.amountMinor;
+    // A single-policy view inherits the original bank balance from the
+    // unmatched entry. A workspace view already includes that entry.
+    if (event.kind === 'allocation' && event.originId && !held.has(event.originId)) {
+      balance.clientBank += event.amountMinor;
+      balance.unapplied += event.amountMinor;
+    }
     for (const line of event.lines) balance[line.account] += (line.debitMinor - line.creditMinor) * (line.account === 'clientBank' ? 1 : -1);
   }
-  if (!Object.values(balance).every(n => Number.isSafeInteger(n) && n >= 0) || balance.clientBank !== balance.insurerPayable + balance.dueToOffice)
+  if (
+    !Object.values(balance).every(n => Number.isSafeInteger(n) && n >= 0) ||
+    balance.clientBank !== balance.insurerPayable + balance.dueToOffice + balance.unapplied
+  )
     conflict('Insufficient allocated funds or invalid client balance.');
   return balance;
 }
@@ -82,7 +102,7 @@ export class BrokeragePostingService {
     const input = parsed.data;
     const { kind, policyId, postingDate, requestId, amountMinor, document } = input;
     const digest = sha256Hex(JSON.stringify(input));
-    const evidenceHash = sha256Hex(JSON.stringify([ws, kind === 'commission' ? 'entitlement' : 'bank', input.evidence]));
+    const evidenceHash = kind === 'commission' ? sha256Hex(JSON.stringify([ws, 'entitlement', input.evidence])) : bankEvidence(ws, input.evidence);
     return this.store.transaction(ws, { policyId, requestId, evidenceHash, document }, tx => {
       const actor = tx.directory.members.find(m => m.id === actorId);
       if (!actor) throw new BrokerageError(403, 'Staff access required.');
@@ -105,7 +125,13 @@ export class BrokeragePostingService {
         if (prior.digest !== digest || prior.actorId !== actorId) conflict('Request ID already used.');
         return structuredClone({ ...prior, createdAt: new Date(prior.createdAt).toISOString() });
       }
-      if (tx.prior || tx.records.some(r => r.requestId === requestId) || tx.duplicateDocument || tx.events.some(e => e.evidenceHash === evidenceHash))
+      if (
+        tx.prior ||
+        tx.collections.some(r => r.requestId === requestId || r.bankHash === evidenceHash) ||
+        tx.records.some(r => r.requestId === requestId) ||
+        tx.duplicateDocument ||
+        tx.events.some(e => e.evidenceHash === evidenceHash)
+      )
         conflict('Duplicate request, document or movement evidence.');
       if (input.setupRevision !== scope.revision) conflict('Setup changed.');
       const book = checkBooks(tx, snapshot);
@@ -148,6 +174,8 @@ export class BrokeragePostingService {
         amountMinor,
         lines: clientLines(kind, amountMinor),
         journalId: null,
+        originId: null,
+        allocatedMinor: null,
         document: document ?? null,
       };
       const next = policyBalances([...events, event]);

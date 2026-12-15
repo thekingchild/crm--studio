@@ -101,6 +101,9 @@ export const insurancePolicySchema = placementSchema.safeExtend({
 });
 export type InsurancePolicy = z.infer<typeof insurancePolicySchema>;
 export interface PolicyRegister {
+  collections: import('./brokerage-collections.js').CollectionView[];
+  canVerify: boolean;
+  canNotify: boolean;
   setupRevision: number;
   customers: { id: string; name: string; contacts: { id: string; name: string }[] }[];
   insurers: Insurer[];

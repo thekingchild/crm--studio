@@ -1,4 +1,5 @@
-import { bigint, jsonb, date, index, integer, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { check, bigint, jsonb, date, index, integer, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import type { BrokerageCommand, BrokerageState, BrokerageControl, BrokerageDocument, BrokerageKind, ClientLine } from '@crm-studio/shared';
 import { workspaces } from './core.js';
 import { customers } from './crm.js';
@@ -40,8 +41,8 @@ export const brokerageBooks = pgTable('brokerage_books', {
   setupRevision: integer('setup_revision').notNull(),
 });
 
-// One immutable event allocates its entire amount to one placement. The three
-// client accounts are subledgers by customer, policy and insurer, never pooled.
+// A verified bank movement is either held pending identification or allocated
+// to a single placement. Only an allocation can consume the original hold.
 export const brokerageEvents = pgTable(
   'brokerage_events',
   {
@@ -49,9 +50,11 @@ export const brokerageEvents = pgTable(
     workspaceId: workspace(),
     clientBankId: uuid('client_bank_id').notNull(),
     setupRevision: integer('setup_revision').notNull(),
-    policyId: uuid('policy_id').notNull(),
-    customerId: uuid('customer_id').notNull(),
-    insurerId: uuid('insurer_id').notNull(),
+    policyId: uuid('policy_id'),
+    customerId: uuid('customer_id'),
+    insurerId: uuid('insurer_id'),
+    originId: uuid('origin_id'),
+    allocatedMinor: bigint('allocated_minor', { mode: 'number' }),
     revision: integer('revision').notNull(),
     requestId: uuid('request_id').notNull(),
     digest: text('digest').notNull(),
@@ -59,13 +62,19 @@ export const brokerageEvents = pgTable(
     actorId: uuid('actor_id').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
     postingDate: date('posting_date').notNull(),
-    kind: text('kind').notNull().$type<BrokerageKind>(),
+    kind: text('kind').notNull().$type<BrokerageKind | 'allocation' | 'unmatched'>(),
     amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
     lines: jsonb('lines').notNull().$type<ClientLine[]>(),
     journalId: uuid('journal_id'),
     document: jsonb('document').$type<BrokerageDocument>(),
   },
   t => [
+    check(
+      'brokerage_allocation_scope',
+      sql`(${t.kind}='unmatched' and ${t.policyId} is null and ${t.customerId} is null and ${t.insurerId} is null)
+      or (${t.kind}<>'unmatched' and ${t.policyId} is not null and ${t.customerId} is not null and ${t.insurerId} is not null)`,
+    ),
+    uniqueIndex('brokerage_allocation_origin_uidx').on(t.workspaceId, t.originId),
     uniqueIndex('brokerage_post_request_uidx').on(t.workspaceId, t.requestId),
     uniqueIndex('brokerage_evidence_uidx').on(t.workspaceId, t.evidenceHash),
     uniqueIndex('brokerage_policy_revision_uidx').on(t.workspaceId, t.policyId, t.revision),
@@ -113,5 +122,37 @@ export const brokerageRecords = pgTable(
     uniqueIndex('brokerage_debit_sequence_uidx').on(t.workspaceId, t.sequence),
     uniqueIndex('brokerage_debit_number_uidx').on(t.workspaceId, t.number),
     index('brokerage_customer_idx').on(t.workspaceId, t.customerId),
+  ],
+);
+
+// Immutable proof, verification and manual delivery history. Only the row
+// creating a reservation carries its bank identity or document numbers.
+export const brokerageCollections = pgTable(
+  'brokerage_collections',
+  {
+    workspaceId: workspace(),
+    collectionId: uuid('collection_id').notNull(),
+    revision: integer('revision').notNull(),
+    setupRevision: integer('setup_revision').notNull(),
+    policyId: uuid('policy_id'),
+    requestId: uuid('request_id').notNull(),
+    digest: text('digest').notNull(),
+    actorId: uuid('actor_id').notNull(),
+    action: text('action').$type<import('@crm-studio/shared').CollectionCommand['action']>().notNull(),
+    bankHash: text('bank_hash'),
+    eventId: uuid('event_id').references(() => brokerageEvents.id, { onDelete: 'cascade' }),
+    receipt: text('receipt'),
+    credit: text('credit'),
+    snapshotEnc: text('snapshot_enc'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  t => [
+    primaryKey({ columns: [t.workspaceId, t.collectionId, t.revision] }),
+    uniqueIndex('brokerage_collection_request_uidx').on(t.workspaceId, t.requestId),
+    uniqueIndex('brokerage_bank_reference_uidx').on(t.workspaceId, t.bankHash),
+    uniqueIndex('brokerage_receipt_number_uidx').on(t.workspaceId, t.receipt),
+    uniqueIndex('brokerage_credit_number_uidx').on(t.workspaceId, t.credit),
+    uniqueIndex('brokerage_collection_event_uidx').on(t.workspaceId, t.eventId),
+    index('brokerage_collection_policy_idx').on(t.workspaceId, t.policyId),
   ],
 );

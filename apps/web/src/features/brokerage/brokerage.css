@@ -167,3 +167,23 @@
     text-align: right;
   }
 }
+.br-proof {
+  margin: 14px 0;
+  padding: 10px 14px;
+  background: var(--surface-2);
+  border-radius: var(--r-lg);
+}
+.br-receipt {
+  border-top: 1px solid var(--border);
+  padding: 20px 0;
+}
+.br-receipt dd {
+  font-size: var(--fs-md);
+}
+.br-urgent {
+  color: var(--amber);
+  font-weight: 600;
+}
+.br-steps .btn[aria-current] .br-urgent {
+  color: inherit;
+}

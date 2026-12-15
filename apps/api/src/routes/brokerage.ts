@@ -1,10 +1,12 @@
+import type { CollectionService } from '../services/brokerage-receipts.js';
+import { AccountingError } from '../services/accounting-service.js';
 import type { PolicyService } from '../services/brokerage-policies.js';
 import { Hono } from 'hono';
 import { createRequireAuth, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import { BrokerageError, type BrokerageService } from '../services/brokerage.js';
 
-export function brokerageRoutes(auth: AuthService, service: BrokerageService, policies: PolicyService) {
+export function brokerageRoutes(auth: AuthService, service: BrokerageService, policies: PolicyService, collections: CollectionService) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(auth), async (c, next) => {
     c.header('Cache-Control', 'private, no-store');
@@ -12,9 +14,23 @@ export function brokerageRoutes(auth: AuthService, service: BrokerageService, po
     await next();
   });
   router.onError((err, c) => {
-    if (err instanceof BrokerageError) return c.json({ error: err.message }, err.status);
-    return c.json({ error: 'Brokerage setup is unavailable.' }, 503);
+    if (err instanceof BrokerageError || err instanceof AccountingError) return c.json({ error: err.message }, err.status);
+    return c.json({ error: 'Brokerage operation unavailable. Retry later.' }, 503);
   });
+  router.post('/collections', async c => {
+    const { user, workspace } = c.get('auth');
+    return c.json(await collections.command(workspace.id, user.id, await c.req.json().catch(() => null)));
+  });
+  for (const kind of ['receipt', 'notice'] as const) {
+    router.get('/collections/:id/' + kind + '.pdf', async c => {
+      const { user, workspace } = c.get('auth');
+      const bytes = await collections.pdf(workspace.id, user.id, c.req.param('id')!, kind);
+      return c.body(new Uint8Array(bytes), 200, {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': 'attachment; filename="premium-' + kind + '.pdf"',
+      });
+    });
+  }
   router.get('/policies', async c => {
     const { user, workspace } = c.get('auth');
     return c.json(await policies.list(workspace.id, user.id));

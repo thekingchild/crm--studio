@@ -213,7 +213,7 @@ export interface BrokerageBookStatus {
 }
 export const brokerageKinds = ['receipt', 'commission', 'transfer', 'remittance'] as const;
 export type BrokerageKind = (typeof brokerageKinds)[number];
-export type ClientLine = { account: 'clientBank' | 'insurerPayable' | 'dueToOffice'; debitMinor: number; creditMinor: number };
+export type ClientLine = { account: 'clientBank' | 'insurerPayable' | 'dueToOffice' | 'unapplied'; debitMinor: number; creditMinor: number };
 export const brokerageDocumentSchema = z.strictObject({
   id: z.uuid(),
   version: z.int().positive(),

@@ -1,6 +1,8 @@
 import type { MemoryBrokerageStore } from './brokerage-store.js';
 import { brokerageDraftSchema, brokerageStates } from '@crm-studio/shared';
-import { restoreBooks, restoreRecords } from './brokerage-archive.js';
+import { readCollection } from './brokerage-collection-data.js';
+import { bankEvidence } from './brokerage-posting.js';
+import { restoreBooks, restoreRecords, restoreCollections } from './brokerage-archive.js';
 import { readSnapshot } from './brokerage.js';
 import { brandImageType, uploadedBrandImage } from './site-branding.js';
 import { z } from 'zod';
@@ -15,6 +17,7 @@ import {
   brokerageBooks,
   brokerageEvents,
   brokerageDeliveries,
+  brokerageCollections,
   accountingPeriodDecisions,
   accountingBudgets,
   accountingAssetEvents,
@@ -206,6 +209,7 @@ const MAX_SINGLE_FILE_BYTES = MAX_PORTABLE_BACKUP_FILE_MIB * 1024 * 1024;
 const ENCRYPTED_COLUMNS: Record<string, string[]> = {
   brokerage_revisions: ['snapshotEnc'],
   brokerage_records: ['snapshotEnc'],
+  brokerage_collections: ['snapshotEnc'],
   users: ['totpSecretEnc'],
   customer_vault_items: ['secretEnc'],
   payment_gateway_configs: ['secretKeyEnc', 'webhookSecretEnc', 'encryptionKeyEnc'],
@@ -273,6 +277,7 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'brokerage_books', table: brokerageBooks, scope: 'workspace_id' },
   { name: 'brokerage_events', table: brokerageEvents, scope: 'workspace_id' },
   { name: 'brokerage_deliveries', table: brokerageDeliveries, scope: 'workspace_id' },
+  { name: 'brokerage_collections', table: brokerageCollections, scope: 'workspace_id' },
   { name: 'accounting_events', table: accountingEvents, scope: 'workspace_id' },
   { name: 'document_numbering_configs', table: documentNumberingConfigs, scope: 'workspace_id' },
   { name: 'tax_rates', table: taxRates, scope: 'workspace_id' },
@@ -1122,6 +1127,7 @@ export class BackupService {
         for (const [name, rows] of [
           ['brokerage_revisions', revisions],
           ['brokerage_records', records],
+          ['brokerage_collections', ledger?.brokerage?.collections],
         ] as const) {
           if (!rows?.length) continue;
           tablesData[name] = rows.map(row => {
@@ -1514,6 +1520,12 @@ export class BackupService {
       (archive.tables.brokerage_records ?? []).map(raw => reviveDatesForDrizzleRow(reencryptRow('brokerage_records', raw))),
       this.encryptionKey,
     );
+    const collections = restoreCollections(
+      archive.tables,
+      sourceId,
+      (archive.tables.brokerage_collections ?? []).map(raw => reviveDatesForDrizzleRow(reencryptRow('brokerage_collections', raw))),
+      this.encryptionKey,
+    );
     const revisions = (archive.tables.brokerage_revisions ?? []).map(raw => {
       const row = brokerageRevisionSchema.parse(reviveDatesForDrizzleRow(reencryptRow('brokerage_revisions', raw)));
       const snapshot = readSnapshot(row, this.encryptionKey);
@@ -1621,6 +1633,7 @@ export class BackupService {
               continue;
             }
             const rowsToInsert = rawRows.map((r, index) => {
+              if (descTable.name === 'brokerage_collections') return collections[index]!;
               if (descTable.name === 'brokerage_records') return records[index]!;
               if (descTable.name === 'brokerage_revisions') return revisions[index]!.row;
               const row = reviveDatesForDrizzleRow(reencryptRow(descTable.name, r));
@@ -1759,7 +1772,29 @@ export class BackupService {
           restoredCounts.users = usersRestored;
           // Memory restore allocates new staff/role IDs. Never match by display name.
           if (financial) {
-            for (const e of financial.brokerage.events) e.actorId = userIds.get(e.actorId) ?? e.actorId;
+            const bankHashes = new Map<string, string>();
+            financial.brokerage.collections = collections
+              .sort((a, b) => b.revision - a.revision)
+              .map(row => {
+                if (row.snapshotEnc) {
+                  const data = readCollection(row, this.encryptionKey);
+                  // Overwriting a different memory workspace changes the scope
+                  // of both the proof reservation and its verified movement.
+                  if (row.bankHash && sourceId !== resultWorkspaceId) {
+                    const hash = bankEvidence(resultWorkspaceId, data.bank.reference);
+                    bankHashes.set(row.bankHash, hash);
+                    row.bankHash = hash;
+                  }
+                  data.ownerId = userIds.get(data.ownerId) ?? data.ownerId;
+                  data.escalateToId = userIds.get(data.escalateToId) ?? data.escalateToId;
+                  row.snapshotEnc = encryptSecret(JSON.stringify(data), this.encryptionKey);
+                }
+                return { ...row, workspaceId: resultWorkspaceId, actorId: userIds.get(row.actorId) ?? row.actorId };
+              });
+            for (const e of financial.brokerage.events) {
+              e.actorId = userIds.get(e.actorId) ?? e.actorId;
+              e.evidenceHash = bankHashes.get(e.evidenceHash) ?? e.evidenceHash;
+            }
             for (const j of financial.journals.values()) {
               if (j.createdById) j.createdById = userIds.get(j.createdById) ?? j.createdById;
               if (j.postedById) j.postedById = userIds.get(j.postedById) ?? j.postedById;
@@ -1777,6 +1812,7 @@ export class BackupService {
               'brokerage_books',
               'brokerage_events',
               'brokerage_deliveries',
+              'brokerage_collections',
               'accounting_settings',
               'accounting_accounts',
               'accounting_journals',

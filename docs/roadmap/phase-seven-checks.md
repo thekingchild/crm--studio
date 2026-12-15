@@ -13,7 +13,7 @@ pnpm --filter @crm-studio/api exec vitest run src/insurance-examples.test.ts src
 bash apps/api/qa/insurance-baseline.sh
 ```
 
-The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair, an INS03 posting and restore pair and an INS04 policy and restore pair in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
+The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair, an INS03 posting and restore pair, an INS04 policy and restore pair and an INS05 collection and restore pair in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
 
 ### INS01.1 · Synthetic development preview
 
@@ -93,6 +93,17 @@ Started from clean `main` at `5ad2755` on 15 December 2026 with Node 24.14.0 and
 4. **Numbering, isolation and recovery.** Two concurrent placements plus a retry allocated exactly `DN-0001` and `DN-0002`. A new request attempting repeat issue failed. The replacement received `DN-0003`. The two premium rows left the same customer's ₦200,000 service invoice, receivable, income and credit list unchanged. Migration 0057 preserves each encrypted revision. A stripped archive kept the numbers, and a duplicate sequence failed validation. A passphrase archive restored both placements and the original debit note with a new key in each store.
 
 See [operations and rollback](../OPERATIONS.md#policy-and-debit-note-rehearsal). INS05 owns actual collection and insurer notices. Professional decisions, production recovery and supplier delivery remain unverified. No live bank, payment or messaging service was used.
+
+## INS05 · Premium receipts and insurer notices
+
+Started from clean `main` at `5085086` on 15 December 2026 with Node 24.14.0 and pnpm 10.32.1. Run the [collection checks](../../apps/api/src/insurance-collections.test.ts) in memory with `pnpm --filter @crm-studio/api exec vitest run src/insurance-collections.test.ts`. The disposable runner above passed all **32 checks** including PostgreSQL 16 and Gotenberg 8. Activation remains restricted to seeded test fixtures.
+
+1. **Client money.** Pending proof left both books unchanged. Concurrent confirmation of the same ₦1,000,000 produced one posting, `PR-0001` and `ICN-0001`. A new request with a case or spacing variation of the reference failed. Two receipts of ₦400,000 and ₦600,000 cleared the second premium. Matching a verified ₦10,000 deposit to the third placement left bank value unchanged. The final ₦990,000.01 left one kobo restricted and ₦3,000,000 payable. There was no office journal.
+2. **Time and delivery.** Tests covered midnight in Lagos, weekends, holidays, missing cover dates and each remittance deadline taking precedence. Late verification preserved the original 48-hour clock. An initial check exposed an older bank value date arriving after a match. Open periods now accept that incoming receipt without backdating the match. The reviewer outside the customer's scope could neither read the receipt nor download the notice. An unreviewed dispatch failed. A failed PDF rendered again under the same number. Dispatch, failure, retry and delivery retained the missed deadline and left all postings unchanged.
+3. **Documents and staff view.** Extracted text showed the gross amount and outstanding premium on the client receipt. Only the insurer document showed the proposed ₦50,000 deduction and conditional ₦950,000 net. Neither exposed private evidence. Chrome at 1350×870 showed a pending proof, verification, separate PDF links, recipient review and a manually recorded failure for a ₦400,000 receipt. A separate run matched an unidentified payment to the issued debit note and showed the saved holiday in the deadline inputs. At 360×800 in French dark mode the register preserved the failure, escalation and both dates without horizontal overflow.
+4. **Recovery.** Migration 0058 preserves existing events and adds the collection history. A forced PostgreSQL write failure after posting rolled the transaction back to pending proof. Archive validation rejected a missing receipt event and a broken allocation link. A secrets-excluded archive omitted private snapshots. Fresh passphrase restores with a new key retained the notice text and complete delivery log in both stores. The same bank reference was blocked again after recovery, including when overwriting a different synthetic workspace in memory.
+
+See [rehearsal and rollback](../OPERATIONS.md#premium-receipt-and-insurer-notice-rehearsal). Proof and delivery are manual. Escalations appear in the staff register. No live provider was contacted. Deadline conventions and deductions remain provisional pending [professional review](#rules-to-confirm-before-live-use). INS06 and INS07 own commission recognition and settlement.
 
 ## Money and posting examples
 

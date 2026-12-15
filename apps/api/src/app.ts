@@ -1,5 +1,6 @@
 import { renderHtmlToPdf } from '@crm-studio/pdf-templates';
 import { brokerageRoutes } from './routes/brokerage.js';
+import { CollectionService } from './services/brokerage-receipts.js';
 import { PolicyService } from './services/brokerage-policies.js';
 import { BrokerageService } from './services/brokerage.js';
 import { DrizzleBrokerageStore, MemoryBrokerageStore } from './services/brokerage-store.js';
@@ -471,6 +472,7 @@ export function createApp(deps: AppDependencies) {
   const brokerageStore = deps.db ? new DrizzleBrokerageStore(deps.db) : memoryBrokerage!;
   const renderBrokerage: PdfRendererFn = deps.pdfRenderer ?? (opts => renderHtmlToPdf({ ...opts, gotenbergUrl: deps.env.GOTENBERG_URL }));
   const brokerage = new BrokerageService(brokerageStore, deps.env.ENCRYPTION_KEY, renderBrokerage);
+  const collections = new CollectionService(brokerageStore, deps.env.ENCRYPTION_KEY, renderBrokerage);
   const policies = new PolicyService(brokerageStore, deps.env.ENCRYPTION_KEY, renderBrokerage);
   authService.brokerageSummary = user => brokerage.summary(user);
   const paymentService =
@@ -694,7 +696,7 @@ export function createApp(deps: AppDependencies) {
         engagementStore instanceof MemoryEngagementStore
       ? new MemoryPrivacyStore(authStore, crmStore, billingStore, campaignStore, engagementStore, securityService)
       : undefined;
-  app.route('/api/v1/brokerage', brokerageRoutes(authService, brokerage, policies));
+  app.route('/api/v1/brokerage', brokerageRoutes(authService, brokerage, policies, collections));
   app.route('/api/v1/privacy', privacyRoutes(authService, privacyStore, deps.env.ENCRYPTION_KEY));
   const credentialStore = new CredentialStore(authStore, { notificationStore, campaignStore, helpdeskStore, platformStore, paymentRepo }, deps.db);
   app.route('/api/v1/credential-rotations', credentialRoutes(authService, new CredentialRotation(credentialStore, deps.env.ENCRYPTION_KEY)));
