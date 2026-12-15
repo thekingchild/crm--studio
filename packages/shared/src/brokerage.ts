@@ -14,6 +14,7 @@ export const brokeragePermissions = [
   'notify',
   'verify',
   'recognise',
+  'reviewRules',
   'request',
   'approve',
   'settle',
@@ -28,7 +29,8 @@ export type BrokeragePermission = (typeof brokeragePermissions)[number];
 export function eligibleBrokeragePermissions(roleKey: string, permissions: string[]): BrokeragePermission[] {
   if (roleKey === 'owner') return [...brokeragePermissions];
   return brokeragePermissions.filter(p => {
-    if (['verify', 'recognise', 'request', 'approve', 'settle', 'reconcile', 'correct'].includes(p) && !permissions.includes('accounting:read')) return false;
+    if (['verify', 'recognise', 'reviewRules', 'request', 'approve', 'settle', 'reconcile', 'correct'].includes(p) && !permissions.includes('accounting:read'))
+      return false;
     if (['recognise', 'settle', 'correct'].includes(p)) return permissions.includes('accounting:post');
     if (p === 'reconcile') return permissions.includes('accounting:reconcile');
     if (['place', 'renew', 'documents', 'notify', 'read', 'export'].includes(p)) return permissions.includes('customers:read');

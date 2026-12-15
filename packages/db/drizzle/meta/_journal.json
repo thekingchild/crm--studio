@@ -414,6 +414,13 @@
       "when": 1797350587280,
       "tag": "0058_daffy_iron_monger",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1797351996196,
+      "tag": "0059_simple_sersi",
+      "breakpoints": true
     }
   ]
 }

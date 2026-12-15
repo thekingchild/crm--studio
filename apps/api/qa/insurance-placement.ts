@@ -10,7 +10,7 @@ import { MemoryAccountingStore } from '../src/services/accounting-store.js';
 import { DrizzleBrokerageStore, MemoryBrokerageStore } from '../src/services/brokerage-store.js';
 import { MemoryPaymentRepository } from '../src/services/payment-repo.js';
 
-export async function placementFixture(dir: string, db?: DbClient, collections = false) {
+export async function placementFixture(dir: string, db?: DbClient, collections: boolean | 'commission' = false) {
   const config = () => loadEnv({ NODE_ENV: 'test', STORAGE_LOCAL_DIR: dir, ENCRYPTION_KEY: randomUUID(), GOTENBERG_URL: process.env.INS01_GOTENBERG });
   const env = config(),
     auth = new MemoryAuthStore(),
@@ -127,8 +127,19 @@ export async function placementFixture(dir: string, db?: DbClient, collections =
     levyBps: 0,
   };
   const grants = [
-    { userId: user.id, roleId: user.role.id, permissions: ['read', 'place', 'documents', 'request', ...(collections ? ['verify', 'notify'] : [])] },
-    { userId: member.id, roleId, permissions: ['read', 'approve', 'documents'] },
+    {
+      userId: user.id,
+      roleId: user.role.id,
+      permissions: [
+        'read',
+        'place',
+        'documents',
+        'request',
+        ...(collections ? ['verify', 'notify'] : []),
+        ...(collections === 'commission' ? ['recognise', 'reviewRules'] : []),
+      ],
+    },
+    { userId: member.id, roleId, permissions: ['read', 'approve', 'documents', ...(collections === 'commission' ? ['reviewRules'] : [])] },
   ];
   await send(setup, { ...cmd('save', 1), draft, grants });
   const numbers = { commissionReceivable: '1310', commissionIncome: '4300', vatPayable: '2150', withholdingRecoverable: '1520' };

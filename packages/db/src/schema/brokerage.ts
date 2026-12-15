@@ -54,6 +54,7 @@ export const brokerageEvents = pgTable(
     customerId: uuid('customer_id'),
     insurerId: uuid('insurer_id'),
     originId: uuid('origin_id'),
+    commission: jsonb('commission').$type<import('@crm-studio/shared').CommissionAmounts>(),
     allocatedMinor: bigint('allocated_minor', { mode: 'number' }),
     revision: integer('revision').notNull(),
     requestId: uuid('request_id').notNull(),
@@ -154,5 +155,34 @@ export const brokerageCollections = pgTable(
     uniqueIndex('brokerage_credit_number_uidx').on(t.workspaceId, t.credit),
     uniqueIndex('brokerage_collection_event_uidx').on(t.workspaceId, t.eventId),
     index('brokerage_collection_policy_idx').on(t.workspaceId, t.policyId),
+  ],
+);
+
+// Rule proposals and independent decisions have a workspace revision stream.
+// Each placement has its own dispute and recognition history.
+export const brokerageCommissions = pgTable(
+  'brokerage_commissions',
+  {
+    workspaceId: workspace(),
+    policyId: uuid('policy_id'),
+    revision: integer('revision').notNull(),
+    setupRevision: integer('setup_revision').notNull(),
+    requestId: uuid('request_id').notNull(),
+    actorId: uuid('actor_id').notNull(),
+    digest: text('digest').notNull(),
+    action: text('action').$type<import('@crm-studio/shared').CommissionCommand['action']>().notNull(),
+    ruleVersion: integer('rule_version'),
+    effectiveOn: date('effective_on').notNull(),
+    eventId: uuid('event_id').references(() => brokerageEvents.id, { onDelete: 'cascade' }),
+    snapshotEnc: text('snapshot_enc'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  t => [
+    primaryKey({ columns: [t.workspaceId, t.requestId] }),
+    uniqueIndex('brokerage_rule_revision_uidx')
+      .on(t.workspaceId, t.revision)
+      .where(sql`${t.policyId} is null`),
+    uniqueIndex('brokerage_commission_revision_uidx').on(t.workspaceId, t.policyId, t.revision),
+    uniqueIndex('brokerage_commission_event_uidx').on(t.workspaceId, t.eventId),
   ],
 );

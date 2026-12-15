@@ -1,10 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { brokerageDocumentSchema, brokerageKinds, type BrokerageKind, type ClientLine, type BrokeragePermission } from '@crm-studio/shared';
+import {
+  brokerageDocumentSchema,
+  brokerageKinds,
+  type BrokerageKind,
+  type ClientLine,
+  type BrokeragePermission,
+  type AccountingLineDto,
+  type CommissionAmounts,
+  type BrokerageControl,
+} from '@crm-studio/shared';
 import { sha256Hex } from '../lib/crypto.js';
 import { assertOpen, journalTotals, validateLines } from './accounting-service.js';
 import { brokerageAccess, BrokerageError, readSnapshot, requireBrokerageAction } from './brokerage.js';
-import type { BrokerageStore, ClientEvent } from './brokerage-store.js';
+import type { BookTransaction, BrokerageStore, ClientEvent } from './brokerage-store.js';
 import { checkBooks } from './brokerage-books.js';
 
 const postingSchema = z.strictObject({
@@ -62,7 +71,7 @@ export function policyBalances(events: ClientEvent[]) {
   const held = new Set(events.filter(e => e.kind === 'unmatched').map(e => e.id));
   for (const event of events) {
     if (event.kind === 'receipt' || event.kind === 'allocation') balance.received += event.allocatedMinor ?? event.amountMinor;
-    if (event.kind === 'commission') balance.earned += event.amountMinor;
+    if (event.kind === 'commission') balance.earned += event.commission?.feeMinor ?? event.amountMinor;
     // A single-policy view inherits the original bank balance from the
     // unmatched entry. A workspace view already includes that entry.
     if (event.kind === 'allocation' && event.originId && !held.has(event.originId)) {
@@ -77,6 +86,45 @@ export function policyBalances(events: ClientEvent[]) {
   )
     conflict('Insufficient allocated funds or invalid client balance.');
   return balance;
+}
+
+// Separate insurer VAT is its own receivable line. Neither a certificate nor
+// the client register is a deposit in the Office Bank.
+export function commissionLines(controls: Record<BrokerageControl, string>, a: CommissionAmounts): AccountingLineDto[] {
+  const debit = (account: BrokerageControl, debitMinor: number) => ({ accountId: controls[account], debitMinor, creditMinor: 0 });
+  const credit = (account: BrokerageControl, creditMinor: number) => ({ accountId: controls[account], debitMinor: 0, creditMinor });
+  return [
+    debit('commissionReceivable', a.deductionMinor),
+    debit('commissionReceivable', a.separateVatMinor),
+    debit('withholdingRecoverable', a.withholdingMinor),
+    credit('commissionIncome', a.incomeMinor),
+    credit('vatPayable', a.vatMinor),
+  ].filter(l => l.debitMinor || l.creditMinor);
+}
+
+export function postOfficeJournal(tx: BookTransaction, event: ClientEvent, lines: AccountingLineDto[]) {
+  const { id, kind, postingDate, actorId, createdAt: now } = event;
+  validateLines(tx.ledger, lines, 'NGN', false, true);
+  const journalId = randomUUID();
+  event.journalId = journalId;
+  tx.ledger.journals.set(journalId, {
+    workspaceId: event.workspaceId,
+    id: journalId,
+    requestId: journalId,
+    status: 'posted',
+    currency: 'NGN',
+    postingDate,
+    voucher: 'BR-' + id.toUpperCase(),
+    memo: kind === 'commission' ? 'Commission earned' : 'Commission transfer',
+    sourceType: 'brokerage',
+    sourceId: id,
+    createdAt: now,
+    postedAt: now,
+    createdById: actorId,
+    postedById: actorId,
+    reversalOfId: null,
+    lines,
+  });
 }
 
 // Internal boundary for the placement and approval services. Never accept a
@@ -127,6 +175,7 @@ export class BrokeragePostingService {
       }
       if (
         tx.prior ||
+        tx.commissions.some(r => r.requestId === requestId) ||
         tx.collections.some(r => r.requestId === requestId || r.bankHash === evidenceHash) ||
         tx.records.some(r => r.requestId === requestId) ||
         tx.duplicateDocument ||
@@ -138,6 +187,15 @@ export class BrokeragePostingService {
       if (!snapshot.verification?.client || !snapshot.verification.office) conflict('Verify both bank accounts before posting.');
       assertOpen(tx.ledger, postingDate);
       const events = tx.events.filter(e => e.policyId === policyId);
+      // Real deposits must use the reviewed commission path. A dispute
+      // restricts office transfers only, never remittance to the insurer.
+      if (kind === 'commission' && events.some(e => e.allocatedMinor != null)) conflict('Preview the reviewed commission for this placement.');
+      if (kind === 'transfer') {
+        const decision = tx.commissions
+          .filter(r => r.policyId === policyId && (r.action === 'hold' || r.action === 'release'))
+          .sort((a, b) => b.revision - a.revision)[0];
+        if (decision?.action === 'hold') conflict('Resolve the commission dispute first.');
+      }
       if (
         events.length !== input.revision ||
         events.some(
@@ -176,6 +234,7 @@ export class BrokeragePostingService {
         journalId: null,
         originId: null,
         allocatedMinor: null,
+        commission: null,
         document: document ?? null,
       };
       const next = policyBalances([...events, event]);
@@ -191,27 +250,7 @@ export class BrokeragePostingService {
           { accountId: kind === 'commission' ? commissionReceivable : book.officeAccountId, debitMinor: amountMinor, creditMinor: 0 },
           { accountId: kind === 'commission' ? commissionIncome : commissionReceivable, debitMinor: 0, creditMinor: amountMinor },
         ];
-        validateLines(tx.ledger, lines, 'NGN', false, true);
-        const journalId = randomUUID();
-        event.journalId = journalId;
-        tx.ledger.journals.set(journalId, {
-          workspaceId: ws,
-          id: journalId,
-          requestId: journalId,
-          status: 'posted',
-          currency: 'NGN',
-          postingDate,
-          voucher: 'BR-' + id.toUpperCase(),
-          memo: kind === 'commission' ? 'Commission earned' : 'Commission transfer',
-          sourceType: 'brokerage',
-          sourceId: id,
-          createdAt: now,
-          postedAt: now,
-          createdById: actorId,
-          postedById: actorId,
-          reversalOfId: null,
-          lines,
-        });
+        postOfficeJournal(tx, event, lines);
       }
       tx.post = {
         event,

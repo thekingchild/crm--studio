@@ -1,3 +1,4 @@
+import type { CommissionService } from '../services/brokerage-commissions.js';
 import type { CollectionService } from '../services/brokerage-receipts.js';
 import { AccountingError } from '../services/accounting-service.js';
 import type { PolicyService } from '../services/brokerage-policies.js';
@@ -6,7 +7,13 @@ import { createRequireAuth, type AuthContextVariables } from '../middleware/auth
 import type { AuthService } from '../services/auth-service.js';
 import { BrokerageError, type BrokerageService } from '../services/brokerage.js';
 
-export function brokerageRoutes(auth: AuthService, service: BrokerageService, policies: PolicyService, collections: CollectionService) {
+export function brokerageRoutes(
+  auth: AuthService,
+  service: BrokerageService,
+  policies: PolicyService,
+  collections: CollectionService,
+  commissions: CommissionService,
+) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(auth), async (c, next) => {
     c.header('Cache-Control', 'private, no-store');
@@ -16,6 +23,14 @@ export function brokerageRoutes(auth: AuthService, service: BrokerageService, po
   router.onError((err, c) => {
     if (err instanceof BrokerageError || err instanceof AccountingError) return c.json({ error: err.message }, err.status);
     return c.json({ error: 'Brokerage operation unavailable. Retry later.' }, 503);
+  });
+  router.post('/commissions/preview', async c => {
+    const { user, workspace } = c.get('auth');
+    return c.json(await commissions.preview(workspace.id, user.id, await c.req.json().catch(() => null)));
+  });
+  router.post('/commissions', async c => {
+    const { user, workspace } = c.get('auth');
+    return c.json(await commissions.command(workspace.id, user.id, await c.req.json().catch(() => null)));
   });
   router.post('/collections', async c => {
     const { user, workspace } = c.get('auth');

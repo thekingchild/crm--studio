@@ -1,11 +1,14 @@
+import { isDeepStrictEqual } from 'node:util';
+import { readCommission } from './brokerage-commission-data.js';
+import { commissionAmountsSchema, commissionShare, type CommissionEntry, type CommissionVersion } from '@crm-studio/shared';
 import { readRecord } from './brokerage-policies.js';
 import { z } from 'zod';
 import { isBrokerageControl, brokerageKinds, brokerageDocumentSchema, controlKeys, brokerageControls } from '@crm-studio/shared';
 import type { AccountingSettings, AccountRecord, JournalRecord } from './accounting-store.js';
-import type { BookRecords, ClientEvent, Delivery } from './brokerage-store.js';
+import type { BookRecords, ClientEvent, Delivery, PolicyRecord } from './brokerage-store.js';
 import type { Book } from './brokerage-bank.js';
 import { readCollection } from './brokerage-collection-data.js';
-import { bankEvidence, clientLines, policyBalances } from './brokerage-posting.js';
+import { bankEvidence, clientLines, policyBalances, commissionLines } from './brokerage-posting.js';
 import { bankAccount } from './payment-mapping.js';
 
 type Tables = Record<string, Record<string, unknown>[]>;
@@ -88,11 +91,29 @@ export function restoreBooks(tables: Tables) {
       expected.some((l, i) => l.account !== e.lines[i]?.account || l.debitMinor !== e.lines[i]?.debitMinor || l.creditMinor !== e.lines[i]?.creditMinor)
     )
       fail();
+    if (e.commission) {
+      const amounts = commissionAmountsSchema.parse(e.commission);
+      const previous = policyBalances(policy);
+      if (
+        e.kind !== 'commission' ||
+        amounts.deductionMinor !== e.amountMinor ||
+        amounts.eligibleMinor !== previous.received ||
+        e.amountMinor > previous.insurerPayable ||
+        policy.some(p => p.commission && p.commission.eligibleMinor >= amounts.eligibleMinor)
+      )
+        fail();
+    }
     policy.push(e);
     policies.set(group, policy);
     if (e.kind === 'commission' || e.kind === 'transfer') {
       const journal = e.journalId && journals.get(e.journalId);
       const { commissionReceivable, commissionIncome } = book.controls;
+      const office = e.commission
+        ? commissionLines(book.controls, e.commission)
+        : [
+            { accountId: e.kind === 'commission' ? commissionReceivable : book.officeAccountId, debitMinor: e.amountMinor, creditMinor: 0 },
+            { accountId: e.kind === 'commission' ? commissionIncome : commissionReceivable, debitMinor: 0, creditMinor: e.amountMinor },
+          ];
       if (
         !journal ||
         journal.status !== 'posted' ||
@@ -100,13 +121,7 @@ export function restoreBooks(tables: Tables) {
         journal.sourceId !== e.id ||
         journal.currency !== 'NGN' ||
         journal.postingDate !== e.postingDate ||
-        journal.lines.length !== 2 ||
-        journal.lines[0]?.accountId !== (e.kind === 'commission' ? commissionReceivable : book.officeAccountId) ||
-        journal.lines[1]?.accountId !== (e.kind === 'commission' ? commissionIncome : commissionReceivable) ||
-        journal.lines[0].debitMinor !== e.amountMinor ||
-        journal.lines[1].creditMinor !== e.amountMinor ||
-        journal.lines[0].creditMinor !== 0 ||
-        journal.lines[1].debitMinor !== 0
+        !isDeepStrictEqual(journal.lines, office)
       )
         return fail();
       linked.add(journal.id);
@@ -282,6 +297,119 @@ export function restoreCollections(tables: Tables, source: string, raw: Tables[s
     }
     if (row.eventId) events.delete(row.eventId);
     history.set(row.collectionId, [...prev, row]);
+  }
+  if (events.size) fail();
+  return rows;
+}
+
+const commissionRow = recordRow.omit({ entityId: true, customerId: true, kind: true, sequence: true, number: true, action: true }).extend({
+  policyId: z.uuid().nullable(),
+  eventId: z.uuid().nullable(),
+  ruleVersion: z.int().positive().nullable(),
+  effectiveOn: z.iso.date(),
+  action: z.enum(['propose', 'approve', 'reject', 'hold', 'release', 'recognise']),
+});
+
+export function restoreCommissions(tables: Tables, source: string, records: PolicyRecord[], raw: Tables[string], key: string) {
+  const rows = raw.map(r => commissionRow.parse(r));
+  const active = new Set(tables.brokerage_revisions?.filter(r => r.status === 'active' || r.status === 'winding_down').map(r => r.revision));
+  const events = new Map(((tables.brokerage_events ?? []) as ClientEvent[]).filter(e => e.commission).map(e => [e.id, e]));
+  const requests = new Set<string>();
+  const versions = new Map<number, CommissionVersion>();
+  const approved = new Set<number>();
+  const revisions = new Map<string | null, number>();
+  const held = new Set<string>();
+  const entries = new Map<string, CommissionEntry[]>();
+  let pending: (typeof rows)[number] | undefined;
+  let number = 0;
+  // Validate the rule chain before its references, including stripped archives.
+  for (const row of [...rows].sort((a, b) => Number(!!a.policyId) - Number(!!b.policyId) || a.revision - b.revision)) {
+    const { policyId: id, action, ruleVersion: v } = row;
+    if (
+      row.workspaceId !== source ||
+      !active.has(row.setupRevision) ||
+      requests.has(row.requestId) ||
+      row.revision !== (revisions.get(id) ?? 0) + 1 ||
+      !!row.eventId !== (action === 'recognise')
+    )
+      fail();
+    requests.add(row.requestId);
+    revisions.set(id, row.revision);
+    const data = row.snapshotEnc ? readCommission(row, key) : undefined;
+    if (!id) {
+      if (action === 'propose') {
+        if (pending || v !== ++number) fail();
+        pending = row;
+        if (data?.action === 'propose') versions.set(number, { version: number, rule: data.rule, proposedBy: row.actorId, status: 'pending' });
+      } else {
+        if (!pending || !v || v !== pending.ruleVersion || pending.actorId === row.actorId || !['approve', 'reject'].includes(action)) return fail();
+        if (action === 'approve') {
+          approved.add(v);
+          const version = versions.get(v);
+          if (version) {
+            version.status = 'approved';
+            version.reviewedOn = row.effectiveOn;
+          }
+        }
+        pending = undefined;
+      }
+      continue;
+    }
+    if (!records.some(r => r.entityId === id && r.kind === 'policy')) fail();
+    if (action === 'hold' || action === 'release') {
+      if (v || held.has(id) !== (action === 'release')) fail();
+      if (action === 'hold') held.add(id);
+      else held.delete(id);
+      continue;
+    }
+    const e = row.eventId && events.get(row.eventId);
+    if (
+      action !== 'recognise' ||
+      held.has(id) ||
+      !v ||
+      !approved.has(v) ||
+      !e ||
+      !e.commission ||
+      e.commission.ruleVersion !== v ||
+      e.policyId !== id ||
+      e.actorId !== row.actorId ||
+      e.requestId !== row.requestId ||
+      e.digest !== row.digest ||
+      e.postingDate !== row.effectiveOn ||
+      e.setupRevision !== row.setupRevision ||
+      e.workspaceId !== source ||
+      !e.journalId
+    )
+      return fail();
+    if (data?.action === 'recognise') {
+      const version = versions.get(v);
+      const record = records.find(r => r.entityId === id && r.revision === data.policyRevision);
+      if (
+        !record ||
+        !version ||
+        !version.reviewedOn ||
+        version.reviewedOn > e.postingDate ||
+        version.rule.effectiveFrom > e.postingDate ||
+        version.rule.expiresOn < e.postingDate
+      )
+        return fail();
+      const saved = readRecord(record, key);
+      if (
+        saved.kind !== 'policy' ||
+        saved.policy.agreementVersion !== data.agreementVersion ||
+        saved.policy.riskDelivery?.evidence !== data.riskEvidence ||
+        saved.policy.customerId !== e.customerId ||
+        saved.policy.insurerId !== e.insurerId ||
+        !!data.withholding !== !!e.commission.withholdingMinor
+      )
+        return fail();
+      const history = entries.get(id) ?? [];
+      const computed = commissionShare(saved.policy, e.commission.eligibleMinor, version, history, e.postingDate);
+      if (!isDeepStrictEqual(computed, e.commission)) fail();
+      history.push({ date: e.postingDate, amounts: computed, placement: data.placement, entitlement: data.entitlement, eventId: e.id, journalId: e.journalId });
+      entries.set(id, history);
+    }
+    events.delete(e.id);
   }
   if (events.size) fail();
   return rows;

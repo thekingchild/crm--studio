@@ -187,3 +187,10 @@
 .br-steps .btn[aria-current] .br-urgent {
   color: inherit;
 }
+
+/* Keep the three groups of commission figures aligned on wide screens. */
+@media (min-width: 1100px) {
+  .br-grid.br-breakdown {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

@@ -113,6 +113,7 @@ function Setup({ owner, data, reload }: { owner: boolean; data: BrokerageSetup; 
     documents: t('Prepare client documents', 'Préparer les documents client'),
     notify: t('Notify insurers', 'Notifier les assureurs'),
     verify: t('Verify receipts', 'Vérifier les encaissements'),
+    reviewRules: t('Review commission rules', 'Vérifier les règles de commission'),
     recognise: t('Recognise commission', 'Comptabiliser les commissions'),
     request: t('Request transfers', 'Demander des virements'),
     approve: t('Review transfers', 'Approuver les virements'),

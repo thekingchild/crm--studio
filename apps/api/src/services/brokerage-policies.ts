@@ -16,6 +16,7 @@ import {
 } from '@crm-studio/shared';
 import { decryptSecret, encryptSecret, sha256Hex } from '../lib/crypto.js';
 import { brokerageAccess, BrokerageError, currentGrants, readSnapshot } from './brokerage.js';
+import { commissionRegister } from './brokerage-commission-data.js';
 import { collectionViews } from './brokerage-collection-data.js';
 import { checkBooks } from './brokerage-books.js';
 import { debitDetailsSchema, debitHtml } from './brokerage-debit.js';
@@ -136,7 +137,11 @@ export class PolicyService {
     private render: PdfRendererFn,
   ) {}
   list(ws: string, actorId: string) {
-    return this.store.transaction(ws, { register: true }, tx => policyContext(tx, actorId, this.key).register);
+    return this.store.transaction(ws, { register: true }, tx => {
+      const { register, scope, policies } = policyContext(tx, actorId, this.key);
+      register.commission = commissionRegister(tx, scope, policies, this.key);
+      return register;
+    });
   }
   command(ws: string, actorId: string, raw: unknown) {
     const parsed = policyCommandSchema.safeParse(raw);
@@ -156,7 +161,13 @@ export class PolicyService {
         if (prior.actorId !== actorId || prior.digest !== digest || !prior.snapshotEnc) conflict();
         return result(prior);
       }
-      if (tx.prior || tx.collections.some(r => r.requestId === requestId) || tx.events.some(e => e.requestId === requestId) || scope.revision !== setupRevision)
+      if (
+        tx.prior ||
+        tx.commissions.some(r => r.requestId === requestId) ||
+        tx.collections.some(r => r.requestId === requestId) ||
+        tx.events.some(e => e.requestId === requestId) ||
+        scope.revision !== setupRevision
+      )
         conflict();
       let data: RecordData;
       const now = new Date();

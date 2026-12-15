@@ -8,6 +8,7 @@ const agreement = z.strictObject({
   insuranceClass: text(80),
   effectiveFrom: z.iso.date(),
   terms: text(2000),
+  partialCommission: z.boolean().optional(),
   commissionBps: rate,
   limitBps: rate,
 });
@@ -101,6 +102,7 @@ export const insurancePolicySchema = placementSchema.safeExtend({
 });
 export type InsurancePolicy = z.infer<typeof insurancePolicySchema>;
 export interface PolicyRegister {
+  commission?: import('./brokerage-commission.js').CommissionRegister;
   collections: import('./brokerage-collections.js').CollectionView[];
   canVerify: boolean;
   canNotify: boolean;

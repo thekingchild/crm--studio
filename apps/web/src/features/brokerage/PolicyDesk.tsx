@@ -17,9 +17,10 @@ import { useAuth } from '../auth/AuthContext.js';
 import { useToast } from '../../components/ui.js';
 
 import { Field, fields, useText } from './PolicyFields.js';
+import { CommissionDesk, PolicyEarnings } from './Commission.js';
 import { Collections, collectionLabel } from './Collections.js';
 const path = '/api/v1/brokerage/policies';
-type Page = 'collections' | 'register' | 'insurers' | 'new' | 'policy';
+type Page = 'commission' | 'collections' | 'register' | 'insurers' | 'new' | 'policy';
 type Submit = (input: object, after?: Page) => void;
 export function PolicyDesk({ access }: { access: BrokerageAccess }) {
   const t = useText();
@@ -143,6 +144,19 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
               {escalated > 0 && <span className="br-urgent">{escalated}</span>}
             </button>
           )}
+          {data.commission && (
+            <button className="btn" aria-current={view === 'commission' ? 'page' : undefined} onClick={() => open('commission')}>
+              {t('Commission review', 'Contrôle des commissions')}
+              {(!data.commission.current ||
+                data.commission.expiring ||
+                data.commission.rules.at(-1)?.status === 'pending' ||
+                data.commission.policies.some(p => p.held)) && (
+                <span className="br-urgent" aria-hidden>
+                  !
+                </span>
+              )}
+            </button>
+          )}
           <button className="btn" aria-current={view === 'insurers' ? 'page' : undefined} onClick={() => open('insurers')}>
             {t('Insurers', 'Assureurs')}
           </button>
@@ -157,6 +171,9 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
           <p role="alert" className="br-error">
             {error}
           </p>
+        )}
+        {view === 'commission' && data.commission && (
+          <CommissionDesk reg={data.commission} data={data} reload={query.refetch} openPolicy={id => open('policy', id)} />
         )}
         {view === 'collections' && <Collections data={data} collect={collect} openPolicy={id => open('policy', id)} />}
         {view === 'insurers' && <Insurers data={data} submit={submit} selected={selected} select={select} />}
@@ -215,6 +232,7 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
             </button>
             <PolicyDetails
               collect={collect}
+              reload={query.refetch}
               data={data}
               policy={current}
               submit={submit}
@@ -323,7 +341,8 @@ function Insurers({ data, submit, selected, select }: { data: PolicyRegister; su
               <strong>
                 {a.insuranceClass} · v{a.version}
               </strong>{' '}
-              · {date(a.effectiveFrom)} · {decimal(a.commissionBps, 'NGN')}% · {t('Limit', 'Plafond')} {decimal(a.limitBps, 'NGN')}%<p>{a.terms}</p>
+              · {a.partialCommission ? t('Pro rata', 'Au prorata') : t('Full payment', 'Paiement intégral')} · {date(a.effectiveFrom)} ·{' '}
+              {decimal(a.commissionBps, 'NGN')}% · {t('Limit', 'Plafond')} {decimal(a.limitBps, 'NGN')}%<p>{a.terms}</p>
             </div>
           ))}
           {data.canManage && (
@@ -342,6 +361,7 @@ function Insurers({ data, submit, selected, select }: { data: PolicyRegister; su
                       commissionBps: parseMoney(v('commission'), 'NGN'),
                       limitBps: parseMoney(v('limit'), 'NGN'),
                       terms: v('terms'),
+                      partialCommission: v('partialCommission') === 'on',
                     },
                   });
                 }}
@@ -352,6 +372,10 @@ function Insurers({ data, submit, selected, select }: { data: PolicyRegister; su
                   <Field name="commission" type="decimal" label={t('Commission (%)', 'Commission (%)')} />
                   <Field name="limit" type="decimal" label={t('Class limit (%)', 'Plafond de la branche (%)')} />
                 </div>
+                <label className="br-actions">
+                  <input type="checkbox" name="partialCommission" />
+                  {t('Agreement permits pro rata commission on partial receipts', 'L’accord autorise les commissions au prorata des encaissements')}
+                </label>
                 <Field name="terms" label={t('Agreed terms and authority', 'Conditions convenues et autorité')} type="textarea" />
                 <button className="btn btn-primary">{t('Save agreement', 'Enregistrer l’accord')}</button>
               </form>
@@ -523,7 +547,9 @@ function PolicyDetails({
   submit,
   downloadable,
   collect,
+  reload,
 }: {
+  reload: () => Promise<unknown>;
   collect: (input: object) => void;
   data: PolicyRegister;
   policy: InsurancePolicy;
@@ -539,9 +565,17 @@ function PolicyDetails({
   const when = (iso: string) => new Date(iso).toLocaleString(locale);
   const pending = t('Pending', 'En attente');
   const totals = collectionTotals(data.collections, p.id);
+  const commission = data.commission?.policies.find(s => s.policyId === p.id);
   const states = [
     [t('Collection', 'Encaissement'), collectionLabel(data, p, t)],
-    [t('Placement', 'Placement'), p.riskDelivery ? t('Awaiting confirmation', 'Confirmation attendue') : t('Risk delivery pending', 'Risque à transmettre')],
+    [
+      t('Placement', 'Placement'),
+      commission?.entries.length
+        ? t('Evidence recorded', 'Justificatif enregistré')
+        : p.riskDelivery
+          ? t('Awaiting confirmation', 'Confirmation attendue')
+          : t('Risk delivery pending', 'Risque à transmettre'),
+    ],
     [
       t('Cover', 'Couverture'),
       p.cover?.delivery
@@ -694,6 +728,16 @@ function PolicyDetails({
         <h2>{t('Risk information to insurer', 'Risque transmis à l’assureur')}</h2>
         {delivery(true)}
       </section>
+      {commission && data.commission && (
+        <PolicyEarnings
+          key={[p.id, p.revision, commission.revision, data.commission.current, totals.received].join('/')}
+          p={p}
+          data={data}
+          state={commission}
+          reg={data.commission}
+          reload={reload}
+        />
+      )}
       <section className="sblock">
         <h2>{t('Insurer document', 'Document de l’assureur')}</h2>
         <p className="muted">

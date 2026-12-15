@@ -217,6 +217,7 @@ export class BrokerageService {
       }
       if (
         scope.revision !== input.revision ||
+        tx.commissions.some(r => r.requestId === input.requestId) ||
         tx.collections.some(r => r.requestId === input.requestId) ||
         tx.records.some(r => r.requestId === input.requestId) ||
         tx.events.some(e => e.requestId === input.requestId)

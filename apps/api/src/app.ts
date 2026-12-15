@@ -1,5 +1,6 @@
 import { renderHtmlToPdf } from '@crm-studio/pdf-templates';
 import { brokerageRoutes } from './routes/brokerage.js';
+import { CommissionService } from './services/brokerage-commissions.js';
 import { CollectionService } from './services/brokerage-receipts.js';
 import { PolicyService } from './services/brokerage-policies.js';
 import { BrokerageService } from './services/brokerage.js';
@@ -696,7 +697,10 @@ export function createApp(deps: AppDependencies) {
         engagementStore instanceof MemoryEngagementStore
       ? new MemoryPrivacyStore(authStore, crmStore, billingStore, campaignStore, engagementStore, securityService)
       : undefined;
-  app.route('/api/v1/brokerage', brokerageRoutes(authService, brokerage, policies, collections));
+  app.route(
+    '/api/v1/brokerage',
+    brokerageRoutes(authService, brokerage, policies, collections, new CommissionService(brokerageStore, deps.env.ENCRYPTION_KEY)),
+  );
   app.route('/api/v1/privacy', privacyRoutes(authService, privacyStore, deps.env.ENCRYPTION_KEY));
   const credentialStore = new CredentialStore(authStore, { notificationStore, campaignStore, helpdeskStore, platformStore, paymentRepo }, deps.db);
   app.route('/api/v1/credential-rotations', credentialRoutes(authService, new CredentialRotation(credentialStore, deps.env.ENCRYPTION_KEY)));
