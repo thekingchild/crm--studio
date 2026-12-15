@@ -47,6 +47,7 @@ export type AccountingLoad =
   | { journalId: string; includeReversal?: boolean };
 
 export interface AccountingState {
+  brokerage?: import('./brokerage-store.js').BookRecords;
   assetEvents?: AssetEvent[];
   periodReview?: PeriodReview;
   periodWrite?: PeriodWrite;
@@ -567,6 +568,9 @@ function copyState(state: AccountingState): AccountingState {
 export class MemoryAccountingStore implements AccountingStore {
   constructor(private readonly paymentRepo?: Pick<PaymentRepository, 'listPayments'>) {}
   private periods = new Map<string, PeriodWrite[]>();
+  clientBook(ws: string) {
+    return this.states.get(ws)?.brokerage?.book;
+  }
 
   async taxAccountIds(workspaceId: string) {
     const state = await this.read(workspaceId);

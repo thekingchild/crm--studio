@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   accountingPeriodDecisions,
+  brokerageEvents,
   accountingJournals,
   accountingEvents,
   bankStatements,
@@ -156,6 +157,10 @@ class Review {
         detail: 'Open statement from ' + s.from + ' to ' + s.to,
       });
   }
+  // Bind the decision to client activity without disclosing any client balances or IDs.
+  clientEvents(ids: string[]) {
+    if (ids.length) this.digest.update(JSON.stringify(ids.sort()));
+  }
   result(): PeriodSnapshot {
     const balances = [...this.balances.values()].sort((a, b) => a.number.localeCompare(b.number));
     const debitMinor = balances.reduce((n, b) => add(n, b.debitMinor), 0);
@@ -182,6 +187,7 @@ export function memoryPeriod(state: AccountingState, load: PeriodLoad, records: 
   if (!load.through) return { history, snapshot: records.find(r => r.decision.revision === load.savedRevision)?.snapshot };
   const review = new Review(state, load, load.through);
   for (const j of state.journals.values()) review.journal(j);
+  review.clientEvents(state.brokerage?.events.filter(e => e.postingDate <= load.through!).map(e => e.id) ?? []);
   for (const e of state.events.values()) review.posting(e);
   for (const p of payments) review.payment(p);
   for (const s of state.statements.values()) review.statement(s);
@@ -215,6 +221,11 @@ export async function databasePeriod(db: Pick<DbClient, 'select'>, ws: string, s
     if (rows.length < 500) break;
     cursor = rows[rows.length - 1]!.id;
   }
+  const client = await db
+    .select({ id: brokerageEvents.id })
+    .from(brokerageEvents)
+    .where(and(eq(brokerageEvents.workspaceId, ws), lte(brokerageEvents.postingDate, through)));
+  review.clientEvents(client.map(row => row.id));
   // The normal posting queue is capped at 250. Closing must inspect every pending source.
   const e = accountingEvents;
   for (const row of await db

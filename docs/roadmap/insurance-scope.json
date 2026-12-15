@@ -5,6 +5,7 @@
   "done": {
     "INS01": "phase-seven-checks.md · 21 checks passed for synthetic postings, NGN and USD ordinary billing, PDF and archive results, and the isolated premium-as-sale discrepancy in memory and PostgreSQL.",
     "INS02": "phase-seven-checks.md · Verified owner setup, role-bound access, preview revocation, cancellation, migration 0055 and encrypted recovery in memory, PostgreSQL and Chrome. Live activation remains blocked.",
+    "INS03": "phase-seven-checks.md · Verified restricted bank provisioning, independent balances, concurrent posting and close, rollback and passphrase recovery in memory and PostgreSQL. Chrome verified both bank confirmations.",
     "SEC02": "phase-five-checks.md · Verified customer and opportunity access in memory, PostgreSQL and Chromium, including field controls, team removal, exports, realtime, keys, MCP, report delivery and archive recovery.",
     "FIN09": "phase-three-checks.md · Period review, permission checks, saved balances, competing posts, late captures and repeat closing passed across API, Chrome and disposable PostgreSQL checks.",
     "FIN01": "phase-three-checks.md · CSV staging, retry and rejection checks passed in API, Chrome and disposable PostgreSQL recovery.",

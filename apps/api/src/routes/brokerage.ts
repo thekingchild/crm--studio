@@ -18,6 +18,10 @@ export function brokerageRoutes(auth: AuthService, service: BrokerageService) {
     const { user, workspace } = c.get('auth');
     return c.json(await service.setup(workspace.id, user.id));
   });
+  router.post('/books/preview', async c => {
+    const { user, workspace } = c.get('auth');
+    return c.json(await service.preview(workspace.id, user.id, await c.req.json().catch(() => null)));
+  });
   router.post('/setup', async c => {
     const { user, workspace } = c.get('auth');
     return c.json(await service.command(workspace.id, user.id, await c.req.json().catch(() => null)));

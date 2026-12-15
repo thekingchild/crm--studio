@@ -1,7 +1,9 @@
+import { guardChannel, type Book } from './brokerage-bank.js';
 import { correctionBlock } from './correction-guard.js';
 import { randomUUID } from 'node:crypto';
 import {
   activityLogs,
+  brokerageBooks,
   and,
   desc,
   eq,
@@ -236,6 +238,7 @@ export class MemoryPaymentRepository implements PaymentRepository {
   }
 
   private gateways = new Map<string, StoredGatewayConfig>();
+  clientBook?: (workspaceId: string) => Book | undefined;
   private offlineMethods: Array<OfflinePaymentMethodDto & { workspaceId: string }> = [];
   private paymentsList: StoredPayment[] = [];
   private webhookEvents = new Map<string, RecordWebhookEventInput['status']>();
@@ -319,6 +322,7 @@ export class MemoryPaymentRepository implements PaymentRepository {
   }
 
   async createOfflineMethod(workspaceId: string, input: CreateOfflineMethodInput): Promise<OfflinePaymentMethodDto> {
+    guardChannel(this.clientBook?.(workspaceId), input);
     if (input.isDefault) {
       for (const m of this.offlineMethods) {
         if (m.workspaceId === workspaceId && m.currency === input.currency) {
@@ -343,6 +347,7 @@ export class MemoryPaymentRepository implements PaymentRepository {
   async updateOfflineMethod(workspaceId: string, id: string, patch: Partial<CreateOfflineMethodInput>): Promise<OfflinePaymentMethodDto | null> {
     const found = this.offlineMethods.find(m => m.id === id && m.workspaceId === workspaceId);
     if (!found) return null;
+    guardChannel(this.clientBook?.(workspaceId), { ...found, ...patch });
     const nextCurrency = patch.currency ? patch.currency.toUpperCase() : found.currency;
     if (patch.isDefault) {
       for (const m of this.offlineMethods) {
@@ -698,7 +703,18 @@ export class DrizzlePaymentRepository implements PaymentRepository {
     return row ? this.mapOfflineMethod(row) : null;
   }
 
-  async createOfflineMethod(workspaceId: string, input: CreateOfflineMethodInput): Promise<OfflinePaymentMethodDto> {
+  private async lockChannel(workspaceId: string) {
+    await this.db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'accounting:' + workspaceId},0))`);
+    return (await this.db.select().from(brokerageBooks).where(eq(brokerageBooks.workspaceId, workspaceId)))[0];
+  }
+  createOfflineMethod(workspaceId: string, input: CreateOfflineMethodInput) {
+    return this.db.transaction(tx => new DrizzlePaymentRepository(tx).insertChannel(workspaceId, input));
+  }
+  updateOfflineMethod(workspaceId: string, id: string, patch: Partial<CreateOfflineMethodInput>) {
+    return this.db.transaction(tx => new DrizzlePaymentRepository(tx).updateChannel(workspaceId, id, patch));
+  }
+  private async insertChannel(workspaceId: string, input: CreateOfflineMethodInput): Promise<OfflinePaymentMethodDto> {
+    guardChannel(await this.lockChannel(workspaceId), input);
     const currency = input.currency.toUpperCase();
     if (input.isDefault) {
       await this.db
@@ -725,9 +741,11 @@ export class DrizzlePaymentRepository implements PaymentRepository {
     return this.mapOfflineMethod(row!);
   }
 
-  async updateOfflineMethod(workspaceId: string, id: string, patch: Partial<CreateOfflineMethodInput>): Promise<OfflinePaymentMethodDto | null> {
+  private async updateChannel(workspaceId: string, id: string, patch: Partial<CreateOfflineMethodInput>): Promise<OfflinePaymentMethodDto | null> {
+    const book = await this.lockChannel(workspaceId);
     const existing = await this.getOfflineMethod(workspaceId, id);
     if (!existing) return null;
+    guardChannel(book, { ...existing, ...patch });
     const nextCurrency = patch.currency ? patch.currency.toUpperCase() : existing.currency;
     if (patch.isDefault) {
       await this.db

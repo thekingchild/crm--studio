@@ -9,6 +9,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, ChevronDown, ChevronRight, Download, Folder, Plus } from 'lucide-react';
 import {
   ACCOUNT_CLASSES,
+  isBrokerageControl,
   financialYearEnd,
   type FinancialYear,
   formatMoney,
@@ -543,7 +544,7 @@ function Journals({ chart, go, canDraft }: { chart: Chart; go: Navigate; canDraf
                 <select className="input" name={`account${index}`} required>
                   <option value="">Select account</option>
                   {chart.accounts
-                    .filter(row => !row.isGroup && !row.archived && (!row.currency || row.currency === chart.currency))
+                    .filter(row => !row.isGroup && !row.archived && !isBrokerageControl(row.systemKey) && (!row.currency || row.currency === chart.currency))
                     .map(row => (
                       <option key={row.id} value={row.id}>
                         {row.number} {row.name}

@@ -1,5 +1,6 @@
 import type { MemoryBrokerageStore } from './brokerage-store.js';
 import { brokerageDraftSchema, brokerageStates } from '@crm-studio/shared';
+import { restoreBooks } from './brokerage-archive.js';
 import { readSnapshot } from './brokerage.js';
 import { brandImageType, uploadedBrandImage } from './site-branding.js';
 import { z } from 'zod';
@@ -10,6 +11,9 @@ import {
   activityLogs,
   accountingAccounts,
   brokerageRevisions,
+  brokerageBooks,
+  brokerageEvents,
+  brokerageDeliveries,
   accountingPeriodDecisions,
   accountingBudgets,
   accountingAssetEvents,
@@ -263,6 +267,9 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'bank_statements', table: bankStatements, scope: 'workspace_id' },
   { name: 'gateway_settlements', table: gatewaySettlements, scope: 'workspace_id' },
   { name: 'accounting_journals', table: accountingJournals, scope: 'workspace_id' },
+  { name: 'brokerage_books', table: brokerageBooks, scope: 'workspace_id' },
+  { name: 'brokerage_events', table: brokerageEvents, scope: 'workspace_id' },
+  { name: 'brokerage_deliveries', table: brokerageDeliveries, scope: 'workspace_id' },
   { name: 'accounting_events', table: accountingEvents, scope: 'workspace_id' },
   { name: 'document_numbering_configs', table: documentNumberingConfigs, scope: 'workspace_id' },
   { name: 'tax_rates', table: taxRates, scope: 'workspace_id' },
@@ -377,7 +384,7 @@ const brokerageRevisionSchema = z.strictObject({
   workspaceId: z.uuid(),
   revision: z.int().positive(),
   status: z.enum(brokerageStates),
-  action: z.enum(['start', 'cancel', 'save', 'activate', 'suspend', 'archive', 'reopen']),
+  action: z.enum(['start', 'cancel', 'save', 'activate', 'suspend', 'archive', 'reopen', 'provision', 'verifyBank']),
   actorId: z.uuid(),
   requestId: z.uuid(),
   digest: z.string().regex(/^[a-f0-9]{64}$/),
@@ -1083,7 +1090,23 @@ export class BackupService {
           }
           return row;
         });
-        const revisions = await this.memoryBrokerage?.read(workspaceId, Number.MAX_SAFE_INTEGER);
+        const ledger = await this.memoryBrokerage?.archive(workspaceId);
+        const revisions = ledger?.brokerage?.revisions;
+        if (ledger?.brokerage && revisions?.some(r => r.action === 'provision')) {
+          const { book, events, deliveries } = ledger.brokerage;
+          const data = {
+            brokerage_books: book ? [book] : [],
+            brokerage_events: events,
+            brokerage_deliveries: deliveries,
+            accounting_settings: [ledger.settings!],
+            accounting_accounts: [...ledger.accounts.values()],
+            accounting_journals: [...ledger.journals.values()],
+          };
+          for (const [name, rows] of Object.entries(data)) {
+            tablesData[name] = rows.map(row => serializeRow(row));
+            tableCounts[name] = rows.length;
+          }
+        }
         if (revisions?.length) {
           tablesData.brokerage_revisions = revisions.map(row => {
             const snapshotEnc = !includeSecrets
@@ -1468,6 +1491,7 @@ export class BackupService {
     };
 
     // Validate protected configuration before replacing any workspace data.
+    const financial = restoreBooks(archive.tables);
     const revisions = (archive.tables.brokerage_revisions ?? []).map(raw => {
       const row = brokerageRevisionSchema.parse(reviveDatesForDrizzleRow(reencryptRow('brokerage_revisions', raw)));
       const snapshot = readSnapshot(row, this.encryptionKey);
@@ -1711,13 +1735,39 @@ export class BackupService {
           }
           restoredCounts.users = usersRestored;
           // Memory restore allocates new staff/role IDs. Never match by display name.
-          this.memoryBrokerage?.restore(
+          if (financial) {
+            for (const e of financial.brokerage.events) e.actorId = userIds.get(e.actorId) ?? e.actorId;
+            for (const j of financial.journals.values()) {
+              if (j.createdById) j.createdById = userIds.get(j.createdById) ?? j.createdById;
+              if (j.postedById) j.postedById = userIds.get(j.postedById) ?? j.postedById;
+            }
+            for (const row of [
+              financial.settings,
+              ...financial.accounts.values(),
+              ...financial.journals.values(),
+              ...(financial.brokerage.book ? [financial.brokerage.book] : []),
+              ...financial.brokerage.events,
+              ...financial.brokerage.deliveries,
+            ])
+              row.workspaceId = resultWorkspaceId;
+            for (const name of [
+              'brokerage_books',
+              'brokerage_events',
+              'brokerage_deliveries',
+              'accounting_settings',
+              'accounting_accounts',
+              'accounting_journals',
+            ])
+              restoredCounts[name] = archive.tables[name]?.length ?? 0;
+          }
+          await this.memoryBrokerage?.restore(
             targetWs.id,
             revisions.map(({ row, snapshot }) => {
               const grants = snapshot.grants.map(g => ({ ...g, userId: userIds.get(g.userId) ?? g.userId, roleId: roleIdMap.get(g.roleId) ?? g.roleId }));
               const snapshotEnc = row.snapshotEnc ? encryptSecret(JSON.stringify({ ...snapshot, grants }), this.encryptionKey) : null;
               return { ...row, workspaceId: resultWorkspaceId, actorId: userIds.get(row.actorId) ?? row.actorId, snapshotEnc };
             }),
+            financial,
           );
           if (revisions.length) restoredCounts.brokerage_revisions = revisions.length;
         });

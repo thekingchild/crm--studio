@@ -1,4 +1,5 @@
 import {
+  bookSelectionSchema,
   brokerageCommandSchema,
   brokerageMissing,
   brokerageSample,
@@ -19,15 +20,9 @@ import { decryptSecret, encryptSecret, sha256Hex } from '../lib/crypto.js';
 import { escapeHtmlText } from '../lib/sanitize.js';
 import type { BrokerageStore, Directory, Revision, Staff } from './brokerage-store.js';
 import type { PdfRendererFn } from './pdf-service.js';
-
-export class BrokerageError extends Error {
-  constructor(
-    readonly status: 400 | 403 | 409,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+import { BrokerageError } from './brokerage-error.js';
+import { previewBooks, provision, checkBooks } from './brokerage-books.js';
+export { BrokerageError };
 function deny(): never {
   throw new BrokerageError(403, 'Brokerage access is not available.');
 }
@@ -97,6 +92,8 @@ function nextState(current: BrokerageState, action: BrokerageCommand['action']):
     case 'cancel':
       if (current === 'setup') return 'off';
       break;
+    case 'provision':
+    case 'verifyBank':
     case 'save':
       if (current === 'setup') return 'setup';
       break;
@@ -167,6 +164,17 @@ export class BrokerageService {
         result.missing = brokerageMissing(snapshot.draft, current, directory.currency, localDay(new Date(), directory.timezone));
         if (JSON.stringify(current) !== JSON.stringify(snapshot.grants)) result.missing.push('stale');
         if (snapshot.draft.officeAccountId && !directory.accounts.some(a => a.id === snapshot.draft.officeAccountId)) result.missing.push('ledger');
+        const book = await this.store.book(ws);
+        if (book) {
+          if (owner)
+            result.books = {
+              clientBankId: book.clientBankId,
+              controls: book.controls,
+              clientVerified: !!snapshot.verification?.client,
+              officeVerified: !!snapshot.verification?.office,
+            };
+          if (!snapshot.verification?.client || !snapshot.verification?.office) result.missing.push('verification');
+        } else result.missing.push('books');
         if (owner) {
           result.members = directory.members.map(({ id, name, roleId, role, eligible }) => ({ id, name, roleId, role, eligible }));
           result.grants = current;
@@ -176,12 +184,23 @@ export class BrokerageService {
     return result;
   }
 
+  preview(ws: string, actorId: string, raw: unknown) {
+    const numbers = bookSelectionSchema.safeParse(raw);
+    if (!numbers.success) throw new BrokerageError(400, 'Check the four control account numbers.');
+    return this.store.transaction(ws, {}, tx => {
+      if (!tx.directory.members.some(m => m.id === actorId && m.roleKey === 'owner')) deny();
+      if (tx.head?.status !== 'setup' || tx.book) conflict();
+      return previewBooks(tx, readSnapshot(tx.head, this.key).draft, numbers.data);
+    });
+  }
+
   async command(ws: string, actorId: string, raw: unknown) {
     const parsed = brokerageCommandSchema.safeParse(raw);
     if (!parsed.success) throw new BrokerageError(400, 'Invalid setup fields, rates, prefixes or staff permissions.');
     const input = parsed.data;
     const digest = sha256Hex(JSON.stringify(input));
-    const row = await this.store.change(ws, input.requestId, (head, prior, directory) => {
+    const row = await this.store.transaction(ws, { requestId: input.requestId }, tx => {
+      const { head, prior, directory } = tx;
       const actor = directory.members.find(m => m.id === actorId) ?? deny();
       const current = readSnapshot(head, this.key);
       const scope = brokerageAccess(actor, head, current);
@@ -193,12 +212,28 @@ export class BrokerageService {
         if (prior.actorId !== actorId || prior.digest !== digest) conflict();
         return prior;
       }
-      if (scope.revision !== input.revision) conflict();
+      if (scope.revision !== input.revision || tx.events.some(e => e.requestId === input.requestId)) conflict();
       const status = nextState(scope.status, input.action);
       let next = empty();
       if (input.action === 'save') {
-        next = { draft: input.draft, grants: input.grants ?? current.grants };
+        next = { ...current, draft: input.draft, grants: input.grants ?? current.grants };
+        if (tx.book) checkBooks(tx, next);
         validate(next, directory);
+      }
+      if (input.action === 'cancel') {
+        if (tx.events.length) throw new BrokerageError(409, 'Posted client money cannot be discarded.');
+        tx.book = undefined;
+      }
+      if (input.action === 'provision') {
+        provision(tx, current.draft, input.numbers, input.token);
+        next = { ...current, verification: {} };
+      }
+      if (input.action === 'verifyBank') {
+        checkBooks(tx, current);
+        const refs = Object.values(current.verification ?? {});
+        if (current.verification?.[input.bank] || refs.some(ref => ref.toLowerCase() === input.evidence.toLowerCase()))
+          throw new BrokerageError(409, 'Record separate evidence for each unverified account.');
+        next = { ...current, verification: { ...current.verification, [input.bank]: input.evidence } };
       }
       if (input.action === 'suspend') next = current;
       if (input.action === 'reopen') next = { ...current, reason: input.reason };
@@ -207,7 +242,8 @@ export class BrokerageService {
         return JSON.stringify(next.draft[k]) !== JSON.stringify(current.draft[k]);
       });
       if (JSON.stringify(next.grants) !== JSON.stringify(current.grants)) fields.push('grants');
-      return {
+      if (input.action === 'verifyBank') fields.push(input.bank + 'Bank');
+      tx.append = {
         workspaceId: ws,
         actorId,
         action: input.action,
@@ -219,6 +255,7 @@ export class BrokerageService {
         snapshotEnc: status === 'off' ? null : encryptSecret(JSON.stringify(next), this.key),
         createdAt: new Date(),
       };
+      return tx.append;
     });
     return { revision: row.revision, status: row.status };
   }

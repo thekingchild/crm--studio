@@ -1,4 +1,4 @@
-import { mappedRole, type PaymentRoutes } from '@crm-studio/shared';
+import { isBrokerageControl, mappedRole, type PaymentRoutes } from '@crm-studio/shared';
 import { routing, setRouting, bankAccount } from './payment-mapping.js';
 import type { PaymentRepository } from './payment-repo.js';
 import { assetRegister, linkedAcquisition, mappedAssetAccount, previewAsset, recordAsset } from './fixed-assets.js';
@@ -79,7 +79,7 @@ function add(a: number, b: number) {
   return value;
 }
 
-function totals(lines: readonly AccountingLineDto[]) {
+export function journalTotals(lines: readonly Pick<AccountingLineDto, 'debitMinor' | 'creditMinor'>[]) {
   return lines.reduce(
     (total, line) => ({
       debitMinor: add(total.debitMinor, line.debitMinor),
@@ -143,10 +143,11 @@ function postingAccounts(state: AccountingState, accountId?: string): Set<string
   return descendants;
 }
 
-function validateLines(state: AccountingState, lines: AccountingLineDto[], currency: string, allowArchived = false) {
+export function validateLines(state: AccountingState, lines: AccountingLineDto[], currency: string, allowArchived = false, brokerage = false) {
   for (const line of lines) {
     const account = state.accounts.get(line.accountId);
     if (!account || account.isGroup || (account.archived && !allowArchived)) throw new AccountingError(400, 'Each line must use an active posting account');
+    if (!brokerage && isBrokerageControl(account.systemKey)) throw new AccountingError(409, 'This control is reserved for brokerage postings.');
     if (line.debitMinor > 0 === line.creditMinor > 0) throw new AccountingError(400, 'Enter either a debit or credit on each line');
     if (Boolean(line.transactionCurrency) !== (line.transactionMinor !== undefined) || line.transactionMinor === 0) {
       throw new AccountingError(400, 'Enter both transaction currency and a positive amount');
@@ -155,11 +156,11 @@ function validateLines(state: AccountingState, lines: AccountingLineDto[], curre
       throw new AccountingError(400, 'The transaction currency must match the account currency');
     }
   }
-  const { debitMinor, creditMinor } = totals(lines);
+  const { debitMinor, creditMinor } = journalTotals(lines);
   if (debitMinor <= 0 || debitMinor !== creditMinor) throw new AccountingError(400, 'Journal debits must equal journal credits');
 }
 
-function assertOpen(state: AccountingState, postingDate: string) {
+export function assertOpen(state: AccountingState, postingDate: string) {
   if (state.settings?.closedThrough && postingDate <= state.settings.closedThrough) {
     throw new AccountingError(409, 'The posting date belongs to a closed period');
   }
@@ -466,6 +467,7 @@ export class AccountingService {
           throw new AccountingError(409, 'Account number already exists');
         if (input.isGroup && input.currency) throw new AccountingError(400, 'Group accounts use the workspace currency');
         if (existing) {
+          if (isBrokerageControl(existing.systemKey)) throw new AccountingError(409, 'Brokerage controls cannot be edited directly.');
           if (
             mappedAssetAccount(state, existing.id) &&
             (input.archived || input.isGroup || input.accountClass !== existing.accountClass || input.currency !== existing.currency)
@@ -868,7 +870,14 @@ export class AccountingService {
     }
     if (type === 'tax_summary') {
       const mapped = await this.store.taxAccountIds(workspace.id);
-      for (const account of accounts.filter(row => row.systemKey === 'taxPayable' || row.systemKey === 'taxReceivable' || mapped.has(row.id))) {
+      for (const account of accounts.filter(
+        row =>
+          row.systemKey === 'taxPayable' ||
+          row.systemKey === 'taxReceivable' ||
+          row.systemKey === 'brokerage:vatPayable' ||
+          row.systemKey === 'brokerage:withholdingRecoverable' ||
+          mapped.has(row.id),
+      )) {
         pushAccount(account, account.accountClass === 'liability' ? -movement(account.id) : movement(account.id));
       }
       return report;

@@ -99,13 +99,32 @@ export function newBrokerageDraft(): BrokerageDraft {
 }
 
 const version = { requestId: z.uuid(), revision: z.int().nonnegative().max(2147483646) };
+const controlNumber = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,31}$/)
+  .toUpperCase();
+export const bookSelectionSchema = z.strictObject({
+  commissionReceivable: controlNumber,
+  commissionIncome: controlNumber,
+  vatPayable: controlNumber,
+  withholdingRecoverable: controlNumber,
+});
+export type BookSelection = z.infer<typeof bookSelectionSchema>;
 export const brokerageCommandSchema = z.discriminatedUnion('action', [
   z.strictObject({ ...version, action: z.enum(['start', 'cancel', 'activate', 'suspend', 'archive']) }),
+  z.strictObject({ ...version, action: z.literal('provision'), numbers: bookSelectionSchema, token: z.string().regex(/^[a-f0-9]{64}$/) }),
+  z.strictObject({ ...version, action: z.literal('verifyBank'), bank: z.enum(['client', 'office']), evidence: z.string().trim().min(3).max(180) }),
   z.strictObject({ ...version, action: z.literal('reopen'), reason: z.string().trim().min(1).max(300) }),
   z.strictObject({ ...version, action: z.literal('save'), draft: brokerageDraftSchema, grants: grants.optional() }),
 ]);
 export type BrokerageCommand = z.infer<typeof brokerageCommandSchema>;
-export const brokerageSnapshotSchema = z.strictObject({ draft: brokerageDraftSchema, grants, reason: z.string().optional() });
+export const brokerageSnapshotSchema = z.strictObject({
+  draft: brokerageDraftSchema,
+  grants,
+  reason: z.string().optional(),
+  verification: z.strictObject({ client: z.string().optional(), office: z.string().optional() }).optional(),
+});
 export type BrokerageSnapshot = z.infer<typeof brokerageSnapshotSchema>;
 
 export interface BrokerageMember {
@@ -126,6 +145,7 @@ export interface BrokerageHistory {
   reason?: string;
 }
 export interface BrokerageSetup extends BrokerageAccess {
+  books?: BrokerageBookStatus;
   draft?: BrokerageDraft;
   grants?: BrokerageGrant[];
   members?: BrokerageMember[];
@@ -163,3 +183,38 @@ export function brokerageSample(d: BrokerageDraft) {
   const retained = fee + (d.vat === 'retained' ? vat : 0);
   return { premium, rate, fee, income, vat, retained, payable: premium - retained, separateVat: d.vat === 'separate' ? vat : 0 };
 }
+
+// Only office controls are chart accounts. The client register has its own namespace.
+export const brokerageControls = {
+  commissionReceivable: { number: '1310', name: 'Commission receivable', accountClass: 'asset' },
+  commissionIncome: { number: '4300', name: 'Brokerage commission income', accountClass: 'income' },
+  vatPayable: { number: '2150', name: 'Brokerage VAT payable', accountClass: 'liability' },
+  withholdingRecoverable: { number: '1520', name: 'Brokerage withholding recoverable', accountClass: 'asset' },
+} as const;
+export type BrokerageControl = keyof typeof brokerageControls;
+export const controlKeys = Object.keys(brokerageControls) as BrokerageControl[];
+export const isBrokerageControl = (systemKey?: string | null) => !!systemKey?.startsWith('brokerage:');
+export interface BookPreview {
+  revision: number;
+  office: string;
+  controls: { key: BrokerageControl; number: string; name: string; existing: boolean }[];
+  conflicts: string[];
+  token: string;
+}
+export interface BrokerageBookStatus {
+  clientBankId: string;
+  controls: Record<BrokerageControl, string>;
+  clientVerified: boolean;
+  officeVerified: boolean;
+}
+export const brokerageKinds = ['receipt', 'commission', 'transfer', 'remittance'] as const;
+export type BrokerageKind = (typeof brokerageKinds)[number];
+export type ClientLine = { account: 'clientBank' | 'insurerPayable' | 'dueToOffice'; debitMinor: number; creditMinor: number };
+export const brokerageDocumentSchema = z.strictObject({
+  id: z.uuid(),
+  version: z.int().positive(),
+  kind: z.enum(['receipt', 'advice']),
+  audience: z.enum(['customer', 'insurer']),
+  recipientId: z.uuid(),
+});
+export type BrokerageDocument = z.infer<typeof brokerageDocumentSchema>;

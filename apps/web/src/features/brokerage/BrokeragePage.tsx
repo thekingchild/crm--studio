@@ -18,6 +18,7 @@ import { ApiClientError, apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useToast } from '../../components/ui.js';
 import { useLocale } from '../../components/Localization.js';
+import { Books } from './Books.js';
 import './brokerage.css';
 
 function useText() {
@@ -123,12 +124,16 @@ function Setup({ owner, data, reload }: { owner: boolean; data: BrokerageSetup; 
     tax: t('Complete tax and levy assumptions.', 'Complétez les hypothèses fiscales.'),
     prefixes: t('Choose four distinct prefixes.', 'Choisissez quatre préfixes distincts.'),
     reviewers: t('Choose a requester and a different transfer reviewer.', 'Choisissez un demandeur et un approbateur distincts.'),
+    books: t('Preview and set up separate books under Banks.', 'Configurez les deux comptabilités dans Banques.'),
+    verification: t('Verify both bank accounts separately.', 'Vérifiez les deux comptes séparément.'),
     stale: t('A staff role changed. Review access before saving.', 'Un rôle a changé. Vérifiez les accès.'),
   };
   const missing = brokerageMissing(draft, grants, data.missing?.includes('currency') ? '' : 'NGN', localDay(new Date(), session?.workspace.timezone)).filter(
     k => owner || k !== 'reviewers',
   );
-  if (data.missing?.includes('stale')) missing.push('stale');
+  for (const k of ['stale', 'books', 'verification']) if (data.missing?.includes(k)) missing.push(k);
+  const locked = !!data.draft && !data.missing?.includes('books');
+  const dirty = JSON.stringify(draft) !== JSON.stringify(data.draft) || JSON.stringify(grants) !== JSON.stringify(data.grants ?? []);
   if (draft.officeAccountId && !data.accounts?.some(a => a.id === draft.officeAccountId)) missing.push('ledger');
   // An in-progress numeric edit can be outside the supported range.
   const parsed = brokerageDraftSchema.safeParse(draft);
@@ -141,7 +146,7 @@ function Setup({ owner, data, reload }: { owner: boolean; data: BrokerageSetup; 
     const rest = grants.filter(g => g.userId !== m.id);
     setGrants(next.length ? [...rest, { userId: m.id, roleId: m.roleId, permissions: next }] : rest);
   }
-  async function submit(action: BrokerageCommand['action']) {
+  async function submit(action: BrokerageCommand['action'], details: object = {}) {
     if (busy) return;
     if (
       action === 'cancel' &&
@@ -170,7 +175,7 @@ function Setup({ owner, data, reload }: { owner: boolean; data: BrokerageSetup; 
     }
     const reason = action === 'reopen' ? window.prompt(t('Reason for reopening', 'Motif de réouverture')) : undefined;
     if (action === 'reopen' && !reason?.trim()) return;
-    const payload = { action, revision: version, reason, ...(action === 'save' ? { draft, grants: owner ? grants : undefined } : {}) };
+    const payload = { ...details, action, revision: version, reason, ...(action === 'save' ? { draft, grants: owner ? grants : undefined } : {}) };
     const key = JSON.stringify(payload);
     if (retry.current?.key !== key) retry.current = { key, requestId: crypto.randomUUID() };
     setBusy(true);
@@ -181,6 +186,7 @@ function Setup({ owner, data, reload }: { owner: boolean; data: BrokerageSetup; 
         body: JSON.stringify({ ...payload, requestId: retry.current.requestId }),
       });
       retry.current = null;
+      if (action === 'save' && parsed.success) setDraft(parsed.data);
       setVersion(result.revision);
       await reload();
       toast(action === 'save' ? t('Draft saved', 'Brouillon enregistré') : t('Setup updated', 'Configuration mise à jour'));
@@ -216,8 +222,8 @@ function Setup({ owner, data, reload }: { owner: boolean; data: BrokerageSetup; 
           </p>
           <p className="muted">
             {t(
-              'Setup leaves invoices, accounts and scheduled work unchanged. Live posting is unavailable.',
-              'Les factures, comptes et tâches planifiées restent inchangés. Les opérations réelles sont indisponibles.',
+              'Drafts leave accounts unchanged. Creating office controls requires a separate confirmation. Live posting is unavailable.',
+              'Seule la confirmation crée des comptes. Les opérations réelles sont indisponibles.',
             )}
           </p>
           <button className="btn btn-primary" disabled={busy} onClick={() => void submit('start')}>
@@ -278,21 +284,28 @@ function Setup({ owner, data, reload }: { owner: boolean; data: BrokerageSetup; 
                 <legend>{t('Separate bank accounts', 'Comptes bancaires distincts')}</legend>
                 <p className="muted">
                   {t(
-                    'Use the bank name and last four digits only. Account verification and creation come later.',
-                    'Indiquez uniquement la banque et les quatre derniers chiffres. La vérification et la création viendront plus tard.',
+                    'Use the bank name and last four digits only. Save before previewing the mappings.',
+                    'Indiquez uniquement la banque et les quatre derniers chiffres. Enregistrez avant l’aperçu.',
                   )}
                 </p>
                 {(['clientBank', 'officeBank'] as const).map(k => (
                   <div key={k} className="br-grid">
                     <label className="field">
                       {k === 'clientBank' ? t('Client Bank', 'Banque client') : t('Office Bank', 'Banque du cabinet')}
-                      <input className="input" maxLength={80} value={draft[k].name} onChange={e => patch({ [k]: { ...draft[k], name: e.target.value } })} />
+                      <input
+                        className="input"
+                        disabled={locked}
+                        maxLength={80}
+                        value={draft[k].name}
+                        onChange={e => patch({ [k]: { ...draft[k], name: e.target.value } })}
+                      />
                     </label>
                     <label className="field">
                       {t('Last four digits', 'Quatre derniers chiffres')}
                       <input
                         className="input"
                         inputMode="numeric"
+                        disabled={locked}
                         value={draft[k].last4}
                         maxLength={4}
                         onChange={e => patch({ [k]: { ...draft[k], last4: e.target.value.replace(/\D/g, '') } })}
@@ -302,7 +315,12 @@ function Setup({ owner, data, reload }: { owner: boolean; data: BrokerageSetup; 
                 ))}
                 <label className="field">
                   {t('Office ledger account', 'Compte comptable du cabinet')}
-                  <select className="input" value={draft.officeAccountId ?? ''} onChange={e => patch({ officeAccountId: e.target.value || null })}>
+                  <select
+                    className="input"
+                    disabled={locked}
+                    value={draft.officeAccountId ?? ''}
+                    onChange={e => patch({ officeAccountId: e.target.value || null })}
+                  >
                     <option value="">{t('Choose later', 'Choisir plus tard')}</option>
                     {data.accounts?.map(a => (
                       <option key={a.id} value={a.id}>
@@ -311,6 +329,7 @@ function Setup({ owner, data, reload }: { owner: boolean; data: BrokerageSetup; 
                     ))}
                   </select>
                 </label>
+                {owner && <Books data={data} dirty={dirty || stale} reload={reload} submit={decision => submit(decision.action, decision)} />}
               </>
             )}
             {step === 2 && (

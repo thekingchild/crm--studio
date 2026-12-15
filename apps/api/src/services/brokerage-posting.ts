@@ -1,0 +1,195 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { brokerageDocumentSchema, brokerageKinds, type BrokerageKind, type ClientLine, type BrokeragePermission } from '@crm-studio/shared';
+import { sha256Hex } from '../lib/crypto.js';
+import { assertOpen, journalTotals, validateLines } from './accounting-service.js';
+import { brokerageAccess, BrokerageError, readSnapshot, requireBrokerageAction } from './brokerage.js';
+import type { BrokerageStore, ClientEvent } from './brokerage-store.js';
+import { checkBooks } from './brokerage-books.js';
+
+const postingSchema = z.strictObject({
+  kind: z.enum(brokerageKinds),
+  policyId: z.uuid(),
+  requestId: z.uuid(),
+  revision: z.int().nonnegative(),
+  setupRevision: z.int().positive(),
+  postingDate: z.iso.date(),
+  amountMinor: z.int().positive(),
+  evidence: z
+    .string()
+    .trim()
+    .min(3)
+    .max(180)
+    .transform(v => v.normalize('NFKC').toUpperCase().replace(/\s+/g, '')),
+  document: brokerageDocumentSchema.optional(),
+});
+type Posting = z.infer<typeof postingSchema>;
+const authority: Record<BrokerageKind, BrokeragePermission> = { receipt: 'verify', commission: 'recognise', transfer: 'settle', remittance: 'settle' };
+const accounts: Record<BrokerageKind, [ClientLine['account'], ClientLine['account']]> = {
+  receipt: ['clientBank', 'insurerPayable'],
+  commission: ['insurerPayable', 'dueToOffice'],
+  transfer: ['dueToOffice', 'clientBank'],
+  remittance: ['insurerPayable', 'clientBank'],
+};
+
+function conflict(message: string): never {
+  throw new BrokerageError(409, message);
+}
+
+export function clientLines(kind: BrokerageKind, amountMinor: number): ClientLine[] {
+  const [debit, credit] = accounts[kind];
+  const lines = [
+    { account: debit, debitMinor: amountMinor, creditMinor: 0 },
+    { account: credit, debitMinor: 0, creditMinor: amountMinor },
+  ];
+  const total = journalTotals(lines);
+  if (total.debitMinor <= 0 || total.debitMinor !== total.creditMinor) conflict('Client entries must balance.');
+  return lines;
+}
+
+export function policyBalances(events: ClientEvent[]) {
+  const balance = { clientBank: 0, insurerPayable: 0, dueToOffice: 0, received: 0, earned: 0 };
+  for (const event of events) {
+    if (event.kind === 'receipt') balance.received += event.amountMinor;
+    if (event.kind === 'commission') balance.earned += event.amountMinor;
+    for (const line of event.lines) balance[line.account] += (line.debitMinor - line.creditMinor) * (line.account === 'clientBank' ? 1 : -1);
+  }
+  if (!Object.values(balance).every(n => Number.isSafeInteger(n) && n >= 0) || balance.clientBank !== balance.insurerPayable + balance.dueToOffice)
+    conflict('Insufficient allocated funds or invalid client balance.');
+  return balance;
+}
+
+// Internal boundary for the placement and approval services. Never accept a
+// policy, account IDs, ledger lines or an approval decision from a staff route.
+export interface PostingPolicy {
+  workspaceId: string;
+  id: string;
+  customerId: string;
+  insurerId: string;
+  currency: string;
+  premiumMinor: number;
+  earnedLimitMinor: number;
+}
+export class BrokeragePostingService {
+  constructor(
+    private store: BrokerageStore,
+    private key: string,
+    private resolve: (workspaceId: string, actorId: string, command: Readonly<Posting>) => PostingPolicy | undefined,
+  ) {}
+  post(ws: string, actorId: string, raw: unknown) {
+    const parsed = postingSchema.safeParse(raw);
+    if (!parsed.success) throw new BrokerageError(400, 'Invalid brokerage command.');
+    const input = parsed.data;
+    const { kind, policyId, postingDate, requestId, amountMinor, document } = input;
+    const digest = sha256Hex(JSON.stringify(input));
+    const evidenceHash = sha256Hex(JSON.stringify([ws, kind === 'commission' ? 'entitlement' : 'bank', input.evidence]));
+    return this.store.transaction(ws, { policyId, requestId, evidenceHash, document }, tx => {
+      const actor = tx.directory.members.find(m => m.id === actorId);
+      if (!actor) throw new BrokerageError(403, 'Staff access required.');
+      const snapshot = readSnapshot(tx.head, this.key);
+      const scope = brokerageAccess(actor, tx.head, snapshot);
+      requireBrokerageAction(scope, authority[kind], actorId);
+      if (scope.status !== 'active' && scope.status !== 'winding_down') conflict('Posting is unavailable.');
+      const policy = this.resolve(ws, actorId, input);
+      if (
+        !policy ||
+        policy.workspaceId !== ws ||
+        policy.id !== policyId ||
+        policy.currency !== 'NGN' ||
+        !z.uuid().safeParse(policy.insurerId).success ||
+        !z.uuid().safeParse(policy.customerId).success
+      )
+        throw new BrokerageError(403, 'An authorised workspace placement is required.');
+      const prior = tx.events.find(e => e.requestId === requestId);
+      if (prior) {
+        if (prior.digest !== digest || prior.actorId !== actorId) conflict('Request ID already used.');
+        return structuredClone({ ...prior, createdAt: new Date(prior.createdAt).toISOString() });
+      }
+      if (tx.prior || tx.duplicateDocument || tx.events.some(e => e.evidenceHash === evidenceHash))
+        conflict('Duplicate request, document or movement evidence.');
+      if (input.setupRevision !== scope.revision) conflict('Setup changed.');
+      const book = checkBooks(tx, snapshot);
+      if (!snapshot.verification?.client || !snapshot.verification.office) conflict('Verify both bank accounts before posting.');
+      assertOpen(tx.ledger, postingDate);
+      const events = tx.events.filter(e => e.policyId === policyId);
+      if (
+        events.length !== input.revision ||
+        events.some(
+          e => e.clientBankId !== book.clientBankId || e.insurerId !== policy.insurerId || e.customerId !== policy.customerId || e.postingDate > postingDate,
+        )
+      )
+        conflict('Placement changed or posting date precedes the last entry.');
+      if (
+        document &&
+        !(
+          (kind === 'receipt' && document.kind === 'receipt' && document.audience === 'customer' && document.recipientId === policy.customerId) ||
+          (kind === 'remittance' && document.kind === 'advice' && document.audience === 'insurer' && document.recipientId === policy.insurerId)
+        )
+      )
+        throw new BrokerageError(400, 'Document audience does not match the placement.');
+      const id = randomUUID(),
+        now = new Date().toISOString();
+      const event: ClientEvent = {
+        workspaceId: ws,
+        id,
+        clientBankId: book.clientBankId,
+        actorId,
+        createdAt: now,
+        requestId,
+        digest,
+        kind,
+        evidenceHash,
+        setupRevision: scope.revision,
+        policyId,
+        insurerId: policy.insurerId,
+        customerId: policy.customerId,
+        postingDate,
+        revision: input.revision + 1,
+        amountMinor,
+        lines: clientLines(kind, amountMinor),
+        journalId: null,
+        document: document ?? null,
+      };
+      const next = policyBalances([...events, event]);
+      if (!Number.isSafeInteger(policy.premiumMinor) || next.received > policy.premiumMinor) conflict('Receipt exceeds the placement premium.');
+      if (
+        kind === 'commission' &&
+        (!Number.isSafeInteger(policy.earnedLimitMinor) || next.earned > policy.earnedLimitMinor || next.received !== policy.premiumMinor)
+      )
+        conflict('The commission exceeds the confirmed entitlement.');
+      if (kind === 'commission' || kind === 'transfer') {
+        const { commissionReceivable, commissionIncome } = book.controls;
+        const lines = [
+          { accountId: kind === 'commission' ? commissionReceivable : book.officeAccountId, debitMinor: amountMinor, creditMinor: 0 },
+          { accountId: kind === 'commission' ? commissionIncome : commissionReceivable, debitMinor: 0, creditMinor: amountMinor },
+        ];
+        validateLines(tx.ledger, lines, 'NGN', false, true);
+        const journalId = randomUUID();
+        event.journalId = journalId;
+        tx.ledger.journals.set(journalId, {
+          workspaceId: ws,
+          id: journalId,
+          requestId: journalId,
+          status: 'posted',
+          currency: 'NGN',
+          postingDate,
+          voucher: 'BR-' + id.toUpperCase(),
+          memo: kind === 'commission' ? 'Commission earned' : 'Commission transfer',
+          sourceType: 'brokerage',
+          sourceId: id,
+          createdAt: now,
+          postedAt: now,
+          createdById: actorId,
+          postedById: actorId,
+          reversalOfId: null,
+          lines,
+        });
+      }
+      tx.post = {
+        event,
+        delivery: document ? { workspaceId: ws, eventId: id, documentId: document.id, version: document.version, status: 'pending' } : undefined,
+      };
+      return structuredClone(event);
+    });
+  }
+}

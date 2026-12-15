@@ -1,17 +1,60 @@
-import { accountingAccounts, accountingSettings, and, brokerageRevisions, desc, eq, roles, sql, users, workspaces, type DbClient } from '@crm-studio/db';
+import {
+  accountingAccounts,
+  accountingSettings,
+  and,
+  brokerageRevisions,
+  brokerageBooks,
+  brokerageEvents,
+  brokerageDeliveries,
+  offlinePaymentMethods,
+  desc,
+  eq,
+  or,
+  roles,
+  sql,
+  users,
+  workspaces,
+  type DbClient,
+} from '@crm-studio/db';
 import { eligibleBrokeragePermissions, readRecordPolicy, type BrokerageMember } from '@crm-studio/shared';
 import type { AuthStore } from './auth-store.js';
-import type { AccountingStore } from './accounting-store.js';
+import { DrizzleAccountingStore, type AccountingState, type AccountingStore } from './accounting-store.js';
+import type { PaymentRepository } from './payment-repo.js';
+import type { Book, Channel } from './brokerage-bank.js';
 import { bankAccount } from './payment-mapping.js';
 
 export type Revision = typeof brokerageRevisions.$inferSelect;
 export type Staff = BrokerageMember & { roleKey: string };
 export type Directory = { members: Staff[]; currency: string; timezone: string; accounts: { id: string; name: string }[] };
-type Change = (latest: Revision | undefined, previous: Revision | undefined, directory: Directory) => Revision;
+export type ClientEvent = typeof brokerageEvents.$inferSelect;
+export type Delivery = typeof brokerageDeliveries.$inferSelect;
+export interface BookRecords {
+  book?: Book;
+  events: ClientEvent[];
+  deliveries: Delivery[];
+  revisions: Revision[];
+}
+export interface BookTransaction {
+  head?: Revision;
+  prior?: Revision;
+  directory: Directory;
+  ledger: AccountingState;
+  channels: Channel[];
+  book?: Book;
+  events: ClientEvent[];
+  duplicateDocument: boolean;
+  append?: Revision;
+  post?: { event: ClientEvent; delivery?: Delivery };
+}
+type Lookup =
+  | { requestId?: string; policyId?: never; evidenceHash?: never; document?: never }
+  | { requestId: string; policyId: string; evidenceHash: string; document?: { id: string; version: number } };
+type Change<T> = (tx: BookTransaction) => T;
 export interface BrokerageStore {
   read(ws: string, limit: number): Promise<Revision[]>;
   directory(ws: string): Promise<Directory>;
-  change(ws: string, requestId: string, decide: Change): Promise<Revision>;
+  book(ws: string): Promise<Book | undefined>;
+  transaction<T>(ws: string, lookup: Lookup, decide: Change<T>): Promise<T>;
 }
 
 function choices(
@@ -55,30 +98,85 @@ export class DrizzleBrokerageStore implements BrokerageStore {
     if (!workspace) throw new Error('Workspace unavailable');
     return choices(workspace, { settings: settings ?? null, accounts: new Map(accounts.map(a => [a.id, a])) }, members);
   }
-  change(ws: string, requestId: string, decide: Change) {
+  async book(ws: string) {
+    return (await this.db.select().from(brokerageBooks).where(eq(brokerageBooks.workspaceId, ws)))[0];
+  }
+
+  transaction<T>(ws: string, lookup: Lookup, decide: Change<T>): Promise<T> {
     return this.db.transaction(async tx => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'accounting:' + ws},0))`);
       const store = new DrizzleBrokerageStore(tx);
+      const { requestId, policyId, evidenceHash, document } = lookup;
       const [head] = await store.read(ws, 1);
-      const [prior] = await tx
-        .select()
-        .from(table)
-        .where(and(eq(table.workspaceId, ws), eq(table.requestId, requestId)));
-      const result = decide(head, prior, await store.directory(ws, true));
-      if (!prior) await tx.insert(table).values(result);
+      const [prior] = requestId
+        ? await tx
+            .select()
+            .from(table)
+            .where(and(eq(table.workspaceId, ws), eq(table.requestId, requestId)))
+        : [];
+      const book = await store.book(ws);
+      const directory = await store.directory(ws, true);
+      const channels = await tx
+        .select({ bankName: offlinePaymentMethods.bankName, accountNumber: offlinePaymentMethods.accountNumber })
+        .from(offlinePaymentMethods)
+        .where(eq(offlinePaymentMethods.workspaceId, ws));
+      const e = brokerageEvents;
+      const events =
+        policyId !== undefined
+          ? await tx
+              .select()
+              .from(e)
+              .where(and(eq(e.workspaceId, ws), or(eq(e.policyId, policyId), eq(e.requestId, requestId), eq(e.evidenceHash, evidenceHash))))
+          : await tx
+              .select()
+              .from(e)
+              .where(and(eq(e.workspaceId, ws), requestId ? eq(e.requestId, requestId) : undefined))
+              .limit(1);
+      if (!policyId && book && !events.length) {
+        const [posted] = await tx.select().from(e).where(eq(e.workspaceId, ws)).limit(1);
+        if (posted) events.push(posted);
+      }
+      const d = brokerageDeliveries;
+      const duplicateDocument =
+        !!document &&
+        !!(
+          await tx
+            .select()
+            .from(d)
+            .where(and(eq(d.workspaceId, ws), eq(d.documentId, document.id), eq(d.version, document.version)))
+        )[0];
+      // Accounting writes run in a savepoint of this transaction. A later failure
+      // rolls back even a successfully inserted office journal.
+      const { result, change } = await new DrizzleAccountingStore(tx).change(
+        ws,
+        ledger => {
+          const change: BookTransaction = { head, prior, directory, ledger, channels, book, events, duplicateDocument };
+          return { result: decide(change), change };
+        },
+        'configuration',
+      );
+      if (change.book !== book) {
+        if (book) await tx.delete(brokerageBooks).where(eq(brokerageBooks.workspaceId, ws));
+        if (change.book) await tx.insert(brokerageBooks).values(change.book);
+      }
+      if (change.append) await tx.insert(table).values(change.append);
+      if (change.post) {
+        await tx.insert(e).values(change.post.event);
+        if (change.post.delivery) await tx.insert(d).values(change.post.delivery);
+      }
       return result;
     });
   }
 }
 
 export class MemoryBrokerageStore implements BrokerageStore {
-  private rows = new Map<string, Revision[]>();
   constructor(
     private auth: AuthStore,
     private ledger: AccountingStore,
+    private payments?: Pick<PaymentRepository, 'listOfflineMethods'>,
   ) {}
   async read(ws: string, limit: number) {
-    return structuredClone((this.rows.get(ws) ?? []).slice(0, limit));
+    return structuredClone((await this.ledger.read(ws, 'configuration')).brokerage?.revisions.slice(0, limit) ?? []);
   }
   async directory(ws: string) {
     const [workspace, staff, roles, state] = await Promise.all([
@@ -99,19 +197,53 @@ export class MemoryBrokerageStore implements BrokerageStore {
       }),
     );
   }
-  async change(ws: string, requestId: string, decide: Change) {
-    const directory = await this.directory(ws);
-    // No await between reading the current revision, validation and publication.
-    const rows = this.rows.get(ws) ?? [];
-    const prior = rows.find(r => r.requestId === requestId);
-    const result = decide(rows[0], prior, directory);
-    if (!prior) this.rows.set(ws, [result, ...rows]);
-    return result;
+  async book(ws: string) {
+    return (await this.ledger.read(ws, 'configuration')).brokerage?.book;
   }
-  restore(ws: string, rows: Revision[]) {
-    this.rows.set(
+  async transaction<T>(ws: string, lookup: Lookup, decide: Change<T>) {
+    const directory = await this.directory(ws);
+    const channels = (await this.payments?.listOfflineMethods(ws)) ?? [];
+    return this.ledger.change(
       ws,
-      rows.sort((a, b) => b.revision - a.revision),
+      ledger => {
+        const current = ledger.brokerage ?? { revisions: [], events: [], deliveries: [] };
+        const { book, events, deliveries, revisions } = current;
+        const change: BookTransaction = {
+          ledger,
+          head: revisions[0],
+          prior: revisions.find(r => r.requestId === lookup.requestId),
+          directory: {
+            ...directory,
+            accounts: [...ledger.accounts.values()]
+              .filter(a => ledger.settings?.currency === 'NGN' && bankAccount(ledger, a.id))
+              .map(a => ({ id: a.id, name: a.number + ' · ' + a.name })),
+          },
+          channels,
+          book,
+          events,
+          duplicateDocument: deliveries.some(d => d.documentId === lookup.document?.id && d.version === lookup.document.version),
+        };
+        const result = decide(change);
+        // Replace immutable records in the staged ledger only after every check succeeds.
+        if (change.append || change.post)
+          ledger.brokerage = {
+            book: change.book,
+            revisions: change.append ? [change.append, ...revisions] : revisions,
+            events: change.post ? [change.post.event, ...events] : events,
+            deliveries: change.post?.delivery ? [change.post.delivery, ...deliveries] : deliveries,
+          };
+        return result;
+      },
+      'configuration',
     );
+  }
+  archive(ws: string) {
+    return this.ledger.read(ws);
+  }
+  restore(ws: string, rows: Revision[], financial?: Pick<AccountingState, 'settings' | 'accounts' | 'journals' | 'brokerage'>) {
+    return this.ledger.change(ws, state => {
+      if (financial) Object.assign(state, financial);
+      state.brokerage = { events: [], deliveries: [], ...financial?.brokerage, revisions: rows.sort((a, b) => b.revision - a.revision) };
+    });
   }
 }

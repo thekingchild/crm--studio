@@ -141,6 +141,7 @@ export interface AppDependencies {
   campaignStore?: CampaignStore;
   campaignService?: CampaignService;
   paymentRepo?: PaymentRepository;
+  memoryAccounting?: MemoryAccountingStore;
   paymentGateways?: PaymentGatewayRegistry;
   paymentService?: PaymentService;
   engagementStore?: EngagementStore;
@@ -460,8 +461,10 @@ export function createApp(deps: AppDependencies) {
       return result;
     };
   }
-  const accountingStore = deps.db ? new DrizzleAccountingStore(deps.db) : new MemoryAccountingStore(paymentRepo);
-  const memoryBrokerage = deps.db ? undefined : new MemoryBrokerageStore(authStore, accountingStore);
+  const accountingStore = deps.db ? new DrizzleAccountingStore(deps.db) : (deps.memoryAccounting ?? new MemoryAccountingStore(paymentRepo));
+  if (paymentRepo instanceof MemoryPaymentRepository && accountingStore instanceof MemoryAccountingStore)
+    paymentRepo.clientBook = ws => accountingStore.clientBook(ws);
+  const memoryBrokerage = deps.db ? undefined : new MemoryBrokerageStore(authStore, accountingStore, paymentRepo);
   const brokerage = new BrokerageService(
     deps.db ? new DrizzleBrokerageStore(deps.db) : memoryBrokerage!,
     deps.env.ENCRYPTION_KEY,

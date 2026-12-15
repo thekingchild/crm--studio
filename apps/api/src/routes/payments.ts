@@ -1,3 +1,4 @@
+import { RestrictedBankError } from '../services/brokerage-bank.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { documentToken, portalRender } from '../middleware/portal-documents.js';
 import { FinanceConflict } from '@crm-studio/db';
@@ -40,6 +41,7 @@ import type { PdfService } from '../services/pdf-service.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
 
 function handlePaymentError(c: Context, err: unknown) {
+  if (err instanceof RestrictedBankError) return c.json({ error: err.message }, 409);
   if (['tax_certificate_number', 'payments_ws_reference_uidx'].includes((err as { cause?: { constraint_name?: string } })?.cause?.constraint_name ?? ''))
     return c.json({ error: 'This reference has already been recorded' }, 409);
   if (err instanceof FinanceConflict) return financeError(c, err);
