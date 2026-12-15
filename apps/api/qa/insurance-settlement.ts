@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import type { DbClient } from '@crm-studio/db';
 import type { CommissionInput, CommissionRule, CommissionPreview, TransferPreview, TransferKind } from '@crm-studio/shared';
+import type { AppDependencies } from '../src/app.js';
 import { placementFixture } from './insurance-placement.js';
 const base: CommissionRule = {
   effectiveFrom: '2026-01-01',
@@ -15,8 +16,13 @@ const base: CommissionRule = {
   levyBase: 'income',
 };
 
-export async function settlementFixture(dir: string, db?: DbClient, corrections: boolean | 'reports' = false) {
-  const fixture = await placementFixture(dir, db, corrections === 'reports' ? 'reports' : corrections ? 'corrections' : 'transfers');
+export async function settlementFixture(
+  dir: string,
+  db?: DbClient,
+  corrections: boolean | 'reports' = false,
+  providers: Pick<AppDependencies, 'emailTransports'> = {},
+) {
+  const fixture = await placementFixture(dir, db, corrections === 'reports' ? 'reports' : corrections ? 'corrections' : 'transfers', providers);
   const { send, call, list, cmd, reviewer, active, submit, store, workspace } = fixture;
   const assigned = (await (await call('customers', { companyName: 'Assigned studio', currency: 'NGN' }, 201, reviewer)).json()) as { customer: { id: string } };
   const transfers = 'brokerage/transfers',
@@ -31,7 +37,13 @@ export async function settlementFixture(dir: string, db?: DbClient, corrections:
     rule: { ...base, effectiveFrom: today, ...(corrections === 'reports' ? {} : { vat: 'inclusive', vatBps: 750 }) },
   });
   await call(path, { ...action('approve', 1), reason: 'Checked rule' }, 200, reviewer);
-  async function place(earn = true, customerId = assigned.customer.id, valueDate = today, withholding?: CommissionInput['withholding']) {
+  async function place(
+    earn = true,
+    customerId = assigned.customer.id,
+    valueDate = today,
+    withholding?: CommissionInput['withholding'],
+    receivedAt = '2026-06-02T09:00:00Z',
+  ) {
     const p = await submit({ ...active, requestId: randomUUID(), placement: { ...active.placement, customerId } });
     await submit({ ...action('issue', 1), policyId: p.id });
     const recipientId = (await list()).insurers[0]!.recipients[0]!.id;
@@ -45,7 +57,7 @@ export async function settlementFixture(dir: string, db?: DbClient, corrections:
         amountMinor: 100000000,
         valueDate,
         proof: 'Statement',
-        timing: { receivedAt: '2026-06-02T09:00:00Z', coverEffectiveOn: null, coverDueOn: null, holidays: [] },
+        timing: { receivedAt, coverEffectiveOn: null, coverDueOn: null, holidays: [] },
       },
     });
     await send(bank, { ...action('verify', 1), collectionId: id, verification: 'Test value' });

@@ -1,7 +1,9 @@
 {
   "include": ["INS12"],
   "defer": {},
-  "blocked": {},
+  "blocked": {
+    "INS12": "phase-seven-checks.md · Engineering rehearsal complete. A witnessed broker and finance walkthrough is outstanding. Walk steps 1–6 in ../INSURANCE-REHEARSAL.md together and record dated decisions against the candidate revision. Keep live activation blocked pending separate rule approvals."
+  },
   "done": {
     "INS01": "phase-seven-checks.md · 21 checks passed for synthetic postings, NGN and USD ordinary billing, PDF and archive results, and the isolated premium-as-sale discrepancy in memory and PostgreSQL.",
     "INS02": "phase-seven-checks.md · Verified owner setup, role-bound access, preview revocation, cancellation, migration 0055 and encrypted recovery in memory, PostgreSQL and Chrome. Live activation remains blocked.",

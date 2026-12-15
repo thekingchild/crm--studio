@@ -46,10 +46,14 @@ function scopeCheck(ctx: TransferContext, allocations: TransferInput['allocation
   if (!allocations.every(a => ctx.policies.has(a.policyId))) deny();
 }
 
-function calculate(tx: BookTransaction, ctx: TransferContext, input: TransferInput, now: Date, except?: string) {
+function calculate(tx: BookTransaction, ctx: TransferContext, input: TransferInput, now: Date, except?: string, confirming = false) {
   const { kind, setupRevision } = input;
   const { snapshot, scope } = ctx;
-  if (setupRevision !== scope.revision) conflict();
+  // Suspension preserves the approved intent but changes the setup revision.
+  // Only a confirmation can cross this one transition. Recompute the entire
+  // original fingerprint against today's books, beneficiaries and balances.
+  const suspended = confirming && scope.status === 'winding_down' && tx.head?.action === 'suspend' && setupRevision + 1 === scope.revision;
+  if (setupRevision !== scope.revision && !suspended) conflict();
   const { draft, instructions, verification } = snapshot;
   const book = checkBooks(tx, snapshot);
   if (!verification?.office || !verification.client || !instructions?.accountNumber.endsWith(draft.clientBank.last4)) conflict('Verify both bank accounts.');
@@ -257,7 +261,7 @@ export class TransferService {
           };
           validate(request.actorId, 'request');
           if (action === 'confirm') validate(history.find(t => t.action === 'approve')?.actorId ?? deny(), 'approve');
-          if (calculate(tx, ctx, plan, now, request.transferId).fingerprint !== fingerprint) conflict();
+          if (calculate(tx, ctx, plan, now, request.transferId, action === 'confirm').fingerprint !== fingerprint) conflict();
         }
         data =
           'reason' in input

@@ -13,7 +13,7 @@ pnpm --filter @crm-studio/api exec vitest run src/insurance-examples.test.ts src
 bash apps/api/qa/insurance-baseline.sh
 ```
 
-The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair, an INS03 posting and restore pair, an INS04 policy and restore pair, an INS05 collection and restore pair, an INS06 commission and restore pair, an INS07 transfer and restore pair, an INS08 correction and restore pair, an INS09 reconciliation and restore pair, an INS10 delivery and restore pair and an INS11 reporting database in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
+The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair, an INS03 posting and restore pair, an INS04 policy and restore pair, an INS05 collection and restore pair, an INS06 commission and restore pair, an INS07 transfer and restore pair, an INS08 correction and restore pair, an INS09 reconciliation and restore pair, an INS10 delivery and restore pair, an INS11 reporting database and INS12 general, mixed, fresh and dump databases in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
 
 ### INS01.1 · Synthetic development preview
 
@@ -173,6 +173,28 @@ Started from `4d86c22` on 15 December 2026. The [report tests](../../apps/api/sr
 4. **Chrome.** Open the dashboard by keyboard. Filtering to Motor and moving the start date past the receipt changed period collections to zero while ₦1,000,000 remained in the client bank. The CSV matched the filters. Policy drill-down reached the debit note and the combined view fit a 360-pixel viewport. The regulatory CSV downloaded with a draft filename.
 
 Reviewed regulatory forms remain outstanding. Live activation remains blocked.
+
+## INS12 · Adoption and recovery
+
+Rehearsed on 15 December 2026 from `e2a6ff6` plus the INS12 changes. Node 24.14.0, pnpm 10.32.1, PostgreSQL 16, Gotenberg 8 and Chrome 159. Follow the [operator guide](../INSURANCE-REHEARSAL.md) for setup, the opening file, reviewer steps and rollback.
+
+```sh
+pnpm build
+VITEST_MAX_WORKERS=3 bash apps/api/qa/insurance-baseline.sh
+# To rerun just the four INS12 cases
+VITEST_MAX_WORKERS=3 bash apps/api/qa/insurance-baseline.sh --release
+```
+
+The [isolated runner](../../apps/api/qa/insurance-baseline.sh) passed 49 checks across 13 files. The workspace typecheck, tests, lint, build and format check passed, along with strict compilation of the affected tests, six planner tests and both plan previews. Interrupted checks were rerun to completion. The ordinary zero-database run skips the database cases. The runner enables them and checks rendered PDFs. All people, mandates, policyholders, contacts, providers and evidence in these tests are synthetic.
+
+1. **General firm.** The [upgrade test](../../apps/api/src/insurance-baseline.test.ts) created ordinary service activity at migration 0054. It ran the migrator twice through 0063. Brokerage stayed off. Balances, invoice discounts, credits, refunds, ageing, forecast, tax preferences, sales CSV, a monthly schedule and a custom Paystack bank mapping to 1202 matched. Portal PDFs and backup checks passed. The next service numbers were INV-000003 and RCP-000003. INS02 also restores an archive without brokerage history as off.
+2. **Opening schedule.** A clean preview starts at zero. [OPEN-02](../../apps/api/qa/insurance-opening.json) retains the original PR-0002 receipt date of 2 June. Its reviewed sample balances agree with the mixed books. The [preview](../../apps/api/qa/insurance-cutover.ts) reported no blockers, digest `e2a741ebf7826000ec86b23f7155a3efd8cf9cfe52f9c35375271dda94ffdab5`. Replays were identical. Tests flagged unmatched amounts, duplicate receipts, funds received after the cutoff, missing reviews for prior invoices and journals, and unsupported funds. This is an offline comparison only. It cannot post or import openings.
+3. **Mixed firm.** The [release test](../../apps/api/src/insurance-release.test.ts) traced DN-0001, PR-0001, ICN-0001, delivery evidence, commission, RA-0001, an office transfer and a linked renewal draft in memory and PostgreSQL. The handover included pending and overdue notices and dropped the delivered one. The two signed statements linked to the same transfer. Office cash was ₦250,000 including ₦200,000 of service income. The second policy accounted for all ₦1,000,000 of client funds and insurer payable. Unexplained difference was zero. Removing brokerage rights denied the policy register and handover CSV while preserving the ordinary sales report.
+4. **Rollback.** Suspension originally prevented confirmation of an approved debit under investigation. The corrected path revalidates the original intent across one suspension and requires a current command. A stale revision, changed fingerprint, wrong amount, new business, renewal and premature archive all failed. Repeating the correct confirmation left five client movements. Outstanding obligations, statement checks and the restricted handover export stayed available.
+5. **Recovery.** The PostgreSQL custom dump restored to an empty database with matching files and original key. The portable archive passed checksum validation and restored both to a fresh installation with a changed key and in place. Wrong passphrase and unauthorised restore failed. The PostgreSQL cases checked attachment contents, sales, taxes and routing. Both stores retained trial balances, statement links, numbers, deadlines and renewal history. Portable recovery withdrew releases. Two worker scans left the interrupted delivery uncertain without sending. Replaying the confirmation after each restore preserved the movements.
+6. **Chrome.** Confirmed disabled activation, English desktop setup and payment verification, keyboard dashboard access, invalid dates and reset. The CSV distinguished pending from overdue notices and included the insurer payable. The pending label appeared in English and French. At 360 pixels, French dark mode fit the viewport. A simulated permission failure hid downloads during loading and denial. Refresh restored them. Keyboard suspension removed new placement while preserving the review link.
+
+**Release decision on 15 December 2026 — hold.** Engineering can reproduce the synthetic case without manual journals. The broker and finance reviewer still need to [walk it together](../INSURANCE-REHEARSAL.md#walk-the-first-policy-together) and record their decisions. No professional sign-off is implied. Dated posting, timing, tax, bank and document approvals remain open. Separately, no live gateway, bank or delivery provider was exercised. FIN04 and FIN08 retain their prior status. No deployment or live operation is authorised.
 
 ## Money and posting examples
 

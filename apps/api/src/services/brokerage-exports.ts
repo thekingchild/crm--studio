@@ -209,6 +209,26 @@ export function registerCsv(register: BrokerageRegister, r: BrokerageReport) {
         [...identity, 'source_id', 'due_on', 'days_overdue', 'outstanding'],
         finance!.aged.map(e => [...policy(e.policyId), e.sourceId, e.dueOn, e.daysOverdue, e.amountMinor]),
       );
+    case 'follow-up': {
+      // A handover is a queue of items to investigate. A bank exception can
+      // concern a payment already in the list. Never total these rows as cash.
+      const rows: Row[] = [];
+      for (const issue of r.issues) {
+        if (issue.kind !== 'notice' && issue.kind !== 'pendingNotice') continue;
+        const status = issue.kind === 'notice' ? 'overdue_notice' : 'pending_notice';
+        rows.push([...policy(issue.policyId), status, issue.date, issue.dueAt, issue.sourceId, '', '']);
+      }
+      for (const item of finance!.aged) rows.push([...policy(item.policyId), 'insurer_payable', item.dueOn, '', item.sourceId, item.amountMinor, '']);
+      for (const p of policies) {
+        const pos = p.finance!.position;
+        if (pos.officeMinor) rows.push([...policy(p.id), 'office_payable', '', '', p.id, pos.officeMinor, pos.reservedOfficeMinor]);
+        if (pos.returnMinor) rows.push([...policy(p.id), 'refund_due', '', '', p.id, pos.returnMinor, '']);
+        if (pos.reservedInsurerMinor) rows.push([...policy(p.id), 'insurer_reservation', '', '', p.id, '', pos.reservedInsurerMinor]);
+      }
+      for (const item of r.reconciliation?.exceptions ?? [])
+        rows.push([...policy(item.policyId ?? null), 'check_' + item.kind, item.date, '', item.sourceId, item.amountMinor, '']);
+      return csv([...identity, 'review_only', 'review_date', 'notice_due_utc', 'source_id', 'amount', 'reserved'], rows);
+    }
     case 'regulatory':
       return csv(
         ['status', 'form', 'version', 'reviewed_by', 'reviewed_on', 'authority', 'field', 'source_register', 'amount', 'policy_count', 'scope'],

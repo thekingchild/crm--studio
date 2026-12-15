@@ -26,7 +26,7 @@ export function reportAccess(tx: BookTransaction, actorId: string, key: string, 
   const exports: BrokerageRegister[] = [];
   if (permissions.includes('export')) {
     exports.push('premiums', 'returns', 'renewals');
-    if (actor.accounting) exports.push('insurers', 'commissions', 'tax', 'movements', 'aged', 'regulatory');
+    if (actor.accounting) exports.push('insurers', 'commissions', 'tax', 'movements', 'aged', 'follow-up', 'regulatory');
   }
   if (download && (!exports.includes(download) || f.combined)) deny();
   return { book, allowed, owner, whole, filtered, canCombine, exports, financial: actor.accounting, reconcile: whole && permissions.includes('reconcile') };

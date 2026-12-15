@@ -1,21 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { migrateGeneralFirm } from '../qa/insurance-upgrade.js';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import {
-  createDb,
-  runMigrations,
-  DEFAULT_MIGRATIONS_FOLDER,
-  type DbClient,
-  accountingAccounts,
-  brokerageRevisions,
-  workspaces,
-  users,
-  roles,
-  eq,
-} from '@crm-studio/db';
+import { createDb, runMigrations, type DbClient, accountingAccounts, brokerageRevisions, workspaces, users, roles, eq } from '@crm-studio/db';
 import {
   newBrokerageDraft,
   eligibleBrokeragePermissions,
@@ -314,13 +304,7 @@ it.skipIf(!cluster)(
     const source = createDb(url),
       target = createDb(fresh);
     try {
-      const old = join(dir, 'migrations');
-      await cp(DEFAULT_MIGRATIONS_FOLDER, old, { recursive: true });
-      const journal = join(old, 'meta', '_journal.json');
-      const parsed = JSON.parse(await readFile(journal, 'utf8'));
-      parsed.entries = parsed.entries.filter((e: { idx: number }) => e.idx < 55);
-      await writeFile(journal, JSON.stringify(parsed));
-      await runMigrations(url, old);
+      await migrateGeneralFirm(dir, url);
       await new AuthService(new DrizzleAuthStore(source.db), randomUUID()).completeInitialSetup(setup);
       await runMigrations(url);
       await runMigrations(url);

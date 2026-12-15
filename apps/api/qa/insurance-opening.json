@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "currency": "NGN",
+  "through": "2026-12-15",
+  "clientStatementMinor": 100000000,
+  "officeStatementMinor": 25000000,
+  "officeOpeningMinor": 25000000,
+  "commissionReceivableMinor": 0,
+  "officeApproval": {
+    "reference": "SAMPLE-GL",
+    "reviewer": "Synthetic reviewer",
+    "reviewedOn": "2026-12-15"
+  },
+  "policies": [
+    {
+      "reference": "OPEN-02",
+      "insurer": "SAMPLE-01",
+      "premiumMinor": 100000000,
+      "receipts": [
+        {
+          "reference": "PR-0002",
+          "receivedOn": "2026-06-02",
+          "amountMinor": 100000000,
+          "remittedMinor": 0,
+          "transferredMinor": 0,
+          "refundedMinor": 0,
+          "insurerMinor": 100000000,
+          "officeMinor": 0,
+          "refundMinor": 0,
+          "unappliedMinor": 0
+        }
+      ],
+      "priorEntries": []
+    }
+  ],
+  "otherFunds": []
+}

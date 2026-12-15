@@ -159,7 +159,7 @@ export async function placementFixture(
         ...(collections ? ['verify', 'notify'] : []),
         ...(collections === 'commission' || collections === 'transfers' ? ['recognise', 'reviewRules'] : []),
         ...(collections === 'transfers' ? ['approve', 'settle'] : []),
-        ...(collections === 'reports' ? ['export'] : []),
+        ...(collections === 'reports' ? ['export', 'renew'] : []),
         ...(collections === 'corrections' || collections === 'reports'
           ? ['correct', 'recognise', 'approve', 'settle', 'reviewRules', 'reconcile']
           : collections === 'policies'
@@ -218,6 +218,8 @@ export async function placementFixture(
     customerId,
     contact,
     reviewer,
+    reviewerId: member.id,
+    reviewerLogin: { email, password: temporaryPassword },
     approver,
     insurer,
     agreement,

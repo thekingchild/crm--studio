@@ -14,7 +14,18 @@ export const brokerageReportFilter = z
   })
   .refine(f => f.from <= f.through && f.from >= '1900-01-01' && (!f.combined || !(f.policyId || f.customerId || f.insurerId || f.insuranceClass)));
 export type BrokerageReportFilter = z.infer<typeof brokerageReportFilter>;
-export const brokerageRegisters = ['premiums', 'returns', 'renewals', 'insurers', 'commissions', 'tax', 'movements', 'aged', 'regulatory'] as const;
+export const brokerageRegisters = [
+  'premiums',
+  'returns',
+  'renewals',
+  'insurers',
+  'commissions',
+  'tax',
+  'movements',
+  'aged',
+  'follow-up',
+  'regulatory',
+] as const;
 export type BrokerageRegister = (typeof brokerageRegisters)[number];
 export type PremiumActivity = {
   demandedMinor: number;
@@ -60,10 +71,11 @@ export type ReportPolicy = {
   finance?: { activity: FinancialActivity; position: PolicyPosition };
 };
 export type BrokerageIssue = {
-  kind: 'notice' | 'cover' | 'number' | 'risk' | 'renewal';
+  kind: 'notice' | 'pendingNotice' | 'cover' | 'number' | 'risk' | 'renewal';
   policyId: string;
   date: string;
   sourceId: string;
+  dueAt?: string;
 };
 export type ReportMovement = {
   id: string;

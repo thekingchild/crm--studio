@@ -16,11 +16,13 @@ import {
   type CreditNoteDto,
   type CustomerDto,
   type InvoiceDto,
+  type PaymentRoutes,
   type PaymentDto,
   type PortalInvoicesDto,
   type TaxRateDto,
 } from '@crm-studio/shared';
 import { describe, expect, it, vi } from 'vitest';
+import { migrateGeneralFirm } from '../qa/insurance-upgrade.js';
 import { asOf, customerName, mixed, placementFor, serviceMinor } from '../qa/insurance-fixtures.js';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
@@ -256,3 +258,69 @@ for (const store of ['Memory', 'Drizzle'] as const) {
     }
   });
 }
+
+it.skipIf(!process.env.INS01_POSTGRES)(
+  'INS12 preserves general sales, reporting and payment preferences across the brokerage migrations',
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ins12-general-'));
+    const url = process.env.INS01_POSTGRES + '/ins12_general';
+    const source = createDb(url);
+    try {
+      await migrateGeneralFirm(dir, url);
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(asOf));
+      const workspace = await setupWorkspace('NGN', dir, source.db);
+      const { issue, collect, call, api, books } = workspace;
+      const invoice = await issue('Design work', serviceMinor);
+      const { payment } = await collect(invoice.id, serviceMinor, 'INS12-01', '2026-12-01');
+      const { second, payment: adjusted } = await checkAdjustments(workspace);
+      await api('billing/recurring', {
+        customerId: workspace.customerId,
+        title: 'Retained service',
+        frequency: 'monthly',
+        nextRunDate: '2027-01-01',
+        maxOccurrences: 3,
+        autoSend: false,
+        currency: 'NGN',
+        items: [{ name: 'Scheduled support', quantity: 1, unitPriceMinor: 500000 }],
+      });
+      const chart = await api<{ accounts: { id: string; number: string }[] }>('accounting/accounts');
+      const { account } = await api<{ account: { id: string } }>('accounting/accounts', {
+        number: '1202',
+        name: 'Ordinary settlement',
+        accountClass: 'asset',
+        parentId: chart.accounts.find(a => a.number === '1200')!.id,
+      });
+      const { routes } = await api<{ routes: PaymentRoutes }>('accounting/payment-mapping');
+      routes.paystack.bankId = account.id;
+      await call('accounting/payment-mapping', { revision: 0, routes, reason: 'Existing payment preference' }, workspace.owner, 'PUT');
+      const snapshot = async () => ({
+        recurring: await api('billing/recurring'),
+        balances: await books(),
+        taxes: await api('billing/taxes'),
+        mapping: await api('accounting/payment-mapping'),
+        aging: await api('reports/ar-aging?asOfDate=2026-12-15'),
+        tax: await api('reports/tax-summary' + range),
+        sales: await api('reports/revenue-mrr' + range),
+        csv: await (await call('reports/revenue-mrr/export.csv' + range)).text(),
+        invoice: await api('invoices/' + second.id),
+      });
+      const before = await snapshot();
+      await runMigrations(url);
+      await runMigrations(url);
+      expect(await api('brokerage/setup')).toMatchObject({ status: 'off', revision: 0 });
+      expect(await snapshot()).toEqual(before);
+      await checkPortal(workspace, invoice, payment);
+      await checkArchive(workspace, second.id, adjusted.id);
+      const next = await issue('New service', 350000);
+      expect(next.invoiceNumber).toBe('INV-000003');
+      expect((await collect(next.id, 350000, 'INS12-03', '2026-12-15')).payment.receiptNumber).toBe('RCP-000003');
+      expect(await books()).toMatchObject({ income: 27350000, cash: 27350000, collections: 600000 });
+    } finally {
+      vi.useRealTimers();
+      await source.queryClient.end();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  120000,
+);

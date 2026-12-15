@@ -525,13 +525,18 @@ export function restoreTransfers(tables: Tables, source: string, records: Policy
       fail();
     requests.add(row.requestId);
     if (first && prior) {
+      const suspended =
+        action === 'confirm' &&
+        row.setupRevision === first.setupRevision + 1 &&
+        tables.brokerage_revisions?.some(r => r.revision === row.setupRevision && r.status === 'winding_down' && r.action === 'suspend') &&
+        tables.brokerage_revisions?.some(r => r.revision === first.setupRevision && r.status === 'active');
       if (
         prior.createdAt > row.createdAt ||
         row.expiresAt.getTime() !== first.expiresAt.getTime() ||
         kind !== first.kind ||
         row.fingerprint !== first.fingerprint ||
         !isDeepStrictEqual(first.allocations, allocations) ||
-        ((action === 'approve' || action === 'confirm') && first.setupRevision !== row.setupRevision) ||
+        ((action === 'approve' || action === 'confirm') && first.setupRevision !== row.setupRevision && !suspended) ||
         !canAdvanceTransfer(prior, action, row.createdAt) ||
         ((action === 'approve' || action === 'reject') && row.actorId === first.actorId)
       )

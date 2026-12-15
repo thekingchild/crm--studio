@@ -99,7 +99,8 @@ function nextState(current: BrokerageState, action: BrokerageCommand['action']):
       if (current === 'setup') return 'setup';
       break;
     case 'activate':
-      if (current === 'setup') throw new BrokerageError(409, 'Live activation requires verified separate books and approved rules.');
+      if (current === 'setup')
+        throw new BrokerageError(409, 'Live activation is blocked. Reconcile both books and obtain dated approval of posting and timing rules.');
       break;
     case 'suspend':
       if (current === 'active') return 'winding_down';

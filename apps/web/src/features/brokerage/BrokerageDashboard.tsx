@@ -65,6 +65,7 @@ export function BrokerageDashboard({ data, onPolicy, onReview }: Props) {
   const issue = {
     renewal: t('Renewal within 90 days', 'Renouvellement sous 90 jours'),
     notice: t('Notice overdue', 'Avis en retard'),
+    pendingNotice: t('Notice due', 'Avis à remettre'),
     cover: t('Missing cover document', 'Justificatif de couverture manquant'),
     risk: t('Risk delivery missing', 'Transmission du risque manquante'),
     number: t('Policy number missing', 'Numéro de police manquant'),
@@ -87,6 +88,7 @@ export function BrokerageDashboard({ data, onPolicy, onReview }: Props) {
     tax: t('Tax schedule', 'Taxes'),
     movements: t('Client movements', 'Mouvements clients'),
     aged: t('Aged remittances', 'Ancienneté des reversements'),
+    'follow-up': t('Notices and payments for review', 'Avis et paiements à vérifier'),
     regulatory: t('Regulatory extracts', 'Extraits réglementaires'),
   };
   const demanded = t('Premium demanded', 'Primes appelées'),

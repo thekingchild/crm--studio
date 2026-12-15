@@ -469,8 +469,8 @@ function Setup({ owner, data, reload }: { owner: boolean; data: BrokerageSetup; 
                 </ul>
                 <p>
                   {t(
-                    'Live activation is unavailable until the two books and bank routing are verified and the broker, accountant and compliance lead approve the rules.',
-                    'Activation indisponible avant vérification des deux comptabilités et des banques, puis validation par le courtier, le comptable et le responsable conformité.',
+                    'Live activation is blocked. Reconcile both opening balances and verify bank routing. Obtain dated approval of posting and timing rules from the broker, accountant and compliance lead.',
+                    'Activation bloquée. Rapprochez les deux soldes d’ouverture et vérifiez les circuits bancaires. Obtenez l’accord daté du courtier, du comptable et du responsable conformité sur les règles comptables et les délais.',
                   )}
                 </p>
                 {owner && (

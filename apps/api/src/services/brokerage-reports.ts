@@ -140,8 +140,14 @@ function activities(report: BrokerageReport, scope: Scope, complete: ReturnType<
     if (record && p && e.allocatedMinor && !reversed.has(id) && !p.cancelledOn) {
       const data = readCollection(latest.get(record.collectionId)!, key);
       const deadline = new Date(collectionDeadlines(data.bank.timing, data.timezone).noticeDueAt);
-      if (deadline < asOf && !data.log.some(l => l.action === 'delivered' && new Date(l.at) <= asOf))
-        report.issues.push({ kind: 'notice', policyId: p.id, date: localDay(deadline, data.timezone), sourceId: record.collectionId });
+      if (!data.log.some(l => l.action === 'delivered' && new Date(l.at) <= asOf))
+        report.issues.push({
+          kind: deadline < asOf ? 'notice' : 'pendingNotice',
+          policyId: p.id,
+          date: localDay(deadline, data.timezone),
+          sourceId: record.collectionId,
+          dueAt: deadline.toISOString(),
+        });
     }
     if (date < report.from) continue;
     const recordedOn = localDay(new Date(e.createdAt), tx.directory.timezone);
