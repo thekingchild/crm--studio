@@ -29,7 +29,6 @@ import {
 } from '@crm-studio/db';
 import {
   formatMoney,
-  resolveMergeFields,
   type ContractDto,
   type ContractRenewalAlertDto,
   type ContractStatus,
@@ -62,6 +61,8 @@ import {
   buildDefaultProposalBlocks,
   calculateProposalTotals,
   extractPricingItemsFromBlocks,
+  checkedBody,
+  resolveRichText,
   computeContractCertificateHash,
   computeContractDocumentHash,
   computeProposalDocumentHash,
@@ -298,7 +299,7 @@ export class DrizzleEngagementStore implements EngagementStore {
       valueMinor: row.valueMinor,
       currency: row.currency,
       bodyHtml: row.bodyHtml,
-      resolvedBodyHtml: resolveMergeFields(row.bodyHtml, ctx),
+      resolvedBodyHtml: contractBody(row, ctx),
       terms: row.terms,
       notes: row.notes,
       documentHash: row.documentHash,
@@ -1266,7 +1267,7 @@ export class DrizzleEngagementStore implements EngagementStore {
       value: formatContractValueForMerge(valueMinor, currency),
     });
     const safeBodyHtml = sanitizeHtml(input.bodyHtml);
-    const resolvedBodyHtml = resolveMergeFields(safeBodyHtml, ctx);
+    const resolvedBodyHtml = resolveRichText(safeBodyHtml, ctx);
     const terms = input.terms ?? '';
     const contractType = input.contractType ?? 'Master Services Agreement';
     const documentHash = computeContractDocumentHash({
@@ -1321,7 +1322,7 @@ export class DrizzleEngagementStore implements EngagementStore {
       .where(and(eq(contracts.workspaceId, workspaceId), eq(contracts.id, contractId)))
       .limit(1);
     if (!existing) return null;
-    if (existing.signedAt) {
+    if (existing.signedAt || existing.countersignedAt) {
       throw new EngagementError(409, 'CONTRACT_SIGNED', 'Signed contracts are immutable for legal audit integrity');
     }
 
@@ -1342,7 +1343,7 @@ export class DrizzleEngagementStore implements EngagementStore {
       endDate: nextEnd ?? 'Open-ended',
       value: formatContractValueForMerge(nextValue, nextCurrency),
     });
-    const resolvedBodyHtml = resolveMergeFields(nextBody, ctx);
+    const resolvedBodyHtml = resolveRichText(nextBody, ctx);
     const documentHash = computeContractDocumentHash({
       contractNumber: existing.contractNumber,
       title: nextTitle,
@@ -1423,6 +1424,7 @@ export class DrizzleEngagementStore implements EngagementStore {
     const [updated] = await this.db
       .update(contracts)
       .set({
+        bodyHtml: checkedBody(await this.mapContract(existing)),
         countersignedByName: input.signerName,
         countersignedByTitle: input.signerTitle ?? 'Authorized Representative',
         countersignedAt: new Date(),
@@ -1622,6 +1624,7 @@ export class DrizzleEngagementStore implements EngagementStore {
     const [updated] = await this.db
       .update(contracts)
       .set({
+        bodyHtml: checkedBody(await this.mapContract(row)),
         signedAt,
         signedByName: input.signerName,
         signedByEmail: input.signerEmail,
@@ -1697,7 +1700,7 @@ export class DrizzleEngagementStore implements EngagementStore {
         publicUrl: `${appUrl.replace(/\/$/, '')}/p/contract/${row.publicToken}`,
         workspace,
         customer,
-        bodyHtml: resolveMergeFields(row.bodyHtml, ctx),
+        bodyHtml: contractBody(row, ctx),
         terms: row.terms,
         documentHash: row.documentHash,
         certificateHash: row.certificateHash,
@@ -2109,4 +2112,12 @@ export class DrizzleEngagementStore implements EngagementStore {
     if (!updated) return null;
     return this.getPortalTicket(workspaceId, updated.id);
   }
+}
+
+// After the first signature the body is a snapshot. Older contracts stored the merge template instead.
+function contractBody(row: ContractRow, ctx: MergeFieldContext) {
+  if (row.signedAt || row.countersignedAt) {
+    if (computeContractDocumentHash({ ...row, resolvedBodyHtml: row.bodyHtml }) === row.documentHash) return row.bodyHtml;
+  }
+  return resolveRichText(row.bodyHtml, ctx);
 }

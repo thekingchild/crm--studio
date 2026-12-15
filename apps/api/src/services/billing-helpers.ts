@@ -283,3 +283,11 @@ export function billableExpensePrice(amountMinor: number, markupBps: number): nu
   if (!Number.isSafeInteger(price)) throw new BillingError(400, 'INVALID_EXPENSE_AMOUNT', 'The billable expense amount exceeds the supported range');
   return price;
 }
+
+export function restoreInvoiceState(inv: import('@crm-studio/shared').InvoiceDto) {
+  if (inv.status !== 'void' || inv.liveTax || inv.amountPaidMinor || inv.creditsAppliedMinor)
+    throw new BillingError(409, 'RESTORE_PROTECTED', 'Only void invoices without live tax, payments or credits can be restored.');
+  const status: import('@crm-studio/shared').InvoiceStatus =
+    !inv.sentAt && !inv.viewedAt ? 'draft' : inv.dueDate < todayIso() ? 'overdue' : inv.viewedAt ? 'viewed' : 'sent';
+  return { status, balanceDueMinor: inv.totalMinor, voidedAt: null, paidAt: null, pdfVersion: inv.pdfVersion + 1 };
+}

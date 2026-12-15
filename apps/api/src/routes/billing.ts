@@ -1025,6 +1025,15 @@ export function createBillingRoutes(
       return handleBillingError(c, err);
     }
   });
+  router.post('/invoices/:id/unvoid', requirePermission('invoices:write'), requirePermission('invoices:read'), async c => {
+    try {
+      const { workspace, user } = c.get('auth');
+      const invoice = await billingStore.unvoidInvoice(workspace.id, z.uuid().parse(c.req.param('id')), user.id);
+      return invoice ? c.json({ invoice }) : c.json({ error: 'Invoice not found' }, 404);
+    } catch (err) {
+      return handleBillingError(c, err);
+    }
+  });
   router.post('/invoices/:id/void', requirePermission('invoices:write'), async c => {
     try {
       const { user, workspace } = c.get('auth');
@@ -1293,6 +1302,16 @@ export function createBillingRoutes(
     }
   });
 
+  router.delete('/estimates/:id', requirePermission('estimates:delete'), requirePermission('estimates:read'), async c => {
+    try {
+      const id = z.uuid().parse(c.req.param('id'));
+      if (!(await billingStore.deleteEstimate(c.get('auth').workspace.id, id))) return c.json({ error: 'Estimate not found' }, 404);
+      c.set('auditChange', { action: 'retention', resource: 'finance', resourceId: id, after: { dataset: 'estimates', status: 'deleted' } });
+      return c.json({ deleted: true });
+    } catch (err) {
+      return handleBillingError(c, err);
+    }
+  });
   router.patch('/estimates/:id', requirePermission('estimates:write'), async c => {
     try {
       const { workspace } = c.get('auth');
@@ -1329,8 +1348,6 @@ export function createBillingRoutes(
             ccEmails: sendOpts.ccEmails,
             bccEmails: sendOpts.bccEmails,
             recipientPhone: sendOpts.recipientPhone || undefined,
-            subject: sendOpts.subject || undefined,
-            customMessage: sendOpts.customMessage || undefined,
             attachPdf: sendOpts.attachPdf,
           })
         : [];

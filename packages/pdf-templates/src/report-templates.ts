@@ -1,3 +1,4 @@
+import { printStyle } from './print-style.js';
 import { safeCssHexColor } from './studio-minimal.js';
 
 export interface PdfReportRenderInput {
@@ -105,7 +106,7 @@ export function renderReportHtml(input: PdfReportRenderInput): string {
       display: flex;
       justify-content: space-between;
     }
-  </style>
+  ${printStyle(accent)}</style>
 </head>
 <body>
   <div class="hdr">

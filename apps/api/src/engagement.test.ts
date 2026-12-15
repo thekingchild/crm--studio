@@ -1,3 +1,5 @@
+import { contractIntegrity } from './services/engagement-store.js';
+import type { ContractDto } from '@crm-studio/shared';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -293,6 +295,7 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
         valueMinor: 240_000_000,
         currency: 'NGN',
         bodyHtml: '<p>Services by {{workspace.name}} for {{customer.company_name}} valued at {{contract.value}}.</p>',
+        notes: 'Internal negotiation notes',
         terms: '30-day written renewal notice.',
         status: 'draft',
       }),
@@ -312,6 +315,10 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
     expect(capturedEmails).toHaveLength(2);
 
     // Public signing with drawn signature
+    const publicPath = '/api/v1/public/contract/' + ctr.publicToken;
+    const unsigned = await (await app.request(publicPath + '?track=0')).json();
+    expect(unsigned).toMatchObject({ integrity: 'unsigned', certificatePdfUrl: null, contract: { notes: '' } });
+    expect((await app.request(publicPath + '/certificate-pdf')).status).toBe(409);
     const signRes = await app.request(`/api/v1/public/contract/${ctr.publicToken}/sign`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-forwarded-for': '41.58.12.99', 'user-agent': 'CRMStudioTestBrowser/1.0' },
@@ -327,6 +334,10 @@ describe('CRM Studio Phase 5 APIs (Visual Proposals, Contracts & E-Signatures, A
     });
     expect(signRes.status).toBe(200);
     const signedCtr = ((await signRes.json()) as { contract: { status: string; certificateHash: string; signedIp: string } }).contract;
+    const verified = (await (await app.request(publicPath + '?track=0')).json()) as { contract: ContractDto };
+    expect(verified).toMatchObject({ integrity: 'verified', contract: { notes: '', signedUserAgent: null } });
+    expect(contractIntegrity({ ...verified.contract, resolvedBodyHtml: '<p>Changed terms</p>' })).toBe('mismatch');
+    expect(contractIntegrity({ ...verified.contract, signedByName: 'Another signer' })).toBe('mismatch');
     expect(signedCtr.status).toBe('signed');
     expect(signedCtr.certificateHash).toHaveLength(64);
     expect(signedCtr.signedIp).toBe('41.58.12.99');

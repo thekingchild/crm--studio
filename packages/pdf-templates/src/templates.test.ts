@@ -76,7 +76,7 @@ describe('PDF templates & QR generator', () => {
       expect(html).toContain('class="print-toolbar"');
       expect(html).toContain('class="status-pill"');
       expect(html).toContain('GTBank · Account: 0123456789');
-      expect(html).toContain('https://studio.example.com/p/invoice/tok_42');
+      expect(html).not.toContain('tok_42');
       expect(html).toContain('<svg');
     }
   });
@@ -103,6 +103,8 @@ describe('PDF templates & QR generator', () => {
       customer: { companyName: 'Paybridge Africa Ltd' },
     });
 
+    expect(receiptHtml).not.toContain('tok_42');
+    expect(receiptHtml).toContain('<svg');
     expect(receiptHtml).toContain('PAYMENT RECEIPT');
     expect(receiptHtml).toContain('RCP-000001');
     expect(receiptHtml).toContain('<div class="watermark">PAID</div>');

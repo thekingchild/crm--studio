@@ -30,6 +30,7 @@ import {
 import { CustomerSelect } from '../../components/CustomerSelect.js';
 import { DatePicker } from '../../components/DatePicker.js';
 import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
+import { ContractBlocks } from './ContractBlocks.js';
 import { RichTextEditor } from '../../components/RichTextEditor.js';
 import { SignaturePad } from '../../components/SignaturePad.js';
 import { EmptyState, useToast } from '../../components/ui.js';
@@ -335,7 +336,7 @@ export function ContractsPage({ data, initialId }: { data: WorkspaceBootstrapPay
 
           <div className="field">
             <label className="label">Contract Body (supports merge fields)</label>
-            <RichTextEditor value={bodyHtml} onChange={setBodyHtml} minHeight={260} />
+            <ContractBlocks value={bodyHtml} onChange={setBodyHtml} />
           </div>
 
           <div className="field">
@@ -487,7 +488,7 @@ export function ContractsPage({ data, initialId }: { data: WorkspaceBootstrapPay
                       </td>
                       <td className="record-table-actions" role="cell" style={{ textAlign: 'right', paddingRight: 14 }}>
                         <div className="row" style={{ gap: 4, justifyContent: 'flex-end' }}>
-                          {!c.signedAt && can('contracts:write') && (
+                          {!c.signedAt && !c.countersignedAt && can('contracts:write') && (
                             <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditContract(c)}>
                               Edit
                             </button>

@@ -1,5 +1,5 @@
 export const APP_NAME = 'CRM Studio';
-export const APP_VERSION = '1.8.0';
+export const APP_VERSION = '1.9.0';
 export const APP_DESCRIPTION = 'A calm, structured CRM, Project Management, and Invoicing workspace.';
 
 export const DOCUMENT_TYPES = ['invoice', 'estimate', 'proposal', 'credit_note', 'contract', 'payment_receipt', 'ticket'] as const;
@@ -55,6 +55,8 @@ export const PERMISSIONS = [
   'payments:read',
   'payments:write',
   'payments:approve',
+  'payments:edit',
+  'payments:delete',
   'payments:refund',
   'expenses:read',
   'expenses:write',
@@ -243,6 +245,20 @@ export const PERMISSION_CATALOG: PermissionCatalogEntry[] = [
     group: 'Payments & Expenses',
     label: 'Approve / Reject Offline Proofs',
     description: 'Verify or reject client-submitted offline transfer proofs',
+    risk: 'elevated',
+  },
+  {
+    key: 'payments:edit',
+    group: 'Payments & Expenses',
+    label: 'Correct Manual Payments',
+    description: 'Change the amount and notes of an eligible manual receipt',
+    risk: 'elevated',
+  },
+  {
+    key: 'payments:delete',
+    group: 'Payments & Expenses',
+    label: 'Delete Manual Payments',
+    description: 'Remove an erroneous manual receipt and reverse its posting',
     risk: 'elevated',
   },
   { key: 'payments:refund', group: 'Payments & Expenses', label: 'Issue Payment Refunds', description: 'Process full or partial refunds', risk: 'elevated' },

@@ -1,3 +1,4 @@
+import { correctionBlock } from './correction-guard.js';
 import { allowsOwner, deniedFields, maskCustomer, recordAccess, scopedSales } from './record-access.js';
 import { validPaymentBank } from './payment-mapping.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -398,6 +399,7 @@ export interface CrmStore {
       customFields: Record<string, unknown>;
     }>,
     actorId?: string,
+    revision?: ExpenseRevision,
   ): Promise<ExpenseDto | null>;
   recordExpenseVendorPayment(workspaceId: string, expenseId: string, actorId: string, input: ExpenseVendorPaymentInput): Promise<ExpenseDto | null>;
   updateExpenseStatus(
@@ -520,6 +522,45 @@ function makeCode(name: string): string {
       .toUpperCase()
       .slice(0, 4) || 'CUST'
   );
+}
+
+type ExpenseRevision = { reason: string; approvedAt: string | null };
+function revisionDecision(e: ExpenseDto, actorId: string | undefined, revision: ExpenseRevision | undefined, patch: Record<string, unknown>) {
+  if (
+    e.historicalImport ||
+    !actorId ||
+    !revision?.reason.trim() ||
+    revision.approvedAt !== e.approvedAt ||
+    e.status !== 'approved' ||
+    e.billedInvoiceId ||
+    e.vendorPayments?.length ||
+    e.purchase
+  )
+    throw new ExpenseWorkflowError(409, 'Only unbilled, unpaid approved expenses can be revised. Refresh and give a revision reason.');
+  const changes: Record<string, { before: unknown; after: unknown }> = {};
+  for (const [key, after] of Object.entries(patch)) {
+    const before = e[key as keyof ExpenseDto];
+    if (!isDeepStrictEqual(before, after)) changes[key] = { before, after };
+  }
+  if (!Object.keys(changes).length) throw new ExpenseWorkflowError(409, 'Change at least one field before revising.');
+  return {
+    status: 'draft' as const,
+    approval: null,
+    approvedAt: null,
+    approvedById: null,
+    decisions: [
+      ...(e.decisions ?? []),
+      {
+        action: 'reset' as const,
+        from: 'approved' as const,
+        to: 'draft' as const,
+        actorId,
+        at: new Date().toISOString(),
+        reason: revision.reason,
+        revision: { changes, approvedAt: e.approvedAt, approvedById: e.approvedById ?? null },
+      },
+    ],
+  };
 }
 
 export class DrizzleCrmStore implements CrmStore {
@@ -2153,6 +2194,7 @@ export class DrizzleCrmStore implements CrmStore {
   private mapExpenseRow(e: typeof expenses.$inferSelect): ExpenseDto {
     return {
       id: e.id,
+      historicalImport: e.historicalImport,
       purchase: e.purchase,
       approval: e.approval,
       decisions: e.decisions,
@@ -2378,6 +2420,7 @@ export class DrizzleCrmStore implements CrmStore {
       customFields: Record<string, unknown>;
     }>,
     actorId?: string,
+    revision?: ExpenseRevision,
   ): Promise<ExpenseDto | null> {
     return this.db.transaction(async tx => {
       const [existing] = await tx
@@ -2392,6 +2435,7 @@ export class DrizzleCrmStore implements CrmStore {
       const { customFields, ...rest } = patch;
       if (patch.status !== undefined) throw new ExpenseWorkflowError(400, 'Use the expense approval action to change status');
       if (
+        !revision &&
         (existing.status === 'approved' || existing.status === 'reimbursed') &&
         (customFields !== undefined || Object.keys(rest).some(key => key !== 'billedInvoiceId'))
       ) {
@@ -2406,17 +2450,31 @@ export class DrizzleCrmStore implements CrmStore {
       const recalcTax = patch.amountMinor !== undefined || patch.taxRateBps !== undefined || patch.taxInclusive !== undefined;
       const taxCalc = recalcTax ? expenseTotals(nextAmount, nextBps, nextIncl) : null;
 
+      if (revision) {
+        const decision = revisionDecision(this.mapExpenseRow(existing), actorId, revision, {
+          ...patch,
+          ...(taxCalc ? { amountMinor: taxCalc.totalMinor, taxAmountMinor: taxCalc.taxAmountMinor } : {}),
+        });
+        const block = await correctionBlock(tx, workspaceId, 'expense', expenseId, existing.expenseDate);
+        if (block) throw new ExpenseWorkflowError(409, block);
+        // Reverse the approved values at their original exchange rate and bank before changing the draft.
+        await tx
+          .update(expenses)
+          .set(decision)
+          .where(and(eq(expenses.workspaceId, workspaceId), eq(expenses.id, expenseId)));
+      }
       const [updated] = await tx
         .update(expenses)
         .set({
           ...rest,
+          ...(revision ? { bookedExchangeRateMicros: null } : {}),
           ...(Object.keys(patch).length ? resetReview(existing, actorId) : {}),
           ...(rest.currency ? { currency: rest.currency.toUpperCase() } : {}),
           ...(taxCalc ? { amountMinor: taxCalc.totalMinor, taxAmountMinor: taxCalc.taxAmountMinor } : {}),
           ...(customFields !== undefined ? { customFieldsJson: customFields } : {}),
           updatedAt: new Date(),
         })
-        .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId), eq(expenses.status, existing.status)))
+        .where(and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId), eq(expenses.status, revision ? 'draft' : existing.status)))
         .returning();
       return updated ? this.mapExpenseRow(updated) : null;
     });
@@ -2515,12 +2573,12 @@ export class DrizzleCrmStore implements CrmStore {
     const scope = and(eq(expenses.id, expenseId), eq(expenses.workspaceId, workspaceId));
     return this.db.transaction(async tx => {
       const [expense] = await tx
-        .select({ purchase: expenses.purchase, status: expenses.status, billed: expenses.billedInvoiceId })
+        .select({ decisions: expenses.decisions, purchase: expenses.purchase, status: expenses.status, billed: expenses.billedInvoiceId })
         .from(expenses)
         .where(scope)
         .for('update');
       if (!expense) return false;
-      if (expense.purchase || expense.status === 'approved' || expense.status === 'reimbursed' || expense.billed)
+      if (expense.decisions?.some(d => d.revision) || expense.purchase || expense.status === 'approved' || expense.status === 'reimbursed' || expense.billed)
         throw new ExpenseWorkflowError(409, 'Posted or billed expenses cannot be deleted, including purchase order bills');
       await tx.delete(expenses).where(scope);
       return true;
@@ -2620,7 +2678,7 @@ export class MemoryCrmStore implements CrmStore {
     if (!rate) throw new ExpenseWorkflowError(409, 'Configure an exchange rate for this expense currency before approval or payment.');
     return rate;
   }
-  private captureExpense(e: ExpenseDto & { workspaceId: string }, payment?: ExpenseVendorPaymentInput) {
+  private captureExpense(e: ExpenseDto & { workspaceId: string }, payment?: ExpenseVendorPaymentInput, reverse = false) {
     if (!e.bookedExchangeRateMicros || !this.fx) return;
     const cash = (payment?.method ?? e.paymentMode) === 'cash' ? 'cash' : 'bank';
     const before = e.amountMinor - (e.vendorPayments ?? []).reduce((sum, p) => sum + p.amountMinor, 0);
@@ -2646,6 +2704,7 @@ export class MemoryCrmStore implements CrmStore {
             { account: 'taxReceivable', amount: String(e.taxAmountMinor) },
             { account: e.reimbursable ? 'reimbursement' : e.paymentMode === 'accounts_payable' ? 'payable' : cash, amount: String(-e.amountMinor) },
           ];
+    if (reverse) for (const leg of effects) leg.amount = String(-Number(leg.amount));
     const selectedBank = payment ? payment.bankAccountId : e.bankAccountId;
     if (selectedBank) for (const leg of effects) if (leg.account === 'bank') Object.assign(leg, { ledgerId: selectedBank });
     this.fx.store.enqueue({
@@ -2655,7 +2714,7 @@ export class MemoryCrmStore implements CrmStore {
       sourceType: 'expense',
       voucher: payment?.reference || e.reference || 'EXP-' + e.id,
       currency: e.currency,
-      postingDate: payment?.postingDate ?? (e.status === 'reimbursed' ? new Date().toISOString().slice(0, 10) : e.expenseDate),
+      postingDate: payment?.postingDate ?? (reverse || e.status === 'reimbursed' ? new Date().toISOString().slice(0, 10) : e.expenseDate),
       exchangeRateMicros: String(e.bookedExchangeRateMicros),
       effects,
       createdAt: new Date().toISOString(),
@@ -3605,6 +3664,7 @@ export class MemoryCrmStore implements CrmStore {
       throw new ExpenseWorkflowError(400, 'Choose a mapped bank for bank transfers.');
     const taxCalc = expenseTotals(input.amountMinor, input.taxRateBps ?? 0, Boolean(input.taxInclusive));
     const e = {
+      historicalImport: Boolean(input.historicalImport),
       id: input.documentDraftId ?? randomUUID(),
       workspaceId,
       userId,
@@ -3686,12 +3746,13 @@ export class MemoryCrmStore implements CrmStore {
       customFields: Record<string, unknown>;
     }>,
     actorId?: string,
+    revision?: ExpenseRevision,
   ) {
     const e = this.expList.find(x => x.id === expenseId && x.workspaceId === workspaceId);
     if (!e) return null;
     if (e.purchase) throw new ExpenseWorkflowError(409, 'Linked bills cannot be edited. Reject and replace the bill.');
     if (patch.status !== undefined) throw new ExpenseWorkflowError(400, 'Use the expense approval action to change status');
-    if ((e.status === 'approved' || e.status === 'reimbursed') && Object.keys(patch).some(key => key !== 'billedInvoiceId')) {
+    if (!revision && (e.status === 'approved' || e.status === 'reimbursed') && Object.keys(patch).some(key => key !== 'billedInvoiceId')) {
       throw new ExpenseWorkflowError(409, 'Posted expenses cannot be edited');
     }
     const recalcTax = patch.amountMinor !== undefined || patch.taxRateBps !== undefined || patch.taxInclusive !== undefined;
@@ -3700,6 +3761,16 @@ export class MemoryCrmStore implements CrmStore {
       throw new ExpenseWorkflowError(400, 'Choose a mapped bank for bank transfers.');
     const base = patch.amountMinor ?? e.amountMinor - (e.taxInclusive ? 0 : e.taxAmountMinor);
     const calc = recalcTax ? expenseTotals(base, patch.taxRateBps ?? e.taxRateBps, patch.taxInclusive ?? e.taxInclusive) : null;
+    if (revision) {
+      const block = await correctionBlock(this.fx?.store, workspaceId, 'expense', expenseId, e.expenseDate);
+      if (block) throw new ExpenseWorkflowError(409, block);
+      const decision = revisionDecision(e, actorId, revision, {
+        ...patch,
+        ...(calc ? { amountMinor: calc.totalMinor, taxAmountMinor: calc.taxAmountMinor } : {}),
+      });
+      this.captureExpense(e, undefined, true);
+      Object.assign(e, decision, { bookedExchangeRateMicros: null });
+    }
     Object.assign(e, patch, Object.keys(patch).length ? resetReview(e, actorId) : {});
     if (patch.currency) e.currency = patch.currency.toUpperCase();
     if (calc) {
@@ -3781,7 +3852,14 @@ export class MemoryCrmStore implements CrmStore {
 
   async deleteExpense(workspaceId: string, expenseId: string) {
     const expense = this.expList.find(row => row.workspaceId === workspaceId && row.id === expenseId);
-    if (expense && (expense.purchase || expense.status === 'approved' || expense.status === 'reimbursed' || expense.billedInvoiceId)) {
+    if (
+      expense &&
+      (expense.decisions?.some(d => d.revision) ||
+        expense.purchase ||
+        expense.status === 'approved' ||
+        expense.status === 'reimbursed' ||
+        expense.billedInvoiceId)
+    ) {
       throw new ExpenseWorkflowError(409, 'Posted or billed expenses cannot be deleted, including purchase order bills');
     }
     const before = this.expList.length;

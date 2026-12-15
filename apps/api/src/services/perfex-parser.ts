@@ -120,7 +120,8 @@ function* parseSqlValueTuples(valuesText: string, columnCount: number) {
         if (!token || token.toUpperCase() === 'NULL') {
           tuple.push(null);
         } else if (/^-?\d+(\.\d+)?$/.test(token)) {
-          tuple.push(Number(token));
+          // Preserve DECIMAL text and large source IDs without an IEEE-754 round trip.
+          tuple.push(token.includes('.') || !Number.isSafeInteger(Number(token)) ? token : Number(token));
         } else {
           tuple.push(token);
         }
@@ -325,6 +326,7 @@ export function parsePerfexSqlDump(sqlContent: string, explicitPrefix?: string):
       continue;
     }
 
+    if (new Set(cols).size !== cols.length) throw new Error('Duplicate column in Perfex SQL input.');
     const list = rawTables.get(rawTableName) ?? [];
     for (const tuple of parseSqlValueTuples(valuesRaw, cols.length)) {
       rowsRead++;
@@ -370,6 +372,10 @@ export async function extractPerfexFromMysql(config: PerfexMysqlConnectionInput)
     password: config.password,
     database: config.database,
     ssl: config.ssl ? { rejectUnauthorized: true, verifyIdentity: true } : undefined,
+    dateStrings: true,
+    supportBigNumbers: true,
+    bigNumberStrings: true,
+    decimalNumbers: false,
     connectTimeout: 10_000,
   });
 
@@ -399,6 +405,8 @@ export async function extractPerfexFromMysql(config: PerfexMysqlConnectionInput)
 
   try {
     await connection.promise().query({ sql: 'SET SESSION TRANSACTION READ ONLY', timeout: 15_000 });
+    await connection.promise().query({ sql: 'SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ', timeout: 15000 });
+    await connection.promise().query({ sql: 'START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY', timeout: 15000 });
     for await (const row of readRows('SHOW TABLES')) {
       existing.add(String(Object.values(row)[0] ?? '').toLowerCase());
     }

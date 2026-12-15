@@ -46,7 +46,6 @@ export function SendDocumentModal({
   customerId,
   customerName,
   amountFormatted,
-  dueOrExpiryDate,
   sending = false,
   onPreviewPdf,
   onClose,
@@ -63,12 +62,7 @@ export function SendDocumentModal({
 
   const label = docType === 'invoice' ? 'Invoice' : docType === 'estimate' ? 'Estimate' : 'Credit Note';
   const defaultSubject = `${label} ${docNumber} (${amountFormatted})`;
-  const defaultMessage =
-    docType === 'invoice'
-      ? `Hi ${customerName},\n\nPlease find attached Invoice ${docNumber} for ${amountFormatted}${dueOrExpiryDate ? `, due on ${dueOrExpiryDate}` : ''}.\n\nThank you for your business.`
-      : docType === 'estimate'
-        ? `Hi ${customerName},\n\nWe have prepared Estimate ${docNumber} (${amountFormatted})${dueOrExpiryDate ? `, valid until ${dueOrExpiryDate}` : ''}. You can review options and accept online via the link below.`
-        : `Hi ${customerName},\n\nPlease find attached Credit Note ${docNumber} for ${amountFormatted}.`;
+  const defaultMessage = docType === 'credit_note' ? `Hi ${customerName},\n\nPlease find attached Credit Note ${docNumber} for ${amountFormatted}.` : '';
 
   const [recipientEmail, setRecipientEmail] = useState('');
   const [ccText, setCcText] = useState('');
@@ -144,8 +138,8 @@ export function SendDocumentModal({
       recipientEmail: toEmail || undefined,
       ccEmails: ccParsed.valid,
       bccEmails: bccParsed.valid,
-      subject: sendEmail ? (isInvoice ? subjectOverride?.trim() : subject.trim()) || undefined : undefined,
-      customMessage: isInvoice ? undefined : customMessage.trim() || undefined,
+      subject: sendEmail && docType !== 'estimate' ? (isInvoice ? subjectOverride?.trim() : subject.trim()) || undefined : undefined,
+      customMessage: docType !== 'credit_note' ? undefined : customMessage.trim() || undefined,
       attachPdf,
       channels,
       recipientPhone: sendWhatsapp ? recipientPhone.trim() : undefined,
@@ -212,12 +206,18 @@ export function SendDocumentModal({
                 </div>
               </div>
 
-              <div className="field">
-                <label className="label">Subject</label>
-                <input className="input" value={subject} onChange={e => setSubjectOverride(e.target.value)} maxLength={200} />
-                {isInvoice && emailPreview.isPending && <small className="muted">Loading template subject…</small>}
-                {isInvoice && emailPreview.isError && <small className="muted">Subject preview unavailable. The email template will supply the default.</small>}
-              </div>
+              {docType === 'estimate' ? (
+                <small className="muted">The saved estimate email template supplies the subject and message.</small>
+              ) : (
+                <div className="field">
+                  <label className="label">Subject</label>
+                  <input className="input" value={subject} onChange={e => setSubjectOverride(e.target.value)} maxLength={200} />
+                  {isInvoice && emailPreview.isPending && <small className="muted">Loading template subject…</small>}
+                  {isInvoice && emailPreview.isError && (
+                    <small className="muted">Subject preview unavailable. The email template will supply the default.</small>
+                  )}
+                </div>
+              )}
             </>
           )}
 
@@ -228,7 +228,7 @@ export function SendDocumentModal({
             </div>
           )}
 
-          {!isInvoice && (
+          {docType === 'credit_note' && (
             <div className="field">
               <label className="label">Personal Cover Message</label>
               <textarea

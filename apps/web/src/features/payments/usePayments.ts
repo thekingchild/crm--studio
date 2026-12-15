@@ -29,6 +29,8 @@ export function useOfflinePaymentMethods(currency?: string) {
 }
 
 export function usePayments(filters?: {
+  from?: string;
+  to?: string;
   invoiceId?: string;
   customerId?: string;
   status?: string;
@@ -40,6 +42,8 @@ export function usePayments(filters?: {
   pageSize?: number;
 }) {
   const qs = new URLSearchParams();
+  if (filters?.from) qs.set('from', filters.from);
+  if (filters?.to) qs.set('to', filters.to);
   if (filters?.invoiceId) qs.set('invoiceId', filters.invoiceId);
   if (filters?.customerId) qs.set('customerId', filters.customerId);
   if (filters?.status) qs.set('status', filters.status);
@@ -52,6 +56,7 @@ export function usePayments(filters?: {
   const query = qs.toString();
   return useQuery<{
     payments: PaymentDto[];
+    metrics: { totals: { currency: string; net: number; refunded: number }[]; pending: number; online: number };
     meta?: { total: number; page: number; pageSize: number; totalPages: number; hasMore: boolean };
   }>({
     queryKey: ['payments', 'list', filters ?? {}],
@@ -75,6 +80,30 @@ export function usePaymentMutations() {
   const onError = (err: unknown) => toast(err instanceof Error ? err.message : t('Payment action failed'));
 
   return {
+    correctPayment: useMutation({
+      mutationFn: ({
+        payment,
+        remove,
+        amountMinor,
+        notes,
+        reason,
+      }: {
+        payment: PaymentDto;
+        remove: boolean;
+        amountMinor: number;
+        notes: string;
+        reason: string;
+      }) =>
+        apiFetch('/api/v1/payments/' + payment.id, {
+          method: remove ? 'DELETE' : 'PATCH',
+          body: JSON.stringify({ updatedAt: payment.updatedAt, reason, ...(remove ? {} : { amountMinor, notes }) }),
+        }),
+      onSuccess: () => {
+        void qc.invalidateQueries();
+        toast('Payment and invoice balance updated');
+      },
+      onError,
+    }),
     saveGateway: useMutation({
       mutationFn: ({ provider, body }: { provider: PaymentProvider; body: Record<string, unknown> }) =>
         apiFetch<{ gateway: PaymentGatewayConfigDto }>(`/api/v1/payments/gateways/${provider}`, {

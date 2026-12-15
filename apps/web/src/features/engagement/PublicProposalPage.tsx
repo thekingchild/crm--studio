@@ -1,3 +1,4 @@
+import { DocumentIntroduction } from '../../components/DocumentIntroduction.js';
 import { CheckCircle2, Download, ExternalLink, MessageSquare, Printer, XCircle } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { computeDocumentTotals, formatMoney, type ProposalBlock, type PublicProposalPayload } from '@crm-studio/shared';
@@ -447,6 +448,14 @@ export function PublicProposalPage({ token }: { token: string }) {
         @media print { .pub-no-print { display: none !important; } }
       `}</style>
       <div style={{ maxWidth: 920, margin: '0 auto' }} className="col">
+        <DocumentIntroduction
+          sender={workspace.name}
+          recipient={customer.companyName}
+          kind="proposal"
+          number={proposal.proposalNumber}
+          status={proposal.status}
+          date={proposal.expiryDate ?? undefined}
+        />
         <div
           className="row pub-no-print"
           style={{

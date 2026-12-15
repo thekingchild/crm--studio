@@ -286,7 +286,9 @@ export const createExpenseSchema = z.object({
   customFields: z.record(z.string(), z.unknown()).optional().default({}),
 });
 
-export const updateExpenseSchema = partialSchema(createExpenseSchema);
+export const updateExpenseSchema = partialSchema(createExpenseSchema).extend({
+  revision: z.object({ reason: z.string().trim().min(3).max(500), approvedAt: z.iso.datetime().nullable() }).optional(),
+});
 
 export const expenseVendorPaymentSchema = z.object({
   bankAccountId: z.uuid().nullable().optional(),
@@ -304,6 +306,7 @@ export interface ExpenseVendorPaymentDto extends ExpenseVendorPaymentInput {
 }
 
 export interface ExpenseDecisionDto {
+  revision?: { changes: Record<string, { before: unknown; after: unknown }>; approvedById: string | null; approvedAt: string | null };
   action?: 'step' | 'delegated' | 'reset' | 'submitted' | 'approved' | 'rejected';
   step?: number;
   policyVersion?: number;
@@ -489,6 +492,7 @@ export interface ExpenseCategoryDto {
 }
 
 export interface ExpenseDto {
+  historicalImport?: boolean;
   bookedExchangeRateMicros?: number | null;
   purchase?: import('./procurement.js').PurchaseLink | null;
   approval?: ExpenseApproval | null;

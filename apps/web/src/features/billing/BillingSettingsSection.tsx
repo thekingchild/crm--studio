@@ -411,10 +411,10 @@ export function BillingSettingsSection() {
               );
             })}
             <div className="field">
-              <strong className="label">Public link introduction</strong>
+              <strong className="label">Knowledge base and link preview</strong>
               <p className="muted">
-                Shown on shared documents and knowledge base pages. Link previews use the first 200 characters as plain text. Anyone can read this. Leave out
-                private details.
+                Shared documents automatically introduce the sender, recipient and current status. This public text appears on the knowledge base and in link
+                previews. Leave out private details.
               </p>
               {canManage ? (
                 <RichTextEditor

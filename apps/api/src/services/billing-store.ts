@@ -276,6 +276,8 @@ export interface BillingStore extends SubscriptionStore {
   createInvoice(workspaceId: string, actorId: string | null, input: CreateInvoiceInput): Promise<InvoiceDto>;
   updateInvoice(workspaceId: string, invoiceId: string, patch: UpdateInvoiceInput, actorId?: string): Promise<InvoiceDto | null>;
   sendInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null>;
+  unvoidInvoice(workspaceId: string, invoiceId: string, actorId: string): Promise<InvoiceDto | null>;
+  deleteEstimate(workspaceId: string, estimateId: string): Promise<boolean>;
   deleteVoidInvoice(workspaceId: string, invoiceId: string): Promise<boolean>;
   voidInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null>;
   duplicateInvoice(workspaceId: string, invoiceId: string, actorId: string | null): Promise<InvoiceDto | null>;

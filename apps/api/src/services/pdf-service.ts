@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   getPaperDimensions,
   isSafePdfImageSrc,
@@ -108,6 +109,7 @@ export class PdfService {
     paperSize: PaperSize,
     renderHtmlFn: () => string | Promise<string>,
   ): Promise<{ bytes: Uint8Array; cacheHit: boolean; filename: string; cacheKey: string }> {
+    cacheKey = 'v19_' + cacheKey;
     const existing = await this.storage.getObject(`pdfs/${cacheKey}`);
     if (existing) {
       return { bytes: existing, cacheHit: true, filename, cacheKey };
@@ -126,7 +128,9 @@ export class PdfService {
 
   getCacheKey(envelope: DocumentRenderEnvelope): string {
     const safeId = envelope.documentId.replace(/[^a-zA-Z0-9-]/g, '');
-    return `${envelope.documentType}_${safeId}_v${envelope.pdfVersion}_${envelope.templateKey}_${envelope.paperSize}.pdf`;
+    const accounts = envelope.renderInput.offlinePaymentAccounts;
+    const bankVersion = accounts?.length ? '_' + createHash('sha256').update(JSON.stringify(accounts)).digest('hex').slice(0, 24) : '';
+    return `${envelope.documentType}_${safeId}_v${envelope.pdfVersion}_${envelope.templateKey}_${envelope.paperSize}${bankVersion}.pdf`;
   }
 
   renderHtml(envelope: DocumentRenderEnvelope): string {

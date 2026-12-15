@@ -116,6 +116,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
   // Create / Edit modal state
   const [showForm, setShowForm] = useState(false);
   const [vendorPayment, setVendorPayment] = useState<{ method?: string; expense: ExpenseDto; requestId: string; postingDate: string } | null>(null);
+  const [revision, setRevision] = useState<{ approvedAt: string | null; reason: string }>();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<ExpenseFormState>(() => makeEmptyForm(defaultCurrency));
   const [review, setReview] = useState<ReviewState>();
@@ -293,7 +294,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
       } else if (editingId) {
         const res = await apiFetch<{ expense: ExpenseDto }>(`/api/v1/expenses/${editingId}`, {
           method: 'PATCH',
-          body: JSON.stringify(payload),
+          body: JSON.stringify({ ...payload, revision: form.status === 'approved' ? revision : undefined }),
         });
         saved = res.expense;
       } else {
@@ -332,7 +333,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
           ? 'Expense approved and recorded'
           : review
             ? t('Expense draft saved.')
-            : editingId && form.status === 'submitted' && saved.status === 'draft'
+            : editingId && ['submitted', 'approved'].includes(form.status) && saved.status === 'draft'
               ? 'Saved as draft. Submit again for approval.'
               : editingId
                 ? 'Expense updated'
@@ -421,6 +422,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
     setReview(undefined);
     setApproval(undefined);
     setEditingId(e.id);
+    setRevision(e.status === 'approved' ? { reason: '', approvedAt: e.approvedAt ?? null } : undefined);
     setPendingReceiptFile(null);
     setForm({
       title: e.title,
@@ -661,6 +663,20 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
           </div>
 
           {review && <DocumentFields review={review} update={setReview} />}
+          {editingId && form.status === 'approved' && revision && (
+            <label className="field">
+              <strong>Revision reason</strong>
+              <span>Saving reverses the original posting and returns this expense to draft for a new approval.</span>
+              <input
+                required
+                minLength={3}
+                maxLength={500}
+                className="input"
+                value={revision.reason}
+                onChange={e => setRevision({ ...revision, reason: e.target.value })}
+              />
+            </label>
+          )}
           {editingId && form.status === 'submitted' && <p>Saving changes returns this expense to draft. Submit it again to restart approval.</p>}
           <div className="grid3" style={{ gap: 10 }}>
             <div className="field">
@@ -1267,22 +1283,30 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                             <FileSpreadsheet size={12} /> Invoice
                           </button>
                         )}
-                        {canWrite && !exp.purchase && st !== 'approved' && st !== 'reimbursed' && (
-                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => openEdit(exp)} title="Edit expense">
-                            <Edit3 size={13} />
-                          </button>
-                        )}
-                        {canDelete && !exp.purchase && st !== 'approved' && st !== 'reimbursed' && !exp.billedInvoiceId && (
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            style={{ color: 'var(--red)' }}
-                            onClick={() => deleteMut.mutate(exp.id)}
-                            title="Delete expense"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        )}
+                        {canWrite &&
+                          !exp.purchase &&
+                          (st !== 'approved' || (canPost && !exp.historicalImport && !exp.billedInvoiceId && !exp.vendorPayments?.length)) &&
+                          st !== 'reimbursed' && (
+                            <button type="button" className="btn btn-ghost btn-sm" onClick={() => openEdit(exp)} title="Edit expense">
+                              <Edit3 size={13} /> {st === 'approved' ? 'Revise' : ''}
+                            </button>
+                          )}
+                        {canDelete &&
+                          !exp.decisions?.some(d => d.revision) &&
+                          !exp.purchase &&
+                          st !== 'approved' &&
+                          st !== 'reimbursed' &&
+                          !exp.billedInvoiceId && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ color: 'var(--red)' }}
+                              onClick={() => deleteMut.mutate(exp.id)}
+                              title="Delete expense"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
                       </div>
                     </td>
                   </tr>

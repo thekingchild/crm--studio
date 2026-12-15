@@ -3,6 +3,26 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] — 2026-12-15
+
+### Accounting and permissions
+
+- Owners can grant payment edit and delete permissions separately. Eligible manual receipts require a correction reason. Invoice balances and ledger postings update together. Closed periods, matched entries, refunds, provider transactions and batch allocations stay protected.
+- Workspace managers can edit existing offline bank and mobile payment details in Settings. Updated instructions appear on shared invoices and newly generated PDFs.
+- The Payments Ledger supports sorting, rolling and calendar periods, custom dates and filtered totals by currency across all pages.
+- Restore eligible void invoices. Edit or delete unsigned, unconverted estimates with the appropriate permissions. Estimate emails use the configured subject and body.
+- Users with expense read, write and approval permissions can revise eligible approved expenses. The original posting is reversed, the changes and reason are recorded and the revised draft requires fresh approval.
+
+### Documents and settings
+
+- Add and reorder contract clauses. Signing freezes the terms. Shared contracts check the stored document and client signature hashes before issuing a certificate.
+- Shared document introductions reflect the current document and recipient. Four redesigned print styles retain scannable QR codes and omit the printed web addresses.
+- Find settings with grouped navigation, search and mobile controls.
+
+### Import reliability
+
+- Perfex imports preserve decimal values and large identifiers, validate financial records and currency references before import, and read live MySQL data in a consistent snapshot. Run a dry run and review the financial reconciliation before using imported records.
+
 ## [1.8.0] — 2026-12-14
 
 ### Accounting and expenses

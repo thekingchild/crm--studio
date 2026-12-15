@@ -1,3 +1,4 @@
+import { printStyle } from './print-style.js';
 import { createLocalization, type RegionalSettings, type CustomerStatementDto, type PaperSize } from '@crm-studio/shared';
 import { isSafePdfImageSrc } from './engagement-templates.js';
 import { escapeHtml, safeCssHexColor } from './studio-minimal.js';
@@ -157,7 +158,7 @@ export function renderCustomerStatementHtml(input: PdfCustomerStatementRenderInp
     .kind-pill { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 600; }
     .bank-box { margin-top: 18px; padding: 12px 14px; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; font-size: 11.5px; }
     .footer { margin-top: 24px; padding-top: 12px; border-top: 1px solid #e2e8f0; font-size: 10.5px; color: #64748b; display: flex; justify-content: space-between; }
-  </style>
+  ${printStyle(accent)}</style>
 </head>
 <body>
   <div class="toolbar">

@@ -1,3 +1,4 @@
+import { DocumentIntroduction } from '../../components/DocumentIntroduction.js';
 import { Award, CheckCircle2, Download, ExternalLink, Fingerprint, MessageSquare, Printer, ShieldCheck } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { formatMoney, type PublicContractPayload } from '@crm-studio/shared';
@@ -137,6 +138,13 @@ export function PublicContractPage({ token }: { token: string }) {
         @media print { .pub-no-print { display: none !important; } }
       `}</style>
       <div style={{ maxWidth: 880, margin: '0 auto' }} className="col">
+        <DocumentIntroduction
+          sender={workspace.name}
+          recipient={customer.companyName}
+          kind="contract"
+          number={contract.contractNumber}
+          status={contract.status}
+        />
         <div
           className="row pub-no-print"
           style={{
@@ -301,10 +309,13 @@ export function PublicContractPage({ token }: { token: string }) {
           {/* Electronic Signature Section */}
           <section className="panel" style={{ padding: 24 }}>
             <h2 style={{ marginTop: 0, fontSize: 18 }}>Legal Electronic Signature</h2>
-            {contract.signedAt ? (
+            {payload.integrity === 'mismatch' ? (
+              <p role="alert">The content or signature no longer matches the stored fingerprint. Contact the sender before relying on this document.</p>
+            ) : contract.signedAt ? (
               <div style={{ padding: 18, borderRadius: 10, border: '1.5px solid var(--green)', background: 'rgba(61,142,95,0.08)' }}>
                 <div className="row" style={{ gap: 8, color: 'var(--green)', fontWeight: 700, marginBottom: 10 }}>
-                  <ShieldCheck size={18} /> Electronically Executed &amp; Verified
+                  <ShieldCheck size={18} />{' '}
+                  {payload.integrity === 'verified' ? 'Document and signer record match the saved fingerprints' : 'Electronically signed'}
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 16 }}>
                   <div>
@@ -362,6 +373,8 @@ export function PublicContractPage({ token }: { token: string }) {
                   </div>
                 )}
               </div>
+            ) : ['expired', 'terminated'].includes(contract.status) ? (
+              <p>Closed for signature</p>
             ) : payload.portalAccess?.approvals === false ? (
               <p className="muted">Your contact has view-only access to this document.</p>
             ) : (

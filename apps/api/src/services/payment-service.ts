@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileTypeFromBuffer } from 'file-type';
 import {
+  correctablePayment,
   withholdingFor,
   fxMinor,
   type WithholdingReceipt,
@@ -75,7 +76,7 @@ type RefundIntent = PaymentRefundDto & {
   noTransfer?: { recordedAt: string; actorId: string; processorCaseReference: string };
 };
 
-export type PaymentBatchTransaction = (work: (service: PaymentService) => Promise<LumpSumPaymentResultDto>) => Promise<LumpSumPaymentResultDto>;
+export type PaymentBatchTransaction = <T>(work: (service: PaymentService) => Promise<T>) => Promise<T>;
 
 function refundIntents(payment: StoredPayment): Record<string, RefundIntent> {
   const history = payment.metadata.refundIntents;
@@ -1826,6 +1827,64 @@ export class PaymentService {
     return { payment: await this.enrichPayment(workspaceId, updated) };
   }
 
+  async correctManualPayment(ws: string, actorId: string, id: string, input: { reason: string; updatedAt: string; amountMinor?: number; notes?: string }) {
+    if (!this.runPaymentBatch) throw new PaymentError(503, 'CORRECTION_UNAVAILABLE', 'Transactional payment storage is required.');
+    return this.runPaymentBatch(async service => {
+      const p = await service.repo.getPayment(ws, id);
+      if (!p) throw new PaymentError(404, 'NOT_FOUND', 'Payment not found');
+      if (!correctablePayment(p) || p.metadata.refundIntents || p.updatedAt !== input.updatedAt)
+        throw new PaymentError(
+          409,
+          'PROTECTED_RECEIPT',
+          'Refresh the receipt. Only standalone manual payments without refunds, imports, FX or withholding can be corrected.',
+        );
+      const amount = input.amountMinor ?? null;
+      const notes = input.notes ?? p.notes;
+      try {
+        await service.repo.correctManual(p, amount, notes);
+      } catch (error) {
+        if (error instanceof PaymentMutationConflictError) throw new PaymentError(409, 'PAYMENT_CONFLICT', error.message);
+        throw error;
+      }
+      const invoice = await service.billingStore.getInvoice(ws, p.invoiceId);
+      if (
+        !invoice ||
+        invoice.liveTax ||
+        invoice.currency !== p.currency ||
+        invoice.customerId !== p.customerId ||
+        ['draft', 'void', 'cancelled'].includes(invoice.status) ||
+        invoice.amountPaidMinor < p.amountMinor ||
+        invoice.balanceDueMinor !== invoice.totalMinor - invoice.amountPaidMinor - invoice.creditsAppliedMinor
+      )
+        throw new PaymentError(409, 'INVOICE_CONFLICT', 'Reconcile this invoice before correcting the receipt.');
+      const delta = (amount ?? 0) - p.amountMinor;
+      const verb = amount === null ? 'deleted manual payment' : 'corrected manual payment';
+      const audit = {
+        invoiceId: p.invoiceId,
+        paymentId: id,
+        receiptNumber: p.receiptNumber,
+        reference: p.reference,
+        currency: p.currency,
+        previousMinor: p.amountMinor,
+        amountMinor: amount,
+        reason: input.reason,
+      };
+      const updated = await service.billingStore.applyInvoicePaymentDelta(ws, p.invoiceId, delta, {
+        actorId,
+        activityVerb: verb,
+        metadata: {
+          ...audit,
+          correction: true,
+          paymentDate: p.paymentDate,
+          postingChannel: p.offlineMethodId ?? p.provider,
+          cashAccount: p.method === 'cash' ? 'cash' : 'bank',
+        },
+      });
+      await service.repo.logActivity(ws, actorId, verb, 'payment', id, audit);
+      return { invoice: updated, deleted: amount === null };
+    });
+  }
+
   async recordManualPayment(
     workspaceId: string,
     actorId: string,
@@ -2211,7 +2270,7 @@ export class PaymentService {
       workspaceId,
       paymentId: row.id,
       receiptNumber: row.receiptNumber,
-      versionKey: `${visibility}_${row.status}_${row.refundedMinor}_${invoice.balanceDueMinor}`,
+      versionKey: `${row.updatedAt}_${visibility}_${row.status}_${row.refundedMinor}_${invoice.balanceDueMinor}`,
       templateKey: invEnvelope.templateKey,
       paperSize: invEnvelope.paperSize,
       renderInput: {

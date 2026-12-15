@@ -1,3 +1,5 @@
+import { issuePeriod, issuePeriods } from '../billing/issue-period.js';
+import { correctablePayment } from '@crm-studio/shared';
 import { useLocale } from '../../components/Localization.js';
 import { CheckCircle2, CreditCard, Download, ExternalLink, Eye, FileCheck2, Layers, Plus, Printer, RotateCcw, X, XCircle } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -962,7 +964,10 @@ export function PaymentDetailModal({
 }
 
 export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootstrapPayload; initialPaymentId?: string }) {
-  const { t, money, date } = useLocale();
+  const { t, money, date, day, parseMoney, decimal } = useLocale();
+  const [period, setPeriod] = useState('');
+  const [range, setRange] = useState({ from: '', to: '' });
+  const [correction, setCorrection] = useState<{ payment: PaymentDto; remove: boolean; amount: string; notes: string; reason: string }>();
   const { can, session } = useAuth();
   const canWrite = can('payments:write');
   const canApprove = can('payments:approve');
@@ -985,6 +990,7 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
   const [sortBy, sortDir] = sortOption.split(':') as [string, 'asc' | 'desc'];
   const allPaymentsQuery = usePayments();
   const filteredQuery = usePayments({
+    ...range,
     ...(statusFilter ? { status: statusFilter } : {}),
     ...(searchText.trim() ? { search: searchText.trim() } : {}),
     sortBy,
@@ -1052,13 +1058,18 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
   const payments = filteredQuery.data?.payments ?? [];
   const invoices = invoicesQuery.data?.invoices ?? [];
 
-  const totalCollected = allPayments
-    .filter(p => ['succeeded', 'partially_refunded', 'refunded'].includes(p.status))
-    .reduce((sum, p) => sum + Math.max(0, p.amountMinor - p.refundedMinor), 0);
-  const pendingCount = allPayments.filter(p => p.status === 'pending_verification').length;
-  const totalRefunded = allPayments.reduce((sum, p) => sum + p.refundedMinor, 0);
-  const onlineCount = allPayments.filter(p => (p.provider === 'paystack' || p.provider === 'flutterwave') && p.status === 'succeeded').length;
-
+  const metrics = filteredQuery.data?.metrics;
+  const pendingCount = metrics?.pending ?? 0;
+  function metric(key: 'net' | 'refunded') {
+    if (!metrics) return '—';
+    return metrics.totals.length
+      ? metrics.totals.map(row => (
+          <div key={row.currency}>
+            {money(row[key], row.currency)} <small className="muted">{row.currency}</small>
+          </div>
+        ))
+      : money(0, data.workspace.defaultCurrency);
+  }
   function submitReject(e: FormEvent) {
     e.preventDefault();
     if (!rejectTarget || !rejectReason.trim()) return;
@@ -1094,7 +1105,7 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
       <div className="ph">
         <div>
           <h1>{t('Payments Ledger')}</h1>
-          <p>{t('Immutable online (Paystack & Flutterwave) and offline payments, proof-of-payment verification, refunds, and PDF receipts.')}</p>
+          <p>{t('Review receipts, verify payments and track refunds. Totals use the original payment date and include all matching pages.')}</p>
         </div>
         <div className="acts">
           {certificates.length > 0 && (
@@ -1121,25 +1132,25 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
           <div className="faint" style={{ fontSize: 12 }}>
             {t('Net Collected')}
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{money(totalCollected, data.workspace.defaultCurrency)}</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{metric('net')}</div>
         </div>
         <div className="panel" style={{ padding: 14 }}>
           <div className="faint" style={{ fontSize: 12 }}>
             {t('Pending Proof Verification')}
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: pendingCount > 0 ? 'var(--amber)' : 'inherit' }}>{pendingCount}</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: pendingCount > 0 ? 'var(--amber)' : 'inherit' }}>{metrics?.pending ?? '—'}</div>
         </div>
         <div className="panel" style={{ padding: 14 }}>
           <div className="faint" style={{ fontSize: 12 }}>
             {t('Online Gateway Settlements')}
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{onlineCount}</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{metrics?.online ?? '—'}</div>
         </div>
         <div className="panel" style={{ padding: 14 }}>
           <div className="faint" style={{ fontSize: 12 }}>
             {t('Total Refunded')}
           </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{money(totalRefunded, data.workspace.defaultCurrency)}</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{metric('refunded')}</div>
         </div>
       </div>
 
@@ -1155,11 +1166,49 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
               setPage(1);
             }}
           >
-            {st ? t(st.replace('_', ' ')) : `${t('All')} (${allPayments.length})`}
+            {st ? t(st.replace('_', ' ')) : t('All')}
             {st === 'pending_verification' && pendingCount > 0 ? ` (${pendingCount})` : ''}
           </button>
         ))}
         <span className="sp" />
+        <select
+          className="input"
+          aria-label="Payment dates"
+          style={{ width: 'auto' }}
+          value={period}
+          onChange={e => {
+            setPeriod(e.target.value);
+            setRange(issuePeriod(e.target.value, day()));
+            setPage(1);
+          }}
+        >
+          {Object.entries(issuePeriods).map(([k, v]) => (
+            <option key={k} value={k}>
+              {t(v)}
+            </option>
+          ))}
+        </select>
+        {period === 'custom' && (
+          <>
+            <DatePicker
+              aria-label="From payment date"
+              value={range.from}
+              onChange={from => {
+                setRange({ ...range, from });
+                setPage(1);
+              }}
+            />{' '}
+            –{' '}
+            <DatePicker
+              aria-label="Through payment date"
+              value={range.to}
+              onChange={to => {
+                setRange({ ...range, to });
+                setPage(1);
+              }}
+            />
+          </>
+        )}
         <input
           className="input"
           style={{ width: 190, height: 30, fontSize: 12.5 }}
@@ -1183,17 +1232,25 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
           <option value="paymentDate:desc">{t('Date: Newest')}</option>
           <option value="paymentDate:asc">{t('Date: Oldest')}</option>
           <option value="amountMinor:desc">{t('Amount: High → Low')}</option>
+          <option value="customerName:asc">Customer A–Z</option>
+          <option value="customerName:desc">Customer Z–A</option>
+          <option value="receiptNumber:desc">Receipt number ↓</option>
+          <option value="receiptNumber:asc">Receipt number ↑</option>
           <option value="amountMinor:asc">{t('Amount: Low → High')}</option>
         </select>
       </div>
 
       {/* Ledger Table */}
       <section className="panel">
-        {payments.length === 0 ? (
+        {filteredQuery.isPending ? (
+          <p>Loading payments…</p>
+        ) : filteredQuery.error ? (
+          <p role="alert">{filteredQuery.error.message}</p>
+        ) : payments.length === 0 ? (
           <EmptyState
             icon={<CreditCard size={20} />}
-            title={t('No payments recorded yet')}
-            text={t('Enable Paystack or Flutterwave in Settings → Payments & WhatsApp, or record manual & offline proof payments.')}
+            title={t('No matching payments')}
+            text={t('Try a different date range or clear the search and status filters.')}
           />
         ) : (
           <div style={{ overflowX: 'auto' }}>
@@ -1268,6 +1325,22 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
                           <button type="button" className="btn btn-secondary btn-sm" onClick={() => setViewTarget(p.id)} title="View payment & receipt">
                             <Eye size={12} /> View
                           </button>
+                          {correctablePayment(p) &&
+                            [false, true].map(
+                              remove =>
+                                can(remove ? 'payments:delete' : 'payments:edit') && (
+                                  <button
+                                    key={String(remove)}
+                                    className="btn btn-secondary btn-sm"
+                                    type="button"
+                                    onClick={() =>
+                                      setCorrection({ payment: p, remove, amount: decimal(p.amountMinor, p.currency), notes: p.notes, reason: '' })
+                                    }
+                                  >
+                                    {remove ? 'Delete' : 'Edit'}
+                                  </button>
+                                ),
+                            )}
                           {p.proofFileUrl && (
                             <a href={p.proofFileUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm" title="View uploaded proof">
                               <FileCheck2 size={12} /> Proof
@@ -1352,6 +1425,85 @@ export function PaymentsPage({ data, initialPaymentId }: { data: WorkspaceBootst
         )}
       </section>
 
+      {correction && (
+        <div className="modal-wrap">
+          <div className="scrim" />
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="correction-title"
+            className="modal"
+            style={{ maxWidth: 500 }}
+            onSubmit={e => {
+              e.preventDefault();
+              const amountMinor = parseMoney(correction.amount, correction.payment.currency) ?? 0;
+              mut.correctPayment.mutate({ ...correction, amountMinor }, { onSuccess: () => setCorrection(undefined) });
+            }}
+          >
+            <div className="modal-h">
+              <h2 id="correction-title">
+                {correction.remove ? 'Delete' : 'Edit'} {correction.payment.receiptNumber}
+              </h2>
+            </div>
+            <div className="modal-b col" style={{ gap: 12 }}>
+              <strong>
+                {correction.payment.customerName} · {correction.payment.invoiceNumber} · {money(correction.payment.amountMinor, correction.payment.currency)}
+              </strong>
+              {correction.remove ? (
+                <p>Deleting the receipt restores this amount to the invoice balance. No money will be sent to the customer.</p>
+              ) : (
+                <>
+                  <label className="field">
+                    Correct amount ({correction.payment.currency})
+                    <input
+                      required
+                      className="input"
+                      inputMode="decimal"
+                      value={correction.amount}
+                      onChange={e => setCorrection({ ...correction, amount: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    Notes
+                    <textarea
+                      className="input"
+                      maxLength={2000}
+                      value={correction.notes}
+                      onChange={e => setCorrection({ ...correction, notes: e.target.value })}
+                    />
+                  </label>
+                </>
+              )}
+              <label className="field">
+                Reason for correction
+                <input
+                  className="input"
+                  required
+                  minLength={3}
+                  maxLength={500}
+                  value={correction.reason}
+                  onChange={e => setCorrection({ ...correction, reason: e.target.value })}
+                />
+              </label>
+            </div>
+            <div className="modal-f">
+              <button className="btn btn-secondary" type="button" onClick={() => setCorrection(undefined)}>
+                Cancel
+              </button>
+              <button
+                className="btn btn-primary"
+                disabled={
+                  mut.correctPayment.isPending ||
+                  correction.reason.trim().length < 3 ||
+                  (!correction.remove && !(Number(parseMoney(correction.amount, correction.payment.currency)) > 0))
+                }
+              >
+                {correction.remove ? 'Delete payment' : 'Save correction'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
       {showManual && <ManualPaymentModal invoices={invoices} onClose={() => setShowManual(false)} />}
       {showLumpSum && <LumpSumPaymentModal invoices={invoices} onClose={() => setShowLumpSum(false)} />}
 

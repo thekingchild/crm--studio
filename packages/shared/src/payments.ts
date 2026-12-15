@@ -168,6 +168,26 @@ export const rejectOfflinePaymentSchema = z.object({
   reason: z.string().trim().min(1, 'Rejection reason is required').max(1000),
 });
 
+export const paymentCorrectionSchema = z.object({
+  updatedAt: z.iso.datetime(),
+  reason: z.string().trim().min(3).max(500),
+});
+export const editPaymentSchema = paymentCorrectionSchema.extend({ amountMinor: z.number().int().positive(), notes: z.string().trim().max(2000) });
+export function correctablePayment(p: Pick<PaymentDto, 'provider' | 'status' | 'refundedMinor' | 'feeMinor' | 'metadata' | 'notes' | 'providerTransactionId'>) {
+  return (
+    p.provider === 'manual' &&
+    p.status === 'succeeded' &&
+    !p.refundedMinor &&
+    !p.feeMinor &&
+    !p.providerTransactionId &&
+    !p.metadata.withholding &&
+    !p.metadata.settlementRateMicros &&
+    !p.metadata.historicalImport &&
+    !p.metadata.unappliedCapture &&
+    !p.notes.startsWith('[Batch LUMP-')
+  );
+}
+
 export const refundPaymentSchema = z.object({
   requestId: z.string().uuid().optional(),
   amountMinor: z.number().int().positive('Refund amount must be positive').optional(),

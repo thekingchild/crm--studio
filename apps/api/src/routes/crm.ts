@@ -724,9 +724,17 @@ export function createCrmRoutes(
       const existing = await crmStore.getExpense(workspace.id, c.req.param('id'));
       if (!existing) return c.json({ error: 'Expense not found' }, 404);
       if (body.status !== undefined && body.status !== existing.status) return c.json({ error: 'Use the expense approval action to change status' }, 400);
-      if (existing.status === 'approved' || existing.status === 'reimbursed') return c.json({ error: 'Posted expenses cannot be edited' }, 409);
-      delete body.status;
-      const expense = await crmStore.updateExpense(workspace.id, c.req.param('id'), body, c.get('auth').user.id);
+      const { revision, ...patch } = body;
+      if (
+        revision &&
+        (c.get('actorType') !== 'user' ||
+          (c.get('auth').user.role.key !== 'owner' &&
+            (!hasPermission(c.get('auth').user.role.permissions, 'expenses:approve') || !hasPermission(c.get('auth').user.role.permissions, 'expenses:read'))))
+      )
+        return c.json({ error: 'Expense read and approval permissions are required for a revision.' }, 403);
+      if ((!revision && existing.status === 'approved') || existing.status === 'reimbursed') return c.json({ error: 'Posted expenses cannot be edited' }, 409);
+      delete patch.status;
+      const expense = await crmStore.updateExpense(workspace.id, c.req.param('id'), patch, c.get('auth').user.id, revision);
       if (!expense) return c.json({ error: 'Expense not found' }, 404);
       return c.json({ expense });
     } catch (err) {

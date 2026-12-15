@@ -1,3 +1,4 @@
+import { printStyle } from './print-style.js';
 import sanitizeHtmlLib from 'sanitize-html';
 import { formatMoney, type PaperSize, type ProposalBlock, type TaxBreakdownEntry } from '@crm-studio/shared';
 import { renderQrCodeSvg } from './qr.js';
@@ -448,7 +449,7 @@ export function renderProposalHtml(input: PdfProposalRenderInput): string {
   .sig-lines .line { border-bottom: 1px solid #9c978d; height: 24px; margin-bottom: 4px; }
   .sig-lines span { font-size: 9.5px; color: #6b6760; }
   .foot { margin-top: 18px; padding-top: 10px; border-top: 1px solid #ece9e2; font-size: 9.5px; color: #7a766d; display: flex; justify-content: space-between; }
-</style>
+${printStyle(accent)}</style>
 </head>
 <body>
 ${watermark ? `<div class="wm">${escapeHtml(watermark)}</div>` : ''}
@@ -529,7 +530,7 @@ export function renderContractHtml(input: PdfContractRenderInput): string {
   .sig-typed { font-family: 'Georgia', serif; font-style: italic; font-size: 22px; margin: 6px 0; }
   .audit { margin-top: 18px; padding: 12px 14px; border: 1px solid #d9d5cc; border-radius: 8px; background: #f8f7f4; font-size: 9.5px; display: flex; justify-content: space-between; align-items: center; gap: 12px; page-break-inside: avoid; }
   .hash { font-size: 8.5px; color: #5f5b54; word-break: break-all; }
-</style>
+${printStyle(accent)}</style>
 </head>
 <body>
 ${watermark ? `<div class="wm">${escapeHtml(watermark)}</div>` : ''}
@@ -644,7 +645,7 @@ export function renderContractCertificateHtml(input: PdfContractRenderInput): st
   .hash-box { padding: 10px 12px; border-radius: 8px; background: #f8f7f4; border: 1px solid #e6e3dc; word-break: break-all; font-size: 9.5px; }
   .sig-typed { font-family: 'Georgia', serif; font-style: italic; font-size: 24px; }
   .seal { display: flex; justify-content: space-between; align-items: center; margin-top: 20px; padding: 14px; border-radius: 8px; background: #f3fbf6; border: 1.5px solid #2e7d52; }
-</style>
+${printStyle(accent)}</style>
 </head>
 <body>
 <div class="frame">

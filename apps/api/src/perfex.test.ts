@@ -1,3 +1,4 @@
+import { perfexMinor, validatePerfexFinancials } from './services/perfex-migration-service.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,19 @@ import { generateSamplePerfexSql, parsePerfexSqlDump } from './services/perfex-p
 import { buildStoredZip } from '../qa/zip-fixture.mjs';
 
 describe('Phase 7.1 — PerfexCRM Migration Engine (Dry-Run, 19-Table Import, Idempotent Resume & Financial Parity)', () => {
+  it('preserves decimal precision and rejects ambiguous financial rows before import', () => {
+    const data = parsePerfexSqlDump('INSERT INTO tblinvoicepaymentrecords (id, amount) VALUES (1, 1.005),(2,-1.005);');
+    expect(data.tables.invoicepaymentrecords!.map(r => perfexMinor(r.amount, 'USD'))).toEqual([101, -101]);
+    const xof = parsePerfexSqlDump(
+      "INSERT INTO tblcurrencies (id,name,isdefault) VALUES (7,'XOF',0); INSERT INTO tblinvoices (id,total,currency) VALUES (8,100000000000000,7); INSERT INTO tblinvoicepaymentrecords (id,invoiceid,amount) VALUES (1,8,100000000000000);",
+    );
+    expect(validatePerfexFinancials(xof).tables.invoicepaymentrecords).toHaveLength(1);
+    expect(() => perfexMinor('NaN', 'USD')).toThrow();
+    expect(() => perfexMinor('999999999999999999', 'NGN')).toThrow();
+    expect(() => validatePerfexFinancials(parsePerfexSqlDump('INSERT INTO tblexpenses (id,amount) VALUES (3,5),(3,8);'))).toThrow('duplicate');
+    expect(() => validatePerfexFinancials(parsePerfexSqlDump('INSERT INTO tblinvoices (id,total,currency) VALUES (3,5,9);'))).toThrow('currency');
+  });
+
   it('validates row width and preserves quoted content in a regular import', () => {
     const result = parsePerfexSqlDump("INSERT INTO tblclients (userid, company) VALUES (1, 'Baker''s CRM; -- retained'), (2, NULL);");
     expect(result.tables.clients).toEqual([

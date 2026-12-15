@@ -1,3 +1,4 @@
+import { correctionBlock } from './correction-guard.js';
 import { randomUUID } from 'node:crypto';
 import {
   activityLogs,
@@ -181,6 +182,7 @@ export interface PaymentMutationActivity {
 }
 
 export interface PaymentRepository {
+  correctManual(expected: StoredPayment, amountMinor: number | null, notes: string): Promise<void>;
   applyPaymentMutation?(
     workspaceId: string,
     expected: StoredPayment,
@@ -240,6 +242,18 @@ export class MemoryPaymentRepository implements PaymentRepository {
   private activities: PaymentActivityEntry[] = [];
   private notificationsList: PaymentNotificationEntry[] = [];
 
+  async correctManual(expected: StoredPayment, amountMinor: number | null, notes: string) {
+    const row = this.paymentsList.find(p => p.id === expected.id && p.workspaceId === expected.workspaceId);
+    if (!row || row.updatedAt !== expected.updatedAt) throw new PaymentMutationConflictError('Payment changed. Refresh and retry.');
+    if (amountMinor === null) this.paymentsList = this.paymentsList.filter(p => p !== row);
+    else
+      Object.assign(row, {
+        amountMinor,
+        notes,
+        metadata: { ...row.metadata, refundRevision: randomUUID() },
+        updatedAt: new Date(Math.max(Date.now(), Date.parse(row.updatedAt) + 1)).toISOString(),
+      });
+  }
   capturePaymentBatchState() {
     return { paymentsList: this.paymentsList, activities: this.activities, notificationsList: this.notificationsList };
   }
@@ -895,6 +909,38 @@ export class DrizzlePaymentRepository implements PaymentRepository {
     return row ? this.mapPayment(row) : null;
   }
 
+  // Called inside the payment batch transaction, before the invoice delta so the trigger sees the original balance.
+  async correctManual(expected: StoredPayment, amountMinor: number | null, notes: string) {
+    const { workspaceId, id } = expected;
+    const block = await correctionBlock(this.db, workspaceId, 'payment', id, expected.paymentDate);
+    if (block) throw new PaymentMutationConflictError(block);
+    const scope = and(eq(payments.workspaceId, workspaceId), eq(payments.id, id));
+    const [row] = await this.db.select().from(payments).where(scope).for('update');
+    if (
+      !row ||
+      row.updatedAt.toISOString() !== expected.updatedAt ||
+      row.amountMinor !== expected.amountMinor ||
+      row.status !== expected.status ||
+      row.metadataJson.refundRevision !== expected.metadata.refundRevision
+    )
+      throw new PaymentMutationConflictError('Payment changed. Refresh and retry.');
+    await this.db
+      .select({ id: invoices.id })
+      .from(invoices)
+      .where(and(eq(invoices.workspaceId, workspaceId), eq(invoices.id, row.invoiceId)))
+      .for('update');
+    if (amountMinor === null) await this.db.delete(payments).where(scope);
+    else
+      await this.db
+        .update(payments)
+        .set({
+          amountMinor,
+          notes,
+          metadataJson: { ...row.metadataJson, refundRevision: randomUUID() },
+          updatedAt: new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1)),
+        })
+        .where(scope);
+  }
   async applyPaymentMutation(workspaceId: string, expected: StoredPayment, patch: UpdateStoredPaymentInput, activity?: PaymentMutationActivity) {
     return this.db.transaction(async tx => {
       if (patch.status === 'succeeded' && patch.providerTransactionId && (expected.provider === 'paystack' || expected.provider === 'flutterwave')) {

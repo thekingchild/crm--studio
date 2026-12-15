@@ -392,6 +392,20 @@ describe('CRM Studio Phase 4 APIs (Paystack, Flutterwave, Webhooks, Refunds & Of
       expect(inv1Html).toContain('GTBank NGN Corporate');
       expect(inv1Html).not.toContain('Mercury USD Wire');
 
+      const publicPdf = () => app.request(`/api/v1/public/invoice/${inv1.publicToken}/pdf`);
+      expect((await publicPdf()).status).toBe(200);
+      expect(renderedDocs.at(-1)).toContain('0123456789');
+      const edited = await app.request('/api/v1/payments/offline-methods/' + ngnBank.id, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ accountNumber: '0012345678', instructions: 'Quote your invoice reference.' }),
+      });
+      expect(await edited.json()).toMatchObject({ method: { id: ngnBank.id, isActive: true, isDefault: true, bankName: 'Guaranty Trust Bank' } });
+      expect((await publicPdf()).status).toBe(200);
+      expect(renderedDocs.at(-1)).toContain('0012345678');
+      expect(renderedDocs.at(-1)).not.toContain('0123456789');
+      expect(renderedDocs.at(-1)).toContain('Quote your invoice reference.');
+
       // Step A: Partial Paystack payment (4,000,000 minor = ₦40,000) verified via server-side /pay/verify
       const initPskPartial = await app.request(`/api/v1/public/invoice/${inv1.publicToken}/pay/initialize`, {
         method: 'POST',

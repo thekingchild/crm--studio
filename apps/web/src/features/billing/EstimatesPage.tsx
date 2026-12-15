@@ -716,7 +716,7 @@ function EstimatesList({ data, onOpenInvoices, initialEstimateId }: EstimatesPro
                               <Copy size={13} />
                             </button>
                           )}
-                          {canWrite && est.status !== 'invoiced' && (
+                          {canWrite && !est.acceptedAt && est.status !== 'invoiced' && (
                             <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditModal(est)}>
                               <Pencil size={12} /> Edit
                             </button>
@@ -788,7 +788,21 @@ function EstimatesList({ data, onOpenInvoices, initialEstimateId }: EstimatesPro
                   <Download size={13} /> Download PDF
                 </a>
                 <span className="sp" />
-                {canWrite && detailQuery.data.estimate.status !== 'invoiced' && (
+                {can('estimates:delete') && !detailQuery.data.estimate.acceptedAt && detailQuery.data.estimate.status !== 'invoiced' && (
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    type="button"
+                    disabled={mut.deleteEstimate.isPending}
+                    onClick={() => {
+                      const est = detailQuery.data!.estimate;
+                      if (window.confirm('Delete ' + est.estimateNumber + ' and its comments? The shared link will stop working.'))
+                        mut.deleteEstimate.mutate(est.id, { onSuccess: () => setSelectedId(null) });
+                    }}
+                  >
+                    Delete estimate
+                  </button>
+                )}
+                {canWrite && !detailQuery.data.estimate.acceptedAt && detailQuery.data.estimate.status !== 'invoiced' && (
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditModal(detailQuery.data!.estimate)}>
                     <Pencil size={13} /> Edit
                   </button>

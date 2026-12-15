@@ -96,6 +96,11 @@ try {
     timezone: 'UTC',
   });
   await page.goto('/settings/backup');
+  const findSetting = page.getByRole('searchbox', { name: 'Search settings' });
+  await findSetting.fill('invoice pdf');
+  await button('Numbering & PDF').waitFor();
+  await findSetting.press('Escape');
+  await button('Backup & Restore').waitFor();
   await button('Scheduler & Retention').click();
   const destination = page.getByRole('combobox', { name: 'Backup destination' });
   assert.equal(await destination.getByRole('option', { name: 'S3-compatible backup bucket' }).getAttribute('disabled'), '');
@@ -287,6 +292,22 @@ try {
   assert.equal(paid.invoice.balanceDueMinor, 0);
   await page.reload();
   await row.getByText('paid', { exact: true }).waitFor();
+
+  step = 'payment dates, sorting and receipt protections';
+  await page.goto('/payments');
+  await page.getByLabel('Payment dates').selectOption('lastMonth');
+  await page.getByText('Try a different date range or clear the search and status filters.').waitFor();
+  await page.getByLabel('Payment dates').selectOption('7');
+  await page.getByLabel('Sort payments').selectOption('amountMinor:asc');
+  const receiptRow = page.getByRole('row').filter({ hasText: invoice.invoiceNumber });
+  await receiptRow.getByRole('button', { name: 'Edit', exact: true }).click();
+  assert.equal(await button('Save correction').isDisabled(), true);
+  await page.getByLabel('Reason for correction').fill('Check the recorded receipt');
+  assert.equal(await button('Save correction').isEnabled(), true);
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await receiptRow.getByRole('button', { name: 'Delete', exact: true }).click();
+  assert.equal(await button('Delete payment').isDisabled(), true);
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
 
   step = 'bank statement validation and import';
   const { accounts } = await request(context, 'accounting/accounts');
@@ -1041,6 +1062,14 @@ try {
   await button('Review mappings').click();
   await button('Save mappings').click();
   await page.getByText('Last change · Separate deposits').waitFor();
+  step = 'edit a mapped offline account without changing its identity';
+  await page.getByRole('button', { name: /Offline Bank & Mobile Accounts/ }).click();
+  await button('Edit Studio deposits').click();
+  await page.getByLabel('Account / Paybill / Wallet Number').fill('0012345678');
+  await button('Save changes').click();
+  await page.getByText(/No: 0012345678/).waitFor();
+  const editedMethods = await request(context, 'payments/offline-methods');
+  assert.equal(editedMethods.methods.find(m => m.id === depositMethod.id)?.accountNumber, '0012345678');
   step = 'trace the posted bank on a payment';
   const { invoice: mappedInvoice } = await request(context, 'invoices', {
     customerId: customer.id,

@@ -1834,6 +1834,18 @@ export function InvoicesPage({
                     Issue Credit Note
                   </button>
                 )}
+                {detailQuery.data.invoice.status === 'void' && !detailQuery.data.invoice.liveTax && can('invoices:write') && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={mut.unvoidInvoice.isPending}
+                    onClick={() => {
+                      if (window.confirm('Restore this invoice and its outstanding balance?')) mut.unvoidInvoice.mutate(detailQuery.data!.invoice.id);
+                    }}
+                  >
+                    Unvoid invoice
+                  </button>
+                )}
                 {detailQuery.data.invoice.status === 'void' && can('invoices:delete') && ['owner', 'admin'].includes(session?.user.role.key ?? '') && (
                   <button
                     className="btn btn-secondary btn-sm"

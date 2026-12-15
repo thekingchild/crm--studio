@@ -500,6 +500,7 @@ export interface ContractDto {
 }
 
 export interface PublicContractPayload {
+  integrity?: 'verified' | 'unsigned' | 'mismatch';
   portalAccess?: { documents: boolean; approvals: boolean };
   contract: ContractDto;
   workspace: {

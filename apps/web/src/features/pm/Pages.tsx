@@ -39,7 +39,7 @@ import {
   Webhook,
   Zap,
 } from 'lucide-react';
-import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { CURRENCY_META, type WorkspaceBootstrapPayload } from '@crm-studio/shared';
 import {
   Avatar,
@@ -1128,92 +1128,119 @@ export function SettingsPage({
     }
   }
 
+  const [search, setSearch] = useState('');
+  const body = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    body.current?.scrollTo(0, 0);
+    if (sec === 'security') void loadSessions();
+  }, [sec]);
+  const sections = (
+    [
+      ['General', 'workspace', 'Workspace', '', Building2, true],
+      ['General', 'appearance', 'Appearance', '', Palette, true],
+      ['Security & Access', 'security', '2FA & Sessions', 'authentication password devices', Shield, true],
+      ['Security & Access', 'access', 'Google, Turnstile & Clients', 'portal login registration', Globe, true],
+      ['Security & Access', 'roles', 'Roles & Permissions', '', ShieldCheck, true],
+      ['CRM & Billing', 'billing', 'Numbering & PDF', 'invoice estimate template tax logo branding currency', Receipt, true],
+      ['CRM & Billing', 'integrations', 'Payments & Gateways', 'bank paystack flutterwave', CreditCard, true],
+      ['CRM & Billing', 'notifications', 'Email, WhatsApp & Limits', 'smtp messages reminders templates', Bell, true],
+      ['CRM & Billing', 'helpdesk', 'Helpdesk Departments', '', LifeBuoy, true],
+      ['Customization & Automation', 'custom_fields', 'Custom Fields', '', SlidersHorizontal, true],
+      ['Customization & Automation', 'automations', 'Automations', '', Zap, true],
+      ['Customization & Automation', 'custom_code', 'Custom CSS & JS', '', Code2, true],
+      ['Developer & Backup', 'developer', 'API, Webhooks & MCP', '', Webhook, true],
+      ['Developer & Backup', 'health', 'System health', '', Activity, can('workspace:manage')],
+      ['Developer & Backup', 'backup', 'Backup & Restore', 'archive recovery', DatabaseBackup, can('backups:manage')],
+      ['Developer & Backup', 'credentials', 'Credential rotation', '', ShieldCheck, session?.user.role.key === 'owner'],
+      ['Developer & Backup', 'privacy', 'Privacy requests', '', ShieldCheck, canReviewPrivacy],
+      ['Developer & Backup', 'logs', 'Logs & Retention', '', HardDrive, true],
+      ['Developer & Backup', 'data', 'CSV Import & Export', '', FileSpreadsheet, true],
+      ['Developer & Backup', 'migration', 'PerfexCRM Import', '', Database, can('migrations:run')],
+    ] as const
+  ).filter(item => item[5]);
+  const results = sections.filter(([group, key, label, terms]) =>
+    search
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .every(word => [group, key, label, terms].join(' ').toLowerCase().includes(word)),
+  );
+  const groups = Array.from(new Set(results.map(item => item[0])));
+  const current = sections.find(item => item[1] === sec);
   return (
     <div className="set">
       <nav className="set-nav" aria-label="Settings">
-        <div className="gh">General</div>
-        <button type="button" className={`sitem ${sec === 'workspace' ? 'on' : ''}`} onClick={() => setSec('workspace')}>
-          <Building2 size={15} /> Workspace
-        </button>
-        <button type="button" className={`sitem ${sec === 'appearance' ? 'on' : ''}`} onClick={() => setSec('appearance')}>
-          <Palette size={15} /> Appearance
-        </button>
-        <div className="gh">Security &amp; Access</div>
-        <button
-          type="button"
-          className={`sitem ${sec === 'security' ? 'on' : ''}`}
-          onClick={() => {
-            setSec('security');
-            void loadSessions();
-          }}
-        >
-          <Shield size={15} /> 2FA &amp; Sessions
-        </button>
-        <button type="button" className={`sitem ${sec === 'access' ? 'on' : ''}`} onClick={() => setSec('access')}>
-          <Globe size={15} /> Google, Turnstile &amp; Clients
-        </button>
-        <button type="button" className={`sitem ${sec === 'roles' ? 'on' : ''}`} onClick={() => setSec('roles')}>
-          <ShieldCheck size={15} /> Roles &amp; Permissions
-        </button>
-        <div className="gh">CRM &amp; Billing</div>
-        <button type="button" className={`sitem ${sec === 'billing' ? 'on' : ''}`} onClick={() => setSec('billing')}>
-          <Receipt size={15} /> Numbering &amp; PDF
-        </button>
-        <button type="button" className={`sitem ${sec === 'integrations' ? 'on' : ''}`} onClick={() => setSec('integrations')}>
-          <CreditCard size={15} /> Payments &amp; Gateways
-        </button>
-        <button type="button" className={`sitem ${sec === 'notifications' ? 'on' : ''}`} onClick={() => setSec('notifications')}>
-          <Bell size={15} /> Email, WhatsApp &amp; Limits
-        </button>
-        <button type="button" className={`sitem ${sec === 'helpdesk' ? 'on' : ''}`} onClick={() => setSec('helpdesk')}>
-          <LifeBuoy size={15} /> Helpdesk Departments
-        </button>
-        <div className="gh">Customization &amp; Automation</div>
-        <button type="button" className={`sitem ${sec === 'custom_fields' ? 'on' : ''}`} onClick={() => setSec('custom_fields')}>
-          <SlidersHorizontal size={15} /> Custom Fields
-        </button>
-        <button type="button" className={`sitem ${sec === 'automations' ? 'on' : ''}`} onClick={() => setSec('automations')}>
-          <Zap size={15} /> Automations
-        </button>
-        <button type="button" className={`sitem ${sec === 'custom_code' ? 'on' : ''}`} onClick={() => setSec('custom_code')}>
-          <Code2 size={15} /> Custom CSS &amp; JS
-        </button>
-        <div className="gh">Developer &amp; Backup</div>
-        <button type="button" className={`sitem ${sec === 'developer' ? 'on' : ''}`} onClick={() => setSec('developer')}>
-          <Webhook size={15} /> API, Webhooks &amp; MCP
-        </button>
-        {can('workspace:manage') && (
-          <button type="button" className={`sitem ${sec === 'health' ? 'on' : ''}`} onClick={() => setSec('health')}>
-            <Activity size={15} /> System health
-          </button>
-        )}
-        <button type="button" className={`sitem ${sec === 'backup' ? 'on' : ''}`} onClick={() => setSec('backup')}>
-          <DatabaseBackup size={15} /> Backup &amp; Restore
-        </button>
-        {session?.user.role.key === 'owner' && (
-          <button type="button" className={`sitem ${sec === 'credentials' ? 'on' : ''}`} onClick={() => setSec('credentials')}>
-            <ShieldCheck size={15} /> Credential rotation
-          </button>
-        )}
-        {canReviewPrivacy && (
-          <button type="button" className={`sitem ${sec === 'privacy' ? 'on' : ''}`} onClick={() => setSec('privacy')}>
-            <ShieldCheck size={15} />
-            Privacy requests
-          </button>
-        )}
-        <button type="button" className={`sitem ${sec === 'logs' ? 'on' : ''}`} onClick={() => setSec('logs')}>
-          <HardDrive size={15} /> Logs &amp; Retention
-        </button>
-        <button type="button" className={`sitem ${sec === 'data' ? 'on' : ''}`} onClick={() => setSec('data')}>
-          <FileSpreadsheet size={15} /> CSV Import &amp; Export
-        </button>
-        <button type="button" className={`sitem ${sec === 'migration' ? 'on' : ''}`} onClick={() => setSec('migration')}>
-          <Database size={15} /> PerfexCRM Import
-        </button>
+        <div className="settings-search">
+          <strong>Settings</strong>
+          <input
+            type="search"
+            className="input"
+            aria-label="Search settings"
+            placeholder="Find a setting…"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Escape') setSearch('');
+              if (e.key === 'Enter' && results[0]) {
+                setSec(results[0][1]);
+                setSearch('');
+              }
+            }}
+          />
+        </div>
+        <select className="input settings-mobile" aria-label="Settings section" value={sec} onChange={e => setSec(e.target.value as SettingsSectionKey)}>
+          {groups.map(group => (
+            <optgroup key={group} label={group}>
+              {results
+                .filter(item => item[0] === group)
+                .map(([, key, label]) => (
+                  <option key={key} value={key}>
+                    {label}
+                  </option>
+                ))}
+            </optgroup>
+          ))}
+        </select>
+        <div className="settings-links">
+          {groups.map(group => (
+            <div key={group}>
+              <div className="gh">{group}</div>
+              {results
+                .filter(item => item[0] === group)
+                .map(([, key, label, , Icon]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-current={sec === key ? 'page' : undefined}
+                    className={'sitem ' + (sec === key ? 'on' : '')}
+                    onClick={() => {
+                      setSec(key);
+                      setSearch('');
+                    }}
+                  >
+                    <Icon size={16} />
+                    {label}
+                  </button>
+                ))}
+            </div>
+          ))}
+          {!results.length && (
+            <p role="status">
+              No settings found.{' '}
+              <button className="btn btn-sm btn-secondary" onClick={() => setSearch('')}>
+                Clear search
+              </button>
+            </p>
+          )}
+        </div>
       </nav>
-
-      <div className="set-body">
+      <div ref={body} className="set-body">
         <div className="set-in">
+          {current && (
+            <div className="settings-path">
+              {current[0]} <span aria-hidden="true">/</span> <strong>{current[2]}</strong>
+            </div>
+          )}
           {sec === 'workspace' && (
             <>
               <h1>Workspace</h1>

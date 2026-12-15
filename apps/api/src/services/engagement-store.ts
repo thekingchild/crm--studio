@@ -1,3 +1,4 @@
+import { escapeHtmlText, sanitizeHtml } from '../lib/sanitize.js';
 import { discountAmount, financePricing } from '@crm-studio/db';
 import {
   computeDocumentTotals,
@@ -361,6 +362,32 @@ export function pricingItemsToDocumentLineItems(blocks: ProposalBlock[]): Docume
     }));
 }
 
+export function resolveRichText(html: string, ctx: MergeFieldContext) {
+  // Merge values are plain text, even when the field appears in formatted content.
+  return sanitizeHtml(html.replace(/\{\{\s*[a-z0-9_.]+\s*\}\}/gi, field => escapeHtmlText(resolveMergeFields(field, ctx))));
+}
+
+export function contractIntegrity(c: ContractDto) {
+  if (computeContractDocumentHash(c) !== c.documentHash) return 'mismatch';
+  if (!c.signedAt) return c.certificateHash ? 'mismatch' : 'unsigned';
+  if (!c.signedByName || !c.signedByEmail || !c.signatureData || !c.signatureType) return 'mismatch';
+  const hash = computeContractCertificateHash({
+    documentHash: c.documentHash,
+    signerName: c.signedByName,
+    signerEmail: c.signedByEmail,
+    signedAt: c.signedAt,
+    signatureType: c.signatureType,
+    signatureData: c.signatureData,
+    signedIp: c.signedIp,
+  });
+  return hash === c.certificateHash ? 'verified' : 'mismatch';
+}
+export function checkedBody(c: ContractDto) {
+  if (contractIntegrity(c) === 'mismatch')
+    throw new EngagementError(409, 'CONTRACT_INTEGRITY', 'The current document differs from its saved fingerprint. Review it before signing.');
+  return c.resolvedBodyHtml;
+}
+
 export function resolveProposalBlocks(blocks: ProposalBlock[], ctx: MergeFieldContext): ProposalBlock[] {
   return blocks.map(b => {
     if (b.type === 'cover') {
@@ -376,7 +403,7 @@ export function resolveProposalBlocks(blocks: ProposalBlock[], ctx: MergeFieldCo
       return {
         ...b,
         heading: b.heading ? resolveMergeFields(b.heading, ctx) : b.heading,
-        html: resolveMergeFields(b.html, ctx),
+        html: resolveRichText(b.html, ctx),
       };
     }
     if (b.type === 'pricing_table') {

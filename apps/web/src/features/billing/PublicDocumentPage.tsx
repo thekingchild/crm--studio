@@ -1,3 +1,4 @@
+import { DocumentIntroduction } from '../../components/DocumentIntroduction.js';
 import { CheckCircle2, CreditCard, Download, ExternalLink, Eye, Landmark, MessageSquare, Printer, Upload, XCircle } from 'lucide-react';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
@@ -392,6 +393,21 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
         }
       `}</style>
       <div className="pub-doc-container col">
+        <DocumentIntroduction
+          sender={workspace.name}
+          recipient={customer.companyName}
+          kind={docKind.toLowerCase()}
+          number={docNumber}
+          status={doc.status}
+          date={payload.documentType === 'invoice' ? payload.invoice.dueDate : payload.documentType === 'estimate' ? payload.estimate.expiryDate : undefined}
+          amount={
+            payload.documentType === 'invoice'
+              ? formatMoney(payload.invoice.balanceDueMinor, doc.currency)
+              : payload.documentType === 'credit_note'
+                ? formatMoney(payload.creditNote.remainingMinor, doc.currency)
+                : undefined
+          }
+        />
         {/* Sticky Executive Action Bar */}
         <div
           className="row pub-bar pub-no-print"

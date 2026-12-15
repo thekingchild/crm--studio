@@ -342,6 +342,22 @@ export function useBillingMutations() {
       },
       onError,
     }),
+    unvoidInvoice: useMutation({
+      mutationFn: (id: string) => apiFetch('/api/v1/invoices/' + id + '/unvoid', { method: 'POST' }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Invoice restored');
+      },
+      onError,
+    }),
+    deleteEstimate: useMutation({
+      mutationFn: (id: string) => apiFetch('/api/v1/estimates/' + id, { method: 'DELETE' }),
+      onSuccess: () => {
+        invalidateAll();
+        toast('Estimate deleted');
+      },
+      onError,
+    }),
     voidInvoice: useMutation({
       mutationFn: (id: string) => apiFetch<{ invoice: InvoiceDto }>(`/api/v1/invoices/${id}/void`, { method: 'POST' }),
       onSuccess: res => {

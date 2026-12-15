@@ -1077,7 +1077,6 @@ function AppRouter() {
   if (publicRoute?.kind === 'proposal') {
     return (
       <Suspense fallback={<PageLoader />}>
-        {intro}
         <PublicProposalPage token={publicRoute.token} />
       </Suspense>
     );
@@ -1085,7 +1084,6 @@ function AppRouter() {
   if (publicRoute?.kind === 'contract') {
     return (
       <Suspense fallback={<PageLoader />}>
-        {intro}
         <PublicContractPage token={publicRoute.token} />
       </Suspense>
     );
@@ -1093,7 +1091,6 @@ function AppRouter() {
   if (publicRoute?.kind === 'receipt') {
     return (
       <Suspense fallback={<PageLoader />}>
-        {intro}
         <PublicReceiptPage invoiceToken={publicRoute.invoiceToken} paymentId={publicRoute.paymentId} />
       </Suspense>
     );
@@ -1101,7 +1098,6 @@ function AppRouter() {
   if (publicRoute?.kind === 'billing') {
     return (
       <Suspense fallback={<PageLoader />}>
-        {intro}
         <PublicDocumentPage docType={publicRoute.docType} token={publicRoute.token} />
       </Suspense>
     );

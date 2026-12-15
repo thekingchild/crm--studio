@@ -1,3 +1,4 @@
+import { DocumentIntroduction } from '../../components/DocumentIntroduction.js';
 import { ArrowLeft, CheckCircle2, Download, ExternalLink, Printer, Receipt } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { formatMoney, type PublicReceiptPayload } from '@crm-studio/shared';
@@ -85,6 +86,15 @@ export function PublicReceiptPage({ invoiceToken, paymentId }: { invoiceToken: s
       `}</style>
 
       <div style={{ maxWidth: 840, margin: '0 auto' }} className="col">
+        <DocumentIntroduction
+          sender={workspace.name}
+          recipient={customer.companyName}
+          kind="receipt"
+          number={payment.receiptNumber ?? payment.reference}
+          status={payment.status}
+          amount={formatMoney(payment.amountMinor, payment.currency)}
+          date={payment.paymentDate}
+        />
         {/* Responsive Sticky Action Bar */}
         <div
           className="pub-receipt-bar pub-no-print"

@@ -36,3 +36,21 @@
     display: none;
   }
 }
+.shared-intro.document-intro {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 2px 16px;
+  margin: 0;
+  max-width: none;
+  font-size: 13px;
+}
+.document-intro svg {
+  color: var(--accent);
+  flex: none;
+}
+@media print {
+  .shared-intro.document-intro {
+    display: none;
+  }
+}

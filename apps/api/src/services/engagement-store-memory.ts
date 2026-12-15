@@ -2,7 +2,6 @@ import { governedDiscount, authorizeDocument, checkPublicPricing } from './finan
 import { randomUUID } from 'node:crypto';
 import {
   formatMoney,
-  resolveMergeFields,
   type ContractDto,
   type ContractRenewalAlertDto,
   type ContractStatus,
@@ -31,6 +30,8 @@ import {
   buildDefaultProposalBlocks,
   calculateProposalTotals,
   extractPricingItemsFromBlocks,
+  checkedBody,
+  resolveRichText,
   computeContractCertificateHash,
   computeContractDocumentHash,
   computeProposalDocumentHash,
@@ -920,7 +921,7 @@ export class MemoryEngagementStore implements EngagementStore {
       value: formatContractValueForMerge(valueMinor, currency),
     });
     const safeBodyHtml = sanitizeHtml(input.bodyHtml);
-    const resolvedBodyHtml = resolveMergeFields(safeBodyHtml, ctx);
+    const resolvedBodyHtml = resolveRichText(safeBodyHtml, ctx);
     const terms = input.terms ?? '';
     const contractType = input.contractType ?? 'Master Services Agreement';
     const documentHash = computeContractDocumentHash({
@@ -993,7 +994,7 @@ export class MemoryEngagementStore implements EngagementStore {
     if (!existing) return null;
     const row = structuredClone(existing);
     const { pdfVersion, status } = existing;
-    if (row.signedAt) {
+    if (row.signedAt || row.countersignedAt) {
       throw new EngagementError(409, 'CONTRACT_SIGNED', 'Signed contracts are immutable for legal audit integrity');
     }
     if (patch.title !== undefined) row.title = patch.title;
@@ -1017,7 +1018,7 @@ export class MemoryEngagementStore implements EngagementStore {
       endDate: row.endDate ?? 'Open-ended',
       value: formatContractValueForMerge(row.valueMinor, row.currency),
     });
-    row.resolvedBodyHtml = resolveMergeFields(row.bodyHtml, ctx);
+    row.resolvedBodyHtml = resolveRichText(row.bodyHtml, ctx);
     row.documentHash = computeContractDocumentHash({
       contractNumber: row.contractNumber,
       title: row.title,
@@ -1064,6 +1065,7 @@ export class MemoryEngagementStore implements EngagementStore {
       throw new EngagementError(409, 'CONTRACT_CLOSED', 'The contract is already countersigned or closed.');
     }
     const now = new Date().toISOString();
+    row.bodyHtml = checkedBody(row);
     row.countersignedByName = input.signerName;
     row.countersignedByTitle = input.signerTitle ?? 'Authorized Representative';
     row.countersignedAt = now;
@@ -1193,6 +1195,7 @@ export class MemoryEngagementStore implements EngagementStore {
       throw new EngagementError(409, 'CONTRACT_CLOSED', 'This contract is no longer open for signature');
     }
     const now = new Date().toISOString();
+    row.bodyHtml = checkedBody(row);
     row.signedAt = now;
     row.signedByName = input.signerName;
     row.signedByEmail = input.signerEmail;

@@ -8,6 +8,8 @@ import { buildCustomerEmailMap, customerMatchesEmail, customerSearchTokens } fro
 import { applyListQuery, parseListQuery } from '../lib/pagination.js';
 import {
   certificateSchema,
+  editPaymentSchema,
+  paymentCorrectionSchema,
   PAYMENT_PROVIDERS,
   approveOfflinePaymentSchema,
   createOfflinePaymentMethodSchema,
@@ -319,24 +321,48 @@ export function createPaymentRoutes(
       needEmailMap ? buildCustomerEmailMap(crmStore, workspace.id) : Promise.resolve(new Map()),
     ]);
     const all = emailFilter ? allPayments.filter(p => customerMatchesEmail(custEmailMap.get(p.customerId), emailFilter)) : allPayments;
-    const { items, meta } = applyListQuery(all, parseListQuery(c), {
-      searchFields: p => [
-        p.receiptNumber,
-        p.reference,
-        p.providerTransactionId,
-        p.customerName,
-        p.invoiceNumber,
-        p.provider,
-        p.status,
-        ...customerSearchTokens(custEmailMap, p.customerId),
-      ],
-      sortAccessors: {
-        paymentDate: p => p.paymentDate,
-        createdAt: p => p.createdAt,
-        amountMinor: p => p.amountMinor,
+    const dates = z.object({ from: z.iso.date().optional(), to: z.iso.date().optional() }).safeParse(c.req.query());
+    if (!dates.success) return c.json({ error: 'Invalid payment date range' }, 400);
+    const { from, to } = dates.data;
+    if (from && to && from > to) return c.json({ error: 'Choose an end date on or after the start date.' }, 400);
+    const { items, meta, matched } = applyListQuery(
+      all.filter(p => (!from || p.paymentDate >= from) && (!to || p.paymentDate <= to)),
+      parseListQuery(c),
+      {
+        searchFields: p => [
+          p.receiptNumber,
+          p.reference,
+          p.providerTransactionId,
+          p.customerName,
+          p.invoiceNumber,
+          p.provider,
+          p.status,
+          ...customerSearchTokens(custEmailMap, p.customerId),
+        ],
+        sortAccessors: {
+          customerName: p => p.customerName,
+          receiptNumber: p => p.receiptNumber ?? p.reference,
+          paymentDate: p => p.paymentDate,
+          createdAt: p => p.createdAt,
+          amountMinor: p => p.amountMinor,
+        },
       },
-    });
-    return c.json({ payments: items, meta });
+    );
+    const totals = new Map<string, { currency: string; net: number; refunded: number }>();
+    let online = 0,
+      pending = 0;
+    for (const p of matched) {
+      if (p.status === 'pending_verification') pending++;
+      if (!['succeeded', 'partially_refunded', 'refunded'].includes(p.status)) continue;
+      const row = totals.get(p.currency) ?? { currency: p.currency, net: 0, refunded: 0 };
+      row.net += p.amountMinor - p.refundedMinor;
+      row.refunded += p.refundedMinor;
+      if (!Number.isSafeInteger(row.net) || !Number.isSafeInteger(row.refunded))
+        return c.json({ error: 'Narrow the date range to calculate totals safely.' }, 422);
+      totals.set(p.currency, row);
+      if (['paystack', 'flutterwave'].includes(p.provider)) online++;
+    }
+    return c.json({ payments: items, meta, metrics: { totals: [...totals.values()], pending, online } });
   });
 
   router.get('/payments/activity', requirePermission('payments:read'), async c => {
@@ -357,6 +383,24 @@ export function createPaymentRoutes(
       return handlePaymentError(c, err);
     }
   });
+  for (const method of ['patch', 'delete'] as const) {
+    router[method](
+      '/payments/:id',
+      requirePermission('payments:read'),
+      requirePermission(method === 'patch' ? 'payments:edit' : 'payments:delete'),
+      async c => {
+        try {
+          const { user, workspace } = c.get('auth');
+          const input = (method === 'patch' ? editPaymentSchema : paymentCorrectionSchema).parse(await c.req.json().catch(() => null));
+          const { deleted } = await paymentService.correctManualPayment(workspace.id, user.id, z.uuid().parse(c.req.param('id')), input);
+          return c.json({ deleted });
+        } catch (err) {
+          return handlePaymentError(c, err);
+        }
+      },
+    );
+  }
+
   router.post('/payments/manual', requirePermission('payments:write'), async c => {
     try {
       const { user, workspace } = c.get('auth');

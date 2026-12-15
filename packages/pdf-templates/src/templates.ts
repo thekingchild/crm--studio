@@ -1,3 +1,4 @@
+import { printStyle } from './print-style.js';
 import { formatMoney, type PaperSize, type PaymentScheduleItemDto, type PdfTemplateKey, type TaxBreakdownEntry } from '@crm-studio/shared';
 import { isSafePdfImageSrc } from './engagement-templates.js';
 import { renderQrCodeSvg } from './qr.js';
@@ -861,8 +862,7 @@ export function renderBillingDocumentHtml(input: PdfDocumentRenderInput): string
                 <div>${qrSvg}</div>
                 <div class="qr-text">
                   <div class="label" style="margin-bottom:2px">View Online</div>
-                  <div>Scan to view live document, pay online, or download PDF:</div>
-                  <div style="margin-top:2px;font-weight:600;color:#0f172a">${escapeHtml(input.publicUrl)}</div>
+                  <div>Scan for the latest document and available actions.</div>
                 </div>
               </div>`
             : ''
@@ -884,6 +884,7 @@ export function renderBillingDocumentHtml(input: PdfDocumentRenderInput): string
       <span>${escapeHtml(input.workspace.name)} · ${escapeHtml(input.documentNumber)}</span>
     </div>`;
 
+  const amountLine = `<div class="amount-line"><span>${escapeHtml(primaryAmountLabel)} · ${escapeHtml(input.currency)}</span><strong>${escapeHtml(primaryAmountValue)}</strong></div>`;
   let documentInnerHtml: string;
 
   if (isBold) {
@@ -971,6 +972,7 @@ export function renderBillingDocumentHtml(input: PdfDocumentRenderInput): string
         </div>
       </div>
 
+      ${amountLine}
       ${itemsTableHtml}
       ${bodyLowerHtml}`;
   } else {
@@ -1015,6 +1017,7 @@ export function renderBillingDocumentHtml(input: PdfDocumentRenderInput): string
         </div>
       </div>
 
+      ${amountLine}
       ${itemsTableHtml}
       ${bodyLowerHtml}`;
   }
@@ -1025,7 +1028,7 @@ export function renderBillingDocumentHtml(input: PdfDocumentRenderInput): string
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>${escapeHtml(input.documentKind)} ${escapeHtml(input.documentNumber)}</title>
-    <style>${getTemplateCss(input.templateKey, accent, paper.cssSize, input.status)}</style>
+    <style>${getTemplateCss(input.templateKey, accent, paper.cssSize, input.status)}${printStyle(accent)}</style>
     <script src="/api/v1/public/print-toolbar.js" defer></script>
   </head>
   <body data-template="${escapeHtml(input.templateKey)}" data-paper="${escapeHtml(paper.cssSize)}">
@@ -1187,8 +1190,7 @@ export function renderPaymentReceiptHtml(input: PdfPaymentReceiptRenderInput): s
                 <div>${qrSvg}</div>
                 <div class="qr-text">
                   <div class="label" style="margin-bottom:2px">Invoice &amp; Receipt Online</div>
-                  <div>Scan to verify live invoice status and payment history:</div>
-                  <div style="margin-top:2px;font-weight:600;color:#0f172a">${escapeHtml(input.publicUrl)}</div>
+                  <div>Scan to check this receipt and invoice status.</div>
                 </div>
               </div>`
             : ''
@@ -1219,7 +1221,7 @@ export function renderPaymentReceiptHtml(input: PdfPaymentReceiptRenderInput): s
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>PAYMENT RECEIPT ${escapeHtml(input.receiptNumber)}</title>
-    <style>${getTemplateCss(input.templateKey, accent, paper.cssSize, input.status)}</style>
+    <style>${getTemplateCss(input.templateKey, accent, paper.cssSize, input.status)}${printStyle(accent)}</style>
     <script src="/api/v1/public/print-toolbar.js" defer></script>
   </head>
   <body data-template="${escapeHtml(input.templateKey)}" data-paper="${escapeHtml(paper.cssSize)}">

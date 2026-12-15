@@ -1,10 +1,11 @@
 import { PaymentMappingPanel } from './PaymentMapping.js';
 import { Building2, Check, Copy, CreditCard, Landmark, Lock, MessageCircle, Plus, ShieldCheck, Trash2 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   CURRENCY_META,
   DEFAULT_GATEWAY_CURRENCIES,
   OFFLINE_METHOD_TYPES,
+  type OfflinePaymentMethodDto,
   type OfflineMethodType,
   type PaymentGatewayConfigDto,
   type PaymentMode,
@@ -278,34 +279,46 @@ export function PaymentSettingsSection() {
   const gateways = gatewaysQuery.data?.gateways ?? [];
   const offlineMethods = offlineQuery.data?.methods ?? [];
 
-  function handleAddOffline(e: FormEvent) {
+  const [editing, setEditing] = useState<OfflinePaymentMethodDto>();
+  const labelInput = useRef<HTMLInputElement>(null);
+  const saving = mut.createOfflineMethod.isPending || mut.updateOfflineMethod.isPending;
+  function loadAccount(method?: OfflinePaymentMethodDto) {
+    setEditing(method);
+    setName(method?.name ?? '');
+    setMethodType(method?.methodType ?? 'bank_transfer');
+    setCurrency(method?.currency ?? 'NGN');
+    setBankName(method?.bankName ?? '');
+    setAccountName(method?.accountName ?? '');
+    setAccountNumber(method?.accountNumber ?? '');
+    setRoutingCode(method?.routingCode ?? '');
+    setInstructions(method?.instructions ?? '');
+    setIsDefault(method?.isDefault ?? false);
+    if (method) {
+      labelInput.current?.scrollIntoView({ block: 'center' });
+      labelInput.current?.focus({ preventScroll: true });
+    }
+  }
+  function saveAccount(e: FormEvent) {
     e.preventDefault();
-    if (!name.trim()) return;
-    mut.createOfflineMethod.mutate(
-      {
-        name: name.trim(),
-        methodType,
-        currency,
-        bankName: bankName.trim(),
-        accountName: accountName.trim(),
-        accountNumber: accountNumber.trim(),
-        routingCode: routingCode.trim(),
-        instructions: instructions.trim(),
-        isDefault,
-        isActive: true,
-      },
-      {
-        onSuccess: () => {
-          setName('');
-          setBankName('');
-          setAccountName('');
-          setAccountNumber('');
-          setRoutingCode('');
-          setInstructions('');
-          setIsDefault(false);
-        },
-      },
-    );
+    if (!name.trim() || saving) return;
+    const body = {
+      name: name.trim(),
+      methodType,
+      currency,
+      bankName: bankName.trim(),
+      accountName: accountName.trim(),
+      accountNumber: accountNumber.trim(),
+      routingCode: routingCode.trim(),
+      instructions: instructions.trim(),
+      isDefault,
+    };
+    const onSuccess = () => loadAccount();
+    if (editing) {
+      const changes = Object.fromEntries(Object.entries(body).filter(([key, value]) => editing[key as keyof typeof body] !== value));
+      if (!Object.keys(changes).length) return loadAccount();
+      if (currency !== editing.currency) changes.isDefault = isDefault;
+      mut.updateOfflineMethod.mutate({ id: editing.id, body: changes }, { onSuccess });
+    } else mut.createOfflineMethod.mutate({ ...body, isActive: true }, { onSuccess });
   }
 
   return (
@@ -360,25 +373,33 @@ export function PaymentSettingsSection() {
       {subTab === 'offline' && (
         <div className="col" style={{ gap: 14 }}>
           {canManage && (
-            <form onSubmit={handleAddOffline} className="panel" style={{ padding: 16 }}>
+            <form onSubmit={saveAccount} className="panel" style={{ padding: 16 }}>
               <div className="row" style={{ gap: 8, marginBottom: 12 }}>
                 <Building2 size={15} />
-                <strong>Add Bank Account / Offline Payment Method</strong>
+                <strong>{editing ? 'Edit ' + editing.name : 'Add Bank Account / Offline Payment Method'}</strong>
+                {editing && !editing.isActive && <span className="badge">Inactive</span>}
               </div>
               <div className="grid2" style={{ gap: 10 }}>
                 <div className="field">
-                  <label className="label">Label</label>
+                  <label htmlFor="offline-name" className="label">
+                    Label
+                  </label>
                   <input
                     className="input"
+                    ref={labelInput}
+                    maxLength={120}
                     placeholder="e.g. GTBank NGN Corporate or Mercury USD Wire"
+                    id="offline-name"
                     value={name}
                     onChange={e => setName(e.target.value)}
                     required
                   />
                 </div>
                 <div className="field">
-                  <label className="label">Method Type</label>
-                  <select className="input" value={methodType} onChange={e => setMethodType(e.target.value as OfflineMethodType)}>
+                  <label htmlFor="offline-methodType" className="label">
+                    Method Type
+                  </label>
+                  <select className="input" id="offline-methodType" value={methodType} onChange={e => setMethodType(e.target.value as OfflineMethodType)}>
                     {OFFLINE_METHOD_TYPES.map(t => (
                       <option key={t} value={t}>
                         {OFFLINE_TYPE_LABELS[t]}
@@ -387,8 +408,10 @@ export function PaymentSettingsSection() {
                   </select>
                 </div>
                 <div className="field">
-                  <label className="label">Currency</label>
-                  <select className="input" value={currency} onChange={e => setCurrency(e.target.value)}>
+                  <label htmlFor="offline-currency" className="label">
+                    Currency
+                  </label>
+                  <select className="input" id="offline-currency" value={currency} onChange={e => setCurrency(e.target.value)}>
                     {Object.entries(CURRENCY_META).map(([code, m]) => (
                       <option key={code} value={code}>
                         {code} ({m.symbol}) — {m.name}
@@ -398,20 +421,56 @@ export function PaymentSettingsSection() {
                   </select>
                 </div>
                 <div className="field">
-                  <label className="label">Bank / Provider Name</label>
-                  <input className="input" placeholder="Guaranty Trust Bank / M-Pesa" value={bankName} onChange={e => setBankName(e.target.value)} />
+                  <label htmlFor="offline-bankName" className="label">
+                    Bank / Provider Name
+                  </label>
+                  <input
+                    className="input"
+                    placeholder="Guaranty Trust Bank / M-Pesa"
+                    maxLength={120}
+                    id="offline-bankName"
+                    value={bankName}
+                    onChange={e => setBankName(e.target.value)}
+                  />
                 </div>
                 <div className="field">
-                  <label className="label">Account Name</label>
-                  <input className="input" placeholder="CRM Studio Technologies Ltd" value={accountName} onChange={e => setAccountName(e.target.value)} />
+                  <label htmlFor="offline-accountName" className="label">
+                    Account Name
+                  </label>
+                  <input
+                    className="input"
+                    placeholder="CRM Studio Technologies Ltd"
+                    maxLength={160}
+                    id="offline-accountName"
+                    value={accountName}
+                    onChange={e => setAccountName(e.target.value)}
+                  />
                 </div>
                 <div className="field">
-                  <label className="label">Account / Paybill / Wallet Number</label>
-                  <input className="input" placeholder="0123456789" value={accountNumber} onChange={e => setAccountNumber(e.target.value)} />
+                  <label htmlFor="offline-accountNumber" className="label">
+                    Account / Paybill / Wallet Number
+                  </label>
+                  <input
+                    className="input"
+                    placeholder="0123456789"
+                    maxLength={80}
+                    id="offline-accountNumber"
+                    value={accountNumber}
+                    onChange={e => setAccountNumber(e.target.value)}
+                  />
                 </div>
                 <div className="field">
-                  <label className="label">SWIFT / IBAN / Sort / Routing Code (optional)</label>
-                  <input className="input" placeholder="GTBINGLA / 021000021" value={routingCode} onChange={e => setRoutingCode(e.target.value)} />
+                  <label htmlFor="offline-routingCode" className="label">
+                    SWIFT / IBAN / Sort / Routing Code (optional)
+                  </label>
+                  <input
+                    className="input"
+                    placeholder="GTBINGLA / 021000021"
+                    maxLength={80}
+                    id="offline-routingCode"
+                    value={routingCode}
+                    onChange={e => setRoutingCode(e.target.value)}
+                  />
                 </div>
                 <div className="field" style={{ display: 'flex', alignItems: 'flex-end' }}>
                   <label className="row" style={{ gap: 6, fontSize: 12.5, paddingBottom: 8 }}>
@@ -421,19 +480,39 @@ export function PaymentSettingsSection() {
                 </div>
               </div>
               <div className="field" style={{ marginTop: 10 }}>
-                <label className="label">Client Instructions (shown on Public Invoice URLs & PDFs)</label>
+                <label htmlFor="offline-instructions" className="label">
+                  Client Instructions (shown on Public Invoice URLs & PDFs)
+                </label>
                 <textarea
                   className="input"
                   rows={2}
                   placeholder="Include your Invoice Number as transfer narration and upload your transfer receipt on the invoice link."
+                  maxLength={2000}
+                  id="offline-instructions"
                   value={instructions}
                   onChange={e => setInstructions(e.target.value)}
                 />
               </div>
-              <div style={{ marginTop: 10 }}>
-                <button type="submit" className="btn btn-primary btn-sm" disabled={mut.createOfflineMethod.isPending}>
-                  <Plus size={13} /> Add Payment Account
+              {editing && (
+                <p className="muted">Updated instructions appear on shared invoices and newly generated PDFs. Existing ledger entries stay unchanged.</p>
+              )}
+              <div className="row" style={{ marginTop: 10, gap: 8 }}>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={saving}>
+                  {editing ? (
+                    <>
+                      <Check size={13} /> Save changes
+                    </>
+                  ) : (
+                    <>
+                      <Plus size={13} /> Add Payment Account
+                    </>
+                  )}
                 </button>
+                {editing && (
+                  <button className="btn btn-secondary btn-sm" type="button" disabled={saving} onClick={() => loadAccount()}>
+                    Cancel
+                  </button>
+                )}
               </div>
             </form>
           )}
@@ -471,15 +550,33 @@ export function PaymentSettingsSection() {
                     )}
                   </div>
                   {canManage && (
-                    <div className="row" style={{ gap: 6 }}>
+                    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                       <button
                         type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={saving || !!editing || mut.deleteOfflineMethod.isPending}
+                        onClick={() => loadAccount(m)}
+                        aria-label={'Edit ' + m.name}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving || !!editing}
                         className="btn btn-secondary btn-sm"
                         onClick={() => mut.updateOfflineMethod.mutate({ id: m.id, body: { isActive: !m.isActive } })}
                       >
                         {m.isActive ? 'Disable' : 'Enable'}
                       </button>
-                      <button type="button" className="ibtn ibtn-xs" onClick={() => mut.deleteOfflineMethod.mutate(m.id)} aria-label="Delete account">
+                      <button
+                        type="button"
+                        className="ibtn ibtn-xs"
+                        disabled={saving || !!editing || mut.deleteOfflineMethod.isPending}
+                        onClick={() => {
+                          if (confirm('Delete ' + m.name + ' from offline payment methods?')) mut.deleteOfflineMethod.mutate(m.id);
+                        }}
+                        aria-label="Delete account"
+                      >
                         <Trash2 size={13} />
                       </button>
                     </div>

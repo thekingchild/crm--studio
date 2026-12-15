@@ -79,6 +79,20 @@ function ExpenseSummary({ expense: e, data, categoryNames, customerNames, projec
     e.userId;
   const bankData = usePaymentBanks().data;
   const bankName = (id: string) => bankData?.banks.find(b => b.id === id)?.name ?? 'Selected bank';
+  function revisionValue(field: string, value: unknown, currency: unknown) {
+    if (value == null || value === '') return '—';
+    if (field.endsWith('Minor') && typeof value === 'number') return formatMoney(value, typeof currency === 'string' ? currency : e.currency);
+    if (field.endsWith('Bps') && typeof value === 'number') return value / 100 + '%';
+    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+    if (typeof value === 'string') {
+      if (field === 'categoryId') return categoryNames.get(value) ?? value;
+      if (field === 'customerId') return customerNames.get(value) ?? value;
+      if (field === 'projectId') return projectNames.get(value) ?? value;
+      if (field === 'bankAccountId') return bankName(value);
+      return value;
+    }
+    return JSON.stringify(value);
+  }
   const payments = e.vendorPayments ?? [];
   const paid = payments.reduce((sum, p) => sum + p.amountMinor, 0);
   return (
@@ -278,6 +292,20 @@ function ExpenseSummary({ expense: e, data, categoryNames, customerNames, projec
               </span>
               <time dateTime={d.at}>{new Date(d.at).toLocaleString()}</time>
               {d.reason && <div>{d.reason}</div>}
+              {d.revision && (
+                <details>
+                  <summary>Review changes ({Object.keys(d.revision.changes).length})</summary>
+                  {Object.entries(d.revision.changes).map(([field, change]) => (
+                    <div key={field} style={{ overflowWrap: 'anywhere' }}>
+                      <strong style={{ textTransform: 'capitalize' }}>
+                        {field.replace(/(Minor|Bps|Id)$/, '').replace(/[A-Z]/g, letter => ' ' + letter.toLowerCase())}
+                      </strong>{' '}
+                      {revisionValue(field, change.before, d.revision?.changes.currency?.before)} →{' '}
+                      {revisionValue(field, change.after, d.revision?.changes.currency?.after)}
+                    </div>
+                  ))}
+                </details>
+              )}
             </div>
           ))}
         </section>

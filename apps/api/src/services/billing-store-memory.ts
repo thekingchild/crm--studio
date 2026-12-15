@@ -1,3 +1,5 @@
+import { restoreInvoiceState } from './billing-helpers.js';
+import { correctionBlock } from './correction-guard.js';
 import type { AuthStore } from './auth-store.js';
 import { activationEvent, renewalEvent, statusEvent, holdTransition, type SubscriptionEvent } from '@crm-studio/shared';
 import { renewalRecovery, renewalReminderDue, DEFAULT_NOTIFICATION_POLICY, type RenewalConsent } from '@crm-studio/shared';
@@ -911,6 +913,32 @@ export class MemoryBillingStore implements BillingStore {
     return dto;
   }
 
+  private proposalEstimates = new Set<string>();
+  async deleteEstimate(ws: string, id: string) {
+    const e = this.estimatesList.find(x => x.workspaceId === ws && x.id === id);
+    if (!e) return false;
+    if (
+      e.acceptedAt ||
+      e.convertedInvoiceId ||
+      e.convertedProjectId ||
+      ['accepted', 'invoiced'].includes(e.status) ||
+      this.proposalEstimates.has(id) ||
+      this.invoicesList.some(i => i.sourceEstimateId === id)
+    )
+      throw new BillingError(409, 'ESTIMATE_LINKED', 'Signed, converted or linked estimates must be retained.');
+    this.estimatesList = this.estimatesList.filter(x => x !== e);
+    this.comments = this.comments.filter(x => x.workspaceId !== ws || x.documentType !== 'estimate' || x.documentId !== id);
+    return true;
+  }
+  async unvoidInvoice(ws: string, id: string) {
+    const row = this.invoicesList.find(i => i.workspaceId === ws && i.id === id);
+    if (!row) return null;
+    const block = await correctionBlock(this.ledger, ws, 'invoice', id, row.issueDate);
+    if (block) throw new BillingError(409, 'POSTING_PROTECTED', block);
+    Object.assign(row, restoreInvoiceState(row), { updatedAt: new Date().toISOString() });
+    await this.recordDocument(row);
+    return this.getInvoice(ws, id);
+  }
   async deleteVoidInvoice(workspaceId: string, invoiceId: string) {
     const [expenses, time] = await Promise.all([this.crmStore.listExpenses(workspaceId), this.crmStore.listTimeEntries(workspaceId)]);
     const inv = this.invoicesList.find(i => i.workspaceId === workspaceId && i.id === invoiceId);
@@ -1530,6 +1558,7 @@ export class MemoryBillingStore implements BillingStore {
       updatedAt: now,
     };
 
+    if (input.conversionSource) this.proposalEstimates.add(est.id);
     this.estimatesList.unshift(est);
     const { workspaceId: _w, ...dto } = est;
     return dto;
@@ -1538,6 +1567,8 @@ export class MemoryBillingStore implements BillingStore {
   async updateEstimate(workspaceId: string, estimateId: string, patch: Partial<CreateEstimateInput>, actorId?: string): Promise<EstimateDto | null> {
     const found = this.estimatesList.find(e => e.id === estimateId && e.workspaceId === workspaceId);
     if (!found) return null;
+    if (found.acceptedAt || found.convertedInvoiceId || found.convertedProjectId)
+      throw new BillingError(409, 'SIGNED_ESTIMATE', 'Duplicate this signed or converted estimate to make changes.');
     if (found.status === 'invoiced') throw new BillingError(400, 'ESTIMATE_INVOICED', 'Converted estimates cannot be edited');
 
     const version = found.pdfVersion;
@@ -2671,6 +2702,10 @@ export class MemoryBillingStore implements BillingStore {
     if (found.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Cannot apply payment to void invoice');
 
     const now = new Date().toISOString();
+    if (opts?.metadata?.correction) {
+      const block = await correctionBlock(this.ledger, workspaceId, 'payment', String(opts.metadata.paymentId), String(opts.metadata.paymentDate));
+      if (block) throw new BillingError(409, 'POSTING_PROTECTED', block);
+    }
     const nextPaid = found.amountPaidMinor + deltaAmountPaidMinor;
     if (!Number.isSafeInteger(nextPaid) || nextPaid < 0 || (deltaAmountPaidMinor > 0 && deltaAmountPaidMinor > found.balanceDueMinor)) {
       throw new BillingError(409, 'INVOICE_PAYMENT_AMOUNT_INVALID', 'Payment is outside the current invoice balance.');
@@ -2692,7 +2727,7 @@ export class MemoryBillingStore implements BillingStore {
     found.pdfVersion += 1;
     found.updatedAt = now;
 
-    if (opts?.metadata?.paymentId) {
+    if (opts?.metadata?.paymentId && deltaAmountPaidMinor) {
       const m = opts.metadata;
       const delta = deltaAmountPaidMinor;
       const deduction = Math.sign(delta) * Number(m.withheldMinor ?? 0);

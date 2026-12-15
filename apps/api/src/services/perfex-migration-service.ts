@@ -392,9 +392,62 @@ function asNum(v: string | number | null | undefined, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
-function toMinorUnits(amountMajor: number, currency: string): number {
+export function perfexMinor(value: PerfexRow[string] | undefined, currency: string) {
+  const raw = String(value ?? '').trim() || '0';
+  if (raw.length > 64 || !/^[-+]?\d+(?:\.\d+)?$/.test(raw)) throw new Error('Invalid monetary value in Perfex data.');
   const decimals = CURRENCY_META[currency.toUpperCase()]?.decimals ?? 2;
-  return Math.round(amountMajor * Math.pow(10, decimals));
+  const [whole, fraction = ''] = raw.replace(/^[-+]/, '').split('.');
+  const magnitude = BigInt(whole! + fraction.padEnd(decimals, '0').slice(0, decimals)) + (Number(fraction[decimals] ?? 0) >= 5 ? 1n : 0n);
+  if (magnitude > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Perfex amount exceeds the safe monetary range.');
+  return Number(raw.startsWith('-') ? -magnitude : magnitude);
+}
+
+function buildCurrencyMap(dataset: PerfexDataset): { byId: Map<string, string>; defaultCurrency: string } {
+  const byId = new Map<string, string>();
+  let defaultCurrency = 'NGN';
+  for (const row of dataset.tables.currencies ?? []) {
+    const id = asStr(row.id);
+    const code = asStr(row.name, 'NGN').toUpperCase().trim() || 'NGN';
+    byId.set(id, code);
+    if (asNum(row.isdefault) === 1) defaultCurrency = code;
+  }
+  return { byId, defaultCurrency };
+}
+
+export function validatePerfexFinancials(dataset: PerfexDataset) {
+  const { byId: currencies, defaultCurrency } = buildCurrencyMap(dataset);
+  const documentCurrencies = new Map<string, string>();
+  for (const [table, type] of Object.entries({ invoices: 'invoice', estimates: 'estimate', creditnotes: 'credit_note', proposals: 'proposal' })) {
+    for (const row of dataset.tables[table] ?? []) documentCurrencies.set(type + ':' + asStr(row.id), currencies.get(asStr(row.currency)) ?? defaultCurrency);
+  }
+  for (const key of ['currencies', 'clients', 'invoices', 'estimates', 'creditnotes', 'credits', 'invoicepaymentrecords', 'expenses', 'itemable']) {
+    const ids = new Set<string>();
+    for (const row of dataset.tables[key] ?? []) {
+      const id = asStr(key === 'clients' ? row.userid : row.id).trim();
+      if (!id || ids.has(id)) throw new Error('Missing or duplicate Perfex source ID in ' + key + '.');
+      ids.add(id);
+      if (row.currency && asStr(row.currency) !== '0' && !currencies.has(asStr(row.currency)))
+        throw new Error('Unmapped Perfex currency in ' + key + '. Include the currencies table.');
+      const field = ['invoices', 'estimates', 'creditnotes'].includes(key)
+        ? 'total'
+        : ['expenses', 'credits', 'invoicepaymentrecords'].includes(key)
+          ? 'amount'
+          : key === 'itemable'
+            ? 'rate'
+            : null;
+      if (field) {
+        if (!asStr(row[field]).trim()) throw new Error('Missing monetary value in ' + key + '.');
+        const documentKey =
+          key === 'itemable'
+            ? asStr(row.rel_type).toLowerCase() + ':' + asStr(row.rel_id)
+            : key === 'invoicepaymentrecords' || key === 'credits'
+              ? 'invoice:' + asStr(row.invoiceid ?? row.invoice_id)
+              : '';
+        perfexMinor(row[field], documentCurrencies.get(documentKey) ?? currencies.get(asStr(row.currency)) ?? defaultCurrency);
+      }
+    }
+  }
+  return dataset;
 }
 
 function isoDateOnly(v: string | number | null | undefined, fallback?: string): string {
@@ -427,28 +480,16 @@ export class PerfexMigrationService {
   private async loadDataset(input: PerfexMigrationInput): Promise<PerfexDataset> {
     if (input.sourceType === 'mysql') {
       if (!input.mysql) throw new Error('MySQL connection settings are required for sourceType=mysql');
-      return extractPerfexFromMysql(input.mysql);
+      return validatePerfexFinancials(await extractPerfexFromMysql(input.mysql));
     }
     if (!input.sqlContent?.trim()) {
       throw new Error('PerfexCRM SQL dump content is required');
     }
-    return parsePerfexSqlDump(input.sqlContent, input.tablePrefix);
-  }
-
-  private buildCurrencyMap(dataset: PerfexDataset): { byId: Map<string, string>; defaultCurrency: string } {
-    const byId = new Map<string, string>();
-    let defaultCurrency = 'NGN';
-    for (const row of dataset.tables.currencies ?? []) {
-      const id = asStr(row.id);
-      const code = asStr(row.name, 'NGN').toUpperCase().trim() || 'NGN';
-      byId.set(id, code);
-      if (asNum(row.isdefault) === 1) defaultCurrency = code;
-    }
-    return { byId, defaultCurrency };
+    return validatePerfexFinancials(parsePerfexSqlDump(input.sqlContent, input.tablePrefix));
   }
 
   private computeSourceFinancials(dataset: PerfexDataset) {
-    const { byId: currencyMap, defaultCurrency } = this.buildCurrencyMap(dataset);
+    const { byId: currencyMap, defaultCurrency } = buildCurrencyMap(dataset);
     const getCur = (cid: string | number | null | undefined) => currencyMap.get(asStr(cid)) ?? defaultCurrency;
 
     const invoicesRows = dataset.tables.invoices ?? [];
@@ -485,7 +526,7 @@ export class PerfexMigrationService {
       // Perfex status 5 = Cancelled/Void — exclude from invoiced AR if cancelled
       if (asNum(inv.status) === 5) continue;
       const cur = getCur(inv.currency);
-      const totalMinor = toMinorUnits(asNum(inv.total), cur);
+      const totalMinor = perfexMinor(inv.total, cur);
       const id = asStr(inv.id);
       invCurrencyById.set(id, cur);
       invTotalById.set(id, totalMinor);
@@ -495,27 +536,27 @@ export class PerfexMigrationService {
     for (const pay of paymentRows) {
       const invId = asStr(pay.invoiceid);
       const cur = invCurrencyById.get(invId) ?? defaultCurrency;
-      const amtMinor = toMinorUnits(asNum(pay.amount), cur);
+      const amtMinor = perfexMinor(pay.amount, cur);
       invPaidById.set(invId, (invPaidById.get(invId) ?? 0) + amtMinor);
       touch(cur).paidMinor += amtMinor;
     }
 
     for (const cn of creditNoteRows) {
       const cur = getCur(cn.currency);
-      touch(cur).creditNotesMinor += toMinorUnits(asNum(cn.total), cur);
+      touch(cur).creditNotesMinor += perfexMinor(cn.total, cur);
     }
 
     for (const alloc of creditAllocRows) {
       const invId = asStr(alloc.invoice_id);
       const cur = invCurrencyById.get(invId) ?? defaultCurrency;
-      const amtMinor = toMinorUnits(asNum(alloc.amount), cur);
+      const amtMinor = perfexMinor(alloc.amount, cur);
       invCreditById.set(invId, (invCreditById.get(invId) ?? 0) + amtMinor);
       touch(cur).creditsAppliedMinor += amtMinor;
     }
 
     for (const exp of expenseRows) {
       const cur = getCur(exp.currency);
-      touch(cur).expensesMinor += toMinorUnits(asNum(exp.amount), cur);
+      touch(cur).expensesMinor += perfexMinor(exp.amount, cur);
     }
 
     return {
@@ -766,7 +807,7 @@ export class PerfexMigrationService {
     };
 
     try {
-      const { byId: currencyMap, defaultCurrency } = this.buildCurrencyMap(dataset);
+      const { byId: currencyMap, defaultCurrency } = buildCurrencyMap(dataset);
       const getCur = (cid: string | number | null | undefined) => currencyMap.get(asStr(cid)) ?? defaultCurrency;
 
       // 1. Currencies
@@ -1017,7 +1058,7 @@ export class PerfexMigrationService {
           email: asStr(row.email),
           phone: asStr(row.phonenumber),
           whatsappPhone: asStr(row.phonenumber),
-          valueMinor: toMinorUnits(asNum(row.lead_value), defaultCurrency),
+          valueMinor: perfexMinor(row.lead_value, defaultCurrency),
           currency: defaultCurrency,
           assignedToId: staffMap.get(asStr(row.assigned)) ?? actorId,
           notes: asStr(row.description),
@@ -1062,8 +1103,8 @@ export class PerfexMigrationService {
           color: 'indigo',
           customerId,
           billingType,
-          fixedRateMinor: asNum(row.project_cost) > 0 ? toMinorUnits(asNum(row.project_cost), defaultCurrency) : null,
-          hourlyRateMinor: asNum(row.project_rate_per_hour) > 0 ? toMinorUnits(asNum(row.project_rate_per_hour), defaultCurrency) : null,
+          fixedRateMinor: asNum(row.project_cost) > 0 ? perfexMinor(row.project_cost, defaultCurrency) : null,
+          hourlyRateMinor: asNum(row.project_rate_per_hour) > 0 ? perfexMinor(row.project_rate_per_hour, defaultCurrency) : null,
           status,
           startDate: row.start_date ? isoDateOnly(row.start_date) : null,
           dueDate: row.deadline ? isoDateOnly(row.deadline) : null,
@@ -1153,7 +1194,7 @@ export class PerfexMigrationService {
           startedAt: startedIso,
           endedAt: endedIso,
           isBillable: true,
-          hourlyRateMinor: toMinorUnits(asNum(row.hourly_rate), defaultCurrency),
+          hourlyRateMinor: perfexMinor(row.hourly_rate, defaultCurrency),
           currency: defaultCurrency,
         });
         if (created) {
@@ -1196,7 +1237,7 @@ export class PerfexMigrationService {
           customerId: customerMap.get(asStr(row.clientid)) ?? null,
           projectId: projectMap.get(asStr(row.project_id)) ?? null,
           title: asStr(row.expense_name, `Perfex Expense #${sid}`),
-          amountMinor: toMinorUnits(asNum(row.amount), cur),
+          amountMinor: perfexMinor(row.amount, cur),
           currency: cur,
           expenseDate: isoDateOnly(row.date),
           paymentMode: 'bank_transfer',
@@ -1303,7 +1344,7 @@ export class PerfexMigrationService {
           description: asStr(it.long_description),
           quantity: Math.max(0.01, asNum(it.qty, 1)),
           unit: asStr(it.unit, 'unit') || 'unit',
-          unitPriceMinor: toMinorUnits(asNum(it.rate), cur),
+          unitPriceMinor: perfexMinor(it.rate, cur),
           discountBps: 0,
           taxRateIds: taxesByItemId.get(asStr(it.id)) ?? [],
           isOptional: asNum(it.is_optional, 0) === 1,
@@ -1372,11 +1413,11 @@ export class PerfexMigrationService {
         importedInvoiceNumbersByPerfexId.set(sid, legacyNumber);
 
         const cur = getCur(row.currency);
-        const srcTotalMinor = toMinorUnits(asNum(row.total), cur);
-        const discountMinor = toMinorUnits(asNum(row.discount_total), cur);
+        const srcTotalMinor = perfexMinor(row.total, cur);
+        const discountMinor = perfexMinor(row.discount_total, cur);
         const discountType: 'none' | 'fixed' = discountMinor > 0 ? 'fixed' : 'none';
         const discountTiming: 'before_tax' | 'after_tax' = asStr(row.discount_type).toLowerCase() === 'after_tax' ? 'after_tax' : 'before_tax';
-        const adjustmentMinor = toMinorUnits(asNum(row.adjustment), cur);
+        const adjustmentMinor = perfexMinor(row.adjustment, cur);
         const items = buildLineItems('invoice', sid, cur, srcTotalMinor, `Perfex Invoice ${legacyNumber}`);
         const { effectiveAdjustmentMinor, deltaMinor } = reconcileAdjustmentForPerfexTotal({
           items,
@@ -1465,11 +1506,11 @@ export class PerfexMigrationService {
           continue;
         }
         const cur = getCur(row.currency);
-        const srcTotalMinor = toMinorUnits(asNum(row.total), cur);
-        const discountMinor = toMinorUnits(asNum(row.discount_total), cur);
+        const srcTotalMinor = perfexMinor(row.total, cur);
+        const discountMinor = perfexMinor(row.discount_total, cur);
         const discountType: 'none' | 'fixed' = discountMinor > 0 ? 'fixed' : 'none';
         const discountTiming: 'before_tax' | 'after_tax' = asStr(row.discount_type).toLowerCase() === 'after_tax' ? 'after_tax' : 'before_tax';
-        const adjustmentMinor = toMinorUnits(asNum(row.adjustment), cur);
+        const adjustmentMinor = perfexMinor(row.adjustment, cur);
         const items = buildLineItems('estimate', sid, cur, srcTotalMinor, `Perfex Estimate ${legacyNumber}`);
         const { effectiveAdjustmentMinor } = reconcileAdjustmentForPerfexTotal({
           items,
@@ -1517,7 +1558,7 @@ export class PerfexMigrationService {
           propSkipped += 1;
           continue;
         }
-        const srcTotalMinor = toMinorUnits(asNum(row.total), cur);
+        const srcTotalMinor = perfexMinor(row.total, cur);
         const items = buildLineItems('proposal', sid, cur, srcTotalMinor, asStr(row.subject, `Perfex Proposal #${sid}`));
         const created = await this.deps.engagementStore.createProposal(workspaceId, actorId, {
           title: asStr(row.subject, `Perfex Proposal #${sid}`),
@@ -1583,11 +1624,11 @@ export class PerfexMigrationService {
           continue;
         }
         const cur = getCur(row.currency);
-        const srcTotalMinor = toMinorUnits(asNum(row.total), cur);
-        const discountMinor = toMinorUnits(asNum(row.discount_total), cur);
+        const srcTotalMinor = perfexMinor(row.total, cur);
+        const discountMinor = perfexMinor(row.discount_total, cur);
         const discountType: 'none' | 'fixed' = discountMinor > 0 ? 'fixed' : 'none';
         const discountTiming: 'before_tax' | 'after_tax' = asStr(row.discount_type).toLowerCase() === 'after_tax' ? 'after_tax' : 'before_tax';
-        const adjustmentMinor = toMinorUnits(asNum(row.adjustment), cur);
+        const adjustmentMinor = perfexMinor(row.adjustment, cur);
         const items = buildLineItems('credit_note', sid, cur, srcTotalMinor, `Perfex Credit Note ${legacyNumber}`);
         const { effectiveAdjustmentMinor } = reconcileAdjustmentForPerfexTotal({
           items,
@@ -1638,7 +1679,7 @@ export class PerfexMigrationService {
           allocSkipped += 1;
           continue;
         }
-        const amtMinor = toMinorUnits(asNum(row.amount), inv.currency);
+        const amtMinor = perfexMinor(row.amount, inv.currency);
         if (amtMinor > 0) {
           await this.deps.billingStore.applyCreditNoteToInvoice(workspaceId, cnId, actorId, {
             invoiceId: invId,
@@ -1673,7 +1714,7 @@ export class PerfexMigrationService {
           paySkipped += 1;
           continue;
         }
-        const amtMinor = toMinorUnits(asNum(row.amount), inv.currency);
+        const amtMinor = perfexMinor(row.amount, inv.currency);
         if (amtMinor <= 0) {
           paySkipped += 1;
           continue;
@@ -1722,7 +1763,7 @@ export class PerfexMigrationService {
           bodyHtml: asStr(row.content, `<p>${asStr(row.description, 'Migrated contract')}</p>`),
           startDate: isoDateOnly(row.datestart),
           endDate: row.dateend ? isoDateOnly(row.dateend) : null,
-          valueMinor: toMinorUnits(asNum(row.contract_value), defaultCurrency),
+          valueMinor: perfexMinor(row.contract_value, defaultCurrency),
           currency: defaultCurrency,
         });
         await this.deps.repo.saveIdMap(workspaceId, job.id, 'contracts', sid, 'contracts', created.id);

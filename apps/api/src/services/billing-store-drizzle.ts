@@ -1,3 +1,5 @@
+import { restoreInvoiceState } from './billing-helpers.js';
+import { correctionBlock } from './correction-guard.js';
 import { queueSubscriptionEvent, reconcileSubscriptionHolds, renewalHolds, renewalSuspended, isSubscription } from '@crm-studio/db';
 import { activationEvent, renewalEvent, statusEvent, renewalReminderDue, type RenewalConsent } from '@crm-studio/shared';
 import type { PortalOffers } from '@crm-studio/shared';
@@ -1410,6 +1412,49 @@ export class DrizzleBillingStore implements BillingStore {
     });
   }
 
+  async deleteEstimate(ws: string, id: string) {
+    return this.db.transaction(async tx => {
+      const scope = and(eq(estimates.workspaceId, ws), eq(estimates.id, id));
+      const [e] = await tx.select().from(estimates).where(scope).for('update');
+      if (!e) return false;
+      const [link] = await tx.execute<{ linked: boolean }>(
+        sql`select exists(select 1 from ${invoices} where ${invoices.sourceEstimateId}=${id}) or exists(select 1 from ${proposals} where ${proposals.convertedEstimateId}=${id}) as linked`,
+      );
+      if (e.acceptedAt || e.convertedInvoiceId || e.convertedProjectId || ['accepted', 'invoiced'].includes(e.status) || link?.linked)
+        throw new BillingError(409, 'ESTIMATE_LINKED', 'Signed, converted or linked estimates must be retained.');
+      await this.replaceLineItems(ws, 'estimate', id, [], tx);
+      await tx
+        .delete(documentComments)
+        .where(and(eq(documentComments.workspaceId, ws), eq(documentComments.documentType, 'estimate'), eq(documentComments.documentId, id)));
+      await tx.delete(estimates).where(scope);
+      return true;
+    });
+  }
+  async unvoidInvoice(ws: string, id: string, actorId: string) {
+    const inv = await this.getInvoice(ws, id);
+    if (!inv) return null;
+    const next = restoreInvoiceState(inv);
+    return this.db.transaction(async tx => {
+      const block = await correctionBlock(tx, ws, 'invoice', id, inv.issueDate);
+      if (block) throw new BillingError(409, 'POSTING_PROTECTED', block);
+      const [row] = await tx
+        .update(invoices)
+        .set({ ...next, pdfCacheKey: null, updatedAt: new Date() })
+        .where(this.invoiceWriteVersion(ws, inv))
+        .returning();
+      if (!row) throw new BillingError(409, 'INVOICE_CHANGED', 'Refresh this invoice and retry.');
+      await tx.insert(activityLogs).values({
+        workspaceId: ws,
+        actorId,
+        actorType: 'user',
+        verb: 'restored void invoice',
+        entityType: 'invoice',
+        entityId: id,
+        metadataJson: { status: next.status },
+      });
+      return this.mapInvoiceRow(row, inv.items, inv.customerName);
+    });
+  }
   async deleteVoidInvoice(workspaceId: string, invoiceId: string) {
     return this.db.transaction(async tx => {
       const scope = and(eq(invoices.id, invoiceId), eq(invoices.workspaceId, workspaceId));
@@ -2379,6 +2424,8 @@ export class DrizzleBillingStore implements BillingStore {
   async updateEstimate(workspaceId: string, estimateId: string, patch: Partial<CreateEstimateInput>, actorId?: string): Promise<EstimateDto | null> {
     const existing = await this.getEstimate(workspaceId, estimateId);
     if (!existing) return null;
+    if (existing.acceptedAt || existing.convertedInvoiceId || existing.convertedProjectId)
+      throw new BillingError(409, 'SIGNED_ESTIMATE', 'Duplicate this signed or converted estimate to make changes.');
     if (existing.status === 'invoiced') throw new BillingError(400, 'ESTIMATE_INVOICED', 'Converted estimates cannot be edited');
 
     const taxes = await this.listTaxRates(workspaceId);
@@ -2419,40 +2466,42 @@ export class DrizzleBillingStore implements BillingStore {
       prior: existing,
     });
 
-    const [updated] = await this.db
-      .update(estimates)
-      .set({
-        projectId: patch.projectId !== undefined ? patch.projectId : existing.projectId,
-        issueDate: patch.issueDate ?? existing.issueDate,
-        expiryDate: patch.expiryDate ?? existing.expiryDate,
-        currency: patch.currency ? patch.currency.toUpperCase() : existing.currency,
-        discountType: patch.discountType ?? existing.discountType,
-        discountValue: patch.discountValue ?? existing.discountValue,
-        discountTiming: patch.discountTiming ?? existing.discountTiming,
-        subtotalMinor: totals.subtotalMinor,
-        discountMinor: totals.discountMinor,
-        taxTotalMinor: totals.taxTotalMinor,
-        adjustmentMinor: totals.adjustmentMinor,
-        totalMinor: totals.totalMinor,
-        depositType: patch.depositType ?? existing.depositType,
-        depositValue: patch.depositValue ?? existing.depositValue,
-        taxBreakdownJson: totals.taxBreakdown,
-        notes: patch.notes ?? existing.notes,
-        terms: patch.terms ?? existing.terms,
-        internalNotes: patch.internalNotes ?? existing.internalNotes,
-        templateKey: patch.templateKey ?? existing.templateKey,
-        autoConvertToInvoice: patch.autoConvertToInvoice ?? existing.autoConvertToInvoice,
-        autoCreateProject: patch.autoCreateProject ?? existing.autoCreateProject,
-        pdfVersion: existing.pdfVersion + 1,
-        pdfCacheKey: null,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(estimates.id, estimateId), eq(estimates.workspaceId, workspaceId), eq(estimates.pdfVersion, existing.pdfVersion)))
-      .returning();
+    return this.db.transaction(async tx => {
+      const [updated] = await tx
+        .update(estimates)
+        .set({
+          projectId: patch.projectId !== undefined ? patch.projectId : existing.projectId,
+          issueDate: patch.issueDate ?? existing.issueDate,
+          expiryDate: patch.expiryDate ?? existing.expiryDate,
+          currency: patch.currency ? patch.currency.toUpperCase() : existing.currency,
+          discountType: patch.discountType ?? existing.discountType,
+          discountValue: patch.discountValue ?? existing.discountValue,
+          discountTiming: patch.discountTiming ?? existing.discountTiming,
+          subtotalMinor: totals.subtotalMinor,
+          discountMinor: totals.discountMinor,
+          taxTotalMinor: totals.taxTotalMinor,
+          adjustmentMinor: totals.adjustmentMinor,
+          totalMinor: totals.totalMinor,
+          depositType: patch.depositType ?? existing.depositType,
+          depositValue: patch.depositValue ?? existing.depositValue,
+          taxBreakdownJson: totals.taxBreakdown,
+          notes: patch.notes ?? existing.notes,
+          terms: patch.terms ?? existing.terms,
+          internalNotes: patch.internalNotes ?? existing.internalNotes,
+          templateKey: patch.templateKey ?? existing.templateKey,
+          autoConvertToInvoice: patch.autoConvertToInvoice ?? existing.autoConvertToInvoice,
+          autoCreateProject: patch.autoCreateProject ?? existing.autoCreateProject,
+          pdfVersion: existing.pdfVersion + 1,
+          pdfCacheKey: null,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(estimates.id, estimateId), eq(estimates.workspaceId, workspaceId), eq(estimates.pdfVersion, existing.pdfVersion)))
+        .returning();
 
-    if (!updated) throw new BillingError(409, 'ESTIMATE_CHANGED', 'Estimate changed. Refresh and retry.');
-    await this.replaceLineItems(workspaceId, 'estimate', estimateId, lineDtos);
-    return this.mapEstimateRow(updated, lineDtos, existing.customerName);
+      if (!updated) throw new BillingError(409, 'ESTIMATE_CHANGED', 'Estimate changed. Refresh and retry.');
+      await this.replaceLineItems(workspaceId, 'estimate', estimateId, lineDtos, tx);
+      return this.mapEstimateRow(updated, lineDtos, existing.customerName);
+    });
   }
 
   async sendEstimate(workspaceId: string, estimateId: string, _actorId: string | null): Promise<EstimateDto | null> {
@@ -3401,6 +3450,7 @@ export class DrizzleBillingStore implements BillingStore {
       throw new BillingError(400, 'ESTIMATE_FINALIZED', `Estimate has already been ${est.status}`);
     }
 
+    let selectedLines: DocumentLineItemDto[] | undefined;
     let totalsPatch: Partial<typeof estimates.$inferInsert> = {};
     if (input.selectedOptionalItemIds) {
       const selectedSet = new Set(input.selectedOptionalItemIds);
@@ -3428,7 +3478,7 @@ export class DrizzleBillingStore implements BillingStore {
         idGenerator: () => randomUUID(),
       });
       await checkPublicPricing(this.finance, row, est.items, lineDtos, totals);
-      await this.replaceLineItems(row.workspaceId, 'estimate', row.id, lineDtos);
+      selectedLines = lineDtos;
       totalsPatch = {
         subtotalMinor: totals.subtotalMinor,
         discountMinor: totals.discountMinor,
@@ -3438,23 +3488,27 @@ export class DrizzleBillingStore implements BillingStore {
       };
     }
 
-    await this.db
-      .update(estimates)
-      .set({
-        ...totalsPatch,
-        status: 'accepted',
-        acceptedAt: new Date(),
-        acceptedByName: input.signerName,
-        acceptedByEmail: input.signerEmail,
-        acceptedSignature: input.signatureData,
-        acceptedIp: input.ipAddress ?? '127.0.0.1',
-        acceptedUserAgent: input.userAgent ?? '',
-        pdfVersion: est.pdfVersion + 1,
-        pdfCacheKey: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(estimates.id, row.id));
-
+    await this.db.transaction(async tx => {
+      const [signed] = await tx
+        .update(estimates)
+        .set({
+          ...totalsPatch,
+          status: 'accepted',
+          acceptedAt: new Date(),
+          acceptedByName: input.signerName,
+          acceptedByEmail: input.signerEmail,
+          acceptedSignature: input.signatureData,
+          acceptedIp: input.ipAddress ?? '127.0.0.1',
+          acceptedUserAgent: input.userAgent ?? '',
+          pdfVersion: est.pdfVersion + 1,
+          pdfCacheKey: null,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(estimates.id, row.id), eq(estimates.workspaceId, row.workspaceId), eq(estimates.pdfVersion, est.pdfVersion)))
+        .returning({ id: estimates.id });
+      if (!signed) throw new BillingError(409, 'ESTIMATE_CHANGED', 'The estimate changed. Review it again before signing.');
+      if (selectedLines) await this.replaceLineItems(row.workspaceId, 'estimate', row.id, selectedLines, tx);
+    });
     await this.notifyWorkspaceStaff(
       row.workspaceId,
       `Estimate ${est.estimateNumber} accepted`,

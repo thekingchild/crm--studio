@@ -24,7 +24,7 @@ import type { Env } from '../config/env.js';
 import { createRequireAuth, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import type { CrmStore } from '../services/crm-store.js';
-import { EngagementError, type EngagementStore } from '../services/engagement-store.js';
+import { contractIntegrity, EngagementError, type EngagementStore } from '../services/engagement-store.js';
 import type { NotificationService } from '../services/notification-service.js';
 import type { PdfService } from '../services/pdf-service.js';
 import type { WebhookDispatcher } from '../services/webhook-dispatcher.js';
@@ -402,6 +402,9 @@ export function createEngagementRoutes(
     const auth = c.get('auth');
     const envp = await store.getContractRenderEnvelope(auth.workspace.id, c.req.param('id'), env.APP_URL);
     if (!envp) return c.json({ error: 'Contract not found' }, 404);
+    const source = await store.getContract(auth.workspace.id, c.req.param('id'));
+    if (!source || source.pdfVersion !== envp.pdfVersion || contractIntegrity(source) !== 'verified')
+      return c.json({ error: 'A verified signature is required for a certificate.' }, 409);
     if (c.req.query('format') === 'html') {
       c.header('Cache-Control', 'no-store');
       return c.html(pdfService.renderContractCertificateHtml(envp));
@@ -524,7 +527,13 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
     const track = c.req.query('track') !== '0';
     const payload = await store.getPublicContract(documentToken(c), env.APP_URL, track);
     if (!payload) return c.json({ error: 'Contract not found' }, 404);
-    return c.json(payload);
+    const integrity = contractIntegrity(payload.contract);
+    return c.json({
+      ...payload,
+      integrity,
+      certificatePdfUrl: integrity === 'verified' ? payload.certificatePdfUrl : null,
+      contract: { ...payload.contract, notes: '', signedUserAgent: null },
+    });
   });
 
   router.post('/contract/:token/sign', async c => {
@@ -552,7 +561,7 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
           });
         }
       }
-      return c.json({ contract });
+      return c.json({ contract: { ...contract, notes: '', signedUserAgent: null } });
     } catch (err) {
       return handleEngagementError(c, err);
     }
@@ -596,6 +605,9 @@ export function createPublicEngagementRoutes(store: EngagementStore, pdfService:
   router.get('/contract/:token/certificate-pdf', async c => {
     const envp = await store.getPublicContractRenderEnvelope(documentToken(c), env.APP_URL);
     if (!envp) return c.json({ error: 'Contract not found' }, 404);
+    const source = (await store.getPublicContract(documentToken(c), env.APP_URL, false))?.contract;
+    if (!source || source.pdfVersion !== envp.pdfVersion || contractIntegrity(source) !== 'verified')
+      return c.json({ error: 'A verified signature is required for a certificate.' }, 409);
     if (c.req.query('format') === 'html') {
       return c.html(pdfService.renderContractCertificateHtml(portalRender(c, envp)));
     }
