@@ -308,7 +308,7 @@ async function exercise(dir: string, db?: DbClient, target?: DbClient) {
   );
   await call(
     'notifications/email-config',
-    { provider: 'resend', enabled: true, fromName: 'Test', fromEmail: 'test@ins12.test', apiKey: 're_test_synthetic_123456' },
+    { provider: 'resend', enabled: true, fromName: 'Test', fromEmail: 'test@ins12.test', apiKey: randomUUID() },
     200,
     cookie,
     'PUT',

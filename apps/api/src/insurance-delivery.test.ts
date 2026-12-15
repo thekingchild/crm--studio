@@ -189,7 +189,7 @@ async function exercise(dir: string, db?: DbClient, target?: DbClient) {
     enabled: true,
     fromName: 'Test',
     fromEmail: 'test@ins10.test',
-    apiKey: 're_test_synthetic_123456',
+    apiKey: randomUUID(),
   });
   const sendEmail = async () => {
     const revision = (await desk()).history.find(h => h.documentId === debit)!.revision;
