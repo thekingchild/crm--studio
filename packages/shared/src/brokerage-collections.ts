@@ -88,12 +88,13 @@ export interface CollectionView {
   missed: boolean;
   remittanceAlert: boolean;
   insurerSettled: boolean;
+  reversed?: boolean;
   deadlines: ReturnType<typeof collectionDeadlines>;
   state: 'pending' | 'unmatched' | 'reviewOnly' | 'prepared' | NoticeEntry['action'];
   log: NoticeEntry[];
 }
 export function collectionTotals(rows: CollectionView[], policyId: string) {
-  const matches = rows.filter(r => r.policyId === policyId);
+  const matches = rows.filter(r => r.policyId === policyId && !r.reversed);
   return {
     received: matches.reduce((sum, r) => sum + r.allocatedMinor, 0),
     pending: matches.some(r => r.state === 'pending'),

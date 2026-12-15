@@ -115,6 +115,7 @@ export function transferRegister(tx: BookTransaction, ctx: TransferContext, acto
   if (financial)
     for (const p of ctx.policies.values()) {
       const { balance, amounts } = balanceFor(tx, p, now);
+      if (ctx.register.pendingCorrections.includes(p.id)) balance.officeMinor = balance.insurerMinor = 0;
       if (amounts.received) reg.balances.push({ ...balance, beneficiary: insurerBank(ctx, p.insurerId) });
     }
   const groups = new Map<string, TransferRecord[]>();
@@ -137,6 +138,7 @@ export function transferRegister(tx: BookTransaction, ctx: TransferContext, acto
     const status = transferStatus(latest, now);
     reg.requests.push({
       ...data.plan,
+      reversed: tx.events.some(e => e.kind === 'reversal' && tx.events.some(s => s.id === e.originId && s.settlement?.transferId === id)),
       id,
       revision: latest.revision,
       fingerprint: latest.fingerprint,

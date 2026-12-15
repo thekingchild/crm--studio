@@ -1,9 +1,10 @@
 import type { MemoryBrokerageStore } from './brokerage-store.js';
 import { brokerageDraftSchema, brokerageStates } from '@crm-studio/shared';
+import { readCorrection } from './brokerage-correction-data.js';
 import { readTransfer, allocationEvidence } from './brokerage-transfer-data.js';
 import { readCollection } from './brokerage-collection-data.js';
 import { bankEvidence } from './brokerage-posting.js';
-import { restoreBooks, restoreRecords, restoreCollections, restoreCommissions, restoreTransfers } from './brokerage-archive.js';
+import { restoreBooks, restoreRecords, restoreCollections, restoreCommissions, restoreTransfers, restoreCorrections } from './brokerage-archive.js';
 import { readSnapshot } from './brokerage.js';
 import { brandImageType, uploadedBrandImage } from './site-branding.js';
 import { z } from 'zod';
@@ -21,6 +22,7 @@ import {
   brokerageCollections,
   brokerageCommissions,
   brokerageTransfers,
+  brokerageCorrections,
   accountingPeriodDecisions,
   accountingBudgets,
   accountingAssetEvents,
@@ -215,6 +217,7 @@ const ENCRYPTED_COLUMNS: Record<string, string[]> = {
   brokerage_collections: ['snapshotEnc'],
   brokerage_commissions: ['snapshotEnc'],
   brokerage_transfers: ['snapshotEnc'],
+  brokerage_corrections: ['snapshotEnc'],
   users: ['totpSecretEnc'],
   customer_vault_items: ['secretEnc'],
   payment_gateway_configs: ['secretKeyEnc', 'webhookSecretEnc', 'encryptionKeyEnc'],
@@ -285,6 +288,7 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'brokerage_collections', table: brokerageCollections, scope: 'workspace_id' },
   { name: 'brokerage_commissions', table: brokerageCommissions, scope: 'workspace_id' },
   { name: 'brokerage_transfers', table: brokerageTransfers, scope: 'workspace_id' },
+  { name: 'brokerage_corrections', table: brokerageCorrections, scope: 'workspace_id' },
   { name: 'accounting_events', table: accountingEvents, scope: 'workspace_id' },
   { name: 'document_numbering_configs', table: documentNumberingConfigs, scope: 'workspace_id' },
   { name: 'tax_rates', table: taxRates, scope: 'workspace_id' },
@@ -1137,6 +1141,7 @@ export class BackupService {
           ['brokerage_collections', ledger?.brokerage?.collections],
           ['brokerage_commissions', ledger?.brokerage?.commissions],
           ['brokerage_transfers', ledger?.brokerage?.transfers],
+          ['brokerage_corrections', ledger?.brokerage?.corrections],
         ] as const) {
           if (!rows?.length) continue;
           tablesData[name] = rows.map(row => {
@@ -1549,6 +1554,13 @@ export class BackupService {
       (archive.tables.brokerage_transfers ?? []).map(raw => reviveDatesForDrizzleRow(reencryptRow('brokerage_transfers', raw))),
       this.encryptionKey,
     );
+    const corrections = restoreCorrections(
+      archive.tables,
+      sourceId,
+      records,
+      (archive.tables.brokerage_corrections ?? []).map(raw => reviveDatesForDrizzleRow(reencryptRow('brokerage_corrections', raw))),
+      this.encryptionKey,
+    );
     const revisions = (archive.tables.brokerage_revisions ?? []).map(raw => {
       const row = brokerageRevisionSchema.parse(reviveDatesForDrizzleRow(reencryptRow('brokerage_revisions', raw)));
       const snapshot = readSnapshot(row, this.encryptionKey);
@@ -1658,6 +1670,7 @@ export class BackupService {
             const rowsToInsert = rawRows.map((r, index) => {
               if (descTable.name === 'brokerage_commissions') return commissions[index]!;
               if (descTable.name === 'brokerage_transfers') return transfers[index]!;
+              if (descTable.name === 'brokerage_corrections') return corrections[index]!;
               if (descTable.name === 'brokerage_collections') return collections[index]!;
               if (descTable.name === 'brokerage_records') return records[index]!;
               if (descTable.name === 'brokerage_revisions') return revisions[index]!.row;
@@ -1803,6 +1816,15 @@ export class BackupService {
               actorId: userIds.get(row.actorId) ?? row.actorId,
             }));
             const bankHashes = new Map<string, string>();
+            financial.brokerage.corrections = corrections
+              .sort((a, b) => b.revision - a.revision)
+              .map(row => {
+                if (row.snapshotEnc && sourceId !== resultWorkspaceId) {
+                  const data = readCorrection(row, this.encryptionKey);
+                  if ('bank' in data) bankHashes.set(bankEvidence(sourceId, data.bank.reference), bankEvidence(resultWorkspaceId, data.bank.reference));
+                }
+                return { ...row, workspaceId: resultWorkspaceId, actorId: userIds.get(row.actorId) ?? row.actorId };
+              });
             financial.brokerage.transfers = transfers
               .sort((a, b) => b.revision - a.revision)
               .map(row => {
@@ -1859,6 +1881,7 @@ export class BackupService {
               'brokerage_collections',
               'brokerage_commissions',
               'brokerage_transfers',
+              'brokerage_corrections',
               'accounting_settings',
               'accounting_accounts',
               'accounting_journals',

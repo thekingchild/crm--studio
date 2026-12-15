@@ -1,3 +1,4 @@
+import type { CorrectionService } from '../services/brokerage-corrections.js';
 import type { TransferService } from '../services/brokerage-transfers.js';
 import type { CommissionService } from '../services/brokerage-commissions.js';
 import type { CollectionService } from '../services/brokerage-receipts.js';
@@ -15,6 +16,7 @@ export function brokerageRoutes(
   collections: CollectionService,
   commissions: CommissionService,
   transfers: TransferService,
+  corrections: CorrectionService,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(auth), async (c, next) => {
@@ -25,6 +27,10 @@ export function brokerageRoutes(
   router.onError((err, c) => {
     if (err instanceof BrokerageError || err instanceof AccountingError) return c.json({ error: err.message }, err.status);
     return c.json({ error: 'Brokerage operation unavailable. Retry later.' }, 503);
+  });
+  router.post('/corrections', async c => {
+    const { user, workspace } = c.get('auth');
+    return c.json(await corrections.command(workspace.id, user.id, await c.req.json().catch(() => null)));
   });
   router.post('/transfers/preview', async c => {
     const { user, workspace } = c.get('auth');

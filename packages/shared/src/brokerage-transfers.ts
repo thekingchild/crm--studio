@@ -68,6 +68,7 @@ export type TransferPlan = z.infer<typeof transferPlanSchema>;
 export type TransferPreview = TransferPlan & { fingerprint: string };
 export type TransferStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'uncertain' | 'failed' | 'confirmed';
 export interface TransferView extends TransferPreview {
+  reversed?: boolean;
   id: string;
   revision: number;
   status: TransferStatus;

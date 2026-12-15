@@ -14,7 +14,8 @@ import {
 import type { BookTransaction, CommissionRecord } from './brokerage-store.js';
 import { decryptSecret } from '../lib/crypto.js';
 import { reservations } from './brokerage-transfer-data.js';
-import { policyBalances } from './brokerage-posting.js';
+import { restrictions } from './brokerage-correction-data.js';
+import { effectiveEvents, policyBalances } from './brokerage-posting.js';
 
 export const commissionSnapshot = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('propose'), rule: commissionRuleSchema }),
@@ -78,6 +79,7 @@ export function commissionRegister(
   };
   if (!canRecognise) return register;
   const schedule = new Map<string, CommissionRegister['schedule'][number]>();
+  const { cancelled, pendingCorrections } = restrictions(tx, policies);
   for (const p of policies.values()) {
     const rows = tx.commissions.filter(r => r.policyId === p.id).sort((a, b) => a.revision - b.revision);
     const events = tx.events.filter(e => e.policyId === p.id);
@@ -92,7 +94,9 @@ export function commissionRegister(
       const event = events.find(e => e.id === row.eventId);
       if (!event?.commission || !event.journalId) throw new Error('Commission posting missing.');
       const amounts = event.commission;
+      const reversed = events.some(e => e.kind === 'reversal' && e.originId === event.id);
       entries.push({
+        reversed,
         date: event.postingDate,
         eventId: event.id,
         journalId: event.journalId,
@@ -101,18 +105,23 @@ export function commissionRegister(
         entitlement: info.entitlement,
         withholding: info.withholding,
       });
+      if (reversed) continue;
+      const credit = tx.corrections
+        .find(r => r.policyId === p.id && r.plan && events.some(e => e.kind === 'return' && e.adjustment?.caseId === r.caseId))
+        ?.plan?.credits.find(c => c.eventId === event.id);
       const period = event.postingDate.slice(0, 4),
         ruleVersion = amounts.ruleVersion;
       const group = period + '/' + ruleVersion;
       const item = schedule.get(group) ?? { period, ruleVersion, baseMinor: 0, levyMinor: 0 };
-      item.baseMinor = planningSum(item.baseMinor, amounts.levyBaseMinor);
-      item.levyMinor = planningSum(item.levyMinor, amounts.levyMinor);
+      item.baseMinor = planningSum(item.baseMinor, amounts.levyBaseMinor - (credit?.levyBaseMinor ?? 0));
+      item.levyMinor = planningSum(item.levyMinor, amounts.levyMinor - (credit?.levyMinor ?? 0));
       schedule.set(group, item);
     }
     const held = history.at(-1)?.action === 'hold';
     const rounding = current?.rule.rounding ?? 'half-up';
     let issue: PolicyCommission['issue'];
-    if (held) issue = 'hold';
+    if (cancelled.includes(p.id) || pendingCorrections.includes(p.id)) issue = 'correction';
+    else if (held) issue = 'hold';
     else if (!current) issue = 'rule';
     else if (!p.riskDelivery) issue = 'risk';
     else if (!balances.received) issue = 'receipt';
@@ -130,8 +139,11 @@ export function commissionRegister(
       // Transfer reservations belong to the approval workflow. Recognition
       // alone neither reserves a payment nor increases Office Bank cash.
       reservedMinor: reserved.office - reserved.disputed,
-      transferredMinor: events.filter(e => e.kind === 'transfer').reduce((n, e) => planningSum(n, e.amountMinor), 0),
-      availableMinor: held ? 0 : balances.dueToOffice - reserved.office,
+      transferredMinor: effectiveEvents(events).reduce(
+        (n, e) => planningSum(n, e.kind === 'transfer' ? e.amountMinor : e.kind === 'officeRecovery' ? -e.amountMinor : 0),
+        0,
+      ),
+      availableMinor: held || pendingCorrections.includes(p.id) ? 0 : balances.dueToOffice - reserved.office,
     });
   }
   register.schedule = [...schedule.values()].sort((a, b) => b.period.localeCompare(a.period) || b.ruleVersion - a.ruleVersion);

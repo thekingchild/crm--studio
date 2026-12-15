@@ -14,15 +14,17 @@ export function Field({
   label,
   type = 'text',
   optional = false,
+  defaultValue,
   children,
 }: {
   name: string;
   label: string;
   type?: string;
   optional?: boolean;
+  defaultValue?: string;
   children?: ReactNode;
 }) {
-  const props = { name, required: !optional, className: 'input' };
+  const props = { name, defaultValue, required: !optional, className: 'input' };
   return (
     <label className="field">
       {label}

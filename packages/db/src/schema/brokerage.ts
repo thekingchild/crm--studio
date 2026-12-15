@@ -54,6 +54,7 @@ export const brokerageEvents = pgTable(
     customerId: uuid('customer_id'),
     insurerId: uuid('insurer_id'),
     originId: uuid('origin_id'),
+    adjustment: jsonb('adjustment').$type<{ caseId: string; officeMinor: number; earnedMinor: number }>(),
     settlement: jsonb('settlement').$type<{ transferId: string; disputedMinor: number }>(),
     commission: jsonb('commission').$type<import('@crm-studio/shared').CommissionAmounts>(),
     allocatedMinor: bigint('allocated_minor', { mode: 'number' }),
@@ -64,7 +65,7 @@ export const brokerageEvents = pgTable(
     actorId: uuid('actor_id').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).notNull(),
     postingDate: date('posting_date').notNull(),
-    kind: text('kind').notNull().$type<BrokerageKind | 'allocation' | 'unmatched'>(),
+    kind: text('kind').notNull().$type<BrokerageKind | 'allocation' | 'unmatched' | import('@crm-studio/shared').CorrectionKind>(),
     amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
     lines: jsonb('lines').notNull().$type<ClientLine[]>(),
     journalId: uuid('journal_id'),
@@ -214,5 +215,31 @@ export const brokerageTransfers = pgTable(
     uniqueIndex('brokerage_transfer_request_uidx').on(t.workspaceId, t.requestId),
     uniqueIndex('brokerage_transfer_bank_uidx').on(t.workspaceId, t.bankHash),
     uniqueIndex('brokerage_advice_uidx').on(t.workspaceId, t.advice),
+  ],
+);
+
+// Each case has an immutable decision chain. Private instructions and evidence
+// are encrypted separately from the allocation and journal links.
+export const brokerageCorrections = pgTable(
+  'brokerage_corrections',
+  {
+    workspaceId: workspace(),
+    caseId: uuid('case_id').notNull(),
+    revision: integer('revision').notNull(),
+    policyId: uuid('policy_id').notNull(),
+    setupRevision: integer('setup_revision').notNull(),
+    requestId: uuid('request_id').notNull(),
+    actorId: uuid('actor_id').notNull(),
+    action: text('action').notNull().$type<import('@crm-studio/shared').CorrectionCommand['action']>(),
+    digest: text('digest').notNull(),
+    plan: jsonb('plan').$type<import('@crm-studio/shared').CorrectionPlan>(),
+    eventIds: uuid('event_ids').array().notNull(),
+    snapshotEnc: text('snapshot_enc'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  t => [
+    primaryKey({ columns: [t.workspaceId, t.caseId, t.revision] }),
+    uniqueIndex('brokerage_correction_request_uidx').on(t.workspaceId, t.requestId),
+    index('brokerage_correction_policy_idx').on(t.workspaceId, t.policyId),
   ],
 );

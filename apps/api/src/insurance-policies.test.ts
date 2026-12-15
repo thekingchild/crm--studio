@@ -30,6 +30,7 @@ async function exercise(dir: string, db?: DbClient, target?: DbClient) {
     customerId,
     contact,
     reviewer,
+    approver,
     agreement,
     terms,
     placement,
@@ -37,7 +38,7 @@ async function exercise(dir: string, db?: DbClient, target?: DbClient) {
     instructions,
     head,
     active,
-  } = await placementFixture(dir, db);
+  } = await placementFixture(dir, db, 'policies');
   const attempt = (patch: object, status: number) => submit({ ...active, placement: { ...placement, ...patch } }, status);
   await attempt({ customerId: randomUUID() }, 403);
   await attempt({ insurerId: randomUUID() }, 403);
@@ -117,7 +118,19 @@ async function exercise(dir: string, db?: DbClient, target?: DbClient) {
   const change = (action: string, revision: number) => ({ ...cmd(action, revision), policyId: first.id, setupRevision: 7 });
   await submit({ ...change('number', 2), policyNumber: 'P-001' });
   await submit({ ...change('replace', 3), replaces: two.number, reason: 'Wrong link' }, 409);
-  const replacement = await submit({ ...change('replace', 3), replaces: one.number, reason: 'Policy number supplied' });
+  const note = { ...change('replace', 3), replaces: one.number, reason: 'Policy number supplied' };
+  await submit(note, 409);
+  const corrections = 'brokerage/corrections';
+  const { id: caseId } = await send<{ id: string }>(corrections, {
+    ...note,
+    revision: 0,
+    policyRevision: 3,
+    eventRevision: 0,
+    postingDate: initial.corrections!.today,
+    evidence: 'Number confirmed by insurer',
+  });
+  await call(corrections, { ...cmd('approve', 1), setupRevision: 7, caseId, reason: 'Checked evidence' }, 200, approver);
+  const replacement = (await list()).policies.find(p => p.id === first.id)!.notes.at(-1)!;
   expect(replacement.number).toBe('DN-0003');
   const revised = await pdf(await call(debit + replacement.number));
   expect(revised).toContain('P-001');

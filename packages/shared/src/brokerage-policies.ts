@@ -67,6 +67,7 @@ export const policyCommandSchema = z.discriminatedUnion('action', [
   z.strictObject({ ...command, action: z.literal('agreement'), insurerId: z.uuid(), agreement }),
   z.strictObject({ ...command, action: z.literal('place'), placement: placementSchema }),
   z.strictObject({ ...existing, action: z.literal('number'), policyNumber: text(100) }),
+  z.strictObject({ ...existing, action: z.literal('edit'), placement: placementSchema }),
   z.strictObject({ ...existing, action: z.literal('issue') }),
   z.strictObject({ ...existing, action: z.literal('replace'), replaces: text(32), reason: text(300) }),
   z.strictObject({ ...existing, action: z.literal('riskDelivery'), recipientId: z.uuid(), ...delivery }),
@@ -109,6 +110,9 @@ export const insurancePolicySchema = placementSchema.safeExtend({
 });
 export type InsurancePolicy = z.infer<typeof insurancePolicySchema>;
 export interface PolicyRegister {
+  corrections?: import('./brokerage-corrections.js').CorrectionRegister;
+  cancelled: string[];
+  pendingCorrections: string[];
   transfers?: import('./brokerage-transfers.js').TransferRegister;
   commission?: import('./brokerage-commission.js').CommissionRegister;
   collections: import('./brokerage-collections.js').CollectionView[];

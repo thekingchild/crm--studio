@@ -49,7 +49,12 @@ export function bankEvidence(ws: string, reference: string) {
   return sha256Hex(JSON.stringify([ws, 'bank', reference.normalize('NFKC').toUpperCase().replace(/\s+/g, '')]));
 }
 
-export function clientLines(kind: ClientEvent['kind'], amountMinor: number, allocation?: number | null, disputedMinor = 0): ClientLine[] {
+export function clientLines(
+  kind: BrokerageKind | 'allocation' | 'unmatched',
+  amountMinor: number,
+  allocation?: number | null,
+  disputedMinor = 0,
+): ClientLine[] {
   const lines: ClientLine[] = [];
   if (!Number.isSafeInteger(disputedMinor) || disputedMinor < 0 || disputedMinor > amountMinor || (disputedMinor && kind !== 'remittance'))
     conflict('Invalid disputed balance.');
@@ -70,12 +75,19 @@ export function clientLines(kind: ClientEvent['kind'], amountMinor: number, allo
   if (total.debitMinor <= 0 || total.debitMinor !== total.creditMinor) conflict('Client entries must balance.');
   return lines;
 }
+export function effectiveEvents(events: ClientEvent[]) {
+  const reversed = new Set(events.filter(e => e.kind === 'reversal').map(e => e.originId));
+  return events.filter(e => e.kind !== 'reversal' && !reversed.has(e.id));
+}
 export function policyBalances(events: ClientEvent[]) {
-  const balance = { clientBank: 0, insurerPayable: 0, dueToOffice: 0, unapplied: 0, received: 0, earned: 0 };
+  const balance = { clientBank: 0, insurerPayable: 0, dueToOffice: 0, unapplied: 0, returnPayable: 0, received: 0, earned: 0 };
   const held = new Set(events.filter(e => e.kind === 'unmatched').map(e => e.id));
-  for (const event of events) {
+  for (const event of effectiveEvents(events)) {
+    if (event.kind === 'return') balance.earned -= event.adjustment!.earnedMinor;
     if (event.kind === 'receipt' || event.kind === 'allocation') balance.received += event.allocatedMinor ?? event.amountMinor;
     if (event.kind === 'commission') balance.earned += event.commission?.feeMinor ?? event.amountMinor;
+  }
+  for (const event of events) {
     // A single-policy view inherits the original bank balance from the
     // unmatched entry. A workspace view already includes that entry.
     if (event.kind === 'allocation' && event.originId && !held.has(event.originId)) {
@@ -86,7 +98,7 @@ export function policyBalances(events: ClientEvent[]) {
   }
   if (
     !Object.values(balance).every(n => Number.isSafeInteger(n) && n >= 0) ||
-    balance.clientBank !== balance.insurerPayable + balance.dueToOffice + balance.unapplied
+    balance.clientBank !== balance.insurerPayable + balance.dueToOffice + balance.unapplied + balance.returnPayable
   )
     conflict('Insufficient allocated funds or invalid client balance.');
   return balance;
@@ -94,7 +106,10 @@ export function policyBalances(events: ClientEvent[]) {
 
 // Separate insurer VAT is its own receivable line. Neither a certificate nor
 // the client register is a deposit in the Office Bank.
-export function commissionLines(controls: Record<BrokerageControl, string>, a: CommissionAmounts): AccountingLineDto[] {
+export function commissionLines(
+  controls: Record<BrokerageControl, string>,
+  a: Pick<CommissionAmounts, 'deductionMinor' | 'separateVatMinor' | 'withholdingMinor' | 'incomeMinor' | 'vatMinor'>,
+): AccountingLineDto[] {
   const debit = (account: BrokerageControl, debitMinor: number) => ({ accountId: controls[account], debitMinor, creditMinor: 0 });
   const credit = (account: BrokerageControl, creditMinor: number) => ({ accountId: controls[account], debitMinor: 0, creditMinor });
   return [
@@ -119,7 +134,16 @@ export function postOfficeJournal(tx: BookTransaction, event: ClientEvent, lines
     currency: 'NGN',
     postingDate,
     voucher: 'BR-' + id.toUpperCase(),
-    memo: kind === 'commission' ? 'Commission earned' : 'Commission transfer',
+    memo:
+      kind === 'reversal'
+        ? 'Brokerage correction'
+        : kind === 'return'
+          ? 'Commission returned'
+          : kind === 'officeRecovery'
+            ? 'Commission clawback'
+            : kind === 'commission'
+              ? 'Commission earned'
+              : 'Commission transfer',
     sourceType: 'brokerage',
     sourceId: id,
     createdAt: now,
@@ -179,6 +203,7 @@ export class BrokeragePostingService {
       }
       if (
         tx.prior ||
+        tx.corrections.some(r => r.requestId === requestId) ||
         tx.transfers.some(r => r.requestId === requestId) ||
         tx.commissions.some(r => r.requestId === requestId) ||
         tx.collections.some(r => r.requestId === requestId || r.bankHash === evidenceHash) ||
@@ -240,6 +265,7 @@ export class BrokeragePostingService {
         journalId: null,
         originId: null,
         allocatedMinor: null,
+        adjustment: null,
         settlement: null,
         commission: null,
         document: document ?? null,

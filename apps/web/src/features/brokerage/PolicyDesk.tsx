@@ -17,11 +17,12 @@ import { useAuth } from '../auth/AuthContext.js';
 import { useToast } from '../../components/ui.js';
 
 import { Field, fields, useText } from './PolicyFields.js';
+import { CorrectionDesk } from './Corrections.js';
 import { TransferDesk } from './Transfers.js';
 import { CommissionDesk, PolicyEarnings } from './Commission.js';
 import { Collections, collectionLabel } from './Collections.js';
 const path = '/api/v1/brokerage/policies';
-type Page = 'transfers' | 'commission' | 'collections' | 'register' | 'insurers' | 'new' | 'policy';
+type Page = 'corrections' | 'edit' | 'transfers' | 'commission' | 'collections' | 'register' | 'insurers' | 'new' | 'policy';
 type Submit = (input: object, after?: Page) => void;
 export function PolicyDesk({ access }: { access: BrokerageAccess }) {
   const t = useText();
@@ -158,6 +159,12 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
               )}
             </button>
           )}
+          {data.corrections && (
+            <button className="btn" aria-current={view === 'corrections' ? 'page' : undefined} onClick={() => open('corrections')}>
+              {t('Returns and corrections', 'Retours et corrections')}
+              {!!data.pendingCorrections.length && <span className="br-urgent">{data.pendingCorrections.length}</span>}
+            </button>
+          )}
           {data.transfers && (
             <button className="btn" aria-current={view === 'transfers' ? 'page' : undefined} onClick={() => open('transfers')}>
               {t('Transfers', 'Virements')}
@@ -183,6 +190,8 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
             {error}
           </p>
         )}
+        {view === 'corrections' && data.corrections && <CorrectionDesk data={data} reg={data.corrections} selected={selected} reload={query.refetch} />}
+        {view === 'edit' && current && canPlace && <NewPolicy key={current.id} draft={current} data={data} submit={submit} preview={preview} />}
         {view === 'transfers' && data.transfers && <TransferDesk data={data} reg={data.transfers} reload={query.refetch} selected={selected} />}
         {view === 'commission' && data.commission && (
           <CommissionDesk reg={data.commission} data={data} reload={query.refetch} openPolicy={id => open('policy', id)} />
@@ -245,6 +254,16 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
             {data.transfers?.canRequest && data.transfers.balances.some(b => b.policyId === current.id) && (
               <button className="btn btn-secondary" onClick={() => open('transfers', current.id)}>
                 {t('View transfers', 'Voir les virements')}
+              </button>
+            )}
+            {canPlace && !current.notes.length && !current.riskDelivery && !current.cover && !current.policyNumber && (
+              <button className="btn btn-secondary" onClick={() => open('edit', current.id)}>
+                {t('Edit draft', 'Modifier le brouillon')}
+              </button>
+            )}
+            {data.corrections && !!current.notes.length && (
+              <button className="btn btn-secondary" onClick={() => open('corrections', current.id)}>
+                {t('Returns and corrections', 'Retours et corrections')}
               </button>
             )}
             <PolicyDetails
@@ -440,13 +459,13 @@ function Insurers({ data, submit, selected, select }: { data: PolicyRegister; su
   );
 }
 
-function NewPolicy({ data, submit, preview }: { data: PolicyRegister; submit: Submit; preview: (input: object) => void }) {
+function NewPolicy({ data, submit, preview, draft }: { draft?: InsurancePolicy; data: PolicyRegister; submit: Submit; preview: (input: object) => void }) {
   const t = useText();
   const { decimal, parseMoney, date, day } = useLocale();
-  const [insurerId, setInsurer] = useState('');
-  const [insuranceClass, setClass] = useState('');
-  const [inception, setInception] = useState(day());
-  const [rate, setRate] = useState<string>();
+  const [insurerId, setInsurer] = useState(draft?.insurerId ?? '');
+  const [insuranceClass, setClass] = useState(draft?.agreement.insuranceClass ?? '');
+  const [inception, setInception] = useState(draft?.inception ?? day());
+  const [rate, setRate] = useState<string | undefined>(draft ? decimal(draft.commissionBps, 'NGN') : undefined);
   const insurer = data.insurers.find(i => i.id === insurerId);
   const classes = [...new Set(insurer?.agreements.map(a => a.insuranceClass))];
   const agreement = insurer && effectiveAgreement(insurer, insuranceClass, inception);
@@ -473,10 +492,11 @@ function NewPolicy({ data, submit, preview }: { data: PolicyRegister; submit: Su
           override: changed ? { reason: v('reason'), authority: v('authority') } : undefined,
         };
         if (!data.canPlace || (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'preview') preview(placement);
-        else submit({ action: 'place', revision: 0, placement }, 'policy');
+        else
+          submit(draft ? { action: 'edit', revision: draft.revision, policyId: draft.id, placement } : { action: 'place', revision: 0, placement }, 'policy');
       }}
     >
-      <h2>{t('New policy', 'Nouvelle police')}</h2>
+      <h2>{draft ? t('Edit draft', 'Modifier le brouillon') : t('New policy', 'Nouvelle police')}</h2>
       {!data.canPlace && (
         <p className="muted">
           {t(
@@ -486,12 +506,14 @@ function NewPolicy({ data, submit, preview }: { data: PolicyRegister; submit: Su
         </p>
       )}
       <div className="br-grid">
-        <Field name="customer" label={t('Customer', 'Client')}>
-          {data.customers.map(c => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
+        <Field name="customer" defaultValue={draft?.customerId} label={t('Customer', 'Client')}>
+          {data.customers
+            .filter(c => !draft || draft.customerId === c.id)
+            .map(c => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
         </Field>
         <label className="field">
           {t('Insurer', 'Assureur')}
@@ -534,7 +556,7 @@ function NewPolicy({ data, submit, preview }: { data: PolicyRegister; submit: Su
           </select>
         </label>
       </div>
-      <Field name="risk" label={t('Insured risk', 'Risque assuré')} type="textarea" />
+      <Field name="risk" defaultValue={draft?.risk} label={t('Insured risk', 'Risque assuré')} type="textarea" />
       <div className="br-grid">
         <label className="field">
           {t('Inception', 'Prise d’effet')}
@@ -549,11 +571,16 @@ function NewPolicy({ data, submit, preview }: { data: PolicyRegister; submit: Su
             }}
           />
         </label>
-        <Field name="expiry" type="date" label={t('Expiry', 'Expiration')} />
-        <Field name="due" type="date" label={t('Premium due', 'Prime exigible le')} />
+        <Field name="expiry" defaultValue={draft?.expiry} type="date" label={t('Expiry', 'Expiration')} />
+        <Field name="due" defaultValue={draft?.due} type="date" label={t('Premium due', 'Prime exigible le')} />
       </div>
       <div className="br-grid">
-        <Field name="premium" label={t('Gross premium (NGN)', 'Prime brute (NGN)')} type="decimal" />
+        <Field
+          name="premium"
+          defaultValue={draft ? decimal(draft.premiumMinor, 'NGN') : undefined}
+          label={t('Gross premium (NGN)', 'Prime brute (NGN)')}
+          type="decimal"
+        />
         <label className="field">
           {t('Commission (%)', 'Commission (%)')}
           <input className="input" inputMode="decimal" required disabled={!agreement} value={commission} onChange={e => setRate(e.target.value)} />
@@ -571,8 +598,8 @@ function NewPolicy({ data, submit, preview }: { data: PolicyRegister; submit: Su
           {restricted && <p role="alert">{t('Enter a rate within the class limit.', 'Respectez le plafond de la branche.')}</p>}
           {changed && (
             <div className="br-grid">
-              <Field name="reason" label={t('Reason for rate change', 'Motif du changement de taux')} />
-              <Field name="authority" label={t('Approval authority', 'Autorité approbatrice')} />
+              <Field name="reason" defaultValue={draft?.override?.reason} label={t('Reason for rate change', 'Motif du changement de taux')} />
+              <Field name="authority" defaultValue={draft?.override?.authority} label={t('Approval authority', 'Autorité approbatrice')} />
             </div>
           )}
         </div>
@@ -612,6 +639,7 @@ function PolicyDetails({
   const customer = data.customers.find(c => c.id === p.customerId);
   const insurer = data.insurers.find(i => i.id === p.insurerId);
   const latest = p.notes.at(-1);
+  const locked = data.cancelled.includes(p.id) || data.pendingCorrections.includes(p.id);
   const base = { revision: p.revision, policyId: p.id };
   const when = (iso: string) => new Date(iso).toLocaleString(locale);
   const balance = data.transfers?.balances.find(b => b.policyId === p.id);
@@ -666,7 +694,7 @@ function PolicyDetails({
           {recorded.recipient} · {when(recorded.deliveredAt)} · {recorded.evidence}
         </p>
       );
-    if (!data.canDocument) return <p>{pending}</p>;
+    if (!data.canDocument || locked) return <p>{pending}</p>;
     if (!recipients?.length) return <p>{t('Add an authorised recipient first.', 'Ajoutez un destinataire autorisé.')}</p>;
     return (
       <form onSubmit={e => log(e, risk)}>
@@ -700,7 +728,8 @@ function PolicyDetails({
         {p.policyNumber ? (
           <p>{p.reference}</p>
         ) : (
-          data.canPlace && (
+          data.canPlace &&
+          !locked && (
             <form className="br-evidence" onSubmit={e => submit({ ...base, action: 'number', policyNumber: fields(e)('number') })}>
               <Field name="number" label={t('Insurer policy number', 'Numéro de police de l’assureur')} />
               <button className="btn btn-secondary">{t('Link number', 'Associer le numéro')}</button>
@@ -758,26 +787,21 @@ function PolicyDetails({
             )}
           </div>
         ))}
-        {data.canIssue && customer ? (
-          latest ? (
-            <details key={latest.number}>
-              <summary>{t('Replace debit note', 'Remplacer la note de débit')}</summary>
-              <form className="br-evidence" onSubmit={e => submit({ ...base, action: 'replace', replaces: latest.number, reason: fields(e)('reason') })}>
-                <Field name="reason" label={t('Reason for replacement', 'Motif du remplacement')} />
-                <button className="btn btn-secondary">
-                  {t('Replace', 'Remplacer')} {latest.number}
-                </button>
-              </form>
-            </details>
-          ) : (
+        {!latest &&
+          (data.canIssue && customer ? (
             <button className="btn btn-primary" onClick={() => submit({ ...base, action: 'issue' })}>
               {t('Issue debit note', 'Émettre la note de débit')}
             </button>
-          )
-        ) : (
-          !latest && (
+          ) : (
             <p>{t('Issue unavailable. Check access, setup and customer.', 'Émission indisponible. Vérifiez les accès, la configuration et le client.')}</p>
-          )
+          ))}
+        {latest && !locked && data.corrections?.canCorrect && (
+          <p className="muted">
+            {t(
+              'Use Returns and corrections to request a replacement or cancellation.',
+              'Ouvrez Retours et corrections pour demander un remplacement ou une annulation.',
+            )}
+          </p>
         )}
       </section>
       {latest && <Collections data={data} policy={p} collect={collect} />}
@@ -810,7 +834,7 @@ function PolicyDetails({
             </p>
             {delivery(false)}
           </>
-        ) : data.canDocument ? (
+        ) : data.canDocument && !locked ? (
           <form
             onSubmit={e => {
               const v = fields(e);

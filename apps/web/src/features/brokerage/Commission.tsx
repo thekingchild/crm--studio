@@ -298,6 +298,7 @@ export function PolicyEarnings(props: Props & { p: InsurancePolicy; state: Polic
   const current = reg.rules.find(r => r.version === reg.current);
   const base = { policyId: p.id, policyRevision: p.revision, revision: s.revision };
   const messages = {
+    correction: t('See the correction and return history.', 'Consultez les retours et corrections.'),
     rule: t('An approved rule is required. Open Commission review.', 'Une règle approuvée est requise. Ouvrez le contrôle des commissions.'),
     risk: t('Record the risk disclosure first.', 'Consignez d’abord la transmission du risque.'),
     receipt: t('Verify a premium receipt first.', 'Vérifiez d’abord un encaissement.'),
@@ -396,13 +397,15 @@ export function PolicyEarnings(props: Props & { p: InsurancePolicy; state: Polic
             </>
           )
         )}
-        <details open={s.held}>
-          <summary>{s.held ? t('Resolve dispute', 'Résoudre le litige') : t('Dispute commission', 'Contester la commission')}</summary>
-          <form className="br-evidence" onSubmit={e => void send({ ...base, action: s.held ? 'release' : 'hold', reason: fields(e)('reason') })}>
-            <Field name="reason" label={t('Reason and evidence', 'Motif et justificatif')} />
-            <button className="btn btn-secondary">{s.held ? t('Release hold', 'Lever le blocage') : t('Place on hold', 'Bloquer')}</button>
-          </form>
-        </details>
+        {s.issue !== 'correction' && (
+          <details open={s.held}>
+            <summary>{s.held ? t('Resolve dispute', 'Résoudre le litige') : t('Dispute commission', 'Contester la commission')}</summary>
+            <form className="br-evidence" onSubmit={e => void send({ ...base, action: s.held ? 'release' : 'hold', reason: fields(e)('reason') })}>
+              <Field name="reason" label={t('Reason and evidence', 'Motif et justificatif')} />
+              <button className="btn btn-secondary">{s.held ? t('Release hold', 'Lever le blocage') : t('Place on hold', 'Bloquer')}</button>
+            </form>
+          </details>
+        )}
       </fieldset>
       {s.history.map((h, i) => (
         <p className="br-change" key={i}>
@@ -412,6 +415,7 @@ export function PolicyEarnings(props: Props & { p: InsurancePolicy; state: Polic
       {s.entries.map(e => (
         <details key={e.eventId}>
           <summary>
+            {e.reversed && t('Reversed · ', 'Contrepassée · ')}
             {date(e.date)} · {money(e.amounts.feeMinor, 'NGN')} · {t('Rule', 'Règle')} v{e.amounts.ruleVersion}
           </summary>
           <Amounts amounts={e.amounts} />

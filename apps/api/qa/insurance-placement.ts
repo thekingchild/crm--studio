@@ -10,7 +10,7 @@ import { MemoryAccountingStore } from '../src/services/accounting-store.js';
 import { DrizzleBrokerageStore, MemoryBrokerageStore } from '../src/services/brokerage-store.js';
 import { MemoryPaymentRepository } from '../src/services/payment-repo.js';
 
-export async function placementFixture(dir: string, db?: DbClient, collections: boolean | 'commission' | 'transfers' = false) {
+export async function placementFixture(dir: string, db?: DbClient, collections: boolean | 'commission' | 'transfers' | 'corrections' | 'policies' = false) {
   const config = () => loadEnv({ NODE_ENV: 'test', STORAGE_LOCAL_DIR: dir, ENCRYPTION_KEY: randomUUID(), GOTENBERG_URL: process.env.INS01_GOTENBERG });
   const env = config(),
     auth = new MemoryAuthStore(),
@@ -61,14 +61,28 @@ export async function placementFixture(dir: string, db?: DbClient, collections: 
   const cmd = (action: string, revision: number) => ({ requestId: randomUUID(), action, revision });
   const submit = (body: object, status = 200) => send<{ id: string; revision: number; number: string }>(path, body, status);
   await call(path, undefined, 403);
-  const { customer } = await send<{ customer: { id: string } }>('customers', { companyName: 'Design Studio', currency: 'NGN' }, 201);
+  const roleId = (await send<{ roles: { id: string; key: string }[] }>('roles')).roles.find(r => r.key === 'admin')!.id;
+  let approver = '',
+    approverId = '';
+  if (collections === 'policies') {
+    const email = 'notes@ins04.test';
+    const { member, temporaryPassword } = await send<{ member: { id: string }; temporaryPassword: string }>(
+      'members/invite',
+      { name: 'Note reviewer', roleId, email },
+      201,
+    );
+    approverId = member.id;
+    approver = (await call('auth/login', { email, password: temporaryPassword }, 200, '')).headers.get('set-cookie')!.split(';')[0]!;
+  }
+  const { customer } = (await (await call('customers', { companyName: 'Design Studio', currency: 'NGN' }, 201, approver || cookie)).json()) as {
+    customer: { id: string };
+  };
   const customerId = customer.id;
   const { contact } = await send<{ contact: { id: string } }>(
     'customers/' + customerId + '/contacts',
     { firstName: 'Reader', email: 'reader@ins04.test' },
     201,
   );
-  const roleId = (await send<{ roles: { id: string; key: string }[] }>('roles')).roles.find(r => r.key === 'admin')!.id;
   const email = 'reviewer@ins04.test';
   const { member, temporaryPassword } = await send<{ member: { id: string }; temporaryPassword: string }>(
     'members/invite',
@@ -139,14 +153,21 @@ export async function placementFixture(dir: string, db?: DbClient, collections: 
         ...(collections ? ['verify', 'notify'] : []),
         ...(collections === 'commission' || collections === 'transfers' ? ['recognise', 'reviewRules'] : []),
         ...(collections === 'transfers' ? ['approve', 'settle'] : []),
+        ...(collections === 'corrections' ? ['correct', 'recognise', 'approve', 'settle', 'reviewRules'] : collections === 'policies' ? ['correct'] : []),
       ],
     },
     {
       userId: member.id,
       roleId,
-      permissions: ['read', 'approve', 'documents', ...(collections === 'commission' || collections === 'transfers' ? ['reviewRules'] : [])],
+      permissions: [
+        'read',
+        'approve',
+        'documents',
+        ...(collections === 'commission' || collections === 'transfers' || collections === 'corrections' ? ['reviewRules'] : []),
+      ],
     },
   ];
+  if (approverId) grants.push({ userId: approverId, roleId, permissions: ['read', 'approve'] });
   await send(setup, { ...cmd('save', 1), draft, grants });
   const numbers = { commissionReceivable: '1310', commissionIncome: '4300', vatPayable: '2150', withholdingRecoverable: '1520' };
   const { token } = await send<BookPreview>('brokerage/books/preview', numbers);
@@ -185,6 +206,7 @@ export async function placementFixture(dir: string, db?: DbClient, collections: 
     customerId,
     contact,
     reviewer,
+    approver,
     insurer,
     agreement,
     terms,

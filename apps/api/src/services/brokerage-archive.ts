@@ -1,3 +1,6 @@
+import { correctionPlanSchema, correctionKinds, type CorrectionKind } from '@crm-studio/shared';
+import { cancellation, correctionLines, reversal } from './brokerage-correction-lines.js';
+import { readCorrection, canAdvanceCase, caseState, lastSource, reversalSource } from './brokerage-correction-data.js';
 import { isDeepStrictEqual } from 'node:util';
 import { readTransfer, allocationEvidence, canAdvanceTransfer } from './brokerage-transfer-data.js';
 import { readCommission } from './brokerage-commission-data.js';
@@ -9,7 +12,7 @@ import type { AccountingSettings, AccountRecord, JournalRecord } from './account
 import type { BookRecords, ClientEvent, Delivery, PolicyRecord } from './brokerage-store.js';
 import type { Book } from './brokerage-bank.js';
 import { readCollection } from './brokerage-collection-data.js';
-import { bankEvidence, clientLines, policyBalances, commissionLines } from './brokerage-posting.js';
+import { effectiveEvents, bankEvidence, clientLines, policyBalances, commissionLines } from './brokerage-posting.js';
 import { bankAccount } from './payment-mapping.js';
 
 type Tables = Record<string, Record<string, unknown>[]>;
@@ -66,7 +69,11 @@ export function restoreBooks(tables: Tables) {
       const held = e.originId && holds.get(e.originId);
       if (!held || held.amountMinor !== e.amountMinor || held.postingDate > e.postingDate) fail();
       holds.delete(e.originId!);
+    } else if (e.kind === 'reversal') {
+      if (!e.originId || lastSource(policy)?.id !== e.originId) fail();
     } else if (e.originId) fail();
+    const corrected = correctionKinds.includes(e.kind as CorrectionKind);
+    if (corrected !== !!e.adjustment) fail();
     if (
       (e.settlement && e.kind !== 'remittance' && e.kind !== 'transfer') ||
       (!e.settlement && (e.kind === 'remittance' || e.kind === 'transfer') && policy.some(p => p.allocatedMinor != null)) ||
@@ -79,7 +86,10 @@ export function restoreBooks(tables: Tables) {
       ) ||
       (e.kind === 'unmatched'
         ? e.policyId !== null || e.insurerId !== null || e.customerId !== null
-        : !e.policyId || !e.insurerId || !e.customerId || (e.kind !== 'allocation' && !brokerageKinds.includes(e.kind))) ||
+        : !e.policyId ||
+          !e.insurerId ||
+          !e.customerId ||
+          (!corrected && e.kind !== 'allocation' && !brokerageKinds.includes(e.kind as (typeof brokerageKinds)[number]))) ||
       e.revision !== policy.length + 1 ||
       (policy[0] && (policy[0].insurerId !== e.insurerId || policy[0].customerId !== e.customerId)) ||
       !Number.isSafeInteger(e.amountMinor) ||
@@ -88,7 +98,27 @@ export function restoreBooks(tables: Tables) {
       fail();
     requests.add(e.requestId);
     evidence.add(e.evidenceHash);
-    const expected = clientLines(e.kind, e.amountMinor, e.allocatedMinor, e.settlement?.disputedMinor);
+    let adjustment;
+    if (e.adjustment) {
+      const plan = correctionPlanSchema.parse(tables.brokerage_corrections?.find(r => r.caseId === e.adjustment!.caseId && r.revision === 1)?.plan);
+      if (
+        e.document ||
+        e.allocatedMinor != null ||
+        e.commission ||
+        e.adjustment.earnedMinor !== (e.kind === 'return' ? plan.credits.reduce((n, c) => n + c.feeMinor, 0) : 0) ||
+        e.adjustment.officeMinor !== (e.kind === 'return' ? plan.officeMinor : 0)
+      )
+        fail();
+      adjustment = correctionLines(
+        book,
+        e.kind as CorrectionKind,
+        plan,
+        e.amountMinor,
+        policy.find(p => p.id === e.originId),
+      );
+    }
+    const expected =
+      adjustment?.lines ?? clientLines(e.kind as Parameters<typeof clientLines>[0], e.amountMinor, e.allocatedMinor, e.settlement?.disputedMinor);
     if (
       e.lines.length !== expected.length ||
       expected.some((l, i) => l.account !== e.lines[i]?.account || l.debitMinor !== e.lines[i]?.debitMinor || l.creditMinor !== e.lines[i]?.creditMinor)
@@ -102,21 +132,24 @@ export function restoreBooks(tables: Tables) {
         amounts.deductionMinor !== e.amountMinor ||
         amounts.eligibleMinor !== previous.received ||
         e.amountMinor > previous.insurerPayable ||
-        policy.some(p => p.commission && p.commission.eligibleMinor >= amounts.eligibleMinor)
+        effectiveEvents(policy).some(p => p.commission && p.commission.eligibleMinor >= amounts.eligibleMinor)
       )
         fail();
     }
     policy.push(e);
     policies.set(group, policy);
-    if (e.kind === 'commission' || e.kind === 'transfer') {
+    if (adjustment) policyBalances(policy);
+    if (e.kind === 'commission' || e.kind === 'transfer' || adjustment?.office.length) {
       const journal = e.journalId && journals.get(e.journalId);
       const { commissionReceivable, commissionIncome } = book.controls;
-      const office = e.commission
-        ? commissionLines(book.controls, e.commission)
-        : [
-            { accountId: e.kind === 'commission' ? commissionReceivable : book.officeAccountId, debitMinor: e.amountMinor, creditMinor: 0 },
-            { accountId: e.kind === 'commission' ? commissionIncome : commissionReceivable, debitMinor: 0, creditMinor: e.amountMinor },
-          ];
+      const office = adjustment
+        ? adjustment.office
+        : e.commission
+          ? commissionLines(book.controls, e.commission)
+          : [
+              { accountId: e.kind === 'commission' ? commissionReceivable : book.officeAccountId, debitMinor: e.amountMinor, creditMinor: 0 },
+              { accountId: e.kind === 'commission' ? commissionIncome : commissionReceivable, debitMinor: 0, creditMinor: e.amountMinor },
+            ];
       if (
         !journal ||
         journal.status !== 'posted' ||
@@ -163,7 +196,20 @@ const recordRow = z.strictObject({
   requestId: z.uuid(),
   actorId: z.uuid(),
   digest: z.string().regex(/^[a-f0-9]{64}$/),
-  action: z.enum(['insurer', 'beneficiary', 'recipients', 'agreement', 'place', 'number', 'issue', 'replace', 'riskDelivery', 'fileCover', 'coverDelivery']),
+  action: z.enum([
+    'insurer',
+    'beneficiary',
+    'recipients',
+    'agreement',
+    'place',
+    'edit',
+    'number',
+    'issue',
+    'replace',
+    'riskDelivery',
+    'fileCover',
+    'coverDelivery',
+  ]),
   sequence: z.int().positive().nullable(),
   number: z
     .string()
@@ -406,7 +452,9 @@ export function restoreCommissions(tables: Tables, source: string, records: Poli
         !!data.withholding !== !!e.commission.withholdingMinor
       )
         return fail();
-      const history = entries.get(id) ?? [];
+      const history = (entries.get(id) ?? []).filter(
+        item => !(tables.brokerage_events ?? []).some(r => r.kind === 'reversal' && r.originId === item.eventId && Number(r.revision) < e.revision),
+      );
       const computed = commissionShare(saved.policy, e.commission.eligibleMinor, version, history, e.postingDate);
       if (!isDeepStrictEqual(computed, e.commission)) fail();
       history.push({ date: e.postingDate, amounts: computed, placement: data.placement, entitlement: data.entitlement, eventId: e.id, journalId: e.journalId });
@@ -530,5 +578,151 @@ export function restoreTransfers(tables: Tables, source: string, records: Policy
     }
   }
   if (events.size) fail();
+  return rows;
+}
+
+const correctionRow = recordRow.omit({ entityId: true, customerId: true, kind: true, sequence: true, number: true, action: true }).extend({
+  caseId: z.uuid(),
+  policyId: z.uuid(),
+  eventIds: z.array(z.uuid()).max(2),
+  plan: correctionPlanSchema.nullable(),
+  action: z.enum([
+    'cancel',
+    'replace',
+    'reverse',
+    'approve',
+    'reject',
+    'recover',
+    'requestRefund',
+    'approveRefund',
+    'rejectRefund',
+    'uncertain',
+    'noDebit',
+    'refund',
+  ]),
+});
+export function restoreCorrections(tables: Tables, source: string, records: PolicyRecord[], raw: Tables[string], key: string) {
+  const rows = raw.map(r => correctionRow.parse(r));
+  const all = (tables.brokerage_events ?? []) as ClientEvent[];
+  const unlinked = new Map(all.filter(e => e.adjustment).map(e => [e.id, e]));
+  const requests = new Set<string>();
+  const active = new Set(tables.brokerage_revisions?.filter(r => r.status === 'active' || r.status === 'winding_down').map(r => r.revision));
+  const histories = new Map<string, typeof rows>();
+  const cancelled = new Set<string>();
+  for (const row of [...rows].sort((a, b) => a.revision - b.revision)) {
+    const { caseId, policyId, action, requestId, actorId } = row;
+    const group = histories.get(caseId) ?? [],
+      first = group[0],
+      last = group.at(-1);
+    if (row.workspaceId !== source || !active.has(row.setupRevision) || requests.has(requestId) || row.revision !== group.length + 1 || !!row.plan !== !first)
+      fail();
+    requests.add(requestId);
+    const data = row.snapshotEnc ? readCorrection(row, key) : undefined;
+    const plan = (first ?? row).plan!;
+    const previous = all.filter(e => e.policyId === policyId && e.revision <= plan.eventRevision);
+    const expected: string[] = [];
+    if (!first || !last) {
+      const saved = records.find(r => r.entityId === policyId && r.revision === plan.policyRevision);
+      if (
+        !saved ||
+        saved.kind !== 'policy' ||
+        previous.length !== plan.eventRevision ||
+        action !== plan.kind ||
+        previous.some(e => e.postingDate > plan.postingDate)
+      )
+        return fail();
+      if (
+        data &&
+        (!('policyId' in data) ||
+          data.postingDate !== plan.postingDate ||
+          data.eventRevision !== plan.eventRevision ||
+          data.policyRevision !== plan.policyRevision ||
+          (data.action === 'replace' && data.replaces !== plan.note) ||
+          (data.action === 'reverse' && data.sourceId !== plan.sourceId))
+      )
+        fail();
+      if (saved.snapshotEnc) {
+        const p = readRecord(saved, key);
+        if (p.kind !== 'policy' || p.policy.notes.at(-1)?.number !== plan.note || (plan.kind === 'replace' && p.policy.premiumMinor !== plan.originalMinor))
+          fail();
+      }
+      if (plan.kind !== 'reverse' && plan.sourceId) fail();
+      if (plan.kind !== 'cancel' && (plan.officeMinor || plan.insurerMinor || plan.officeRecoveryMinor || plan.insurerRecoveryMinor)) fail();
+      if (plan.kind === 'replace' && (plan.amountMinor || plan.remainingMinor !== plan.originalMinor || plan.allocations.length || plan.credits.length)) fail();
+      if (plan.kind === 'cancel') {
+        const calc = cancellation(previous, plan.amountMinor);
+        if (!isDeepStrictEqual({ ...plan, ...calc }, plan) || (data?.action === 'cancel' && data.amountMinor !== plan.amountMinor)) fail();
+      }
+      if (plan.kind === 'reverse') {
+        const original = reversalSource(previous, all);
+        if (!original || !isDeepStrictEqual({ ...plan, ...reversal(original) }, plan)) fail();
+      }
+    } else {
+      const prior = all.filter(e => group.some(r => r.eventIds.includes(e.id)));
+      const state = caseState(group, prior);
+      if (
+        row.policyId !== first.policyId ||
+        last.createdAt > row.createdAt ||
+        !canAdvanceCase(state.status, action) ||
+        ((action === 'approve' || action === 'reject' || action === 'approveRefund' || action === 'rejectRefund') && actorId === last.actorId)
+      )
+        fail();
+      if (action === 'approve') {
+        if (first.setupRevision !== row.setupRevision) fail();
+        if (
+          plan.kind === 'replace' &&
+          !records.some(r => r.action === 'replace' && r.requestId === requestId && r.entityId === policyId && r.revision === plan.policyRevision + 1)
+        )
+          fail();
+        if (plan.kind === 'reverse') expected.push('reversal');
+        if (plan.kind === 'cancel') {
+          if (cancelled.has(policyId)) fail();
+          cancelled.add(policyId);
+          if (plan.amountMinor && !plan.insurerRecoveryMinor && !plan.officeRecoveryMinor) expected.push('return');
+        }
+      }
+      if (action === 'recover') {
+        const recovery = unlinked.get(row.eventIds[0]!);
+        if (!recovery) return fail();
+        const office = recovery.kind === 'officeRecovery';
+        if (
+          recovery.amountMinor > (office ? state.officeOutstandingMinor : state.insurerOutstandingMinor) ||
+          (data?.action === 'recover' && office !== (data.from === 'office'))
+        )
+          fail();
+        expected.push(office ? 'officeRecovery' : 'insurerRecovery');
+        if (state.officeOutstandingMinor + state.insurerOutstandingMinor === recovery.amountMinor) expected.push('return');
+      }
+      if (action === 'refund') expected.push('refund');
+    }
+    if (expected.length !== row.eventIds.length) fail();
+    for (const [i, id] of row.eventIds.entries()) {
+      const e = unlinked.get(id);
+      if (
+        !e ||
+        e.kind !== expected[i] ||
+        e.adjustment?.caseId !== caseId ||
+        e.policyId !== policyId ||
+        e.actorId !== actorId ||
+        e.workspaceId !== source ||
+        e.digest !== row.digest ||
+        e.setupRevision !== row.setupRevision ||
+        (i === 0 && e.requestId !== requestId) ||
+        (action === 'approve' && (e.postingDate !== plan.postingDate || e.revision !== plan.eventRevision + 1)) ||
+        e.postingDate < plan.postingDate ||
+        (e.kind === 'reversal' && e.originId !== plan.sourceId) ||
+        (e.kind === 'refund' && e.amountMinor !== plan.amountMinor) ||
+        (i === 0 &&
+          data &&
+          'bank' in data &&
+          (e.postingDate !== data.bank.valueDate || e.amountMinor !== data.bank.amountMinor || e.evidenceHash !== bankEvidence(source, data.bank.reference)))
+      )
+        return fail();
+      unlinked.delete(id);
+    }
+    group.push(row);
+    histories.set(caseId, group);
+  }
+  if (unlinked.size) fail();
   return rows;
 }

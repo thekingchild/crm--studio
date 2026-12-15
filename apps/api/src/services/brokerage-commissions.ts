@@ -73,10 +73,17 @@ function calculate(tx: BookTransaction, ctx: Context, actorId: string, input: Co
   )
     conflict('Check earlier entries on this placement.');
   const balance = policyBalances(events);
-  if (balance.received > p.premiumMinor || state.entries.some(e => e.amounts.eligibleMinor >= balance.received)) conflict('No new eligible premium.');
+  if (balance.received > p.premiumMinor || state.entries.some(e => !e.reversed && e.amounts.eligibleMinor >= balance.received))
+    conflict('No new eligible premium.');
   let amounts;
   try {
-    amounts = commissionShare(p, balance.received, version, state.entries, postingDate);
+    amounts = commissionShare(
+      p,
+      balance.received,
+      version,
+      state.entries.filter(e => !e.reversed),
+      postingDate,
+    );
   } catch (error) {
     if (error instanceof ZodError || error instanceof PlanningRangeError) conflict('The calculated deduction is outside the eligible amount range.');
     throw error;
@@ -84,7 +91,7 @@ function calculate(tx: BookTransaction, ctx: Context, actorId: string, input: Co
   if (amounts.deductionMinor > balance.insurerPayable - reservations(tx.transfers, p.id, new Date()).insurer)
     conflict('Insufficient eligible insurer balance.');
   if (!!amounts.withholdingMinor !== !!input.withholding) conflict('Check the payer and certificate against the withholding amount.');
-  const evidenceHash = sha256Hex(JSON.stringify(['commission', p.id, balance.received]));
+  const evidenceHash = sha256Hex(JSON.stringify(['commission', p.id, balance.received, events.length]));
   if (tx.events.some(e => e.evidenceHash === evidenceHash)) conflict();
   const payableMinor = balance.insurerPayable - amounts.deductionMinor;
   const token = createHmac('sha256', key)
@@ -128,9 +135,11 @@ export class CommissionService {
       if (
         setupRevision !== ctx.scope.revision ||
         tx.prior ||
-        [...tx.events, ...tx.records, ...tx.collections, ...tx.transfers].some(r => r.requestId === requestId)
+        [...tx.events, ...tx.records, ...tx.collections, ...tx.transfers, ...tx.corrections].some(r => r.requestId === requestId)
       )
         conflict();
+      if (policy && (ctx.register.pendingCorrections.includes(policy.id) || ctx.register.cancelled.includes(policy.id)))
+        conflict('Review the correction history.');
       if ('policyRevision' in input && policy) {
         if (input.policyRevision !== policy.revision || revision !== policyState(reg, policy).revision) conflict();
       } else if (revision !== reg.revision) conflict();
@@ -180,6 +189,7 @@ export class CommissionService {
           revision: events.length + 1,
           kind: 'commission',
           amountMinor,
+          adjustment: null,
           settlement: null,
           commission: amounts,
           lines: clientLines('commission', amountMinor),

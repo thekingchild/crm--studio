@@ -13,7 +13,7 @@ pnpm --filter @crm-studio/api exec vitest run src/insurance-examples.test.ts src
 bash apps/api/qa/insurance-baseline.sh
 ```
 
-The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair, an INS03 posting and restore pair, an INS04 policy and restore pair, an INS05 collection and restore pair, an INS06 commission and restore pair and an INS07 transfer and restore pair in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
+The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair, an INS03 posting and restore pair, an INS04 policy and restore pair, an INS05 collection and restore pair, an INS06 commission and restore pair, an INS07 transfer and restore pair and an INS08 correction and restore pair in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
 
 ### INS01.1 · Synthetic development preview
 
@@ -126,6 +126,18 @@ Started from `39047b6` on 15 December 2026. The [transfer tests](../../apps/api/
 4. **Staff screens.** Chrome at 1350×870 prefilled ₦950,000 and previewed ₦400,000 with masked bank details, tax effects and ₦550,000 remaining. The requester submitted by keyboard, another user approved, and staff recorded an uncertain outcome followed by confirmation. The history showed RA-0001. At 360×800 in French dark mode the office preview fit without horizontal scrolling. Confirmation using both bank entries left zero available to transfer and ₦550,000 due to the insurer.
 
 See [rehearsal and rollback](../OPERATIONS.md#insurer-and-office-transfer-rehearsal). The 24-hour expiry is a rehearsal assumption. One-sided clearance stays under investigation pending reviewed treatment of funds in transit. No live payment, automatic delivery or bank integration was used.
+
+## INS08 · Corrections and returned premiums
+
+Started from `c6dba2e` on 15 December 2026. The [correction tests](../../apps/api/src/insurance-corrections.test.ts) and [policy tests](../../apps/api/src/insurance-policies.test.ts) exercise both stores. The [runner](../../apps/api/qa/insurance-baseline.sh) passed 39 checks with PostgreSQL 16 and Gotenberg 8. Migration `0061_numerous_marvel_apes` adds the case history and links adjustments to their original events.
+
+1. **Original records.** Staff edited a draft and issued the amended placement. A direct replacement failed. A second staff member approved a linked replacement. A cancellation before collection produced no financial posting. A June lock rejected a reversal on the receipt date. Approval in the open period appended a compensating entry and left the dated receipt in place. An active reconciliation match, an outstanding transfer and a later dependent posting each blocked reversal.
+2. **Before settlement.** A pending cancellation blocked a payment preview. Rejection preserved the decision and released the policy. On a new request the reviewer approved ₦400,000 of a ₦1,000,000 receipt. The register kept ₦600,000 allocated to the insurer. The requester could approve neither the cancellation nor the refund. A reviewer outside the assignment could not act on the case.
+3. **After settlement.** A full cancellation required ₦950,000 from the insurer and ₦50,000 from the office. Both recoveries allowed instalments. One missing kobo blocked the refund. A forced PostgreSQL failure rolled back the last recovery. Retrying it created the return payable and reversed commission using the saved rule, including ₦3,488.37 of VAT. A separate approval bound the refund to the verified mandate. An uncertain outcome kept the reservation. An identical retry returned the earlier result. An extra kobo and a duplicate bank reference failed. Both books cleared for this example.
+4. **Recovery.** The stripped archive omitted private evidence. Removing a refund approval failed validation. Changing a reversal allocation also failed validation. After a rule change, a 40% return proposal still used the original rule for ₦1,500 of separate VAT and ₦1,000 of withholding. A passphrase restore under a new key preserved the original certificate, dated tax entries and completed refund. Staff could resolve an outstanding case after restore.
+5. **Staff screens.** In Chrome at 1350×870 the requester edited a draft, verified a receipt and submitted a partial cancellation by keyboard. A second account approved the cancellation and then the masked refund instructions. At 360×800 in French dark mode, the bank outcome form fit without horizontal scrolling. Recording the debit displayed the original amount, return, remainder and bank reference.
+
+See [rehearsal and rollback](../OPERATIONS.md#correction-and-return-premium-rehearsal). The rehearsal allows one approved cancellation per policy. It applies a partial return to the earliest allocated receipts first and prorates saved commission and tax amounts in integer kobo. Unapplied money remains restricted. A grouped payment cannot be reversed one policy at a time. Allocations from unidentified deposits also require separate review. These assumptions need [approval before live use](#rules-to-confirm-before-live-use). No bank or client was contacted.
 
 ## Money and posting examples
 

@@ -12,6 +12,8 @@ import {
   brokerageCollections,
   brokerageCommissions,
   brokerageTransfers,
+  brokerageCorrections,
+  bankStatements,
   offlinePaymentMethods,
   desc,
   eq,
@@ -35,6 +37,7 @@ export type Staff = BrokerageMember & { roleKey: string };
 export type Directory = { brandColor: string; members: Staff[]; currency: string; timezone: string; accounts: { id: string; name: string }[] };
 export type ClientEvent = typeof brokerageEvents.$inferSelect;
 export type Delivery = typeof brokerageDeliveries.$inferSelect;
+export type CorrectionRecord = typeof brokerageCorrections.$inferSelect;
 export type TransferRecord = typeof brokerageTransfers.$inferSelect;
 export type CommissionRecord = typeof brokerageCommissions.$inferSelect;
 export type CollectionRecord = typeof brokerageCollections.$inferSelect;
@@ -46,6 +49,7 @@ export type PolicyDirectory = {
 export interface BookRecords {
   records?: PolicyRecord[];
   collections?: CollectionRecord[];
+  corrections?: CorrectionRecord[];
   transfers?: TransferRecord[];
   commissions?: CommissionRecord[];
   book?: Book;
@@ -64,6 +68,9 @@ export interface BookTransaction {
   records: PolicyRecord[];
   collections: CollectionRecord[];
   appendCollection?: CollectionRecord;
+  corrections: CorrectionRecord[];
+  appendCorrection?: CorrectionRecord;
+  matched: Set<string>;
   transfers: TransferRecord[];
   appendTransfer?: TransferRecord;
   posts?: { event: ClientEvent; delivery?: Delivery }[];
@@ -76,8 +83,17 @@ export interface BookTransaction {
   post?: { event: ClientEvent; delivery?: Delivery };
 }
 type Lookup =
-  | { register?: boolean; requestId?: string; policyId?: never; evidenceHash?: never; document?: never }
+  | { correction?: boolean; register?: boolean; requestId?: string; policyId?: never; evidenceHash?: never; document?: never }
   | { register?: never; requestId: string; policyId: string; evidenceHash: string; document?: { id: string; version: number } };
+function matchedIds(records: Iterable<{ history: typeof bankStatements.$inferSelect.history }>) {
+  const ids = new Map<string, string>();
+  for (const record of records)
+    for (const { id, action } of record.history) {
+      if (action.kind === 'match') ids.set(id, action.ledgerId.split(':')[0]!);
+      if (action.kind === 'undo') ids.delete(action.matchId);
+    }
+  return new Set(ids.values());
+}
 type Change<T> = (tx: BookTransaction) => T;
 export interface BrokerageStore {
   read(ws: string, limit: number): Promise<Revision[]>;
@@ -180,6 +196,20 @@ export class DrizzleBrokerageStore implements BrokerageStore {
             .from(d)
             .where(and(eq(d.workspaceId, ws), eq(d.documentId, document.id), eq(d.version, document.version)))
         )[0];
+      const x = brokerageCorrections;
+      const corrections =
+        lookup.register || requestId
+          ? await tx
+              .select()
+              .from(x)
+              .where(and(eq(x.workspaceId, ws), lookup.register ? undefined : eq(x.requestId, requestId!)))
+              .orderBy(desc(x.revision))
+          : [];
+      const matched = matchedIds(
+        'correction' in lookup && lookup.correction
+          ? await tx.select({ history: bankStatements.history }).from(bankStatements).where(eq(bankStatements.workspaceId, ws))
+          : [],
+      );
       const t = brokerageTransfers;
       const transfers =
         lookup.register || requestId
@@ -258,6 +288,8 @@ export class DrizzleBrokerageStore implements BrokerageStore {
             duplicateDocument,
             records,
             collections,
+            corrections,
+            matched,
             transfers,
             commissions,
             clients,
@@ -276,6 +308,7 @@ export class DrizzleBrokerageStore implements BrokerageStore {
         await tx.insert(e).values(post.event);
         if (post.delivery) await tx.insert(d).values(post.delivery);
       }
+      if (change.appendCorrection) await tx.insert(x).values(change.appendCorrection);
       if (change.appendTransfer) await tx.insert(t).values(change.appendTransfer);
       if (change.appendCommission) await tx.insert(m).values(change.appendCommission);
       if (change.appendCollection) await tx.insert(c).values(change.appendCollection);
@@ -329,6 +362,8 @@ export class MemoryBrokerageStore implements BrokerageStore {
             ledger,
             records: current.records ?? [],
             collections: current.collections ?? [],
+            corrections: current.corrections ?? [],
+            matched: matchedIds(ledger.statements.values()),
             transfers: current.transfers ?? [],
             commissions: current.commissions ?? [],
             clients: lookup.register ? crm?.policyDirectory(ws) : undefined,
@@ -348,8 +383,17 @@ export class MemoryBrokerageStore implements BrokerageStore {
           const result = decide(change);
           // Replace immutable records in the staged ledger only after every check succeeds.
           const posts = change.posts ?? (change.post ? [change.post] : []);
-          if (change.append || posts.length || change.appendTransfer || change.appendRecord || change.appendCollection || change.appendCommission)
+          if (
+            change.append ||
+            posts.length ||
+            change.appendCorrection ||
+            change.appendTransfer ||
+            change.appendRecord ||
+            change.appendCollection ||
+            change.appendCommission
+          )
             ledger.brokerage = {
+              corrections: change.appendCorrection ? [change.appendCorrection, ...change.corrections] : current.corrections,
               transfers: change.appendTransfer ? [change.appendTransfer, ...change.transfers] : current.transfers,
               commissions: change.appendCommission ? [change.appendCommission, ...change.commissions] : current.commissions,
               collections: change.appendCollection ? [change.appendCollection, ...change.collections] : current.collections,

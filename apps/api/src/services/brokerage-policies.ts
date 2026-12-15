@@ -16,6 +16,7 @@ import {
 } from '@crm-studio/shared';
 import { decryptSecret, encryptSecret, sha256Hex } from '../lib/crypto.js';
 import { brokerageAccess, BrokerageError, currentGrants, readSnapshot } from './brokerage.js';
+import { restrictions, correctionRegister } from './brokerage-correction-data.js';
 import { balanceFor, transferRegister } from './brokerage-transfer-data.js';
 import { commissionRegister } from './brokerage-commission-data.js';
 import { collectionViews } from './brokerage-collection-data.js';
@@ -110,11 +111,14 @@ export function policyContext(tx: BookTransaction, actorId: string, key: string)
     const { amounts, balance } = balanceFor(tx, p, new Date());
     if (amounts.received && !amounts.insurerPayable && (!balance.held || !amounts.dueToOffice)) settled.add(p.id);
   }
+  const reversed = new Set(tx.events.filter(e => e.kind === 'reversal').map(e => e.originId));
+  const voided = new Set(tx.collections.filter(r => r.eventId && reversed.has(r.eventId)).map(r => r.collectionId));
   const register: PolicyRegister = {
+    ...restrictions(tx, policies),
     setupRevision: scope.revision,
     canVerify,
     canNotify,
-    collections: read ? collectionViews(tx.collections, policies, key, canVerify, canNotify, settled) : [],
+    collections: read ? collectionViews(tx.collections, policies, key, canVerify, canNotify, settled, voided) : [],
     canPlace,
     canManage,
     canPreview,
@@ -142,6 +146,43 @@ export function policyContext(tx: BookTransaction, actorId: string, key: string)
   }
   return { register, scope, snapshot, eligible, rows, insurers, policies, placement, brand, beneficiaries };
 }
+// Reviewed replacements retain the original policy terms and number history.
+export function replaceNote(
+  tx: BookTransaction,
+  ctx: ReturnType<typeof policyContext>,
+  old: InsurancePolicy,
+  row: Pick<PolicyRecord, 'workspaceId' | 'actorId' | 'requestId' | 'digest' | 'setupRevision' | 'createdAt'>,
+  reason: string,
+  key: string,
+) {
+  const { draft, instructions } = ctx.snapshot;
+  if (!instructions || !ctx.register.canIssue || !ctx.eligible.some(c => c.id === old.customerId)) conflict();
+  const sequence = 1 + tx.records.reduce((max, r) => Math.max(max, r.sequence ?? 0), 0);
+  const number = draft.prefixes.debit + '-' + String(sequence).padStart(4, '0');
+  const revision = old.revision + 1;
+  const policy = {
+    ...old,
+    revision,
+    notes: [...old.notes, { number, version: old.notes.length + 1, issuedAt: row.createdAt.toISOString(), replaces: old.notes.at(-1)!.number, reason }],
+  };
+  const data = recordSchema.parse({ kind: 'policy', policy, debit: { template: 1, ...ctx.brand, bank: draft.clientBank.name, instructions } });
+  tx.appendRecord = {
+    workspaceId: row.workspaceId,
+    actorId: row.actorId,
+    requestId: row.requestId,
+    digest: row.digest,
+    setupRevision: row.setupRevision,
+    createdAt: row.createdAt,
+    entityId: old.id,
+    revision,
+    kind: 'policy',
+    action: 'replace',
+    customerId: old.customerId,
+    sequence,
+    number,
+    snapshotEnc: encryptSecret(JSON.stringify(data), key),
+  };
+}
 const result = (row: PolicyRecord) => ({ id: row.entityId, revision: row.revision, number: row.number, at: row.createdAt.toISOString() });
 
 export class PolicyService {
@@ -154,6 +195,7 @@ export class PolicyService {
     return this.store.transaction(ws, { register: true }, tx => {
       const ctx = policyContext(tx, actorId, this.key);
       const { register, scope, policies } = ctx;
+      register.corrections = correctionRegister(tx, ctx, actorId, this.key);
       register.transfers = transferRegister(tx, ctx, actorId, this.key);
       register.commission = commissionRegister(tx, scope, policies, this.key);
       return register;
@@ -168,7 +210,11 @@ export class PolicyService {
     return this.store.transaction(ws, { requestId, register: true }, tx => {
       const { register, scope, snapshot, eligible, rows, insurers, policies, placement, brand } = policyContext(tx, actorId, this.key);
       const insurerAction = action === 'beneficiary' || action === 'insurer' || action === 'recipients' || action === 'agreement';
-      const permitted = insurerAction ? register.canManage : action === 'place' || action === 'number' ? register.canPlace : register.canDocument;
+      const permitted = insurerAction
+        ? register.canManage
+        : action === 'place' || action === 'edit' || action === 'number'
+          ? register.canPlace
+          : register.canDocument;
       if (!permitted) deny();
       const old = 'policyId' in input ? (policies.get(input.policyId) ?? deny()) : undefined;
       if (action === 'place' && !eligible.some(c => c.id === input.placement.customerId)) deny();
@@ -179,6 +225,7 @@ export class PolicyService {
       }
       if (
         tx.prior ||
+        tx.corrections.some(r => r.requestId === requestId) ||
         tx.transfers.some(r => r.requestId === requestId) ||
         tx.commissions.some(r => r.requestId === requestId) ||
         tx.collections.some(r => r.requestId === requestId) ||
@@ -223,10 +270,23 @@ export class PolicyService {
         data = { kind: 'policy', policy: placement(input.placement) };
       } else {
         if (!old || old.revision !== revision) conflict();
+        if (register.pendingCorrections.includes(old.id) || register.cancelled.includes(old.id)) conflict('Check the correction history first.');
+        if (action === 'replace') conflict('Request an independent replacement review.');
         const policy = { ...old, revision: revision + 1 };
         data = { kind: 'policy', policy };
         if ('deliveredAt' in input && Date.parse(input.deliveredAt) > now.valueOf()) conflict('Record the actual delivery time.');
-        if (action === 'number') {
+        if (action === 'edit') {
+          if (
+            policy.notes.length ||
+            policy.riskDelivery ||
+            policy.cover ||
+            policy.policyNumber ||
+            input.placement.customerId !== policy.customerId ||
+            tx.events.some(e => e.policyId === old.id)
+          )
+            conflict('Only an unissued draft for the same customer can be edited.');
+          data = { kind: 'policy', policy: { ...placement(input.placement), id: old.id, reference: old.reference, revision: revision + 1 } };
+        } else if (action === 'number') {
           if (policy.policyNumber) conflict('The insurer policy number is already recorded.');
           for (const row of rows.values()) {
             if (row.kind !== 'policy') continue;
@@ -269,14 +329,13 @@ export class PolicyService {
             conflict('Complete and verify the brokerage setup and customer first.');
           checkBooks(tx, snapshot);
           const latest = policy.notes.at(-1);
-          if (action === 'issue' ? !!latest : latest?.number !== input.replaces) conflict('Check the latest debit note before issuing a replacement.');
+          if (latest) conflict('This debit note was already issued.');
           sequence = 1 + tx.records.reduce((max, row) => Math.max(max, row.sequence ?? 0), 0);
           number = snapshot.draft.prefixes.debit + '-' + String(sequence).padStart(4, '0');
           policy.notes.push({
             number,
             version: policy.notes.length + 1,
             issuedAt: now.toISOString(),
-            ...(action === 'replace' ? { replaces: input.replaces, reason: input.reason } : {}),
           });
           data.debit = { template: 1, ...brand, bank: snapshot.draft.clientBank.name, instructions: snapshot.instructions };
         }

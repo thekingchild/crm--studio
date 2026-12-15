@@ -87,7 +87,8 @@ function Payment({ row: r, reg, submit }: { row: TransferView; reg: TransferRegi
   return (
     <details className="br-receipt" open={r.canDecide || r.status === 'uncertain' || (reg.canSettle && r.status === 'approved')}>
       <summary>
-        {r.insurer} · {labels[r.kind]} · {money(r.amountMinor, 'NGN')} · <span className={r.status === 'uncertain' ? 'br-urgent' : ''}>{labels[r.status]}</span>
+        {r.insurer} · {labels[r.kind]} · {money(r.amountMinor, 'NGN')} ·{' '}
+        <span className={r.status === 'uncertain' ? 'br-urgent' : ''}>{r.reversed ? t('Reversed entry', 'Écriture contrepassée') : labels[r.status]}</span>
       </summary>
       <p>
         {t('Requested by', 'Demandé par')} {r.requester} · {when(r.requestedAt)}{' '}

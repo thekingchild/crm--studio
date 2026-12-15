@@ -16,7 +16,7 @@ import { BrokerageError, requireBrokerageAction } from './brokerage.js';
 import { fingerprint as bankFingerprint } from './brokerage-bank.js';
 import { checkBooks } from './brokerage-books.js';
 import { policyContext } from './brokerage-policies.js';
-import { bankEvidence, clientLines, policyBalances, postOfficeJournal } from './brokerage-posting.js';
+import { effectiveEvents, bankEvidence, clientLines, policyBalances, postOfficeJournal } from './brokerage-posting.js';
 import {
   allocationEvidence,
   readTransfer,
@@ -66,6 +66,7 @@ function calculate(tx: BookTransaction, ctx: TransferContext, input: TransferInp
   const beneficiary = office ? draft.firm + ' · ' + draft.officeBank.name + ' ••••' + draft.officeBank.last4 : insurerBank(ctx, insurerId)!;
   const allocations = input.allocations.map(({ policyId, amountMinor }) => {
     const p = ctx.policies.get(policyId) ?? deny();
+    if (ctx.register.pendingCorrections.includes(p.id)) conflict('Resolve the pending correction or refund first.');
     if (p.insurerId !== insurerId) conflict('Select policies for a single insurer.');
     const { balance, events, amounts, payable, commissionRevision } = balanceFor(tx, p, now, except);
     if (
@@ -80,7 +81,12 @@ function calculate(tx: BookTransaction, ctx: TransferContext, input: TransferInp
     const remainingMinor = (office ? amounts.dueToOffice : amounts.insurerPayable + (balance.held ? amounts.dueToOffice : 0)) - amountMinor;
     const totals = { feeMinor: 0, vatMinor: 0, separateVatMinor: 0, withholdingMinor: 0, deductionMinor: 0 };
     let previousMinor = 0;
-    for (const e of events) {
+    for (const e of effectiveEvents(events)) {
+      if (e.kind === 'return') {
+        const plan = tx.corrections.find(r => r.caseId === e.adjustment?.caseId && r.plan)?.plan ?? conflict();
+        for (const c of plan.credits) for (const key of Object.keys(totals) as (keyof typeof totals)[]) totals[key] -= c[key];
+      }
+      if (e.kind === (office ? 'officeRecovery' : 'insurerRecovery')) previousMinor -= e.amountMinor;
       if (e.kind === kind) previousMinor = planningSum(previousMinor, e.amountMinor);
       if (e.commission) for (const k of Object.keys(totals) as (keyof typeof totals)[]) totals[k] = planningSum(totals[k], e.commission[k]);
     }
@@ -90,7 +96,7 @@ function calculate(tx: BookTransaction, ctx: TransferContext, input: TransferInp
       reference: p.policyNumber ?? p.reference,
       policyRevision: p.revision,
       commissionRevision,
-      receivedMinor: amounts.received,
+      receivedMinor: amounts.received - events.filter(e => e.kind === 'return').reduce((n, e) => n + e.amountMinor, 0),
       previousMinor,
       remainingMinor,
       disputedMinor,
@@ -168,6 +174,7 @@ function confirm(tx: BookTransaction, ctx: TransferContext, row: TransferRecord,
       commission: null,
       originId: null,
       allocatedMinor: null,
+      adjustment: null,
       settlement: { transferId, disputedMinor },
       lines: clientLines(kind, amountMinor, null, disputedMinor),
       journalId: null,
@@ -224,7 +231,7 @@ export class TransferService {
         setupRevision !== ctx.scope.revision ||
         revision !== (latest?.revision ?? 0) ||
         tx.prior ||
-        [...tx.records, ...tx.events, ...tx.collections, ...tx.commissions].some(r => r.requestId === requestId)
+        [...tx.records, ...tx.events, ...tx.collections, ...tx.commissions, ...tx.corrections].some(r => r.requestId === requestId)
       )
         conflict();
       let data;

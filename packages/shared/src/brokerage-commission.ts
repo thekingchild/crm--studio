@@ -78,6 +78,7 @@ export interface CommissionPreview {
   payableMinor: number;
 }
 export type CommissionEntry = {
+  reversed?: boolean;
   date: string;
   amounts: CommissionAmounts;
   eventId: string;
@@ -97,7 +98,7 @@ export interface PolicyCommission {
   held: boolean;
   history: { action: 'hold' | 'release'; date: string; reason: string }[];
   entries: CommissionEntry[];
-  issue?: 'rule' | 'hold' | 'risk' | 'receipt' | 'full' | 'limit';
+  issue?: 'correction' | 'rule' | 'hold' | 'risk' | 'receipt' | 'full' | 'limit';
 }
 export interface CommissionRegister {
   revision: number;

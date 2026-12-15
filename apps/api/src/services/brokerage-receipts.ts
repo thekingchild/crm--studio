@@ -28,6 +28,8 @@ const result = (row: CollectionRecord) => ({
 
 function assignedPolicy(ctx: Context, id: string, version?: number) {
   const policy = ctx.policies.get(id) ?? deny();
+  if (version !== undefined && (ctx.register.cancelled.includes(id) || ctx.register.pendingCorrections.includes(id)))
+    conflict('Check the cancellation or pending correction.');
   if ((version !== undefined && version !== policy.revision) || !policy.notes.length) conflict('Select the current placement with an issued debit note.');
   return policy;
 }
@@ -107,6 +109,7 @@ function post(tx: BookTransaction, ctx: Context, row: CollectionRecord, data: Co
     originId: held ?? null,
     lines: clientLines(kind, amountMinor, applied),
     journalId: null,
+    adjustment: null,
     settlement: null,
     commission: null,
     document: policy ? { id: data.id, kind: 'receipt', version: 1, audience: 'customer', recipientId: policy.customerId } : null,
@@ -206,6 +209,7 @@ export class CollectionService {
         setupRevision !== scope.revision ||
         revision !== (current?.revision ?? 0) ||
         tx.prior ||
+        tx.corrections.some(r => r.requestId === requestId) ||
         tx.transfers.some(r => r.requestId === requestId) ||
         tx.commissions.some(r => r.requestId === requestId) ||
         tx.events.some(e => e.requestId === requestId) ||
@@ -254,7 +258,9 @@ export class CollectionService {
       } else {
         if (!current) deny();
         data = readCollection(current, this.key);
+        if (register.collections.find(c => c.id === input.collectionId)?.reversed) conflict('This entry was reversed.');
         if (action === 'verify') {
+          if (data.policyId && (register.cancelled.includes(data.policyId) || register.pendingCorrections.includes(data.policyId))) conflict();
           if (data.verifiedAt || current.action !== 'recordProof') conflict();
           data.verification = input.verification;
           data.verifiedAt = now.toISOString();

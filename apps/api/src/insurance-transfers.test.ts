@@ -5,106 +5,43 @@ import { tmpdir } from 'node:os';
 import { gunzipSync } from 'node:zlib';
 import { it, expect, vi } from 'vitest';
 import { createDb, runMigrations, sql, type DbClient } from '@crm-studio/db';
-import { type CommissionRule, type CommissionPreview, type PolicyRegister, type TransferPreview, type TransferKind } from '@crm-studio/shared';
-import { placementFixture } from '../qa/insurance-placement.js';
+import { type PolicyRegister, type TransferPreview } from '@crm-studio/shared';
+import { settlementFixture } from '../qa/insurance-settlement.js';
 import { createApp } from './app.js';
 import { restoreBooks, restoreTransfers } from './services/brokerage-archive.js';
 import { policyBalances } from './services/brokerage-posting.js';
 
-const base: CommissionRule = {
-  effectiveFrom: '2026-01-01',
-  expiresOn: '2099-12-31',
-  source: 'Private synthetic authority',
-  vat: 'none',
-  vatBps: 0,
-  rounding: 'half-up',
-  withholdingBps: 0,
-  levyBps: 100,
-  levyBase: 'income',
-};
-
 async function exercise(dir: string, db?: DbClient, target?: DbClient) {
-  const { send, call, list, cmd, reviewer, active, submit, store, workspace, config, credentials, insurer, env, pdf, renderer } = await placementFixture(
-    dir,
-    db,
-    'transfers',
-  );
-  const assigned = (await (await call('customers', { companyName: 'Assigned studio', currency: 'NGN' }, 201, reviewer)).json()) as { customer: { id: string } };
-  const transfers = 'brokerage/transfers',
-    path = 'brokerage/commissions',
-    bank = 'brokerage/collections';
-  const reg = async () => (await list()).transfers!;
-  const { today } = await reg();
-  const action = (name: string, rev: number) => ({ ...cmd(name, rev), setupRevision: 7 });
-  const getState = () => store.transaction(workspace.id, { register: true }, tx => tx.events);
-  await send(path, { ...action('propose', 0), rule: { ...base, effectiveFrom: today, vat: 'inclusive', vatBps: 750 } });
-  await call(path, { ...action('approve', 1), reason: 'Checked rule' }, 200, reviewer);
-  async function place(earn = true, customerId = assigned.customer.id) {
-    const p = await submit({ ...active, requestId: randomUUID(), placement: { ...active.placement, customerId } });
-    await submit({ ...action('issue', 1), policyId: p.id });
-    const recipientId = (await list()).insurers[0]!.recipients[0]!.id;
-    if (earn) await submit({ ...action('riskDelivery', 2), policyId: p.id, recipientId, deliveredAt: '2026-06-01T11:00:00Z', evidence: 'Delivered' });
-    const placement = { policyId: p.id, policyRevision: earn ? 3 : 2 };
-    const { id } = await send<{ id: string }>(bank, {
-      ...action('recordProof', 0),
-      placement,
-      bank: {
-        reference: randomUUID(),
-        amountMinor: 100000000,
-        valueDate: today,
-        proof: 'Statement',
-        timing: { receivedAt: '2026-06-02T09:00:00Z', coverEffectiveOn: null, coverDueOn: null, holidays: [] },
-      },
-    });
-    await send(bank, { ...action('verify', 1), collectionId: id, verification: 'Test value' });
-    if (earn) {
-      const input = { ...placement, setupRevision: 7, revision: 0, placement: 'Receipt', entitlement: 'Signed terms' };
-      const { token } = await send<CommissionPreview>(path + '/preview', input);
-      await send(path, { ...action('recognise', 0), ...input, token });
-    }
-    return p.id;
-  }
-  const preview = transfers + '/preview';
-  const draft = (kind: TransferKind, ...parts: [string, number][]) => ({
-    kind,
-    setupRevision: 7,
-    allocations: parts.map(([policyId, amountMinor]) => ({ policyId, amountMinor })),
-  });
-  const quote = async (input: ReturnType<typeof draft>) => {
-    const plan = await send<TransferPreview>(preview, input);
-    expect(JSON.stringify(plan)).not.toMatch(/1234500000|0000000123/);
-    return { ...action('request', 0), ...input, fingerprint: plan.fingerprint };
-  };
+  const {
+    send,
+    call,
+    list,
+    reviewer,
+    active,
+    submit,
+    workspace,
+    config,
+    credentials,
+    insurer,
+    env,
+    pdf,
+    renderer,
+    transfers,
+    today,
+    action,
+    getState,
+    place,
+    preview,
+    draft,
+    quote,
+    request,
+    review,
+    approve,
+    evidence,
+    balance,
+    advice,
+  } = await settlementFixture(dir, db);
   type Request = { id: string; revision: number; advice?: string };
-  const request = async (input: ReturnType<typeof draft>) => {
-    const body = await quote(input);
-    const row = await send<Request>(transfers, body);
-    expect(await send(transfers, body)).toEqual(row);
-    return { ...body, transferId: row.id };
-  };
-  type Pending = Awaited<ReturnType<typeof request>>;
-  const review = (p: Pending, decision = 'approve') => ({
-    ...action(decision, 1),
-    transferId: p.transferId,
-    fingerprint: p.fingerprint,
-    reason: 'Reviewed accounts',
-  });
-  const approve = async (p: Pending) => {
-    const body = review(p);
-    await call(transfers, body, 403);
-    await call(transfers, body, 200, reviewer);
-    await call(transfers, body, 200, reviewer);
-    await call(transfers, review(p), 409, reviewer);
-  };
-  const evidence = (p: Pending, reference: string, rev = 2) => ({
-    ...action('confirm', rev),
-    transferId: p.transferId,
-    fingerprint: p.fingerprint,
-    bank: { amountMinor: p.allocations.reduce((n, a) => n + a.amountMinor, 0), valueDate: today, reference, proof: 'Private bank statement' },
-    ...(p.kind === 'transfer' ? { officeEvidence: 'Private office credit' } : {}),
-  });
-  const balance = async (id: string) => (await reg()).balances.find(b => b.policyId === id)!;
-  const advice = (p: Pending) => transfers + '/' + p.transferId + '/advice.pdf';
   const a = await place(),
     b = await place();
   const partial = draft('remittance', [a, 40000000]);
@@ -217,7 +154,7 @@ async function exercise(dir: string, db?: DbClient, target?: DbClient) {
   expect((await list()).collections.every(c => !c.remittanceAlert && c.insurerSettled)).toBe(true);
   const unearned = await place(false),
     held = await place();
-  await send(path, { ...action('hold', 1), policyId: held, policyRevision: 3, reason: 'Disputed entitlement' });
+  await send('brokerage/commissions', { ...action('hold', 1), policyId: held, policyRevision: 3, reason: 'Disputed entitlement' });
   expect(await balance(held)).toMatchObject({ insurerMinor: 100000000, officeMinor: 0 });
   await call(preview, draft('transfer', [held, 1]), 409);
   const gross = await request(draft('remittance', [unearned, 100000000], [held, 100000000]));

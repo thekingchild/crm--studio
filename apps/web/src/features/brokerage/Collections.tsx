@@ -7,6 +7,8 @@ type Props = { data: PolicyRegister; policy?: InsurancePolicy; collect: (input: 
 
 export function collectionLabel(data: PolicyRegister, policy: InsurancePolicy, t: ReturnType<typeof useText>) {
   const totals = collectionTotals(data.collections, policy.id);
+  if (data.cancelled.includes(policy.id)) return t('Cancelled', 'Annulée');
+  if (data.pendingCorrections.includes(policy.id)) return t('Under review', 'En cours de contrôle');
   if (totals.received === policy.premiumMinor) return t('Paid', 'Payée');
   if (totals.pending) return t('Proof pending', 'Justificatif en attente');
   return totals.received ? t('Partly paid', 'Paiement partiel') : t('Unpaid', 'Impayée');
@@ -33,7 +35,9 @@ export function Collections({ data, policy, collect, openPolicy }: Props) {
           )}
         </p>
       )}
-      {(policy ? data.canDocument || data.canVerify : data.canVerify) && (
+      {(policy
+        ? !data.cancelled.includes(policy.id) && !data.pendingCorrections.includes(policy.id) && (data.canDocument || data.canVerify)
+        : data.canVerify) && (
         <details key={rows.length} className="br-proof">
           <summary>
             {policy ? t('Record payment proof', 'Enregistrer un justificatif') : t('Record unmatched deposit', 'Enregistrer un dépôt non affecté')}
@@ -123,7 +127,18 @@ function Receipt({ data, policy, collect, openPolicy, row: r }: Props & { row: C
   const base = { collectionId: r.id, revision: r.revision };
   const url = '/api/v1/brokerage/collections/' + r.id;
   const recipients = data.insurers.find(i => i.id === policy?.insurerId)?.recipients ?? [];
-  const issued = data.policies.filter(p => p.notes.length);
+  const issued = data.policies.filter(p => p.notes.length && !data.cancelled.includes(p.id) && !data.pendingCorrections.includes(p.id));
+  if (r.reversed)
+    return (
+      <article className="br-receipt">
+        <strong>
+          {r.receipt} · {money(r.amountMinor, 'NGN')}
+        </strong>
+        <p>
+          {t('Reversed entry', 'Écriture contrepassée')} · {date(r.valueDate)}
+        </p>
+      </article>
+    );
   return (
     <article className="br-receipt">
       <div className="br-actions">
