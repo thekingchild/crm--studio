@@ -1,6 +1,6 @@
 # CRM Studio implementation roadmap
 
-Use this backlog to give a coding agent a bounded assignment. The six phases group **88 selectable tasks** around the 1.6.0 feature set. Version numbers are suggestions. A phase can ship in parts, and later phases can start as soon as their selected dependencies are met.
+Use this backlog to give a coding agent a bounded assignment. The seven phases group **100 selectable tasks**. Version numbers are suggestions. A phase can ship in parts, and later phases can start as soon as their selected dependencies are met.
 
 **Phase 1** · The [local results and handoff](phase-one-checks.md) cover the first five tasks and owner-managed S3 setup in BAK04 and BAK05. The [off-site backup guide](../OPERATIONS.md#store-portable-archives-off-site) explains testing, activation, rotation and recovery. Hosted provider verification remains separate.
 
@@ -25,6 +25,10 @@ The [dashboard plan](06-productivity.md#staff-dashboard-enhancements) follows UX
 | 3     | DASH07–DASH10 | Personalize layouts and track sales, customers, projects, workload and goals         |
 | 4     | DASH11–DASH12 | Verify mobile and keyboard access and English and French dashboard flows             |
 
+### Phase 7 · Optional insurance brokerage
+
+The [implementation plan](07-insurance-brokerage.md) covers INS01–INS12. Start with the [accounting examples and acceptance tests](phase-seven-checks.md). Run `node docs/roadmap/plan.mjs docs/roadmap/insurance-scope.json` to preview the [brokerage selection](insurance-scope.json) without changing the current batch. These checks describe planned work.
+
 ## Choose an outcome
 
 | Phase | Open the task list                                                        | First useful result                                                       | Defer until needed                                      |
@@ -35,6 +39,7 @@ The [dashboard plan](06-productivity.md#staff-dashboard-enhancements) follows UX
 | 4     | [Conversations and automation](04-communications.md) · 8                  | Assign conversations or simulate a workflow safely                        | Extra channels, branching, visual editing and approvals |
 | 5     | [Reporting, access, portal and subscriptions](05-business.md) · 21        | Choose one track such as customer billing self-service                    | Enterprise identity, domains and automatic collections  |
 | 6     | [Usability, dashboard, mobile and assisted work](06-productivity.md) · 24 | Prioritize daily work on staff Home and prepare for mobile use            | Offline storage, push and AI                            |
+| 7     | [Optional insurance brokerage](07-insurance-brokerage.md) · 12            | Record a premium and notify the insurer without recognising a sale        | Co-insurance, gateway collection and direct filing      |
 
 ## Select the work
 
@@ -73,6 +78,8 @@ Replace the `include` array with one row below. Remove any corresponding deferra
 | Usability only               | `["UX01","UX02","UX03"]`                  | Clear controls, flexible tables and recoverable drafts                     |
 | Dashboard first batch        | `["DASH03"]`                              | Includes DASH01 and DASH02                                                 |
 | Complete staff dashboard     | `["DASH11","DASH12"]`                     | Includes all four batches and stops before MOB01                           |
+| Brokerage receipt demo       | `["INS05"]`                               | Setup, policy, debit note, client receipt and insurer notice               |
+| Full brokerage pilot         | `["INS12"]`                               | Includes settlement, reconciliation, reporting, portal and recovery        |
 
 ### Worked deferral
 
