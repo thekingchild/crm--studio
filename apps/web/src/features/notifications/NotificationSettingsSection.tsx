@@ -94,11 +94,13 @@ const EVENT_LABELS: Record<NotificationEventType, string> = {
   'auth.staff_invite': 'Staff Invite',
   'contract.renewal_alert': 'Contract Renewal Alert',
   'expense.approved': 'Expense Approved',
+  'insurance.document': 'Private insurance document',
   custom: 'Custom / Automation',
 };
 
 export function NotificationSettingsSection() {
-  const { can } = useAuth();
+  const { can, session } = useAuth();
+  const showInsurance = ['setup', 'active', 'winding_down'].includes(session?.workspace.brokerage?.status ?? '');
   const canManage = can('workspace:manage');
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -262,7 +264,7 @@ export function NotificationSettingsSection() {
   }, [waQuery.data?.config.updatedAt]);
 
   // Template editor state
-  const templates = templatesQuery.data?.templates ?? [];
+  const templates = (templatesQuery.data?.templates ?? []).filter(t => showInsurance || t.eventType !== 'insurance.document');
   const [templateChannel, setTemplateChannel] = useState<NotificationChannel>('email');
   const [selectedTplKey, setSelectedTplKey] = useState<string>('');
   const visibleTemplates = templates.filter(template => template.channel === templateChannel);
@@ -1505,39 +1507,41 @@ export function NotificationSettingsSection() {
                 Events Permitted on WhatsApp (uncheck low-priority events to cut API costs)
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 6 }}>
-                {NOTIFICATION_EVENT_TYPES.filter(e => !e.startsWith('auth.') && e !== 'portal.magic_link').map(ev => {
-                  const checked = policyForm.whatsappAllowedEventTypes.includes(ev);
-                  return (
-                    <label
-                      key={ev}
-                      className="row"
-                      style={{
-                        gap: 6,
-                        fontSize: 12,
-                        padding: '5px 8px',
-                        borderRadius: 6,
-                        background: checked ? 'rgba(22, 163, 74, 0.08)' : 'var(--surface-2)',
-                        border: '1px solid var(--border)',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={e =>
-                          setPolicyForm(p => {
-                            if (!p) return p;
-                            const next = e.target.checked
-                              ? Array.from(new Set([...p.whatsappAllowedEventTypes, ev]))
-                              : p.whatsappAllowedEventTypes.filter(x => x !== ev);
-                            return { ...p, whatsappAllowedEventTypes: next };
-                          })
-                        }
-                      />
-                      <span>{EVENT_LABELS[ev]}</span>
-                    </label>
-                  );
-                })}
+                {NOTIFICATION_EVENT_TYPES.filter(e => (showInsurance || e !== 'insurance.document') && !e.startsWith('auth.') && e !== 'portal.magic_link').map(
+                  ev => {
+                    const checked = policyForm.whatsappAllowedEventTypes.includes(ev);
+                    return (
+                      <label
+                        key={ev}
+                        className="row"
+                        style={{
+                          gap: 6,
+                          fontSize: 12,
+                          padding: '5px 8px',
+                          borderRadius: 6,
+                          background: checked ? 'rgba(22, 163, 74, 0.08)' : 'var(--surface-2)',
+                          border: '1px solid var(--border)',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={e =>
+                            setPolicyForm(p => {
+                              if (!p) return p;
+                              const next = e.target.checked
+                                ? Array.from(new Set([...p.whatsappAllowedEventTypes, ev]))
+                                : p.whatsappAllowedEventTypes.filter(x => x !== ev);
+                              return { ...p, whatsappAllowedEventTypes: next };
+                            })
+                          }
+                        />
+                        <span>{EVENT_LABELS[ev]}</span>
+                      </label>
+                    );
+                  },
+                )}
               </div>
             </div>
           </div>

@@ -9,6 +9,7 @@ import {
   brokerageBooks,
   brokerageEvents,
   brokerageDeliveries,
+  brokerageOutbox,
   brokerageCollections,
   brokerageCommissions,
   brokerageTransfers,
@@ -32,12 +33,14 @@ import type { AuthStore } from './auth-store.js';
 import { DrizzleAccountingStore, type AccountingState, type AccountingStore } from './accounting-store.js';
 import type { PaymentRepository } from './payment-repo.js';
 import type { Book, Channel } from './brokerage-bank.js';
+import { BrokerageError } from './brokerage-error.js';
 import { bankAccount } from './payment-mapping.js';
 
 export type Revision = typeof brokerageRevisions.$inferSelect;
 export type Staff = BrokerageMember & { roleKey: string };
 export type Directory = { brandColor: string; members: Staff[]; currency: string; timezone: string; accounts: { id: string; name: string }[] };
 export type ClientEvent = typeof brokerageEvents.$inferSelect;
+export type OutboxRow = typeof brokerageOutbox.$inferSelect;
 export type Delivery = typeof brokerageDeliveries.$inferSelect;
 export type CorrectionRecord = typeof brokerageCorrections.$inferSelect;
 export type TransferRecord = typeof brokerageTransfers.$inferSelect;
@@ -46,10 +49,14 @@ export type CollectionRecord = typeof brokerageCollections.$inferSelect;
 export type PolicyRecord = typeof brokerageRecords.$inferSelect;
 export type PolicyDirectory = {
   customers: Pick<typeof customers.$inferSelect, 'id' | 'companyName' | 'ownerId' | 'status' | 'currency'>[];
-  contacts: Pick<typeof contacts.$inferSelect, 'id' | 'customerId' | 'firstName' | 'lastName'>[];
+  contacts: Pick<
+    typeof contacts.$inferSelect,
+    'id' | 'customerId' | 'firstName' | 'lastName' | 'email' | 'whatsappPhone' | 'portalEnabled' | 'emailOptIn' | 'whatsappOptIn' | 'whatsappConsentAt'
+  >[];
 };
 export type ClientBatch = typeof brokerageStatements.$inferSelect;
 export interface BookRecords {
+  outbox?: OutboxRow[];
   batches?: ClientBatch[];
   records?: PolicyRecord[];
   collections?: CollectionRecord[];
@@ -62,6 +69,9 @@ export interface BookRecords {
   revisions: Revision[];
 }
 export interface BookTransaction {
+  outbox: OutboxRow[];
+  pending: Delivery[];
+  enqueue?: OutboxRow[];
   head?: Revision;
   prior?: Revision;
   directory: Directory;
@@ -91,7 +101,17 @@ export interface BookTransaction {
   post?: { event: ClientEvent; delivery?: Delivery };
 }
 type Lookup =
-  | { reconciliation?: boolean; correction?: boolean; register?: boolean; requestId?: string; policyId?: never; evidenceHash?: never; document?: never }
+  | {
+      delivery?: boolean;
+      originalId?: string;
+      reconciliation?: boolean;
+      correction?: boolean;
+      register?: boolean;
+      requestId?: string;
+      policyId?: never;
+      evidenceHash?: never;
+      document?: never;
+    }
   | { register?: never; requestId: string; policyId: string; evidenceHash: string; document?: { id: string; version: number } };
 function matchedIds(records: Iterable<{ history: typeof bankStatements.$inferSelect.history }>) {
   const ids = new Map<string, string>();
@@ -104,6 +124,7 @@ function matchedIds(records: Iterable<{ history: typeof bankStatements.$inferSel
 }
 type Change<T> = (tx: BookTransaction) => T;
 export interface BrokerageStore {
+  deliveryWorkspaces(): Promise<string[]>;
   read(ws: string, limit: number): Promise<Revision[]>;
   directory(ws: string): Promise<Directory>;
   book(ws: string): Promise<Book | undefined>;
@@ -129,6 +150,19 @@ function choices(
 const table = brokerageRevisions;
 export class DrizzleBrokerageStore implements BrokerageStore {
   constructor(private db: DbClient) {}
+  async deliveryWorkspaces() {
+    const latest = this.db
+      .selectDistinctOn([table.workspaceId], { id: table.workspaceId, status: table.status })
+      .from(table)
+      .orderBy(table.workspaceId, desc(table.revision))
+      .as('current_brokerage');
+    return (
+      await this.db
+        .select({ id: latest.id })
+        .from(latest)
+        .where(or(eq(latest.status, 'active'), eq(latest.status, 'winding_down')))
+    ).map(w => w.id);
+  }
   read(ws: string, limit: number) {
     return this.db.select().from(table).where(eq(table.workspaceId, ws)).orderBy(desc(table.revision)).limit(limit);
   }
@@ -196,6 +230,32 @@ export class DrizzleBrokerageStore implements BrokerageStore {
         if (posted) events.push(posted);
       }
       const d = brokerageDeliveries;
+      const delivery = 'delivery' in lookup && lookup.delivery;
+      const o = brokerageOutbox;
+      // Polling and listing need only the version of each original. Read the
+      // encrypted PDF only for a requested download, send or command replay.
+      const originalId = ('originalId' in lookup && lookup.originalId) || requestId || '';
+      const outbox =
+        delivery || requestId
+          ? await tx
+              .select({
+                workspaceId: o.workspaceId,
+                requestId: o.requestId,
+                actorId: o.actorId,
+                stream: o.stream,
+                revision: o.revision,
+                digest: o.digest,
+                createdAt: o.createdAt,
+                snapshotEnc: sql<
+                  string | null
+                >`case when ${o.stream} like 'file:%' and ${o.requestId}::text <> ${originalId} then null else ${o.snapshotEnc} end`,
+              })
+              .from(o)
+              .where(and(eq(o.workspaceId, ws), delivery ? undefined : eq(o.requestId, requestId!)))
+              .orderBy(desc(o.revision))
+          : [];
+      if (!delivery && outbox.length) throw new BrokerageError(409, 'Request ID already used.');
+      const pending = delivery ? await tx.select().from(d).where(eq(d.workspaceId, ws)) : [];
       const duplicateDocument =
         !!document &&
         !!(
@@ -288,7 +348,18 @@ export class DrizzleBrokerageStore implements BrokerageStore {
               .orderBy(customers.id)
               .for('share'),
             contacts: await tx
-              .select({ id: contacts.id, customerId: contacts.customerId, firstName: contacts.firstName, lastName: contacts.lastName })
+              .select({
+                id: contacts.id,
+                customerId: contacts.customerId,
+                firstName: contacts.firstName,
+                lastName: contacts.lastName,
+                email: contacts.email,
+                whatsappPhone: contacts.whatsappPhone,
+                portalEnabled: contacts.portalEnabled,
+                emailOptIn: contacts.emailOptIn,
+                whatsappOptIn: contacts.whatsappOptIn,
+                whatsappConsentAt: contacts.whatsappConsentAt,
+              })
               .from(contacts)
               .where(eq(contacts.workspaceId, ws))
               .for('share'),
@@ -302,6 +373,8 @@ export class DrizzleBrokerageStore implements BrokerageStore {
           const change: BookTransaction = {
             head,
             prior,
+            outbox,
+            pending,
             directory,
             ledger,
             channels,
@@ -327,6 +400,7 @@ export class DrizzleBrokerageStore implements BrokerageStore {
         if (book) await tx.delete(brokerageBooks).where(eq(brokerageBooks.workspaceId, ws));
         if (change.book) await tx.insert(brokerageBooks).values(change.book);
       }
+      if (change.enqueue?.length) await tx.insert(o).values(change.enqueue);
       if (change.appendRecord) await tx.insert(r).values(change.appendRecord);
       if (change.append) await tx.insert(table).values(change.append);
       for (const post of change.posts ?? (change.post ? [change.post] : [])) {
@@ -358,6 +432,12 @@ export class MemoryBrokerageStore implements BrokerageStore {
     private payments?: Pick<PaymentRepository, 'listOfflineMethods'>,
     readonly crm?: MemoryCrmStore,
   ) {}
+  async deliveryWorkspaces() {
+    const ws = await this.auth.getFirstWorkspace();
+    if (!ws) return [];
+    const [head] = await this.read(ws.id, 1);
+    return head && ['active', 'winding_down'].includes(head.status) ? [ws.id] : [];
+  }
   async read(ws: string, limit: number) {
     return structuredClone((await this.ledger.read(ws, 'configuration')).brokerage?.revisions.slice(0, limit) ?? []);
   }
@@ -392,8 +472,12 @@ export class MemoryBrokerageStore implements BrokerageStore {
         ledger => {
           const current = ledger.brokerage ?? { revisions: [], events: [], deliveries: [] };
           const { book, events, deliveries, revisions } = current;
+          if (!('delivery' in lookup && lookup.delivery) && lookup.requestId && current.outbox?.some(r => r.requestId === lookup.requestId))
+            throw new BrokerageError(409, 'Request ID already used.');
           const change: BookTransaction = {
             ledger,
+            outbox: current.outbox ?? [],
+            pending: deliveries,
             records: current.records ?? [],
             collections: current.collections ?? [],
             corrections: current.corrections ?? [],
@@ -421,6 +505,7 @@ export class MemoryBrokerageStore implements BrokerageStore {
           // Replace immutable records in the staged ledger only after every check succeeds.
           const posts = change.posts ?? (change.post ? [change.post] : []);
           if (
+            change.enqueue ||
             change.batchWrite ||
             change.append ||
             posts.length ||
@@ -431,6 +516,7 @@ export class MemoryBrokerageStore implements BrokerageStore {
             change.appendCommission
           )
             ledger.brokerage = {
+              outbox: change.enqueue ? [...change.enqueue, ...change.outbox] : current.outbox,
               batches: change.batchWrite ? [change.batchWrite, ...change.batches.filter(b => b.id !== change.batchWrite!.id)] : current.batches,
               corrections: change.appendCorrection ? [change.appendCorrection, ...change.corrections] : current.corrections,
               transfers: change.appendTransfer ? [change.appendTransfer, ...change.transfers] : current.transfers,

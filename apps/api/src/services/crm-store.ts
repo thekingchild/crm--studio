@@ -2887,7 +2887,20 @@ export class MemoryCrmStore implements CrmStore {
       customers: this.custs
         .filter(c => c.workspaceId === ws)
         .map(({ id, companyName, ownerId, status, currency }) => ({ id, companyName, ownerId: ownerId ?? null, status, currency })),
-      contacts: this.contactsList.filter(c => c.workspaceId === ws).map(({ id, customerId, firstName, lastName }) => ({ id, customerId, firstName, lastName })),
+      contacts: this.contactsList
+        .filter(c => c.workspaceId === ws)
+        .map(({ id, customerId, firstName, lastName, email, portalEnabled, emailOptIn, whatsappOptIn, whatsappConsentAt, whatsappPhone }) => ({
+          id,
+          customerId,
+          firstName,
+          lastName,
+          email,
+          portalEnabled,
+          emailOptIn,
+          whatsappOptIn,
+          whatsappPhone,
+          whatsappConsentAt: whatsappConsentAt ?? null,
+        })),
     };
   }
   async lockCustomers(_ws: string, _ids: string[]) {}

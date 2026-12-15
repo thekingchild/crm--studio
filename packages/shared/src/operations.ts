@@ -47,6 +47,7 @@ export const NOTIFICATION_EVENT_TYPES = [
   'credit_note.sent',
   'contract.sent',
   'payment.receipt',
+  'insurance.document',
   'ticket.created',
   'ticket.replied',
   'ticket.sla_warning',
@@ -384,6 +385,7 @@ export const WHATSAPP_EVENT_FIELDS: Partial<Record<NotificationEventType, readon
   'contract.sent': [...whatsappCommonFields, 'pdf_url', 'document_number', 'document_title', 'amount_formatted', 'due_date'],
   'credit_note.sent': [...whatsappCommonFields, 'pdf_url', 'document_number', 'amount_formatted', 'issue_date'],
   'payment.receipt': [...whatsappCommonFields, 'pdf_url', 'document_number', 'amount_formatted', 'balance_due_formatted', 'receipt_number', 'payment_date'],
+  'insurance.document': ['contact_name', 'document_title', 'public_url', 'workspace_name'],
   'ticket.created': [...whatsappCommonFields, 'ticket_number', 'ticket_subject', 'sla_tier'],
 };
 
@@ -780,6 +782,19 @@ export const DEFAULT_NOTIFICATION_TEMPLATES: DefaultNotificationTemplateSeed[] =
     whatsappLanguage: 'en_US',
     whatsappCtaLabel: 'Open Portal',
     attachPdf: false,
+  },
+  {
+    eventType: 'insurance.document',
+    channel: 'whatsapp',
+    name: 'Private insurance document (WhatsApp)',
+    subject: '',
+    bodyHtml: '',
+    bodyText: '',
+    whatsappTemplateName: '',
+    whatsappLanguage: 'en_US',
+    whatsappCtaLabel: 'Open portal',
+    attachPdf: false,
+    isActive: false,
   },
   {
     eventType: 'ticket.created',

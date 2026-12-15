@@ -257,3 +257,19 @@ export const brokerageCorrections = pgTable(
     index('brokerage_correction_policy_idx').on(t.workspaceId, t.policyId),
   ],
 );
+
+// Immutable, versioned releases, private originals, delivery attempts and renewal reminders.
+export const brokerageOutbox = pgTable(
+  'brokerage_outbox',
+  {
+    workspaceId: workspace(),
+    stream: text('stream').notNull(),
+    revision: integer('revision').notNull(),
+    requestId: uuid('request_id').notNull(),
+    actorId: uuid('actor_id'),
+    digest: text('digest').notNull(),
+    snapshotEnc: text('snapshot_enc'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  t => [primaryKey({ columns: [t.workspaceId, t.stream, t.revision] }), uniqueIndex('brokerage_outbox_request_uidx').on(t.workspaceId, t.requestId)],
+);

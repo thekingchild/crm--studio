@@ -68,6 +68,7 @@ export class PortalService {
     private readonly helpdeskStore?: HelpdeskStore,
     private readonly notificationService?: NotificationService,
     private readonly fileStore?: FileStore,
+    private readonly revokeInsurance?: (ws: string, contactId: string) => Promise<void>,
   ) {}
 
   private async buildSessionPayload(
@@ -279,6 +280,7 @@ export class PortalService {
           ? normalizePortalPermissions(input.permissions)
           : assignedPortalPermissions(input.permissions)
         : portalAccessPreview(contact).suggested;
+    if (input.portalEnabled && contact.portalPermissions?.revoked) await this.revokeInsurance?.(workspaceId, contactId);
     // Also purge old credentials before enabling a contact disabled by an older server.
     if (!contact.portalEnabled && input.portalEnabled) await this.engagementStore.revokePortalAccess(workspaceId, contactId);
     const updated = await this.crmStore.updateContactPortalAccess(workspaceId, contactId, {
@@ -291,6 +293,7 @@ export class PortalService {
     });
     if (!updated) throw new EngagementError(404, 'CONTACT_NOT_FOUND', 'Contact not found');
     if (!input.portalEnabled || (passwordHash && contact.portalEnabled)) await this.engagementStore.revokePortalAccess(workspaceId, contactId);
+    if (input.revoke) await this.revokeInsurance?.(workspaceId, contactId);
     return updated;
   }
 

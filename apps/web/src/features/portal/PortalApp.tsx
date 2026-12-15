@@ -1,3 +1,5 @@
+import { useQuery } from '@tanstack/react-query';
+import type { ClientPolicyDocument } from '@crm-studio/shared';
 import { htmlToPlainText as plainText } from '../../components/ticket-text.js';
 import {
   ArrowLeft,
@@ -23,6 +25,7 @@ import {
   Receipt,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Sun,
   User as UserIcon,
@@ -63,7 +66,7 @@ import { ProjectReviews } from '../pm/ProjectReviews.js';
 import { PortalBilling } from './PortalBilling.js';
 import { ClientProfilePage } from './ClientProfilePage.js';
 
-type PortalRoute = ClientDashboardRoute | 'statement';
+type PortalRoute = ClientDashboardRoute | 'statement' | 'insurance';
 
 export function PortalApp({
   theme,
@@ -77,6 +80,15 @@ export function PortalApp({
   const { toast } = useToast();
   useWorkspaceCustomCode('portal', true);
   const [session, setSession] = useState<PortalSessionPayload | null>(null);
+  const insurance = useQuery({
+    queryKey: ['portal-insurance', session?.workspace.id, session?.customer.id, session?.contact.id],
+    queryFn: ({ signal }) => apiFetch<{ documents: ClientPolicyDocument[] }>('/api/v1/portal/insurance', { signal }),
+    enabled: !!session && !session.impersonation,
+    retry: false,
+    refetchInterval: 30000,
+    gcTime: 0,
+  });
+  const released = insurance.isError ? [] : (insurance.data?.documents ?? []);
   const [loadingAuth, setLoadingAuth] = useState(true);
 
   // Login & self-registration state
@@ -762,6 +774,12 @@ export function PortalApp({
               <FileSpreadsheet size={16} /> <span>Estimates</span>
             </button>
           )}
+          {!!released.length && (
+            <button type="button" className={`sitem ${route === 'insurance' ? 'on' : ''}`} onClick={() => setRoute('insurance')}>
+              <ShieldCheck size={16} />
+              <span>Insurance</span>
+            </button>
+          )}
           {perms.invoices && (
             <>
               <button type="button" className={`sitem ${route === 'invoices' ? 'on' : ''}`} onClick={() => setRoute('invoices')}>
@@ -920,6 +938,26 @@ export function PortalApp({
             />
           )}
 
+          {route === 'insurance' && (
+            <section className="sblock">
+              <h2>Insurance documents</h2>
+              {!released.length && <p>No documents are available.</p>}
+              {released.map(doc => (
+                <div className="row" key={doc.id} style={{ flexWrap: 'wrap', gap: 12, paddingBlock: 16, borderTop: '1px solid var(--border)' }}>
+                  <div style={{ flex: '1 1 200px', overflowWrap: 'anywhere' }}>
+                    <strong>
+                      {{ debit: 'Premium debit note', receipt: 'Premium receipt', policy: 'Policy', coverNote: 'Cover note' }[doc.kind]} · {doc.number}
+                    </strong>
+                    <div className="muted">Issued {new Date(doc.issuedAt).toLocaleDateString()}</div>
+                  </div>
+                  <a className="btn btn-secondary" href={'/api/v1/portal/insurance/' + doc.id} aria-label={'Download ' + doc.number}>
+                    <Download size={15} />
+                    Download PDF
+                  </a>
+                </div>
+              ))}
+            </section>
+          )}
           {route === 'profile' && <ClientProfilePage session={session} onSessionUpdated={setSession} onApplyPortalAppearance={onApplyAppearance} />}
 
           {route === 'projects' && perms.projects && (

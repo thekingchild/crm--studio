@@ -1,4 +1,3 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { ReportDelivery } from '../services/report-delivery.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -170,31 +169,6 @@ export function customReportRoutes(reports: ReportService, store: SavedReportSto
       if (error instanceof ReportLimitError) return c.json({ error: error.message }, 422);
       throw error;
     }
-  });
-  return router;
-}
-
-export function internalReportRoutes(delivery: ReportDelivery, key: string, workspaceIds: () => Promise<string[]>) {
-  const router = new Hono();
-  router.post('/internal/reports/tick', async c => {
-    const ts = c.req.header('x-crm-worker-ts') ?? '';
-    const sig = c.req.header('x-crm-worker-sig') ?? '';
-    if (
-      !key ||
-      !/^\d{13}$/.test(ts) ||
-      Math.abs(Date.now() - Number(ts)) > 60000 ||
-      !/^[a-f0-9]{64}$/.test(sig) ||
-      !timingSafeEqual(
-        createHmac('sha256', key)
-          .update('report-tick:' + ts)
-          .digest(),
-        Buffer.from(sig, 'hex'),
-      )
-    )
-      return c.json({ error: 'Invalid worker credentials' }, 401);
-    let processed = 0;
-    for (const id of await workspaceIds()) processed += await delivery.tick(id);
-    return c.json({ processed });
   });
   return router;
 }

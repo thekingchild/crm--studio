@@ -202,6 +202,7 @@ const recordRow = z.strictObject({
     'recipients',
     'agreement',
     'place',
+    'renew',
     'edit',
     'number',
     'issue',
@@ -226,6 +227,7 @@ export function restoreRecords(tables: Tables, source: string, raw: Tables[strin
   const sequences = new Set<number>();
   const requests = new Set<string>();
   const customers = new Set(tables.customers?.filter(c => c.workspaceId === source).map(c => c.id));
+  const renewals = new Map<string, string>();
   const insurers = new Set(rows.filter(r => r.action === 'insurer').map(r => r.entityId));
   const setups = new Map(tables.brokerage_revisions?.map(r => [r.revision, r.status]));
   for (const row of [...rows].sort((a, b) => a.revision - b.revision)) {
@@ -234,7 +236,7 @@ export function restoreRecords(tables: Tables, source: string, raw: Tables[strin
       row.workspaceId !== source ||
       !setups.has(row.setupRevision) ||
       (row.kind === 'insurer') !== ['insurer', 'beneficiary', 'agreement', 'recipients'].includes(row.action) ||
-      (row.revision === 1) !== ['insurer', 'place'].includes(row.action) ||
+      (row.revision === 1) !== ['insurer', 'place', 'renew'].includes(row.action) ||
       (isNote && ((row.action === 'replace') !== lastNote.has(row.entityId) || !row.number?.endsWith('-' + String(row.sequence).padStart(4, '0')))) ||
       requests.has(row.requestId) ||
       row.revision !== (revisions.get(row.entityId) ?? 0) + 1 ||
@@ -247,6 +249,20 @@ export function restoreRecords(tables: Tables, source: string, raw: Tables[strin
     if (row.snapshotEnc) {
       const data = readRecord(row, key);
       if (data.kind === 'policy' && (!insurers.has(data.policy.insurerId) || !!data.debit !== isNote)) fail();
+      if (data.kind === 'policy') {
+        const source = data.policy.renewedFrom;
+        if (row.action === 'renew') {
+          if (
+            !source ||
+            source === row.entityId ||
+            [...renewals.values()].includes(source) ||
+            !rows.some(r => r.entityId === source && r.customerId === row.customerId && r.action === 'issue')
+          )
+            fail();
+          renewals.set(row.entityId, source!);
+        }
+        if (source !== renewals.get(row.entityId)) fail();
+      }
       if (data.kind === 'policy' && data.debit) {
         const notes = data.policy.notes;
         if (notes.at(-1)?.replaces !== lastNote.get(row.entityId) || notes.at(-1)?.replaces !== notes.at(-2)?.number || notes.at(-1)?.version !== notes.length)

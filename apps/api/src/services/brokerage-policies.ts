@@ -9,6 +9,7 @@ import {
   localDay,
   policyCommandSchema,
   policyPreviewSchema,
+  placementSchema,
   type InsurancePolicy,
   type Insurer,
   type Placement,
@@ -79,7 +80,7 @@ export function policyContext(tx: BookTransaction, actorId: string, key: string)
     for (const c of tx.clients?.contacts ?? []) {
       if (!customerIds.has(c.customerId)) continue;
       const list = contactsByCustomer.get(c.customerId) ?? [];
-      list.push({ id: c.id, name: (c.firstName + ' ' + c.lastName).trim() });
+      list.push({ id: c.id, portalEnabled: c.portalEnabled, name: (c.firstName + ' ' + c.lastName).trim() });
       contactsByCustomer.set(c.customerId, list);
     }
   const eligible = customers.filter(c => c.status === 'active' && c.currency === 'NGN');
@@ -210,11 +211,14 @@ export class PolicyService {
     return this.store.transaction(ws, { requestId, register: true }, tx => {
       const { register, scope, snapshot, eligible, rows, insurers, policies, placement, brand } = policyContext(tx, actorId, this.key);
       const insurerAction = action === 'beneficiary' || action === 'insurer' || action === 'recipients' || action === 'agreement';
-      const permitted = insurerAction
-        ? register.canManage
-        : action === 'place' || action === 'edit' || action === 'number'
-          ? register.canPlace
-          : register.canDocument;
+      const permitted =
+        action === 'renew'
+          ? scope.status === 'active' && scope.permissions.includes('read') && scope.permissions.includes('renew')
+          : insurerAction
+            ? register.canManage
+            : action === 'place' || action === 'edit' || action === 'number'
+              ? register.canPlace
+              : register.canDocument;
       if (!permitted) deny();
       const old = 'policyId' in input ? (policies.get(input.policyId) ?? deny()) : undefined;
       if (action === 'place' && !eligible.some(c => c.id === input.placement.customerId)) deny();
@@ -265,6 +269,34 @@ export class PolicyService {
           }));
         }
         data = current;
+      } else if (action === 'renew') {
+        if (
+          !old ||
+          old.revision !== revision ||
+          !old.notes.length ||
+          register.pendingCorrections.includes(old.id) ||
+          register.cancelled.includes(old.id) ||
+          [...policies.values()].some(p => p.renewedFrom === old.id)
+        )
+          conflict('Check the original policy and any existing renewal.');
+        const next = Date.parse(old.expiry) + 86400000;
+        const inception = new Date(next).toISOString().slice(0, 10);
+        const expiry = new Date(next + Date.parse(old.expiry) - Date.parse(old.inception)).toISOString().slice(0, 10);
+        const agreement =
+          effectiveAgreement(insurers.get(old.insurerId) ?? deny(), old.agreement.insuranceClass, inception) ?? conflict('Check the effective renewal terms.');
+        const fresh = placementSchema.safeParse({
+          customerId: old.customerId,
+          insurerId: old.insurerId,
+          risk: old.risk,
+          premiumMinor: old.premiumMinor,
+          inception,
+          expiry,
+          due: inception,
+          agreementVersion: agreement.version,
+          commissionBps: agreement.commissionBps,
+        });
+        if (!fresh.success) conflict('Check the renewal dates.');
+        data = { kind: 'policy', policy: { ...placement(fresh.data), renewedFrom: old.id } };
       } else if (action === 'place') {
         if (revision) conflict();
         data = { kind: 'policy', policy: placement(input.placement) };
@@ -285,7 +317,10 @@ export class PolicyService {
             tx.events.some(e => e.policyId === old.id)
           )
             conflict('Only an unissued draft for the same customer can be edited.');
-          data = { kind: 'policy', policy: { ...placement(input.placement), id: old.id, reference: old.reference, revision: revision + 1 } };
+          data = {
+            kind: 'policy',
+            policy: { ...placement(input.placement), id: old.id, reference: old.reference, renewedFrom: old.renewedFrom, revision: revision + 1 },
+          };
         } else if (action === 'number') {
           if (policy.policyNumber) conflict('The insurer policy number is already recorded.');
           for (const row of rows.values()) {

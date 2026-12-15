@@ -41,6 +41,7 @@ import type { RealtimeEventBus } from '../services/realtime-bus.js';
 import { SecurityAccessError, type SecurityAccessService } from '../services/security-access-service.js';
 import { sanitizeFileName, validateUpload } from './files.js';
 import type { ProjectReviews } from '../services/project-reviews.js';
+import type { InsuranceDelivery } from '../services/brokerage-delivery.js';
 import type { StatementService } from '../services/statement-service.js';
 
 function handlePortalError(c: Context, err: unknown) {
@@ -336,6 +337,7 @@ export function createPortalRoutes(
   files?: FileStore,
   storage?: StorageService,
   reviews?: ProjectReviews,
+  insurance?: InsuranceDelivery,
 ) {
   const router = new Hono();
 
@@ -425,6 +427,25 @@ export function createPortalRoutes(
   const authed = new Hono<{ Variables: PortalContextVariables }>();
   authed.use('*', createRequirePortalAuth(portalService));
 
+  authed.get('/insurance', async c => {
+    c.header('Cache-Control', 'private, no-store');
+    return c.json({ documents: (await insurance?.portal(c.get('portal'))) ?? [] });
+  });
+  authed.get('/insurance/:id', async c => {
+    c.header('Cache-Control', 'private, no-store');
+    try {
+      const bytes = await insurance?.download(c.get('portal'), c.req.param('id'));
+      if (bytes)
+        return c.body(new Uint8Array(bytes), 200, {
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': 'attachment; filename="insurance.pdf"',
+          'X-Content-Type-Options': 'nosniff',
+        });
+    } catch {
+      /* Never reveal another contact's document or rendering context. */
+    }
+    return c.json({ error: 'Document unavailable.' }, 404);
+  });
   authed.get('/auth/me', c => c.json({ session: c.get('portal') }));
 
   authed.get('/profile', async c => {

@@ -1,3 +1,4 @@
+import type { InsuranceDelivery } from '../services/brokerage-delivery.js';
 import { z } from 'zod';
 import { closingDateSchema, statementImportSchema, statementCommitSchema, statementReviewSchema } from '@crm-studio/shared';
 import type { ClientStatementService } from '../services/brokerage-statements.js';
@@ -21,6 +22,7 @@ export function brokerageRoutes(
   transfers: TransferService,
   corrections: CorrectionService,
   statements: ClientStatementService,
+  deliveries: InsuranceDelivery,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(auth), async (c, next) => {
@@ -32,6 +34,27 @@ export function brokerageRoutes(
     if (err instanceof z.ZodError || err instanceof SyntaxError) return c.json({ error: 'Check the statement, review or date.' }, 400);
     if (err instanceof BrokerageError || err instanceof AccountingError) return c.json({ error: err.message }, err.status);
     return c.json({ error: 'Brokerage operation unavailable. Retry later.' }, 503);
+  });
+  router.get('/delivery', async c => {
+    const { workspace, user } = c.get('auth');
+    return c.json(await deliveries.list(workspace.id, user.id));
+  });
+  router.post('/delivery/preview', async c => {
+    const { workspace, user } = c.get('auth');
+    return c.json(await deliveries.preview(workspace.id, user.id, await c.req.json()));
+  });
+  router.post('/delivery', async c => {
+    const { workspace, user } = c.get('auth');
+    return c.json(await deliveries.command(workspace.id, user.id, await c.req.json()));
+  });
+  router.get('/delivery/:id', async c => {
+    const { workspace, user } = c.get('auth');
+    const bytes = await deliveries.staffPdf(workspace.id, user.id, c.req.param('id'));
+    return c.body(new Uint8Array(bytes), 200, {
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': 'attachment; filename="insurance.pdf"',
+      'X-Content-Type-Options': 'nosniff',
+    });
   });
   router.get('/reconciliation', async c => {
     const { workspace, user } = c.get('auth');

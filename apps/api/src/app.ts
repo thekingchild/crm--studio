@@ -1,5 +1,6 @@
 import { renderHtmlToPdf } from '@crm-studio/pdf-templates';
 import { ClientStatementService } from './services/brokerage-statements.js';
+import { InsuranceDelivery } from './services/brokerage-delivery.js';
 import { brokerageRoutes } from './routes/brokerage.js';
 import { CorrectionService } from './services/brokerage-corrections.js';
 import { TransferService } from './services/brokerage-transfers.js';
@@ -90,7 +91,7 @@ import { createRealtimeBroadcastMiddleware, createRealtimeRoutes } from './route
 import { MemorySavedReportStore, DrizzleSavedReportStore } from './services/saved-report-store.js';
 import { ReportDelivery } from './services/report-delivery.js';
 import { DrizzleReportScheduleStore, MemoryReportScheduleStore } from './services/report-schedule-store.js';
-import { internalReportRoutes } from './routes/custom-reports.js';
+import { internalTickRoutes } from './routes/internal-tick.js';
 import { createReportRoutes } from './routes/reports.js';
 import { createSearchRoutes } from './routes/search.js';
 import { createPublicAuthAccessRoutes, createSecurityAdminRoutes } from './routes/security-access.js';
@@ -290,6 +291,7 @@ export function createApp(deps: AppDependencies) {
       return largeTransferLimit(c, next);
     }
     if (
+      p === '/api/v1/brokerage/delivery' ||
       p === '/api/v1/files' ||
       p.startsWith('/api/v1/files/') ||
       p === '/api/v1/billing/branding/logo' ||
@@ -524,6 +526,7 @@ export function createApp(deps: AppDependencies) {
       pdfService,
       queueDispatcher: deps.notificationQueueDispatcher,
     });
+  const insuranceDelivery = new InsuranceDelivery(brokerageStore, deps.env.ENCRYPTION_KEY, renderBrokerage, notificationService);
   const helpdeskStore =
     deps.helpdeskStore ??
     (deps.db
@@ -598,7 +601,10 @@ export function createApp(deps: AppDependencies) {
   const realtimeBus = deps.realtimeBus ?? new RealtimeEventBus();
   const reviews = new ProjectReviews(pmStore, crmStore, storageService);
   const portalService =
-    deps.portalService ?? new PortalService(engagementStore, crmStore, pmStore, billingStore, paymentService, helpdeskStore, notificationService, fileStore);
+    deps.portalService ??
+    new PortalService(engagementStore, crmStore, pmStore, billingStore, paymentService, helpdeskStore, notificationService, fileStore, (ws, id) =>
+      insuranceDelivery.revokeContact(ws, id),
+    );
   const backupService =
     deps.backupService ??
     new BackupService(
@@ -712,6 +718,7 @@ export function createApp(deps: AppDependencies) {
       new TransferService(brokerageStore, deps.env.ENCRYPTION_KEY, renderBrokerage),
       new CorrectionService(brokerageStore, deps.env.ENCRYPTION_KEY),
       clientStatements,
+      insuranceDelivery,
     ),
   );
   app.route('/api/v1/privacy', privacyRoutes(authService, privacyStore, deps.env.ENCRYPTION_KEY));
@@ -794,7 +801,19 @@ export function createApp(deps: AppDependencies) {
   app.route('/api/v1/public', createPublicCampaignRoutes(campaignService));
   app.route(
     '/api/v1/portal',
-    createPortalRoutes(portalService, deps.env, securityService, platformStore, statementService, pdfService, realtimeBus, fileStore, storageService, reviews),
+    createPortalRoutes(
+      portalService,
+      deps.env,
+      securityService,
+      platformStore,
+      statementService,
+      pdfService,
+      realtimeBus,
+      fileStore,
+      storageService,
+      reviews,
+      insuranceDelivery,
+    ),
   );
   app.route('/api/v1/auth', createPublicAuthAccessRoutes(securityService, deps.env));
   app.route('/api/v1/auth', createFreshInstallRestoreRoutes(authService, backupService, deps.env.ENCRYPTION_KEY));
@@ -804,11 +823,15 @@ export function createApp(deps: AppDependencies) {
   );
   app.route(
     '/api/v1/auth',
-    internalReportRoutes(reportDelivery, deps.env.ENCRYPTION_KEY, async () => {
+    internalTickRoutes('report', reportDelivery, deps.env.ENCRYPTION_KEY, async () => {
       if (deps.db) return (await deps.db.select({ id: workspaces.id }).from(workspaces)).map(ws => ws.id);
       const ws = await authStore.getFirstWorkspace();
       return ws ? [ws.id] : [];
     }),
+  );
+  app.route(
+    '/api/v1/auth',
+    internalTickRoutes('brokerage', insuranceDelivery, deps.env.ENCRYPTION_KEY, () => brokerageStore.deliveryWorkspaces()),
   );
   app.route('/api/v1/auth', renewalWorkerRoutes(paymentService, deps.env, webhookDispatcher));
   app.route('/api/v1/auth', createInternalAccountingRoutes(deps.db, accountingService, deps.env.ENCRYPTION_KEY, crmStore));

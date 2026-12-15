@@ -13,7 +13,7 @@ pnpm --filter @crm-studio/api exec vitest run src/insurance-examples.test.ts src
 bash apps/api/qa/insurance-baseline.sh
 ```
 
-The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair, an INS03 posting and restore pair, an INS04 policy and restore pair, an INS05 collection and restore pair, an INS06 commission and restore pair, an INS07 transfer and restore pair, an INS08 correction and restore pair and an INS09 reconciliation and restore pair in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
+The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair, an INS03 posting and restore pair, an INS04 policy and restore pair, an INS05 collection and restore pair, an INS06 commission and restore pair, an INS07 transfer and restore pair, an INS08 correction and restore pair, an INS09 reconciliation and restore pair and an INS10 delivery and restore pair in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
 
 ### INS01.1 · Synthetic development preview
 
@@ -150,6 +150,18 @@ Started from `5429a52` on 15 December 2026. Migration `0062_romantic_lifeguard` 
 5. **Staff screens.** In Chrome at 1350×870 the reviewer imported a synthetic CSV by keyboard, matched a ₦1,000,000 receipt and signed off with no unmatched lines. The French dark-mode report at 360×800 showed zero difference and no exceptions. The trial balance scrolled within its table.
 
 Both bank statements require their own sign-off. The rehearsal uses separate permissions and records the actor on each decision. It does not require different users to sign the two books. Statements spanning a close date need review at an aligned boundary. This remains synthetic testing only. No live bank or recipient was contacted.
+
+## INS10 · Private delivery and renewals
+
+Started from `a67d586` on 15 December 2026. Migration `0063_first_gwen_stacy` adds encrypted delivery and reminder history. All 43 checks passed with PostgreSQL 16 and Gotenberg 8 using three Vitest workers. See the [delivery tests](../../apps/api/src/insurance-delivery.test.ts), [runner](../../apps/api/qa/insurance-baseline.sh) and [operating steps](../OPERATIONS.md#private-delivery-and-renewal-rehearsal).
+
+1. **Contact access.** Two portal users with ordinary document and billing access started with no insurance documents. One received a debit note and a released policy, the other a receipt. Cross-contact downloads failed. Client responses excluded insurer credit notes, advice, internal evidence and commission. A replaced PDF needed a fresh release.
+2. **Delivery.** The worker rejected an invalid signature. Revocation after queueing, replacement and withdrawn consent blocked sends. The memory renderer also revoked a release during rendering. A failed render was retried without another financial posting. An ambiguous email outcome required evidence before retry. Concurrent ticks produced one approved WhatsApp send through the fake provider.
+3. **Renewal.** A policy with 34 days left triggered the 60-day reminder, then the manager's replacement 40-day schedule. The new draft took 4.5% from the next agreement, with a fresh reference, no earlier insurer number, debit note, payment or cover. Further drafts for that source failed. Starting the draft and approving a cancellation removed the respective reminders. Reminder runs posted nothing.
+4. **Recovery.** Portable backup with a Migration Passphrase recovered private originals, evidence and the renewal link under a fresh key. On restore, active releases require reauthorisation and outstanding messages require a provider check before retry.
+5. **Chrome.** Staff released a debit note by keyboard and previewed a message addressed to the selected contact. The staff view fit a 360-pixel viewport. The portal showed only that debit note. Download succeeded with private caching disabled and returned 404 after revocation. Starting the renewal removed the 59-day expiry reminder. The previous policy linked back to its draft.
+
+Live activation remains blocked. The tests use synthetic workspaces and fake providers.
 
 ## Money and posting examples
 

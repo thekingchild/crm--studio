@@ -1,5 +1,6 @@
 import type { PeriodWrite } from './period-close.js';
 import type { StatementRecord } from './accounting-store.js';
+import { restoreOutbox } from './brokerage-outbox.js';
 import { openBatch, verifyBatch } from './brokerage-statement-data.js';
 import type { ClientBatch, MemoryBrokerageStore } from './brokerage-store.js';
 import { brokerageDraftSchema, brokerageStates } from '@crm-studio/shared';
@@ -27,6 +28,7 @@ import {
   brokerageTransfers,
   brokerageCorrections,
   brokerageStatements,
+  brokerageOutbox,
   accountingPeriodDecisions,
   accountingBudgets,
   accountingAssetEvents,
@@ -223,6 +225,7 @@ const ENCRYPTED_COLUMNS: Record<string, string[]> = {
   brokerage_transfers: ['snapshotEnc'],
   brokerage_corrections: ['snapshotEnc'],
   brokerage_statements: ['snapshotEnc'],
+  brokerage_outbox: ['snapshotEnc'],
   users: ['totpSecretEnc'],
   customer_vault_items: ['secretEnc'],
   payment_gateway_configs: ['secretKeyEnc', 'webhookSecretEnc', 'encryptionKeyEnc'],
@@ -294,6 +297,7 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'brokerage_commissions', table: brokerageCommissions, scope: 'workspace_id' },
   { name: 'brokerage_transfers', table: brokerageTransfers, scope: 'workspace_id' },
   { name: 'brokerage_corrections', table: brokerageCorrections, scope: 'workspace_id' },
+  { name: 'brokerage_outbox', table: brokerageOutbox, scope: 'workspace_id' },
   { name: 'brokerage_statements', table: brokerageStatements, scope: 'workspace_id' },
   { name: 'accounting_events', table: accountingEvents, scope: 'workspace_id' },
   { name: 'document_numbering_configs', table: documentNumberingConfigs, scope: 'workspace_id' },
@@ -1139,7 +1143,9 @@ export class BackupService {
           const clients = this.memoryBrokerage.crm.policyDirectory(workspaceId);
           const ids = new Set(records.map(r => r.customerId));
           tablesData.customers = clients.customers.filter(c => ids.has(c.id)).map(c => ({ ...c, workspaceId }));
-          tablesData.contacts = clients.contacts.filter(c => ids.has(c.customerId)).map(c => ({ ...c, workspaceId }));
+          tablesData.contacts = clients.contacts
+            .filter(c => ids.has(c.customerId))
+            .map(({ id, customerId, firstName, lastName }) => ({ id, customerId, firstName, lastName, workspaceId }));
           tableCounts.customers = tablesData.customers.length;
           tableCounts.contacts = tablesData.contacts.length;
         }
@@ -1150,6 +1156,7 @@ export class BackupService {
           ['brokerage_commissions', ledger?.brokerage?.commissions],
           ['brokerage_transfers', ledger?.brokerage?.transfers],
           ['brokerage_corrections', ledger?.brokerage?.corrections],
+          ['brokerage_outbox', ledger?.brokerage?.outbox],
           ['brokerage_statements', ledger?.brokerage?.batches],
         ] as const) {
           if (!rows?.length) continue;
@@ -1550,6 +1557,12 @@ export class BackupService {
       (archive.tables.brokerage_records ?? []).map(raw => reviveDatesForDrizzleRow(reencryptRow('brokerage_records', raw))),
       this.encryptionKey,
     );
+    const outbox = restoreOutbox(
+      sourceId,
+      (archive.tables.brokerage_outbox ?? []).map(raw => reviveDatesForDrizzleRow(reencryptRow('brokerage_outbox', raw))),
+      this.encryptionKey,
+      new Set(records.filter(r => r.kind === 'policy').map(r => r.entityId)),
+    );
     const collections = restoreCollections(
       archive.tables,
       sourceId,
@@ -1683,31 +1696,34 @@ export class BackupService {
               restoredCounts[descTable.name] = 0;
               continue;
             }
-            const rowsToInsert = rawRows.map((r, index) => {
-              if (descTable.name === 'brokerage_commissions') return commissions[index]!;
-              if (descTable.name === 'brokerage_transfers') return transfers[index]!;
-              if (descTable.name === 'brokerage_statements') return batches[index]!;
-              if (descTable.name === 'brokerage_corrections') return corrections[index]!;
-              if (descTable.name === 'brokerage_collections') return collections[index]!;
-              if (descTable.name === 'brokerage_records') return records[index]!;
-              if (descTable.name === 'brokerage_revisions') return revisions[index]!.row;
-              const row = reviveDatesForDrizzleRow(reencryptRow(descTable.name, r));
-              if (descTable.name === 'workspaces') {
-                const settings = restoreBackupS3(row.settingsJson as Record<string, unknown>, destinationSettings);
-                const merged = restorePrivacy(settings, sourceId === targetId ? destinationSettings : undefined);
-                row.settingsJson = merged;
-                for (const id of erasedIds(readPrivacy(merged))) replay.add(id);
-              }
-              if (descTable.name === 'recurring_invoices') {
-                row.lastGeneratedInvoiceId = null;
-                // A restored snapshot must never re-enable a withdrawn authorization.
-                row.renewalConsent = null;
-                // A snapshot may predate staff withdrawing a portal offer.
-                const state = row.subscriptionState as import('@crm-studio/shared').SubscriptionState | null;
-                if (state?.portalOffers) row.subscriptionState = { ...state, portalOffers: undefined, revision: state.revision + 1 };
-              }
-              return row;
-            });
+            const rowsToInsert =
+              descTable.name === 'brokerage_outbox'
+                ? outbox
+                : rawRows.map((r, index) => {
+                    if (descTable.name === 'brokerage_commissions') return commissions[index]!;
+                    if (descTable.name === 'brokerage_transfers') return transfers[index]!;
+                    if (descTable.name === 'brokerage_statements') return batches[index]!;
+                    if (descTable.name === 'brokerage_corrections') return corrections[index]!;
+                    if (descTable.name === 'brokerage_collections') return collections[index]!;
+                    if (descTable.name === 'brokerage_records') return records[index]!;
+                    if (descTable.name === 'brokerage_revisions') return revisions[index]!.row;
+                    const row = reviveDatesForDrizzleRow(reencryptRow(descTable.name, r));
+                    if (descTable.name === 'workspaces') {
+                      const settings = restoreBackupS3(row.settingsJson as Record<string, unknown>, destinationSettings);
+                      const merged = restorePrivacy(settings, sourceId === targetId ? destinationSettings : undefined);
+                      row.settingsJson = merged;
+                      for (const id of erasedIds(readPrivacy(merged))) replay.add(id);
+                    }
+                    if (descTable.name === 'recurring_invoices') {
+                      row.lastGeneratedInvoiceId = null;
+                      // A restored snapshot must never re-enable a withdrawn authorization.
+                      row.renewalConsent = null;
+                      // A snapshot may predate staff withdrawing a portal offer.
+                      const state = row.subscriptionState as import('@crm-studio/shared').SubscriptionState | null;
+                      if (state?.portalOffers) row.subscriptionState = { ...state, portalOffers: undefined, revision: state.revision + 1 };
+                    }
+                    return row;
+                  });
             // Insert in batches of 200 to stay well under PostgreSQL parameter limits
             for (let i = 0; i < rowsToInsert.length; i += 200) {
               const batch = rowsToInsert.slice(i, i + 200);
@@ -1834,6 +1850,10 @@ export class BackupService {
               importedBy: remap(s.importedBy),
               history: s.history.map(r => ({ ...r, actorId: remap(r.actorId) })),
             });
+            restoredCounts.brokerage_outbox = outbox.length;
+            financial.brokerage.outbox = outbox
+              .map(row => ({ ...row, workspaceId: resultWorkspaceId, actorId: row.actorId ? remap(row.actorId) : null }))
+              .sort((a, b) => b.revision - a.revision);
             financial.brokerage.batches = batches.map(row => ({
               ...row,
               workspaceId: resultWorkspaceId,

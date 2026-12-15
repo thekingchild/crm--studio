@@ -1,3 +1,5 @@
+import { Delivery, deliveryPath, uncertainDeliveries } from './Delivery.js';
+import type { DeliveryDesk } from '@crm-studio/shared';
 import { ReconciliationDesk } from './ReconciliationDesk.js';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Download, Plus, ShieldCheck } from 'lucide-react';
@@ -23,7 +25,7 @@ import { TransferDesk } from './Transfers.js';
 import { CommissionDesk, PolicyEarnings } from './Commission.js';
 import { Collections, collectionLabel } from './Collections.js';
 const path = '/api/v1/brokerage/policies';
-type Page = 'reconciliation' | 'corrections' | 'edit' | 'transfers' | 'commission' | 'collections' | 'register' | 'insurers' | 'new' | 'policy';
+type Page = 'delivery' | 'reconciliation' | 'corrections' | 'edit' | 'transfers' | 'commission' | 'collections' | 'register' | 'insurers' | 'new' | 'policy';
 type Submit = (input: object, after?: Page) => void;
 export function PolicyDesk({ access }: { access: BrokerageAccess }) {
   const t = useText();
@@ -49,6 +51,17 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
     retry: false,
   });
   const data = query.data;
+  const canRenew = access.status === 'active' && access.permissions.includes('renew');
+  const deliveryEnabled =
+    !!data && access.permissions.includes('read') && (data.canDocument || data.canManage || canRenew) && ['active', 'winding_down'].includes(access.status);
+  const delivery = useQuery({
+    queryKey: ['brokerage-delivery', session?.workspace.id, session?.user.id, session?.user.role.id, access.revision],
+    queryFn: ({ signal }) => apiFetch<DeliveryDesk>(deliveryPath, { signal }),
+    enabled: deliveryEnabled,
+    refetchInterval: 60000,
+    gcTime: 0,
+    retry: false,
+  });
   if (query.isError)
     return (
       <p role="alert">
@@ -84,6 +97,7 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
       });
       retry.current = null;
       await query.refetch();
+      if (deliveryEnabled) await delivery.refetch();
       if (after) open(after, result.id);
       toast(result.number ?? result.receipt ?? t('Saved', 'Enregistré'));
     } catch (e) {
@@ -117,6 +131,11 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
     }
   }
   const escalated = data.collections.filter(c => c.escalated).length;
+  const renew = (id: string) => {
+    const p = data.policies.find(p => p.id === id);
+    if (p) submit({ action: 'renew', policyId: id, revision: p.revision }, 'policy');
+  };
+  const successor = data.policies.find(p => p.renewedFrom === current?.id && p.renewedFrom);
   const setup = access.status === 'setup';
   return (
     <>
@@ -151,6 +170,24 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
             <button className="btn" aria-current={view === 'collections' ? 'page' : undefined} onClick={() => open('collections')}>
               {t('Receipts and notices', 'Encaissements et avis')}
               {escalated > 0 && <span className="br-urgent">{escalated}</span>}
+            </button>
+          )}
+          {deliveryEnabled && (
+            <button
+              className="btn"
+              aria-current={view === 'delivery' ? 'page' : undefined}
+              onClick={() => {
+                open('delivery');
+                void delivery.refetch();
+              }}
+            >
+              {t('Delivery and renewals', 'Envois et renouvellements')}
+              {!!uncertainDeliveries(delivery.data?.history ?? []).length && (
+                <span className="br-urgent" aria-label={t('Uncertain delivery', 'Envoi à vérifier')}>
+                  !
+                </span>
+              )}
+              {!!delivery.data?.reminders.length && <span className="br-urgent">{delivery.data.reminders.length}</span>}
             </button>
           )}
           {data.commission && (
@@ -202,6 +239,23 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
             {error}
           </p>
         )}
+        {view === 'delivery' &&
+          deliveryEnabled &&
+          (delivery.isError ? (
+            <p role="alert">{t('Delivery unavailable', 'Envois indisponibles')}</p>
+          ) : delivery.data ? (
+            <Delivery
+              desk={delivery.data}
+              data={data}
+              selected={selected}
+              canRenew={canRenew}
+              onPolicy={id => open('policy', id)}
+              renew={renew}
+              reload={delivery.refetch}
+            />
+          ) : (
+            <p role="status">{t('Loading…', 'Chargement…')}</p>
+          ))}
         {view === 'reconciliation' && access.permissions.includes('reconcile') && <ReconciliationDesk data={data} onPolicy={id => open('policy', id)} />}
         {view === 'corrections' && data.corrections && <CorrectionDesk data={data} reg={data.corrections} selected={selected} reload={query.refetch} />}
         {view === 'edit' && current && canPlace && <NewPolicy key={current.id} draft={current} data={data} submit={submit} preview={preview} />}
@@ -268,6 +322,36 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
               <button className="btn btn-secondary" onClick={() => open('transfers', current.id)}>
                 {t('View transfers', 'Voir les virements')}
               </button>
+            )}
+            {deliveryEnabled && data.canDocument && (
+              <button
+                className="btn btn-secondary"
+                onClick={() => {
+                  open('delivery', current.id);
+                  void delivery.refetch();
+                }}
+              >
+                {t('Client documents', 'Documents clients')}
+              </button>
+            )}
+            {current.renewedFrom && (
+              <button className="btn btn-secondary" onClick={() => open('policy', current.renewedFrom)}>
+                {t('Previous policy', 'Police précédente')}
+              </button>
+            )}
+            {successor ? (
+              <button className="btn btn-secondary" onClick={() => open('policy', successor.id)}>
+                {t('View renewal', 'Voir le renouvellement')}
+              </button>
+            ) : (
+              canRenew &&
+              !!current.notes.length &&
+              !data.pendingCorrections.includes(current.id) &&
+              !data.cancelled.includes(current.id) && (
+                <button className="btn btn-secondary" onClick={() => renew(current.id)}>
+                  {t('Start renewal draft', 'Préparer le renouvellement')}
+                </button>
+              )
             )}
             {canPlace && !current.notes.length && !current.riskDelivery && !current.cover && !current.policyNumber && (
               <button className="btn btn-secondary" onClick={() => open('edit', current.id)}>
@@ -687,7 +771,16 @@ function PolicyDetails({
       totals.outstanding ? totals.outstanding + ' ' + t('pending', 'en attente') : totals.notices ? t('Delivered', 'Remise') : t('Not sent', 'Non envoyée'),
     ],
     [t('Settlement', 'Règlement'), settlement],
-    [t('Renewal', 'Renouvellement'), t('Not started', 'À préparer') + ' · ' + date(p.expiry)],
+    [
+      t('Renewal', 'Renouvellement'),
+      (data.policies.some(r => r.renewedFrom === p.id)
+        ? t('Started', 'Commencé')
+        : data.cancelled.includes(p.id)
+          ? t('Cancelled', 'Annulée')
+          : t('Not started', 'À préparer')) +
+        ' · ' +
+        date(p.expiry),
+    ],
   ];
   function log(e: FormEvent<HTMLFormElement>, risk: boolean) {
     const v = fields(e);

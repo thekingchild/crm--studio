@@ -3,14 +3,19 @@ import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import type { DbClient } from '@crm-studio/db';
 import { newBrokerageDraft, type PolicyRegister, type AuthSessionPayload, type BookPreview, type AccountingAccountDto } from '@crm-studio/shared';
-import { createApp } from '../src/app.js';
+import { createApp, type AppDependencies } from '../src/app.js';
 import { loadEnv } from '../src/config/env.js';
 import { MemoryAuthStore } from '../src/services/auth-store.js';
 import { MemoryAccountingStore } from '../src/services/accounting-store.js';
 import { DrizzleBrokerageStore, MemoryBrokerageStore } from '../src/services/brokerage-store.js';
 import { MemoryPaymentRepository } from '../src/services/payment-repo.js';
 
-export async function placementFixture(dir: string, db?: DbClient, collections: boolean | 'commission' | 'transfers' | 'corrections' | 'policies' = false) {
+export async function placementFixture(
+  dir: string,
+  db?: DbClient,
+  collections: boolean | 'commission' | 'transfers' | 'corrections' | 'policies' | 'delivery' = false,
+  providers: Pick<AppDependencies, 'emailTransports' | 'whatsappProvider'> = {},
+) {
   const config = () => loadEnv({ NODE_ENV: 'test', STORAGE_LOCAL_DIR: dir, ENCRYPTION_KEY: randomUUID(), GOTENBERG_URL: process.env.INS01_GOTENBERG });
   const env = config(),
     auth = new MemoryAuthStore(),
@@ -25,7 +30,7 @@ export async function placementFixture(dir: string, db?: DbClient, collections: 
         await renderer.revoke?.();
         return Buffer.from(html);
       };
-  const app = createApp({ env, db, ...(db ? {} : { authStore: auth, paymentRepo: payments, memoryAccounting: memory }), pdfRenderer });
+  const app = createApp({ env, db, ...providers, ...(db ? {} : { authStore: auth, paymentRepo: payments, memoryAccounting: memory }), pdfRenderer });
   let cookie = '';
   async function call(path: string, body?: unknown, status: number | number[] = 200, session = cookie, method = body ? 'POST' : 'GET') {
     const response = await app.request('/api/v1/' + path, {
@@ -150,6 +155,7 @@ export async function placementFixture(dir: string, db?: DbClient, collections: 
         'place',
         'documents',
         'request',
+        ...(collections === 'delivery' ? ['renew', 'correct'] : []),
         ...(collections ? ['verify', 'notify'] : []),
         ...(collections === 'commission' || collections === 'transfers' ? ['recognise', 'reviewRules'] : []),
         ...(collections === 'transfers' ? ['approve', 'settle'] : []),
@@ -191,6 +197,7 @@ export async function placementFixture(dir: string, db?: DbClient, collections: 
   const active = { ...place, setupRevision: 7 };
   return {
     config,
+    app,
     env,
     store,
     memory,

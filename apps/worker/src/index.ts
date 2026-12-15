@@ -1664,6 +1664,7 @@ export function startWorkers() {
   void billingQueue.upsertJobScheduler('process-accounting-postings', { pattern: '* * * * *' }, { name: 'accounting:process', data: {} });
   void billingQueue.upsertJobScheduler('daily-log-retention', { pattern: '15 3 * * *' }, { name: 'logs:run-retention', data: {} });
   void billingQueue.upsertJobScheduler('dispatch-scheduled-campaigns', { pattern: '* * * * *' }, { name: 'campaigns:dispatch-scheduled', data: {} });
+  void billingQueue.upsertJobScheduler('brokerage-delivery', { pattern: '* * * * *' }, { name: 'brokerage:tick', data: {} });
   void billingQueue.upsertJobScheduler('scheduled-reports', { pattern: '* * * * *' }, { name: 'reports:tick', data: {} });
   void helpdeskQueue.upsertJobScheduler('resume-workflows', { pattern: '* * * * *' }, { name: 'workflows:tick', data: {} });
   void helpdeskQueue.upsertJobScheduler('poll-imap-inboxes', { pattern: '*/5 * * * *' }, { name: 'helpdesk:poll-imap', data: {} });
@@ -1780,13 +1781,14 @@ export function startWorkers() {
     }
 
     const reportTick = queueName === QUEUE_NAMES.BILLING && job.name === 'reports:tick';
-    if (reportTick || (queueName === QUEUE_NAMES.HELPDESK && job.name === 'workflows:tick')) {
-      const task = reportTick ? 'report' : 'automation';
+    const insuranceTick = queueName === QUEUE_NAMES.BILLING && job.name === 'brokerage:tick';
+    if (insuranceTick || reportTick || (queueName === QUEUE_NAMES.HELPDESK && job.name === 'workflows:tick')) {
+      const task = insuranceTick ? 'brokerage' : reportTick ? 'report' : 'automation';
       const ts = String(Date.now());
       const sig = createHmac('sha256', encryptionKey)
         .update(task + '-tick:' + ts)
         .digest('hex');
-      const response = await fetch(internalApiUrl.replace(/\/+$/, '') + '/api/v1/auth/internal/' + task + 's/tick', {
+      const response = await fetch(internalApiUrl.replace(/\/+$/, '') + '/api/v1/auth/internal/' + (insuranceTick ? task : task + 's') + '/tick', {
         method: 'POST',
         headers: { 'x-crm-worker-ts': ts, 'x-crm-worker-sig': sig },
         signal: AbortSignal.timeout(120000),

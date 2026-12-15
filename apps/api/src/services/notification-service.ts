@@ -120,6 +120,7 @@ const WHATSAPP_LINK_EXAMPLES: Partial<Record<NotificationEventType, string>> = {
   'contract.sent': '/p/contract/crm-studio-preview',
   'payment.receipt': '/api/v1/public/invoice/crm-studio-preview/payments/00000000-0000-4000-8000-000000000000/receipt/pdf',
   'ticket.created': '/portal',
+  'insurance.document': '/portal',
 };
 
 function whatsappSamplePdfPath(eventType: NotificationEventType) {
@@ -606,6 +607,89 @@ export class NotificationService {
     });
   }
 
+  // Only a sign-in link leaves the service. The outbox owns retries and
+  // revalidates the exact release immediately before the provider call.
+  async insuranceMessage(workspaceId: string, channel: 'email' | 'whatsapp', recipient: string, name: string, title: string, documentId: string) {
+    const eventType = 'insurance.document' as const;
+    const portal = new URL('/portal', this.env.APP_URL).href;
+    if (channel === 'email') {
+      const message = 'Hello ' + name + ', your ' + title + ' is available in the Insurance section of your client portal. Sign in at ' + portal;
+      return {
+        message,
+        send: (authorize: () => Promise<boolean>) =>
+          this.sendTransactionalEmail(workspaceId, {
+            eventType,
+            to: recipient,
+            documentId,
+            subject: 'New document in your client portal',
+            text: message,
+            html: '<p>' + escapeHtmlText(message) + '</p>',
+            enforcePolicy: true,
+            authorizeTransientSend: authorize,
+          }),
+      };
+    }
+    const cfg = await this.getDecryptedWhatsappConfig(workspaceId);
+    const template = await this.store.getTemplate(workspaceId, eventType, 'whatsapp');
+    const mapping = template?.whatsappMapping;
+    if (!cfg?.enabled || !template?.isActive || !mapping) throw new WhatsAppTemplateError('Configure a private document template.');
+    validateWhatsappEventFields(eventType, mapping);
+    const { components, preview } = buildWhatsAppTemplate(await this.getMappedWhatsappTemplate(cfg, mapping), mapping, {
+      workspace_name: await this.getWorkspaceName(workspaceId),
+      contact_name: name,
+      document_title: title,
+      public_url: portal,
+    });
+    const message = [preview.header, preview.body, preview.footer, ...preview.buttons.map(b => b.label + ' ' + (b.url ?? ''))].filter(Boolean).join('\n');
+    return {
+      message,
+      send: async (authorize: () => Promise<boolean>) => {
+        const { dto } = await this.store.withWhatsappSendLock(workspaceId, async store => {
+          const policy = await store.getNotificationPolicy(workspaceId);
+          const guard = await this.evaluatePolicyGuard(
+            workspaceId,
+            'whatsapp',
+            recipient,
+            { workspaceId, eventType, channels: ['whatsapp'], documentId, variables: {} },
+            policy,
+            { store, units: 1 },
+          );
+          return store.createDeliveryLog({
+            workspaceId,
+            eventType,
+            channel: 'whatsapp',
+            documentId,
+            recipient,
+            subject: 'Private portal message',
+            bodyPreview: '',
+            provider: 'meta_whatsapp',
+            maxAttempts: 1,
+            status: guard.blocked ? guard.status : 'sending',
+            metadataJson: { whatsappUnits: 1 },
+          });
+        });
+        if (dto.status !== 'sending') return dto;
+        let patch: UpdateDeliveryLogInput;
+        if (!(await authorize())) patch = { status: 'skipped' };
+        else
+          try {
+            const result = await this.whatsappProvider.send(cfg, {
+              toPhone: recipient,
+              templateName: mapping.name,
+              languageCode: mapping.language,
+              templateComponents: components,
+              bodyParams: [],
+              fallbackText: message,
+            });
+            patch = { status: result.status ?? 'sent', providerMessageId: result.messageId, sentAt: new Date(), attempts: 1 };
+          } catch (error) {
+            patch = { status: error instanceof WhatsAppSendError ? error.status : 'uncertain', attempts: 1 };
+          }
+        return (await this.store.updateDeliveryLog(workspaceId, dto.id, patch))?.dto ?? dto;
+      },
+    };
+  }
+
   /**
    * Sends a transactional system email (e.g., password reset, staff invite, portal magic link)
    * using the workspace's configured email provider and records a full delivery audit entry.
@@ -639,7 +723,13 @@ export class NotificationService {
           workspaceId,
           'email',
           input.to.trim(),
-          { workspaceId, eventType: input.eventType, channels: ['email'], variables: {} },
+          {
+            workspaceId,
+            eventType: input.eventType,
+            channels: ['email'],
+            variables: {},
+            documentId: input.eventType === 'insurance.document' ? input.documentId : undefined,
+          },
           await this.store.getNotificationPolicy(workspaceId),
         )
       : { blocked: false as const };
@@ -1215,6 +1305,7 @@ export class NotificationService {
     transient?: { payload: Record<string, unknown>; authorize: () => Promise<boolean> },
   ): Promise<NotificationDeliveryLogDto> {
     const rec = await this.store.getDeliveryLog(workspaceId, logId);
+    if (rec?.dto.eventType === 'insurance.document' && !transient) throw new NotificationError(409, 'PRIVATE_DELIVERY', 'Review this delivery in Brokerage.');
     if (!rec || rec.dto.channel !== 'email') throw new NotificationError(404, 'LOG_NOT_FOUND', 'Email delivery log not found');
     const log = rec.dto;
     const expected = { status: log.status, attempts: log.attempts };
@@ -1330,15 +1421,18 @@ export class NotificationService {
         workspaceId,
         logId,
         {
-          status: 'failed',
-          errorMessage: transient
-            ? 'Scheduled report delivery failed.'
-            : isAuthEmail
-              ? 'Authentication email delivery failed.'
-              : err instanceof Error
-                ? err.message
-                : String(err),
-          failedAt: new Date(),
+          status: log.eventType === 'insurance.document' ? 'uncertain' : 'failed',
+          errorMessage:
+            log.eventType === 'insurance.document'
+              ? 'Check provider evidence before retrying.'
+              : transient
+                ? 'Scheduled report delivery failed.'
+                : isAuthEmail
+                  ? 'Authentication email delivery failed.'
+                  : err instanceof Error
+                    ? err.message
+                    : String(err),
+          failedAt: log.eventType === 'insurance.document' ? null : new Date(),
         },
         sending,
       );
@@ -1365,6 +1459,7 @@ export class NotificationService {
     retry = false,
   ): Promise<NotificationDeliveryLogDto> {
     const rec = await this.store.getDeliveryLog(workspaceId, logId);
+    if (rec?.dto.eventType === 'insurance.document') throw new NotificationError(409, 'PRIVATE_DELIVERY', 'Review this delivery in Brokerage.');
     if (!rec || rec.dto.channel !== 'whatsapp') throw new NotificationError(404, 'LOG_NOT_FOUND', 'WhatsApp delivery log not found.');
     const log = rec.dto;
     const expected = { status: log.status, attempts: log.attempts };

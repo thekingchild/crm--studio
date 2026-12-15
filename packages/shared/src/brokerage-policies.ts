@@ -69,6 +69,7 @@ export const policyCommandSchema = z.discriminatedUnion('action', [
   z.strictObject({ ...existing, action: z.literal('number'), policyNumber: text(100) }),
   z.strictObject({ ...existing, action: z.literal('edit'), placement: placementSchema }),
   z.strictObject({ ...existing, action: z.literal('issue') }),
+  z.strictObject({ ...existing, action: z.literal('renew') }),
   z.strictObject({ ...existing, action: z.literal('replace'), replaces: text(32), reason: text(300) }),
   z.strictObject({ ...existing, action: z.literal('riskDelivery'), recipientId: z.uuid(), ...delivery }),
   z.strictObject({
@@ -96,6 +97,7 @@ export const insurancePolicySchema = placementSchema.safeExtend({
   insurer: text(160),
   reference: text(64),
   policyNumber: text(100).optional(),
+  renewedFrom: z.uuid().optional(),
   agreement: versionedTerms,
   riskDelivery: recordedDelivery.optional(),
   cover: z
@@ -119,7 +121,7 @@ export interface PolicyRegister {
   canVerify: boolean;
   canNotify: boolean;
   setupRevision: number;
-  customers: { id: string; name: string; contacts: { id: string; name: string }[] }[];
+  customers: { id: string; name: string; contacts: { id: string; name: string; portalEnabled: boolean }[] }[];
   insurers: Insurer[];
   policies: InsurancePolicy[];
   canIssue: boolean;
