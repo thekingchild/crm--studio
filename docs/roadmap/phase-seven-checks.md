@@ -1,6 +1,63 @@
 # Insurance brokerage · Design decisions and acceptance tests
 
-These are proposed checks for [INS01–INS12](07-insurance-brokerage.md). No brokerage check has been run against a working module. Use synthetic NGN data, fake delivery services and disposable databases. Record results against the tested revision as work proceeds.
+The [INS01 baseline](#ins01--regression-baseline) checks the existing application. Brokerage entries are **synthetic development previews only**. The remaining [task cards](07-insurance-brokerage.md) cover live behaviour. Use fake delivery services and disposable databases. Record results against the tested revision as work proceeds.
+
+## INS01 · Regression baseline
+
+Started on clean `main` at `da4f2cd` on 15 December 2026 with Node 24.14.0 and pnpm 10.32.1. Reuse this baseline before and after each brokerage migration.
+
+```sh
+# Run from the repository root after building the workspace packages
+pnpm --filter @crm-studio/api exec vitest run src/insurance-examples.test.ts src/insurance-baseline.test.ts
+# Include PostgreSQL 16 and Gotenberg 8. Requires Docker and pdftotext.
+bash apps/api/qa/insurance-baseline.sh
+```
+
+The [runner](../../apps/api/qa/insurance-baseline.sh) creates three databases in a disposable container and binds both services to loopback. It stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
+
+### INS01.1 · Synthetic development preview
+
+The [fixtures](../../apps/api/qa/insurance-fixtures.ts) pair policy `P-001` at INS01 Example Insurer with the customer ID returned for INS01 Design Studio. The [example tests](../../apps/api/src/insurance-examples.test.ts) sum signed entries independently in each book and compare every step with the expected balances in kobo. The [application tests](../../apps/api/src/insurance-baseline.test.ts) combine observed NGN service results with those office balances in the test process only.
+
+| After the service is paid     | Client Bank | Due to insurer | Due to office | Office receivable | Office income | Office cash |
+| ----------------------------- | ----------: | -------------: | ------------: | ----------------: | ------------: | ----------: |
+| Issue DN-0001                 |          ₦0 |             ₦0 |            ₦0 |                ₦0 |      ₦200,000 |    ₦200,000 |
+| Verify PR-0001                |  ₦1,000,000 |     ₦1,000,000 |            ₦0 |                ₦0 |      ₦200,000 |    ₦200,000 |
+| Issue ICN-0001                |  ₦1,000,000 |     ₦1,000,000 |            ₦0 |                ₦0 |      ₦200,000 |    ₦200,000 |
+| Confirm placement and earn 5% |  ₦1,000,000 |       ₦950,000 |       ₦50,000 |           ₦50,000 |      ₦250,000 |    ₦200,000 |
+| Remit to insurer first        |     ₦50,000 |             ₦0 |       ₦50,000 |           ₦50,000 |      ₦250,000 |    ₦200,000 |
+| Confirm office transfer       |          ₦0 |             ₦0 |            ₦0 |                ₦0 |      ₦250,000 |    ₦250,000 |
+
+Other paths cover the reverse payment order, funds in transit, split collections and remittances, unapplied money, correction and full recovery before a refund. Rejected actions describe expected unchanged balances. VAT, withholding, levy and cumulative rounding examples use separate synthetic terms. Future stores must enforce the decisions, evidence, retries and access rules themselves.
+
+### INS01.2 · Ordinary billing
+
+The clock is fixed at 10:00 UTC on 15 December 2026. Each fresh NGN and USD workspace has the same synthetic owner and portal reader. Neither enables brokerage. Amounts below are in the workspace's major units. The USD case exercises the same arithmetic without exchange or a placement.
+
+| Check          | Expected result                                                                                                                                                                                                                   |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Service        | INV-000001 for 200,000 enters income and forecast collections. RCP-000001 moves 200,000 into cash and leaves no collection due.                                                                                                   |
+| Adjustment     | INV-000002 for 100,000 less 20% plus 6,000 tax totals 86,000. Apply CN-000001 for 10,000. RCP-000002 settles 76,000. Retrying a 6,000 refund leaves one refund, 70,000 paid and 6,000 due on this invoice.                        |
+| Finance        | Dashboard and revenue show 286,000 invoiced, 270,000 net collected, zero recurring revenue and one settled invoice. The 6,000 balance is 1–30 days late. Ledger cash of 270,000 projects to 276,000 at 30, 60 and 90 days.        |
+| Tax summary    | The existing invoice report shows a base of 280,000, standard tax of 6,000 and zero withholding. The workspace's ordinary VAT rate remains 750 basis points.                                                                      |
+| Portal and PDF | Two invoices, 276,000 gross paid, 6,000 refunded, 6,000 outstanding and zero credit available. Check the first invoice and receipt numbers and currency amounts in template HTML in memory and extracted PDF text with Gotenberg. |
+| Backup         | Download and validate the portable archive and checksum. Memory exports the workspace, users and roles. PostgreSQL also preserves both invoices and payments, the credit and allocation, the remaining balance and the refund.    |
+
+### INS01.3 · Dated decisions still required
+
+All three reviews are **open as of 15 December 2026**. For each decision record the named approver, decision date, effective period, supporting agreement or rule version, worked example and superseded version. Keep the [review references and edge cases](#rules-to-confirm-before-live-use) with the decision.
+
+- The broker must identify the firm, authorised banks and opening balances, insurer and class terms, placement evidence, entitlement date, permitted retention, cancellation process and transfer reviewers.
+- The accountant must approve both sets of postings, recognition and reversal dates, transit and recovery treatment, tax basis and payer, deductions, rounding, certificates and the levy schedule.
+- The compliance lead must confirm licence and account restrictions, class limits, disclosure and delivery evidence, notice and remittance deadlines, calendar and escalation rules, reporting forms and applicable amendments.
+
+### INS01.4 · Negative control and verification
+
+Issuing and collecting the premium through ordinary invoicing after the paid service produced **₦1,200,000** in both ledger income and forecast opening cash. Both figures exceed the expected ₦200,000 at receipt and ₦250,000 after settlement. The test asserts this discrepancy so a future change to ordinary sales will be visible.
+
+All 21 focused checks passed with the disposable runner. The default Vitest run covers 15 accounting examples and three memory cases. The runner adds the same three application cases on PostgreSQL with real PDF rendering. An early run tried to recreate the existing VAT code and PostgreSQL rejected the duplicate. Both stores now use the seeded rate. The balance check also caught a premature zero office balance after insurer recovery. The corrected fixture carries the commission until the office returns it.
+
+Rollback consists of reverting the test and documentation changes. No schema, runtime, queue, provider or archive format changes are required. Live brokerage posting, professional approval and production restore remain outside this check.
 
 ## Money and posting examples
 

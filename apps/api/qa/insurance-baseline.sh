@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# An isolated installation per example. Never use the application's DATABASE_URL.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+pg=
+pdf=
+cleanup() {
+  if [[ -n "$pdf" ]]; then docker stop -t 2 "$pdf" >/dev/null; fi
+  if [[ -n "$pg" ]]; then docker stop -t 2 "$pg" >/dev/null; fi
+}
+trap cleanup EXIT
+password=$(node -p 'crypto.randomUUID()')
+pg=$(docker run -d --rm -e "POSTGRES_PASSWORD=$password" -p 127.0.0.1::5432 postgres:16-alpine)
+pdf=$(docker run -d --rm -p 127.0.0.1::3000 gotenberg/gotenberg:8)
+for attempt in {1..60}; do
+  if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+  sleep 0.5
+done
+for name in ngn usd sale; do docker exec "$pg" createdb -U postgres "ins01_$name"; done
+export INS01_POSTGRES="postgres://postgres:$password@$(docker port "$pg" 5432/tcp)"
+export INS01_GOTENBERG="http://$(docker port "$pdf" 3000/tcp)"
+pnpm exec vitest run src/insurance-baseline.test.ts src/insurance-examples.test.ts
