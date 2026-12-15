@@ -1,0 +1,146 @@
+import { RateLimiterMemory } from 'rate-limiter-flexible';
+import { extractTrustedClientIp } from './security.js';
+import { getCookie, deleteCookie, setCookie } from 'hono/cookie';
+import { createMiddleware } from 'hono/factory';
+import type { Hono } from 'hono';
+import type { AuthSessionPayload, DemoSettings } from '@crm-studio/shared';
+import type { AppDependencies } from '../app.js';
+import type { AuthService } from '../services/auth-service.js';
+import { createScenario } from '../services/demo-scenario.js';
+import { generateOpaqueToken } from '../lib/crypto.js';
+import { SESSION_COOKIE_NAME } from './auth.js';
+
+// Only forward explicitly supported local actions. The nested app also applies normal RBAC.
+const reads = [
+  /^(auth\/(me|profile|sessions)|record-access\/me|workspace\/bootstrap|members|search|finance-approvals)$/,
+  /^(dashboard\/(layouts|summary|records|goals)|notifications\/(unread-count|inbox))$/,
+  /^(sales\/[a-z-]+|leads\/pipeline|customer-groups|custom-fields|customers(\/[a-f0-9-]+)?)$/,
+  /^(tasks\/[a-f0-9-]+\/comments|projects\/[a-f0-9-]+\/financials|time-entries)$/,
+  /^billing\/(catalog|currencies|branding|numbering|taxes|plans|recurring|tax-rules|reminders|unbilled)$/,
+  /^(invoices|estimates|credit-notes|payments)(\/[a-f0-9-]+)?$/,
+  /^payments\/(activity|gateways|offline-methods)$/,
+  /^accounting\/(accounts|financial-years|assets|ledger|journals|period-lock|payment-mapping|postings\/pending|reports\/[a-z_]+)$/,
+  /^(brokerage\/(policies|reports|delivery|setup)|reports\/[a-z_-]+)$/,
+];
+const creates = [
+  /^(customers(\/[a-f0-9-]+\/contacts)?|projects|tasks(\/[a-f0-9-]+\/(comments|subtasks))?)$/,
+  /^(leads|time-entries|invoices|estimates|brokerage\/(policies|collections)|sales\/(opportunities|activities))$/,
+];
+function permitted(method: string, path: string) {
+  if (method === 'GET') return reads.some(pattern => pattern.test(path));
+  if (method === 'POST') return creates.some(pattern => pattern.test(path));
+  if (method === 'PATCH') return /^(auth\/profile|(tasks|subtasks|projects|customers|leads|invoices|estimates)\/[a-f0-9-]+)$/.test(path);
+  return method === 'PUT' && path === 'dashboard/layouts';
+}
+
+type Copy = {
+  revision: string;
+  expires: number;
+  ready: ReturnType<typeof createScenario>;
+  timer: NodeJS.Timeout;
+  writes: number;
+};
+
+export function demoMiddleware(auth: AuthService, secure: boolean, build: (deps: AppDependencies) => Hono) {
+  const admissions = new RateLimiterMemory({ points: 6, duration: 60 });
+  const copies = new Map<string, Copy>();
+  function drop(key: string) {
+    clearTimeout(copies.get(key)?.timer);
+    copies.delete(key);
+  }
+  function start(key: string, demo: DemoSettings) {
+    drop(key);
+    const duration = demo.resetMinutes * 60000;
+    const copy: Copy = {
+      revision: demo.revision,
+      expires: Date.now() + duration,
+      writes: 0,
+      ready: createScenario(build, demo.scenario),
+      // A short grace period lets an open tab refresh after the deadline.
+      // Requests check the deadline independently of the cleanup timer.
+      timer: setTimeout(() => drop(key), duration + 90000).unref(),
+    };
+    copies.set(key, copy);
+    return copy;
+  }
+  return createMiddleware(async (c, next) => {
+    const method = c.req.method;
+    const path = c.req.path.slice('/api/v1/'.length);
+    const enter = method === 'POST' && path === 'auth/demo';
+    const cookie = getCookie(c, SESSION_COOKIE_NAME);
+    const visitor = !!cookie && /^demo_[A-Za-z0-9_-]{43}$/.test(cookie);
+    if (!visitor && !enter) {
+      await next();
+      if (method === 'PUT' && path === 'auth/demo' && c.res.ok) for (const key of copies.keys()) drop(key);
+      return;
+    }
+    if (visitor && method === 'POST' && path === 'auth/logout') {
+      drop(cookie);
+      deleteCookie(c, SESSION_COOKIE_NAME, { path: '/' });
+      return c.json({ ok: true });
+    }
+    if (['auth/status', 'auth/public-config', 'public/site-branding'].includes(path) && method === 'GET') return next();
+    if (path === 'auth/login' && method === 'POST') {
+      await next();
+      if (c.res.ok && cookie) drop(cookie);
+      return;
+    }
+    const expired = () => {
+      deleteCookie(c, SESSION_COOKIE_NAME, { path: '/' });
+      return c.json({ error: 'The demo has ended. Sign in or start another demo.', code: 'SESSION_INVALID' }, 401);
+    };
+    const blocked = () => c.json({ error: 'This action is unavailable in a demo.', code: 'DEMO_RESTRICTED' }, 403);
+    if (c.req.header('authorization') || c.req.header('x-api-key')) return blocked();
+    if (enter && cookie && !visitor && (await auth.resolveStaffRequest(cookie))) return c.json({ error: 'Sign out before starting a demo.' }, 409);
+    // Never accept a client-selected session identifier on entry.
+    const key = visitor && (!enter || copies.has(cookie)) ? cookie : 'demo_' + generateOpaqueToken(32);
+    if (!enter && !copies.has(key)) return expired();
+    const { workspace } = await auth.getSetupStatus();
+    let copy = copies.get(key);
+    if (!enter && !copy) return expired();
+    const demo = workspace?.demo;
+    if (!demo || (copy && demo.revision !== copy.revision)) {
+      drop(key);
+      return enter ? blocked() : expired();
+    }
+    const me = method === 'GET' && path === 'auth/me';
+    if (copy && Date.now() >= copy.expires && !me && !enter)
+      return c.json({ error: 'The sample data has reset. Refresh to continue.', code: 'SESSION_INVALID' }, 409);
+    if (!enter && !permitted(method, path)) return blocked();
+    if (!copy || Date.now() >= copy.expires) {
+      if (!copy) {
+        try {
+          await admissions.consume(extractTrustedClientIp(c) ?? 'local');
+        } catch {
+          return c.json({ error: 'Too many demos started. Try again in a minute.' }, 429);
+        }
+      }
+      if (!copy && copies.size >= 24) return c.json({ error: 'All demo sessions are in use. Please try again later.' }, 429);
+      copy = start(key, demo);
+    }
+    let instance;
+    try {
+      instance = await copy.ready;
+    } catch {
+      drop(key);
+      return c.json({ error: 'Sample data could not be prepared. Please try again.' }, 503);
+    }
+    if (copies.get(key) !== copy) return expired();
+    const write = !enter && method !== 'GET';
+    if (write && ++copy.writes > 250) return c.json({ error: 'Demo edit limit reached. Start a new session to continue.' }, 429);
+    const body = write ? await c.req.text() : undefined;
+    if (body && Buffer.byteLength(body) > 16384) return c.json({ error: 'Demo edits are limited to 16 KB.' }, 413);
+    const route = enter ? 'auth/me' : path + new URL(c.req.url).search;
+    const result = await instance.app.request('/api/v1/' + route, {
+      method: enter ? 'GET' : method,
+      body,
+      headers: { authorization: 'Bearer ' + instance.token, 'content-type': 'application/json' },
+    });
+    if (!result.ok || !(me || enter || path === 'auth/profile')) return result;
+    const session = (await result.json()) as AuthSessionPayload;
+    session.workspace.accent = workspace.accent;
+    session.demoVisitor = { scenario: demo.scenario, resetsAt: new Date(copy.expires).toISOString() };
+    if (enter) setCookie(c, SESSION_COOKIE_NAME, key, { httpOnly: true, sameSite: 'Lax', secure, path: '/' });
+    return c.json(session);
+  });
+}

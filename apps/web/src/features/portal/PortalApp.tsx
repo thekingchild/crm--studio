@@ -251,7 +251,10 @@ export function PortalApp({
   }
 
   useEffect(() => {
-    if (!session) return;
+    if (!session) {
+      onApplyAppearance?.({ theme: 'system', accent: 'workspace', density: 'comfortable' });
+      return;
+    }
     if (session.contact.preferences) {
       onApplyAppearance?.({
         theme: session.contact.preferences.theme,

@@ -3,6 +3,25 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.0] — 2026-12-16
+
+### Appearance and demos
+
+- Set a workspace accent for sign-in, staff and the client portal. Save a personal override or return to the workspace color. New profiles follow the device theme. Existing saved choices are preserved.
+- Fresh installations can offer private, resettable professional services or insurance broker demos. Visitors enter from sign-in without staff credentials. Only the signed-in owner can change the interval or permanently deactivate demos. Visitor edits stay in memory and disappear on reset, exit or API restart.
+
+### Insurance brokerage rehearsal
+
+- Rehearse insurer agreements, policy placement, debit notes, receipts, commission, transfers, corrections, separate client money accounting, reconciliation, delivery, renewals and reporting with synthetic data. Live activation remains blocked pending independent business, finance, compliance and provider review.
+
+### Security
+
+- Updated BullMQ’s pinned `semver` dependency to 7.8.6 for [GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6).
+
+### Upgrade
+
+- Back up the database, files and keys. Upgrade the web, API and worker together. Apply migrations `0055`–`0063` from v1.9.0. Existing installations remain private. Use a dedicated new installation for prospect access.
+
 ## [1.9.0] — 2026-12-15
 
 ### Accounting and permissions

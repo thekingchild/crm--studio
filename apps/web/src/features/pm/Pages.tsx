@@ -1,3 +1,5 @@
+import { AccentPicker } from '../../components/AccentPicker.js';
+import { DemoSettings } from '../auth/DemoSettings.js';
 import { AssistantSettings } from './TaskAssistant.js';
 import { SignInPanel } from '../auth/SignInPanel.js';
 import { RecordAccessPanel } from '../platform/RecordAccessPanel.js';
@@ -9,7 +11,6 @@ import {
   Archive,
   Bell,
   Building2,
-  Check,
   CheckCircle2,
   Code2,
   CreditCard,
@@ -40,7 +41,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
-import { CURRENCY_META, type WorkspaceBootstrapPayload } from '@crm-studio/shared';
+import { CURRENCY_META, type UserAccentKey, type WorkspaceAccent, type WorkspaceBootstrapPayload } from '@crm-studio/shared';
 import {
   Avatar,
   AvatarStack,
@@ -83,16 +84,7 @@ const SecurityAccessSettingsSection = lazy(() => import('../auth/SecurityAccessS
 const SystemHealthSection = lazy(() => import('../platform/SystemHealthSection.js'));
 const BackupRestoreSection = lazy(() => import('../platform/BackupRestoreSection.js').then(m => ({ default: m.BackupRestoreSection })));
 
-export const ACCENT_SWATCHES = [
-  { key: 'indigo', label: 'Indigo', l: '#4b5bd6', d: '#8e9af3' },
-  { key: 'blue', label: 'Blue', l: '#2f6cd4', d: '#7ba7f2' },
-  { key: 'violet', label: 'Violet', l: '#7348cc', d: '#ad8ff0' },
-  { key: 'teal', label: 'Teal', l: '#1a7f7a', d: '#5ec7c0' },
-  { key: 'rose', label: 'Rose', l: '#b93d68', d: '#eb83a5' },
-  { key: 'graphite', label: 'Graphite', l: '#34332f', d: '#c9c6be' },
-] as const;
-
-export type AccentKey = (typeof ACCENT_SWATCHES)[number]['key'];
+export type AccentKey = UserAccentKey;
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 export function HomePage({
@@ -1011,7 +1003,21 @@ export function SettingsPage({
   onChangeTheme: (t: ThemeMode) => void;
   onChangeAccent: (a: AccentKey) => void;
 }) {
-  const { session, can, refresh } = useAuth();
+  const { session, can, refresh, setSession } = useAuth();
+  const [savingColor, setSavingColor] = useState(false);
+  async function saveColor(accent: WorkspaceAccent) {
+    if (!session || savingColor) return;
+    setSavingColor(true);
+    try {
+      await apiFetch('/api/v1/auth/workspace-accent', { method: 'PUT', body: JSON.stringify({ accent }) });
+      setSession({ ...session, workspace: { ...session.workspace, accent } });
+      toast('Workspace color saved');
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not save workspace color');
+    } finally {
+      setSavingColor(false);
+    }
+  }
   const { t } = useLocale();
   const { toast } = useToast();
   const mut = usePmMutations();
@@ -1021,12 +1027,15 @@ export function SettingsPage({
     can('customers:read') &&
     can('customers:write') &&
     can('invoices:read');
-  const resolvedInitial: SettingsSectionKey =
-    initialSection && VALID_SETTINGS_SECTIONS.has(initialSection as SettingsSectionKey) ? (initialSection as SettingsSectionKey) : 'workspace';
+  const resolvedInitial: SettingsSectionKey = session?.demoVisitor
+    ? 'appearance'
+    : initialSection && VALID_SETTINGS_SECTIONS.has(initialSection as SettingsSectionKey)
+      ? (initialSection as SettingsSectionKey)
+      : 'workspace';
   const [sec, setSecState] = useState<SettingsSectionKey>(resolvedInitial);
 
   useEffect(() => {
-    if (initialSection && VALID_SETTINGS_SECTIONS.has(initialSection as SettingsSectionKey)) {
+    if (!session?.demoVisitor && initialSection && VALID_SETTINGS_SECTIONS.has(initialSection as SettingsSectionKey)) {
       setSecState(initialSection as SettingsSectionKey);
     }
   }, [initialSection]);
@@ -1170,7 +1179,7 @@ export function SettingsPage({
       ['Developer & Backup', 'data', 'CSV Import & Export', '', FileSpreadsheet, true],
       ['Developer & Backup', 'migration', 'PerfexCRM Import', '', Database, can('migrations:run')],
     ] as const
-  ).filter(item => item[5]);
+  ).filter(item => item[5] && (!session?.demoVisitor || item[1] === 'appearance'));
   const results = sections.filter(([group, key, label, terms]) =>
     search
       .trim()
@@ -1285,6 +1294,9 @@ export function SettingsPage({
                   </div>
                 )}
               </form>
+              {session?.user.role.key === 'owner' && session.workspace.demo && (
+                <DemoSettings key={session.workspace.demo.revision} settings={session.workspace.demo} />
+              )}
               {session?.user.role.key === 'owner' && <AssistantSettings />}
             </>
           )}
@@ -1292,7 +1304,7 @@ export function SettingsPage({
           {sec === 'appearance' && (
             <>
               <h1>Appearance</h1>
-              <p className="lead">Customize how CRM Studio looks on this device (Gr8r Studio design tokens).</p>
+              <p className="lead">Your theme and accent are saved to your profile. Device follows your system settings.</p>
               <div className="sblock" style={{ marginTop: 0 }}>
                 <h2>Theme</h2>
                 <div className="themecards" style={{ marginTop: 12 }}>
@@ -1300,10 +1312,10 @@ export function SettingsPage({
                     [
                       ['light', 'Light', Sun],
                       ['dark', 'Dark', Moon],
-                      ['system', 'System', Monitor],
+                      ['system', 'Device', Monitor],
                     ] as const
                   ).map(([k, label, Icon]) => (
-                    <button key={k} type="button" className={`tcard ${theme === k ? 'on' : ''}`} onClick={() => onChangeTheme(k)}>
+                    <button key={k} type="button" aria-pressed={theme === k} className={`tcard ${theme === k ? 'on' : ''}`} onClick={() => onChangeTheme(k)}>
                       <span className="row" style={{ fontWeight: 500, fontSize: 13, gap: 6 }}>
                         <Icon size={14} /> {label}
                       </span>
@@ -1312,22 +1324,18 @@ export function SettingsPage({
                 </div>
               </div>
               <div className="sblock">
-                <h2>Accent color</h2>
-                <div className="swatches" style={{ marginTop: 10 }}>
-                  {ACCENT_SWATCHES.map(a => (
-                    <button
-                      key={a.key}
-                      type="button"
-                      className={`sw ${accent === a.key ? 'on' : ''}`}
-                      style={{ ['--c' as string]: a.l }}
-                      onClick={() => onChangeAccent(a.key)}
-                      title={a.label}
-                    >
-                      {accent === a.key && <Check size={12} />}
-                    </button>
-                  ))}
-                </div>
+                <h2>My accent color</h2>
+                <AccentPicker value={accent} onSelect={onChangeAccent} onInherit={() => onChangeAccent('workspace')} />
               </div>
+              {can('workspace:manage') && (
+                <div className="sblock">
+                  <h2>Workspace color</h2>
+                  <p className="hint">
+                    Used on sign-in, in the workspace and in the client portal. Personal colors take priority. Document branding stays separate.
+                  </p>
+                  <AccentPicker value={session?.workspace.accent ?? 'indigo'} onSelect={saveColor} disabled={savingColor} />
+                </div>
+              )}
             </>
           )}
 

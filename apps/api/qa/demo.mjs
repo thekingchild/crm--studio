@@ -1,0 +1,129 @@
+// Run after pnpm build from the repository root. Uses only synthetic, in-memory records.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { serve } from '@hono/node-server';
+import { serveStatic } from '@hono/node-server/serve-static';
+import { chromium } from 'playwright';
+import { createApp } from '../dist/app.js';
+import { loadEnv } from '../dist/config/env.js';
+
+const api = createApp({ env: loadEnv({ NODE_ENV: 'test' }), rateLimitDefaultPerMin: 1200 });
+api.get('/assets/*', serveStatic({ root: 'apps/web/dist' }));
+api.get('*', serveStatic({ path: 'apps/web/dist/index.html' }));
+const server = serve({ fetch: api.fetch, hostname: '127.0.0.1', port: 0 });
+await once(server, 'listening');
+const baseURL = 'http://127.0.0.1:' + server.address().port;
+let browser;
+const errors = [];
+async function open(width = 1366) {
+  const page = await browser.newPage({ baseURL, colorScheme: 'dark', viewport: { width, height: 900 } });
+  page.setDefaultTimeout(18000);
+  await page.route('**/*', route => (new URL(route.request().url()).origin === baseURL ? route.continue() : route.abort()));
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('response', r => {
+    if (r.status() >= 400 && r.status() !== 401) errors.push(r.status() + ' ' + new URL(r.url()).pathname);
+  });
+  await page.goto('/');
+  return page;
+}
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+async function appearance(page, accent, scheme) {
+  await page.waitForFunction(
+    ({ accent, scheme }) => {
+      const html = document.documentElement;
+      return html.dataset.accent === accent && getComputedStyle(html).colorScheme === scheme;
+    },
+    { accent, scheme },
+  );
+  return page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
+}
+async function request(page, path, data, method = 'POST') {
+  const response = await page.request.fetch('/api/v1/' + path, { data, method });
+  assert.ok(response.ok(), path + ' ' + response.status());
+  return response.json();
+}
+try {
+  browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || undefined });
+  const owner = await open();
+  await owner.locator('#setup-name').fill('Owner Example');
+  await owner.locator('#setup-email').fill('owner@demo.example');
+  await owner.locator('#setup-pw').fill('Owner-A1-' + randomUUID());
+  await owner.getByLabel('Activate demo mode?').selectOption('insurance');
+  await owner.getByLabel('Reset after').fill('30');
+  await button(owner, 'Complete setup').click();
+  await button(owner, 'Settings').click();
+  await owner.getByRole('heading', { name: 'Demo mode' }).waitFor();
+  owner.on('dialog', dialog => dialog.accept());
+  await owner.getByLabel('Reset after').fill('15');
+  await button(owner, 'Save interval').click();
+  await owner.getByText(/Demo interval updated/).waitFor();
+  await button(owner, 'Appearance').click();
+  const group = (page, name) => page.getByRole('group', { name });
+  assert.equal(await button(owner, 'Device').getAttribute('aria-pressed'), 'true');
+  await button(group(owner, 'Workspace accent'), 'Teal').click();
+  assert.equal(await appearance(owner, 'teal', 'dark'), '#5cc4ba');
+  await owner.emulateMedia({ colorScheme: 'light' });
+  assert.equal(await appearance(owner, 'teal', 'light'), '#1a7f7a');
+  await button(group(owner, 'Personal accent'), 'Rose').click();
+  await appearance(owner, 'rose', 'light');
+  await button(owner, 'Dark').click();
+  await appearance(owner, 'rose', 'dark');
+  await owner.reload();
+  await appearance(owner, 'rose', 'dark');
+  await button(owner, 'Use workspace color').click();
+  await appearance(owner, 'teal', 'dark');
+  await owner.goto('/profile/preferences');
+  await button(group(owner, 'Personal accent'), 'Violet').click();
+  await button(owner, 'Device').click();
+  await button(owner, 'Save preferences').click();
+  await owner.getByText('Preferences saved', { exact: true }).waitFor();
+  await owner.reload();
+  await appearance(owner, 'violet', 'light');
+  const { customer } = await request(owner, 'customers', { companyName: 'Host account' });
+  const email = 'client@demo.example',
+    password = 'Client-A1-' + randomUUID();
+  const { contact } = await request(owner, 'customers/' + customer.id + '/contacts', { firstName: 'Amara', email, isPrimary: true });
+  await request(owner, 'contacts/' + contact.id + '/portal', { portalEnabled: true, password, permissions: { projects: true, invoices: true } }, 'PUT');
+  const client = await open();
+  await request(client, 'portal/auth/login', { email, password });
+  await client.goto('/portal');
+  await client.getByTitle('Open profile & preferences').click();
+  await appearance(client, 'teal', 'dark');
+  await request(client, 'portal/profile', { preferences: { accent: 'graphite', theme: 'light' } }, 'PATCH');
+  await client.reload();
+  await appearance(client, 'graphite', 'light');
+  const visitor = await open(390);
+  await appearance(visitor, 'teal', 'dark');
+  await visitor.getByText(/resets after 15 minutes/).waitFor();
+  await button(visitor, 'Try the insurance broker demo').click();
+  await button(visitor, 'Exit demo').waitFor();
+  assert.ok(await visitor.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  await visitor.setViewportSize({ width: 1280, height: 840 });
+  await button(visitor, 'Insurance Brokerage').click();
+  await visitor.getByText('Coastline Logistics', { exact: false }).first().waitFor();
+  await visitor.goto('/customers');
+  await visitor.getByText('Palm Court Hotels', { exact: true }).first().waitFor();
+  assert.equal(await visitor.getByText('Host account').count(), 0);
+  for (const path of ['leads', 'invoices', 'payments', 'accounting', 'settings/appearance']) {
+    await visitor.goto('/' + path);
+    await button(visitor, 'Exit demo').waitFor();
+    await visitor.waitForLoadState('networkidle');
+  }
+  await owner.goto('/settings/workspace');
+  await button(owner, 'Deactivate demo').click();
+  await owner.getByText('Demo mode deactivated').waitFor();
+  await visitor.reload();
+  await button(visitor, 'Sign in').waitFor();
+  assert.equal(await button(visitor, 'Try the insurance broker demo').count(), 0);
+  await owner.reload();
+  await owner.getByRole('heading', { name: 'Workspace', exact: true }).waitFor();
+  await appearance(owner, 'violet', 'light');
+  assert.deepEqual(errors, []);
+  console.log('PASS: owner setup, demo interval, global and personal accents, device changes, portal, mobile entry, brokerage, deactivation.');
+} finally {
+  if (errors.length) console.error(errors);
+  await browser?.close();
+  server.closeAllConnections();
+  server.close();
+}

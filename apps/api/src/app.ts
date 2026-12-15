@@ -1,3 +1,4 @@
+import { demoMiddleware } from './middleware/demo.js';
 import { renderHtmlToPdf } from '@crm-studio/pdf-templates';
 import { ClientStatementService } from './services/brokerage-statements.js';
 import { InsuranceDelivery } from './services/brokerage-delivery.js';
@@ -248,7 +249,11 @@ export function createRuntimeDeps(env: Env): AppDependencies {
   };
 }
 
-export function createApp(deps: AppDependencies) {
+export function createApp(deps: AppDependencies): Hono {
+  return buildApp(deps, false);
+}
+
+function buildApp(deps: AppDependencies, sample: boolean): Hono {
   const app = new Hono();
   const storageService = deps.storageService ?? createStorageService(deps.env);
 
@@ -689,6 +694,11 @@ export function createApp(deps: AppDependencies) {
   app.use('/api/v1/*', rateLimitMiddleware);
   app.use('/mcp', rateLimitMiddleware);
   app.use('/mcp/*', rateLimitMiddleware);
+  if (!sample)
+    app.use(
+      '/api/v1/*',
+      demoMiddleware(authService, deps.env.NODE_ENV === 'production', child => buildApp(child, true)),
+    );
   app.use('/api/v1/*', staffConnection(deps.env.STAFF_TRUSTED_PROXIES));
   const records = recordAccessMiddleware(authService, pmStore);
   app.use('/api/v1/*', records);

@@ -37,7 +37,7 @@ The [offline preview](../apps/api/qa/insurance-cutover.ts) prints a digest, rece
 
 ## Walk the first policy together
 
-Use the [disposable runner](../apps/api/qa/insurance-baseline.sh). Only the test fixtures create an active example. Use these checkpoints for the broker and independent finance reviewer. No manual journal is needed.
+Use the [disposable runner](../apps/api/qa/insurance-baseline.sh) for the full workflow below. The [prospect demo](DEMO-AND-APPEARANCE.md) provides a separate, limited example in memory. Neither activates brokerage in the host workspace. Use these checkpoints for the broker and independent finance reviewer. No manual journal is needed.
 
 | Step | Operator action                                                                                                                                                                              | Expected observation                                                                                                                                   |
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |

@@ -1,5 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { allowedNetwork, readSignIn, enrollment, connection } from './sign-in.js';
 import {
+  demoSettingsSchema,
+  WORKSPACE_ACCENTS,
+  type WorkspaceAccent,
+  type DemoSetup,
   readRecordPolicy,
   type RecordPolicy,
   DEFAULT_ROLE_PERMISSIONS,
@@ -56,7 +61,11 @@ function slugify(name: string): string {
 }
 
 function toWorkspaceSummary(ws: Workspace): AuthWorkspaceSummary {
+  const demo = demoSettingsSchema.safeParse(ws.settingsJson.demo);
+  const accent = ws.settingsJson.accent as WorkspaceAccent;
   return {
+    ...(demo.success && { demo: demo.data }),
+    accent: WORKSPACE_ACCENTS.includes(accent) ? accent : 'indigo',
     id: ws.id,
     name: ws.name,
     slug: ws.slug,
@@ -200,6 +209,7 @@ export class AuthService {
 
   async completeInitialSetup(
     input: {
+      demo?: DemoSetup;
       workspaceName: string;
       defaultCurrency: string;
       timezone: string;
@@ -221,6 +231,7 @@ export class AuthService {
         defaultCurrency: input.defaultCurrency.toUpperCase(),
         timezone: input.timezone,
         onlyIfEmpty: true,
+        demo: input.demo && { ...input.demo, revision: randomUUID() },
       })
       .catch(error => {
         if (error instanceof WorkspaceAlreadyInitializedError)

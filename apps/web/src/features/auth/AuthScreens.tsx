@@ -1,3 +1,4 @@
+import { ResetInterval, scenarios } from './DemoSettings.js';
 import { AlertCircle, ArrowLeft, CheckCircle2, DatabaseBackup, Eye, EyeOff, KeyRound, MailCheck, Moon, ShieldCheck, Sun, Upload } from 'lucide-react';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
@@ -61,6 +62,8 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
   const [defaultCurrency, setDefaultCurrency] = useState('NGN');
   const [adminName, setAdminName] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
+  const [scenario, setScenario] = useState<keyof typeof scenarios | ''>('');
+  const [resetMinutes, setResetMinutes] = useState('60');
   const [setupPassword, setSetupPassword] = useState('');
 
   // Reset state
@@ -119,6 +122,7 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
           adminName,
           adminEmail,
           password: setupPassword,
+          demo: scenario ? { scenario, resetMinutes: Number(resetMinutes) } : undefined,
         }),
       });
       setSession(session);
@@ -130,6 +134,20 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
       } else {
         setError('Could not connect to CRM Studio API.');
       }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function enterDemo() {
+    clearErrors();
+    setBusy(true);
+    try {
+      const session = await apiFetch<AuthSessionPayload>('/api/v1/auth/demo', { method: 'POST', body: '{}' });
+      window.history.replaceState({}, '', '/');
+      setSession(session);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Unable to start the demo.');
     } finally {
       setBusy(false);
     }
@@ -336,6 +354,16 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
               </select>
             </div>
 
+            <label className="field">
+              <span className="label">Activate demo mode?</span>
+              <select className="input input-lg" value={scenario} onChange={e => setScenario(e.target.value as typeof scenario)}>
+                <option value="">No, start with an empty workspace</option>
+                <option value="professional">Yes, professional services</option>
+                <option value="insurance">Yes, insurance broker</option>
+              </select>
+              <span className="hint">Demo mode adds public access to private copies of fictional data. Your owner workspace stays empty.</span>
+            </label>
+            {scenario && <ResetInterval value={resetMinutes} onChange={setResetMinutes} />}
             <div className="field">
               <label className="label" htmlFor="setup-name">
                 Your full name
@@ -521,6 +549,15 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
               </div>
             )}
 
+            {publicWorkspace?.demo && !googleTotp && !totpRequired && (
+              <>
+                <button type="button" className="btn btn-primary btn-lg btn-block" disabled={busy} onClick={() => void enterDemo()}>
+                  Try the {scenarios[publicWorkspace.demo.scenario].toLowerCase()} demo
+                </button>
+                <p className="hint">Your sample workspace resets after {publicWorkspace.demo.resetMinutes} minutes. Use fictional information only.</p>
+                <div className="or">Staff sign-in</div>
+              </>
+            )}
             <div className="field" hidden={googleTotp}>
               <label className="label" htmlFor="l-email">
                 Email

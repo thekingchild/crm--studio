@@ -4,6 +4,13 @@ This runbook covers production installation, upgrades, automated/manual backups,
 
 ---
 
+## Upgrading from v1.9.0 to v1.10.0
+
+1. Pause writes and workers. Verify a database dump, uploaded files, portable archive and the original encryption and audit keys. Rehearse recovery on an isolated host.
+2. Deploy matching web, API and worker images from v1.10.0. Apply migrations `0055` through `0063` before starting workers. Keep [live brokerage activation on hold](INSURANCE-REHEARSAL.md).
+3. Check `/health/ready` and the version from `/api/v1/meta`. Reconcile existing invoices and accounts. Verify sign-in and portal colors. Upgrades retain saved preferences and keep demo mode off. See [prospect hosting and reset controls](DEMO-AND-APPEARANCE.md) for a separate new installation.
+4. For rollback, keep writes paused and restore the matching pre-upgrade database, files, keys and images on an isolated target. Verify balances and account access before redirecting traffic. Preserve later activity for reconciliation.
+
 ## Upgrading to v1.7.0
 
 1. Pause scheduled billing, outbound delivery, and writes. Verify a PostgreSQL dump and a portable archive with uploads. Preserve the current `ENCRYPTION_KEY`, migration passphrase, and any existing audit signing key outside the database.

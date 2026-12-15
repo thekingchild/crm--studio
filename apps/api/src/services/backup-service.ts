@@ -453,6 +453,8 @@ function transformArchiveWorkspaceSettings(
   if (!settingsJson || typeof settingsJson !== 'object') return {};
   const clone = JSON.parse(JSON.stringify(settingsJson)) as Record<string, unknown>;
   stripBackupS3(clone);
+  // Public demo access is an installation choice. Never import it from an archive.
+  delete clone.demo;
   delete clone.ownerAlertWindow;
   delete clone.assistant;
   delete clone.credentialRotations;
@@ -1711,6 +1713,7 @@ export class BackupService {
                     if (descTable.name === 'workspaces') {
                       const settings = restoreBackupS3(row.settingsJson as Record<string, unknown>, destinationSettings);
                       const merged = restorePrivacy(settings, sourceId === targetId ? destinationSettings : undefined);
+                      if (destinationSettings?.demo) merged.demo = destinationSettings.demo;
                       row.settingsJson = merged;
                       for (const id of erasedIds(readPrivacy(merged))) replay.add(id);
                     }
@@ -1774,7 +1777,12 @@ export class BackupService {
           await this.authStore.updateWorkspaceSettings(targetWs.id, current => {
             const { leaseUntil } = this.extractStoredSettings(current);
             if (leaseUntil && Date.parse(leaseUntil) > Date.now()) throw new Error('Wait for the current backup to finish before restoring.');
-            return restorePrivacy(restoreBackupS3(wsData.settingsJson as Record<string, unknown>, current), sourceId === targetWs?.id ? current : undefined);
+            const merged = restorePrivacy(
+              restoreBackupS3(wsData.settingsJson as Record<string, unknown>, current),
+              sourceId === targetWs?.id ? current : undefined,
+            );
+            if (current.demo) merged.demo = current.demo;
+            return merged;
           });
           resultWorkspaceId = targetWs.id;
           restoredCounts.workspaces = 1;

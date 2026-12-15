@@ -96,6 +96,7 @@ const INBOUND_WEBHOOK_PATHS = new Set([
 ]);
 const SESSION_JSON_PATHS = new Set([
   '/api/v1/auth/login',
+  '/api/v1/auth/demo',
   '/api/v1/auth/setup',
   '/api/v1/auth/google/token',
   '/api/v1/auth/google/totp',

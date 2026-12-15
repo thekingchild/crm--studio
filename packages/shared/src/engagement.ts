@@ -707,8 +707,8 @@ export interface ClientPortalPreferencesDto {
 }
 
 export const DEFAULT_CLIENT_PORTAL_PREFERENCES: ClientPortalPreferencesDto = {
-  theme: 'light',
-  accent: 'indigo',
+  theme: 'system',
+  accent: 'workspace',
   density: 'comfortable',
   timezone: 'UTC',
   dateFormat: 'MMM D, YYYY',

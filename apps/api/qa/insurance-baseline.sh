@@ -27,6 +27,7 @@ for name in corrections restore; do docker exec "$pg" createdb -U postgres "ins0
 for name in reconciliation restore; do docker exec "$pg" createdb -U postgres "ins09_$name"; done
 for name in delivery restore; do docker exec "$pg" createdb -U postgres "ins10_$name"; done
 docker exec "$pg" createdb -U postgres ins11_reports
+docker exec "$pg" createdb -U postgres demo_test
 for name in general mixed fresh dump; do docker exec "$pg" createdb -U postgres "ins12_$name"; done
 export INS12_PG_CONTAINER="$pg"
 export INS01_POSTGRES="postgres://postgres:$password@$(docker port "$pg" 5432/tcp)"
@@ -35,4 +36,4 @@ if [[ "${1:-}" == --release ]]; then
   pnpm exec vitest run src/insurance-baseline.test.ts src/insurance-release.test.ts -t INS12
   exit
 fi
-pnpm exec vitest run src/insurance-baseline.test.ts src/insurance-examples.test.ts src/insurance-setup.test.ts src/insurance-books.test.ts src/insurance-policies.test.ts src/insurance-collections.test.ts src/insurance-commission.test.ts src/insurance-transfers.test.ts src/insurance-corrections.test.ts src/insurance-reconciliation.test.ts src/insurance-delivery.test.ts src/insurance-reports.test.ts src/insurance-release.test.ts
+pnpm exec vitest run src/demo.test.ts src/insurance-baseline.test.ts src/insurance-examples.test.ts src/insurance-setup.test.ts src/insurance-books.test.ts src/insurance-policies.test.ts src/insurance-collections.test.ts src/insurance-commission.test.ts src/insurance-transfers.test.ts src/insurance-corrections.test.ts src/insurance-reconciliation.test.ts src/insurance-delivery.test.ts src/insurance-reports.test.ts src/insurance-release.test.ts

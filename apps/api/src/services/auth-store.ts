@@ -66,6 +66,7 @@ export interface AuthStore {
     defaultCurrency: string;
     timezone: string;
     brandColor?: string;
+    demo?: import('@crm-studio/shared').DemoSettings;
     onlyIfEmpty?: boolean;
     restoredId?: string;
   }): Promise<Workspace>;
@@ -149,6 +150,7 @@ export class DrizzleAuthStore implements AuthStore {
     defaultCurrency: string;
     timezone: string;
     brandColor?: string;
+    demo?: import('@crm-studio/shared').DemoSettings;
     onlyIfEmpty?: boolean;
     restoredId?: string;
   }) {
@@ -157,6 +159,7 @@ export class DrizzleAuthStore implements AuthStore {
         .insert(workspaces)
         .values({
           id: input.restoredId,
+          settingsJson: input.demo ? { demo: input.demo } : {},
           name: input.name,
           slug: input.slug,
           defaultCurrency: input.defaultCurrency,
@@ -523,6 +526,7 @@ export class MemoryAuthStore implements AuthStore {
     defaultCurrency: string;
     timezone: string;
     brandColor?: string;
+    demo?: import('@crm-studio/shared').DemoSettings;
     onlyIfEmpty?: boolean;
     restoredId?: string;
   }) {
@@ -538,7 +542,7 @@ export class MemoryAuthStore implements AuthStore {
       timezone: input.timezone,
       taxId: null,
       addressJson: {},
-      settingsJson: {},
+      settingsJson: input.demo ? { demo: input.demo } : {},
       createdAt: now,
       updatedAt: now,
     };

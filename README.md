@@ -6,6 +6,8 @@ Designed for **single-deployment self-hosting** on **Docker, Coolify, and Easypa
 
 ## Highlights
 
+- **[Prospect demos and appearance](docs/DEMO-AND-APPEARANCE.md)** offer isolated professional services and insurance broker examples, scheduled resets, workspace colors and personal overrides.
+- **[Insurance brokerage rehearsal](docs/INSURANCE-REHEARSAL.md)** covers placements, premium collections, client money and reconciliation with synthetic records. Live activation remains disabled.
 - **[Contact privacy requests](docs/OPERATIONS.md#contact-privacy-and-retention)** support reviewed exports and erasure, retention previews, holds and same-workspace restore protection.
 - **Staff sign-in policies** support required authenticators by role, grace periods, optional network restrictions and [audited recovery](docs/OPERATIONS.md#staff-sign-in-policy-and-recovery).
 - **CRM record access** lets owners limit selected roles to customers and opportunities by ownership, team or department. Review the [pilot coverage and field controls](docs/roadmap/phase-five-checks.md#sec02--customer-and-opportunity-access) before enabling it.

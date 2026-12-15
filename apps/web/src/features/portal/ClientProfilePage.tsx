@@ -1,4 +1,4 @@
-import { Bell, Building2, Check, KeyRound, Monitor, Moon, Palette, Save, Shield, Sun, User as UserIcon } from 'lucide-react';
+import { Bell, Building2, KeyRound, Monitor, Moon, Palette, Save, Shield, Sun, User as UserIcon } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   DEFAULT_CLIENT_PORTAL_PREFERENCES,
@@ -16,7 +16,7 @@ import {
 } from '@crm-studio/shared';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
-import { ACCENT_SWATCHES } from '../pm/Pages.js';
+import { AccentPicker } from '../../components/AccentPicker.js';
 
 type ClientProfileTab = 'personal' | 'company' | 'preferences' | 'security';
 
@@ -481,12 +481,13 @@ export function ClientProfilePage({
                         [
                           ['light', 'Light', Sun],
                           ['dark', 'Dark', Moon],
-                          ['system', 'System', Monitor],
+                          ['system', 'Device', Monitor],
                         ] as const
                       ).map(([k, label, Icon]) => (
                         <button
                           key={k}
                           type="button"
+                          aria-pressed={prefs.theme === k}
                           className={`tcard ${prefs.theme === k ? 'on' : ''}`}
                           onClick={() => {
                             setPrefs(p => ({ ...p, theme: k }));
@@ -504,23 +505,17 @@ export function ClientProfilePage({
                       <div className="label" style={{ marginBottom: 8 }}>
                         Accent color
                       </div>
-                      <div className="swatches">
-                        {ACCENT_SWATCHES.map(a => (
-                          <button
-                            key={a.key}
-                            type="button"
-                            className={`sw ${prefs.accent === a.key ? 'on' : ''}`}
-                            style={{ ['--c' as string]: a.l }}
-                            onClick={() => {
-                              setPrefs(p => ({ ...p, accent: a.key }));
-                              onApplyPortalAppearance?.({ accent: a.key });
-                            }}
-                            title={a.label}
-                          >
-                            {prefs.accent === a.key && <Check size={12} />}
-                          </button>
-                        ))}
-                      </div>
+                      <AccentPicker
+                        value={prefs.accent}
+                        onSelect={accent => {
+                          setPrefs(p => ({ ...p, accent }));
+                          onApplyPortalAppearance?.({ accent });
+                        }}
+                        onInherit={() => {
+                          setPrefs(p => ({ ...p, accent: 'workspace' }));
+                          onApplyPortalAppearance?.({ accent: 'workspace' });
+                        }}
+                      />
                     </div>
 
                     <div className="grid2" style={{ gap: 12, maxWidth: 560, marginTop: 16 }}>

@@ -53,7 +53,7 @@ import {
   X,
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   APP_NAME,
   normalizeUserPreferences,
@@ -63,12 +63,11 @@ import {
   type UserDensity,
   type UserThemeMode,
 } from '@crm-studio/shared';
-import { Avatar, DynamicIcon, projectColorHex, ToastProvider } from './components/ui.js';
+import { Avatar, DynamicIcon, projectColorHex, ToastProvider, useToast } from './components/ui.js';
 import { AuthProvider, useAuth } from './features/auth/AuthContext.js';
 import { AuthScreens } from './features/auth/AuthScreens.js';
 import { CommandPalette, Modals, type ActiveModal } from './features/pm/Modals.js';
 import {
-  ACCENT_SWATCHES,
   ActivityPage,
   AllTasksPage,
   ArchivePage,
@@ -167,19 +166,33 @@ const ROUTE_TITLES: Record<string, string> = {
 function WorkspaceShell({
   theme,
   accent,
-  onChangeTheme,
-  onChangeAccent,
+  effectiveTheme,
   onApplyAppearance,
 }: {
   theme: ThemeMode;
   accent: AccentKey;
-  onChangeTheme: (t: ThemeMode) => void;
-  onChangeAccent: (a: AccentKey) => void;
+  effectiveTheme: 'light' | 'dark';
   onApplyAppearance: (patch: { theme?: UserThemeMode; accent?: UserAccentKey; density?: UserDensity; sidebarDensity?: UserDensity }) => void;
 }) {
   const { t, plural } = useLocale();
-  const { session, logout, can } = useAuth();
-  useWorkspaceCustomCode('workspace', Boolean(session));
+  const { session, logout, can, setSession } = useAuth();
+  const { toast } = useToast();
+  const appearance = useMutation({
+    scope: { id: 'appearance' },
+    mutationFn: (prefs: { theme?: ThemeMode; accent?: AccentKey }) =>
+      apiFetch<import('@crm-studio/shared').AuthSessionPayload>('/api/v1/auth/profile', { method: 'PATCH', body: JSON.stringify({ prefs }) }),
+    onError: () => toast('Unable to save your appearance. Please try again.'),
+  });
+  const saveAppearance = (prefs: { theme?: ThemeMode; accent?: AccentKey }) =>
+    appearance.mutate(prefs, {
+      onSuccess: updated => {
+        setSession(updated);
+        if (updated.user.prefs) onApplyAppearance(updated.user.prefs);
+      },
+    });
+  const onChangeTheme = (theme: ThemeMode) => saveAppearance({ theme });
+  const onChangeAccent = (accent: AccentKey) => saveAppearance({ accent });
+  useWorkspaceCustomCode('workspace', Boolean(session && !session.demoVisitor));
   const brokerage = session?.workspace.brokerage;
   const showFinanceApprovals =
     can('finance:approve') ||
@@ -193,7 +206,7 @@ function WorkspaceShell({
   const bootQuery = useWorkspaceBootstrap(Boolean(session));
   const unreadQuery = useUnreadNotificationCount();
   const reminders = useReminders();
-  const realtime = useRealtimeSync(Boolean(session));
+  const realtime = useRealtimeSync(Boolean(session && !session.demoVisitor));
   const { data: helpdeskCounts } = useQuery({
     queryKey: queryKeys.helpdesk.queueCounts(session?.workspace.id ?? ''),
     queryFn: () => apiFetch<HelpdeskQueueCountsDto>('/api/v1/tickets/queue-counts'),
@@ -300,7 +313,7 @@ function WorkspaceShell({
   const currentProject = nav.route === 'project' ? data?.projects.find(p => p.id === nav.params.id) : null;
   const drawerTask = drawerTaskId && can('tasks:read') ? (data?.tasks.find(t => t.id === drawerTaskId) ?? null) : null;
 
-  const toggleLightDark = () => onChangeTheme(theme === 'dark' ? 'light' : 'dark');
+  const toggleLightDark = () => onChangeTheme(effectiveTheme === 'dark' ? 'light' : 'dark');
 
   return (
     <div className={`shell ${collapsed ? 'collapsed' : ''} ${mobileNav ? 'mnav' : ''}`}>
@@ -632,13 +645,19 @@ function WorkspaceShell({
         </div>
 
         <div className="side-bot">
-          <a href="/portal" target="_blank" rel="noreferrer" className="sitem">
-            <ExternalLink size={16} />
-            <span className="trunc" title={t('Client Portal')}>
-              {t('Client Portal')}
-            </span>
-          </a>
-          <button type="button" className={`sitem ${nav.route === 'settings' ? 'on' : ''}`} onClick={() => go('settings')}>
+          {!session.demoVisitor && (
+            <a href="/portal" target="_blank" rel="noreferrer" className="sitem">
+              <ExternalLink size={16} />
+              <span className="trunc" title={t('Client Portal')}>
+                {t('Client Portal')}
+              </span>
+            </a>
+          )}
+          <button
+            type="button"
+            className={`sitem ${nav.route === 'settings' ? 'on' : ''}`}
+            onClick={() => go('settings', session.demoVisitor ? { section: 'appearance' } : {})}
+          >
             <Settings size={16} />
             <span className="trunc" title={t('Settings')}>
               {t('Settings')}
@@ -715,28 +734,30 @@ function WorkspaceShell({
             <span className="lbltxt">{t('Search or jump to…')}</span>
             <span className="kbd">⌘K</span>
           </button>
-          <span
-            title={t(realtime.connected ? 'Live workspace sync connected' : 'Connecting to live workspace sync…')}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-              fontSize: 11.5,
-              color: 'var(--text-3)',
-              marginRight: 4,
-            }}
-            className="hide-m"
-          >
+          {!session.demoVisitor && (
             <span
+              title={t(realtime.connected ? 'Live workspace sync connected' : 'Connecting to live workspace sync…')}
               style={{
-                width: 7,
-                height: 7,
-                borderRadius: '50%',
-                background: realtime.connected ? 'var(--green)' : 'var(--amber)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                fontSize: 11.5,
+                color: 'var(--text-3)',
+                marginRight: 4,
               }}
-            />
-            {t(realtime.connected ? 'Live' : 'Sync')}
-          </span>
+              className="hide-m"
+            >
+              <span
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: '50%',
+                  background: realtime.connected ? 'var(--green)' : 'var(--amber)',
+                }}
+              />
+              {t(realtime.connected ? 'Live' : 'Sync')}
+            </span>
+          )}
           <button
             type="button"
             className="ibtn"
@@ -767,10 +788,21 @@ function WorkspaceShell({
             </button>
           )}
           <button type="button" className="ibtn" onClick={toggleLightDark} aria-label={t('Toggle theme')}>
-            {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+            {effectiveTheme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
           </button>
         </header>
 
+        {session.demoVisitor && (
+          <aside className="demo-banner" role="status">
+            <span>
+              <strong>Demo</strong> · Resets at {new Date(session.demoVisitor.resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. Use
+              fictional data only.
+            </span>
+            <button type="button" className="btn btn-sm btn-secondary" onClick={() => void logout()}>
+              Exit demo
+            </button>
+          </aside>
+        )}
         <div className="content" ref={contentRef}>
           {bootQuery.isLoading || !data ? (
             <div className="page">
@@ -980,7 +1012,7 @@ function useSiteBranding() {
 
 function AppRouter() {
   const publicRoute = matchPublicRoute(window.location.pathname);
-  const { loading, session, logout } = useAuth();
+  const { loading, session, logout, publicWorkspace } = useAuth();
   const [deferred, setDeferred] = useState('');
   const reminder = session?.signIn && !session.user.totpEnabled ? session.user.id + session.signIn.deadline : '';
   const enroll = !!reminder && (session?.signIn?.enrollmentRequired || deferred !== reminder);
@@ -991,19 +1023,19 @@ function AppRouter() {
     queryFn: () => apiFetch<{ rule: import('@crm-studio/shared').RoleAccess | null }>('/api/v1/record-access/me'),
     gcTime: 0,
   });
-  const [theme, setTheme] = useState<ThemeMode>('light');
-  const [accent, setAccent] = useState<AccentKey>('indigo');
+  const [theme, setTheme] = useState<ThemeMode>('system');
+  const [accent, setAccent] = useState<AccentKey>('workspace');
   const [density, setDensity] = useState<UserDensity>('comfortable');
   const [sidebarDensity, setSidebarDensity] = useState<UserDensity>('comfortable');
 
   useEffect(() => {
-    if (!session?.user.prefs) return;
-    const p = normalizeUserPreferences(session.user.prefs as unknown as Record<string, unknown>);
+    if (publicRoute) return;
+    const p = normalizeUserPreferences(session?.user.prefs as unknown as Record<string, unknown>);
     setTheme(p.theme);
     setAccent(p.accent);
     setDensity(p.density);
     setSidebarDensity(p.sidebarDensity);
-  }, [session?.user.id]);
+  }, [session?.user.id, session?.user.prefs?.theme, session?.user.prefs?.accent, session?.user.prefs?.density, session?.user.prefs?.sidebarDensity]);
 
   const applyAppearance = useCallback((patch: { theme?: UserThemeMode; accent?: UserAccentKey; density?: UserDensity; sidebarDensity?: UserDensity }) => {
     if (patch.theme) setTheme(patch.theme);
@@ -1012,13 +1044,22 @@ function AppRouter() {
     if (patch.sidebarDensity) setSidebarDensity(patch.sidebarDensity);
   }, []);
 
+  const resolvedAccent = accent === 'workspace' ? (!publicRoute && session?.workspace.accent) || publicWorkspace?.accent || 'indigo' : accent;
+  const [deviceDark, setDeviceDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches);
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const update = () => setDeviceDark(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
   useEffect(() => {
     if (theme === 'system') {
       delete document.documentElement.dataset.theme;
     } else {
       document.documentElement.dataset.theme = theme;
     }
-    document.documentElement.dataset.accent = accent;
+    document.documentElement.dataset.accent = resolvedAccent;
     if (density === 'compact') {
       document.documentElement.dataset.density = 'compact';
     } else {
@@ -1029,10 +1070,7 @@ function AppRouter() {
     } else {
       delete document.documentElement.dataset.side;
     }
-    const acc = ACCENT_SWATCHES.find(a => a.key === accent) ?? ACCENT_SWATCHES[0];
-    document.documentElement.style.setProperty('--acc-l', acc.l);
-    document.documentElement.style.setProperty('--acc-d', acc.d);
-  }, [theme, accent, density, sidebarDensity]);
+  }, [theme, resolvedAccent, density, sidebarDensity]);
 
   const isStandalonePublic = Boolean(publicRoute && publicRoute.kind !== 'portal');
 
@@ -1066,7 +1104,7 @@ function AppRouter() {
       </aside>
     ) : null;
 
-  const effectiveTheme: 'light' | 'dark' = theme === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : theme;
+  const effectiveTheme: 'light' | 'dark' = theme === 'system' ? (deviceDark ? 'dark' : 'light') : theme;
 
   if (window.location.pathname === '/reset-password')
     return <AuthScreens theme={effectiveTheme} onToggleTheme={() => setTheme(effectiveTheme === 'light' ? 'dark' : 'light')} />;
@@ -1155,8 +1193,7 @@ function AppRouter() {
           key={session.workspace.id + ':' + session.user.id}
           theme={theme}
           accent={accent}
-          onChangeTheme={setTheme}
-          onChangeAccent={setAccent}
+          effectiveTheme={effectiveTheme}
           onApplyAppearance={applyAppearance}
         />
       </StaffLocalization>

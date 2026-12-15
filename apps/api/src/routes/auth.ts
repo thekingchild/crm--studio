@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { OwnerAlerts } from '../services/owner-alerts.js';
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
@@ -7,12 +8,15 @@ import {
   changeMyPasswordSchema,
   forgotPasswordSchema,
   loginSchema,
+  workspaceAccentSchema,
+  updateDemoSchema,
+  demoSettingsSchema,
   resetPasswordSchema,
   setupWorkspaceSchema,
   updateMyProfileSchema,
 } from '@crm-studio/shared';
 import type { Env } from '../config/env.js';
-import { createRequireAuth, extractSessionToken, SESSION_COOKIE_NAME, type AuthContextVariables } from '../middleware/auth.js';
+import { requirePermission, createRequireAuth, extractSessionToken, SESSION_COOKIE_NAME, type AuthContextVariables } from '../middleware/auth.js';
 import { extractTrustedClientIp } from '../middleware/security.js';
 import { AuthError, type AuthService } from '../services/auth-service.js';
 import type { NotificationService } from '../services/notification-service.js';
@@ -66,6 +70,35 @@ export function createAuthRoutes(
     } catch (err) {
       return handleRouteError(c, err);
     }
+  });
+
+  router.put('/workspace-accent', requireAuth, requireStaffSession, requirePermission('workspace:manage'), async c => {
+    const body = workspaceAccentSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: 'Choose a workspace color.' }, 400);
+    const { workspace } = c.get('auth');
+    await authService.updateWorkspaceSettings(workspace.id, current => ({ ...current, accent: body.data.accent }));
+    return c.json(body.data);
+  });
+
+  router.put('/demo', requireAuth, requireStaffSession, async c => {
+    const { workspace, user } = c.get('auth');
+    if (user.role.key !== 'owner') return c.json({ error: 'Owner session required.' }, 403);
+    const body = updateDemoSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: 'Choose a reset interval from 5 to 1440 minutes.' }, 400);
+    const { enabled, revision, resetMinutes } = body.data;
+    let changed = false;
+    const updated = await authService.updateWorkspaceSettings(workspace.id, current => {
+      const demo = demoSettingsSchema.safeParse(current.demo);
+      if (!demo.success || demo.data.revision !== revision) return current;
+      changed = true;
+      const next = { ...current };
+      if (enabled) next.demo = { ...demo.data, resetMinutes, revision: randomUUID() };
+      else delete next.demo;
+      return next;
+    });
+    if (!changed) return c.json({ error: 'Demo settings changed. Refresh the page.' }, 409);
+    c.set('auditChange', { resource: 'workspace', action: 'privilege', resourceId: workspace.id, after: { enabled, count: resetMinutes } });
+    return c.json({ demo: updated?.settingsJson.demo ?? null });
   });
 
   router.post('/setup', async c => {

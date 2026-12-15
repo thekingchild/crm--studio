@@ -8,7 +8,17 @@ export const passwordSchema = z
   .regex(/[A-Za-z]/, 'Password must contain at least one letter')
   .regex(/[0-9!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/, 'Password must contain a number or symbol');
 
+export const demoSetupSchema = z.strictObject({
+  scenario: z.enum(['professional', 'insurance']),
+  resetMinutes: z.int().min(5).max(1440),
+});
+export type DemoSetup = z.infer<typeof demoSetupSchema>;
+export const demoSettingsSchema = demoSetupSchema.extend({ revision: z.uuid() });
+export const updateDemoSchema = demoSettingsSchema.pick({ revision: true, resetMinutes: true }).extend({ enabled: z.boolean() });
+export type DemoSettings = z.infer<typeof demoSettingsSchema>;
+
 export const setupWorkspaceSchema = z.object({
+  demo: demoSetupSchema.optional(),
   workspaceName: z.string().trim().min(2, 'Workspace name must be at least 2 characters').max(80),
   defaultCurrency: z.string().trim().length(3).default('NGN'),
   timezone: z.string().trim().min(2).max(64).default('Africa/Lagos'),
@@ -303,7 +313,10 @@ export function evaluatePasswordStrength(password: string): { score: 0 | 1 | 2 |
 export const USER_THEME_MODES = ['light', 'dark', 'system'] as const;
 export type UserThemeMode = (typeof USER_THEME_MODES)[number];
 
-export const USER_ACCENT_KEYS = ['indigo', 'blue', 'violet', 'teal', 'rose', 'graphite'] as const;
+export const WORKSPACE_ACCENTS = ['indigo', 'blue', 'violet', 'teal', 'rose', 'graphite'] as const;
+export const workspaceAccentSchema = z.strictObject({ accent: z.enum(WORKSPACE_ACCENTS) });
+export type WorkspaceAccent = (typeof WORKSPACE_ACCENTS)[number];
+export const USER_ACCENT_KEYS = ['workspace', ...WORKSPACE_ACCENTS] as const;
 export type UserAccentKey = (typeof USER_ACCENT_KEYS)[number];
 
 export const USER_DENSITIES = ['comfortable', 'compact'] as const;
@@ -356,8 +369,8 @@ export interface UserPreferencesDto {
 
 export const DEFAULT_USER_PREFERENCES: UserPreferencesDto = {
   locale: 'en-US',
-  theme: 'light',
-  accent: 'indigo',
+  theme: 'system',
+  accent: 'workspace',
   density: 'comfortable',
   sidebarDensity: 'comfortable',
   defaultLanding: 'home',
@@ -504,6 +517,8 @@ export interface AuthUserSummary {
 }
 
 export interface AuthWorkspaceSummary {
+  accent?: WorkspaceAccent;
+  demo?: DemoSettings;
   brokerage?: import('./brokerage.js').BrokerageAccess;
   id: string;
   name: string;
@@ -515,6 +530,7 @@ export interface AuthWorkspaceSummary {
 }
 
 export interface AuthSessionPayload {
+  demoVisitor?: { scenario: DemoSetup['scenario']; resetsAt: string };
   signIn?: import('./sign-in.js').StaffSignIn;
   user: AuthUserSummary;
   workspace: AuthWorkspaceSummary;

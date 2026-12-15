@@ -25,6 +25,10 @@ import {
   auditRetentionSchema,
   auditCheckpointSchema,
   APP_DESCRIPTION,
+  APP_VERSION,
+  setupWorkspaceSchema,
+  updateDemoSchema,
+  workspaceAccentSchema,
   APP_NAME,
   updateApiKeyScopesSchema,
   updateContactPortalAccessSchema,
@@ -213,7 +217,7 @@ export function buildOpenApiSpec(appUrl: string) {
     openapi: '3.1.0',
     info: {
       title: `${APP_NAME} REST API`,
-      version: '1.0.0',
+      version: APP_VERSION,
       description: `${APP_DESCRIPTION} Authenticate with an HTTP-only session cookie, a scoped API Key (\`Authorization: Bearer crm_live_...\` or \`X-API-Key\`), or connect AI agents via Streamable HTTP MCP at \`/mcp\`.`,
     },
     servers: [
@@ -385,6 +389,49 @@ export function buildOpenApiSpec(appUrl: string) {
           security: [],
           summary: 'Instance capabilities and metadata',
           responses: { '200': { description: 'Platform metadata' } },
+        },
+      },
+      '/api/v1/auth/setup': {
+        post: {
+          tags: ['Auth'],
+          security: [],
+          summary: 'Initialize an empty installation with optional prospect demos',
+          requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(setupWorkspaceSchema, { io: 'input' }) } } },
+          responses: { '201': { description: 'Owner session' }, '409': { description: 'Already initialized' } },
+        },
+      },
+      '/api/v1/auth/demo': {
+        post: {
+          tags: ['Auth'],
+          security: [],
+          summary: 'Enter a disposable sample workspace',
+          requestBody: { required: true, content: { 'application/json': { schema: { type: 'object' } } } },
+          responses: {
+            '200': { description: 'Visitor session and reset time' },
+            '403': { description: 'Demo unavailable' },
+            '409': { description: 'Sign out first' },
+            '429': { description: 'Admission limit reached' },
+          },
+        },
+        put: {
+          tags: ['Auth'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Change the reset interval or permanently deactivate demo access',
+          requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(updateDemoSchema) } } },
+          responses: {
+            '200': { description: 'Updated demo configuration' },
+            '403': { description: 'Owner session required' },
+            '409': { description: 'Configuration changed or disabled' },
+          },
+        },
+      },
+      '/api/v1/auth/workspace-accent': {
+        put: {
+          tags: ['Auth'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Set the workspace interface color',
+          requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(workspaceAccentSchema) } } },
+          responses: { '200': { description: 'Saved color' }, '403': { description: 'Staff session with workspace:manage required' } },
         },
       },
       '/api/v1/auth/login': {

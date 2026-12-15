@@ -23,7 +23,7 @@ import { SafeHtml } from '../../components/SafeHtml.js';
 import { Avatar, useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
-import { ACCENT_SWATCHES } from '../pm/Pages.js';
+import { AccentPicker } from '../../components/AccentPicker.js';
 
 export type ProfileSectionKey = 'identity' | 'preferences' | 'notifications' | 'security';
 
@@ -564,12 +564,13 @@ export function UserProfilePage({
                     [
                       ['light', 'Light', Sun],
                       ['dark', 'Dark', Moon],
-                      ['system', 'System', Monitor],
+                      ['system', 'Device', Monitor],
                     ] as const
                   ).map(([k, label, Icon]) => (
                     <button
                       key={k}
                       type="button"
+                      aria-pressed={prefs.theme === k}
                       className={`tcard ${prefs.theme === k ? 'on' : ''}`}
                       onClick={() => {
                         setPrefs(p => ({ ...p, theme: k }));
@@ -587,23 +588,17 @@ export function UserProfilePage({
                   <div className="label" style={{ marginBottom: 8 }}>
                     {t('Accent color')}
                   </div>
-                  <div className="swatches">
-                    {ACCENT_SWATCHES.map(a => (
-                      <button
-                        key={a.key}
-                        type="button"
-                        className={`sw ${prefs.accent === a.key ? 'on' : ''}`}
-                        style={{ ['--c' as string]: a.l }}
-                        onClick={() => {
-                          setPrefs(p => ({ ...p, accent: a.key }));
-                          onApplyAppearance?.({ accent: a.key });
-                        }}
-                        title={t(a.label)}
-                      >
-                        {prefs.accent === a.key && <Check size={12} />}
-                      </button>
-                    ))}
-                  </div>
+                  <AccentPicker
+                    value={prefs.accent}
+                    onSelect={accent => {
+                      setPrefs(p => ({ ...p, accent }));
+                      onApplyAppearance?.({ accent });
+                    }}
+                    onInherit={() => {
+                      setPrefs(p => ({ ...p, accent: 'workspace' }));
+                      onApplyAppearance?.({ accent: 'workspace' });
+                    }}
+                  />
                 </div>
               </div>
 

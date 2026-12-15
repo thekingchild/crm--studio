@@ -68,6 +68,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    if (session && !session.demoVisitor) setPublicWorkspace(session.workspace);
+  }, [session]);
   const queryClient = useQueryClient();
   const { toast } = useToast();
   useEffect(() => {
@@ -94,12 +97,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           purgeTaskCopies(true);
           setSession(null);
           queryClient.clear();
+          if (session.demoVisitor) void refresh();
         }
       } finally {
         checking = false;
       }
     };
     const interval = window.setInterval(check, 60000);
+    const reset = session.demoVisitor ? window.setTimeout(check, Math.max(1000, Date.parse(session.demoVisitor.resetsAt) - Date.now() + 250)) : undefined;
     const remaining = session.signIn ? Date.parse(session.signIn.deadline) - Date.now() : 0;
     const timer = remaining > 0 && remaining < 2147483000 ? window.setTimeout(check, remaining + 100) : undefined;
     window.addEventListener('focus', check);
@@ -108,10 +113,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       stopped = true;
       clearInterval(interval);
       clearTimeout(timer);
+      clearTimeout(reset);
       window.removeEventListener('focus', check);
       window.removeEventListener('staff-access-changed', check);
     };
-  }, [session, queryClient]);
+  }, [session, queryClient, refresh]);
   const logout = useCallback(async () => {
     try {
       await apiFetch('/api/v1/auth/logout', { method: 'POST' });
