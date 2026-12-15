@@ -1,3 +1,4 @@
+import { ReconciliationDesk } from './ReconciliationDesk.js';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, Download, Plus, ShieldCheck } from 'lucide-react';
 import { useRef, useState, type FormEvent } from 'react';
@@ -22,14 +23,20 @@ import { TransferDesk } from './Transfers.js';
 import { CommissionDesk, PolicyEarnings } from './Commission.js';
 import { Collections, collectionLabel } from './Collections.js';
 const path = '/api/v1/brokerage/policies';
-type Page = 'corrections' | 'edit' | 'transfers' | 'commission' | 'collections' | 'register' | 'insurers' | 'new' | 'policy';
+type Page = 'reconciliation' | 'corrections' | 'edit' | 'transfers' | 'commission' | 'collections' | 'register' | 'insurers' | 'new' | 'policy';
 type Submit = (input: object, after?: Page) => void;
 export function PolicyDesk({ access }: { access: BrokerageAccess }) {
   const t = useText();
   const { session } = useAuth();
   const { money, date } = useLocale();
   const { toast } = useToast();
-  const [page, setPage] = useState<Page>(access.status === 'setup' ? 'new' : 'register');
+  const [page, setPage] = useState<Page>(
+    access.status === 'setup'
+      ? 'new'
+      : access.permissions.includes('reconcile') && new URLSearchParams(location.search).get('tab') === 'reconciliation'
+        ? 'reconciliation'
+        : 'register',
+  );
   const [selected, select] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -165,6 +172,11 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
               {!!data.pendingCorrections.length && <span className="br-urgent">{data.pendingCorrections.length}</span>}
             </button>
           )}
+          {!setup && access.permissions.includes('reconcile') && access.permissions.includes('read') && (
+            <button className="btn" aria-current={view === 'reconciliation' ? 'page' : undefined} onClick={() => open('reconciliation')}>
+              {t('Reconciliation', 'Rapprochement')}
+            </button>
+          )}
           {data.transfers && (
             <button className="btn" aria-current={view === 'transfers' ? 'page' : undefined} onClick={() => open('transfers')}>
               {t('Transfers', 'Virements')}
@@ -190,6 +202,7 @@ export function PolicyDesk({ access }: { access: BrokerageAccess }) {
             {error}
           </p>
         )}
+        {view === 'reconciliation' && access.permissions.includes('reconcile') && <ReconciliationDesk data={data} onPolicy={id => open('policy', id)} />}
         {view === 'corrections' && data.corrections && <CorrectionDesk data={data} reg={data.corrections} selected={selected} reload={query.refetch} />}
         {view === 'edit' && current && canPlace && <NewPolicy key={current.id} draft={current} data={data} submit={submit} preview={preview} />}
         {view === 'transfers' && data.transfers && <TransferDesk data={data} reg={data.transfers} reload={query.refetch} selected={selected} />}

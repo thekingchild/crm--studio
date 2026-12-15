@@ -11,6 +11,12 @@ import {
 } from '@crm-studio/shared';
 import { apiFetch } from '../../lib/api.js';
 
+// Office postings identify a journal line. A client movement is already
+// uniquely identified by the event itself.
+function lineLabel(id: string) {
+  const part = id.split(':')[1];
+  return part === undefined ? '' : ' · Line ' + (Number(part) + 1);
+}
 type Decide = (action: ReviewAction) => void;
 function WithReason({ label, onSubmit }: { label: string; onSubmit: (reason: string) => void }) {
   return (
@@ -67,7 +73,8 @@ function MatchForm({ data, line, decide }: { data: Reconciliation; line: Reviewe
         >
           {choices.map(({ row, referenceMatch, exact }) => (
             <option key={row.id} value={row.id}>
-              {row.date} · {formatMoney(row.remainingMinor, currency)} · {row.memo} · {row.voucher} · Line {Number(row.id.split(':')[1]) + 1}
+              {row.date} · {formatMoney(row.remainingMinor, currency)} · {row.memo} · {row.voucher}
+              {lineLabel(row.id)}
               {referenceMatch ? ' · Reference matches' : ''}
               {exact ? ' · Amount matches' : ''}
             </option>
@@ -174,7 +181,8 @@ function ReviewPanel({ data, decide, initialLine }: { data: Reconciliation; deci
         .map(({ id, action }) => (
           <div key={id}>
             <p>
-              Matched {money(action.amountMinor)} to {entries.get(action.ledgerId)?.voucher} · Line {Number(action.ledgerId.split(':')[1]) + 1}
+              Matched {money(action.amountMinor)} to {entries.get(action.ledgerId)?.voucher}
+              {lineLabel(action.ledgerId)}
             </p>
             {status === 'open' && <WithReason label="Undo match" onSubmit={reason => decide({ kind: 'undo', matchId: id, reason })} />}
           </div>
@@ -224,26 +232,31 @@ function ReviewPanel({ data, decide, initialLine }: { data: Reconciliation; deci
 }
 
 export function StatementReview({
+  path = '/api/v1/accounting/statements',
+  scope = 'accounting',
   id,
   close,
   initialLine,
   closeLabel = 'All statements',
 }: {
   id: string;
+  path?: string;
+  scope?: string;
   close: () => void;
   initialLine?: string;
   closeLabel?: string;
 }) {
   const client = useQueryClient();
-  const key = ['accounting', 'statement', id];
-  const url = '/api/v1/accounting/statements/' + id;
-  const detail = useQuery({ queryKey: key, queryFn: () => apiFetch<Reconciliation>(url), refetchOnWindowFocus: false });
+  const key = [scope, 'statement', id];
+  const url = path + '/' + id;
+  const detail = useQuery({ queryKey: key, gcTime: 0, queryFn: () => apiFetch<Reconciliation>(url), refetchOnWindowFocus: false });
   const save = useMutation({
     mutationFn: (action: ReviewAction) =>
       apiFetch<Reconciliation>(url + '/review', { method: 'POST', body: JSON.stringify({ action, version: detail.data!.statement.version }) }),
     onSuccess: data => {
       client.setQueryData(key, data);
-      void client.invalidateQueries({ queryKey: ['accounting', 'statements'] });
+      void client.invalidateQueries({ queryKey: [scope, 'statements'] });
+      void client.invalidateQueries({ queryKey: ['client-review'] });
     },
   });
   return (

@@ -2,6 +2,11 @@ import { createHash } from 'node:crypto';
 import {
   accountingPeriodDecisions,
   brokerageEvents,
+  brokerageBooks,
+  brokerageStatements,
+  brokerageCollections,
+  brokerageCorrections,
+  brokerageTransfers,
   accountingJournals,
   accountingEvents,
   bankStatements,
@@ -22,7 +27,12 @@ import {
 import type { PeriodBalance, PeriodDecision, PeriodIssue, PeriodSnapshot, PeriodStatus } from '@crm-studio/shared';
 import type { AccountingState, JournalRecord, StatementRecord, AccountingEvent } from './accounting-store.js';
 
+import { clientReview } from './brokerage-review.js';
+import { openBatch } from './brokerage-statement-data.js';
+import type { BookRecords } from './brokerage-store.js';
+
 export interface PeriodLoad {
+  brokerageKey?: string;
   period: true;
   currency: string;
   through?: string;
@@ -157,9 +167,43 @@ class Review {
         detail: 'Open statement from ' + s.from + ' to ' + s.to,
       });
   }
-  // Bind the decision to client activity without disclosing any client balances or IDs.
-  clientEvents(ids: string[]) {
-    if (ids.length) this.digest.update(JSON.stringify(ids.sort()));
+  private client?: PeriodSnapshot['client'];
+  clientBooks(data: BookRecords | undefined, journals: JournalRecord[], office: StatementRecord[]) {
+    if (!data?.book) return;
+    const events = data.events.filter(e => e.postingDate <= this.through);
+    if (!events.length && !data.batches?.length && !journals.some(j => j.sourceType === 'brokerage' && j.postingDate <= this.through)) return;
+    this.digest.update(JSON.stringify(events.map(e => e.id).sort()));
+    try {
+      const key = this.load.brokerageKey ?? '';
+      const statements = (data.batches ?? []).map(b => openBatch(b, key));
+      const { snapshot } = clientReview(
+        {
+          book: data.book,
+          events,
+          statements,
+          journals,
+          officeStatements: office.filter(s => s.accountId === data.book!.officeAccountId),
+          transfers: data.transfers ?? [],
+          collections: data.collections ?? [],
+          corrections: data.corrections ?? [],
+        },
+        this.through,
+        this.after,
+        key,
+      );
+      this.client = snapshot;
+      if (!snapshot.differenceMinor && !snapshot.exceptions.some(x => x.blocking)) return;
+    } catch {
+      // A missing protected statement, corrupt allocation or failed link must
+      // never be treated like an installation without a client book.
+    }
+    this.issues.push({
+      kind: 'brokerage',
+      id: 'client',
+      date: this.through,
+      reference: 'Client Bank',
+      detail: 'Resolve client statement differences and linked entries in Insurance Brokerage.',
+    });
   }
   result(): PeriodSnapshot {
     const balances = [...this.balances.values()].sort((a, b) => a.number.localeCompare(b.number));
@@ -172,6 +216,7 @@ class Review {
       currency: this.currency,
       checkBank: !!this.load.checkBank,
       signedStatements: this.signed,
+      ...(this.client ? { client: this.client } : {}),
       journalCount: this.count,
       debitMinor,
       creditMinor,
@@ -187,7 +232,7 @@ export function memoryPeriod(state: AccountingState, load: PeriodLoad, records: 
   if (!load.through) return { history, snapshot: records.find(r => r.decision.revision === load.savedRevision)?.snapshot };
   const review = new Review(state, load, load.through);
   for (const j of state.journals.values()) review.journal(j);
-  review.clientEvents(state.brokerage?.events.filter(e => e.postingDate <= load.through!).map(e => e.id) ?? []);
+  if (state.brokerage?.book) review.clientBooks(state.brokerage, [...state.journals.values()], [...state.statements.values()]);
   for (const e of state.events.values()) review.posting(e);
   for (const p of payments) review.payment(p);
   for (const s of state.statements.values()) review.statement(s);
@@ -221,11 +266,26 @@ export async function databasePeriod(db: Pick<DbClient, 'select'>, ws: string, s
     if (rows.length < 500) break;
     cursor = rows[rows.length - 1]!.id;
   }
-  const client = await db
-    .select({ id: brokerageEvents.id })
-    .from(brokerageEvents)
-    .where(and(eq(brokerageEvents.workspaceId, ws), lte(brokerageEvents.postingDate, through)));
-  review.clientEvents(client.map(row => row.id));
+  const [book] = await db.select().from(brokerageBooks).where(eq(brokerageBooks.workspaceId, ws));
+  if (book) {
+    const events = await db
+      .select()
+      .from(brokerageEvents)
+      .where(and(eq(brokerageEvents.workspaceId, ws), lte(brokerageEvents.postingDate, through)));
+    const batches = await db.select().from(brokerageStatements).where(eq(brokerageStatements.workspaceId, ws));
+    const collections = await db.select().from(brokerageCollections).where(eq(brokerageCollections.workspaceId, ws));
+    const corrections = await db.select().from(brokerageCorrections).where(eq(brokerageCorrections.workspaceId, ws));
+    const transfers = await db.select().from(brokerageTransfers).where(eq(brokerageTransfers.workspaceId, ws));
+    const office = await db
+      .select()
+      .from(bankStatements)
+      .where(and(eq(bankStatements.workspaceId, ws), eq(bankStatements.accountId, book.officeAccountId), lte(bankStatements.from, through)));
+    const journals = await db
+      .select()
+      .from(j)
+      .where(and(eq(j.workspaceId, ws), lte(j.postingDate, through)));
+    review.clientBooks({ events, batches, collections, corrections, transfers, book, revisions: [], deliveries: [] }, journals, office);
+  }
   // The normal posting queue is capped at 250. Closing must inspect every pending source.
   const e = accountingEvents;
   for (const row of await db

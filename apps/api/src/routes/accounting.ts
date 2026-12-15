@@ -65,6 +65,7 @@ export function createAccountingRoutes(
   settlements: SettlementService,
   reviews: TaxReviews,
   planning: Planning,
+  clientStatements: import('../services/brokerage-statements.js').ClientStatementService,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('/accounting/*', createRequireAuth(authService));
@@ -323,9 +324,11 @@ export function createAccountingRoutes(
     return c.json({ journal: await accounting.reverse(workspace, user.id, uuid.parse(c.req.param('id')), postingDate, reason) });
   });
 
-  function visible(snapshot: PeriodSnapshot, user: AuthContextVariables['auth']['user']) {
+  async function visible(snapshot: PeriodSnapshot, user: AuthContextVariables['auth']['user'], ws: string, staff: boolean) {
+    const showClient = snapshot.client && staff && (await clientStatements.canRead(ws, user.id));
     return {
       ...snapshot,
+      client: showClient ? snapshot.client : undefined,
       issues: snapshot.issues.map(item => {
         const permission = item.kind === 'payment' ? 'payments:read' : item.kind === 'statement' ? 'accounting:reconcile' : null;
         if (!permission || user.role.key === 'owner' || hasPermission(user.role.permissions, permission)) return item;
@@ -365,13 +368,13 @@ export function createAccountingRoutes(
       return c.json({ error: 'Bank reconciliation permission required' }, 403);
     const { revision, snapshot } = await accounting.previewPeriod(workspace, through, checkBank);
     c.header('Cache-Control', 'no-store');
-    return c.json({ revision, snapshot: visible(snapshot, user) });
+    return c.json({ revision, snapshot: await visible(snapshot, user, workspace.id, c.get('actorType') === 'user') });
   });
   router.get('/accounting/period-lock/snapshots/:revision', read, async c => {
     const { workspace, user } = c.get('auth');
     const snapshot = await accounting.periodSnapshot(workspace, z.coerce.number().int().positive().max(2147483647).parse(c.req.param('revision')));
     c.header('Cache-Control', 'no-store');
-    return c.json({ snapshot: visible(snapshot, user) });
+    return c.json({ snapshot: await visible(snapshot, user, workspace.id, c.get('actorType') === 'user') });
   });
   router.put('/accounting/period-lock', read, async c => {
     const { workspace, user } = c.get('auth');

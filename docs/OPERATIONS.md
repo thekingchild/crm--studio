@@ -242,7 +242,7 @@ curl -fsS http://localhost:8080/health/ready
 
 ## Insurance brokerage setup
 
-Back up the workspace and preserve `ENCRYPTION_KEY`. Apply migrations `0055_cuddly_tyger_tiger`, `0056_eager_dormammu`, `0057_milky_war_machine`, `0058_daffy_iron_monger`, `0059_simple_sersi`, `0060_worried_nick_fury` and `0061_numerous_marvel_apes` before starting matching API, web and worker builds. An installation without brokerage history starts with the module off. Use synthetic data. Live activation remains blocked pending the remaining workflows and [rule approvals](roadmap/phase-seven-checks.md#rules-to-confirm-before-live-use).
+Back up the workspace and preserve `ENCRYPTION_KEY`. Apply migrations `0055_cuddly_tyger_tiger`, `0056_eager_dormammu`, `0057_milky_war_machine`, `0058_daffy_iron_monger`, `0059_simple_sersi`, `0060_worried_nick_fury`, `0061_numerous_marvel_apes` and `0062_romantic_lifeguard` before starting matching API, web and worker builds. An installation without brokerage history starts with the module off. Use synthetic data. Live activation remains blocked pending the remaining workflows and [rule approvals](roadmap/phase-seven-checks.md#rules-to-confirm-before-live-use).
 
 1. An owner opens **Settings → Business Modules → Insurance Brokerage** at `/settings/modules` and chooses **Start setup**. Under **Banks**, enter the bank names and last four digits only. Choose **Load office accounts** if necessary. This initialises the ordinary accounting chart on first use. Choose an existing eligible NGN Office Bank and save the draft.
 2. Choose **Preview mappings**. Resolve number conflicts and any match between the Client Bank and a payment channel. Choose **Set up separate books** once the preview is correct. This reserves a private register and creates or reuses four protected office controls. The office payment routes remain unchanged. Draft saves and previews do not create accounts.
@@ -306,6 +306,18 @@ Use the isolated brokerage fixture with synthetic policies and bank records. Run
 5. Record the exact bank debit once. If the outcome is uncertain, retain the reservation and investigate before any further action. Evidence of no debit allows a fresh request. Check the history, remaining allocations, both books and original tax certificates. The application records bank activity only.
 
 For rollback, stop writers, retain bank evidence and save a full encrypted backup with its key or Migration Passphrase. Restore in isolation on a build that understands correction history. Reconcile the original and compensating entries, replacements, outstanding recoveries, approvals and uncertain refunds before resuming. Preserve bank activity since the backup and never repeat a payment to recreate evidence.
+
+### Client reconciliation and close rehearsal
+
+Use the isolated brokerage fixture. The [INS09 tests](roadmap/phase-seven-checks.md#ins09--client-reconciliation-and-period-close) exercise this workflow with synthetic statements.
+
+1. Give a staff reviewer the accounting read and reconciliation rights and the brokerage read and reconciliation grants. Check assignment to the whole register. Use the authorised owner for unidentified deposits.
+2. In **Insurance Brokerage → Reconciliation**, select the review date. Compare Client Bank holdings with insurer balances, commission awaiting transfer, return premiums and unapplied receipts. Review the original receipt dates and insurer deadlines. Keep sufficient client funds for every liability.
+3. Under **Client Bank statements**, preview the CSV or supported workbook. Check dates, currency and opening and closing balances. Import once, allocate each line to its confirmed movements and resolve flagged exceptions. Multiple same-direction movements may share a bank line. Never post cash to clear a matching difference.
+4. Sign the client statement when both lists and both balances agree. In **Accounting → Bank statements**, separately reconcile the Office Bank. Check that each commission transfer or recovery has a matching debit and credit. Revisit the exception queue after either ledger changes.
+5. In **Accounting → Period close**, run the checklist again before closing. A missing bank line, unexplained difference or broken journal link blocks close even when the optional office statement check is off. Legitimate unpaid liabilities carry forward with their review dates. Only staff with reopening authority can move the lock back. Record the reason, reopen affected statements, review corrected matches and sign again. Earlier snapshots stay available.
+
+For rollback, stop writes and preserve both source statements, a full encrypted backup and the key or Migration Passphrase. Restore on a compatible build in isolation. Check both match histories, the period boundary, saved snapshots and open obligations against the originals. Keep any later bank evidence. A stripped archive cannot recover the private client statement.
 
 ## Accounting cutover and Perfex imports
 

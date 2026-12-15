@@ -14,6 +14,8 @@ import {
   brokerageTransfers,
   brokerageCorrections,
   bankStatements,
+  brokerageStatements,
+  accountingJournals,
   offlinePaymentMethods,
   desc,
   eq,
@@ -46,7 +48,9 @@ export type PolicyDirectory = {
   customers: Pick<typeof customers.$inferSelect, 'id' | 'companyName' | 'ownerId' | 'status' | 'currency'>[];
   contacts: Pick<typeof contacts.$inferSelect, 'id' | 'customerId' | 'firstName' | 'lastName'>[];
 };
+export type ClientBatch = typeof brokerageStatements.$inferSelect;
 export interface BookRecords {
+  batches?: ClientBatch[];
   records?: PolicyRecord[];
   collections?: CollectionRecord[];
   corrections?: CorrectionRecord[];
@@ -71,6 +75,10 @@ export interface BookTransaction {
   corrections: CorrectionRecord[];
   appendCorrection?: CorrectionRecord;
   matched: Set<string>;
+  batches: ClientBatch[];
+  batchWrite?: ClientBatch;
+  officeStatements: (typeof bankStatements.$inferSelect)[];
+  journals: (typeof accountingJournals.$inferSelect)[];
   transfers: TransferRecord[];
   appendTransfer?: TransferRecord;
   posts?: { event: ClientEvent; delivery?: Delivery }[];
@@ -83,7 +91,7 @@ export interface BookTransaction {
   post?: { event: ClientEvent; delivery?: Delivery };
 }
 type Lookup =
-  | { correction?: boolean; register?: boolean; requestId?: string; policyId?: never; evidenceHash?: never; document?: never }
+  | { reconciliation?: boolean; correction?: boolean; register?: boolean; requestId?: string; policyId?: never; evidenceHash?: never; document?: never }
   | { register?: never; requestId: string; policyId: string; evidenceHash: string; document?: { id: string; version: number } };
 function matchedIds(records: Iterable<{ history: typeof bankStatements.$inferSelect.history }>) {
   const ids = new Map<string, string>();
@@ -205,11 +213,25 @@ export class DrizzleBrokerageStore implements BrokerageStore {
               .where(and(eq(x.workspaceId, ws), lookup.register ? undefined : eq(x.requestId, requestId!)))
               .orderBy(desc(x.revision))
           : [];
+      const report = 'reconciliation' in lookup && lookup.reconciliation;
+      const batches =
+        report || ('correction' in lookup && lookup.correction)
+          ? await tx.select().from(brokerageStatements).where(eq(brokerageStatements.workspaceId, ws))
+          : [];
+      const officeStatements =
+        report && book
+          ? await tx
+              .select()
+              .from(bankStatements)
+              .where(and(eq(bankStatements.workspaceId, ws), eq(bankStatements.accountId, book.officeAccountId)))
+          : [];
+      const journals = report ? await tx.select().from(accountingJournals).where(eq(accountingJournals.workspaceId, ws)) : [];
       const matched = matchedIds(
         'correction' in lookup && lookup.correction
           ? await tx.select({ history: bankStatements.history }).from(bankStatements).where(eq(bankStatements.workspaceId, ws))
           : [],
       );
+      for (const batch of batches) for (const id of batch.matched) matched.add(id);
       const t = brokerageTransfers;
       const transfers =
         lookup.register || requestId
@@ -290,6 +312,9 @@ export class DrizzleBrokerageStore implements BrokerageStore {
             collections,
             corrections,
             matched,
+            batches,
+            officeStatements,
+            journals,
             transfers,
             commissions,
             clients,
@@ -307,6 +332,15 @@ export class DrizzleBrokerageStore implements BrokerageStore {
       for (const post of change.posts ?? (change.post ? [change.post] : [])) {
         await tx.insert(e).values(post.event);
         if (post.delivery) await tx.insert(d).values(post.delivery);
+      }
+      if (change.batchWrite) {
+        const row = change.batchWrite;
+        if (batches.some(b => b.id === row.id))
+          await tx
+            .update(brokerageStatements)
+            .set({ snapshotEnc: row.snapshotEnc, matched: row.matched })
+            .where(and(eq(brokerageStatements.workspaceId, ws), eq(brokerageStatements.id, row.id)));
+        else await tx.insert(brokerageStatements).values(row);
       }
       if (change.appendCorrection) await tx.insert(x).values(change.appendCorrection);
       if (change.appendTransfer) await tx.insert(t).values(change.appendTransfer);
@@ -363,7 +397,10 @@ export class MemoryBrokerageStore implements BrokerageStore {
             records: current.records ?? [],
             collections: current.collections ?? [],
             corrections: current.corrections ?? [],
-            matched: matchedIds(ledger.statements.values()),
+            matched: new Set([...matchedIds(ledger.statements.values()), ...(current.batches ?? []).flatMap(b => b.matched)]),
+            batches: current.batches ?? [],
+            officeStatements: [...ledger.statements.values()].filter(s => s.accountId === book?.officeAccountId),
+            journals: [...ledger.journals.values()],
             transfers: current.transfers ?? [],
             commissions: current.commissions ?? [],
             clients: lookup.register ? crm?.policyDirectory(ws) : undefined,
@@ -384,6 +421,7 @@ export class MemoryBrokerageStore implements BrokerageStore {
           // Replace immutable records in the staged ledger only after every check succeeds.
           const posts = change.posts ?? (change.post ? [change.post] : []);
           if (
+            change.batchWrite ||
             change.append ||
             posts.length ||
             change.appendCorrection ||
@@ -393,6 +431,7 @@ export class MemoryBrokerageStore implements BrokerageStore {
             change.appendCommission
           )
             ledger.brokerage = {
+              batches: change.batchWrite ? [change.batchWrite, ...change.batches.filter(b => b.id !== change.batchWrite!.id)] : current.batches,
               corrections: change.appendCorrection ? [change.appendCorrection, ...change.corrections] : current.corrections,
               transfers: change.appendTransfer ? [change.appendTransfer, ...change.transfers] : current.transfers,
               commissions: change.appendCommission ? [change.appendCommission, ...change.commissions] : current.commissions,
@@ -412,7 +451,12 @@ export class MemoryBrokerageStore implements BrokerageStore {
   archive(ws: string) {
     return this.ledger.read(ws);
   }
-  restore(ws: string, rows: Revision[], financial?: Pick<AccountingState, 'settings' | 'accounts' | 'journals' | 'brokerage'>, records: PolicyRecord[] = []) {
+  restore(
+    ws: string,
+    rows: Revision[],
+    financial?: Pick<AccountingState, 'settings' | 'accounts' | 'journals' | 'brokerage'> & Partial<Pick<AccountingState, 'periodRecords' | 'statements'>>,
+    records: PolicyRecord[] = [],
+  ) {
     return this.ledger.change(ws, state => {
       if (financial) Object.assign(state, financial);
       state.brokerage = {

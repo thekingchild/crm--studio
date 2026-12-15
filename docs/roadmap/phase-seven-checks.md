@@ -13,7 +13,7 @@ pnpm --filter @crm-studio/api exec vitest run src/insurance-examples.test.ts src
 bash apps/api/qa/insurance-baseline.sh
 ```
 
-The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair, an INS03 posting and restore pair, an INS04 policy and restore pair, an INS05 collection and restore pair, an INS06 commission and restore pair, an INS07 transfer and restore pair and an INS08 correction and restore pair in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
+The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair, an INS03 posting and restore pair, an INS04 policy and restore pair, an INS05 collection and restore pair, an INS06 commission and restore pair, an INS07 transfer and restore pair, an INS08 correction and restore pair and an INS09 reconciliation and restore pair in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
 
 ### INS01.1 · Synthetic development preview
 
@@ -138,6 +138,18 @@ Started from `c6dba2e` on 15 December 2026. The [correction tests](../../apps/ap
 5. **Staff screens.** In Chrome at 1350×870 the requester edited a draft, verified a receipt and submitted a partial cancellation by keyboard. A second account approved the cancellation and then the masked refund instructions. At 360×800 in French dark mode, the bank outcome form fit without horizontal scrolling. Recording the debit displayed the original amount, return, remainder and bank reference.
 
 See [rehearsal and rollback](../OPERATIONS.md#correction-and-return-premium-rehearsal). The rehearsal allows one approved cancellation per policy. It applies a partial return to the earliest allocated receipts first and prorates saved commission and tax amounts in integer kobo. Unapplied money remains restricted. A grouped payment cannot be reversed one policy at a time. Allocations from unidentified deposits also require separate review. These assumptions need [approval before live use](#rules-to-confirm-before-live-use). No bank or client was contacted.
+
+## INS09 · Client reconciliation and period close
+
+Started from `5429a52` on 15 December 2026. Migration `0062_romantic_lifeguard` stores client statements separately from the office chart. All 41 checks passed with PostgreSQL 16 and Gotenberg 8 using three Vitest workers. See the [reconciliation tests](../../apps/api/src/insurance-reconciliation.test.ts), [disposable runner](../../apps/api/qa/insurance-baseline.sh) and [operating steps](../OPERATIONS.md#client-reconciliation-and-close-rehearsal).
+
+1. **Matching.** Two ₦1,000,000 receipts funded two ₦50,000 office transfers and a ₦400,000 remittance. A statement missing the remittance left one unmatched movement and a ₦400,000 difference. Sign-off and close failed. The reviewer undid the allocations and voided the file. The corrected statement used one deposit line for two receipts and one debit for both transfers. Five confirmed matches cleared three lines. Reimporting returned the signed file without another posting. An obsolete flag decision failed.
+2. **Two books.** Client sign-off left two outstanding office checks. Separately matching the ₦100,000 Office Bank credit to both journals cleared them. Changing only one journal's source ID blocked close even though both bank balances agreed. Disabling the ordinary bank checklist or supplying an exception note did not override these checks. A signed receipt could only be reversed after reopening the period and resolving its match.
+3. **Unpaid liabilities.** The client trial balance showed equal movements on both sides. Client Bank held ₦1,500,000 against insurer balances of ₦550,000 and ₦950,000. The next review opened with ₦1,500,000 and no new movements. Each obligation kept its source, owner and review date. Credits are consumed oldest first within the same policy and liability account. For remittances the rehearsal uses the earlier alert date from the original receipt. For other obligations the posting date starts review. Confirm actual due dates before live use.
+4. **History and access.** Changing a statement invalidated an earlier close preview. The lock protected both signed statements. Authorised reopening retained the original snapshot. A staff reviewer without brokerage reconciliation access could not read the register or the snapshot's client balances. An encrypted passphrase restore under a fresh key recovered both statement histories and the earlier close. A workspace without client entries or statements retained the ordinary checklist.
+5. **Staff screens.** In Chrome at 1350×870 the reviewer imported a synthetic CSV by keyboard, matched a ₦1,000,000 receipt and signed off with no unmatched lines. The French dark-mode report at 360×800 showed zero difference and no exceptions. The trial balance scrolled within its table.
+
+Both bank statements require their own sign-off. The rehearsal uses separate permissions and records the actor on each decision. It does not require different users to sign the two books. Statements spanning a close date need review at an aligned boundary. This remains synthetic testing only. No live bank or recipient was contacted.
 
 ## Money and posting examples
 

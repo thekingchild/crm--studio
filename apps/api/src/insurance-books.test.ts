@@ -1,3 +1,4 @@
+import { statementFixture } from '../qa/insurance-statement.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -73,7 +74,7 @@ async function exercise(dir: string, db?: DbClient, target?: DbClient) {
     officeBank: { name: 'Office', last4: '1234' },
   };
   const numbers = { commissionReceivable: '1310', commissionIncome: '4300', vatPayable: '2150', withholdingRecoverable: '1520' };
-  const grants = [{ userId: user.id, roleId: user.role.id, permissions: ['verify', 'recognise', 'settle'] }];
+  const grants = [{ userId: user.id, roleId: user.role.id, permissions: ['read', 'verify', 'recognise', 'settle', 'reconcile'] }];
   await send(setup, { ...command('save', 1), draft, grants });
   const channel = { name: 'Bank channel', bankName: 'Test-Bank', accountNumber: '0000 000 123' };
   const method = (await send<{ method: { id: string } }>('payments/offline-methods', channel, 201)).method;
@@ -303,6 +304,8 @@ async function exercise(dir: string, db?: DbClient, target?: DbClient) {
   expect(target ? (await target.select().from(brokerageEvents)).length : restored.brokerage?.events.length).toBe(8);
   expect(target ? (await target.select().from(brokerageDeliveries)).length : restored.brokerage?.deliveries.length).toBe(1);
   await post(movement('receipt', 0, 100000000, third.id));
+  await (await statementFixture(send, book.clientBankId, '2026-06-10', [3000000, -2000000])).sign();
+  await (await statementFixture(send, office, '2026-06-10', [100000], true)).sign();
   const decision = await review();
   const contested = movement('commission', 1, 5000000, third.id);
   const [posted, closed] = await Promise.all([

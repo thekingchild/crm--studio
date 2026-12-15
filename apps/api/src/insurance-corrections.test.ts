@@ -6,6 +6,7 @@ import { gunzipSync } from 'node:zlib';
 import { it, expect } from 'vitest';
 import { createDb, runMigrations, bankStatements, eq, sql, type DbClient } from '@crm-studio/db';
 import { type PolicyRegister, type PeriodSnapshot } from '@crm-studio/shared';
+import { statementFixture } from '../qa/insurance-statement.js';
 import { settlementFixture } from '../qa/insurance-settlement.js';
 import { createApp } from './app.js';
 import { restoreBooks, restoreCorrections } from './services/brokerage-archive.js';
@@ -105,6 +106,8 @@ async function exercise(dir: string, db?: DbClient, target?: DbClient) {
   await call(path, await proposal(unissued.id, 0), 409);
   const wrong = await place(false, assigned.customer.id, '2026-06-02');
   const original = (await events(wrong))[0]!;
+  const bankFile = await statementFixture(send, (await store.book(workspace.id))!.clientBankId, original.postingDate, [1000000]);
+  const signed = await bankFile.sign();
   const close = 'accounting/period-lock';
   const { revision, snapshot } = await send<{ revision: number; snapshot: PeriodSnapshot }>(close + '/preview?through=2026-06-30');
   await call(
@@ -115,6 +118,12 @@ async function exercise(dir: string, db?: DbClient, target?: DbClient) {
     'PUT',
   );
   await call(path, { ...(await reverse(wrong, original.id)), postingDate: original.postingDate }, 409);
+  await call(path, await reverse(wrong, original.id), 409);
+  await call(close, { action: 'reopen', revision: revision + 1, through: null, reason: 'Investigate incorrect bank evidence' }, 200, owner, 'PUT');
+  const reopened = await bankFile.act(signed.statement.version, { kind: 'reopen', reason: 'Incorrect statement' });
+  await call(path, await reverse(wrong, original.id), 409);
+  const undone = await bankFile.act(reopened.statement.version, { kind: 'undo', matchId: signed.matches[0]!.id, reason: 'No bank receipt' });
+  await bankFile.act(undone.statement.version, { kind: 'void', reason: 'Incorrect file' });
   const fix = await submitCase(await reverse(wrong, original.id));
   await decide(fix);
   await call(path, await reverse(wrong, original.id), 409);

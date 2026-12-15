@@ -24,6 +24,7 @@ for name in collections restore; do docker exec "$pg" createdb -U postgres "ins0
 for name in commission restore; do docker exec "$pg" createdb -U postgres "ins06_$name"; done
 for name in transfers restore; do docker exec "$pg" createdb -U postgres "ins07_$name"; done
 for name in corrections restore; do docker exec "$pg" createdb -U postgres "ins08_$name"; done
+for name in reconciliation restore; do docker exec "$pg" createdb -U postgres "ins09_$name"; done
 export INS01_POSTGRES="postgres://postgres:$password@$(docker port "$pg" 5432/tcp)"
 export INS01_GOTENBERG="http://$(docker port "$pdf" 3000/tcp)"
-pnpm exec vitest run src/insurance-baseline.test.ts src/insurance-examples.test.ts src/insurance-setup.test.ts src/insurance-books.test.ts src/insurance-policies.test.ts src/insurance-collections.test.ts src/insurance-commission.test.ts src/insurance-transfers.test.ts src/insurance-corrections.test.ts
+pnpm exec vitest run src/insurance-baseline.test.ts src/insurance-examples.test.ts src/insurance-setup.test.ts src/insurance-books.test.ts src/insurance-policies.test.ts src/insurance-collections.test.ts src/insurance-commission.test.ts src/insurance-transfers.test.ts src/insurance-corrections.test.ts src/insurance-reconciliation.test.ts

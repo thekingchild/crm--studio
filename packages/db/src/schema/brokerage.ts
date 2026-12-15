@@ -41,6 +41,20 @@ export const brokerageBooks = pgTable('brokerage_books', {
   setupRevision: integer('setup_revision').notNull(),
 });
 
+// Keep client statements and allocations out of ordinary accounting ledgers.
+// Only the active event IDs are needed to protect a source from reversal.
+export const brokerageStatements = pgTable(
+  'brokerage_statements',
+  {
+    workspaceId: workspace(),
+    id: uuid('id').primaryKey(),
+    fingerprint: text('fingerprint').notNull(),
+    matched: uuid('matched').array().notNull(),
+    snapshotEnc: text('snapshot_enc'),
+  },
+  t => [uniqueIndex('brokerage_statement_file_uidx').on(t.workspaceId, t.fingerprint)],
+);
+
 // A verified bank movement is either held pending identification or allocated
 // to a single placement. Only an allocation can consume the original hold.
 export const brokerageEvents = pgTable(

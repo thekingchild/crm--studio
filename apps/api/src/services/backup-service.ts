@@ -1,4 +1,7 @@
-import type { MemoryBrokerageStore } from './brokerage-store.js';
+import type { PeriodWrite } from './period-close.js';
+import type { StatementRecord } from './accounting-store.js';
+import { openBatch, verifyBatch } from './brokerage-statement-data.js';
+import type { ClientBatch, MemoryBrokerageStore } from './brokerage-store.js';
 import { brokerageDraftSchema, brokerageStates } from '@crm-studio/shared';
 import { readCorrection } from './brokerage-correction-data.js';
 import { readTransfer, allocationEvidence } from './brokerage-transfer-data.js';
@@ -23,6 +26,7 @@ import {
   brokerageCommissions,
   brokerageTransfers,
   brokerageCorrections,
+  brokerageStatements,
   accountingPeriodDecisions,
   accountingBudgets,
   accountingAssetEvents,
@@ -218,6 +222,7 @@ const ENCRYPTED_COLUMNS: Record<string, string[]> = {
   brokerage_commissions: ['snapshotEnc'],
   brokerage_transfers: ['snapshotEnc'],
   brokerage_corrections: ['snapshotEnc'],
+  brokerage_statements: ['snapshotEnc'],
   users: ['totpSecretEnc'],
   customer_vault_items: ['secretEnc'],
   payment_gateway_configs: ['secretKeyEnc', 'webhookSecretEnc', 'encryptionKeyEnc'],
@@ -289,6 +294,7 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'brokerage_commissions', table: brokerageCommissions, scope: 'workspace_id' },
   { name: 'brokerage_transfers', table: brokerageTransfers, scope: 'workspace_id' },
   { name: 'brokerage_corrections', table: brokerageCorrections, scope: 'workspace_id' },
+  { name: 'brokerage_statements', table: brokerageStatements, scope: 'workspace_id' },
   { name: 'accounting_events', table: accountingEvents, scope: 'workspace_id' },
   { name: 'document_numbering_configs', table: documentNumberingConfigs, scope: 'workspace_id' },
   { name: 'tax_rates', table: taxRates, scope: 'workspace_id' },
@@ -1120,6 +1126,8 @@ export class BackupService {
             accounting_settings: [ledger.settings!],
             accounting_accounts: [...ledger.accounts.values()],
             accounting_journals: [...ledger.journals.values()],
+            bank_statements: [...ledger.statements.values()],
+            accounting_period_decisions: (ledger.periodRecords ?? []).map(row => ({ ...row, workspaceId, revision: row.decision.revision })),
           };
           for (const [name, rows] of Object.entries(data)) {
             tablesData[name] = rows.map(row => serializeRow(row));
@@ -1142,6 +1150,7 @@ export class BackupService {
           ['brokerage_commissions', ledger?.brokerage?.commissions],
           ['brokerage_transfers', ledger?.brokerage?.transfers],
           ['brokerage_corrections', ledger?.brokerage?.corrections],
+          ['brokerage_statements', ledger?.brokerage?.batches],
         ] as const) {
           if (!rows?.length) continue;
           tablesData[name] = rows.map(row => {
@@ -1528,6 +1537,13 @@ export class BackupService {
 
     // Validate protected configuration before replacing any workspace data.
     const financial = restoreBooks(archive.tables);
+    const batches = (archive.tables.brokerage_statements ?? []).map(raw => {
+      const row = reencryptRow('brokerage_statements', raw) as ClientBatch;
+      const book = financial?.brokerage.book;
+      if (!book || row.workspaceId !== sourceId || !Array.isArray(row.matched)) throw new Error('Missing brokerage statement account.');
+      if (row.snapshotEnc) verifyBatch(row, this.encryptionKey, book.clientBankId, financial.brokerage.events);
+      return row;
+    });
     const records = restoreRecords(
       archive.tables,
       sourceId,
@@ -1670,6 +1686,7 @@ export class BackupService {
             const rowsToInsert = rawRows.map((r, index) => {
               if (descTable.name === 'brokerage_commissions') return commissions[index]!;
               if (descTable.name === 'brokerage_transfers') return transfers[index]!;
+              if (descTable.name === 'brokerage_statements') return batches[index]!;
               if (descTable.name === 'brokerage_corrections') return corrections[index]!;
               if (descTable.name === 'brokerage_collections') return collections[index]!;
               if (descTable.name === 'brokerage_records') return records[index]!;
@@ -1810,6 +1827,34 @@ export class BackupService {
           restoredCounts.users = usersRestored;
           // Memory restore allocates new staff/role IDs. Never match by display name.
           if (financial) {
+            const remap = (id: string) => userIds.get(id) ?? id;
+            const remapStatement = (s: StatementRecord) => ({
+              ...s,
+              workspaceId: resultWorkspaceId,
+              importedBy: remap(s.importedBy),
+              history: s.history.map(r => ({ ...r, actorId: remap(r.actorId) })),
+            });
+            financial.brokerage.batches = batches.map(row => ({
+              ...row,
+              workspaceId: resultWorkspaceId,
+              snapshotEnc: row.snapshotEnc ? encryptSecret(JSON.stringify(remapStatement(openBatch(row, this.encryptionKey))), this.encryptionKey) : null,
+            }));
+            const statements = new Map(
+              (archive.tables.bank_statements ?? []).map(raw => {
+                const s = remapStatement(raw as StatementRecord);
+                return [s.id, s];
+              }),
+            );
+            const periodRecords = ((archive.tables.accounting_period_decisions ?? []) as unknown as PeriodWrite[])
+              .map(({ decision, snapshot }) => {
+                if (snapshot?.client) {
+                  for (const item of [...snapshot.client.obligations, ...snapshot.client.exceptions]) item.ownerId = remap(item.ownerId);
+                  for (const item of snapshot.client.signed) item.actorId = remap(item.actorId);
+                }
+                return { decision: { ...decision, actorId: remap(decision.actorId) }, snapshot };
+              })
+              .sort((a, b) => b.decision.revision - a.decision.revision);
+            Object.assign(financial, { statements, periodRecords });
             financial.brokerage.commissions = commissions.map(row => ({
               ...row,
               workspaceId: resultWorkspaceId,
@@ -1882,6 +1927,9 @@ export class BackupService {
               'brokerage_commissions',
               'brokerage_transfers',
               'brokerage_corrections',
+              'brokerage_statements',
+              'bank_statements',
+              'accounting_period_decisions',
               'accounting_settings',
               'accounting_accounts',
               'accounting_journals',

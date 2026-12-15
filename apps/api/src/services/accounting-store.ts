@@ -50,6 +50,7 @@ export interface AccountingState {
   brokerage?: import('./brokerage-store.js').BookRecords;
   assetEvents?: AssetEvent[];
   periodReview?: PeriodReview;
+  periodRecords?: PeriodWrite[];
   periodWrite?: PeriodWrite;
   settings: AccountingSettings | null;
   events: Map<string, AccountingEvent>;
@@ -567,7 +568,6 @@ function copyState(state: AccountingState): AccountingState {
 
 export class MemoryAccountingStore implements AccountingStore {
   constructor(private readonly paymentRepo?: Pick<PaymentRepository, 'listPayments'>) {}
-  private periods = new Map<string, PeriodWrite[]>();
   clientBook(ws: string) {
     return this.states.get(ws)?.brokerage?.book;
   }
@@ -605,7 +605,7 @@ export class MemoryAccountingStore implements AccountingStore {
       result.periodReview = memoryPeriod(
         result,
         mode,
-        this.periods.get(workspaceId) ?? [],
+        result.periodRecords ?? [],
         mode.through ? ((await this.paymentRepo?.listPayments(workspaceId)) ?? []) : [],
       );
     }
@@ -618,10 +618,10 @@ export class MemoryAccountingStore implements AccountingStore {
     const payments = period?.through ? ((await this.paymentRepo?.listPayments(workspaceId)) ?? []) : [];
     const current = this.states.get(workspaceId) ?? { statements: new Map(), accounts: new Map(), journals: new Map(), events: new Map(), settings: null };
     const state = copyState(current);
-    const records = this.periods.get(workspaceId) ?? [];
+    const records = state.periodRecords ?? [];
     if (period) state.periodReview = memoryPeriod(state, period, records, payments);
     const result = mutate(state);
-    if (state.periodWrite) this.periods.set(workspaceId, [structuredClone(state.periodWrite), ...records]);
+    if (state.periodWrite) state.periodRecords = [structuredClone(state.periodWrite), ...records];
     delete state.periodReview;
     delete state.periodWrite;
     this.states.set(workspaceId, state);

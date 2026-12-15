@@ -20,7 +20,7 @@ export const periodDecisionSchema = z.discriminatedUnion('action', [
 ]);
 export type PeriodCommand = z.infer<typeof periodDecisionSchema>;
 export type PeriodIssue = {
-  kind: 'draft' | 'posting' | 'imbalance' | 'payment' | 'statement';
+  kind: 'draft' | 'posting' | 'imbalance' | 'payment' | 'statement' | 'brokerage';
   id: string;
   date: string;
   reference: string;
@@ -43,6 +43,7 @@ export type PeriodSnapshot = {
   currency: string;
   checkBank: boolean;
   signedStatements: number;
+  client?: import('./brokerage-reconciliation.js').ClientSnapshot;
   journalCount: number;
   debitMinor: number;
   creditMinor: number;

@@ -1,3 +1,4 @@
+import { ClientBalances } from '../brokerage/ClientBalances.js';
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { CalendarCheck, CheckCircle2, AlertCircle, Download, RotateCcw, LockKeyhole } from 'lucide-react';
@@ -25,6 +26,7 @@ const checks: Record<PeriodIssue['kind'], string> = {
   imbalance: 'Journal imbalances',
   payment: 'Unsettled payments',
   statement: 'Bank reconciliation',
+  brokerage: 'Client money and linked office transfers',
 };
 function nextDay(value: string) {
   return new Date(Date.parse(value) + 86400000).toISOString().slice(0, 10);
@@ -292,6 +294,7 @@ function Snapshot({ data, revision }: { data: PeriodSnapshot; revision?: number 
       <div>
         {(Object.keys(checks) as PeriodIssue['kind'][]).map(kind => {
           const items = data.issues.filter(i => i.kind === kind);
+          if (kind === 'brokerage' && !data.client && !items.length) return null;
           const bank = kind === 'statement';
           const skipped = bank && !data.checkBank;
           return (
@@ -323,13 +326,15 @@ function Snapshot({ data, revision }: { data: PeriodSnapshot; revision?: number 
                     <a
                       className="btn btn-sm btn-secondary"
                       href={
-                        kind === 'payment'
-                          ? '/payments?id=' + i.id
-                          : kind === 'statement'
-                            ? '/accounting?tab=statements'
-                            : kind === 'posting'
-                              ? '/accounting?tab=journals'
-                              : '/accounting?tab=journals&journal=' + i.id
+                        kind === 'brokerage'
+                          ? '/brokerage?tab=reconciliation'
+                          : kind === 'payment'
+                            ? '/payments?id=' + i.id
+                            : kind === 'statement'
+                              ? '/accounting?tab=statements'
+                              : kind === 'posting'
+                                ? '/accounting?tab=journals'
+                                : '/accounting?tab=journals&journal=' + i.id
                       }
                     >
                       View
@@ -341,6 +346,7 @@ function Snapshot({ data, revision }: { data: PeriodSnapshot; revision?: number 
           );
         })}
       </div>
+      {data.client && <ClientBalances data={data.client} />}
       <details open={!!revision}>
         <summary>Trial balance by account ({data.balances.length})</summary>
         <div className="accounting-grid">

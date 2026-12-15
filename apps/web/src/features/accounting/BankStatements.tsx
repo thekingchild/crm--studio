@@ -18,6 +18,7 @@ import {
 import { apiFetch } from '../../lib/api.js';
 
 const endpoint = '/api/v1/accounting/statements';
+type StatementBank = Pick<AccountingAccountDto, 'id' | 'name' | 'number'>;
 const headers = ['Date', 'Reference', 'Debit', 'Credit', 'Currency'];
 
 function downloadIssues(rows: { row: number; reason: string; cells?: string[] }[], filename: string) {
@@ -54,12 +55,14 @@ function mappingFields(form: FormData) {
 }
 
 function ImportForm({
+  statementPath,
   account,
   currency,
   onImported,
   onReview,
 }: {
-  account: AccountingAccountDto;
+  account: StatementBank;
+  statementPath: string;
   currency: string;
   onImported: (s: StatementSummary) => void;
   onReview: (id: string) => void;
@@ -103,14 +106,14 @@ function ImportForm({
         ...(xlsx ? { xlsx: await workbookBase64(file) } : { csv: await file.text() }),
       });
       if (!result.success) throw Error(result.error.issues[0]?.message);
-      const data = await apiFetch<StatementPreview>(endpoint + '/preview', { method: 'POST', body: JSON.stringify(result.data) });
+      const data = await apiFetch<StatementPreview>(statementPath + '/preview', { method: 'POST', body: JSON.stringify(result.data) });
       return { data, input: result.data };
     },
   });
   const commit = useMutation({
     gcTime: 0,
     mutationFn: (input: StatementImport & { fingerprint: string }) =>
-      apiFetch<{ statement: StatementSummary }>(endpoint, { method: 'POST', body: JSON.stringify(input) }),
+      apiFetch<{ statement: StatementSummary }>(statementPath, { method: 'POST', body: JSON.stringify(input) }),
     onSuccess: result => onImported(result.statement),
   });
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -379,21 +382,24 @@ function ImportForm({
   );
 }
 
-export function BankStatements({ accounts, currency }: { accounts: AccountingAccountDto[]; currency: string }) {
+export function BankStatements({ accounts, currency, clientBank }: { accounts: AccountingAccountDto[]; currency: string; clientBank?: StatementBank }) {
+  const path = clientBank ? '/api/v1/brokerage/statements' : endpoint;
+  const scope = clientBank?.id ?? 'accounting';
   const [page, setPage] = useState(1);
   const [review, setReview] = useState<string>();
   const [importing, setImporting] = useState(false);
   const [notice, setNotice] = useState('');
   const client = useQueryClient();
   const list = useQuery({
-    queryKey: ['accounting', 'statements', page],
-    queryFn: () => apiFetch<{ statements: StatementSummary[] }>(endpoint + '?page=' + page),
+    queryKey: [scope, 'statements', page],
+    gcTime: 0,
+    queryFn: () => apiFetch<{ statements: StatementSummary[] }>(path + '?page=' + page),
   });
   const [bankId, setBank] = useState('');
-  const banks = accounts.filter(a => !a.archived && (a.systemKey === 'bank' || a.channelRole === 'bank'));
-  const bank = banks.find(a => a.id === bankId) ?? banks.find(a => a.systemKey === 'bank');
+  const banks = clientBank ? [clientBank] : accounts.filter(a => !a.archived && (a.systemKey === 'bank' || a.channelRole === 'bank'));
+  const bank = banks.find(a => a.id === bankId) ?? accounts.find(a => a.systemKey === 'bank') ?? banks[0];
   if (!bank) return <p role="alert">The operating bank account is unavailable. Review the chart of accounts.</p>;
-  if (review) return <StatementReview id={review} close={() => setReview(undefined)} />;
+  if (review) return <StatementReview scope={scope} path={path} id={review} close={() => setReview(undefined)} />;
   return (
     <>
       <div className="accounting-header">
@@ -419,6 +425,7 @@ export function BankStatements({ accounts, currency }: { accounts: AccountingAcc
       </div>
       {importing && (
         <ImportForm
+          statementPath={path}
           account={bank}
           onReview={id => {
             setImporting(false);
@@ -429,7 +436,8 @@ export function BankStatements({ accounts, currency }: { accounts: AccountingAcc
             setImporting(false);
             setPage(1);
             setNotice('Statement saved for ' + statement.from + ' to ' + statement.to + '.');
-            void client.invalidateQueries({ queryKey: ['accounting', 'statements'] });
+            void client.invalidateQueries({ queryKey: [scope, 'statements'] });
+            if (clientBank) void client.invalidateQueries({ queryKey: ['client-review'] });
           }}
         />
       )}
@@ -467,7 +475,7 @@ export function BankStatements({ accounts, currency }: { accounts: AccountingAcc
                       <td>
                         {item.from} – {item.to}
                       </td>
-                      <td>{accounts.find(a => a.id === item.accountId)?.name}</td>
+                      <td>{clientBank?.name ?? accounts.find(a => a.id === item.accountId)?.name}</td>
                       <td>{item.source === 'csv' ? 'CSV' : item.source.replace('-', ' · ') + ' date'}</td>
                       <td>{formatMoney(item.openingMinor, item.currency)}</td>
                       <td>{formatMoney(item.closingMinor, item.currency)}</td>

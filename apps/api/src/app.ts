@@ -1,4 +1,5 @@
 import { renderHtmlToPdf } from '@crm-studio/pdf-templates';
+import { ClientStatementService } from './services/brokerage-statements.js';
 import { brokerageRoutes } from './routes/brokerage.js';
 import { CorrectionService } from './services/brokerage-corrections.js';
 import { TransferService } from './services/brokerage-transfers.js';
@@ -474,6 +475,7 @@ export function createApp(deps: AppDependencies) {
     : new MemoryBrokerageStore(authStore, accountingStore, paymentRepo, crmStore instanceof MemoryCrmStore ? crmStore : undefined);
   const brokerageStore = deps.db ? new DrizzleBrokerageStore(deps.db) : memoryBrokerage!;
   const renderBrokerage: PdfRendererFn = deps.pdfRenderer ?? (opts => renderHtmlToPdf({ ...opts, gotenbergUrl: deps.env.GOTENBERG_URL }));
+  const clientStatements = new ClientStatementService(brokerageStore, deps.env.ENCRYPTION_KEY);
   const brokerage = new BrokerageService(brokerageStore, deps.env.ENCRYPTION_KEY, renderBrokerage);
   const collections = new CollectionService(brokerageStore, deps.env.ENCRYPTION_KEY, renderBrokerage);
   const policies = new PolicyService(brokerageStore, deps.env.ENCRYPTION_KEY, renderBrokerage);
@@ -575,7 +577,7 @@ export function createApp(deps: AppDependencies) {
   const onAutomationEvent = (workspaceId: string, trigger: string, payload: Record<string, unknown>) => {
     return automationService.dispatch(workspaceId, trigger, payload).then(() => undefined);
   };
-  const accountingService = new AccountingService(accountingStore, billingStore, crmStore, paymentRepo);
+  const accountingService = new AccountingService(accountingStore, billingStore, crmStore, paymentRepo, deps.env.ENCRYPTION_KEY);
   if (crmStore instanceof MemoryCrmStore && accountingStore instanceof MemoryAccountingStore)
     crmStore.fx = { store: accountingStore, currencies: ws => billingStore.listCurrencies(ws) };
   if (billingStore instanceof MemoryBillingStore && accountingStore instanceof MemoryAccountingStore) billingStore.ledger = accountingStore;
@@ -709,6 +711,7 @@ export function createApp(deps: AppDependencies) {
       new CommissionService(brokerageStore, deps.env.ENCRYPTION_KEY),
       new TransferService(brokerageStore, deps.env.ENCRYPTION_KEY, renderBrokerage),
       new CorrectionService(brokerageStore, deps.env.ENCRYPTION_KEY),
+      clientStatements,
     ),
   );
   app.route('/api/v1/privacy', privacyRoutes(authService, privacyStore, deps.env.ENCRYPTION_KEY));
@@ -888,7 +891,10 @@ export function createApp(deps: AppDependencies) {
     bankStatements,
   );
   const planning = new Planning(planningStore);
-  app.route('/api/v1', createAccountingRoutes(authService, accountingService, platformStore, bankStatements, settlements, taxReviews, planning));
+  app.route(
+    '/api/v1',
+    createAccountingRoutes(authService, accountingService, platformStore, bankStatements, settlements, taxReviews, planning, clientStatements),
+  );
   app.route('/api/v1', createReportRoutes(authService, reportService, pdfService, savedReports, pmStore, reportDelivery));
   app.route(
     '/api/v1',

@@ -151,7 +151,8 @@ export async function previewStatement(input: StatementImport): Promise<Statemen
   return { from, to, issues, fingerprint, sourceHash, openingMinor, closingMinor, calculatedMinor, lines, rejected, error };
 }
 
-function findOverlap(state: AccountingState, input: StatementImport, preview: StatementPreview) {
+type Batches = Pick<AccountingState, 'statements'>;
+function findOverlap(state: Batches, input: StatementImport, preview: StatementPreview) {
   const rows = [...state.statements.values()].filter(row => row.accountId === input.accountId);
   return (
     rows.find(row => row.fingerprint === preview.fingerprint) ??
@@ -193,52 +194,17 @@ export class BankStatementService {
     const { from, to, sourceHash, fingerprint } = preview;
     const state = await this.store.read(workspaceId, { statementImport: { accountId: input.accountId, from, to, sourceHash, fingerprint } });
     validateAccount(state, input);
-    const existing = findOverlap(state, input, preview);
-    if (existing) {
-      const repeat = existing.fingerprint === fingerprint && existing.status !== 'void';
-      preview.overlap = { id: existing.id, from: existing.from, to: existing.to, repeat };
-      if (!repeat)
-        preview.error =
-          existing.status === 'void'
-            ? 'This statement was voided. Preview a corrected statement.'
-            : 'This statement overlaps an existing import. Review the existing statement first.';
-    }
-    return preview;
+    return checkOverlap(state, input, preview);
   }
   async commit(workspaceId: string, actorId: string, input: StatementImport & { fingerprint: string }) {
     const preview = await previewStatement(input);
-    const { lines, error, openingMinor, closingMinor, fingerprint, sourceHash, from, to } = preview;
-    if (error) throw new AccountingError(400, error);
-    if (input.fingerprint !== fingerprint) throw new AccountingError(409, 'The statement changed. Preview it again.');
-    const { accountId, currency } = input;
-    const source: StatementSummary['source'] = input.format === 'xlsx' ? `${input.sheet}-${input.dateBasis}` : 'csv';
+    const { accountId } = input;
+    const { from, to, sourceHash, fingerprint } = preview;
     return this.store.change(
       workspaceId,
       state => {
         validateAccount(state, input);
-        const existing = findOverlap(state, input, preview);
-        if (existing?.status === 'void') throw new AccountingError(409, 'This statement was voided. Preview a corrected statement.');
-        if (existing?.fingerprint === fingerprint) return existing;
-        if (existing) throw new AccountingError(409, 'This file or period overlaps an existing bank statement. Review that statement first.');
-        const record: StatementRecord = {
-          workspaceId,
-          id: randomUUID(),
-          accountId,
-          from,
-          to,
-          currency,
-          openingMinor,
-          closingMinor,
-          source,
-          sourceHash,
-          fingerprint,
-          lines,
-          importedBy: actorId,
-          importedAt: new Date().toISOString(),
-          status: 'open',
-          version: 1,
-          history: [],
-        };
+        const record = importStatement(state, workspaceId, actorId, input, preview);
         state.statements.set(record.id, record);
         return record;
       },
@@ -256,57 +222,20 @@ export class BankStatementService {
       workspaceId,
       state => {
         const record = getStatement(state, statementId);
-        if (version !== record.version) throw new AccountingError(409, 'Another reviewer changed this statement. Refresh before continuing.');
-        if (record.status === 'void' || (record.status === 'signed') !== (action.kind === 'reopen'))
-          throw new AccountingError(409, 'This action is unavailable for the current statement status.');
         const before = reconciliation(state, record);
-        const event: ReviewEvent = { id: randomUUID(), actorId, action, at: new Date().toISOString() };
-        let status: StatementRecord['status'] = record.status;
-        switch (action.kind) {
-          case 'match': {
-            const line = before.lines.find(row => row.id === action.lineId);
-            const movement = before.ledger.find(row => row.id === action.ledgerId);
-            if (
-              !line ||
-              line.exception ||
-              !movement ||
-              Math.sign(line.remainingMinor) !== Math.sign(movement.remainingMinor) ||
-              action.amountMinor > Math.min(Math.abs(line.remainingMinor), Math.abs(movement.remainingMinor))
-            )
-              throw new AccountingError(409, 'Choose an available line and a same-direction posting with sufficient remaining amounts.');
-            break;
-          }
-          case 'undo':
-            if (!before.matches.some(match => match.id === action.matchId)) throw new AccountingError(409, 'That allocation is no longer active.');
-            break;
-          case 'flag':
-          case 'resolve': {
-            const line = before.lines.find(row => row.id === action.lineId);
-            if (!line || Boolean(line.exception) !== (action.kind === 'resolve'))
-              throw new AccountingError(409, 'Check the statement line and its current exception.');
-            break;
-          }
-          case 'sign':
-            if (!before.canSign)
-              throw new AccountingError(409, 'Match all lines, resolve exceptions and reconcile opening and closing balances before sign-off.');
-            status = 'signed';
-            event.summary = {
-              openingMinor: before.openingMinor,
-              closingMinor: before.closingMinor,
-              ledgerLines: before.ledger.length,
-              statementLines: before.lines.length,
-              matches: before.matches.length,
-            };
-            break;
-          case 'reopen':
-            status = 'open';
-            break;
-          case 'void':
-            if (before.matches.length) throw new AccountingError(409, 'Undo all matches before voiding this statement.');
-            status = 'void';
-            break;
-        }
-        const next = { ...record, status, version: version + 1, history: [...record.history, event] };
+        const lock = state.settings?.closedThrough;
+        if (
+          lock &&
+          record.from <= lock &&
+          before.ledger.some(
+            r =>
+              r.date <= lock &&
+              (state.journals.get(r.id.split(':')[0]!)?.sourceType === 'brokerage' ||
+                state.bankLedger?.rows.some(l => l.id === r.id && l.sourceType === 'brokerage')),
+          )
+        )
+          throw new AccountingError(409, 'Reopen the closed period before changing a linked office statement.');
+        const next = reviewStatement(record, before, actorId, { version, action });
         state.statements.set(statementId, next);
         return reconciliation(state, next);
       },
@@ -324,9 +253,20 @@ function getStatement(state: AccountingState, id: string) {
 }
 
 function reconciliation(state: AccountingState, record: StatementRecord): Reconciliation {
-  const { workspaceId: _workspaceId, lines: source, history, ...statement } = record;
-  const { from, to, accountId } = statement;
+  const { from, to, accountId } = record;
   const posted = state.bankLedger ?? memoryLedger(state, new Set([accountId]), { from, to, page: 1 }, true);
+  return reconcileRows(record, posted);
+}
+
+export function reconcileRows(
+  record: StatementRecord,
+  posted: {
+    openingMinor: number;
+    closingMinor: number;
+    rows: Pick<NonNullable<AccountingState['bankLedger']>['rows'][number], 'id' | 'postingDate' | 'voucher' | 'memo' | 'debitMinor' | 'creditMinor'>[];
+  },
+): Reconciliation {
+  const { workspaceId: _workspaceId, lines: source, history, ...statement } = record;
   const { openingMinor, closingMinor } = posted;
   const differenceMinor = statement.closingMinor - closingMinor;
   if (!Number.isSafeInteger(differenceMinor)) throw new AccountingError(409, 'Difference exceeds the supported range.');
@@ -359,4 +299,114 @@ function reconciliation(state: AccountingState, record: StatementRecord): Reconc
   const unmatchedLedger = ledger.filter(row => row.remainingMinor !== 0).length;
   const canSign = !unmatched && !unmatchedLedger && !flags.size && !differenceMinor && statement.openingMinor === openingMinor;
   return { statement, lines, ledger, history, matches: [...active.values()], openingMinor, closingMinor, differenceMinor, unmatched, unmatchedLedger, canSign };
+}
+
+export function checkOverlap(state: Batches, input: StatementImport, preview: StatementPreview) {
+  const { fingerprint } = preview;
+  const existing = findOverlap(state, input, preview);
+  if (existing) {
+    const repeat = existing.fingerprint === fingerprint && existing.status !== 'void';
+    preview.overlap = { id: existing.id, from: existing.from, to: existing.to, repeat };
+    if (!repeat)
+      preview.error =
+        existing.status === 'void'
+          ? 'This statement was voided. Preview a corrected statement.'
+          : 'This statement overlaps an existing import. Review the existing statement first.';
+  }
+  return preview;
+}
+
+export function importStatement(
+  state: Batches,
+  workspaceId: string,
+  actorId: string,
+  input: StatementImport & { fingerprint: string },
+  preview: StatementPreview,
+) {
+  const { lines, error, openingMinor, closingMinor, fingerprint, sourceHash, from, to } = preview;
+  if (error) throw new AccountingError(400, error);
+  if (input.fingerprint !== fingerprint) throw new AccountingError(409, 'The statement changed. Preview it again.');
+  const { accountId, currency } = input;
+  const source: StatementSummary['source'] = input.format === 'xlsx' ? `${input.sheet}-${input.dateBasis}` : 'csv';
+
+  const existing = findOverlap(state, input, preview);
+  if (existing?.status === 'void') throw new AccountingError(409, 'This statement was voided. Preview a corrected statement.');
+  if (existing?.fingerprint === fingerprint) return existing;
+  if (existing) throw new AccountingError(409, 'This file or period overlaps an existing bank statement. Review that statement first.');
+  const record: StatementRecord = {
+    workspaceId,
+    id: randomUUID(),
+    accountId,
+    from,
+    to,
+    currency,
+    openingMinor,
+    closingMinor,
+    source,
+    sourceHash,
+    fingerprint,
+    lines,
+    importedBy: actorId,
+    importedAt: new Date().toISOString(),
+    status: 'open',
+    version: 1,
+    history: [],
+  };
+
+  return record;
+}
+
+export function reviewStatement(record: StatementRecord, before: Reconciliation, actorId: string, { version, action }: StatementReview): StatementRecord {
+  if (version !== record.version) throw new AccountingError(409, 'Another reviewer changed this statement. Refresh before continuing.');
+  if (record.status === 'void' || (record.status === 'signed') !== (action.kind === 'reopen'))
+    throw new AccountingError(409, 'This action is unavailable for the current statement status.');
+
+  const event: ReviewEvent = { id: randomUUID(), actorId, action, at: new Date().toISOString() };
+  let status: StatementRecord['status'] = record.status;
+  switch (action.kind) {
+    case 'match': {
+      const line = before.lines.find(row => row.id === action.lineId);
+      const movement = before.ledger.find(row => row.id === action.ledgerId);
+      if (
+        !line ||
+        line.exception ||
+        !movement ||
+        Math.sign(line.remainingMinor) !== Math.sign(movement.remainingMinor) ||
+        action.amountMinor > Math.min(Math.abs(line.remainingMinor), Math.abs(movement.remainingMinor))
+      )
+        throw new AccountingError(409, 'Choose an available line and a same-direction posting with sufficient remaining amounts.');
+      break;
+    }
+    case 'undo':
+      if (!before.matches.some(match => match.id === action.matchId)) throw new AccountingError(409, 'That allocation is no longer active.');
+      break;
+    case 'flag':
+    case 'resolve': {
+      const line = before.lines.find(row => row.id === action.lineId);
+      if (!line || Boolean(line.exception) !== (action.kind === 'resolve'))
+        throw new AccountingError(409, 'Check the statement line and its current exception.');
+      break;
+    }
+    case 'sign':
+      if (!before.canSign) throw new AccountingError(409, 'Match all lines, resolve exceptions and reconcile opening and closing balances before sign-off.');
+      status = 'signed';
+      event.summary = {
+        openingMinor: before.openingMinor,
+        closingMinor: before.closingMinor,
+        ledgerLines: before.ledger.length,
+        statementLines: before.lines.length,
+        matches: before.matches.length,
+      };
+      break;
+    case 'reopen':
+      status = 'open';
+      break;
+    case 'void':
+      if (before.matches.length) throw new AccountingError(409, 'Undo all matches before voiding this statement.');
+      status = 'void';
+      break;
+  }
+  const next = { ...record, status, version: version + 1, history: [...record.history, event] };
+
+  return next;
 }

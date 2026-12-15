@@ -153,7 +153,11 @@ export async function placementFixture(dir: string, db?: DbClient, collections: 
         ...(collections ? ['verify', 'notify'] : []),
         ...(collections === 'commission' || collections === 'transfers' ? ['recognise', 'reviewRules'] : []),
         ...(collections === 'transfers' ? ['approve', 'settle'] : []),
-        ...(collections === 'corrections' ? ['correct', 'recognise', 'approve', 'settle', 'reviewRules'] : collections === 'policies' ? ['correct'] : []),
+        ...(collections === 'corrections'
+          ? ['correct', 'recognise', 'approve', 'settle', 'reviewRules', 'reconcile']
+          : collections === 'policies'
+            ? ['correct']
+            : []),
       ],
     },
     {

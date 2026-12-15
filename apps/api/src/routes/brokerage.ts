@@ -1,3 +1,6 @@
+import { z } from 'zod';
+import { closingDateSchema, statementImportSchema, statementCommitSchema, statementReviewSchema } from '@crm-studio/shared';
+import type { ClientStatementService } from '../services/brokerage-statements.js';
 import type { CorrectionService } from '../services/brokerage-corrections.js';
 import type { TransferService } from '../services/brokerage-transfers.js';
 import type { CommissionService } from '../services/brokerage-commissions.js';
@@ -17,6 +20,7 @@ export function brokerageRoutes(
   commissions: CommissionService,
   transfers: TransferService,
   corrections: CorrectionService,
+  statements: ClientStatementService,
 ) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(auth), async (c, next) => {
@@ -25,8 +29,44 @@ export function brokerageRoutes(
     await next();
   });
   router.onError((err, c) => {
+    if (err instanceof z.ZodError || err instanceof SyntaxError) return c.json({ error: 'Check the statement, review or date.' }, 400);
     if (err instanceof BrokerageError || err instanceof AccountingError) return c.json({ error: err.message }, err.status);
     return c.json({ error: 'Brokerage operation unavailable. Retry later.' }, 503);
+  });
+  router.get('/reconciliation', async c => {
+    const { workspace, user } = c.get('auth');
+    return c.json(await statements.report(workspace.id, user.id, closingDateSchema.parse(c.req.query('through'))));
+  });
+  router.get('/statements', async c => {
+    const { workspace, user } = c.get('auth');
+    return c.json({
+      statements: await statements.list(
+        workspace.id,
+        user.id,
+        z.coerce
+          .number()
+          .int()
+          .positive()
+          .max(100000)
+          .parse(c.req.query('page') ?? 1),
+      ),
+    });
+  });
+  router.post('/statements/preview', async c => {
+    const { workspace, user } = c.get('auth');
+    return c.json(await statements.preview(workspace.id, user.id, statementImportSchema.parse(await c.req.json())));
+  });
+  router.post('/statements', async c => {
+    const { workspace, user } = c.get('auth');
+    return c.json({ statement: await statements.commit(workspace.id, user.id, statementCommitSchema.parse(await c.req.json())) });
+  });
+  router.get('/statements/:id', async c => {
+    const { workspace, user } = c.get('auth');
+    return c.json(await statements.detail(workspace.id, user.id, z.uuid().parse(c.req.param('id'))));
+  });
+  router.post('/statements/:id/review', async c => {
+    const { workspace, user } = c.get('auth');
+    return c.json(await statements.detail(workspace.id, user.id, z.uuid().parse(c.req.param('id')), statementReviewSchema.parse(await c.req.json())));
   });
   router.post('/corrections', async c => {
     const { user, workspace } = c.get('auth');
