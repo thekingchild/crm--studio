@@ -1,0 +1,735 @@
+import { useQuery } from '@tanstack/react-query';
+import { ArrowLeft, Download, Plus, ShieldCheck } from 'lucide-react';
+import { useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  effectiveAgreement,
+  policyCommandSchema,
+  policyPreviewSchema,
+  type BrokerageAccess,
+  type InsurancePolicy,
+  type PolicyRegister,
+} from '@crm-studio/shared';
+import { apiFetch } from '../../lib/api.js';
+import { useLocale } from '../../components/Localization.js';
+import { useAuth } from '../auth/AuthContext.js';
+import { useToast } from '../../components/ui.js';
+
+function useText() {
+  const { locale } = useLocale();
+  return (en: string, fr: string) => (locale === 'fr-FR' ? fr : en);
+}
+const path = '/api/v1/brokerage/policies';
+type Page = 'register' | 'insurers' | 'new' | 'policy';
+type Submit = (input: object, after?: Page) => void;
+function fields(event: FormEvent<HTMLFormElement>) {
+  event.preventDefault();
+  const values = new FormData(event.currentTarget);
+  return (key: string) => String(values.get(key) ?? '').trim();
+}
+function Field({
+  name,
+  label,
+  type = 'text',
+  optional = false,
+  children,
+}: {
+  name: string;
+  label: string;
+  type?: string;
+  optional?: boolean;
+  children?: ReactNode;
+}) {
+  const props = { name, required: !optional, className: 'input' };
+  return (
+    <label className="field">
+      {label}
+      {children ? (
+        <select {...props}>
+          <option value="">—</option>
+          {children}
+        </select>
+      ) : type === 'textarea' ? (
+        <textarea {...props} rows={3} maxLength={2000} />
+      ) : (
+        <input {...props} autoComplete="off" type={type === 'decimal' ? 'text' : type} inputMode={type === 'decimal' ? 'decimal' : undefined} />
+      )}
+    </label>
+  );
+}
+
+export function PolicyDesk({ access }: { access: BrokerageAccess }) {
+  const t = useText();
+  const { session } = useAuth();
+  const { money, date } = useLocale();
+  const { toast } = useToast();
+  const [page, setPage] = useState<Page>(access.status === 'setup' ? 'new' : 'register');
+  const [selected, select] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const retry = useRef<{ key: string; requestId: string } | null>(null);
+  const query = useQuery({
+    queryKey: ['brokerage-policies', session?.workspace.id, session?.user.id, session?.user.role.id, access.revision],
+    queryFn: ({ signal }) => apiFetch<PolicyRegister>(path, { signal }),
+    gcTime: 0,
+    retry: false,
+  });
+  const data = query.data;
+  if (query.isError)
+    return (
+      <p role="alert">
+        {t('Policies unavailable. Check your access.', 'Polices indisponibles. Vérifiez vos droits.')}{' '}
+        <button className="btn btn-secondary" onClick={() => window.location.reload()}>
+          {t('Reload', 'Recharger')}
+        </button>
+      </p>
+    );
+  if (!data) return <p role="status">{t('Loading policies…', 'Chargement des polices…')}</p>;
+  const { canManage, canPlace, canPreview, setupRevision } = data;
+  const open = (next: Page, id = '') => {
+    setError('');
+    select(id);
+    setPage(next);
+  };
+  const current = data.policies.find(p => p.id === selected);
+  const view = page === 'new' && !canPlace && !canPreview ? 'insurers' : page;
+  const invalid = t('Check dates, amounts, recipients and required fields.', 'Vérifiez les dates, montants, destinataires et champs requis.');
+  async function submit(input: object, after?: Page) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const key = JSON.stringify([input, setupRevision]);
+      if (retry.current?.key !== key) retry.current = { key, requestId: crypto.randomUUID() };
+      const parsed = policyCommandSchema.safeParse({ ...input, setupRevision, requestId: retry.current.requestId });
+      if (!parsed.success) throw new Error(invalid);
+      const result = await apiFetch<{ id: string; number: string | null }>(path, { method: 'POST', body: JSON.stringify(parsed.data) });
+      retry.current = null;
+      await query.refetch();
+      if (after) open(after, result.id);
+      toast(result.number ?? t('Saved', 'Enregistré'));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : invalid);
+      await query.refetch();
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function preview(placement: object) {
+    setBusy(true);
+    setError('');
+    try {
+      const parsed = policyPreviewSchema.safeParse({ placement, setupRevision });
+      if (!parsed.success) throw new Error(invalid);
+      const response = await fetch(path + '/preview.pdf', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(parsed.data),
+      });
+      if (!response.ok) throw new Error((await response.json()).error);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = 'debit-preview.pdf';
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : invalid);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const setup = access.status === 'setup';
+  return (
+    <>
+      <header className="br-head">
+        <div className="br-mark">
+          <ShieldCheck size={24} />
+        </div>
+        <div>
+          <h1>{t('Insurance Brokerage', 'Courtage en assurance')}</h1>
+          <span className="muted">
+            {setup
+              ? t('Setup · Preview only', 'Configuration · Aperçu uniquement')
+              : access.status === 'active'
+                ? t('Policies and documents', 'Polices et documents')
+                : t('New business suspended', 'Nouvelles affaires suspendues')}
+          </span>
+        </div>
+        {access.permissions.includes('manage') && (
+          <a className="btn btn-secondary" href="/settings/modules">
+            {t('Module settings', 'Paramètres du module')}
+          </a>
+        )}
+      </header>
+      <fieldset className="br-body" disabled={busy}>
+        <nav className="br-steps" aria-label={t('Insurance', 'Assurance')}>
+          {!setup && (
+            <button className="btn" aria-current={view === 'register' || view === 'policy' ? 'page' : undefined} onClick={() => open('register')}>
+              {t('Premium register', 'Registre des primes')}
+            </button>
+          )}
+          <button className="btn" aria-current={view === 'insurers' ? 'page' : undefined} onClick={() => open('insurers')}>
+            {t('Insurers', 'Assureurs')}
+          </button>
+          {(canPlace || canPreview) && (
+            <button className="btn" aria-current={view === 'new' ? 'page' : undefined} onClick={() => open('new')}>
+              <Plus size={15} />
+              {t('New policy', 'Nouvelle police')}
+            </button>
+          )}
+        </nav>
+        {error && (
+          <p role="alert" className="br-error">
+            {error}
+          </p>
+        )}
+        {view === 'insurers' && <Insurers data={data} submit={submit} selected={selected} select={select} />}
+        {view === 'new' &&
+          (!data.insurers.some(i => i.agreements.length) ? (
+            <section className="sblock">
+              <h2>{t('Start with an insurer', 'Commencez par un assureur')}</h2>
+              <p>
+                {t('An effective class agreement supplies the policy terms and commission.', 'Un accord en vigueur fournit les conditions et la commission.')}
+              </p>
+              <button className="btn btn-primary" onClick={() => open('insurers')}>
+                {canManage ? t('Set up insurers', 'Configurer les assureurs') : t('View insurers', 'Voir les assureurs')}
+              </button>
+            </section>
+          ) : !data.customers.length ? (
+            <p>{t('An active, assigned NGN customer is required.', 'Un client actif en NGN doit vous être attribué.')}</p>
+          ) : (
+            <NewPolicy data={data} submit={submit} preview={preview} />
+          ))}
+        {view === 'register' && (
+          <section className="sblock">
+            <h2>{t('Premium register', 'Registre des primes')}</h2>
+            <p className="muted">
+              {t('One row per placement. Replacements keep the same premium.', 'Une ligne par placement. Les remplacements conservent la même prime.')}
+            </p>
+            {!data.policies.length && <p>{t('No placements yet.', 'Aucun placement.')}</p>}
+            {data.policies.map(p => (
+              <button className="br-policy-row" key={p.id} onClick={() => open('policy', p.id)}>
+                <span>
+                  <strong>{p.customer}</strong>
+                  <small>{p.policyNumber ?? p.reference}</small>
+                </span>
+                <span>
+                  {p.insurer}
+                  <small>{p.agreement.insuranceClass}</small>
+                </span>
+                <span>
+                  {p.notes.at(-1)?.number ?? t('Unissued', 'Non émise')}
+                  <small>
+                    {t('Due', 'Échéance')} {date(p.due)}
+                  </small>
+                </span>
+                <span>
+                  <strong>{money(p.premiumMinor, 'NGN')}</strong>
+                  <small>{t('Unpaid', 'Impayée')}</small>
+                </span>
+              </button>
+            ))}
+          </section>
+        )}
+        {view === 'policy' && current && (
+          <>
+            <button className="btn" onClick={() => open('register')}>
+              <ArrowLeft size={14} />
+              {t('All placements', 'Tous les placements')}
+            </button>
+            <PolicyDetails data={data} policy={current} submit={submit} downloadable={data.canDocument || access.permissions.includes('export')} />
+          </>
+        )}
+      </fieldset>
+    </>
+  );
+}
+
+function Insurers({ data, submit, selected, select }: { data: PolicyRegister; submit: Submit; selected: string; select: (id: string) => void }) {
+  const t = useText();
+  const { decimal, parseMoney, date } = useLocale();
+  const insurer = data.insurers.find(i => i.id === selected) ?? data.insurers[0];
+  return (
+    <>
+      {data.canManage && (
+        <details className="sblock" open={data.insurers.length === 0} key={data.insurers.length}>
+          <summary>{t('Add insurer', 'Ajouter un assureur')}</summary>
+          <form
+            onSubmit={e => {
+              const v = fields(e);
+              const beneficiary =
+                v('bank') || v('accountName') || v('accountNumber')
+                  ? { bank: v('bank'), accountName: v('accountName'), accountNumber: v('accountNumber') }
+                  : undefined;
+              submit({ action: 'insurer', revision: 0, name: v('name'), recipient: { name: v('recipient'), email: v('email') }, beneficiary }, 'insurers');
+            }}
+          >
+            <div className="br-grid">
+              <Field name="name" label={t('Insurer name', 'Nom de l’assureur')} />
+              <Field name="recipient" label={t('Authorised recipient', 'Destinataire autorisé')} />
+              <Field name="email" label={t('Recipient email', 'Courriel du destinataire')} type="email" />
+            </div>
+            <details>
+              <summary>{t('Private bank details (optional)', 'Coordonnées bancaires privées (facultatif)')}</summary>
+              <div className="br-grid">
+                <Field name="bank" optional label={t('Bank', 'Banque')} />
+                <Field name="accountName" optional label={t('Beneficiary', 'Bénéficiaire')} />
+                <Field name="accountNumber" optional label={t('Account number · 10 digits', 'Numéro de compte · 10 chiffres')} />
+              </div>
+            </details>
+            <button className="btn btn-primary">{t('Save insurer', 'Enregistrer l’assureur')}</button>
+          </form>
+        </details>
+      )}
+      {insurer ? (
+        <section className="sblock">
+          <label className="field">
+            {t('Insurer', 'Assureur')}
+            <select className="input" value={insurer.id} onChange={e => select(e.target.value)}>
+              {data.insurers.map(i => (
+                <option value={i.id} key={i.id}>
+                  {i.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {!!insurer.recipients.length && <h3>{t('Authorised recipients', 'Destinataires autorisés')}</h3>}
+          {insurer.recipients.map(r => (
+            <div className="br-actions" key={r.id}>
+              {r.name} · {r.email}
+              {data.canManage && insurer.recipients.length > 1 && (
+                <button
+                  className="btn btn-sm"
+                  onClick={() =>
+                    submit({
+                      action: 'recipients',
+                      insurerId: insurer.id,
+                      revision: insurer.revision,
+                      recipients: insurer.recipients.filter(a => a.id !== r.id).map(({ name, email }) => ({ name, email })),
+                    })
+                  }
+                >
+                  {t('Remove', 'Retirer')}
+                </button>
+              )}
+            </div>
+          ))}
+          {data.canManage && (
+            <details key={'recipient' + insurer.id + insurer.revision}>
+              <summary>{t('Add recipient', 'Ajouter un destinataire')}</summary>
+              <form
+                className="br-evidence"
+                onSubmit={e => {
+                  const v = fields(e);
+                  submit({
+                    action: 'recipients',
+                    insurerId: insurer.id,
+                    revision: insurer.revision,
+                    recipients: [...insurer.recipients.map(({ name, email }) => ({ name, email })), { name: v('recipient'), email: v('email') }],
+                  });
+                }}
+              >
+                <Field name="recipient" label={t('Recipient', 'Destinataire')} />
+                <Field type="email" name="email" label={t('Email', 'Courriel')} />
+                <button className="btn btn-secondary">{t('Add', 'Ajouter')}</button>
+              </form>
+            </details>
+          )}
+          <h3>{t('Class agreements', 'Accords par branche')}</h3>
+          {insurer.agreements.map(a => (
+            <div key={a.version} className="br-change">
+              <strong>
+                {a.insuranceClass} · v{a.version}
+              </strong>{' '}
+              · {date(a.effectiveFrom)} · {decimal(a.commissionBps, 'NGN')}% · {t('Limit', 'Plafond')} {decimal(a.limitBps, 'NGN')}%<p>{a.terms}</p>
+            </div>
+          ))}
+          {data.canManage && (
+            <details key={insurer.id + insurer.revision} open={!insurer.agreements.length}>
+              <summary>{t('Add agreement version', 'Ajouter une version de l’accord')}</summary>
+              <form
+                onSubmit={e => {
+                  const v = fields(e);
+                  submit({
+                    action: 'agreement',
+                    insurerId: insurer.id,
+                    revision: insurer.revision,
+                    agreement: {
+                      insuranceClass: v('insuranceClass'),
+                      effectiveFrom: v('effectiveFrom'),
+                      commissionBps: parseMoney(v('commission'), 'NGN'),
+                      limitBps: parseMoney(v('limit'), 'NGN'),
+                      terms: v('terms'),
+                    },
+                  });
+                }}
+              >
+                <div className="br-grid">
+                  <Field name="insuranceClass" label={t('Insurance class', 'Branche')} />
+                  <Field name="effectiveFrom" label={t('Effective from', 'En vigueur le')} type="date" />
+                  <Field name="commission" type="decimal" label={t('Commission (%)', 'Commission (%)')} />
+                  <Field name="limit" type="decimal" label={t('Class limit (%)', 'Plafond de la branche (%)')} />
+                </div>
+                <Field name="terms" label={t('Agreed terms and authority', 'Conditions convenues et autorité')} type="textarea" />
+                <button className="btn btn-primary">{t('Save agreement', 'Enregistrer l’accord')}</button>
+              </form>
+            </details>
+          )}
+        </section>
+      ) : (
+        !data.canManage && <p>{t('No insurers yet.', 'Aucun assureur enregistré.')}</p>
+      )}
+    </>
+  );
+}
+
+function NewPolicy({ data, submit, preview }: { data: PolicyRegister; submit: Submit; preview: (input: object) => void }) {
+  const t = useText();
+  const { decimal, parseMoney, date, day } = useLocale();
+  const [insurerId, setInsurer] = useState('');
+  const [insuranceClass, setClass] = useState('');
+  const [inception, setInception] = useState(day());
+  const [rate, setRate] = useState<string>();
+  const insurer = data.insurers.find(i => i.id === insurerId);
+  const classes = [...new Set(insurer?.agreements.map(a => a.insuranceClass))];
+  const agreement = insurer && effectiveAgreement(insurer, insuranceClass, inception);
+  const commission = rate ?? (agreement ? decimal(agreement.commissionBps, 'NGN') : '');
+  const commissionBps = parseMoney(commission, 'NGN');
+  const restricted = agreement && (commissionBps === null || commissionBps < 0 || commissionBps > agreement.limitBps);
+  const changed = agreement && commissionBps !== agreement.commissionBps;
+  return (
+    <form
+      className="sblock"
+      onSubmit={e => {
+        const v = fields(e);
+        if (!agreement || restricted) return;
+        const placement = {
+          customerId: v('customer'),
+          insurerId,
+          agreementVersion: agreement.version,
+          commissionBps,
+          risk: v('risk'),
+          premiumMinor: parseMoney(v('premium'), 'NGN'),
+          inception,
+          due: v('due'),
+          expiry: v('expiry'),
+          override: changed ? { reason: v('reason'), authority: v('authority') } : undefined,
+        };
+        if (!data.canPlace || (e.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'preview') preview(placement);
+        else submit({ action: 'place', revision: 0, placement }, 'policy');
+      }}
+    >
+      <h2>{t('New policy', 'Nouvelle police')}</h2>
+      {!data.canPlace && (
+        <p className="muted">
+          {t(
+            'Use example data. Previews are unnumbered and leave the register unchanged.',
+            'Utilisez des données fictives. Les aperçus sans numéro ne modifient pas le registre.',
+          )}
+        </p>
+      )}
+      <div className="br-grid">
+        <Field name="customer" label={t('Customer', 'Client')}>
+          {data.customers.map(c => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </Field>
+        <label className="field">
+          {t('Insurer', 'Assureur')}
+          <select
+            className="input"
+            required
+            value={insurerId}
+            onChange={e => {
+              setInsurer(e.target.value);
+              setClass('');
+              setRate(undefined);
+            }}
+          >
+            <option value="">—</option>
+            {data.insurers
+              .filter(i => i.agreements.length)
+              .map(i => (
+                <option key={i.id} value={i.id}>
+                  {i.name}
+                </option>
+              ))}
+          </select>
+        </label>
+        <label className="field">
+          {t('Insurance class', 'Branche')}
+          <select
+            className="input"
+            disabled={!insurer}
+            required
+            value={insuranceClass}
+            onChange={e => {
+              setClass(e.target.value);
+              setRate(undefined);
+            }}
+          >
+            <option value="">—</option>
+            {classes.map(name => (
+              <option key={name}>{name}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <Field name="risk" label={t('Insured risk', 'Risque assuré')} type="textarea" />
+      <div className="br-grid">
+        <label className="field">
+          {t('Inception', 'Prise d’effet')}
+          <input
+            required
+            className="input"
+            type="date"
+            value={inception}
+            onChange={e => {
+              setInception(e.target.value);
+              setRate(undefined);
+            }}
+          />
+        </label>
+        <Field name="expiry" type="date" label={t('Expiry', 'Expiration')} />
+        <Field name="due" type="date" label={t('Premium due', 'Prime exigible le')} />
+      </div>
+      <div className="br-grid">
+        <Field name="premium" label={t('Gross premium (NGN)', 'Prime brute (NGN)')} type="decimal" />
+        <label className="field">
+          {t('Commission (%)', 'Commission (%)')}
+          <input className="input" inputMode="decimal" required disabled={!agreement} value={commission} onChange={e => setRate(e.target.value)} />
+        </label>
+      </div>
+      {insuranceClass && !agreement && <p role="alert">{t('No agreement for this inception date.', 'Aucun accord à cette date.')}</p>}
+      {agreement && (
+        <div className="br-terms" aria-live="polite">
+          <strong>
+            {t('Agreement', 'Accord')} v{agreement.version} · {date(agreement.effectiveFrom)}
+          </strong>
+          <p>{agreement.terms}</p>
+          {t('Agreed commission', 'Commission convenue')} {decimal(agreement.commissionBps, 'NGN')}% · {t('Class limit', 'Plafond de la branche')}{' '}
+          {decimal(agreement.limitBps, 'NGN')}%
+          {restricted && <p role="alert">{t('Enter a rate within the class limit.', 'Respectez le plafond de la branche.')}</p>}
+          {changed && (
+            <div className="br-grid">
+              <Field name="reason" label={t('Reason for rate change', 'Motif du changement de taux')} />
+              <Field name="authority" label={t('Approval authority', 'Autorité approbatrice')} />
+            </div>
+          )}
+        </div>
+      )}
+      <div className="br-actions">
+        <button value="preview" className="btn btn-secondary" disabled={!agreement || restricted}>
+          <Download size={15} />
+          {t('Preview debit note', 'Aperçu de la note de débit')}
+        </button>
+        {data.canPlace && (
+          <button className="btn btn-primary" disabled={!agreement || restricted}>
+            {t('Save placement', 'Enregistrer le placement')}
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+
+function PolicyDetails({ data, policy: p, submit, downloadable }: { data: PolicyRegister; policy: InsurancePolicy; submit: Submit; downloadable: boolean }) {
+  const { money, date, decimal, locale } = useLocale();
+  const t = useText();
+  const customer = data.customers.find(c => c.id === p.customerId);
+  const insurer = data.insurers.find(i => i.id === p.insurerId);
+  const latest = p.notes.at(-1);
+  const base = { revision: p.revision, policyId: p.id };
+  const when = (iso: string) => new Date(iso).toLocaleString(locale);
+  const pending = t('Pending', 'En attente');
+  const states = [
+    [t('Collection', 'Encaissement'), t('Unpaid', 'Impayée')],
+    [t('Placement', 'Placement'), p.riskDelivery ? t('Awaiting confirmation', 'Confirmation attendue') : t('Risk delivery pending', 'Risque à transmettre')],
+    [
+      t('Cover', 'Couverture'),
+      p.cover?.delivery
+        ? t('Document delivered', 'Document remis')
+        : p.cover
+          ? t('Document filed', 'Document classé')
+          : t('Awaiting original', 'Original attendu'),
+    ],
+    [t('Notification', 'Notification'), t('Not sent', 'Non envoyée')],
+    [t('Settlement', 'Règlement'), pending],
+    [t('Renewal', 'Renouvellement'), t('Not started', 'À préparer') + ' · ' + date(p.expiry)],
+  ];
+  function log(e: FormEvent<HTMLFormElement>, risk: boolean) {
+    const v = fields(e);
+    submit({
+      ...base,
+      ...(risk ? { action: 'riskDelivery', recipientId: v('recipient') } : { action: 'coverDelivery', contactId: v('recipient') }),
+      deliveredAt: new Date(v('deliveredAt')).toISOString(),
+      evidence: v('evidence'),
+    });
+  }
+  function delivery(risk: boolean) {
+    const recipients = risk ? insurer?.recipients : customer?.contacts;
+    const recorded = risk ? p.riskDelivery : p.cover?.delivery;
+    if (recorded)
+      return (
+        <p>
+          {recorded.recipient} · {when(recorded.deliveredAt)} · {recorded.evidence}
+        </p>
+      );
+    if (!data.canDocument) return <p>{pending}</p>;
+    if (!recipients?.length) return <p>{t('Add an authorised recipient first.', 'Ajoutez un destinataire autorisé.')}</p>;
+    return (
+      <form onSubmit={e => log(e, risk)}>
+        <div className="br-grid">
+          <Field name="recipient" label={risk ? t('Insurer recipient', 'Destinataire assureur') : t('Authorised client contact', 'Contact client autorisé')}>
+            {recipients.map(r => (
+              <option value={r.id} key={r.id}>
+                {r.name}
+                {'email' in r ? ' · ' + r.email : ''}
+              </option>
+            ))}
+          </Field>
+          <Field name="deliveredAt" label={t('Delivered at (local time)', 'Remis le (heure locale)')} type="datetime-local" />
+          <Field name="evidence" label={t('Evidence reference', 'Référence du justificatif')} />
+        </div>
+        <button className="btn btn-secondary">
+          {risk ? t('Record risk delivery', 'Enregistrer la transmission du risque') : t('Record client delivery', 'Enregistrer la remise au client')}
+        </button>
+      </form>
+    );
+  }
+  return (
+    <>
+      <section className="sblock">
+        <h2>
+          {p.customer} · {p.policyNumber ?? p.reference}
+        </h2>
+        <p className="muted">
+          {p.insurer} · {p.agreement.insuranceClass} · {date(p.inception)} – {date(p.expiry)}
+        </p>
+        {p.policyNumber ? (
+          <p>{p.reference}</p>
+        ) : (
+          data.canPlace && (
+            <form className="br-evidence" onSubmit={e => submit({ ...base, action: 'number', policyNumber: fields(e)('number') })}>
+              <Field name="number" label={t('Insurer policy number', 'Numéro de police de l’assureur')} />
+              <button className="btn btn-secondary">{t('Link number', 'Associer le numéro')}</button>
+            </form>
+          )
+        )}
+        <dl className="br-grid">
+          {states.map(([label, value]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <p>
+          {t('Insured risk', 'Risque assuré')} · {p.risk}
+        </p>
+        <details>
+          <summary>
+            {t('Original agreement', 'Accord initial')} v{p.agreement.version} · {decimal(p.commissionBps, 'NGN')}%
+          </summary>
+          <p>
+            {date(p.agreement.effectiveFrom)} · {p.agreement.terms}
+          </p>
+          <p>
+            {t('Agreed', 'Convenu')} {decimal(p.agreement.commissionBps, 'NGN')}% · {t('Limit', 'Plafond')} {decimal(p.agreement.limitBps, 'NGN')}%
+          </p>
+          {p.override && (
+            <p>
+              {p.override.reason} · {p.override.authority}
+            </p>
+          )}
+        </details>
+      </section>
+      <section className="sblock">
+        <h2>{t('Debit notes', 'Notes de débit')}</h2>
+        <p>
+          <strong>{money(p.premiumMinor, 'NGN')}</strong> · {t('Due', 'Échéance')} {date(p.due)}
+        </p>
+        {p.notes.map(n => (
+          <div className="br-actions br-change" key={n.number}>
+            {downloadable ? (
+              <a className="btn btn-secondary" href={'/api/v1/brokerage/debit-notes/' + encodeURIComponent(n.number)}>
+                <Download size={14} />
+                {n.number}
+              </a>
+            ) : (
+              n.number
+            )}
+            v{n.version} · {when(n.issuedAt)}{' '}
+            {n.replaces && (
+              <span>
+                {t('Replaces', 'Remplace')} {n.replaces} · {n.reason}
+              </span>
+            )}
+          </div>
+        ))}
+        {data.canIssue && customer ? (
+          latest ? (
+            <details key={latest.number}>
+              <summary>{t('Replace debit note', 'Remplacer la note de débit')}</summary>
+              <form className="br-evidence" onSubmit={e => submit({ ...base, action: 'replace', replaces: latest.number, reason: fields(e)('reason') })}>
+                <Field name="reason" label={t('Reason for replacement', 'Motif du remplacement')} />
+                <button className="btn btn-secondary">
+                  {t('Replace', 'Remplacer')} {latest.number}
+                </button>
+              </form>
+            </details>
+          ) : (
+            <button className="btn btn-primary" onClick={() => submit({ ...base, action: 'issue' })}>
+              {t('Issue debit note', 'Émettre la note de débit')}
+            </button>
+          )
+        ) : (
+          !latest && (
+            <p>{t('Issue unavailable. Check access, setup and customer.', 'Émission indisponible. Vérifiez les accès, la configuration et le client.')}</p>
+          )
+        )}
+      </section>
+      <section className="sblock">
+        <h2>{t('Risk information to insurer', 'Risque transmis à l’assureur')}</h2>
+        {delivery(true)}
+      </section>
+      <section className="sblock">
+        <h2>{t('Insurer document', 'Document de l’assureur')}</h2>
+        <p className="muted">
+          {t(
+            'Record evidence only. This does not confirm cover or send a message.',
+            'Enregistrement des justificatifs sans confirmation de couverture ni envoi.',
+          )}
+        </p>
+        {p.cover ? (
+          <>
+            <p>
+              {p.cover.kind === 'policy' ? t('Policy', 'Police') : t('Cover note', 'Note de couverture')} · {p.cover.original} · {when(p.cover.issuedAt)}
+            </p>
+            {delivery(false)}
+          </>
+        ) : data.canDocument ? (
+          <form
+            onSubmit={e => {
+              const v = fields(e);
+              submit({ ...base, action: 'fileCover', kind: v('kind'), original: v('original'), issuedAt: new Date(v('issuedAt')).toISOString() });
+            }}
+          >
+            <div className="br-grid">
+              <Field name="kind" label={t('Document type', 'Type de document')}>
+                <option value="policy">{t('Policy', 'Police')}</option>
+                <option value="coverNote">{t('Cover note', 'Note de couverture')}</option>
+              </Field>
+              <Field name="original" label={t('Original file reference', 'Référence du fichier original')} />
+              <Field name="issuedAt" label={t('Issued at (local time)', 'Émis le (heure locale)')} type="datetime-local" />
+            </div>
+            <button className="btn btn-secondary">{t('Record original', 'Enregistrer l’original')}</button>
+          </form>
+        ) : (
+          <p>{pending}</p>
+        )}
+      </section>
+    </>
+  );
+}

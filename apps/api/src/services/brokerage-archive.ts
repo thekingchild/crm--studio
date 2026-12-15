@@ -1,3 +1,4 @@
+import { readRecord } from './brokerage-policies.js';
 import { z } from 'zod';
 import { isBrokerageControl, brokerageKinds, brokerageDocumentSchema, controlKeys, brokerageControls } from '@crm-studio/shared';
 import type { AccountingSettings, AccountRecord, JournalRecord } from './accounting-store.js';
@@ -120,4 +121,69 @@ export function restoreBooks(tables: Tables) {
   for (const policy of policies.values()) policyBalances(policy);
   const brokerage: BookRecords = { book, events, deliveries, revisions: [] };
   return { settings, accounts, journals, brokerage };
+}
+
+const recordRow = z.strictObject({
+  workspaceId: z.uuid(),
+  entityId: z.uuid(),
+  revision: z.int().positive(),
+  setupRevision: z.int().positive(),
+  customerId: z.uuid().nullable(),
+  kind: z.enum(['policy', 'insurer']),
+  requestId: z.uuid(),
+  actorId: z.uuid(),
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  action: z.enum(['insurer', 'recipients', 'agreement', 'place', 'number', 'issue', 'replace', 'riskDelivery', 'fileCover', 'coverDelivery']),
+  sequence: z.int().positive().nullable(),
+  number: z
+    .string()
+    .regex(/^[A-Z0-9-]{1,32}$/)
+    .nullable(),
+  snapshotEnc: z.string().min(1).nullable(),
+  createdAt: z.date(),
+});
+export function restoreRecords(tables: Tables, source: string, raw: Tables[string], key: string) {
+  const rows = raw.map(r => recordRow.parse(r));
+  const revisions = new Map<string, number>();
+  const numbers = new Set<string>();
+  const lastNote = new Map<string, string>();
+  const sequences = new Set<number>();
+  const requests = new Set<string>();
+  const customers = new Set(tables.customers?.filter(c => c.workspaceId === source).map(c => c.id));
+  const insurers = new Set(rows.filter(r => r.action === 'insurer').map(r => r.entityId));
+  const setups = new Map(tables.brokerage_revisions?.map(r => [r.revision, r.status]));
+  for (const row of [...rows].sort((a, b) => a.revision - b.revision)) {
+    const isNote = row.action === 'issue' || row.action === 'replace';
+    if (
+      row.workspaceId !== source ||
+      !setups.has(row.setupRevision) ||
+      (row.kind === 'insurer') !== ['insurer', 'agreement', 'recipients'].includes(row.action) ||
+      (row.revision === 1) !== ['insurer', 'place'].includes(row.action) ||
+      (isNote && ((row.action === 'replace') !== lastNote.has(row.entityId) || !row.number?.endsWith('-' + String(row.sequence).padStart(4, '0')))) ||
+      requests.has(row.requestId) ||
+      row.revision !== (revisions.get(row.entityId) ?? 0) + 1 ||
+      (row.kind === 'policy'
+        ? !row.customerId || !customers.has(row.customerId) || (setups.get(row.setupRevision) !== 'active' && setups.get(row.setupRevision) !== 'winding_down')
+        : row.customerId !== null) ||
+      (isNote ? !row.number || !row.sequence || numbers.has(row.number) || sequences.has(row.sequence) : row.number !== null || row.sequence !== null)
+    )
+      fail();
+    if (row.snapshotEnc) {
+      const data = readRecord(row, key);
+      if (data.kind === 'policy' && (!insurers.has(data.policy.insurerId) || !!data.debit !== isNote)) fail();
+      if (data.kind === 'policy' && data.debit) {
+        const notes = data.policy.notes;
+        if (notes.at(-1)?.replaces !== lastNote.get(row.entityId) || notes.at(-1)?.replaces !== notes.at(-2)?.number || notes.at(-1)?.version !== notes.length)
+          fail();
+      }
+    }
+    requests.add(row.requestId);
+    revisions.set(row.entityId, row.revision);
+    if (row.number) {
+      numbers.add(row.number);
+      lastNote.set(row.entityId, row.number);
+    }
+    if (row.sequence) sequences.add(row.sequence);
+  }
+  return rows;
 }

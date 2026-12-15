@@ -3,6 +3,9 @@ import {
   accountingSettings,
   and,
   brokerageRevisions,
+  brokerageRecords,
+  customers,
+  contacts,
   brokerageBooks,
   brokerageEvents,
   brokerageDeliveries,
@@ -17,6 +20,7 @@ import {
   type DbClient,
 } from '@crm-studio/db';
 import { eligibleBrokeragePermissions, readRecordPolicy, type BrokerageMember } from '@crm-studio/shared';
+import type { MemoryCrmStore } from './crm-store.js';
 import type { AuthStore } from './auth-store.js';
 import { DrizzleAccountingStore, type AccountingState, type AccountingStore } from './accounting-store.js';
 import type { PaymentRepository } from './payment-repo.js';
@@ -25,10 +29,16 @@ import { bankAccount } from './payment-mapping.js';
 
 export type Revision = typeof brokerageRevisions.$inferSelect;
 export type Staff = BrokerageMember & { roleKey: string };
-export type Directory = { members: Staff[]; currency: string; timezone: string; accounts: { id: string; name: string }[] };
+export type Directory = { brandColor: string; members: Staff[]; currency: string; timezone: string; accounts: { id: string; name: string }[] };
 export type ClientEvent = typeof brokerageEvents.$inferSelect;
 export type Delivery = typeof brokerageDeliveries.$inferSelect;
+export type PolicyRecord = typeof brokerageRecords.$inferSelect;
+export type PolicyDirectory = {
+  customers: Pick<typeof customers.$inferSelect, 'id' | 'companyName' | 'ownerId' | 'status' | 'currency'>[];
+  contacts: Pick<typeof contacts.$inferSelect, 'id' | 'customerId' | 'firstName' | 'lastName'>[];
+};
 export interface BookRecords {
+  records?: PolicyRecord[];
   book?: Book;
   events: ClientEvent[];
   deliveries: Delivery[];
@@ -42,13 +52,16 @@ export interface BookTransaction {
   channels: Channel[];
   book?: Book;
   events: ClientEvent[];
+  records: PolicyRecord[];
+  clients?: PolicyDirectory;
+  appendRecord?: PolicyRecord;
   duplicateDocument: boolean;
   append?: Revision;
   post?: { event: ClientEvent; delivery?: Delivery };
 }
 type Lookup =
-  | { requestId?: string; policyId?: never; evidenceHash?: never; document?: never }
-  | { requestId: string; policyId: string; evidenceHash: string; document?: { id: string; version: number } };
+  | { register?: boolean; requestId?: string; policyId?: never; evidenceHash?: never; document?: never }
+  | { register?: never; requestId: string; policyId: string; evidenceHash: string; document?: { id: string; version: number } };
 type Change<T> = (tx: BookTransaction) => T;
 export interface BrokerageStore {
   read(ws: string, limit: number): Promise<Revision[]>;
@@ -58,7 +71,7 @@ export interface BrokerageStore {
 }
 
 function choices(
-  workspace: Pick<typeof workspaces.$inferSelect, 'defaultCurrency' | 'timezone' | 'settingsJson'>,
+  workspace: Pick<typeof workspaces.$inferSelect, 'defaultCurrency' | 'brandColor' | 'timezone' | 'settingsJson'>,
   state: Parameters<typeof bankAccount>[0],
   staff: (Omit<Staff, 'eligible'> & { permissions: string[] })[],
 ): Directory {
@@ -70,7 +83,7 @@ function choices(
   const accounts = [...state.accounts.values()]
     .filter(a => state.settings?.currency === 'NGN' && bankAccount(state, a.id))
     .map(a => ({ id: a.id, name: a.number + ' · ' + a.name }));
-  return { currency: state.settings?.currency ?? workspace.defaultCurrency, timezone: workspace.timezone, accounts, members };
+  return { brandColor: workspace.brandColor, currency: state.settings?.currency ?? workspace.defaultCurrency, timezone: workspace.timezone, accounts, members };
 }
 
 const table = brokerageRevisions;
@@ -91,7 +104,12 @@ export class DrizzleBrokerageStore implements BrokerageStore {
       this.db.select().from(accountingAccounts).where(eq(accountingAccounts.workspaceId, ws)),
       this.db.select().from(accountingSettings).where(eq(accountingSettings.workspaceId, ws)),
       this.db
-        .select({ defaultCurrency: workspaces.defaultCurrency, timezone: workspaces.timezone, settingsJson: workspaces.settingsJson })
+        .select({
+          brandColor: workspaces.brandColor,
+          defaultCurrency: workspaces.defaultCurrency,
+          timezone: workspaces.timezone,
+          settingsJson: workspaces.settingsJson,
+        })
         .from(workspaces)
         .where(eq(workspaces.id, ws)),
     ]);
@@ -145,12 +163,42 @@ export class DrizzleBrokerageStore implements BrokerageStore {
             .from(d)
             .where(and(eq(d.workspaceId, ws), eq(d.documentId, document.id), eq(d.version, document.version)))
         )[0];
+      const r = brokerageRecords;
+      const records =
+        lookup.register || requestId
+          ? await tx
+              .select()
+              .from(r)
+              .where(and(eq(r.workspaceId, ws), lookup.register ? undefined : eq(r.requestId, requestId!)))
+              .orderBy(desc(r.revision))
+          : [];
+      const clients = lookup.register
+        ? {
+            customers: await tx
+              .select({
+                id: customers.id,
+                companyName: customers.companyName,
+                ownerId: customers.ownerId,
+                status: customers.status,
+                currency: customers.currency,
+              })
+              .from(customers)
+              .where(eq(customers.workspaceId, ws))
+              .orderBy(customers.id)
+              .for('share'),
+            contacts: await tx
+              .select({ id: contacts.id, customerId: contacts.customerId, firstName: contacts.firstName, lastName: contacts.lastName })
+              .from(contacts)
+              .where(eq(contacts.workspaceId, ws))
+              .for('share'),
+          }
+        : undefined;
       // Accounting writes run in a savepoint of this transaction. A later failure
       // rolls back even a successfully inserted office journal.
       const { result, change } = await new DrizzleAccountingStore(tx).change(
         ws,
         ledger => {
-          const change: BookTransaction = { head, prior, directory, ledger, channels, book, events, duplicateDocument };
+          const change: BookTransaction = { head, prior, directory, ledger, channels, book, events, duplicateDocument, records, clients };
           return { result: decide(change), change };
         },
         'configuration',
@@ -159,6 +207,7 @@ export class DrizzleBrokerageStore implements BrokerageStore {
         if (book) await tx.delete(brokerageBooks).where(eq(brokerageBooks.workspaceId, ws));
         if (change.book) await tx.insert(brokerageBooks).values(change.book);
       }
+      if (change.appendRecord) await tx.insert(r).values(change.appendRecord);
       if (change.append) await tx.insert(table).values(change.append);
       if (change.post) {
         await tx.insert(e).values(change.post.event);
@@ -174,6 +223,7 @@ export class MemoryBrokerageStore implements BrokerageStore {
     private auth: AuthStore,
     private ledger: AccountingStore,
     private payments?: Pick<PaymentRepository, 'listOfflineMethods'>,
+    readonly crm?: MemoryCrmStore,
   ) {}
   async read(ws: string, limit: number) {
     return structuredClone((await this.ledger.read(ws, 'configuration')).brokerage?.revisions.slice(0, limit) ?? []);
@@ -203,47 +253,58 @@ export class MemoryBrokerageStore implements BrokerageStore {
   async transaction<T>(ws: string, lookup: Lookup, decide: Change<T>) {
     const directory = await this.directory(ws);
     const channels = (await this.payments?.listOfflineMethods(ws)) ?? [];
-    return this.ledger.change(
-      ws,
-      ledger => {
-        const current = ledger.brokerage ?? { revisions: [], events: [], deliveries: [] };
-        const { book, events, deliveries, revisions } = current;
-        const change: BookTransaction = {
-          ledger,
-          head: revisions[0],
-          prior: revisions.find(r => r.requestId === lookup.requestId),
-          directory: {
-            ...directory,
-            accounts: [...ledger.accounts.values()]
-              .filter(a => ledger.settings?.currency === 'NGN' && bankAccount(ledger, a.id))
-              .map(a => ({ id: a.id, name: a.number + ' · ' + a.name })),
-          },
-          channels,
-          book,
-          events,
-          duplicateDocument: deliveries.some(d => d.documentId === lookup.document?.id && d.version === lookup.document.version),
-        };
-        const result = decide(change);
-        // Replace immutable records in the staged ledger only after every check succeeds.
-        if (change.append || change.post)
-          ledger.brokerage = {
-            book: change.book,
-            revisions: change.append ? [change.append, ...revisions] : revisions,
-            events: change.post ? [change.post.event, ...events] : events,
-            deliveries: change.post?.delivery ? [change.post.delivery, ...deliveries] : deliveries,
+    const commit = (crm?: MemoryCrmStore) =>
+      this.ledger.change(
+        ws,
+        ledger => {
+          const current = ledger.brokerage ?? { revisions: [], events: [], deliveries: [] };
+          const { book, events, deliveries, revisions } = current;
+          const change: BookTransaction = {
+            ledger,
+            records: current.records ?? [],
+            clients: lookup.register ? crm?.policyDirectory(ws) : undefined,
+            head: revisions[0],
+            prior: revisions.find(r => r.requestId === lookup.requestId),
+            directory: {
+              ...directory,
+              accounts: [...ledger.accounts.values()]
+                .filter(a => ledger.settings?.currency === 'NGN' && bankAccount(ledger, a.id))
+                .map(a => ({ id: a.id, name: a.number + ' · ' + a.name })),
+            },
+            channels,
+            book,
+            events,
+            duplicateDocument: deliveries.some(d => d.documentId === lookup.document?.id && d.version === lookup.document.version),
           };
-        return result;
-      },
-      'configuration',
-    );
+          const result = decide(change);
+          // Replace immutable records in the staged ledger only after every check succeeds.
+          if (change.append || change.post || change.appendRecord)
+            ledger.brokerage = {
+              records: change.appendRecord ? [change.appendRecord, ...change.records] : current.records,
+              book: change.book,
+              revisions: change.append ? [change.append, ...revisions] : revisions,
+              events: change.post ? [change.post.event, ...events] : events,
+              deliveries: change.post?.delivery ? [change.post.delivery, ...deliveries] : deliveries,
+            };
+          return result;
+        },
+        'configuration',
+      );
+    return lookup.register && this.crm ? this.crm.salesTransaction(ws, tx => commit(tx as MemoryCrmStore)) : commit();
   }
   archive(ws: string) {
     return this.ledger.read(ws);
   }
-  restore(ws: string, rows: Revision[], financial?: Pick<AccountingState, 'settings' | 'accounts' | 'journals' | 'brokerage'>) {
+  restore(ws: string, rows: Revision[], financial?: Pick<AccountingState, 'settings' | 'accounts' | 'journals' | 'brokerage'>, records: PolicyRecord[] = []) {
     return this.ledger.change(ws, state => {
       if (financial) Object.assign(state, financial);
-      state.brokerage = { events: [], deliveries: [], ...financial?.brokerage, revisions: rows.sort((a, b) => b.revision - a.revision) };
+      state.brokerage = {
+        events: [],
+        deliveries: [],
+        ...financial?.brokerage,
+        records: records.sort((a, b) => b.revision - a.revision),
+        revisions: rows.sort((a, b) => b.revision - a.revision),
+      };
     });
   }
 }

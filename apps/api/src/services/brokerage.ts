@@ -60,7 +60,7 @@ export function requireBrokerageAction(scope: BrokerageAccess, permission: Broke
   if (permission === 'approve' && (!requesterId || requesterId === actorId)) deny();
 }
 
-function currentGrants(grants: BrokerageSnapshot['grants'], directory: Directory) {
+export function currentGrants(grants: BrokerageSnapshot['grants'], directory: Directory) {
   return grants.flatMap(g => {
     const staff = directory.members.find(m => m.id === g.userId && m.roleId === g.roleId);
     const permissions = g.permissions.filter(p => staff?.eligible.includes(p));
@@ -93,6 +93,7 @@ function nextState(current: BrokerageState, action: BrokerageCommand['action']):
       if (current === 'setup') return 'off';
       break;
     case 'provision':
+    case 'instructions':
     case 'verifyBank':
     case 'save':
       if (current === 'setup') return 'setup';
@@ -171,8 +172,10 @@ export class BrokerageService {
               clientBankId: book.clientBankId,
               controls: book.controls,
               clientVerified: !!snapshot.verification?.client,
+              instructionsReady: !!snapshot.instructions,
               officeVerified: !!snapshot.verification?.office,
             };
+          if (!snapshot.instructions) result.missing.push('instructions');
           if (!snapshot.verification?.client || !snapshot.verification?.office) result.missing.push('verification');
         } else result.missing.push('books');
         if (owner) {
@@ -212,7 +215,8 @@ export class BrokerageService {
         if (prior.actorId !== actorId || prior.digest !== digest) conflict();
         return prior;
       }
-      if (scope.revision !== input.revision || tx.events.some(e => e.requestId === input.requestId)) conflict();
+      if (scope.revision !== input.revision || tx.records.some(r => r.requestId === input.requestId) || tx.events.some(e => e.requestId === input.requestId))
+        conflict();
       const status = nextState(scope.status, input.action);
       let next = empty();
       if (input.action === 'save') {
@@ -235,6 +239,12 @@ export class BrokerageService {
           throw new BrokerageError(409, 'Record separate evidence for each unverified account.');
         next = { ...current, verification: { ...current.verification, [input.bank]: input.evidence } };
       }
+      if (input.action === 'instructions') {
+        checkBooks(tx, current);
+        if (!current.verification?.client || !input.instructions.accountNumber.endsWith(current.draft.clientBank.last4))
+          throw new BrokerageError(409, 'Match the verified Client Bank account ending.');
+        next = { ...current, instructions: input.instructions };
+      }
       if (input.action === 'suspend') next = current;
       if (input.action === 'reopen') next = { ...current, reason: input.reason };
       const fields = Object.keys(next.draft).filter(field => {
@@ -242,6 +252,7 @@ export class BrokerageService {
         return JSON.stringify(next.draft[k]) !== JSON.stringify(current.draft[k]);
       });
       if (JSON.stringify(next.grants) !== JSON.stringify(current.grants)) fields.push('grants');
+      if (input.action === 'instructions') fields.push('clientBank');
       if (input.action === 'verifyBank') fields.push(input.bank + 'Bank');
       tx.append = {
         workspaceId: ws,

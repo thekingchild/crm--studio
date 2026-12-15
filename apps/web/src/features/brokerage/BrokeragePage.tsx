@@ -18,6 +18,7 @@ import { ApiClientError, apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useToast } from '../../components/ui.js';
 import { useLocale } from '../../components/Localization.js';
+import { PolicyDesk } from './PolicyDesk.js';
 import { Books } from './Books.js';
 import './brokerage.css';
 
@@ -53,6 +54,14 @@ export function BrokeragePage({ settings = false }: { settings?: boolean }) {
         </p>
       ) : !query.data ? (
         <p role="status">{t('Loading setup…', 'Chargement…')}</p>
+      ) : !settings &&
+        query.data.status !== 'off' &&
+        (query.data.permissions.includes('read') ||
+          query.data.permissions.includes('manage') ||
+          (query.data.status === 'setup' &&
+            query.data.permissions.includes('preview') &&
+            (owner || session?.user.role.permissions.includes('customers:read')))) ? (
+        <PolicyDesk key={[session?.user.id, session?.user.role.id, query.data.revision].join('/')} access={query.data} />
       ) : (
         <Setup
           key={[session?.user.id, session?.user.role.id, query.data.status, query.data.permissions.join(',')].join('/')}
@@ -125,13 +134,14 @@ function Setup({ owner, data, reload }: { owner: boolean; data: BrokerageSetup; 
     prefixes: t('Choose four distinct prefixes.', 'Choisissez quatre préfixes distincts.'),
     reviewers: t('Choose a requester and a different transfer reviewer.', 'Choisissez un demandeur et un approbateur distincts.'),
     books: t('Preview and set up separate books under Banks.', 'Configurez les deux comptabilités dans Banques.'),
+    instructions: t('Add payment instructions for the verified Client Bank.', 'Ajoutez les coordonnées vérifiées de la banque client.'),
     verification: t('Verify both bank accounts separately.', 'Vérifiez les deux comptes séparément.'),
     stale: t('A staff role changed. Review access before saving.', 'Un rôle a changé. Vérifiez les accès.'),
   };
   const missing = brokerageMissing(draft, grants, data.missing?.includes('currency') ? '' : 'NGN', localDay(new Date(), session?.workspace.timezone)).filter(
     k => owner || k !== 'reviewers',
   );
-  for (const k of ['stale', 'books', 'verification']) if (data.missing?.includes(k)) missing.push(k);
+  for (const k of ['stale', 'books', 'verification', 'instructions']) if (data.missing?.includes(k)) missing.push(k);
   const locked = !!data.draft && !data.missing?.includes('books');
   const dirty = JSON.stringify(draft) !== JSON.stringify(data.draft) || JSON.stringify(grants) !== JSON.stringify(data.grants ?? []);
   if (draft.officeAccountId && !data.accounts?.some(a => a.id === draft.officeAccountId)) missing.push('ledger');
@@ -211,6 +221,12 @@ function Setup({ owner, data, reload }: { owner: boolean; data: BrokerageSetup; 
           </span>
         </div>
       </header>
+      {data.status !== 'off' && data.permissions.includes('manage') && (
+        <a className="btn btn-secondary" href="/brokerage">
+          {t('Policies and insurers', 'Polices et assureurs')}
+          <ArrowRight size={14} />
+        </a>
+      )}
       {data.status === 'off' && owner && (
         <div className="sblock">
           <h2>{t('Set up your brokerage', 'Configurer le cabinet')}</h2>

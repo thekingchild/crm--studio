@@ -13,7 +13,7 @@ pnpm --filter @crm-studio/api exec vitest run src/insurance-examples.test.ts src
 bash apps/api/qa/insurance-baseline.sh
 ```
 
-The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair and an INS03 posting and restore pair in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
+The [runner](../../apps/api/qa/insurance-baseline.sh) creates three INS01 databases, an INS02 upgrade and restore pair, an INS03 posting and restore pair and an INS04 policy and restore pair in a disposable container. It binds both services to loopback and stops the containers on exit. The tests remove their temporary storage. Keep the deliberately incorrect sale in its own installation.
 
 ### INS01.1 · Synthetic development preview
 
@@ -82,6 +82,17 @@ Started from `c3ea96b` on 15 December 2026. INS02 could save a bank selection an
 4. **Failure and recovery.** Faults after staging the office journal in memory and after inserting it in PostgreSQL both left the original client event and zero journals. Rejecting the pending delivery insert in PostgreSQL left neither a receipt event nor a document. Duplicate posts returned the original result. A client-only receipt invalidated an earlier close preview. Racing recognition against close allowed exactly one winner and a closed date rejected a new post. A passphrase archive restored eight events, four linked office journals and one pending delivery under a fresh key in both stores. Changing a debit in the archive failed validation before restore.
 
 Follow the [operations guide](../OPERATIONS.md#insurance-brokerage-setup) to preserve the new tables, disable unposted setup and recover safely. The current calculation covers the tax-neutral example. INS04 supplies real policy records. INS05–INS08 own receipt verification, notification, reviewed tax terms, approvals and corrections. No bank, gateway or recipient was contacted.
+
+## INS04 · Insurers and policy debit notes
+
+Started from clean `main` at `5ad2755` on 15 December 2026 with Node 24.14.0 and pnpm 10.32.1. Earlier setup supplied a synthetic sample only. Run the [policy checks](../../apps/api/src/insurance-policies.test.ts) with `pnpm --filter @crm-studio/api exec vitest run src/insurance-policies.test.ts` in memory. The disposable runner above passed all **29 checks** with PostgreSQL 16 and Gotenberg 8. The active workspaces in these checks were seeded only in disposable fixtures. The application still blocks activation.
+
+1. **Insurers and placements.** The first synthetic Motor placement retained the original 5% agreement. A second version effective before inception invalidated the stale selection. The next placement used 4.25% against agreed terms of 4.5% with a recorded reason and authority. An unknown insurer or customer, fractional kobo, reversed cover dates, an undocumented change and commission above 6% were rejected. The 6% ceiling belongs to this example. Insurer bank details stayed out of responses and the client PDF. An unassigned member could neither list the placements nor download their notes.
+2. **Policy screen.** Chrome at 1350×870 in English hid the off module. After keyboard setup the owner added the insurer and terms, saw the 5% default, encountered a blocked 6.01% rate and downloaded an unnumbered preview. The register stayed empty. A different bank suffix disabled confirmation. In the active fixture, the owner linked `P-001` to the temporary reference, replaced the original note and recorded risk disclosure and client delivery separately. A reload at 360×800 in French dark mode showed both delivery records and one unpaid premium with no horizontal overflow.
+3. **Issue and delivery.** Extracted PDF text included the original branding, premium, due date, cover period, temporary reference and verified Client Bank details. Office Bank, private agreement and commission were absent. A replacement referenced the earlier number while the original stayed unchanged. A missing payment instruction blocked new issuance. In memory a rendering failure allowed retry and a grant revoked during rendering blocked release. A wrong recipient or delivery before the insurer's issue time failed. The original is a controlled file reference. No files were sent and no cover or commission was confirmed.
+4. **Numbering, isolation and recovery.** Two concurrent placements plus a retry allocated exactly `DN-0001` and `DN-0002`. A new request attempting repeat issue failed. The replacement received `DN-0003`. The two premium rows left the same customer's ₦200,000 service invoice, receivable, income and credit list unchanged. Migration 0057 preserves each encrypted revision. A stripped archive kept the numbers, and a duplicate sequence failed validation. A passphrase archive restored both placements and the original debit note with a new key in each store.
+
+See [operations and rollback](../OPERATIONS.md#policy-and-debit-note-rehearsal). INS05 owns actual collection and insurer notices. Professional decisions, production recovery and supplier delivery remain unverified. No live bank, payment or messaging service was used.
 
 ## Money and posting examples
 

@@ -1,6 +1,6 @@
 import type { MemoryBrokerageStore } from './brokerage-store.js';
 import { brokerageDraftSchema, brokerageStates } from '@crm-studio/shared';
-import { restoreBooks } from './brokerage-archive.js';
+import { restoreBooks, restoreRecords } from './brokerage-archive.js';
 import { readSnapshot } from './brokerage.js';
 import { brandImageType, uploadedBrandImage } from './site-branding.js';
 import { z } from 'zod';
@@ -11,6 +11,7 @@ import {
   activityLogs,
   accountingAccounts,
   brokerageRevisions,
+  brokerageRecords,
   brokerageBooks,
   brokerageEvents,
   brokerageDeliveries,
@@ -204,6 +205,7 @@ const MAX_SINGLE_FILE_BYTES = MAX_PORTABLE_BACKUP_FILE_MIB * 1024 * 1024;
 // Encrypted fields mapped by table name
 const ENCRYPTED_COLUMNS: Record<string, string[]> = {
   brokerage_revisions: ['snapshotEnc'],
+  brokerage_records: ['snapshotEnc'],
   users: ['totpSecretEnc'],
   customer_vault_items: ['secretEnc'],
   payment_gateway_configs: ['secretKeyEnc', 'webhookSecretEnc', 'encryptionKeyEnc'],
@@ -260,6 +262,7 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'expense_categories', table: expenseCategories, scope: 'workspace_id' },
   { name: 'accounting_settings', table: accountingSettings, scope: 'workspace_id' },
   { name: 'brokerage_revisions', table: brokerageRevisions, scope: 'workspace_id' },
+  { name: 'brokerage_records', table: brokerageRecords, scope: 'workspace_id' },
   { name: 'accounting_period_decisions', table: accountingPeriodDecisions, scope: 'workspace_id' },
   { name: 'accounting_asset_events', table: accountingAssetEvents, scope: 'workspace_id' },
   { name: 'accounting_budgets', table: accountingBudgets, scope: 'workspace_id' },
@@ -384,7 +387,7 @@ const brokerageRevisionSchema = z.strictObject({
   workspaceId: z.uuid(),
   revision: z.int().positive(),
   status: z.enum(brokerageStates),
-  action: z.enum(['start', 'cancel', 'save', 'activate', 'suspend', 'archive', 'reopen', 'provision', 'verifyBank']),
+  action: z.enum(['start', 'cancel', 'save', 'activate', 'suspend', 'archive', 'reopen', 'provision', 'verifyBank', 'instructions']),
   actorId: z.uuid(),
   requestId: z.uuid(),
   digest: z.string().regex(/^[a-f0-9]{64}$/),
@@ -1107,8 +1110,21 @@ export class BackupService {
             tableCounts[name] = rows.length;
           }
         }
-        if (revisions?.length) {
-          tablesData.brokerage_revisions = revisions.map(row => {
+        const records = ledger?.brokerage?.records ?? [];
+        if (records.length && this.memoryBrokerage?.crm) {
+          const clients = this.memoryBrokerage.crm.policyDirectory(workspaceId);
+          const ids = new Set(records.map(r => r.customerId));
+          tablesData.customers = clients.customers.filter(c => ids.has(c.id)).map(c => ({ ...c, workspaceId }));
+          tablesData.contacts = clients.contacts.filter(c => ids.has(c.customerId)).map(c => ({ ...c, workspaceId }));
+          tableCounts.customers = tablesData.customers.length;
+          tableCounts.contacts = tablesData.contacts.length;
+        }
+        for (const [name, rows] of [
+          ['brokerage_revisions', revisions],
+          ['brokerage_records', records],
+        ] as const) {
+          if (!rows?.length) continue;
+          tablesData[name] = rows.map(row => {
             const snapshotEnc = !includeSecrets
               ? null
               : row.snapshotEnc && passphrase
@@ -1116,7 +1132,7 @@ export class BackupService {
                 : row.snapshotEnc;
             return serializeRow({ ...row, snapshotEnc });
           });
-          tableCounts.brokerage_revisions = revisions.length;
+          tableCounts[name] = rows.length;
         }
         tableCounts.workspaces = tablesData.workspaces.length;
         tableCounts.roles = tablesData.roles.length;
@@ -1492,6 +1508,12 @@ export class BackupService {
 
     // Validate protected configuration before replacing any workspace data.
     const financial = restoreBooks(archive.tables);
+    const records = restoreRecords(
+      archive.tables,
+      sourceId,
+      (archive.tables.brokerage_records ?? []).map(raw => reviveDatesForDrizzleRow(reencryptRow('brokerage_records', raw))),
+      this.encryptionKey,
+    );
     const revisions = (archive.tables.brokerage_revisions ?? []).map(raw => {
       const row = brokerageRevisionSchema.parse(reviveDatesForDrizzleRow(reencryptRow('brokerage_revisions', raw)));
       const snapshot = readSnapshot(row, this.encryptionKey);
@@ -1599,6 +1621,7 @@ export class BackupService {
               continue;
             }
             const rowsToInsert = rawRows.map((r, index) => {
+              if (descTable.name === 'brokerage_records') return records[index]!;
               if (descTable.name === 'brokerage_revisions') return revisions[index]!.row;
               const row = reviveDatesForDrizzleRow(reencryptRow(descTable.name, r));
               if (descTable.name === 'workspaces') {
@@ -1760,6 +1783,11 @@ export class BackupService {
             ])
               restoredCounts[name] = archive.tables[name]?.length ?? 0;
           }
+          if (records.length) {
+            const ids = new Set(records.flatMap(r => (r.customerId ? [r.customerId] : [])));
+            await this.memoryBrokerage?.crm?.restorePolicyCustomers(targetWs.id, ids, userIds, archive.tables.customers ?? [], archive.tables.contacts ?? []);
+            restoredCounts.brokerage_records = records.length;
+          }
           await this.memoryBrokerage?.restore(
             targetWs.id,
             revisions.map(({ row, snapshot }) => {
@@ -1768,6 +1796,7 @@ export class BackupService {
               return { ...row, workspaceId: resultWorkspaceId, actorId: userIds.get(row.actorId) ?? row.actorId, snapshotEnc };
             }),
             financial,
+            records.map(r => ({ ...r, workspaceId: targetWs.id, actorId: userIds.get(r.actorId) ?? r.actorId })),
           );
           if (revisions.length) restoredCounts.brokerage_revisions = revisions.length;
         });

@@ -1,3 +1,4 @@
+import { clientInstructionsSchema } from './brokerage-policies.js';
 import { z } from 'zod';
 import { taxPortion } from './tax-review.js';
 
@@ -115,6 +116,7 @@ export const brokerageCommandSchema = z.discriminatedUnion('action', [
   z.strictObject({ ...version, action: z.enum(['start', 'cancel', 'activate', 'suspend', 'archive']) }),
   z.strictObject({ ...version, action: z.literal('provision'), numbers: bookSelectionSchema, token: z.string().regex(/^[a-f0-9]{64}$/) }),
   z.strictObject({ ...version, action: z.literal('verifyBank'), bank: z.enum(['client', 'office']), evidence: z.string().trim().min(3).max(180) }),
+  z.strictObject({ ...version, action: z.literal('instructions'), instructions: clientInstructionsSchema }),
   z.strictObject({ ...version, action: z.literal('reopen'), reason: z.string().trim().min(1).max(300) }),
   z.strictObject({ ...version, action: z.literal('save'), draft: brokerageDraftSchema, grants: grants.optional() }),
 ]);
@@ -123,6 +125,7 @@ export const brokerageSnapshotSchema = z.strictObject({
   draft: brokerageDraftSchema,
   grants,
   reason: z.string().optional(),
+  instructions: clientInstructionsSchema.optional(),
   verification: z.strictObject({ client: z.string().optional(), office: z.string().optional() }).optional(),
 });
 export type BrokerageSnapshot = z.infer<typeof brokerageSnapshotSchema>;
@@ -206,6 +209,7 @@ export interface BrokerageBookStatus {
   controls: Record<BrokerageControl, string>;
   clientVerified: boolean;
   officeVerified: boolean;
+  instructionsReady: boolean;
 }
 export const brokerageKinds = ['receipt', 'commission', 'transfer', 'remittance'] as const;
 export type BrokerageKind = (typeof brokerageKinds)[number];

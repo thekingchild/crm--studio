@@ -105,7 +105,7 @@ export class BrokeragePostingService {
         if (prior.digest !== digest || prior.actorId !== actorId) conflict('Request ID already used.');
         return structuredClone({ ...prior, createdAt: new Date(prior.createdAt).toISOString() });
       }
-      if (tx.prior || tx.duplicateDocument || tx.events.some(e => e.evidenceHash === evidenceHash))
+      if (tx.prior || tx.records.some(r => r.requestId === requestId) || tx.duplicateDocument || tx.events.some(e => e.evidenceHash === evidenceHash))
         conflict('Duplicate request, document or movement evidence.');
       if (input.setupRevision !== scope.revision) conflict('Setup changed.');
       const book = checkBooks(tx, snapshot);

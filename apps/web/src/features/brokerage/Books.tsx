@@ -3,7 +3,10 @@ import { brokerageControls, type BookPreview, type BrokerageSetup, type BookSele
 import { useLocale } from '../../components/Localization.js';
 import { apiFetch } from '../../lib/api.js';
 
-type Decision = { action: 'provision'; numbers: BookSelection; token: string } | { action: 'verifyBank'; bank: 'client' | 'office'; evidence: string };
+type Decision =
+  | { action: 'instructions'; instructions: { accountName: string; accountNumber: string } }
+  | { action: 'provision'; numbers: BookSelection; token: string }
+  | { action: 'verifyBank'; bank: 'client' | 'office'; evidence: string };
 
 export function Books({
   data,
@@ -26,6 +29,7 @@ export function Books({
     vatPayable: brokerageControls.vatPayable.number,
     withholdingRecoverable: brokerageControls.withholdingRecoverable.number,
   }));
+  const [instructions, setInstructions] = useState({ accountName: '', accountNumber: '' });
   const [proof, setProof] = useState({ client: '', office: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -113,6 +117,56 @@ export function Books({
               </div>
             );
           })}
+          {books.clientVerified && (
+            <details open={!books.instructionsReady} key={String(books.instructionsReady)}>
+              <summary>
+                {t('Client Bank payment instructions', 'Coordonnées de la banque client')} ·{' '}
+                {books.instructionsReady ? t('Saved', 'Enregistrées') : t('Required for debit notes', 'Requises pour les notes de débit')}
+              </summary>
+              <p>
+                {t('Confirm the verified NGN account ending in', 'Confirmez le compte NGN vérifié se terminant par')} {data.draft?.clientBank.last4}.{' '}
+                {t('Only issued debit notes show these details.', 'Seules les notes émises affichent ces coordonnées.')}
+              </p>
+              <div className="br-evidence">
+                <label className="field">
+                  {t('Account holder', 'Titulaire du compte')}
+                  <input
+                    autoComplete="off"
+                    className="input"
+                    maxLength={160}
+                    value={instructions.accountName}
+                    onChange={e => setInstructions({ ...instructions, accountName: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  {t('Client account number', 'Numéro du compte client')}
+                  <input
+                    autoComplete="off"
+                    inputMode="numeric"
+                    maxLength={10}
+                    className="input"
+                    value={instructions.accountNumber}
+                    onChange={e => setInstructions({ ...instructions, accountNumber: e.target.value })}
+                  />
+                </label>
+                <button
+                  className="btn btn-secondary"
+                  disabled={
+                    dirty ||
+                    !instructions.accountName.trim() ||
+                    !/^\d{10}$/.test(instructions.accountNumber) ||
+                    !instructions.accountNumber.endsWith(data.draft!.clientBank.last4)
+                  }
+                  onClick={() => {
+                    void submit({ action: 'instructions', instructions });
+                    setInstructions({ accountName: '', accountNumber: '' });
+                  }}
+                >
+                  {t('Confirm payment details', 'Confirmer les coordonnées')}
+                </button>
+              </div>
+            </details>
+          )}
         </>
       ) : !data.accounts?.length ? (
         <>

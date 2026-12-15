@@ -102,3 +102,68 @@
   flex: 1 1 235px;
   min-width: 0;
 }
+.br-body textarea.input {
+  resize: vertical;
+  min-height: 80px;
+}
+.br-body .field {
+  min-width: 0;
+  margin-bottom: 12px;
+}
+.br-body .input {
+  max-width: 100%;
+  min-width: 0;
+}
+.br-terms {
+  background: var(--surface-2);
+  padding: 16px;
+  border-radius: var(--r-lg);
+  margin: 10px 0 18px;
+}
+.br-terms p {
+  white-space: pre-wrap;
+}
+.br-error {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  padding: 10px;
+  z-index: 1;
+}
+.br-policy-row {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr 1fr;
+  gap: 14px;
+  padding: 16px 8px;
+  width: 100%;
+  text-align: left;
+  align-items: center;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  border: 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.br-policy-row:hover,
+.br-policy-row:focus-visible {
+  background: var(--surface-2);
+}
+.br-policy-row small {
+  display: block;
+  color: var(--text-2);
+  margin-top: 4px;
+}
+.br-policy-row span:last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 700px) {
+  .br-policy-row {
+    grid-template-columns: 1fr 1fr;
+  }
+  .br-policy-row span:nth-child(even) {
+    text-align: right;
+  }
+}

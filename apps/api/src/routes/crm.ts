@@ -287,8 +287,11 @@ export function createCrmRoutes(
         )
       )
         return 'linked';
+      await tx.lockCustomers(workspace.id, [id]);
+      if (await tx.hasPolicies(workspace.id, [id])) return 'protected';
       return tx.deleteCustomer(workspace.id, id);
     });
+    if (ok === 'protected') return c.json({ error: 'Review protected customer records before deleting.' }, 409);
     if (ok === 'linked') return c.json({ error: 'Customer has linked deals or merge history' }, 409);
     if (!ok) return c.json({ error: 'Customer not found' }, 404);
     await webhookDispatcher?.emit(workspace.id, 'customer.deleted', {

@@ -120,6 +120,7 @@ export async function mergeCustomers(
   const blockers = Object.entries(counts)
     .filter(([kind, n]) => n && kind !== 'activities' && kind !== 'deals')
     .map(([label]) => 'Review linked ' + label);
+  if (await crm.hasPolicies(ws, [survivorId, duplicateId])) blockers.push('Review protected customer records');
   if (entries.some(e => e.kind === 'merge' && (e.duplicateId === survivorId || e.survivorId === duplicateId))) blockers.push('Existing customer aliases');
   if (linkedDeals.some(d => d.projectId || d.proposalId)) blockers.push('Review documents attached to deals');
   if (a.currency !== b.currency) blockers.push('Currency mismatch');

@@ -1,9 +1,10 @@
+import type { PolicyService } from '../services/brokerage-policies.js';
 import { Hono } from 'hono';
 import { createRequireAuth, type AuthContextVariables } from '../middleware/auth.js';
 import type { AuthService } from '../services/auth-service.js';
 import { BrokerageError, type BrokerageService } from '../services/brokerage.js';
 
-export function brokerageRoutes(auth: AuthService, service: BrokerageService) {
+export function brokerageRoutes(auth: AuthService, service: BrokerageService, policies: PolicyService) {
   const router = new Hono<{ Variables: AuthContextVariables }>();
   router.use('*', createRequireAuth(auth), async (c, next) => {
     c.header('Cache-Control', 'private, no-store');
@@ -13,6 +14,26 @@ export function brokerageRoutes(auth: AuthService, service: BrokerageService) {
   router.onError((err, c) => {
     if (err instanceof BrokerageError) return c.json({ error: err.message }, err.status);
     return c.json({ error: 'Brokerage setup is unavailable.' }, 503);
+  });
+  router.get('/policies', async c => {
+    const { user, workspace } = c.get('auth');
+    return c.json(await policies.list(workspace.id, user.id));
+  });
+  router.post('/policies', async c => {
+    const { user, workspace } = c.get('auth');
+    return c.json(await policies.command(workspace.id, user.id, await c.req.json().catch(() => null)));
+  });
+  router.post('/policies/preview.pdf', async c => {
+    const { user, workspace } = c.get('auth');
+    const bytes = await policies.pdf(workspace.id, user.id, { preview: await c.req.json().catch(() => null) });
+    return c.body(new Uint8Array(bytes), 200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="debit-preview.pdf"' });
+  });
+  router.get('/debit-notes/:number', async c => {
+    const { user, workspace } = c.get('auth');
+    const number = c.req.param('number');
+    if (!/^[A-Z0-9-]{1,32}$/.test(number)) throw new BrokerageError(400, 'Invalid debit note.');
+    const bytes = await policies.pdf(workspace.id, user.id, { number });
+    return c.body(new Uint8Array(bytes), 200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="' + number + '.pdf"' });
   });
   router.get('/setup', async c => {
     const { user, workspace } = c.get('auth');

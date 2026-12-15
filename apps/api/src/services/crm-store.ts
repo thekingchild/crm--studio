@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import {
   activityLogs,
+  brokerageRecords,
   and,
   asc,
   contacts,
@@ -177,6 +178,7 @@ export interface CrmStore {
   createPipeline(ws: string, name: string): Promise<string>;
   applyPipeline(ws: string, change: PipelineChange): Promise<void>;
   moveLead(ws: string, leadId: string, fromStageId: string, stage: LeadStageDto): Promise<boolean>;
+  hasPolicies(ws: string, ids: string[]): Promise<boolean>;
   lockCustomers(ws: string, ids: string[]): Promise<void>;
   moveCustomerActivities(ws: string, from: string, to: string): Promise<void>;
 
@@ -621,6 +623,16 @@ export class DrizzleCrmStore implements CrmStore {
       .update(salesActivities)
       .set({ customerId: to, version: sql`${salesActivities.version}+1` })
       .where(and(eq(salesActivities.workspaceId, ws), eq(salesActivities.customerId, from)));
+  }
+  async hasPolicies(ws: string, ids: string[]) {
+    const t = brokerageRecords;
+    return !!(
+      await this.db
+        .select({ id: t.entityId })
+        .from(t)
+        .where(and(eq(t.workspaceId, ws), inArray(t.customerId, ids)))
+        .limit(1)
+    )[0];
   }
   async lockCustomers(ws: string, ids: string[]) {
     await this.db
@@ -2823,6 +2835,60 @@ export class MemoryCrmStore implements CrmStore {
       () => {},
     );
     return run;
+  }
+  async hasPolicies(ws: string, ids: string[]) {
+    return !!(await this.fx?.store.read(ws, 'configuration'))?.brokerage?.records?.some(r => r.customerId && ids.includes(r.customerId));
+  }
+  // Memory backups usually contain only workspace metadata. Carry the CRM
+  // identities required by policy links, without any portal credentials.
+  async restorePolicyCustomers(
+    ws: string,
+    ids: Set<string>,
+    users: Map<string, string>,
+    customers: Record<string, unknown>[],
+    contacts: Record<string, unknown>[],
+  ) {
+    for (const row of customers) {
+      const id = String(row.id);
+      if (!ids.has(id)) continue;
+      const ownerId = users.get(String(row.ownerId)) ?? null;
+      let customer = this.custs.find(c => c.id === id && c.workspaceId === ws);
+      if (!customer) {
+        await this.createCustomer(ws, ownerId ?? '', { companyName: String(row.companyName) });
+        customer = this.custs[0]!;
+        customer.id = id;
+      }
+      Object.assign(customer, { companyName: String(row.companyName), currency: String(row.currency), status: String(row.status), ownerId });
+    }
+    for (const row of contacts) {
+      const customerId = String(row.customerId);
+      if (!ids.has(customerId) || this.contactsList.some(c => c.id === row.id && c.workspaceId === ws)) continue;
+      this.contactsList.push({
+        workspaceId: ws,
+        id: String(row.id),
+        customerId,
+        firstName: String(row.firstName),
+        lastName: String(row.lastName),
+        email: '',
+        phone: '',
+        whatsappPhone: '',
+        title: '',
+        isPrimary: false,
+        portalEnabled: false,
+        portalPasswordHash: null,
+        emailOptIn: false,
+        whatsappOptIn: false,
+        createdAt: new Date().toISOString(),
+      });
+    }
+  }
+  policyDirectory(ws: string) {
+    return {
+      customers: this.custs
+        .filter(c => c.workspaceId === ws)
+        .map(({ id, companyName, ownerId, status, currency }) => ({ id, companyName, ownerId: ownerId ?? null, status, currency })),
+      contacts: this.contactsList.filter(c => c.workspaceId === ws).map(({ id, customerId, firstName, lastName }) => ({ id, customerId, firstName, lastName })),
+    };
   }
   async lockCustomers(_ws: string, _ids: string[]) {}
   async salesEntry(ws: string, key: string): Promise<SalesEntry | undefined> {
