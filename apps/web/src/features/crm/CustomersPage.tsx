@@ -1,3 +1,6 @@
+import { Connections } from '../profile/Connections.js';
+import { RemindersPage } from '../reminders/RemindersPage.js';
+import { reminderScopes } from '@crm-studio/shared';
 import { ModalSurface } from '../../components/ModalSurface.js';
 import { RecordTable, TableControls } from '../../components/RecordTable.js';
 import { useTableLayout, type TableSpec } from '../../components/tableLayout.js';
@@ -1868,11 +1871,20 @@ export function CrmWorkspace({ rule }: { rule: RoleAccess }) {
       <header className="panel" style={{ padding: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <strong>{session?.workspace.name} · CRM</strong>
         <span>{session?.user.name}</span>
+        <a href="/customers">Customers</a>
+        <a href="/profile/connections">API keys &amp; MCP</a>
+        {Object.values(reminderScopes).some(can) && <a href="/reminders">Reminders</a>}
         <button className="btn btn-secondary" onClick={() => void logout()}>
           Sign out
         </button>
       </header>
-      {!can('customers:read') ? (
+      {window.location.pathname === '/profile/connections' ? (
+        <div className="page">
+          <Connections />
+        </div>
+      ) : window.location.pathname === '/reminders' ? (
+        <RemindersPage id={new URLSearchParams(location.search).get('id') ?? ''} />
+      ) : !can('customers:read') ? (
         <p className="page">Customer access requires the customer read permission.</p>
       ) : !id ? (
         <CustomersPage rule={rule} defaultCurrency={session!.workspace.defaultCurrency} onSelectCustomer={select} />

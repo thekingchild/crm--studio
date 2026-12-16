@@ -4,6 +4,14 @@ This runbook covers production installation, upgrades, automated/manual backups,
 
 ---
 
+## Upgrading from v1.10.1 to v1.11.0
+
+1. Pause writes and workers. Verify a PostgreSQL dump, uploaded files and a portable archive. Retain the original encryption, audit and session secrets. Inventory integrations and replace any API keys without an active staff creator. Keys now require current role access, permitted networks and required authenticator enrollment.
+2. Deploy the matching web, API and worker release. Run migration `0064` with the API startup migrator or `pnpm db:migrate` before starting workers. This adds reminder schedules and OAuth grants and updates built-in owner, admin and member permissions. Review custom roles separately.
+3. Check `/health/ready` and confirm `/api/v1/meta` reports `1.11.0`. Set `APP_URL` to the public HTTPS origin. Update external proxies for the [OAuth routes](REMINDERS-AND-MCP.md#hosting-checks). Verify sign-in, connection approval and revocation using a limited staff account.
+4. Check the installed app icon and subscription schedule. Schedule a personal alert a few minutes ahead and verify the inbox and, if enabled, email delivery. Confirm Redis and the billing worker are processing the minute schedule.
+5. For rollback, pause writes and workers again. Preserve later activity for reconciliation. Restore the matching pre-upgrade database, files, secrets and images on an isolated target. Verify balances and staff access before moving traffic back.
+
 ## Upgrading from v1.10.0 to v1.10.1
 
 1. Verify your backups and retain the original keys. Let demo visitors know that restarting the API ends their temporary sessions.

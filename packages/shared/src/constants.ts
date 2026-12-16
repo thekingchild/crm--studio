@@ -1,5 +1,5 @@
 export const APP_NAME = 'CRM Studio';
-export const APP_VERSION = '1.10.1';
+export const APP_VERSION = '1.11.0';
 export const APP_DESCRIPTION = 'A calm, structured CRM, Project Management, and Invoicing workspace.';
 
 export const DOCUMENT_TYPES = ['invoice', 'estimate', 'proposal', 'credit_note', 'contract', 'payment_receipt', 'ticket'] as const;
@@ -24,6 +24,10 @@ export const PERMISSIONS = [
   'projects:read',
   'projects:write',
   'projects:delete',
+  'reminders:personal',
+  'reminders:team',
+  'reminders:assign',
+  'reminders:workspace',
   'tasks:read',
   'tasks:write',
   'tasks:delete',
@@ -173,6 +177,16 @@ export const PERMISSION_CATALOG: PermissionCatalogEntry[] = [
     description: 'Create full backups, configure retention schedules, and restore archives',
     risk: 'elevated',
   },
+  { key: 'reminders:personal', group: 'Reminders', label: 'Personal reminders', description: 'Create and manage your own private reminders' },
+  { key: 'reminders:team', group: 'Reminders', label: 'Team reminders', description: 'Schedule reminders for teams you belong to' },
+  {
+    key: 'reminders:assign',
+    group: 'Reminders',
+    label: 'Individual staff reminders',
+    description: 'Assign reminders to another active staff member',
+    risk: 'elevated',
+  },
+  { key: 'reminders:workspace', group: 'Reminders', label: 'Workspace reminders', description: 'Notify all active staff', risk: 'elevated' },
   // Projects & Tasks
   { key: 'projects:read', group: 'Projects & Tasks', label: 'View Projects', description: 'Access project boards, lists, files, and timelines' },
   {

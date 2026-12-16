@@ -1664,6 +1664,7 @@ export function startWorkers() {
   void billingQueue.upsertJobScheduler('process-accounting-postings', { pattern: '* * * * *' }, { name: 'accounting:process', data: {} });
   void billingQueue.upsertJobScheduler('daily-log-retention', { pattern: '15 3 * * *' }, { name: 'logs:run-retention', data: {} });
   void billingQueue.upsertJobScheduler('dispatch-scheduled-campaigns', { pattern: '* * * * *' }, { name: 'campaigns:dispatch-scheduled', data: {} });
+  void billingQueue.upsertJobScheduler('reminder-delivery', { pattern: '* * * * *' }, { name: 'reminders:tick', data: {} });
   void billingQueue.upsertJobScheduler('brokerage-delivery', { pattern: '* * * * *' }, { name: 'brokerage:tick', data: {} });
   void billingQueue.upsertJobScheduler('scheduled-reports', { pattern: '* * * * *' }, { name: 'reports:tick', data: {} });
   void helpdeskQueue.upsertJobScheduler('resume-workflows', { pattern: '* * * * *' }, { name: 'workflows:tick', data: {} });
@@ -1782,8 +1783,9 @@ export function startWorkers() {
 
     const reportTick = queueName === QUEUE_NAMES.BILLING && job.name === 'reports:tick';
     const insuranceTick = queueName === QUEUE_NAMES.BILLING && job.name === 'brokerage:tick';
-    if (insuranceTick || reportTick || (queueName === QUEUE_NAMES.HELPDESK && job.name === 'workflows:tick')) {
-      const task = insuranceTick ? 'brokerage' : reportTick ? 'report' : 'automation';
+    const reminderTick = queueName === QUEUE_NAMES.BILLING && job.name === 'reminders:tick';
+    if (reminderTick || insuranceTick || reportTick || (queueName === QUEUE_NAMES.HELPDESK && job.name === 'workflows:tick')) {
+      const task = reminderTick ? 'reminder' : insuranceTick ? 'brokerage' : reportTick ? 'report' : 'automation';
       const ts = String(Date.now());
       const sig = createHmac('sha256', encryptionKey)
         .update(task + '-tick:' + ts)

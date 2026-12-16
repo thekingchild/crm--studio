@@ -1,3 +1,4 @@
+import { DashboardReminders } from '../reminders/Schedule.js';
 import { dashboardGreeting, dashboardMonth, dashboardRole } from './dashboard-localization.js';
 import { Workload } from './Workload.js';
 import { Goals } from './Goals.js';
@@ -197,6 +198,7 @@ export function StaffDashboardPage(props: DashboardProps) {
         />
       </div>
 
+      {!draft && <DashboardReminders go={onNavigate} />}
       {!available.has('metrics') && <p className="dashboard-restricted">{t('Key figures are restricted for this role.')}</p>}
       {draft &&
         (draft.version !== library.version ? (

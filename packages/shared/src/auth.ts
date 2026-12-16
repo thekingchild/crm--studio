@@ -175,6 +175,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, Permission[]> = {
   owner: [...PERMISSIONS],
   admin: PERMISSIONS.filter(p => p !== 'workspace:manage'),
   member: [
+    'reminders:personal',
     'projects:read',
     'projects:write',
     'tasks:read',
@@ -347,6 +348,7 @@ export interface UserNotificationPrefsDto {
   emailMentions: boolean;
   emailTaskAssigned: boolean;
   emailInvoicePaid: boolean;
+  emailReminders: boolean;
   emailTickets: boolean;
   dailyDigest: boolean;
   securityAlerts: boolean;
@@ -396,6 +398,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferencesDto = {
     emailMentions: true,
     emailTaskAssigned: true,
     emailInvoicePaid: true,
+    emailReminders: true,
     emailTickets: true,
     dailyDigest: false,
     securityAlerts: true,
@@ -437,6 +440,7 @@ export function normalizeUserPreferences(raw?: Record<string, unknown> | null): 
       emailTaskAssigned:
         typeof notifSrc.emailTaskAssigned === 'boolean' ? notifSrc.emailTaskAssigned : DEFAULT_USER_PREFERENCES.notifications.emailTaskAssigned,
       emailInvoicePaid: typeof notifSrc.emailInvoicePaid === 'boolean' ? notifSrc.emailInvoicePaid : DEFAULT_USER_PREFERENCES.notifications.emailInvoicePaid,
+      emailReminders: typeof notifSrc.emailReminders === 'boolean' ? notifSrc.emailReminders : true,
       emailTickets: typeof notifSrc.emailTickets === 'boolean' ? notifSrc.emailTickets : DEFAULT_USER_PREFERENCES.notifications.emailTickets,
       dailyDigest: typeof notifSrc.dailyDigest === 'boolean' ? notifSrc.dailyDigest : DEFAULT_USER_PREFERENCES.notifications.dailyDigest,
       securityAlerts: typeof notifSrc.securityAlerts === 'boolean' ? notifSrc.securityAlerts : DEFAULT_USER_PREFERENCES.notifications.securityAlerts,
@@ -471,6 +475,7 @@ export const userPreferencesPatchSchema = z.object({
       emailMentions: z.boolean().optional(),
       emailTaskAssigned: z.boolean().optional(),
       emailInvoicePaid: z.boolean().optional(),
+      emailReminders: z.boolean().optional(),
       emailTickets: z.boolean().optional(),
       dailyDigest: z.boolean().optional(),
       securityAlerts: z.boolean().optional(),

@@ -1,3 +1,5 @@
+import { visibleProjects } from './visible-projects.js';
+import { ReminderError, type Reminders } from './reminders.js';
 import { recordAccess, deniedFields } from './record-access.js';
 import type { AuthContextVariables } from '../middleware/auth.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -6,6 +8,9 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import {
   APP_NAME,
+  APP_VERSION,
+  reminderFields,
+  reminderScopes,
   ACCOUNTING_REPORT_TYPES,
   accountingAccountSchema,
   accountingJournalSchema,
@@ -38,6 +43,7 @@ import type { PmStore } from './pm-store.js';
 import type { ReportService } from './report-service.js';
 
 export interface McpRouteDeps {
+  reminders: Reminders;
   securityAudit: import('./security-audit.js').SecurityAudit;
   env: Env;
   authService: AuthService;
@@ -80,7 +86,7 @@ function errorText(message: string) {
 function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpServer {
   const server = new McpServer({
     name: `${APP_NAME} MCP Server`,
-    version: '1.0.0',
+    version: APP_VERSION,
   });
 
   const baseUrl = deps.env.APP_URL.replace(/\/+$/, '');
@@ -105,6 +111,65 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       },
     });
   };
+
+  if (Object.values(reminderScopes).some(p => actor.scopes.includes(p))) {
+    const who = { id: actor.actorId, workspaceId: actor.workspaceId, permissions: actor.scopes };
+    const run = async (action: string, fn: () => Promise<unknown>) => {
+      try {
+        const result = await fn();
+        await audit('mcp:' + action, 'reminder');
+        return jsonText(result);
+      } catch (err) {
+        return errorText(err instanceof ReminderError ? err.message : 'Unable to process reminders.');
+      }
+    };
+    server.registerTool(
+      'list_reminders',
+      {
+        description: 'View visible reminders and eligible teams and staff. Optionally filter upcoming events or one reminder.',
+        inputSchema: { id: z.uuid().optional(), upcomingDays: z.number().int().min(1).max(366).optional() },
+        annotations: { readOnlyHint: true },
+      },
+      args =>
+        run('list_reminders', async () => {
+          const list = await deps.reminders.list(who);
+          return {
+            ...list,
+            reminders: list.reminders.filter(
+              r =>
+                (!args.id || args.id === r.id) &&
+                (!args.upcomingDays || (!r.voided && r.nextAt && Date.parse(r.nextAt) <= Date.now() + args.upcomingDays * 86400000)),
+            ),
+          };
+        }),
+    );
+    server.registerTool(
+      'create_reminder',
+      {
+        description: 'Schedule a reminder, event, meeting or countdown. Get recipient IDs from list_reminders.',
+        inputSchema: reminderFields,
+        annotations: { destructiveHint: false },
+      },
+      data => run('create_reminder', () => deps.reminders.change(who, 'create', data)),
+    );
+    const identity = { id: z.uuid(), revision: z.number().int().positive() };
+    server.registerTool(
+      'edit_reminder',
+      { description: 'Replace your reminder series using its latest revision and complete schedule.', inputSchema: { ...identity, ...reminderFields } },
+      ({ id, revision, ...data }) => run('edit_reminder', () => deps.reminders.change(who, 'edit', data, id, revision)),
+    );
+    for (const action of ['void', 'unvoid', 'delete', 'duplicate'] as const) {
+      server.registerTool(
+        action + '_reminder',
+        {
+          description: action + ' your reminder series using its current revision.',
+          inputSchema: identity,
+          annotations: { destructiveHint: action === 'delete' || action === 'void' },
+        },
+        ({ id, revision }) => run(action + '_reminder', () => deps.reminders.change(who, action, null, id, revision)),
+      );
+    }
+  }
 
   if (!recordAccess() && deps.accountingService) {
     const accounting = deps.accountingService;
@@ -325,6 +390,28 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
   );
 
   if (recordAccess()) return server;
+
+  if (!checkScope('reports:read') && !checkScope('invoices:read'))
+    server.registerTool(
+      'list_subscriptions',
+      {
+        description: 'List plan subscriptions. Date filters include only scheduled bills.',
+        inputSchema: { from: z.iso.date().optional(), to: z.iso.date().optional(), customer: z.string().optional() },
+        annotations: { readOnlyHint: true },
+      },
+      async args => {
+        const rows = await deps.reportService.subscriptions(actor.workspaceId);
+        await audit('mcp:list_subscriptions', 'report');
+        return jsonText(
+          rows.filter(
+            r =>
+              (!args.from || (r.nextBill && r.nextBill >= args.from)) &&
+              (!args.to || (r.nextBill && r.nextBill <= args.to)) &&
+              (!args.customer || r.customer.toLowerCase().includes(args.customer.toLowerCase())),
+          ),
+        );
+      },
+    );
 
   // 4. list_invoices
   server.registerTool(
@@ -666,7 +753,14 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       },
     },
     async args => {
-      const denied = checkScope('invoices:send');
+      const sendScopes = {
+        invoice: 'invoices:send',
+        estimate: 'estimates:send',
+        credit_note: 'credit_notes:write',
+        proposal: 'proposals:send',
+        contract: 'contracts:send',
+      } as const;
+      const denied = checkScope(sendScopes[args.documentType]);
       if (denied) return errorText(denied);
       const result =
         args.documentType === 'invoice'
@@ -775,6 +869,7 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
     async args => {
       const denied = checkScope('tasks:write');
       if (denied) return errorText(denied);
+      if (!(await deps.pmStore.canSeeProject(actor.workspaceId, args.projectId, actor.actorId))) return errorText('Project not found.');
       const task = await deps.pmStore.createTask(actor.workspaceId, actor.actorId, {
         projectId: args.projectId,
         title: args.title,
@@ -807,6 +902,7 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
     async args => {
       const denied = checkScope('tasks:write');
       if (denied) return errorText(denied);
+      if (!(await deps.pmStore.canSeeProject(actor.workspaceId, args.projectId, actor.actorId))) return errorText('Project not found.');
       const endedAt = new Date();
       const startedAt = new Date(endedAt.getTime() - args.durationMinutes * 60_000);
       const entry = await deps.crmStore.createManualTimeEntry(actor.workspaceId, actor.actorId, {
@@ -859,7 +955,9 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       const canReadCustomers = hasPermission(actor.scopes, 'customers:read');
       const canReadBilling = hasPermission(actor.scopes, 'invoices:read') || hasPermission(actor.scopes, 'estimates:read');
       const [boot, customers, currencies] = await Promise.all([
-        canReadProjects || canReadTasks ? deps.pmStore.getBootstrap(actor.workspaceId, actor.actorId) : Promise.resolve(null),
+        canReadProjects || canReadTasks
+          ? deps.pmStore.getBootstrap(actor.workspaceId, actor.actorId).then(data => visibleProjects(data, actor.actorId, false))
+          : Promise.resolve(null),
         canReadCustomers ? deps.crmStore.listCustomers(actor.workspaceId) : Promise.resolve([]),
         canReadBilling ? deps.billingStore.listCurrencies(actor.workspaceId) : Promise.resolve([]),
       ]);
@@ -976,7 +1074,7 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       if (denied) {
         return { contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify({ error: denied }) }] };
       }
-      const boot = await deps.pmStore.getBootstrap(actor.workspaceId, actor.actorId);
+      const boot = visibleProjects(await deps.pmStore.getBootstrap(actor.workspaceId, actor.actorId), actor.actorId, false);
       await audit('mcp:read_resource', 'resource', null, { uri: uri.href });
       return {
         contents: [
@@ -1382,11 +1480,16 @@ export function createMcpRoutes(deps: McpRouteDeps) {
 
   router.all('/', async c => {
     const token = extractSessionToken(undefined, c.req.header('authorization'), c.req.header('x-api-key'));
-    if (!token || !token.startsWith('crm_live_')) {
+    const origin = c.req.header('origin');
+    const issuer = new URL(deps.env.APP_URL).origin;
+    if (origin && origin !== issuer) return c.json({ error: 'Untrusted origin.' }, 403);
+    const challenge = 'Bearer resource_metadata="' + issuer + '/.well-known/oauth-protected-resource/mcp", scope="mcp"';
+    if (!token || !/^crm_(live|mcp)_/.test(token)) {
+      c.header('WWW-Authenticate', challenge);
       return c.json(
         {
           jsonrpc: '2.0',
-          error: { code: -32001, message: 'MCP authentication requires a valid scoped API key (Authorization: Bearer crm_live_... or X-API-Key).' },
+          error: { code: -32001, message: 'Connect with OAuth or a scoped CRM Studio API key.' },
           id: null,
         },
         401,
@@ -1396,6 +1499,7 @@ export function createMcpRoutes(deps: McpRouteDeps) {
     const cached = c.get('requestIdentity');
     const resolved = cached === undefined ? await deps.authService.resolveApiKeySession(token) : cached;
     if (!resolved?.apiKey) {
+      c.header('WWW-Authenticate', challenge);
       return c.json(
         {
           jsonrpc: '2.0',

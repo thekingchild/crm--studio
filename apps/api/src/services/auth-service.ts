@@ -149,26 +149,22 @@ export class AuthService {
     roleId: string | null;
     apiKey: { id: string; name: string; keyPrefix: string; scopes: Permission[]; rateLimitPerMin: number };
   } | null> {
-    if (!this.apiKeyResolver || !plainTextKey.startsWith('crm_live_')) return null;
+    if (!this.apiKeyResolver || !/^crm_(live|mcp)_/.test(plainTextKey)) return null;
     const resolved = await this.apiKeyResolver(plainTextKey);
     if (!resolved) return null;
     const ws = await this.store.getWorkspaceById(resolved.workspaceId);
     if (!ws) return null;
     const creator = resolved.createdById ? await this.store.getUserById(resolved.createdById) : null;
-    if (resolved.createdById && (!creator || creator.workspaceId !== ws.id || creator.status !== 'active')) return null;
-    let scopes = resolved.scopes;
+    if (!creator || creator.workspaceId !== ws.id || creator.status !== 'active') return null;
+    const role = await this.store.getRoleById(creator.roleId);
+    if (!role || role.workspaceId !== ws.id) return null;
+    const signIn = readSignIn(ws.settingsJson);
+    if (!allowedNetwork(signIn) || enrollment(signIn, role.id, creator.totpEnabled)?.enrollmentRequired) return null;
+    const scopes = resolved.scopes.filter(p => role.key === 'owner' || role.permissions.includes(p));
     const policy = readRecordPolicy(ws.settingsJson);
-    if (Object.keys(policy.rules).length) {
-      if (!creator || creator.workspaceId !== ws.id || creator.status !== 'active') return null;
-      if (policy.rules[creator.roleId]) {
-        const role = await this.store.getRoleById(creator.roleId);
-        if (!role || role.workspaceId !== ws.id) return null;
-        scopes = scopes.filter(p => role.permissions.includes(p));
-      }
-    }
     return {
       policy,
-      roleId: creator?.roleId ?? null,
+      roleId: creator.roleId,
       apiKey: {
         id: resolved.id,
         name: resolved.name,
@@ -178,9 +174,9 @@ export class AuthService {
       },
       session: {
         user: {
-          id: creator?.id ?? resolved.id,
+          id: creator.id,
           workspaceId: resolved.workspaceId,
-          email: creator?.email ?? `${resolved.keyPrefix}@api.crm-studio.local`,
+          email: creator.email,
           name: `API Key: ${resolved.name}`,
           title: 'API Integration',
           avatarColor: '#4b5bd6',

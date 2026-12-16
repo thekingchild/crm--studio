@@ -36,6 +36,9 @@ jobs:
           npm ci --prefix apps/api/qa --ignore-scripts
           apps/api/qa/node_modules/.bin/playwright install --with-deps chromium
       - run: node apps/api/qa/${{ matrix.check }}.mjs
+      - name: Verify reminders, personal access and subscription reports
+        if: matrix.check == 'browser'
+        run: node apps/api/qa/reminders.mjs
       - uses: actions/upload-artifact@v4
         if: failure() && matrix.check == 'browser'
         with:

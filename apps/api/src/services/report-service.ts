@@ -4,6 +4,7 @@ import { subscriptionMovements } from './subscription-revenue.js';
 import { todayIso } from './billing-helpers.js';
 import type { PdfReportRenderInput } from '@crm-studio/pdf-templates';
 import {
+  subscriptionRows,
   scheduleCycleMinor,
   normalizeToMrrMinor,
   contributesToMrr,
@@ -259,6 +260,10 @@ export class ReportService {
       },
     );
     return { currency, rows, invoicedMinor: totals.invoicedMinor, collectedMinor: totals.netCollectedMinor, missingRates: missingRates ?? [] };
+  }
+
+  async subscriptions(workspaceId: string) {
+    return subscriptionRows(await this.billingStore.listRecurringInvoices(workspaceId));
   }
 
   async getRevenueMrrReport(workspaceId: string, opts?: ReportFilters, ledger?: Pick<LedgerCapture, 'add'>): Promise<RevenueMrrReportDto> {

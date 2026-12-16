@@ -68,6 +68,7 @@ export function createPmRoutes(authService: AuthService, pmStore: PmStore, webho
       const canReadTasks = user.role.key === 'owner' || hasPermission(user.role.permissions, 'tasks:read');
       return c.json({
         ...data,
+        notifications: c.get('actorType') === 'user' ? data.notifications : data.notifications.filter(n => n.entityType !== 'reminder'),
         projects: canReadProjects ? data.projects : [],
         tasks: canReadTasks ? data.tasks.map(task => (inactive.has(task.projectId) ? { ...task, inactiveProject: true } : task)) : [],
         files: canReadProjects ? data.files.filter(file => !file.taskId || canReadTasks) : [],
@@ -275,6 +276,11 @@ export function createPmRoutes(authService: AuthService, pmStore: PmStore, webho
   });
 
   // Notifications
+  router.use('/notifications/*', async (c, next) => {
+    if (c.get('actorType') !== 'user' && /^\/api\/v1\/notifications\/(inbox|unread-count|read-all|[^/]+\/read)$/.test(c.req.path))
+      return c.json({ error: 'Personal inbox requires a staff session.' }, 403);
+    await next();
+  });
   router.get('/notifications/unread-count', async c => {
     const { user, workspace } = c.get('auth');
     return c.json({ unreadCount: await pmStore.countUnreadNotifications(workspace.id, user.id) });

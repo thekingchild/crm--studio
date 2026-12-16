@@ -1,3 +1,7 @@
+import { DrizzleGrantStore, MemoryGrantStore, resolveGrant } from './services/mcp-grants.js';
+import { connectionRoutes } from './routes/connections.js';
+import { reminderRoutes } from './routes/reminders.js';
+import { Reminders, DrizzleReminderStore, MemoryReminderStore } from './services/reminders.js';
 import { demoMiddleware } from './middleware/demo.js';
 import { renderHtmlToPdf } from '@crm-studio/pdf-templates';
 import { ClientStatementService } from './services/brokerage-statements.js';
@@ -18,7 +22,7 @@ import { AssistantConnector } from './services/assistant-provider.js';
 import { customerAssistantRoutes } from './routes/customer-assistant.js';
 import { assistantRoutes } from './routes/assistant.js';
 import type { AssistantProvider } from './services/assistant.js';
-import { previewHead, publicBranding } from './services/site-branding.js';
+import { installBranding, previewHead, publicBranding } from './services/site-branding.js';
 import { pushRoutes } from './routes/task-push.js';
 import { taskPush } from './services/task-push.js';
 import { DashboardGoalsService } from './services/dashboard-goals.js';
@@ -54,7 +58,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { Redis } from 'ioredis';
-import { checkDbHealth, createDb, workspaces, type DbClient } from '@crm-studio/db';
+import { reminders as reminderTable, lte, checkDbHealth, createDb, workspaces, type DbClient } from '@crm-studio/db';
 import { checkGotenbergHealth } from '@crm-studio/pdf-templates';
 import { boundedCheck, systemHealth } from './services/system-health.js';
 import { recordAccessMiddleware } from './services/record-access.js';
@@ -377,6 +381,10 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
         pdfEngine: 'gotenberg',
         perfexMigration: true,
         openApiDocs: '/api/docs',
+        reminders: true,
+        mcpOAuth: true,
+        personalApiKeys: true,
+        subscriptionReport: true,
         mcpServer: '/mcp',
         outgoingWebhooks: true,
         scopedApiKeys: true,
@@ -387,7 +395,8 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
   const authStore = deps.authStore ?? (deps.db ? new DrizzleAuthStore(deps.db) : new MemoryAuthStore());
   const authService = new AuthService(authStore, deps.env.ENCRYPTION_KEY, deps.env.APP_NAME);
   const platformStore = deps.platformStore ?? (deps.db ? new DrizzlePlatformStore(deps.db, deps.env.ENCRYPTION_KEY) : new MemoryPlatformStore());
-  authService.setApiKeyResolver(key => platformStore.resolveApiKey(key));
+  const grants = deps.db ? new DrizzleGrantStore(deps.db) : new MemoryGrantStore();
+  authService.setApiKeyResolver(key => (key.startsWith('crm_mcp_') ? resolveGrant(grants, key) : platformStore.resolveApiKey(key)));
   const webhookDispatcher =
     deps.webhookDispatcher ??
     new WebhookDispatcher(platformStore, deps.webhookFetchImpl, {
@@ -691,6 +700,9 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
     redis: deps.redis,
     defaultLimitPerMin: deps.rateLimitDefaultPerMin ?? 300,
   });
+  app.use('/api/v1/*', staffConnection(deps.env.STAFF_TRUSTED_PROXIES));
+  app.use('/mcp', staffConnection(deps.env.STAFF_TRUSTED_PROXIES));
+  app.use('/api/v1/auth/connections/*', bodyLimit({ maxSize: 16384 }));
   app.use('/api/v1/*', rateLimitMiddleware);
   app.use('/mcp', rateLimitMiddleware);
   app.use('/mcp/*', rateLimitMiddleware);
@@ -699,7 +711,6 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
       '/api/v1/*',
       demoMiddleware(authService, deps.env.NODE_ENV === 'production', child => buildApp(child, true)),
     );
-  app.use('/api/v1/*', staffConnection(deps.env.STAFF_TRUSTED_PROXIES));
   const records = recordAccessMiddleware(authService, pmStore);
   app.use('/api/v1/*', records);
   app.use('/mcp', records);
@@ -761,10 +772,31 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
   app.route('/api/v1/assistant', assistantRoutes(authService, pmStore, connector, deps.assistantProvider));
   app.route('/api/v1/auth/sign-in-policy', signInRoutes(authService, authStore, deps.env.AUDIT_SIGNING_KEY ?? deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/record-access', recordAccessRoutes(authService, pmStore, crmStore));
+  app.route('/', connectionRoutes(deps.env, authService, platformStore, grants));
+  const reminders = new Reminders(
+    deps.db ? new DrizzleReminderStore(deps.db) : new MemoryReminderStore(),
+    authService,
+    pmStore,
+    notificationService,
+    deps.env.APP_URL,
+  );
+  app.route('/api/v1/reminders', reminderRoutes(authService, reminders));
+  app.route(
+    '/api/v1/auth',
+    internalTickRoutes('reminder', reminders, deps.env.ENCRYPTION_KEY, async () => {
+      if (deps.db)
+        return (await deps.db.selectDistinct({ id: reminderTable.workspaceId }).from(reminderTable).where(lte(reminderTable.nextAlert, new Date()))).map(
+          r => r.id,
+        );
+      const ws = await authStore.getFirstWorkspace();
+      return ws ? [ws.id] : [];
+    }),
+  );
   // Native Streamable HTTP MCP Server (/mcp)
   app.route(
     '/mcp',
     createMcpRoutes({
+      reminders,
       securityAudit,
       env: deps.env,
       authService,
@@ -801,6 +833,7 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
     const ws = await authStore.getFirstWorkspace();
     return publicBranding(ws?.id ?? '', ws ? await billingStore.getBillingBranding(ws.id) : {}, deps.env.APP_NAME);
   };
+  app.route('/api/v1/public/site-branding', installBranding(readBranding, storageService));
   app.get('/api/v1/public/site-branding', async c => c.json(await readBranding()));
   app.get('/api/v1/public/site-branding/head', async c => c.html(previewHead(await readBranding(), deps.env.APP_URL)));
   app.route('/api/v1/public', createPublicCrmRoutes(crmStore, securityService, webhookDispatcher));

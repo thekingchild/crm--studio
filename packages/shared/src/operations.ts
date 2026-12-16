@@ -47,6 +47,7 @@ export const NOTIFICATION_EVENT_TYPES = [
   'credit_note.sent',
   'contract.sent',
   'payment.receipt',
+  'reminder.due',
   'insurance.document',
   'ticket.created',
   'ticket.replied',

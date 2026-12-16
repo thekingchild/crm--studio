@@ -48,12 +48,15 @@ async function exercise(db?: DbClient) {
     }),
   });
   const cookie = setup.headers.get('set-cookie')!.split(';')[0]!;
-  const ws = (await setup.json()).workspace.id;
+  const {
+    workspace: { id: ws },
+    user: { id: ownerId },
+  } = await setup.json();
   const path = '/api/v1/credential-rotations';
   const secret = 'fixture-secret-one';
   const replacement = 'fixture-secret-two';
   const token = 'crm_live_' + '0123456789abcdef'.repeat(2);
-  const api = await platformStore.createApiKey(ws, null, { name: 'Testing', scopes: ['customers:read'] });
+  const api = await platformStore.createApiKey(ws, ownerId, { name: 'Testing', scopes: ['customers:read'] });
   const encrypt = (value: string) => encryptSecret(value, env.ENCRYPTION_KEY);
   const email = {
     provider: 'resend' as const,
@@ -121,6 +124,7 @@ async function exercise(db?: DbClient) {
   const key = await target('api_key');
   const rotateKey = { ...request, target: key.target, version: key.version, values: { apiKey: token } };
   const existing = await platformStore.createApiKey(ws, null, { name: 'Other', scopes: ['customers:read'] });
+  await call(undefined, 401, path, { 'x-api-key': existing.plainTextKey });
   await call({ ...rotateKey, values: { apiKey: existing.plainTextKey } }, 400);
   const tested = await call(rotateKey);
   expect(await platformStore.resolveApiKey(token)).toBeNull();

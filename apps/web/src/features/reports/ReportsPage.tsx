@@ -1,3 +1,6 @@
+import { reminderScopes } from '@crm-studio/shared';
+import { RemindersPage } from '../reminders/RemindersPage.js';
+import { SubscriptionReport } from './SubscriptionReport.js';
 import { CollectionsAssistant, collectionsAssistantPath } from './CollectionsAssistant.js';
 import { ListChecks } from 'lucide-react';
 import type { CollectionsOptions } from '@crm-studio/shared';
@@ -29,6 +32,8 @@ import { CollectionsTable } from './CollectionsTable.js';
 import { ReportLedgerModal, type ReportLedgerSelection } from './ReportLedgerModal.js';
 
 type ReportTab =
+  | 'subscriptions'
+  | 'reminders'
   | 'revenue-mrr'
   | 'ar-aging'
   | 'collections'
@@ -71,9 +76,18 @@ export function ReportsPage({ params = {} }: { params?: Record<string, string> }
   const today = new Date().toISOString().slice(0, 10);
   const yearStart = `${today.slice(0, 4)}-01-01`;
 
+  const subscriptions = can('reports:read') && can('invoices:read');
+  const reminders = Object.values(reminderScopes).some(can);
   const initial = params.tab;
   const [selectedTab, setTab] = useState<ReportTab>(
-    initial === 'ar-aging' || initial === 'income-expenses' || initial === 'sales-pipeline' || initial === 'collections' ? initial : 'revenue-mrr',
+    (initial === 'subscriptions' && subscriptions) ||
+      (initial === 'reminders' && reminders) ||
+      initial === 'ar-aging' ||
+      initial === 'income-expenses' ||
+      initial === 'sales-pipeline' ||
+      initial === 'collections'
+      ? initial
+      : 'revenue-mrr',
   );
   const options = useQuery({
     queryKey: ['collections-assistant', session?.workspace.id, session?.user.id],
@@ -85,7 +99,7 @@ export function ReportsPage({ params = {} }: { params?: Record<string, string> }
   });
   const assistant = canCollect && options.isSuccess && (options.data.reportQuestions || options.data.overdueReview) ? options.data : null;
   const tab =
-    selectedTab === 'assistant' && !assistant
+    (selectedTab === 'subscriptions' && !subscriptions) || (selectedTab === 'reminders' && !reminders) || (selectedTab === 'assistant' && !assistant)
       ? 'revenue-mrr'
       : (selectedTab === 'collections' || selectedTab === 'custom') && !canCollect
         ? 'revenue-mrr'
@@ -175,7 +189,7 @@ export function ReportsPage({ params = {} }: { params?: Record<string, string> }
           <h1>Reports &amp; Analytics</h1>
           <p>Open a report figure to see the records and amounts behind it.</p>
         </div>
-        {tab !== 'custom' && tab !== 'assistant' && (
+        {tab !== 'subscriptions' && tab !== 'reminders' && tab !== 'custom' && tab !== 'assistant' && (
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             {tab === 'collections' && (
               <button
@@ -223,6 +237,8 @@ export function ReportsPage({ params = {} }: { params?: Record<string, string> }
         {(
           [
             ['revenue-mrr', 'Revenue & MRR', BarChart3],
+            ['subscriptions', 'Subscriptions', Clock],
+            ['reminders', 'Reminders', ListChecks],
             ['ar-aging', 'AR Aging', Receipt],
             ['collections', 'Collections', Clock],
             ['assistant', t('Collections assistant'), ListChecks],
@@ -234,6 +250,7 @@ export function ReportsPage({ params = {} }: { params?: Record<string, string> }
             ['sales-pipeline', 'Sales Pipeline', TrendingUp],
           ] as const
         )
+          .filter(([k]) => (k === 'subscriptions' ? subscriptions : k === 'reminders' ? reminders : true))
           .filter(([k]) => (k === 'assistant' ? !!assistant : (k !== 'collections' && k !== 'custom') || canCollect))
           .map(([k, label, Icon]) => (
             <button key={k} type="button" className={`tab ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>
@@ -242,6 +259,8 @@ export function ReportsPage({ params = {} }: { params?: Record<string, string> }
           ))}
       </div>
 
+      {tab === 'subscriptions' && <SubscriptionReport />}
+      {tab === 'reminders' && <RemindersPage report />}
       {tab === 'assistant' && assistant && (
         <CollectionsAssistant key={[session?.workspace.id, session?.user.id, assistant.revision].join('/')} options={assistant} />
       )}

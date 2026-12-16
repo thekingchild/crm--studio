@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  reminderSchema,
   reportQuestionSchema,
   runQuestionSchema,
   overdueReviewSchema,
@@ -50,6 +51,25 @@ import {
 import type { Env } from '../config/env.js';
 
 export function buildOpenApiSpec(appUrl: string) {
+  const reminderOperation = (summary: string, versioned = false, body = false) => ({
+    summary,
+    tags: ['Reminders'],
+    description: 'Visible reminders only. Creation and edits require the relevant audience permission. Only the author can modify a series.',
+    ...(versioned
+      ? {
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+            { name: 'revision', in: 'query', required: true, schema: { type: 'integer', minimum: 1 } },
+          ],
+        }
+      : {}),
+    ...(body ? { requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(reminderSchema, { io: 'input' }) } } } } : {}),
+    responses: {
+      [!versioned && body ? '201' : '200']: { description: summary },
+      '403': { description: 'Insufficient access' },
+      '409': { description: 'Refresh the series and retry' },
+    },
+  });
   const collectionsOperation = (summary: string, schema?: z.ZodType) => ({
     summary,
     tags: ['Reports'],
@@ -1292,11 +1312,42 @@ export function buildOpenApiSpec(appUrl: string) {
           responses: { '200': { description: 'Scoped CSS/JS payload' } },
         },
       },
+      '/api/v1/reports/subscriptions': {
+        get: {
+          tags: ['Reports'],
+          summary: 'Next bills by subscription. Requires reports:read and invoices:read.',
+          responses: { '200': { description: 'Subscription rows by currency' } },
+        },
+      },
+      '/api/v1/reminders': { get: reminderOperation('List visible reminders and recipients'), post: reminderOperation('Schedule a reminder', false, true) },
+      '/api/v1/reminders/{id}': { put: reminderOperation('Replace a series', true, true), delete: reminderOperation('Delete a series', true) },
+      '/api/v1/reminders/{id}/void': { post: reminderOperation('Void a series', true) },
+      '/api/v1/reminders/{id}/unvoid': { post: reminderOperation('Restore a series', true) },
+      '/api/v1/reminders/{id}/duplicate': { post: reminderOperation('Duplicate a series', true) },
+      '/api/v1/auth/connections/mine': {
+        get: {
+          tags: ['MCP'],
+          summary: 'List my API keys and MCP grants',
+          security: [{ sessionCookie: [] }],
+          responses: { '200': { description: 'Connection metadata only' } },
+        },
+      },
+      '/api/v1/auth/connections/keys': {
+        post: {
+          tags: ['MCP'],
+          summary: 'Create an expiring personal key with a subset of my permissions',
+          security: [{ sessionCookie: [] }],
+          responses: { '201': { description: 'One-time key display' } },
+        },
+      },
       '/mcp': {
         post: {
           tags: ['MCP'],
-          summary: 'Native Model Context Protocol (MCP) Streamable HTTP endpoint (API-key authenticated, RBAC-enforced)',
-          responses: { '200': { description: 'MCP JSON-RPC / Streamable HTTP response' }, '401': { description: 'Invalid or missing API key' } },
+          summary: 'Native Model Context Protocol (MCP) Streamable HTTP endpoint (OAuth or scoped API key, role limits enforced)',
+          responses: {
+            '200': { description: 'MCP JSON-RPC / Streamable HTTP response' },
+            '401': { description: 'OAuth discovery challenge or invalid API key' },
+          },
         },
       },
     },

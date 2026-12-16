@@ -32,6 +32,7 @@ const creates = [
   /^(payments\/manual|credit-notes(\/[a-f0-9-]+\/apply)?|accounting\/cash-forecast)$/,
 ];
 function permitted(method: string, path: string) {
+  if (/^reminders(\/[a-f0-9-]+(\/(void|unvoid|duplicate))?)?$/.test(path)) return true;
   if (method === 'GET') return reads.some(pattern => pattern.test(path));
   if (method === 'POST') return creates.some(pattern => pattern.test(path));
   if (method === 'PATCH') return /^(auth\/profile|(tasks|subtasks|projects|customers|leads|invoices|estimates|expenses|sales\/deals)\/[a-f0-9-]+)$/.test(path);

@@ -107,7 +107,7 @@ export interface DispatchEventInput {
   whatsappTestMapping?: WhatsappTemplateMapping;
 }
 
-const AUTOMATED_REMINDER_EVENTS = new Set<NotificationEventType>(['invoice.upcoming', 'invoice.overdue', 'contract.renewal_alert']);
+const AUTOMATED_REMINDER_EVENTS = new Set<NotificationEventType>(['reminder.due', 'invoice.upcoming', 'invoice.overdue', 'contract.renewal_alert']);
 const DOCUMENT_SEND_EVENTS = new Set<NotificationEventType>(['invoice.sent', 'estimate.sent', 'proposal.sent', 'credit_note.sent', 'contract.sent']);
 const COUNTED_SEND_STATUSES: NotificationDeliveryStatus[] = ['queued', 'sent', 'delivered', 'read'];
 const WHATSAPP_LINK_EXAMPLES: Partial<Record<NotificationEventType, string>> = {
@@ -1305,6 +1305,7 @@ export class NotificationService {
     transient?: { payload: Record<string, unknown>; authorize: () => Promise<boolean> },
   ): Promise<NotificationDeliveryLogDto> {
     const rec = await this.store.getDeliveryLog(workspaceId, logId);
+    if (rec?.dto.eventType === 'reminder.due' && !transient) throw new NotificationError(409, 'PRIVATE_DELIVERY', 'Open the original reminder to reschedule.');
     if (rec?.dto.eventType === 'insurance.document' && !transient) throw new NotificationError(409, 'PRIVATE_DELIVERY', 'Review this delivery in Brokerage.');
     if (!rec || rec.dto.channel !== 'email') throw new NotificationError(404, 'LOG_NOT_FOUND', 'Email delivery log not found');
     const log = rec.dto;

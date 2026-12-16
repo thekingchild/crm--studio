@@ -284,6 +284,22 @@ try {
   assert.doesNotMatch(head, /Private Company|Unique Customer|180,000/);
   const uploaded = await call('public/site-branding');
   assert.ok(head.includes(uploaded.logoUrl) && head.includes(uploaded.faviconUrl));
+  const branded = await cdp.send('Page.getAppManifest');
+  assert.deepEqual(branded.errors, []);
+  const { icons, name } = JSON.parse(branded.data);
+  assert.equal(name, 'Sample Studio');
+  assert.deepEqual(
+    icons.map(icon => icon.sizes),
+    ['192x192', '512x512'],
+  );
+  for (const icon of icons) {
+    const url = new URL(icon.src, baseURL);
+    assert.equal(url.searchParams.get('v'), uploaded.logoUrl.split('/').pop());
+    const response = await context.request.get(url.href);
+    assert.equal(response.headers()['content-type'], 'image/png');
+    assert.equal((await response.body()).readUInt32BE(16), parseInt(icon.sizes, 10));
+  }
+  console.log('Installed app manifest and workspace logo variants passed');
   await call('billing/branding', { faviconUrl: null, logoUrl: null, browserTitle: '', shareHtml: '' }, 'PATCH');
   const reset = await call('public/site-branding');
   assert.equal(reset.faviconUrl, null);

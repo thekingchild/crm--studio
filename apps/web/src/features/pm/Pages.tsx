@@ -313,6 +313,7 @@ export function InboxPage({ unreadCount }: { unreadCount?: number }) {
             <div key={n.id} className="mini inbox-notification">
               <div className="col record-summary" style={{ gap: 2 }}>
                 <strong style={{ fontWeight: n.isRead ? 500 : 600 }}>{n.title}</strong>
+                {n.entityType === 'reminder' && <a href={'/reminders?id=' + n.entityId}>Open reminder</a>}
                 {n.entityType === 'expense' && <a href="/expenses?review=1">Open approval inbox</a>}
                 {n.body && (
                   <span className="muted" style={{ fontSize: 12.5 }}>

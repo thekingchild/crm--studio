@@ -219,6 +219,7 @@ CRM Studio provides **two complementary backup & restore systems**. See [docs/OP
   - System roles: `owner` (always full permissions, immutable), `admin`, `member`, `guest`, plus unlimited custom roles via `roles:manage`.
   - Both API routes (`requirePermission(...)` / `requireAnyPermission(...)`) AND dashboards (`GET /api/v1/dashboard/summary`, `GET /api/v1/portal/dashboard`) enforce strict server-side permission filtering.
 - **API Keys & MCP (`/api/v1/*`, `/mcp`)**:
+  - [Remote OAuth and personal connections](docs/REMINDERS-AND-MCP.md) use live staff permissions and record access. Forward OAuth discovery metadata to the API. The billing worker checks for reminder alerts every minute.
   - Scoped keys (`crm_live_*`) passed as `Authorization: Bearer crm_live_...`, subject to per-key scopes, rate limits, and `Idempotency-Key` deduplication.
   - Outgoing webhooks are HMAC-SHA256 signed and guarded by DNS/IP SSRF protection (`apps/api/src/lib/ssrf.ts`).
 

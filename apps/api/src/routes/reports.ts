@@ -49,6 +49,9 @@ export function createReportRoutes(
     await next();
   });
 
+  router.get('/reports/subscriptions', requirePermission('reports:read'), requirePermission('invoices:read'), async c =>
+    c.json({ rows: await reportService.subscriptions(c.get('auth').workspace.id) }),
+  );
   router.get('/reports/collections', requirePermission('reports:read'), checkCollections, async c => {
     const report = await reportService.getCollectionsReport(c.get('auth').workspace.id, c.req.query());
     return c.json({ report });

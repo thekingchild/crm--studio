@@ -64,6 +64,7 @@ import {
   type UserThemeMode,
 } from '@crm-studio/shared';
 import { Avatar, DynamicIcon, projectColorHex, ToastProvider, useToast } from './components/ui.js';
+import { reminderScopes } from '@crm-studio/shared';
 import { AuthProvider, useAuth } from './features/auth/AuthContext.js';
 import { DemoBanner } from './features/auth/DemoBanner.js';
 import { AuthScreens } from './features/auth/AuthScreens.js';
@@ -92,6 +93,8 @@ import { buildWorkspacePath, parseWorkspacePath, type RouteState } from './lib/r
 
 const DashboardRecordsPage = lazy(() => import('./features/dashboard/DashboardRecordsPage.js').then(m => ({ default: m.DashboardRecordsPage })));
 const StaffDashboardPage = lazy(() => import('./features/dashboard/StaffDashboardPage.js').then(m => ({ default: m.StaffDashboardPage })));
+const RemindersPage = lazy(() => import('./features/reminders/RemindersPage.js').then(m => ({ default: m.RemindersPage })));
+const McpConsent = lazy(() => import('./features/profile/Connections.js').then(m => ({ default: m.McpConsent })));
 const UserProfilePage = lazy(() => import('./features/profile/UserProfilePage.js').then(m => ({ default: m.UserProfilePage })));
 const EstimatesPage = lazy(() => import('./features/billing/EstimatesPage.js').then(m => ({ default: m.EstimatesPage })));
 const InvoicesPage = lazy(() => import('./features/billing/InvoicesPage.js').then(m => ({ default: m.InvoicesPage })));
@@ -138,6 +141,7 @@ const ROUTE_TITLES: Record<string, string> = {
   overview: 'Overview',
   projects: 'Projects',
   tasks: 'Tasks',
+  reminders: 'Reminders',
   calendar: 'Calendar',
   timeline: 'Timeline',
   members: 'Members & Teams',
@@ -529,6 +533,12 @@ function WorkspaceShell({
                 {t('Tasks')}
               </span>
             </button>
+            {Object.values(reminderScopes).some(can) && (
+              <button type="button" className={'sitem ' + (nav.route === 'reminders' ? 'on' : '')} onClick={() => go('reminders')}>
+                <Bell size={16} />
+                <span className="trunc">Reminders</span>
+              </button>
+            )}
             <button type="button" className={`sitem ${nav.route === 'calendar' ? 'on' : ''}`} onClick={() => go('calendar')}>
               <Calendar size={16} />
               <span className="trunc" title={t('Calendar')}>
@@ -823,16 +833,17 @@ function WorkspaceShell({
               {nav.route === 'tasks' && (
                 <AllTasksPage data={data} onOpenTask={openTask} onOpenModal={setModal} filters={taskFilters} onFiltersChange={setTaskFilters} />
               )}
+              {nav.route === 'reminders' && <RemindersPage key={JSON.stringify(nav.params)} id={nav.params.id} create={nav.params.new === '1'} />}
               {nav.route === 'calendar' && (
                 <div className="page flush">
                   <div className="ph">
                     <div>
                       <h1>Workspace Calendar</h1>
-                      <p>All scheduled tasks across active projects</p>
+                      <p>Scheduled tasks and reminders</p>
                     </div>
                   </div>
                   <TaskFilters data={data} value={taskFilters} onChange={setTaskFilters} />
-                  <CalendarView tasks={visibleTasks} onOpenTask={openTask} />
+                  <CalendarView openReminder={id => go('reminders', { id })} tasks={visibleTasks} onOpenTask={openTask} />
                 </div>
               )}
               {nav.route === 'timeline' && (
@@ -1004,6 +1015,19 @@ function useSiteBranding() {
 function AppRouter() {
   const publicRoute = matchPublicRoute(window.location.pathname);
   const { loading, session, logout, publicWorkspace } = useAuth();
+  useEffect(() => {
+    if (!session || session.demoVisitor) return;
+    const pending = sessionStorage.getItem('mcp-return');
+    if (!pending) return;
+    sessionStorage.removeItem('mcp-return');
+    try {
+      const { query, at } = JSON.parse(pending);
+      if (typeof query === 'string' && query.startsWith('?') && Date.now() - at < 300000 && window.location.pathname !== '/connect/mcp')
+        window.location.replace('/connect/mcp' + query);
+    } catch {
+      /* A new connection can be started by the client. */
+    }
+  }, [session]);
   const [deferred, setDeferred] = useState('');
   const reminder = session?.signIn && !session.user.totpEnabled ? session.user.id + session.signIn.deadline : '';
   const enroll = !!reminder && (session?.signIn?.enrollmentRequired || deferred !== reminder);
@@ -1157,6 +1181,12 @@ function AppRouter() {
       Set up authenticator
     </button>
   ) : null;
+  if (session && window.location.pathname === '/connect/mcp')
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <McpConsent key={session.user.id} />
+      </Suspense>
+    );
   if (checkAccess && access.isError)
     return (
       <div className="page">

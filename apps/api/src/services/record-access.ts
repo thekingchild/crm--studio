@@ -73,6 +73,7 @@ export async function scopedSales(store: CrmStore, ws: string, entries: SalesEnt
 
 // Mixed-resource routes cannot safely return their workspace-wide projections to a pilot role.
 function supported(path: string, method: string) {
+  if (/^\/api\/v1\/(reminders|auth\/connections)(\/|$)/.test(path)) return true;
   if (path === '/mcp' || path === '/mcp/') return true;
   const route = path.slice('/api/v1/'.length);
   if (/^auth\/(me|profile|login|logout|status|change-password|sessions|2fa)(\/|$)/.test(route)) return true;
@@ -91,7 +92,10 @@ export function recordAccessMiddleware(auth: AuthService, pm: PmStore) {
     if (/^\/api\/v1\/(public|portal)\//.test(c.req.path)) return next();
     const token = extractSessionToken(getCookie(c, SESSION_COOKIE_NAME), c.req.header('authorization'), c.req.header('x-api-key'));
     if (!token) return next();
-    const identity = token.startsWith('crm_live_') ? await auth.resolveApiKeySession(token) : await auth.resolveStaffRequest(token);
+    const identity =
+      token.startsWith('crm_live_') || (c.req.path === '/mcp' && token.startsWith('crm_mcp_'))
+        ? await auth.resolveApiKeySession(token)
+        : await auth.resolveStaffRequest(token);
     c.set('requestIdentity', identity);
     if (!identity || !identity.roleId) return next();
     // Apply staff restrictions before any cached response, including for owners and CRM-only roles.

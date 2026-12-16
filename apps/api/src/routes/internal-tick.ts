@@ -2,13 +2,13 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 
 export function internalTickRoutes(
-  task: 'report' | 'brokerage',
+  task: 'report' | 'brokerage' | 'reminder',
   delivery: { tick(ws: string): Promise<number> },
   key: string,
   workspaceIds: () => Promise<string[]>,
 ) {
   const router = new Hono();
-  router.post(task === 'report' ? '/internal/reports/tick' : '/internal/brokerage/tick', async c => {
+  router.post(task === 'brokerage' ? '/internal/brokerage/tick' : '/internal/' + task + 's/tick', async c => {
     const ts = c.req.header('x-crm-worker-ts') ?? '';
     const sig = c.req.header('x-crm-worker-sig') ?? '';
     if (

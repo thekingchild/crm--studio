@@ -633,8 +633,12 @@ export function DeveloperSettingsSection() {
             </div>
             <div className="panel-b col" style={{ gap: 12 }}>
               <p className="muted" style={{ margin: 0 }}>
-                Connect Claude, Cursor, Antigravity, or any Model Context Protocol client directly to <code>{origin}/mcp</code> using a scoped API key. Every
-                tool call is RBAC-enforced and logged under <code>actor_type = mcp_agent</code>.
+                Add <code>{origin}/mcp</code> in ChatGPT, Codex, Claude or another remote MCP client. Select OAuth, sign in and review the callback address
+                before allowing access. Manage connected apps or create a scoped bearer key in{' '}
+                <a className="link" href="/profile/connections">
+                  My Profile → API keys &amp; MCP
+                </a>
+                . The configurations below are for clients using a key.
               </p>
               <div className="col" style={{ gap: 6 }}>
                 <div className="row" style={{ justifyContent: 'space-between' }}>

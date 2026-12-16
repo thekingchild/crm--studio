@@ -1,3 +1,4 @@
+import { Connections } from './Connections.js';
 import { TaskPush } from './TaskPush.js';
 import { translate } from '@crm-studio/shared';
 import { useLocale } from '../../components/Localization.js';
@@ -25,9 +26,9 @@ import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { AccentPicker } from '../../components/AccentPicker.js';
 
-export type ProfileSectionKey = 'identity' | 'preferences' | 'notifications' | 'security';
+export type ProfileSectionKey = 'identity' | 'preferences' | 'notifications' | 'security' | 'connections';
 
-const VALID_SECTIONS = new Set<ProfileSectionKey>(['identity', 'preferences', 'notifications', 'security']);
+const VALID_SECTIONS = new Set<ProfileSectionKey>(['identity', 'preferences', 'notifications', 'security', 'connections']);
 
 const AVATAR_PALETTE = ['#4b5bd6', '#2f6cd4', '#7348cc', '#1a7f7a', '#b93d68', '#25754b', '#c0612b', '#8f5e0e', '#34332f'];
 
@@ -358,10 +359,16 @@ export function UserProfilePage({
         <button type="button" className={`sitem ${sec === 'security' ? 'on' : ''}`} onClick={() => setSec('security')}>
           <Shield size={15} /> {t('Password, 2FA & Sessions')}
         </button>
+        {!session.demoVisitor && (
+          <button type="button" className={'sitem ' + (sec === 'connections' ? 'on' : '')} onClick={() => setSec('connections')}>
+            <KeyRound size={15} /> API keys &amp; MCP
+          </button>
+        )}
       </nav>
 
       <div className="set-body">
         <div className="set-in">
+          {sec === 'connections' && !session.demoVisitor && <Connections />}
           {sec === 'identity' && (
             <>
               <h1>{t('My Profile')}</h1>
@@ -735,6 +742,7 @@ export function UserProfilePage({
                     ['emailMentions', 'Mentions & Comments', 'Receive email notifications when teammates mention you on tasks or discussions.'],
                     ['emailTaskAssigned', 'Task Assignments & Due Dates', 'Get alerted when tasks are assigned to you or approach their deadline.'],
                     ['emailInvoicePaid', 'Payments & Billing Events', 'Notify when clients pay invoices or upload offline payment proofs.'],
+                    ['emailReminders', 'Scheduled reminders', 'Receive email when a reminder includes email alerts.'],
                     ['emailTickets', 'Support Tickets & Escalations', 'Alert on new client support tickets, replies, or SLA warnings.'],
                     ['dailyDigest', 'Daily Morning Digest', 'One concise morning summary of open tasks, overdue invoices, and follow-ups.'],
                     [

@@ -77,6 +77,7 @@ function formatLimitReset(iso: string): string {
 }
 
 const EVENT_LABELS: Record<NotificationEventType, string> = {
+  'reminder.due': 'Scheduled reminder',
   'invoice.sent': 'Invoice Issued',
   'invoice.upcoming': 'Invoice Due Soon Reminder',
   'invoice.overdue': 'Invoice Overdue Reminder',

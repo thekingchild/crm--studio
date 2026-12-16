@@ -76,7 +76,7 @@ export function createRateLimitMiddleware(authService: AuthService, opts: RateLi
     let bucketKey = `ip:${clientIp}`;
     let limit = defaultLimit;
 
-    if (rawKey.startsWith('crm_live_')) {
+    if (rawKey.startsWith('crm_live_') || (path === '/mcp' && rawKey.startsWith('crm_mcp_'))) {
       const resolved = await authService.resolveApiKeySession(rawKey);
       if (resolved) {
         bucketKey = `apikey:${resolved.apiKey.id}`;
@@ -118,6 +118,7 @@ export function createRateLimitMiddleware(authService: AuthService, opts: RateLi
 }
 
 const IDEMPOTENCY_EXCLUDED_PREFIXES = [
+  '/api/v1/reminders',
   '/api/v1/brokerage',
   '/api/v1/editor-drafts/',
   // Always recheck task visibility and workspace consent. Never persist suggestions.

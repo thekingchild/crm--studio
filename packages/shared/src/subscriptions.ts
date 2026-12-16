@@ -303,3 +303,48 @@ export function scheduleCycleMinor(schedule: RecurringInvoiceDto, rates: Readonl
     adjustmentMinor: schedule.adjustmentMinor,
   }).totalMinor;
 }
+
+// One row per subscription, excluding independent invoice schedules. A stopped
+// schedule retains its last run date internally, but it is not a forecast.
+export function subscriptionRows(schedules: RecurringInvoiceDto[]) {
+  return schedules
+    .filter(r => r.subscriptionPriceId)
+    .map(r => {
+      const pending = r.subscriptionState?.pending;
+      const applies = pending && pending.effectiveDate <= r.nextRunDate;
+      const status = r.subscriptionState?.canceledOn
+        ? 'Cancelled'
+        : r.status === 'completed'
+          ? 'Completed'
+          : r.status === 'paused'
+            ? 'Paused'
+            : r.recovery?.suspended
+              ? 'On hold'
+              : r.recovery
+                ? 'Past due'
+                : 'Active';
+      const due =
+        r.status === 'active' &&
+        !r.subscriptionState?.canceledOn &&
+        !r.recovery?.suspended &&
+        (!r.endDate || r.endDate >= r.nextRunDate) &&
+        (r.maxOccurrences === null || r.occurrencesGenerated < r.maxOccurrences) &&
+        !(applies && (pending.action === 'cancel' || pending.action === 'pause'));
+      const price = applies ? pending.price : undefined;
+      return {
+        id: r.id,
+        customer: r.customerName || r.customerId,
+        plan: r.title,
+        status,
+        change: pending ? pending.action + ' · ' + pending.effectiveDate : '',
+        nextBill: due ? r.nextRunDate : null,
+        amountMinor: due ? (price?.amountMinor ?? r.items[0]?.unitPriceMinor ?? 0) : null,
+        currency: r.currency,
+        frequency: price?.frequency ?? r.frequency,
+        intervalCount: price?.intervalCount ?? r.intervalCount,
+        type: r.occurrencesGenerated ? 'Renewal' : 'First bill',
+        endDate: r.endDate,
+      };
+    });
+}
+export type SubscriptionRow = ReturnType<typeof subscriptionRows>[number];

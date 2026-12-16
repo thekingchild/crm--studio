@@ -3,6 +3,23 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0] — 2026-12-16
+
+### Reminders and reports
+
+- Schedule one-time or recurring reminders, meetings, events and countdowns for yourself, a colleague, a team or the workspace. Combine advance alerts, including 90, 30, 15 and 7 days, with in-app and optional email delivery.
+- View upcoming reminders on the dashboard and Calendar. Filter and export occurrences, edit a series, duplicate it, void or restore it, or delete it.
+- Review upcoming subscription bills by date, customer, plan, status and currency. Sort the schedule and export filtered results.
+
+### Personal connections and branding
+
+- Connect an OAuth-capable MCP client at `/mcp` with browser approval, or issue an expiring personal key in **Profile → API keys & MCP**. Access follows current role and record restrictions. Manage reminders through MCP.
+- Installed app icons use the uploaded workspace logo with built-in fallback icons.
+
+### Upgrade
+
+- Deploy matching web, API and worker versions and apply migration `0064`. Preserve application secrets and check the public HTTPS origin and OAuth discovery routes. Replace keys without an active creator. Review custom reminder permissions and email settings.
+
 ## [1.10.1] — 2026-12-16
 
 ### Prospect demos

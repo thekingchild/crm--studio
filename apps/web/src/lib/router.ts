@@ -9,6 +9,7 @@ const STATIC_ROUTE_TO_PATH: Record<string, string> = {
   mytasks: '/my-tasks',
   projects: '/projects',
   tasks: '/tasks',
+  reminders: '/reminders',
   calendar: '/calendar',
   timeline: '/timeline',
   members: '/members',

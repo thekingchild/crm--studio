@@ -50,6 +50,10 @@ export function createPlatformRoutes(authService: AuthService, platformStore: Pl
   const requireAuth = createRequireAuth(authService);
   router.use('/api-keys', requireAuth);
   router.use('/api-keys/*', requireAuth);
+  router.use('/api-keys/*', async (c, next) => {
+    if (c.get('actorType') !== 'user') return c.json({ error: 'Staff session required.' }, 403);
+    await next();
+  });
   router.use('/webhooks/endpoints', requireAuth);
   router.use('/webhooks/endpoints/*', requireAuth);
   router.use('/webhooks/deliveries', requireAuth);

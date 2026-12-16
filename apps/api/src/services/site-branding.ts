@@ -1,3 +1,6 @@
+import { Hono } from 'hono';
+import sharp from 'sharp';
+import type { StorageService } from './storage-service.js';
 import { fileTypeFromBuffer } from 'file-type';
 import sanitize from 'sanitize-html';
 import type { BillingBrandingDto, PublicBranding } from '@crm-studio/shared';
@@ -63,4 +66,53 @@ export function previewHead(brand: PublicBranding, appUrl: string) {
 <meta name="twitter:title" content="${title}">
 <meta name="twitter:description" content="${description}">
 <meta name="twitter:image" content="${image}">`;
+}
+
+export function installBranding(read: () => Promise<PublicBranding>, storage: StorageService) {
+  const router = new Hono();
+  const cache = new Map<number, { logo: string; image: Promise<Buffer | null> }>();
+  router.get('/manifest.webmanifest', async c => {
+    const brand = await read();
+    const icons = [192, 512].map(size => ({
+      src: brand.logoUrl ? '/api/v1/public/site-branding/icon/' + size + '?v=' + encodeURIComponent(brand.logoUrl.split('/').pop()!) : '/icon-' + size + '.png',
+      sizes: size + 'x' + size,
+      type: 'image/png',
+    }));
+    return c.body(
+      JSON.stringify({
+        id: '/',
+        name: brand.browserTitle,
+        short_name: brand.browserTitle,
+        start_url: '/',
+        scope: '/',
+        display: 'standalone',
+        background_color: '#fbfaf8',
+        theme_color: '#1d1c1a',
+        icons,
+      }),
+      200,
+      { 'Content-Type': 'application/manifest+json' },
+    );
+  });
+  router.get('/icon/:size', async c => {
+    const size = Number(c.req.param('size'));
+    if (![180, 192, 512].includes(size)) return c.notFound();
+    const logo = (await read()).logoUrl;
+    const fallback = () => c.redirect('/icon-' + size + '.png');
+    if (!logo) return fallback();
+    // Only load the validated workspace upload, never a URL supplied by a browser.
+    const render = async () => {
+      const bytes = await storage.getObject(logo.slice('/api/v1/public/'.length));
+      if (!bytes || !(await brandImageType(bytes, false))) return null;
+      return sharp(bytes, { limitInputPixels: 16000000 }).rotate().resize(size, size, { fit: 'contain', background: '#ffffff' }).png().toBuffer();
+    };
+    if (cache.get(size)?.logo !== logo) cache.set(size, { logo, image: render().catch(() => null) });
+    const image = await cache.get(size)!.image;
+    if (!image) {
+      cache.delete(size);
+      return fallback();
+    }
+    return new Response(new Uint8Array(image), { headers: { 'Content-Type': 'image/png' } });
+  });
+  return router;
 }

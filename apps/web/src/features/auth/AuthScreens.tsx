@@ -683,6 +683,10 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
                   <span style={{ flex: 1, height: 1, background: 'var(--border)' }} />
                 </div>
                 <a
+                  onClick={() => {
+                    if (window.location.pathname === '/connect/mcp')
+                      sessionStorage.setItem('mcp-return', JSON.stringify({ query: window.location.search, at: Date.now() }));
+                  }}
                   href="/api/v1/auth/google/start?audience=staff&mode=login"
                   className="btn btn-secondary btn-lg btn-block"
                   style={{ justifyContent: 'center', gap: 10 }}

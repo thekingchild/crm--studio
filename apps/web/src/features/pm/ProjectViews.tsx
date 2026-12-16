@@ -1,3 +1,4 @@
+import { useCalendarReminders } from '../reminders/Schedule.js';
 import { BoardMove } from '../../components/BoardMove.js';
 import {
   Activity,
@@ -319,7 +320,15 @@ export function TableView({ tasks, data, onOpenTask }: { tasks: PmTaskDto[]; dat
   );
 }
 
-export function CalendarView({ tasks, onOpenTask }: { tasks: PmTaskDto[]; onOpenTask: (id: string) => void }) {
+export function CalendarView({
+  tasks,
+  onOpenTask,
+  openReminder,
+}: {
+  openReminder?: (id: string) => void;
+  tasks: PmTaskDto[];
+  onOpenTask: (id: string) => void;
+}) {
   const [cursor, setCursor] = useState(() => {
     const now = new Date();
     return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
@@ -334,6 +343,7 @@ export function CalendarView({ tasks, onOpenTask }: { tasks: PmTaskDto[]; onOpen
     cells.push(new Date(Date.UTC(year, month, 1 - startOffset + i)));
   }
 
+  const calendar = useCalendarReminders(cells[0]!, !!openReminder);
   const label = cursor.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
   const todayIso = new Date().toISOString().slice(0, 10);
 
@@ -387,6 +397,17 @@ export function CalendarView({ tasks, onOpenTask }: { tasks: PmTaskDto[]; onOpen
                   {date.getUTCDate()}
                 </div>
                 <div className="col" style={{ gap: 4 }}>
+                  {calendar.get(iso)?.map(r => (
+                    <button
+                      key={r.id}
+                      className="trunc"
+                      style={{ background: 'var(--accent-soft)', color: 'var(--accent)', borderRadius: 5, textAlign: 'left', padding: '3px 5px', fontSize: 12 }}
+                      title={r.title}
+                      onClick={() => openReminder?.(r.id)}
+                    >
+                      {r.title}
+                    </button>
+                  ))}
                   {dayTasks.slice(0, 3).map(t => (
                     <button
                       key={t.id}

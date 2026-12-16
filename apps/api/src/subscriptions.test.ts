@@ -82,6 +82,10 @@ async function verify(db?: DbClient) {
   const race = await Promise.all([request(activate, accepted), request(activate, accepted)]);
   expect(race.map(r => r.status).sort()).toEqual([201, 409]);
   const { scheduleId } = await race.find(r => r.status === 201)!.json();
+  expect((await request('reports/subscriptions', undefined, 'GET', plainTextKey)).status).toBe(403);
+  expect((await call('reports/subscriptions')).rows).toMatchObject([
+    { id: scheduleId, customer: 'Synthetic', nextBill: '2028-01-31', amountMinor: 12455, type: 'First bill' },
+  ]);
   const [activation] = await deliveries();
   expect(activation?.payloadJson).toMatchObject({
     event: 'subscription.activated',

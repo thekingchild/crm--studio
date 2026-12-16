@@ -86,6 +86,15 @@ async function exercise(db?: DbClient) {
     description: 'Read more',
     shareHtml: '<p>Read <strong>more</strong></p>',
   });
+  const manifest = await (await app.request(publicBranding + '/manifest.webmanifest')).json();
+  expect(manifest.name).toBe('Studio & "Team"');
+  expect(manifest.icons.map((i: { sizes: string }) => i.sizes)).toEqual(['192x192', '512x512']);
+  for (const size of [180, 192, 512]) {
+    const icon = await app.request(publicBranding + '/icon/' + size);
+    expect(icon.headers.get('content-type')).toBe('image/png');
+    const bytes = Buffer.from(await icon.arrayBuffer());
+    expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([size, size]);
+  }
   const head = await (await app.request(publicBranding + '/head')).text();
   expect(head).toContain('og:title" content="Studio &amp; &quot;Team&quot;"');
   expect(head).toContain('og:image" content="' + env.APP_URL + logoUrl);

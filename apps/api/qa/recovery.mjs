@@ -1,3 +1,5 @@
+import { DrizzleReminderStore } from '../dist/services/reminders.js';
+import { reminderSchema } from '@crm-studio/shared';
 import { DrizzleReportScheduleStore } from '../dist/services/report-schedule-store.js';
 import { EmailTransportRegistry } from '../dist/services/email-providers.js';
 import { processImapPipingJob } from '../../worker/dist/imap-poller.js';
@@ -145,6 +147,17 @@ try {
 
   assert.equal((await source.store.getWorkspaceById(workspaceId)).name, owner.workspaceName);
   const { db, backup, storage } = source;
+  const reminder = {
+    id: randomUUID(),
+    workspaceId,
+    authorId: session.user.id,
+    revision: 1,
+    createdAt: new Date(),
+    voided: false,
+    nextAlert: new Date('2038-01-02T12:00:00Z'),
+    data: reminderSchema.parse({ title: 'Recovery rehearsal', start: '2038-01-02T12:00', timezone: 'UTC', repeat: 'yearly' }),
+  };
+  await new DrizzleReminderStore(db).insert(reminder);
   const [legacySession] = await source.store.listUserSessions(session.user.id);
   assert.equal(legacySession.pushEndpointEnc, null);
   const pushEndpointEnc = encryptSecret('https://fcm.googleapis.com/fcm/send/synthetic', key);
@@ -967,7 +980,9 @@ try {
       const connection = { host: '127.0.0.1', port, password: redisPassword };
       http = serve({
         fetch: req =>
-          ['/api/v1/auth/internal/automations/tick', '/api/v1/auth/internal/reports/tick'].includes(new URL(req.url).pathname)
+          ['/api/v1/auth/internal/automations/tick', '/api/v1/auth/internal/reports/tick', '/api/v1/auth/internal/reminders/tick'].includes(
+            new URL(req.url).pathname,
+          )
             ? app.fetch(req)
             : new Response('{}'),
         hostname: '127.0.0.1',
@@ -1000,12 +1015,15 @@ try {
       await stopWorker();
       assert.equal(worker.exitCode, 0);
       assert.ok(await billingQueue.getJobScheduler('scheduled-reports'));
+      assert.ok(await billingQueue.getJobScheduler('reminder-delivery'));
+      const reminderJob = await billingQueue.add('reminders:tick', {});
       const job = await queue.add('workflows:tick', {});
       const reportJobs = await Promise.all([1, 2].map(() => billingQueue.add('reports:tick', {})));
       worker = launch();
       await queue.resume();
       await billingQueue.resume();
       await job.waitUntilFinished(events, 30000);
+      assert.deepEqual(await reminderJob.waitUntilFinished(billingEvents, 30000), { processed: 0 });
       await Promise.all(reportJobs.map(job => job.waitUntilFinished(billingEvents, 30000)));
       console.log('Workflow queue resumed after worker restart');
     } finally {
@@ -1017,6 +1035,8 @@ try {
     }
   }
   async function verify({ db, store, auth, secret, storage }, withQueue = false) {
+    const [restoredReminder] = await new DrizzleReminderStore(db).list(workspaceId);
+    assert.deepEqual(restoredReminder, reminder);
     const restoredLayouts = (await store.getUserById(session.user.id)).prefsJson.dashboardLayouts;
     assert.deepEqual(restoredLayouts, dashboardLayouts);
     assert.deepEqual(personalLayoutsSchema.parse(restoredLayouts), dashboardLayouts);

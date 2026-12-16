@@ -6,6 +6,7 @@ Designed for **single-deployment self-hosting** on **Docker, Coolify, and Easypa
 
 ## Highlights
 
+- **[Reminders and personal connections](docs/REMINDERS-AND-MCP.md)** covers recurring alerts, subscription reports, OAuth for remote MCP clients and personal API keys.
 - **[Prospect demos and appearance](docs/DEMO-AND-APPEARANCE.md)** offer isolated professional services and insurance broker examples, scheduled resets, workspace colors and personal overrides.
 - **[Insurance brokerage rehearsal](docs/INSURANCE-REHEARSAL.md)** covers placements, premium collections, client money and reconciliation with synthetic records. Live activation remains disabled.
 - **[Contact privacy requests](docs/OPERATIONS.md#contact-privacy-and-retention)** support reviewed exports and erasure, retention previews, holds and same-workspace restore protection.

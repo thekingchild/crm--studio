@@ -121,6 +121,7 @@ import {
   subscriptionChanges,
   roles,
   savedViews,
+  reminders,
   reportSchedules,
   slaContracts,
   slaPolicies,
@@ -270,6 +271,7 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'task_comments', table: taskComments, scope: 'workspace_id' },
   { name: 'task_dependencies', table: taskDependencies, scope: 'task_id' },
   { name: 'saved_views', table: savedViews, scope: 'workspace_id' },
+  { name: 'reminders', table: reminders, scope: 'workspace_id' },
   { name: 'report_schedules', table: reportSchedules, scope: 'workspace_id' },
   { name: 'files', table: files, scope: 'workspace_id' },
   { name: 'leads', table: leads, scope: 'workspace_id' },
@@ -425,7 +427,7 @@ const brokerageRevisionSchema = z.strictObject({
 function reviveDatesForDrizzleRow(row: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(row)) {
-    if (typeof v === 'string' && ISO_DATE_TIME_RE.test(v) && (k.endsWith('At') || k === 'expiresAt' || k === 'createdAt' || k === 'updatedAt')) {
+    if (typeof v === 'string' && ISO_DATE_TIME_RE.test(v) && (k.endsWith('At') || k === 'nextAlert')) {
       out[k] = new Date(v);
     } else {
       out[k] = v;

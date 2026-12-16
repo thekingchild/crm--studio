@@ -274,3 +274,47 @@ export type WebhookEndpointRecord = typeof webhookEndpoints.$inferSelect;
 export type WebhookDeliveryRecord = typeof webhookDeliveries.$inferSelect;
 export type MigrationJobRecord = typeof migrationJobs.$inferSelect;
 export type MigrationIdMapRecord = typeof migrationIdMaps.$inferSelect;
+
+// Keep dispatch state on the series so edits and claims can compare the same revision.
+export const reminders = pgTable(
+  'reminders',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    authorId: uuid('author_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    data: jsonb('data').$type<import('@crm-studio/shared').ReminderInput>().notNull(),
+    revision: integer('revision').notNull().default(1),
+    voided: boolean('voided').notNull().default(false),
+    nextAlert: timestamp('next_alert', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  t => [index('reminders_due_idx').on(t.workspaceId, t.nextAlert)],
+);
+
+// Live credentials are deliberately excluded from portable backups, like sessions.
+export const mcpGrants = pgTable(
+  'mcp_grants',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    clientId: text('client_id').notNull(),
+    name: text('name').notNull(),
+    redirect: text('redirect').notNull(),
+    challenge: text('challenge').notNull(),
+    scopes: text('scopes').array().notNull(),
+    exchangeHash: text('exchange_hash').unique().notNull(),
+    accessHash: text('access_hash').unique(),
+    accessUntil: timestamp('access_until', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  t => [index('mcp_grants_user_idx').on(t.workspaceId, t.userId)],
+);
