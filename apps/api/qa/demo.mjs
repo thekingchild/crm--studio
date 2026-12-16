@@ -9,6 +9,7 @@ import { createApp } from '../dist/app.js';
 import { loadEnv } from '../dist/config/env.js';
 
 const api = createApp({ env: loadEnv({ NODE_ENV: 'test' }), rateLimitDefaultPerMin: 1200 });
+api.get('/favicon.svg', serveStatic({ root: 'apps/web/dist' }));
 api.get('/assets/*', serveStatic({ root: 'apps/web/dist' }));
 api.get('*', serveStatic({ path: 'apps/web/dist/index.html' }));
 const server = serve({ fetch: api.fetch, hostname: '127.0.0.1', port: 0 });
@@ -96,20 +97,77 @@ try {
   const visitor = await open(390);
   await appearance(visitor, 'teal', 'dark');
   await visitor.getByText(/resets after 15 minutes/).waitFor();
+  await visitor.getByLabel('Demo account').selectOption('admin');
+  await visitor.getByText('For policies and reconciliation, choose Insurance broker.').waitFor();
   await button(visitor, 'Try the insurance broker demo').click();
   await button(visitor, 'Exit demo').waitFor();
   assert.ok(await visitor.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  const picker = visitor.getByLabel('Switch account');
+  const timer = visitor.getByRole('timer', { name: 'Time until demo reset' });
+  const banner = visitor.getByRole('complementary', { name: 'Demo mode' });
+  assert.equal(await picker.inputValue(), 'admin');
+  const started = await request(visitor, 'auth/me', undefined, 'GET');
+  const initial = await timer.innerText();
+  assert.match(initial, /^00:1[45]:[0-5][0-9]$/);
+  await visitor.waitForFunction(value => document.querySelector('[role=timer]').innerText !== value, initial);
+  const screenshot = async name => {
+    if (process.env.DEMO_QA_IMAGES) await visitor.screenshot({ path: process.env.DEMO_QA_IMAGES + '/' + name + '.png' });
+  };
+  await visitor.getByText('Key figures', { exact: true }).waitFor();
+  await screenshot('demo-mobile');
+  async function switchTo(account) {
+    const switched = visitor.waitForResponse(r => r.url().endsWith('/auth/demo/switch'));
+    await picker.selectOption(account);
+    const response = await switched;
+    assert.ok(response.ok(), account + ' switch ' + response.status());
+    const next = await response.json();
+    assert.equal(next.demoVisitor.resetsAt, started.demoVisitor.resetsAt);
+    assert.equal(next.workspace.id, started.workspace.id);
+    assert.equal(next.demoVisitor.account, account);
+    await visitor.waitForFunction(value => document.querySelector('.demo-picker select')?.value === value, account);
+    await visitor.waitForLoadState('networkidle');
+  }
   await visitor.setViewportSize({ width: 1280, height: 840 });
+  assert.equal(await button(visitor, 'Insurance Brokerage').count(), 0);
+  await visitor.goto('/members');
+  await button(visitor, 'New team').waitFor();
+  assert.equal(await button(visitor, 'Add member').count(), 0);
+  await visitor.waitForLoadState('networkidle');
+  await switchTo('operations');
+  await visitor.goto('/expenses');
+  await visitor.getByText('Local courier', { exact: true }).first().waitFor();
+  await switchTo('finance');
+  await visitor.goto('/expenses');
+  await visitor.waitForLoadState('networkidle');
+  await switchTo('staff');
+  await banner.waitFor();
+  await visitor.getByText('Key figures', { exact: true }).waitFor();
+  await visitor.waitForLoadState('networkidle');
+  await screenshot('demo-desktop');
   await button(visitor, 'Insurance Brokerage').click();
   await visitor.getByText('Coastline Logistics', { exact: false }).first().waitFor();
   await visitor.goto('/customers');
   await visitor.getByText('Palm Court Hotels', { exact: true }).first().waitFor();
   assert.equal(await visitor.getByText('Host account').count(), 0);
-  for (const path of ['leads', 'invoices', 'payments', 'accounting', 'settings/appearance']) {
+  for (const path of [
+    'brokerage?tab=reconciliation',
+    'leads',
+    'invoices',
+    'payments',
+    'expenses',
+    'procurement',
+    'estimates',
+    'accounting',
+    'reports',
+    'settings/appearance',
+  ]) {
     await visitor.goto('/' + path);
     await button(visitor, 'Exit demo').waitFor();
     await visitor.waitForLoadState('networkidle');
   }
+  await visitor.clock.setFixedTime(new Date(Date.parse(started.demoVisitor.resetsAt) - 30000));
+  await visitor.getByText('Changes clear in', { exact: true }).waitFor();
+  assert.equal(await timer.innerText(), '00:00:30');
   await owner.goto('/settings/workspace');
   await button(owner, 'Deactivate demo').click();
   await owner.getByText('Demo mode deactivated').waitFor();
@@ -120,7 +178,9 @@ try {
   await owner.getByRole('heading', { name: 'Workspace', exact: true }).waitFor();
   await appearance(owner, 'violet', 'light');
   assert.deepEqual(errors, []);
-  console.log('PASS: owner setup, demo interval, global and personal accents, device changes, portal, mobile entry, brokerage, deactivation.');
+  console.log(
+    'PASS: owner setup, demo interval, global and personal accents, device changes, portal, mobile entry, countdown, account switching, expenses, brokerage, deactivation.',
+  );
 } finally {
   if (errors.length) console.error(errors);
   await browser?.close();

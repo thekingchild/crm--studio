@@ -14,8 +14,8 @@ interface RolesApiResponse {
 }
 
 export function RolesSettingsSection() {
-  const { can, refresh } = useAuth();
-  const canManageRoles = can('roles:manage') || can('members:manage');
+  const { can, refresh, session } = useAuth();
+  const canManageRoles = !session?.demoVisitor && (can('roles:manage') || can('members:manage'));
   const { toast } = useToast();
   const qc = useQueryClient();
 

@@ -496,7 +496,7 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
       crmStore,
       deps.env,
       paymentGateways,
-      pdfService,
+      sample ? undefined : pdfService,
       storageService,
       runPaymentBatch,
       async (ws, id) => !!(await accountingStore.read(ws, 'configuration')).settings?.channelMap?.routes.offline[id],
@@ -898,7 +898,10 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
       taxReviews,
     ),
   );
-  app.route('/api/v1', createPaymentRoutes(authService, paymentService, pdfService, deps.env, notificationService, webhookDispatcher, crmStore));
+  app.route(
+    '/api/v1',
+    createPaymentRoutes(authService, paymentService, pdfService, deps.env, sample ? undefined : notificationService, webhookDispatcher, crmStore),
+  );
   app.route('/api/v1', createEngagementRoutes(authService, engagementStore, pdfService, deps.env, notificationService, webhookDispatcher, crmStore));
   app.route('/api/v1', createNotificationRoutes(authService, notificationService));
   app.route('/api/v1', createCampaignRoutes(authService, campaignService));

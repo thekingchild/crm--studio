@@ -65,6 +65,7 @@ import {
 } from '@crm-studio/shared';
 import { Avatar, DynamicIcon, projectColorHex, ToastProvider, useToast } from './components/ui.js';
 import { AuthProvider, useAuth } from './features/auth/AuthContext.js';
+import { DemoBanner } from './features/auth/DemoBanner.js';
 import { AuthScreens } from './features/auth/AuthScreens.js';
 import { CommandPalette, Modals, type ActiveModal } from './features/pm/Modals.js';
 import {
@@ -792,17 +793,7 @@ function WorkspaceShell({
           </button>
         </header>
 
-        {session.demoVisitor && (
-          <aside className="demo-banner" role="status">
-            <span>
-              <strong>Demo</strong> · Resets at {new Date(session.demoVisitor.resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. Use
-              fictional data only.
-            </span>
-            <button type="button" className="btn btn-sm btn-secondary" onClick={() => void logout()}>
-              Exit demo
-            </button>
-          </aside>
-        )}
+        {session.demoVisitor && <DemoBanner />}
         <div className="content" ref={contentRef}>
           {bootQuery.isLoading || !data ? (
             <div className="page">

@@ -11,16 +11,35 @@
 ## Host a prospect demonstration
 
 1. Use a dedicated hostname, an empty database, separate storage and a separate Redis instance. Set the correct HTTPS `APP_URL` and unique secrets. Keep the setup page behind operator-only access until the first owner has signed in. Leave live providers disconnected. Use one API process or sticky routing to the same process for each visitor.
-2. On **Initialize CRM Studio**, create the real owner and choose **Activate demo mode?**. The default keeps demo access off. Choose **Professional services** for client projects, tasks and service invoices or **Insurance broker** for motor policies, a sample premium receipt and policy work in progress. Both examples use NGN and dates relative to the visit. The host keeps its own currency.
+2. On **Initialize CRM Studio**, create the real owner and choose **Activate demo mode?**. The default keeps demo access off. Choose **Professional services** for a digital studio or **Insurance broker** for a firm with service fees, motor policies and a separate client money book. Both examples use NGN and dates relative to the visit. The host keeps its own currency.
 3. Start with a 60-minute visit. Use 15 minutes for a short walkthrough or 120 for a workshop. The owner can set any whole number of minutes from 5 to 1,440 under **Settings → Workspace → Demo mode**. Saving a new interval ends existing visits. The owner can permanently deactivate access here. Activation is available only during new setup. No upgrade or portable restore turns it on.
 4. Protect the owner with two-factor authentication. Open a private browser window and use **Try the demo** on the sign-in page. Share the installation URL with prospects. Never share an owner password. Everyone who reaches this page can start a demo while it is enabled. For an invitation-only evaluation, restrict access at the reverse proxy.
-5. Ask visitors to use fictional information. The banner shows the reset time in their local timezone. Try adding a customer, moving a task and reviewing the pipeline. For insurance, compare the three placements and inspect the premium receipt. The sample uses simulated bank evidence. Never issue real payment instructions from a demo.
+5. Ask visitors to use fictional information. The **Demo mode** banner counts down in hours, minutes and seconds. It highlights the last minute before edits are cleared. The sample uses simulated bank evidence. Never issue real payment instructions from a demo.
+
+### Try different accounts
+
+Choose **Demo account** above the staff sign-in form and press **Try the professional services demo** or **Try the insurance broker demo**. No email or password is required. Use **Switch account** in the banner to change roles. All four accounts share your private sample records and the same reset deadline.
+
+| Account       | Professional services | Insurance broker   | Suggested walkthrough                                                                                                                      |
+| ------------- | --------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Tomi Bello    | Account manager       | Insurance broker   | Follow up a lead, review service invoices and check overdue balances. As broker, open Insurance Brokerage for policies and reconciliation. |
+| Emeka Idowu   | Product designer      | Risk surveyor      | Open an assigned task, log time and submit a travel expense.                                                                               |
+| Maryam Yusuf  | Finance reviewer      | Finance reviewer   | Find the submitted expense, review it and check the financial reports.                                                                     |
+| Nneka Adeyemi | Demo administrator    | Demo administrator | Create a team, review expenses and record a simulated manual receipt against an outstanding invoice.                                       |
+
+Policy access follows the assigned broker. Choose **Insurance broker** to inspect the sample policies and reconciliation. The demo administrator cannot sign in to the host, change the reset interval, deactivate the demo, invite members or change access rights. The installation owner signs in separately using the staff form. Use a separate browser profile for a simultaneous owner session.
+
+### Sample records
+
+Both scenarios cover six full calendar months plus the current month. They include six customers and contacts, six leads, five opportunities, two teams, four projects, twelve tasks and ten time entries. Explore 17 service invoices, 14 manual payments, three estimates, two credit notes, 15 expenses and a purchase order. Compare paid, partially paid, overdue and upcoming invoices. Find the monthly software costs and the submitted courier expense.
+
+In the insurance broker account, follow the ₦1,000,000 fleet premium to the ₦950,000 insurer remittance and the ₦50,000 commission transfer. Inspect the linked renewal and the two signed bank statements. The ₦640,000 clinic premium remains in the client account. Premiums stay separate from ordinary service invoices.
 
 ### What resets
 
 The server creates a separate in-memory application for each visitor session. Tabs sharing one browser session see the same edits. Other browsers start with their own data. Staff continue using the real database. Visitors have limited staff permissions and an allowlist of local actions. Account security, uploads, message delivery, external integrations, payment processing, backup and PDF generation are outside the demo. Some actions in shared screens can show an unavailable message.
 
-At the deadline the server rejects requests to the expired copy. An open tab requests a newly seeded copy. A visitor returning after the 90-second refresh window can start again from sign-in. Logging out discards the copy. An API restart also clears visitor sessions. The owner, staff, stored settings and host records survive all demo resets. A portable archive carries the workspace color but excludes demo access. An in-place restore retains the destination’s demo setting. A raw database dump includes it, so check access before exposing a restored server.
+At the deadline the server rejects requests to the expired copy. An open tab requests a fresh copy with the same selected role. A visitor returning after the 90-second refresh window can start again from sign-in. **Exit demo** discards the copy. An API restart also clears visitor sessions. The owner, staff, stored settings and host records survive all demo resets. A portable archive carries the workspace color but excludes demo access. An in-place restore retains the destination’s demo setting. A raw database dump includes it, so check access before exposing a restored server.
 
 Each API process supports up to 24 concurrent copies. Admission is limited to six starts per minute per client address. Each copy accepts up to 250 edits of 16 KiB each. Configure the proxy to overwrite incoming client IP headers. Monitor memory and response times during campaigns. For a larger event, rehearse expected concurrency first.
 

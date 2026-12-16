@@ -28,6 +28,8 @@ import {
   APP_VERSION,
   setupWorkspaceSchema,
   updateDemoSchema,
+  enterDemoSchema,
+  switchDemoSchema,
   workspaceAccentSchema,
   APP_NAME,
   updateApiKeyScopesSchema,
@@ -404,8 +406,8 @@ export function buildOpenApiSpec(appUrl: string) {
         post: {
           tags: ['Auth'],
           security: [],
-          summary: 'Enter a disposable sample workspace',
-          requestBody: { required: true, content: { 'application/json': { schema: { type: 'object' } } } },
+          summary: 'Enter a disposable sample workspace with a sample account',
+          requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(enterDemoSchema) } } },
           responses: {
             '200': { description: 'Visitor session and reset time' },
             '403': { description: 'Demo unavailable' },
@@ -422,6 +424,20 @@ export function buildOpenApiSpec(appUrl: string) {
             '200': { description: 'Updated demo configuration' },
             '403': { description: 'Owner session required' },
             '409': { description: 'Configuration changed or disabled' },
+          },
+        },
+      },
+      '/api/v1/auth/demo/switch': {
+        post: {
+          tags: ['Auth'],
+          security: [{ sessionCookie: [] }],
+          summary: 'Switch demo accounts in the current sample workspace without restarting its timer',
+          requestBody: { required: true, content: { 'application/json': { schema: z.toJSONSchema(switchDemoSchema) } } },
+          responses: {
+            '200': { description: 'Selected sample account and original reset time' },
+            '401': { description: 'The demo has ended' },
+            '403': { description: 'An active demo and a valid account in this sample workspace are required' },
+            '409': { description: 'The sample data has reset' },
           },
         },
       },

@@ -43,7 +43,8 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   }
 
   if (
-    (/^\/api\/v1\/(portal\/)?auth\/(login|setup|demo|google\/(token|totp)|magic-link\/verify|client-register)$/.test(path) && init.method === 'POST') ||
+    (/^\/api\/v1\/(portal\/)?auth\/(login|setup|demo(?:\/switch)?|google\/(token|totp)|magic-link\/verify|client-register)$/.test(path) &&
+      init.method === 'POST') ||
     path === '/api/v1/portal/auth/logout'
   ) {
     if (!path.includes('/portal/')) purgeTaskCopies(true);

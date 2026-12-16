@@ -1,9 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
-import { newBrokerageDraft, type DemoSetup, type Permission } from '@crm-studio/shared';
+import {
+  demoAccounts,
+  type CommissionPreview,
+  type TransferPreview,
+  newBrokerageDraft,
+  type DemoAccount,
+  type PolicyRegister,
+  type Reconciliation,
+  type DemoSetup,
+  type Permission,
+} from '@crm-studio/shared';
 import type { AppDependencies } from '../app.js';
 import { loadEnv } from '../config/env.js';
 import { generateOpaqueToken, sha256Hex } from '../lib/crypto.js';
+import { demoCalendar, seedBusiness, type DemoCall, type DemoMember } from './demo-business.js';
 import { MemoryAccountingStore } from './accounting-store.js';
 import { MemoryAuthStore } from './auth-store.js';
 import { MemoryBrokerageStore } from './brokerage-store.js';
@@ -26,17 +37,17 @@ const permissions: Permission[] = [
   'reports:read',
   'accounting:read',
   'payments:read',
+  'expenses:read',
+  'expenses:write',
 ];
 
 const unavailable = async (): Promise<never> => {
   throw new Error('Disabled in demo');
 };
-type Call = <T = unknown>(path: string, body?: object) => Promise<T>;
-const date = (offset: number) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
-
 // Build an independent in-process application. Never pass the host dependencies,
 // provider configuration, database, queues, files, or secrets into the sample.
 export async function createScenario(build: (deps: AppDependencies) => Hono, scenario: DemoSetup['scenario']) {
+  const calendar = demoCalendar(new Date(Date.now()));
   const auth = new MemoryAuthStore();
   const payments = new MemoryPaymentRepository();
   const ledger = new MemoryAccountingStore(payments);
@@ -44,6 +55,8 @@ export async function createScenario(build: (deps: AppDependencies) => Hono, sce
   const app = build({
     env,
     authStore: auth,
+    // Internal scenario creation and browsing share this limiter. The host limiter still guards every visitor request.
+    rateLimitDefaultPerMin: 600,
     paymentRepo: payments,
     memoryAccounting: ledger,
     pdfRenderer: unavailable,
@@ -56,7 +69,7 @@ export async function createScenario(build: (deps: AppDependencies) => Hono, sce
     defaultCurrency: 'NGN',
     timezone: 'Africa/Lagos',
   });
-  async function member(key: string, name: string, title: string) {
+  async function member(key: string, name: string, title: string, permissions: Permission[]) {
     const { id: roleId } = await auth.createRole({ workspaceId, key, name: title, permissions, description: '', isSystem: true });
     const { id: userId } = await auth.createUser({
       workspaceId,
@@ -69,9 +82,9 @@ export async function createScenario(build: (deps: AppDependencies) => Hono, sce
     });
     const token = generateOpaqueToken(32);
     await auth.createSession({ userId, tokenHash: sha256Hex(token), expiresAt: new Date(Date.now() + 2 * 86400000) });
-    const call: Call = async <T>(path: string, body?: object) => {
+    const call: DemoCall = async <T>(path: string, body?: object, method?: 'PATCH') => {
       const result = await app.request('/api/v1/' + path, {
-        method: body ? 'POST' : 'GET',
+        method: method ?? (body ? 'POST' : 'GET'),
         headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
         body: JSON.stringify(body),
       });
@@ -80,96 +93,44 @@ export async function createScenario(build: (deps: AppDependencies) => Hono, sce
     };
     return { userId, roleId, call, token };
   }
-  const visitor = await member('member', 'Tomi Bello', insurance ? 'Insurance broker' : 'Account manager');
-  const { userId, roleId, call } = visitor;
-  const customers: string[] = [];
-  for (const [companyName, firstName, lastName, domain] of [
-    ['Coastline Logistics', 'Chidi', 'Okafor', 'coastline'],
-    ['Palm Court Hotels', 'Aisha', 'Musa', 'palmcourt'],
-    ['Koru Food Markets', 'Kemi', 'Ajayi', 'koru'],
-  ] as const) {
-    const { customer } = await call<{ customer: { id: string } }>('customers', {
-      companyName,
-      currency: 'NGN',
-      email: 'accounts@' + domain + '.example',
-      joinedDate: date(-70),
-    });
-    customers.push(customer.id);
-    await call('customers/' + customer.id + '/contacts', {
-      firstName,
-      lastName,
-      title: 'Operations lead',
-      isPrimary: true,
-      email: firstName.toLowerCase() + '@' + domain + '.example',
-    });
-  }
-  const { stages } = await call<{ stages: { id: string }[] }>('leads/pipeline');
-  for (const [index, company] of ['Lantern Health', 'Arbor Energy', 'Kite & Co'].entries()) {
-    await call('leads', {
-      stageId: stages[index]!.id,
-      assignedToId: userId,
-      name: ['Ife Udo', 'David Eze', 'Lola Cole'][index],
-      company,
-      valueMinor: [18500000, 64000000, 32000000][index],
-      nextFollowUpAt: date(index) + 'T12:00:00Z',
-      notes: insurance ? 'Discuss commercial vehicle cover and expiry dates.' : 'Prepare a proposal for the new branch launch.',
-    });
-  }
-  const projects = insurance
-    ? [
-        ['Fleet renewal', 'FLEET', 'Confirm vehicle list', 'Compare renewal quotes', 'Review cover dates'],
-        ['Hotel risk survey', 'RISK', 'Book site visit', 'Gather valuation schedule', 'Prepare risk summary'],
-      ]
-    : [
-        ['Customer booking portal', 'BOOK', 'Complete user interviews', 'Build the booking form', 'Review checkout on mobile'],
-        ['Koru brand refresh', 'KORU', 'Agree on creative brief', 'Design market signage', 'Deliver brand guidelines'],
-      ];
-  for (const [i, [name, key, ...tasks]] of projects.entries()) {
-    const customerId = customers[insurance ? i : i + 1];
-    const { project } = await call<{ project: { id: string } }>('projects', {
-      name,
-      key,
-      customerId,
-      leadId: userId,
-      color: i ? 'teal' : 'violet',
-      startDate: date(-12),
-      dueDate: date(9 + i * 7),
-    });
-    for (const [j, title] of tasks.entries()) {
-      await call('tasks', {
-        projectId: project.id,
-        title,
-        assigneeId: userId,
-        status: ['done', i ? 'review' : 'progress', 'todo'][j],
-        priority: j === 1 ? 'high' : 'medium',
-        dueDate: date([-4, i ? -1 : 0, 6][j]!),
-      });
-    }
-    if (!insurance)
-      await call('invoices', {
-        customerId,
-        currency: 'NGN',
-        issueDate: date(-20),
-        dueDate: date(i ? 8 : -3),
-        status: 'sent',
-        items: [{ name: i ? 'Identity design and signage' : 'Booking portal discovery', quantity: 1, unitPriceMinor: i ? 42500000 : 25000000 }],
-      });
-  }
+  const profiles = demoAccounts(scenario);
+  const profile = (account: DemoAccount, rights: Permission[]) =>
+    member(account === 'staff' ? 'member' : account, profiles[account].name, profiles[account].title, rights);
+  const visitor = await profile('staff', insurance ? [...permissions, 'accounting:reconcile'] : permissions);
+  const colleague = await profile('operations', ['projects:read', 'tasks:read', 'tasks:write', 'expenses:read', 'expenses:write', 'customers:read']);
+  const reviewer = await profile('finance', [
+    'customers:read',
+    'projects:read',
+    'invoices:read',
+    'estimates:read',
+    'credit_notes:read',
+    'payments:read',
+    'expenses:read',
+    'expenses:approve',
+    'reports:read',
+    'accounting:read',
+  ]);
+  const manager = await profile('admin', [...permissions, 'members:manage', 'expenses:approve', 'credit_notes:write', 'credit_notes:apply', 'payments:write']);
+  // Only the seeder uses an owner. Never include that session in the account switcher.
+  const owner = await member('owner', 'Sample setup', 'Owner', []);
+  const customers = await seedBusiness(insurance, visitor, owner.call, colleague, calendar, manager.call);
   if (insurance) {
-    const admin = await member('owner', 'Sample administrator', 'Owner');
     const store = new MemoryBrokerageStore(auth, ledger, payments);
-    await seedBrokerage(store, workspaceId, admin, { userId, roleId, call }, customers);
-    await auth.deleteAllUserSessions(admin.userId);
+    await seedBrokerage(store, workspaceId, owner, visitor, reviewer, customers, calendar.day);
   }
-  return { app, token: visitor.token };
+  await auth.deleteAllUserSessions(owner.userId);
+  const tokens: Record<DemoAccount, string> = { staff: visitor.token, operations: colleague.token, finance: reviewer.token, admin: manager.token };
+  return { app, workspaceId, tokens };
 }
 
 async function seedBrokerage(
   store: MemoryBrokerageStore,
   ws: string,
-  admin: { call: Call; userId: string; roleId: string },
-  visitor: { call: Call; userId: string; roleId: string },
+  admin: DemoMember,
+  visitor: DemoMember,
+  reviewer: DemoMember,
   customers: string[],
+  date: (offset: number) => string,
 ) {
   const command = (action: string, revision: number) => ({ action, revision, requestId: randomUUID() });
   const setup = (action: string, revision: number, data?: object) => admin.call('brokerage/setup', { ...command(action, revision), ...data });
@@ -205,8 +166,9 @@ async function seedBrokerage(
   await setup('save', 1, {
     draft,
     grants: [
-      { userId: visitor.userId, roleId: visitor.roleId, permissions: ['read', 'place', 'documents', 'verify', 'renew', 'request', 'notify'] },
-      { userId: admin.userId, roleId: admin.roleId, permissions: ['read', 'approve'] },
+      { userId: visitor.userId, roleId: visitor.roleId, permissions: ['read', 'place', 'documents', 'verify', 'renew', 'request', 'notify', 'reconcile'] },
+      { userId: admin.userId, roleId: admin.roleId, permissions: ['read', 'recognise', 'approve', 'settle', 'reconcile'] },
+      { userId: reviewer.userId, roleId: reviewer.roleId, permissions: ['read', 'approve', 'reviewRules'] },
     ],
   });
   const numbers = { commissionReceivable: '1310', commissionIncome: '4300', vatPayable: '2150', withholdingRecoverable: '1520' };
@@ -221,11 +183,36 @@ async function seedBrokerage(
     if (tx.head?.status !== 'setup' || tx.head.revision !== 6) throw new Error('Demo setup incomplete');
     tx.append = { ...tx.head, revision: 7, action: 'activate', status: 'active', requestId: randomUUID() };
   });
-  for (const [i, risk] of ['Twelve delivery vans', 'Two airport shuttles', 'Refrigerated truck'].entries()) {
-    const premiumMinor = [100000000, 38500000, 24000000][i]!;
+  const today = date(0);
+  const action = (name: string, revision: number) => ({ ...command(name, revision), setupRevision: 7 });
+  const commissions = 'brokerage/commissions';
+  const collections = 'brokerage/collections';
+  await admin.call(commissions, {
+    ...action('propose', 0),
+    rule: {
+      effectiveFrom: today,
+      expiresOn: date(365),
+      source: 'Sample fleet agreement',
+      rounding: 'half-up',
+      vat: 'none',
+      vatBps: 0,
+      withholdingBps: 0,
+      levyBps: 0,
+      levyBase: 'income',
+    },
+  });
+  await reviewer.call(commissions, { ...action('approve', 1), reason: 'Checked sample agreement' });
+  const register = await visitor.call<PolicyRegister>(path);
+  const recipientId = register.insurers[0]!.recipients[0]!.id;
+  const risks = [
+    ['Twelve delivery vans', 100000000, -12, 18],
+    ['Two airport shuttles', 38500000, 10, 374],
+    ['Refrigerated truck', 24000000, 15, 379],
+    ['Three clinic vehicles', 64000000, 1, 365],
+  ] as const;
+  for (const [i, [risk, premiumMinor, inception, expiry]] of risks.entries()) {
     const { id: policyId } = await visitor.call<{ id: string }>(path, {
-      ...command('place', 0),
-      setupRevision: 7,
+      ...action('place', 0),
       placement: {
         customerId: customers[i],
         insurerId: insurer.id,
@@ -233,27 +220,108 @@ async function seedBrokerage(
         commissionBps: 500,
         premiumMinor,
         risk,
-        inception: date(i ? 10 : -12),
-        expiry: date(i ? 374 : 352),
-        due: date(i ? 6 : -15),
+        inception: date(inception),
+        expiry: date(expiry),
+        due: date(inception - 3),
       },
     });
     if (i === 2) continue;
-    await visitor.call(path, { ...command('issue', 1), setupRevision: 7, policyId });
-    if (i === 0) {
-      const { id: collectionId } = await visitor.call<{ id: string }>('brokerage/collections', {
-        ...command('recordProof', 0),
-        setupRevision: 7,
-        placement: { policyId, policyRevision: 2 },
-        bank: {
-          reference: 'SAMPLE-TRF-01',
-          amountMinor: premiumMinor,
-          valueDate: date(-13),
-          proof: 'Simulated deposit',
-          timing: { receivedAt: date(-13) + 'T09:00:00Z', coverEffectiveOn: null, coverDueOn: null, holidays: [] },
-        },
+    await visitor.call(path, { ...action('issue', 1), policyId });
+    if (i === 1) continue;
+    const settled = i === 0;
+    if (settled)
+      await visitor.call(path, {
+        ...action('riskDelivery', 2),
+        policyId,
+        recipientId,
+        deliveredAt: date(-14) + 'T10:00:00Z',
+        evidence: 'Sample underwriting desk receipt',
       });
-      await visitor.call('brokerage/collections', { ...command('verify', 1), setupRevision: 7, collectionId, verification: 'Simulated statement line 1' });
+    const placement = { policyId, policyRevision: settled ? 3 : 2 };
+    const valueDate = settled ? date(-13) : today;
+    const { id: collectionId } = await visitor.call<{ id: string }>(collections, {
+      ...action('recordProof', 0),
+      placement,
+      bank: {
+        reference: settled ? 'FLEET-PREMIUM' : 'CLINIC-PREMIUM',
+        amountMinor: premiumMinor,
+        valueDate,
+        proof: 'Simulated deposit',
+        timing: { receivedAt: settled ? valueDate + 'T09:00:00Z' : new Date().toISOString(), coverEffectiveOn: null, coverDueOn: null, holidays: [] },
+      },
+    });
+    await visitor.call(collections, { ...action('verify', 1), collectionId, verification: 'Simulated statement credit' });
+    if (!settled) continue;
+    const input = { ...placement, setupRevision: 7, revision: 0, placement: 'Fleet premium receipt', entitlement: 'Sample fleet agreement' };
+    const quote = await admin.call<CommissionPreview>(commissions + '/preview', input);
+    await admin.call(commissions, { ...action('recognise', 0), ...input, token: quote.token });
+    await visitor.call(collections, { ...action('review', 2), collectionId, recipientId });
+    const notice = { collectionId, at: new Date().toISOString(), evidence: 'Simulated hand delivery' };
+    await visitor.call(collections, { ...action('dispatch', 3), ...notice, channel: 'hand' });
+    await visitor.call(collections, { ...action('delivered', 4), ...notice, at: new Date().toISOString() });
+    const transfers = 'brokerage/transfers';
+    const fee = quote.amounts.deductionMinor;
+    for (const [kind, amountMinor] of [
+      ['remittance', premiumMinor - fee],
+      ['transfer', fee],
+    ] as const) {
+      const allocation = { kind, setupRevision: 7, allocations: [{ policyId, amountMinor }] };
+      const { fingerprint } = await visitor.call<TransferPreview>(transfers + '/preview', allocation);
+      const { id: transferId } = await visitor.call<{ id: string }>(transfers, { ...action('request', 0), ...allocation, fingerprint });
+      await admin.call(transfers, { ...action('approve', 1), transferId, fingerprint, reason: 'Checked synthetic recipient and amount' });
+      await admin.call(transfers, {
+        ...action('confirm', 2),
+        transferId,
+        fingerprint,
+        bank: { amountMinor, valueDate: today, reference: kind === 'transfer' ? 'FLEET-OFFICE' : 'FLEET-INSURER', proof: 'Simulated Client Bank debit' },
+        ...(kind === 'transfer' ? { officeEvidence: 'Simulated Office Bank credit' } : {}),
+      });
     }
+    await visitor.call(path, { ...action('renew', 3), policyId });
   }
+  const book = (await store.book(ws))!;
+  const prior = await admin.call<{ accounts: { id: string; balanceMinor: number }[] }>('accounting/accounts?asOf=' + date(-1));
+  const opening = prior.accounts.find(a => a.id === book.officeAccountId)!.balanceMinor;
+  await signStatement(admin.call, 'brokerage', book.clientBankId, 0, [
+    [date(-13), 'FLEET-PREMIUM', 100000000],
+    [today, 'FLEET-INSURER', -95000000],
+    [today, 'FLEET-OFFICE', -5000000],
+    [today, 'CLINIC-PREMIUM', 64000000],
+  ]);
+  await signStatement(admin.call, 'accounting', book.officeAccountId, opening, [[today, 'FLEET-OFFICE', 5000000]]);
+}
+
+// The import form accepts printed NGN amounts. Fixtures and all calculations use kobo.
+async function signStatement(call: DemoCall, side: 'brokerage' | 'accounting', accountId: string, opening: number, rows: [string, string, number][]) {
+  const path = side + '/statements';
+  const amount = (minor: number) => String(BigInt(minor) / 100n) + '.' + String(Math.abs(minor % 100)).padStart(2, '0');
+  const csv = [
+    'date,reference,debit,credit,currency',
+    ...rows.map(([date, reference, n]) => [date, reference, n < 0 ? amount(-n) : '', n > 0 ? amount(n) : '', 'NGN'].join(',')),
+  ].join('\n');
+  const input = {
+    accountId,
+    currency: 'NGN',
+    from: rows[0]![0],
+    to: rows.at(-1)![0],
+    opening: amount(opening),
+    closing: amount(rows.reduce((sum, row) => sum + row[2], opening)),
+    csv,
+    delimiter: ',',
+    dateFormat: 'YYYY-MM-DD',
+    columns: { date: 'date', reference: 'reference', debit: 'debit', credit: 'credit', currency: 'currency' },
+  };
+  const { fingerprint } = await call<{ fingerprint: string }>(path + '/preview', input);
+  const { statement } = await call<{ statement: { id: string } }>(path, { ...input, fingerprint });
+  const detail = path + '/' + statement.id;
+  let review = await call<Reconciliation>(detail);
+  for (const line of review.lines) {
+    const movement = review.ledger.find(r => r.remainingMinor === line.amountMinor);
+    if (!movement) throw new Error('Missing sample bank movement');
+    review = await call<Reconciliation>(detail + '/review', {
+      version: review.statement.version,
+      action: { kind: 'match', lineId: line.id, ledgerId: movement.id, amountMinor: Math.abs(line.amountMinor) },
+    });
+  }
+  await call(detail + '/review', { version: review.statement.version, action: { kind: 'sign' } });
 }

@@ -530,6 +530,7 @@ export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPay
   const { can, session } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
+  const manageLogins = !session?.demoVisitor && can('members:manage');
   const [changing, setChanging] = useState(false);
   async function changeAccess(id: string, name: string, action: 'Remove' | 'Suspend' | 'Restore') {
     if (
@@ -595,9 +596,11 @@ export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPay
               <button type="button" className="btn btn-secondary" onClick={() => onOpenModal({ type: 'newTeam' })}>
                 <Plus size={14} /> New team
               </button>
-              <button type="button" className="btn btn-primary" onClick={() => onOpenModal({ type: 'inviteMember' })}>
-                <UserPlus size={14} /> Add member
-              </button>
+              {manageLogins && (
+                <button type="button" className="btn btn-primary" onClick={() => onOpenModal({ type: 'inviteMember' })}>
+                  <UserPlus size={14} /> Add member
+                </button>
+              )}
             </>
           )}
         </div>
@@ -644,7 +647,7 @@ export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPay
                     {m.title || '—'}
                   </td>
                   <td style={{ textAlign: 'left' }}>
-                    {can('members:manage') && m.id !== session?.user.id && m.role.key !== 'owner' && allRoles.length > 0 ? (
+                    {manageLogins && m.id !== session?.user.id && m.role.key !== 'owner' && allRoles.length > 0 ? (
                       <select
                         className="input"
                         style={{ width: 'auto', height: 28, fontSize: 12.5 }}
@@ -668,7 +671,7 @@ export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPay
                       <span className="dot" />
                       {m.status === 'deactivated' ? 'Suspended' : m.status}
                     </span>
-                    {can('members:manage') && m.id !== session?.user.id && m.role.key !== 'owner' && (
+                    {manageLogins && m.id !== session?.user.id && m.role.key !== 'owner' && (
                       <>
                         <button
                           className="btn btn-sm btn-secondary"

@@ -22,6 +22,7 @@ export function ReadDocumentButton({ loaded }: { loaded: (review: ReviewState) =
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const available = useQuery({
+    enabled: !session?.demoVisitor,
     queryKey: ['document-reader', session?.workspace.id, session?.user.id],
     queryFn: ({ signal }) => apiFetch<{ enabled: boolean }>(documentsPath, { signal }),
     gcTime: 0,

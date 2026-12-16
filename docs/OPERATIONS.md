@@ -4,6 +4,13 @@ This runbook covers production installation, upgrades, automated/manual backups,
 
 ---
 
+## Upgrading from v1.10.0 to v1.10.1
+
+1. Verify your backups and retain the original keys. Let demo visitors know that restarting the API ends their temporary sessions.
+2. Deploy the web, API and worker from the same v1.10.1 tag. This patch adds no database migrations or configuration keys. Existing installations keep their demo setting and reset interval.
+3. Check `/health/ready` and confirm `/api/v1/meta` reports `1.10.1`. On a demo installation, use a private browser window to [switch sample accounts](DEMO-AND-APPEARANCE.md#try-different-accounts) and verify the countdown continues. On a private installation, verify the sign-in page still has no demo option.
+4. If needed, roll back all three services together to v1.10.0. No schema downgrade is needed for this patch.
+
 ## Upgrading from v1.9.0 to v1.10.0
 
 1. Pause writes and workers. Verify a database dump, uploaded files, portable archive and the original encryption and audit keys. Rehearse recovery on an isolated host.

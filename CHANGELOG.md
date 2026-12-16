@@ -3,6 +3,19 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.1] — 2026-12-16
+
+### Prospect demos
+
+- Explore six full months of financial history plus the current month in both demos. Each includes 17 service invoices, 14 payments, 15 expenses, estimates, credit notes, sales opportunities, projects and time entries.
+- Choose **Insurance broker** to follow a premium from collection through commission and insurer remittance. Review a policy renewal and two reconciled bank statements.
+- Choose one of four sample accounts at sign-in without a password. Switch roles to submit and approve an expense in the same private workspace. The demo administrator cannot change the owner's settings.
+- A persistent **Demo mode** banner counts down to the reset and highlights the final minute. Switching roles preserves the reset deadline.
+
+### Upgrade
+
+- Upgrade the web, API and worker together. No new database migration is required from v1.10.0. Upgrading preserves the existing demo setting. Restarting the API clears temporary demo visits. Live insurance brokerage activation remains on hold.
+
 ## [1.10.0] — 2026-12-16
 
 ### Appearance and demos

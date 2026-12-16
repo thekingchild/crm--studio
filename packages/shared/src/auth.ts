@@ -13,6 +13,18 @@ export const demoSetupSchema = z.strictObject({
   resetMinutes: z.int().min(5).max(1440),
 });
 export type DemoSetup = z.infer<typeof demoSetupSchema>;
+export const demoAccountSchema = z.enum(['staff', 'operations', 'finance', 'admin']);
+export type DemoAccount = z.infer<typeof demoAccountSchema>;
+export const enterDemoSchema = z.strictObject({ account: demoAccountSchema.optional() });
+export const switchDemoSchema = z.strictObject({ account: demoAccountSchema, workspaceId: z.uuid() });
+export function demoAccounts(scenario: DemoSetup['scenario']) {
+  return {
+    staff: { name: 'Tomi Bello', title: scenario === 'insurance' ? 'Insurance broker' : 'Account manager' },
+    operations: { name: 'Emeka Idowu', title: scenario === 'insurance' ? 'Risk surveyor' : 'Product designer' },
+    finance: { name: 'Maryam Yusuf', title: 'Finance reviewer' },
+    admin: { name: 'Nneka Adeyemi', title: 'Demo administrator' },
+  } satisfies Record<DemoAccount, { name: string; title: string }>;
+}
 export const demoSettingsSchema = demoSetupSchema.extend({ revision: z.uuid() });
 export const updateDemoSchema = demoSettingsSchema.pick({ revision: true, resetMinutes: true }).extend({ enabled: z.boolean() });
 export type DemoSettings = z.infer<typeof demoSettingsSchema>;
@@ -530,7 +542,7 @@ export interface AuthWorkspaceSummary {
 }
 
 export interface AuthSessionPayload {
-  demoVisitor?: { scenario: DemoSetup['scenario']; resetsAt: string };
+  demoVisitor?: { scenario: DemoSetup['scenario']; resetsAt: string; account: DemoAccount };
   signIn?: import('./sign-in.js').StaffSignIn;
   user: AuthUserSummary;
   workspace: AuthWorkspaceSummary;

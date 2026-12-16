@@ -1,3 +1,4 @@
+import { DemoAccountPicker } from './DemoBanner.js';
 import { ResetInterval, scenarios } from './DemoSettings.js';
 import { AlertCircle, ArrowLeft, CheckCircle2, DatabaseBackup, Eye, EyeOff, KeyRound, MailCheck, Moon, ShieldCheck, Sun, Upload } from 'lucide-react';
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
@@ -6,6 +7,7 @@ import {
   CURRENCY_META,
   evaluatePasswordStrength,
   type AuthSessionPayload,
+  type DemoAccount,
   type BackupRestoreResultDto,
   type BackupValidationResultDto,
   type PublicAuthConfigDto,
@@ -62,6 +64,7 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
   const [defaultCurrency, setDefaultCurrency] = useState('NGN');
   const [adminName, setAdminName] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
+  const [demoAccount, setDemoAccount] = useState<DemoAccount>('staff');
   const [scenario, setScenario] = useState<keyof typeof scenarios | ''>('');
   const [resetMinutes, setResetMinutes] = useState('60');
   const [setupPassword, setSetupPassword] = useState('');
@@ -143,7 +146,7 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
     clearErrors();
     setBusy(true);
     try {
-      const session = await apiFetch<AuthSessionPayload>('/api/v1/auth/demo', { method: 'POST', body: '{}' });
+      const session = await apiFetch<AuthSessionPayload>('/api/v1/auth/demo', { method: 'POST', body: JSON.stringify({ account: demoAccount }) });
       window.history.replaceState({}, '', '/');
       setSession(session);
     } catch (e) {
@@ -551,10 +554,15 @@ export function AuthScreens({ theme, onToggleTheme }: AuthScreensProps) {
 
             {publicWorkspace?.demo && !googleTotp && !totpRequired && (
               <>
+                <DemoAccountPicker scenario={publicWorkspace.demo.scenario} account={demoAccount} disabled={busy} onSelect={setDemoAccount} />
+                {publicWorkspace.demo.scenario === 'insurance' && <p className="hint">For policies and reconciliation, choose Insurance broker.</p>}
                 <button type="button" className="btn btn-primary btn-lg btn-block" disabled={busy} onClick={() => void enterDemo()}>
                   Try the {scenarios[publicWorkspace.demo.scenario].toLowerCase()} demo
                 </button>
-                <p className="hint">Your sample workspace resets after {publicWorkspace.demo.resetMinutes} minutes. Use fictional information only.</p>
+                <p className="hint">
+                  No password needed. You can switch accounts during the demo. Use fictional data only. The demo resets after{' '}
+                  {publicWorkspace.demo.resetMinutes} minutes.
+                </p>
                 <div className="or">Staff sign-in</div>
               </>
             )}

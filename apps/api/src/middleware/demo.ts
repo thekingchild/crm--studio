@@ -3,7 +3,7 @@ import { extractTrustedClientIp } from './security.js';
 import { getCookie, deleteCookie, setCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
 import type { Hono } from 'hono';
-import type { AuthSessionPayload, DemoSettings } from '@crm-studio/shared';
+import { enterDemoSchema, switchDemoSchema, type DemoAccount, type AuthSessionPayload, type DemoSettings } from '@crm-studio/shared';
 import type { AppDependencies } from '../app.js';
 import type { AuthService } from '../services/auth-service.js';
 import { createScenario } from '../services/demo-scenario.js';
@@ -17,23 +17,29 @@ const reads = [
   /^(sales\/[a-z-]+|leads\/pipeline|customer-groups|custom-fields|customers(\/[a-f0-9-]+)?)$/,
   /^(tasks\/[a-f0-9-]+\/comments|projects\/[a-f0-9-]+\/financials|time-entries)$/,
   /^billing\/(catalog|currencies|branding|numbering|taxes|plans|recurring|tax-rules|reminders|unbilled)$/,
-  /^(invoices|estimates|credit-notes|payments)(\/[a-f0-9-]+)?$/,
+  /^(invoices|estimates|credit-notes|payments|expenses)(\/[a-f0-9-]+)?$/,
+  /^(expenses\/approvals|expense-categories|procurement|roles|logs\/activity)$/,
   /^payments\/(activity|gateways|offline-methods)$/,
   /^accounting\/(accounts|financial-years|assets|ledger|journals|period-lock|payment-mapping|postings\/pending|reports\/[a-z_]+)$/,
-  /^(brokerage\/(policies|reports|delivery|setup)|reports\/[a-z_-]+)$/,
+  /^(brokerage\/(policies|reports|delivery|setup|reconciliation)|reports\/[a-z_-]+(\/ledger)?)$/,
+  /^(accounting|brokerage)\/statements(\/[a-f0-9-]+)?$/,
+  /^accounting\/(payment-banks|journals\/[a-f0-9-]+|payment-postings\/[a-f0-9-]+|statements\/presets|settlements(\/totals)?)$/,
 ];
 const creates = [
   /^(customers(\/[a-f0-9-]+\/contacts)?|projects|tasks(\/[a-f0-9-]+\/(comments|subtasks))?)$/,
-  /^(leads|time-entries|invoices|estimates|brokerage\/(policies|collections)|sales\/(opportunities|activities))$/,
+  /^(leads|time-entries|invoices|estimates|brokerage\/(policies|collections)|sales\/(deals|activities))$/,
+  /^(teams|expenses|expense-categories|expenses\/[a-f0-9-]+\/status|procurement\/(suppliers|orders))$/,
+  /^(payments\/manual|credit-notes(\/[a-f0-9-]+\/apply)?|accounting\/cash-forecast)$/,
 ];
 function permitted(method: string, path: string) {
   if (method === 'GET') return reads.some(pattern => pattern.test(path));
   if (method === 'POST') return creates.some(pattern => pattern.test(path));
-  if (method === 'PATCH') return /^(auth\/profile|(tasks|subtasks|projects|customers|leads|invoices|estimates)\/[a-f0-9-]+)$/.test(path);
+  if (method === 'PATCH') return /^(auth\/profile|(tasks|subtasks|projects|customers|leads|invoices|estimates|expenses|sales\/deals)\/[a-f0-9-]+)$/.test(path);
   return method === 'PUT' && path === 'dashboard/layouts';
 }
 
 type Copy = {
+  account: DemoAccount;
   revision: string;
   expires: number;
   ready: ReturnType<typeof createScenario>;
@@ -48,10 +54,11 @@ export function demoMiddleware(auth: AuthService, secure: boolean, build: (deps:
     clearTimeout(copies.get(key)?.timer);
     copies.delete(key);
   }
-  function start(key: string, demo: DemoSettings) {
+  function start(key: string, demo: DemoSettings, account: DemoAccount) {
     drop(key);
     const duration = demo.resetMinutes * 60000;
     const copy: Copy = {
+      account,
       revision: demo.revision,
       expires: Date.now() + duration,
       writes: 0,
@@ -67,8 +74,10 @@ export function demoMiddleware(auth: AuthService, secure: boolean, build: (deps:
     const method = c.req.method;
     const path = c.req.path.slice('/api/v1/'.length);
     const enter = method === 'POST' && path === 'auth/demo';
+    const switching = method === 'POST' && path === 'auth/demo/switch';
     const cookie = getCookie(c, SESSION_COOKIE_NAME);
     const visitor = !!cookie && /^demo_[A-Za-z0-9_-]{43}$/.test(cookie);
+    if (switching && !visitor) return c.json({ error: 'Start a demo first.' }, 403);
     if (!visitor && !enter) {
       await next();
       if (method === 'PUT' && path === 'auth/demo' && c.res.ok) for (const key of copies.keys()) drop(key);
@@ -106,7 +115,13 @@ export function demoMiddleware(auth: AuthService, secure: boolean, build: (deps:
     const me = method === 'GET' && path === 'auth/me';
     if (copy && Date.now() >= copy.expires && !me && !enter)
       return c.json({ error: 'The sample data has reset. Refresh to continue.', code: 'SESSION_INVALID' }, 409);
-    if (!enter && !permitted(method, path)) return blocked();
+    if (!enter && !switching && !permitted(method, path)) return blocked();
+    let account = copy?.account ?? 'staff';
+    if (enter) {
+      const input = enterDemoSchema.safeParse(await c.req.json().catch(() => null));
+      if (!input.success) return c.json({ error: 'Choose a demo account.' }, 400);
+      account = input.data.account ?? account;
+    }
     if (!copy || Date.now() >= copy.expires) {
       if (!copy) {
         try {
@@ -116,7 +131,7 @@ export function demoMiddleware(auth: AuthService, secure: boolean, build: (deps:
         }
       }
       if (!copy && copies.size >= 24) return c.json({ error: 'All demo sessions are in use. Please try again later.' }, 429);
-      copy = start(key, demo);
+      copy = start(key, demo, account);
     }
     let instance;
     try {
@@ -130,16 +145,24 @@ export function demoMiddleware(auth: AuthService, secure: boolean, build: (deps:
     if (write && ++copy.writes > 250) return c.json({ error: 'Demo edit limit reached. Start a new session to continue.' }, 429);
     const body = write ? await c.req.text() : undefined;
     if (body && Buffer.byteLength(body) > 16384) return c.json({ error: 'Demo edits are limited to 16 KB.' }, 413);
-    const route = enter ? 'auth/me' : path + new URL(c.req.url).search;
+    if (switching) {
+      const input = switchDemoSchema.safeParse(await c.req.json().catch(() => null));
+      if (!input.success || input.data.workspaceId !== instance.workspaceId) return blocked();
+      account = input.data.account;
+    }
+    const selectAccount = enter || switching;
+    const route = selectAccount ? 'auth/me' : path + new URL(c.req.url).search;
     const result = await instance.app.request('/api/v1/' + route, {
-      method: enter ? 'GET' : method,
-      body,
-      headers: { authorization: 'Bearer ' + instance.token, 'content-type': 'application/json' },
+      method: selectAccount ? 'GET' : method,
+      body: selectAccount ? undefined : body,
+      headers: { authorization: 'Bearer ' + instance.tokens[account], 'content-type': 'application/json' },
     });
-    if (!result.ok || !(me || enter || path === 'auth/profile')) return result;
+    if (!result.ok || !(me || selectAccount || path === 'auth/profile')) return result;
     const session = (await result.json()) as AuthSessionPayload;
+    if (copies.get(key) !== copy) return expired();
+    if (selectAccount) copy.account = account;
     session.workspace.accent = workspace.accent;
-    session.demoVisitor = { scenario: demo.scenario, resetsAt: new Date(copy.expires).toISOString() };
+    session.demoVisitor = { scenario: demo.scenario, resetsAt: new Date(copy.expires).toISOString(), account };
     if (enter) setCookie(c, SESSION_COOKIE_NAME, key, { httpOnly: true, sameSite: 'Lax', secure, path: '/' });
     return c.json(session);
   });

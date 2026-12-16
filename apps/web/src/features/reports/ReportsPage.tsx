@@ -78,7 +78,7 @@ export function ReportsPage({ params = {} }: { params?: Record<string, string> }
   const options = useQuery({
     queryKey: ['collections-assistant', session?.workspace.id, session?.user.id],
     queryFn: ({ signal }) => apiFetch<CollectionsOptions>(collectionsAssistantPath, { signal }),
-    enabled: canCollect,
+    enabled: canCollect && !session?.demoVisitor,
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: 'always',

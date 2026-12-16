@@ -1,3 +1,4 @@
+import { useAuth } from '../auth/AuthContext.js';
 import { useTaskTitleRecovery } from './TaskTitleRecovery.js';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Building2, FileSignature, FileSpreadsheet, FileText, FolderKanban, LifeBuoy, Plus, Receipt, Search, TrendingUp, Users, X } from 'lucide-react';
@@ -565,6 +566,7 @@ export function CommandPalette({
   onOpenModal: (modal: ActiveModal) => void;
 }) {
   const [q, setQ] = useState('');
+  const { session, can } = useAuth();
   const [debouncedQ, setDebouncedQ] = useState('');
 
   useEffect(() => {
@@ -619,36 +621,42 @@ export function CommandPalette({
           {!query && (
             <>
               <div className="sgroup-h">Quick actions</div>
-              <button
-                type="button"
-                className="sitem"
-                onClick={() => {
-                  onClose();
-                  onOpenModal({ type: 'newTask' });
-                }}
-              >
-                <Plus size={15} /> Create new task
-              </button>
-              <button
-                type="button"
-                className="sitem"
-                onClick={() => {
-                  onClose();
-                  onOpenModal({ type: 'newProject' });
-                }}
-              >
-                <FolderKanban size={15} /> Create new project
-              </button>
-              <button
-                type="button"
-                className="sitem"
-                onClick={() => {
-                  onClose();
-                  onOpenModal({ type: 'inviteMember' });
-                }}
-              >
-                <Users size={15} /> Invite team member
-              </button>
+              {can('tasks:write') && (
+                <button
+                  type="button"
+                  className="sitem"
+                  onClick={() => {
+                    onClose();
+                    onOpenModal({ type: 'newTask' });
+                  }}
+                >
+                  <Plus size={15} /> Create new task
+                </button>
+              )}
+              {can('projects:write') && (
+                <button
+                  type="button"
+                  className="sitem"
+                  onClick={() => {
+                    onClose();
+                    onOpenModal({ type: 'newProject' });
+                  }}
+                >
+                  <FolderKanban size={15} /> Create new project
+                </button>
+              )}
+              {!session?.demoVisitor && can('members:manage') && (
+                <button
+                  type="button"
+                  className="sitem"
+                  onClick={() => {
+                    onClose();
+                    onOpenModal({ type: 'inviteMember' });
+                  }}
+                >
+                  <Users size={15} /> Invite team member
+                </button>
+              )}
             </>
           )}
 

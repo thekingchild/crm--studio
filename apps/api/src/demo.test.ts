@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createDb, runMigrations, type DbClient } from '@crm-studio/db';
-import { normalizeClientPortalPreferences, normalizeUserPreferences, type DemoSetup } from '@crm-studio/shared';
+import { localDay, normalizeClientPortalPreferences, normalizeUserPreferences, type DemoSetup } from '@crm-studio/shared';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 
@@ -76,15 +76,54 @@ async function exercise(scenario: DemoSetup['scenario'], db?: DbClient) {
     const first = await entry.json();
     expect(first.workspace.id).not.toBe(workspace.id);
     expect(first).toMatchObject({ workspace: { accent: 'violet' }, demoVisitor: { scenario }, user: { role: { key: 'member' } } });
-    expect((await read('workspace/bootstrap', visitor)).tasks).toHaveLength(6);
-    expect((await read('leads/pipeline', visitor)).leads).toHaveLength(3);
+    const bootstrap = await read('workspace/bootstrap', visitor);
+    expect(bootstrap.tasks).toHaveLength(12);
+    expect(bootstrap.teams).toHaveLength(2);
+    expect(bootstrap.projects).toHaveLength(4);
+    expect(bootstrap.members).toHaveLength(4);
+    expect((await read('time-entries', visitor)).entries).toHaveLength(10);
+    expect((await read('leads/pipeline', visitor)).leads).toHaveLength(6);
+    expect((await read('sales/overview', visitor)).deals).toHaveLength(5);
+    const { invoices } = await read('invoices', visitor);
+    expect(invoices).toHaveLength(17);
+    expect(new Set(invoices.map((i: { issueDate: string }) => i.issueDate.slice(0, 7))).size).toBe(7);
+    expect(invoices.map((i: { status: string }) => i.status)).toEqual(expect.arrayContaining(['paid', 'partially_paid', 'overdue', 'sent']));
+    expect(invoices.find((i: { status: string }) => i.status === 'partially_paid')).toMatchObject({
+      amountPaidMinor: 20000000,
+      creditsAppliedMinor: 1500000,
+      balanceDueMinor: 21000000,
+    });
+    expect((await read('payments', visitor)).payments).toHaveLength(14);
+    expect((await read('credit-notes', visitor)).summary.NGN).toMatchObject({ available: 1000000, applied: 1500000 });
+    expect((await read('estimates', visitor)).estimates).toHaveLength(3);
+    const { expenses } = await read('expenses', visitor);
+    expect(expenses).toHaveLength(15);
+    expect(expenses.filter((e: { recurringFrequency: string }) => e.recurringFrequency === 'monthly')).toHaveLength(6);
+    expect(expenses.filter((e: { status: string }) => e.status === 'approved')).toHaveLength(14);
+    expect((await read('procurement', visitor)).orders).toHaveLength(1);
+    expect((await read('accounting/journals', visitor)).total).toBeGreaterThan(40);
+    expect((await read('accounting/postings/pending', visitor)).postings).toEqual([]);
+    const today = localDay(new Date(), 'Africa/Lagos');
+    const from = localDay(new Date(Date.now() - 220 * 86400000), 'Africa/Lagos');
+    const range = '?from=' + from + '&to=' + today;
+    const dashboard = (await read('dashboard/summary' + range + '&range=custom&section=finance', visitor)).summary.finance;
+    const totals = (await read('reports/income-expenses' + range, visitor)).report.totals;
+    expect(dashboard.expensesMinor).toBeGreaterThan(0);
+    expect(dashboard.netProfitMinor).toBe(totals.netProfitMinor);
+    expect(dashboard.outstandingArMinor).toBe(74000000);
     if (scenario === 'insurance') {
       const register = await read('brokerage/policies', visitor);
-      expect(register.policies).toHaveLength(3);
-      expect(register.collections).toHaveLength(1);
-      expect(register.policies.flatMap((p: { notes: unknown[] }) => p.notes)).toHaveLength(2);
+      expect(register.policies).toHaveLength(5);
+      expect(register.policies.some((p: { renewedFrom?: string }) => p.renewedFrom)).toBe(true);
+      expect(register.collections).toHaveLength(2);
+      expect(register.policies.flatMap((p: { notes: unknown[] }) => p.notes)).toHaveLength(3);
+      const report = await read('brokerage/reports?from=' + from + '&through=' + today, visitor);
+      expect(report.finance.activity).toMatchObject({ earnedMinor: 5000000, transferredMinor: 5000000, remittedMinor: 95000000 });
+      const reconciliation = await read('brokerage/reconciliation?through=' + today, visitor);
+      expect(reconciliation).toMatchObject({ heldMinor: 64000000, insurerMinor: 64000000, differenceMinor: 0, exceptions: [] });
+      expect(reconciliation.signed).toHaveLength(2);
+      expect(reconciliation.links).toHaveLength(1);
     } else {
-      expect((await read('invoices', visitor)).invoices).toHaveLength(2);
       expect((await call('brokerage/policies', visitor)).status).toBe(403);
     }
     expect((await read('auth/me', owner)).workspace.brokerage.status).toBe('off');
@@ -117,19 +156,60 @@ async function exercise(scenario: DemoSetup['scenario'], db?: DbClient) {
     expect(await names(visitor)).toContain('Visitor edit');
     expect(await names(visitor)).not.toContain('Host record');
     expect(await names(owner)).not.toContain('Visitor edit');
-    const second = cookieOf(await call('auth/demo', '', {}));
+    const switchPath = 'auth/demo/switch';
+    const switchInput = { account: 'admin', workspaceId: first.workspace.id };
+    expect((await call(switchPath, owner, switchInput)).status).toBe(403);
+    expect((await call(switchPath, visitor, switchInput, 'POST', { origin: 'https://other.example' })).status).toBe(403);
+    expect((await call(switchPath, visitor, { ...switchInput, workspaceId: workspace.id })).status).toBe(403);
+    expect((await call(switchPath, visitor, { ...switchInput, account: 'owner' })).status).toBe(403);
+    expect((await call('auth/demo', '', { account: 'owner' })).status).toBe(400);
+    const switchTo = async (account: string) => {
+      const next = await read(switchPath, visitor, { ...switchInput, account });
+      expect(next.demoVisitor).toEqual({ ...first.demoVisitor, account });
+      expect(next.workspace.id).toEqual(first.workspace.id);
+      expect(next.user.role.key).not.toBe('owner');
+      expect((await read('auth/me', visitor)).user.id).toBe(next.user.id);
+      return next;
+    };
+    const operations = await switchTo('operations');
+    expect((await call('invoices', visitor)).status).toBe(403);
+    const { expense } = await read('expenses', visitor, { title: 'Test cab fare', amountMinor: 1250000, expenseDate: today, paymentMode: 'cash' });
+    const decision = 'expenses/' + expense.id + '/status';
+    expect((await call(decision, visitor, { status: 'approved' })).status).toBe(403);
+    const finance = await switchTo('finance');
+    expect(finance.user.id).not.toBe(operations.user.id);
+    expect((await read(decision, visitor, { status: 'approved' })).expense.status).toBe('approved');
+    const admin = await switchTo('admin');
+    expect(admin.user.role.permissions).toContain('members:manage');
+    expect((await call('brokerage/policies', visitor)).status).toBe(403);
+    expect((await read('expenses/' + expense.id, visitor)).expense.status).toBe('approved');
+    expect(await names(visitor)).toContain('Visitor edit');
+    for (const path of ['backups/run', 'members/invite', 'api-keys', 'brokerage/setup', 'brokerage/transfers', 'auth/change-password', 'files'])
+      expect((await call(path, visitor, {})).status, path).toBe(403);
+    expect((await call('auth/demo', visitor, change, 'PUT')).status).toBe(403);
+    expect((await call('auth/workspace-accent', visitor, { accent: 'blue' }, 'PUT')).status).toBe(403);
+    const second = cookieOf(await call('auth/demo', '', { account: 'finance' }));
+    expect((await read('auth/me', second)).demoVisitor.account).toBe('finance');
+    expect((await call(switchPath, second, switchInput)).status).toBe(403);
+    expect((await read('expenses', second)).expenses).toHaveLength(15);
     expect(await names(second)).not.toContain('Visitor edit');
     await read('auth/logout', second, {});
     expect((await call('auth/me', second)).status).toBe(401);
-    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(first.demoVisitor.resetsAt) + 1);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.parse(first.demoVisitor.resetsAt) + 1);
     try {
       expect((await call('customers', visitor, { companyName: 'Late edit' })).status).toBe(409);
       const reset = await read('auth/me', visitor);
       expect(reset.workspace.id).not.toBe(first.workspace.id);
+      expect(reset.demoVisitor.account).toBe('admin');
+      expect(reset.demoVisitor.resetsAt).not.toBe(first.demoVisitor.resetsAt);
+      expect((await call(switchPath, visitor, switchInput)).status).toBe(403);
+      expect((await read('expenses', visitor)).expenses).toHaveLength(15);
+      expect((await read('invoices', visitor)).invoices).toHaveLength(17);
       expect(await names(visitor)).not.toContain('Visitor edit');
       expect(await names(visitor)).toContain('Coastline Logistics');
     } finally {
-      now.mockRestore();
+      vi.useRealTimers();
     }
     const { demo } = await read('auth/demo', owner, change, 'PUT');
     expect(demo.resetMinutes).toBe(15);
