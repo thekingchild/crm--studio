@@ -1,3 +1,5 @@
+import { AuthError } from './auth-error.js';
+export { AuthError } from './auth-error.js';
 import { randomUUID } from 'node:crypto';
 import { allowedNetwork, readSignIn, enrollment, connection } from './sign-in.js';
 import {
@@ -40,16 +42,6 @@ export interface ActiveSessionSummary {
   createdAt: string;
   expiresAt: string;
   isCurrent: boolean;
-}
-
-export class AuthError extends Error {
-  constructor(
-    public readonly status: 400 | 401 | 403 | 404 | 409,
-    public readonly code: string,
-    message: string,
-  ) {
-    super(message);
-  }
 }
 
 function slugify(name: string): string {

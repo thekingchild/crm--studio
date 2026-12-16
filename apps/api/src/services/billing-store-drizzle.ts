@@ -542,14 +542,12 @@ export class DrizzleBillingStore implements BillingStore {
   }
 
   async updateBillingBranding(workspaceId: string, patch: Partial<BillingBrandingDto>): Promise<BillingBrandingDto> {
-    const ws = await this.getWorkspaceRow(workspaceId);
     const current = await this.getBillingBranding(workspaceId);
     const next: BillingBrandingDto = { ...current, ...patch };
-    const nextSettings = { ...(ws?.settingsJson ?? {}), billingBranding: next };
     await this.db
       .update(workspaces)
       .set({
-        settingsJson: nextSettings,
+        settingsJson: sql`${workspaces.settingsJson} || ${JSON.stringify({ billingBranding: next })}::jsonb`,
         brandColor: next.brandColor,
         logoUrl: next.logoUrl,
         taxId: next.taxId || null,

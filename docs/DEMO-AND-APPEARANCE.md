@@ -33,6 +33,8 @@ Policy access follows the assigned broker. Choose **Insurance broker** to inspec
 
 Both scenarios cover six full calendar months plus the current month. They include six customers and contacts, six leads, five opportunities, two teams, four projects, twelve tasks and ten time entries. Explore 17 service invoices, 14 manual payments, three estimates, two credit notes, 15 expenses and a purchase order. Compare paid, partially paid, overdue and upcoming invoices. Find the monthly software costs and the submitted courier expense.
 
+Open **Reminders** or **Calendar** to explore seven schedules across the four accounts. Tomi has a private client follow-up and shares a weekly review with Emeka and Nneka. Emeka has a private project task. Maryam sees a monthly subscription check and a courier expense review assigned by Nneka. Everyone sees a monthly event and a countdown to the Palm Court portal launch or the Coastline fleet renewal. Dates follow the visit in Lagos time. The samples send no external email.
+
 In the insurance broker account, follow the ₦1,000,000 fleet premium to the ₦950,000 insurer remittance and the ₦50,000 commission transfer. Inspect the linked renewal and the two signed bank statements. The ₦640,000 clinic premium remains in the client account. Premiums stay separate from ordinary service invoices.
 
 ### What resets

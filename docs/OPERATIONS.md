@@ -4,6 +4,13 @@ This runbook covers production installation, upgrades, automated/manual backups,
 
 ---
 
+## Upgrading from v1.11.0 to v1.11.1
+
+1. Verify backups and deploy the matching web, API and worker versions. This patch adds no database migrations. Confirm readiness at `/health/ready` and version `1.11.1` at `/api/v1/meta`.
+2. Sign in as the owner and open **Members & Teams**. Enter a whole number in **Member limit** and save. Leave it blank for unlimited members, the default. Zero closes admission when there are no active or invited teammates. The limit cannot be lower than current usage.
+3. Active staff and pending invitations each use one place. The owner, client portal contacts and suspended accounts are excluded. At capacity, suspend or remove a teammate, or raise the limit before adding or restoring another. Allow enough places before importing active Perfex staff or enabling Google signup. Existing users can still sign in.
+4. On a demo installation start a fresh visit and check [sample reminders](DEMO-AND-APPEARANCE.md#sample-records). Rolling back to v1.11.0 disables limit enforcement.
+
 ## Upgrading from v1.10.1 to v1.11.0
 
 1. Pause writes and workers. Verify a PostgreSQL dump, uploaded files and a portable archive. Retain the original encryption, audit and session secrets. Inventory integrations and replace any API keys without an active staff creator. Keys now require current role access, permitted networks and required authenticator enrollment.

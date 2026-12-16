@@ -1,3 +1,4 @@
+import { memberLimit } from '../services/auth-store.js';
 import type { TaskPush } from '../services/task-push.js';
 import { recordAccess } from '../services/record-access.js';
 import { visibleProjects } from '../services/visible-projects.js';
@@ -62,6 +63,9 @@ export function createPmRoutes(authService: AuthService, pmStore: PmStore, webho
     try {
       const { user, workspace } = c.get('auth');
       const data = visibleProjects(await pmStore.getBootstrap(workspace.id, user.id), user.id, c.get('actorType') === 'user');
+      if (c.get('actorType') === 'user' && (user.role.key === 'owner' || hasPermission(user.role.permissions, 'members:manage'))) {
+        data.memberLimit = memberLimit((await authService.getWorkspaceRaw(workspace.id))?.settingsJson ?? {});
+      }
       if (recordAccess()) return c.json({ ...data, projects: [], tasks: [], files: [], activity: [], notifications: [] });
       const canReadProjects = user.role.key === 'owner' || hasPermission(user.role.permissions, 'projects:read');
       const inactive = new Set(data.projects.filter(p => p.isArchived || p.status === 'complete').map(p => p.id));

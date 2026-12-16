@@ -1,3 +1,4 @@
+import { AuthError } from './auth-error.js';
 import type { PersonalLayouts } from '@crm-studio/shared';
 import { randomUUID } from 'node:crypto';
 import {
@@ -5,6 +6,7 @@ import {
   desc,
   eq,
   gt,
+  inArray,
   isNull,
   ne,
   passwordResetTokens,
@@ -31,6 +33,40 @@ export interface PasswordResetRecord {
 
 export const WORKSPACE_INITIALIZATION_LOCK = 'crm_studio_workspace_initialization';
 export class WorkspaceAlreadyInitializedError extends Error {}
+
+// Invitations reserve a place since an invited user can sign in without another approval.
+const enabledStatuses = ['active', 'invited'];
+export function memberLimit(settings: Record<string, unknown>) {
+  const limit = settings.memberLimit;
+  return typeof limit === 'number' && Number.isSafeInteger(limit) && limit >= 0 ? limit : null;
+}
+function checkCapacity(limit: number, used: number, adding: boolean) {
+  if (adding && used >= limit) throw new AuthError(409, 'MEMBER_LIMIT_REACHED', 'Team member limit reached. Free a place or ask the owner to raise the limit.');
+  if (used > limit) throw new AuthError(409, 'MEMBER_LIMIT_TOO_LOW', 'The limit must cover all active team members and pending invitations.');
+}
+
+async function usedPlaces(tx: DbClient, workspaceId: string) {
+  const [row] = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(users)
+    .innerJoin(roles, and(eq(roles.id, users.roleId), eq(roles.workspaceId, workspaceId)))
+    .where(and(eq(users.workspaceId, workspaceId), ne(roles.key, 'owner'), inArray(users.status, enabledStatuses)));
+  return row!.count;
+}
+
+// Take the same row lock as settings changes, then count in a separate statement
+// so a concurrent admission sees the previous transaction's committed member.
+async function reservePlace(tx: DbClient, workspaceId: string, roleId: string) {
+  const [ws] = await tx.select({ settings: workspaces.settingsJson }).from(workspaces).where(eq(workspaces.id, workspaceId)).for('update');
+  if (!ws) throw new AuthError(404, 'WORKSPACE_NOT_FOUND', 'Workspace not found.');
+  const limit = memberLimit(ws.settings);
+  if (limit === null) return;
+  const [role] = await tx
+    .select({ key: roles.key })
+    .from(roles)
+    .where(and(eq(roles.id, roleId), eq(roles.workspaceId, workspaceId)));
+  if (role?.key !== 'owner') checkCapacity(limit, await usedPlaces(tx, workspaceId), true);
+}
 
 type PushBinding = Pick<Session, 'pushEndpointHash' | 'pushEndpointEnc'>;
 export type AccessChange = 'active' | 'deactivated' | 'removed';
@@ -185,6 +221,8 @@ export class DrizzleAuthStore implements AuthStore {
       const current = ws.settingsJson ?? {};
       const nextSettings = updater(current);
       if (nextSettings === current) return ws;
+      const limit = memberLimit(nextSettings);
+      if (limit !== null && limit !== memberLimit(current)) checkCapacity(limit, await usedPlaces(tx, workspaceId), false);
       const [updated] = await tx
         .update(workspaces)
         .set({ settingsJson: nextSettings, updatedAt: new Date() })
@@ -272,24 +310,27 @@ export class DrizzleAuthStore implements AuthStore {
     timezone?: string;
     status?: string;
   }) {
-    const [user] = await this.db
-      .insert(users)
-      .values({
-        workspaceId: input.workspaceId,
-        roleId: input.roleId,
-        email: input.email.toLowerCase(),
-        passwordHash: input.passwordHash,
-        name: input.name,
-        title: input.title ?? '',
-        avatarColor: input.avatarColor ?? '#4b5bd6',
-        avatarUrl: input.avatarUrl ?? null,
-        googleSub: input.googleSub ?? null,
-        timezone: input.timezone ?? 'UTC',
-        status: input.status ?? 'active',
-      })
-      .returning();
-    if (!user) throw new Error('Failed to create user');
-    return user;
+    return this.db.transaction(async tx => {
+      if (enabledStatuses.includes(input.status ?? 'active')) await reservePlace(tx, input.workspaceId, input.roleId);
+      const [user] = await tx
+        .insert(users)
+        .values({
+          workspaceId: input.workspaceId,
+          roleId: input.roleId,
+          email: input.email.toLowerCase(),
+          passwordHash: input.passwordHash,
+          name: input.name,
+          title: input.title ?? '',
+          avatarColor: input.avatarColor ?? '#4b5bd6',
+          avatarUrl: input.avatarUrl ?? null,
+          googleSub: input.googleSub ?? null,
+          timezone: input.timezone ?? 'UTC',
+          status: input.status ?? 'active',
+        })
+        .returning();
+      if (!user) throw new Error('Failed to create user');
+      return user;
+    });
   }
 
   async saveDashboardLayouts(workspaceId: string, userId: string, expected: string | null, value: PersonalLayouts) {
@@ -312,6 +353,7 @@ export class DrizzleAuthStore implements AuthStore {
 
   async changeAccess(member: User, status: AccessChange, removedRoleId?: string) {
     return this.db.transaction(async tx => {
+      if (status === 'active') await reservePlace(tx, member.workspaceId, member.roleId);
       const [updated] = await tx
         .update(users)
         .set({ ...accessPatch(status, removedRoleId), updatedAt: new Date() })
@@ -495,11 +537,22 @@ export class DrizzleAuthStore implements AuthStore {
 
 /** In-memory AuthStore for deterministic unit and integration testing without a live Postgres instance. */
 export class MemoryAuthStore implements AuthStore {
+  private usedPlaces(ws: string) {
+    const owner = this.rolesList.find(r => r.workspaceId === ws && r.key === 'owner');
+    return this.usersList.filter(u => u.workspaceId === ws && u.roleId !== owner?.id && enabledStatuses.includes(u.status)).length;
+  }
+  private reservePlace(ws: string, roleId: string) {
+    const limit = memberLimit(this.workspacesList.find(w => w.id === ws)?.settingsJson ?? {});
+    if (limit !== null && !this.rolesList.some(r => r.workspaceId === ws && r.id === roleId && r.key === 'owner'))
+      checkCapacity(limit, this.usedPlaces(ws), true);
+  }
+
   async changeAccess(member: User, status: AccessChange, removedRoleId?: string) {
     const row = this.usersList.find(
       u => u.id === member.id && u.workspaceId === member.workspaceId && u.roleId === member.roleId && u.status === member.status,
     );
     if (!row) return false;
+    if (status === 'active') this.reservePlace(row.workspaceId, row.roleId);
     Object.assign(row, accessPatch(status, removedRoleId), { updatedAt: new Date() });
     this.sessionsList = this.sessionsList.filter(s => s.userId !== member.id);
     this.resetsList = this.resetsList.filter(r => r.userId !== member.id);
@@ -555,6 +608,8 @@ export class MemoryAuthStore implements AuthStore {
     if (!ws) return null;
     const next = updater(ws.settingsJson ?? {});
     if (next === ws.settingsJson) return ws;
+    const limit = memberLimit(next);
+    if (limit !== null && limit !== memberLimit(ws.settingsJson)) checkCapacity(limit, this.usedPlaces(workspaceId), false);
     if (next.billingBranding !== ws.settingsJson.billingBranding) {
       const branding = next.billingBranding as { logoUrl?: string | null; brandColor?: string; taxId?: string } | undefined;
       ws.logoUrl = branding?.logoUrl ?? null;
@@ -641,6 +696,7 @@ export class MemoryAuthStore implements AuthStore {
     status?: string;
   }) {
     const now = new Date();
+    if (enabledStatuses.includes(input.status ?? 'active')) this.reservePlace(input.workspaceId, input.roleId);
     const user: User = {
       id: randomUUID(),
       workspaceId: input.workspaceId,

@@ -287,6 +287,7 @@ export interface PmFileDto {
 }
 
 export interface WorkspaceBootstrapPayload {
+  memberLimit?: number | null;
   workspace: {
     id: string;
     name: string;

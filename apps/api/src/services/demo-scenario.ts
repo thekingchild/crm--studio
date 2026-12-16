@@ -82,7 +82,7 @@ export async function createScenario(build: (deps: AppDependencies) => Hono, sce
     });
     const token = generateOpaqueToken(32);
     await auth.createSession({ userId, tokenHash: sha256Hex(token), expiresAt: new Date(Date.now() + 2 * 86400000) });
-    const call: DemoCall = async <T>(path: string, body?: object, method?: 'PATCH') => {
+    const call: DemoCall = async <T>(path: string, body?: object, method?: 'PATCH' | 'PUT') => {
       const result = await app.request('/api/v1/' + path, {
         method: method ?? (body ? 'POST' : 'GET'),
         headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
@@ -95,8 +95,8 @@ export async function createScenario(build: (deps: AppDependencies) => Hono, sce
   }
   const profiles = demoAccounts(scenario);
   const profile = (account: DemoAccount, rights: Permission[]) =>
-    member(account === 'staff' ? 'member' : account, profiles[account].name, profiles[account].title, rights);
-  const visitor = await profile('staff', insurance ? [...permissions, 'accounting:reconcile'] : permissions);
+    member(account === 'staff' ? 'member' : account, profiles[account].name, profiles[account].title, ['reminders:personal', ...rights]);
+  const visitor = await profile('staff', [...permissions, 'reminders:team', ...(insurance ? ['accounting:reconcile' as const] : [])]);
   const colleague = await profile('operations', ['projects:read', 'tasks:read', 'tasks:write', 'expenses:read', 'expenses:write', 'customers:read']);
   const reviewer = await profile('finance', [
     'customers:read',
@@ -110,10 +110,21 @@ export async function createScenario(build: (deps: AppDependencies) => Hono, sce
     'reports:read',
     'accounting:read',
   ]);
-  const manager = await profile('admin', [...permissions, 'members:manage', 'expenses:approve', 'credit_notes:write', 'credit_notes:apply', 'payments:write']);
+  const manager = await profile('admin', [
+    ...permissions,
+    'reminders:assign',
+    'reminders:workspace',
+    'members:manage',
+    'expenses:approve',
+    'credit_notes:write',
+    'credit_notes:apply',
+    'payments:write',
+  ]);
   // Only the seeder uses an owner. Never include that session in the account switcher.
   const owner = await member('owner', 'Sample setup', 'Owner', []);
-  const customers = await seedBusiness(insurance, visitor, owner.call, colleague, calendar, manager.call);
+  const { customers, teamId } = await seedBusiness(insurance, visitor, owner.call, colleague, calendar, manager.call);
+  await owner.call('record-access/teams/' + teamId, { memberIds: [visitor.userId, colleague.userId, manager.userId] }, 'PUT');
+  await seedReminders(insurance, calendar.day, teamId, visitor, colleague, reviewer, manager);
   if (insurance) {
     const store = new MemoryBrokerageStore(auth, ledger, payments);
     await seedBrokerage(store, workspaceId, owner, visitor, reviewer, customers, calendar.day);
@@ -121,6 +132,73 @@ export async function createScenario(build: (deps: AppDependencies) => Hono, sce
   await auth.deleteAllUserSessions(owner.userId);
   const tokens: Record<DemoAccount, string> = { staff: visitor.token, operations: colleague.token, finance: reviewer.token, admin: manager.token };
   return { app, workspaceId, tokens };
+}
+
+async function seedReminders(
+  insurance: boolean,
+  day: (offset: number) => string,
+  teamId: string,
+  staff: DemoMember,
+  operations: DemoMember,
+  finance: DemoMember,
+  admin: DemoMember,
+) {
+  const at = (offset: number, time: string) => ({ start: day(offset) + 'T' + time, timezone: 'Africa/Lagos' });
+  await staff.call('reminders', {
+    ...at(1, '09:30'),
+    title: insurance ? 'Confirm the Coastline vehicle list' : 'Call Palm Court about the booking form',
+    notes: insurance ? 'Check registration numbers with Chidi before requesting quotes.' : 'Ask Aisha which fields guests should complete on mobile.',
+    category: 'Appointments',
+    leads: [30, 0],
+  });
+  await staff.call('reminders', {
+    ...at(2, '11:00'),
+    title: insurance ? 'Fleet renewal review' : 'Booking portal design review',
+    kind: 'meeting',
+    category: 'Projects',
+    audience: 'team',
+    targetId: teamId,
+    repeat: 'weekly',
+    until: day(30),
+    leads: [60, 15],
+  });
+  await operations.call('reminders', {
+    ...at(1, '14:00'),
+    title: insurance ? 'Pack the hotel survey kit' : 'Test checkout on a phone',
+    category: 'Projects',
+  });
+  await finance.call('reminders', {
+    ...at(3, '10:00'),
+    title: 'Reconcile software subscriptions',
+    category: 'Bills',
+    repeat: 'monthly',
+    leads: [1440, 0],
+  });
+  await admin.call('reminders', {
+    ...at(1, '12:00'),
+    title: 'Review the courier expense',
+    category: 'Bills',
+    audience: 'user',
+    targetId: finance.userId,
+    notes: 'Check the Harbour Dispatch receipt against the project before approval.',
+  });
+  await admin.call('reminders', {
+    ...at(5, '16:00'),
+    title: insurance ? 'Broker training session' : 'Studio planning session',
+    kind: 'event',
+    category: 'Training',
+    audience: 'workspace',
+    repeat: 'monthly',
+    leads: [1440, 30],
+  });
+  await admin.call('reminders', {
+    ...at(9, '17:00'),
+    title: insurance ? 'Coastline fleet renewal deadline' : 'Palm Court booking portal launch',
+    kind: 'countdown',
+    category: insurance ? 'Renewals' : 'Projects',
+    audience: 'workspace',
+    leads: [10080, 1440, 60, 0],
+  });
 }
 
 async function seedBrokerage(

@@ -1,3 +1,4 @@
+import { memberCapacity, MemberLimit } from './MemberLimit.js';
 import { AccentPicker } from '../../components/AccentPicker.js';
 import { DemoSettings } from '../auth/DemoSettings.js';
 import { AssistantSettings } from './TaskAssistant.js';
@@ -531,6 +532,7 @@ export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPay
   const { can, session } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
+  const capacity = memberCapacity(data);
   const manageLogins = !session?.demoVisitor && can('members:manage');
   const [changing, setChanging] = useState(false);
   async function changeAccess(id: string, name: string, action: 'Remove' | 'Suspend' | 'Restore') {
@@ -558,6 +560,7 @@ export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPay
       await qc.invalidateQueries({ queryKey: ['workspace-roles'] });
       toast('Member access updated');
     } catch (e) {
+      void qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
       toast(e instanceof Error ? e.message : 'Could not change access');
     } finally {
       setChanging(false);
@@ -598,7 +601,7 @@ export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPay
                 <Plus size={14} /> New team
               </button>
               {manageLogins && (
-                <button type="button" className="btn btn-primary" onClick={() => onOpenModal({ type: 'inviteMember' })}>
+                <button type="button" className="btn btn-primary" disabled={capacity.full} onClick={() => onOpenModal({ type: 'inviteMember' })}>
                   <UserPlus size={14} /> Add member
                 </button>
               )}
@@ -607,6 +610,7 @@ export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPay
         </div>
       </div>
 
+      {manageLogins && <MemberLimit key={capacity.limit ?? 'unlimited'} capacity={capacity} owner={session?.user.role.key === 'owner'} />}
       <div className="tabs" style={{ marginBottom: 14 }}>
         <button type="button" className={`tab ${tab === 'members' ? 'on' : ''}`} onClick={() => setTab('members')}>
           Members
@@ -676,7 +680,7 @@ export function MembersPage({ data, onOpenModal }: { data: WorkspaceBootstrapPay
                       <>
                         <button
                           className="btn btn-sm btn-secondary"
-                          disabled={changing}
+                          disabled={changing || (capacity.full && m.status === 'deactivated')}
                           onClick={() => void changeAccess(m.id, m.name, m.status === 'deactivated' ? 'Restore' : 'Suspend')}
                         >
                           {m.status === 'deactivated' ? 'Restore' : 'Suspend'}

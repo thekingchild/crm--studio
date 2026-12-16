@@ -81,6 +81,36 @@ try {
   await owner.getByText('Preferences saved', { exact: true }).waitFor();
   await owner.reload();
   await appearance(owner, 'violet', 'light');
+  await owner.goto('/members');
+  const limit = owner.getByRole('spinbutton', { name: 'Member limit' });
+  await limit.fill('1');
+  await button(owner, 'Save limit').click();
+  await owner.getByText(/0 of 1 places used/).waitFor();
+  const { roles } = await request(owner, 'roles', undefined, 'GET');
+  await request(owner, 'members', {
+    name: 'Test Member',
+    email: 'member@demo.example',
+    roleId: roles.find(r => r.key === 'member').id,
+    password: 'Example-A1-' + randomUUID(),
+  });
+  await owner.reload();
+  await owner
+    .getByText(/Team member limit reached/)
+    .first()
+    .waitFor();
+  assert.ok(await button(owner, 'Add member').isDisabled());
+  await button(owner, 'Suspend').click();
+  await owner.getByText(/0 of 1 places used/).waitFor();
+  assert.ok(await button(owner, 'Add member').isEnabled());
+  await limit.fill('0');
+  await button(owner, 'Save limit').click();
+  await owner.getByText(/0 of 0 places used/).waitFor();
+  assert.ok(await button(owner, 'Restore').isDisabled());
+  await limit.fill('');
+  await button(owner, 'Save limit').click();
+  await owner.getByText(/Team members · Unlimited/).waitFor();
+  await button(owner, 'Restore').click();
+  await button(owner, 'Suspend').waitFor();
   const { customer } = await request(owner, 'customers', { companyName: 'Host account' });
   const email = 'client@demo.example',
     password = 'Client-A1-' + randomUUID();
@@ -146,6 +176,9 @@ try {
   await screenshot('demo-desktop');
   await button(visitor, 'Insurance Brokerage').click();
   await visitor.getByText('Coastline Logistics', { exact: false }).first().waitFor();
+  await visitor.goto('/reminders');
+  await visitor.getByText('Fleet renewal review', { exact: true }).first().waitFor();
+  await visitor.getByText('Coastline fleet renewal deadline', { exact: true }).first().waitFor();
   await visitor.goto('/customers');
   await visitor.getByText('Palm Court Hotels', { exact: true }).first().waitFor();
   assert.equal(await visitor.getByText('Host account').count(), 0);
@@ -179,7 +212,7 @@ try {
   await appearance(owner, 'violet', 'light');
   assert.deepEqual(errors, []);
   console.log(
-    'PASS: owner setup, demo interval, global and personal accents, device changes, portal, mobile entry, countdown, account switching, expenses, brokerage, deactivation.',
+    'PASS: owner setup, team member limits, sample reminders, demo interval, global and personal accents, device changes, portal, mobile entry, countdown, account switching, expenses, brokerage, deactivation.',
   );
 } finally {
   if (errors.length) console.error(errors);

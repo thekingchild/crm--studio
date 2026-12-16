@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { localDay, type ExpenseCategoryDto, type LeadStageDto } from '@crm-studio/shared';
 
-export type DemoCall = <T = unknown>(path: string, body?: object, method?: 'PATCH') => Promise<T>;
+export type DemoCall = <T = unknown>(path: string, body?: object, method?: 'PATCH' | 'PUT') => Promise<T>;
 export type DemoMember = { userId: string; roleId: string; call: DemoCall };
 type Project = { id: string; customerId: string };
 type Id = { id: string };
@@ -157,17 +157,17 @@ async function seedProjects(insurance: boolean, customers: string[], visitor: De
       });
     }
   }
-  return projects;
+  return { projects, teamId: teams[0]! };
 }
 
 export async function seedBusiness(insurance: boolean, visitor: DemoMember, admin: DemoCall, colleague: DemoMember, calendar: Calendar, manager: DemoCall) {
   const customers = await seedSales(insurance, visitor, calendar);
-  const projects = await seedProjects(insurance, customers, visitor, manager, colleague, calendar);
+  const { projects, teamId } = await seedProjects(insurance, customers, visitor, manager, colleague, calendar);
   await seedBilling(insurance, admin, projects, customers, calendar);
   await seedExpenses(insurance, visitor.call, manager, projects, calendar);
   // Drain the sample's own automatic accounting events before serving the dashboard.
   await admin('accounting/accounts');
-  return customers;
+  return { customers, teamId };
 }
 
 // Service fees only. Insurance premiums are accounted for in the client book.

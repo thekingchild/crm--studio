@@ -1,3 +1,4 @@
+import { memberCapacity } from './MemberLimit.js';
 import { useAuth } from '../auth/AuthContext.js';
 import { useTaskTitleRecovery } from './TaskTitleRecovery.js';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -31,7 +32,7 @@ export function Modals({ modal, data, onClose }: { modal: ActiveModal; data: Wor
   if (modal.type === 'newProject') return <NewProjectModal data={data} onClose={onClose} />;
   if (modal.type === 'newTask') return <NewTaskModal data={data} defaultProjectId={modal.projectId} onClose={onClose} />;
   if (modal.type === 'newTeam') return <NewTeamModal onClose={onClose} />;
-  if (modal.type === 'inviteMember') return <InviteMemberModal onClose={onClose} />;
+  if (modal.type === 'inviteMember') return <InviteMemberModal onClose={onClose} full={memberCapacity(data).full} />;
   return null;
 }
 
@@ -378,7 +379,7 @@ function NewTeamModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-function InviteMemberModal({ onClose }: { onClose: () => void }) {
+function InviteMemberModal({ onClose, full }: { onClose: () => void; full: boolean }) {
   const [direct, setDirect] = useState(false);
   const [password, setPassword] = useState('');
 
@@ -415,6 +416,7 @@ function InviteMemberModal({ onClose }: { onClose: () => void }) {
       void qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
       toast(direct ? 'Member created' : res.temporaryPassword ? 'Member added' : 'Invitation sent');
     } catch (e2) {
+      void qc.invalidateQueries({ queryKey: BOOTSTRAP_KEY });
       setErr(e2 instanceof Error ? e2.message : 'Invite failed');
     } finally {
       setBusy(false);
@@ -475,7 +477,11 @@ function InviteMemberModal({ onClose }: { onClose: () => void }) {
                   <span className="hint">Use 8 or more characters with a letter and a number or symbol. Share it securely. No email will be sent.</span>
                 </label>
               )}
-              {err && <div className="alert danger">{err}</div>}
+              {(full || err) && (
+                <div role="alert" className="alert danger">
+                  {full ? 'Team member limit reached. Free a place or ask the owner to raise the limit.' : err}
+                </div>
+              )}
               <div className="field">
                 <label className="label">Full name</label>
                 <input className="input" value={name} onChange={e => setName(e.target.value)} required autoFocus />
@@ -513,7 +519,7 @@ function InviteMemberModal({ onClose }: { onClose: () => void }) {
               <button type="button" className="btn btn-secondary" onClick={onClose}>
                 Cancel
               </button>
-              <button type="submit" className="btn btn-primary" disabled={busy || !activeRoleId}>
+              <button type="submit" className="btn btn-primary" disabled={busy || full || !activeRoleId}>
                 {busy ? 'Saving…' : direct ? 'Create member' : 'Send invite'}
               </button>
             </>
@@ -583,6 +589,7 @@ export function CommandPalette({
 
   if (!open) return null;
 
+  const full = memberCapacity(data).full;
   const query = q.trim().toLowerCase();
   const matchedProjects = data.projects
     .filter(p => !p.isArchived && (!query || p.name.toLowerCase().includes(query) || p.key.toLowerCase().includes(query)))
@@ -649,12 +656,13 @@ export function CommandPalette({
                 <button
                   type="button"
                   className="sitem"
+                  disabled={full}
                   onClick={() => {
                     onClose();
                     onOpenModal({ type: 'inviteMember' });
                   }}
                 >
-                  <Users size={15} /> Invite team member
+                  <Users size={15} /> {full ? 'Team member limit reached' : 'Invite team member'}
                 </button>
               )}
             </>

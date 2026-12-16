@@ -10,6 +10,7 @@ import {
   updateMemberRoleSchema,
   updateRolePermissionsSchema,
 } from '@crm-studio/shared';
+import { memberLimit } from '../services/auth-store.js';
 import type { Env } from '../config/env.js';
 import { createRequireAuth, requireAnyPermission, requirePermission, type AuthContextVariables } from '../middleware/auth.js';
 import { AuthError, type AuthService } from '../services/auth-service.js';
@@ -37,6 +38,25 @@ export function createMemberRoutes(authService: AuthService, notificationService
       const { workspace } = c.get('auth');
       const members = await authService.listMembers(workspace.id);
       return c.json({ members: members.filter(m => m.role.key !== 'owner' || (m.id === c.get('auth').user.id && c.get('actorType') === 'user')) });
+    } catch (err) {
+      return handleRouteError(c, err);
+    }
+  });
+
+  router.put('/members/limit', async c => {
+    const { user, workspace } = c.get('auth');
+    if (c.get('actorType') !== 'user' || user.role.key !== 'owner') return c.json({ error: 'Owner sign-in required.' }, 403);
+    try {
+      const { limit } = z.strictObject({ limit: z.int().nonnegative().nullable() }).parse(await c.req.json().catch(() => null));
+      let previous: number | null = null;
+      const updated = await authService.updateWorkspaceSettings(workspace.id, current => {
+        previous = memberLimit(current);
+        return { ...current, memberLimit: limit };
+      });
+      if (!updated) return c.json({ error: 'Workspace not found.' }, 404);
+      const audit = (value: number | null) => (value === null ? { enabled: false } : { enabled: true, count: value });
+      c.set('auditChange', { action: 'privilege', resource: 'workspace', resourceId: workspace.id, before: audit(previous), after: audit(limit) });
+      return c.json({ limit });
     } catch (err) {
       return handleRouteError(c, err);
     }

@@ -3,6 +3,14 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.1] — 2026-12-16
+
+### Team member limits and demo reminders
+
+- Owners can set or clear a team member limit in **Members & Teams**. Active staff and pending invitations use places. The owner and portal contacts are excluded. A warning appears at capacity, and new accounts, invitations and reactivations pause until a place is available.
+- Both prospect demos include seven reminders scheduled relative to each visit. Switch accounts to explore private follow-ups, assigned work, team meetings and workspace countdowns.
+- Existing workspaces remain unlimited by default. Deploy matching web, API and worker versions. No database migration is required from v1.11.0.
+
 ## [1.11.0] — 2026-12-16
 
 ### Reminders and reports
