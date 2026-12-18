@@ -292,6 +292,11 @@ try {
   assert.equal(paid.invoice.balanceDueMinor, 0);
   await page.reload();
   await row.getByText('paid', { exact: true }).waitFor();
+  await row.click();
+  const trail = page.getByRole('region', { name: 'Recent activity' });
+  await trail.getByText('Created', { exact: true }).waitFor();
+  await trail.getByText('Payment recorded', { exact: true }).waitFor();
+  await page.getByText(/Posting account.*4100/).waitFor();
 
   step = 'payment dates, sorting and receipt protections';
   await page.goto('/payments');
@@ -594,6 +599,16 @@ try {
     const portal = await client.newPage();
     await portal.goto('/portal');
     await portal.getByRole('button', { name: 'Invoices & Payments' }).click();
+    await portal.getByRole('button', { name: 'Portal help' }).click();
+    await portal.getByRole('heading', { name: 'Pay an invoice and find a receipt' }).waitFor();
+    await portal.getByLabel('Search help').fill('posting account');
+    await portal.getByText(/No matching guide/).waitFor();
+    await portal.getByRole('button', { name: 'Close help' }).click();
+    assert.equal(
+      list.invoices.some(i => 'postingAccountId' in i),
+      false,
+    );
+    assert.equal((await client.request.get('/api/v1/document-activity/invoices/' + invoice.id)).status(), 401);
     await portal
       .getByRole('heading', { name: 'Invoices', exact: true })
       .locator('xpath=following-sibling::section[1]')

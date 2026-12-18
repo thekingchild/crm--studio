@@ -163,30 +163,47 @@ async function seedProjects(insurance: boolean, customers: string[], visitor: De
 export async function seedBusiness(insurance: boolean, visitor: DemoMember, admin: DemoCall, colleague: DemoMember, calendar: Calendar, manager: DemoCall) {
   const customers = await seedSales(insurance, visitor, calendar);
   const { projects, teamId } = await seedProjects(insurance, customers, visitor, manager, colleague, calendar);
-  await seedBilling(insurance, admin, projects, customers, calendar);
-  await seedExpenses(insurance, visitor.call, manager, projects, calendar);
+  const { accounts } = await admin<{ accounts: (Id & { number: string })[] }>('accounting/accounts');
+  const child = async (number: string, name: string, accountClass: string, parent: string) =>
+    (await admin<{ account: Id }>('accounting/accounts', { number, name, accountClass, parentId: accounts.find(a => a.number === parent)!.id })).account.id;
+  const income = await child('4110', 'Consulting services', 'income', '4000');
+  const expense = await child('5150', 'Software and cloud services', 'expense', '5100');
+  await seedBilling(insurance, admin, projects, customers, calendar, income, manager, visitor.call);
+  await seedExpenses(insurance, visitor.call, manager, projects, calendar, expense);
   // Drain the sample's own automatic accounting events before serving the dashboard.
   await admin('accounting/accounts');
   return { customers, teamId };
 }
 
 // Service fees only. Insurance premiums are accounted for in the client book.
-async function seedBilling(insurance: boolean, call: DemoCall, projects: Project[], customers: string[], { day, month }: Calendar) {
+async function seedBilling(
+  insurance: boolean,
+  call: DemoCall,
+  projects: Project[],
+  customers: string[],
+  { day, month }: Calendar,
+  income: string,
+  manager: DemoCall,
+  staff: DemoCall,
+) {
   const items = (name: string, unitPriceMinor: number) => [{ name, quantity: 1, unitPriceMinor }];
   const fees = insurance
     ? ['Fleet safety workshop', 'Property risk survey', 'Inventory valuation', 'Incident response training', 'Building safety review', 'Warehouse inspection']
     : ['Booking portal discovery', 'Identity design and signage', 'Operations dashboard', 'Wayfinding design', 'Property website', 'Catalogue photography'];
   let receipt = 0;
   async function invoice(customerId: string, name: string, price: number, issueDate: string, dueDate: string, projectId?: string) {
-    const result = await call<{ invoice: Id }>('invoices', {
+    const illustrate = issueDate === day(0);
+    const result = await (illustrate ? staff : call)<{ invoice: Id }>('invoices', {
+      postingAccountId: illustrate || projectId ? income : undefined,
       customerId,
       projectId,
       currency: 'NGN',
       issueDate,
       dueDate,
       status: 'sent',
-      items: items(name, price),
+      items: items(name, illustrate ? price - 1000000 : price),
     });
+    if (illustrate) await manager('invoices/' + result.invoice.id, { status: 'sent', items: items(name, price) }, 'PATCH');
     return result.invoice.id;
   }
   async function pay(invoiceId: string, amountMinor: number, paymentDate: string, method = 'bank_transfer') {
@@ -248,7 +265,7 @@ async function seedBilling(insurance: boolean, call: DemoCall, projects: Project
   }
 }
 
-async function seedExpenses(insurance: boolean, call: DemoCall, admin: DemoCall, projects: Project[], { day, month }: Calendar) {
+async function seedExpenses(insurance: boolean, call: DemoCall, admin: DemoCall, projects: Project[], { day, month }: Calendar, softwareAccount: string) {
   const { categories } = await call<{ categories: ExpenseCategoryDto[] }>('expense-categories');
   let reference = 0;
   const software = insurance ? 'Risk register subscription' : 'Design software subscription';
@@ -270,6 +287,7 @@ async function seedExpenses(insurance: boolean, call: DemoCall, admin: DemoCall,
       paymentMode: options.project ? 'cash' : 'bank_transfer',
       reference: 'COST-' + ++reference,
       status: 'submitted',
+      postingAccountId: options.monthly ? softwareAccount : undefined,
       recurringFrequency: options.monthly ? 'monthly' : null,
       projectId: options.project?.id,
       customerId: options.project?.customerId,

@@ -1,3 +1,4 @@
+import { PostingAccount } from '../billing/DocumentActivity.js';
 import { useLocale } from '../../components/Localization.js';
 import { ReadDocumentButton, DocumentFields, correctedValues, documentsPath, type ReviewState } from './DocumentReview.js';
 import { BankField } from '../payments/PaymentMapping.js';
@@ -49,6 +50,7 @@ interface ExpenseFormState {
   taxInclusive: boolean;
   expenseDate: string;
   dueOn: string;
+  postingAccountId: string;
   bankAccountId: string;
   paymentMode: string;
   reference: string;
@@ -75,6 +77,7 @@ function makeEmptyForm(defaultCurrency: string): ExpenseFormState {
     taxInclusive: false,
     expenseDate: todayIsoLocal(),
     dueOn: '',
+    postingAccountId: '',
     bankAccountId: '',
     paymentMode: 'bank_transfer',
     reference: '',
@@ -266,6 +269,9 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
         taxRateBps: Math.round((Number(form.taxRatePct) || 0) * 100),
         taxInclusive: form.taxInclusive,
         expenseDate: form.expenseDate,
+        ...(!review && can('accounting:read') && (can('accounting:post') || can('accounting:accounts'))
+          ? { postingAccountId: form.postingAccountId || null }
+          : {}),
         bankAccountId: form.paymentMode === 'bank_transfer' ? form.bankAccountId || null : null,
         paymentMode: form.paymentMode,
         dueOn: form.paymentMode === 'accounts_payable' ? form.dueOn : null,
@@ -436,6 +442,7 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
       taxRatePct: ((e.taxRateBps ?? 0) / 100).toString(),
       taxInclusive: Boolean(e.taxInclusive),
       expenseDate: e.expenseDate,
+      postingAccountId: e.postingAccountId ?? '',
       bankAccountId: e.bankAccountId ?? '',
       paymentMode: e.paymentMode || 'bank_transfer',
       dueOn: e.dueOn ?? '',
@@ -804,6 +811,9 @@ export function ExpensesPage({ data, initialExpenseId }: { data: WorkspaceBootst
                 ))}
               </select>
             </div>
+            {!review && (
+              <PostingAccount kind="expense" value={form.postingAccountId} onChange={postingAccountId => setForm(p => ({ ...p, postingAccountId }))} />
+            )}
             {form.paymentMode === 'bank_transfer' && <BankField value={form.bankAccountId} onChange={id => setForm(p => ({ ...p, bankAccountId: id }))} />}
             {form.paymentMode === 'accounts_payable' && (
               <label className="field">

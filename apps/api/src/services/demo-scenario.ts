@@ -36,6 +36,7 @@ const permissions: Permission[] = [
   'estimates:write',
   'reports:read',
   'accounting:read',
+  'accounting:post',
   'payments:read',
   'expenses:read',
   'expenses:write',
@@ -124,6 +125,27 @@ export async function createScenario(build: (deps: AppDependencies) => Hono, sce
   const owner = await member('owner', 'Sample setup', 'Owner', []);
   const { customers, teamId } = await seedBusiness(insurance, visitor, owner.call, colleague, calendar, manager.call);
   await owner.call('record-access/teams/' + teamId, { memberIds: [visitor.userId, colleague.userId, manager.userId] }, 'PUT');
+  const { price } = await owner.call<{ price: { id: string } }>('billing/plans', {
+    name: insurance ? 'Monthly risk review' : 'Studio support',
+    currency: 'NGN',
+    amountMinor: 8500000,
+    frequency: 'monthly',
+    intervalCount: 1,
+    trialDays: 0,
+    renewal: 'automatic',
+  });
+  const input = { priceId: price.id, customerId: customers[0], startDate: calendar.day(12) };
+  const { previewToken } = await owner.call<{ previewToken: string }>('billing/subscriptions/preview', input);
+  const { scheduleId } = await owner.call<{ scheduleId: string }>('billing/subscriptions/activate', { ...input, previewToken });
+  await visitor.call('reminders', {
+    title: insurance ? 'Confirm risk review renewal' : 'Confirm studio support renewal',
+    start: input.startDate + 'T09:00',
+    timezone: 'Africa/Lagos',
+    leads: [10080, 1440, 0],
+    category: 'Renewals',
+    webhook: true,
+    subscriptionId: scheduleId,
+  });
   await seedReminders(insurance, calendar.day, teamId, visitor, colleague, reviewer, manager);
   if (insurance) {
     const store = new MemoryBrokerageStore(auth, ledger, payments);

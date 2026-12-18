@@ -3,6 +3,23 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.2] — 2026-12-18
+
+### Renewal alerts and reminder integrations
+
+- Open **Reports → Subscriptions** and choose **Remind me**. After you opt in, the personal alert follows each next bill, pauses when billing stops and resumes with a new date. Choose your local time, advance notices and optional email.
+- Opt in per reminder to signed creation, update, due, void, restore and deletion webhooks. Private titles, notes, customer names and recipient identities stay out of reminder payloads.
+
+### Document history, help and accounting
+
+- See recent staff actions, timestamps, price and total changes on invoices, estimates, credit notes, expenses, proposals and contracts. Expand a trail to see up to twelve entries. Older invoice events may have summaries only.
+- Choose an eligible income or expense account on an invoice, recurring invoice schedule, credit note or expense. Existing defaults remain in effect when no override is selected. Issued billing documents keep their posting account.
+- Search contextual workspace and customer portal guides from **Help**. Try both updated demo workspaces for linked alerts, sample accounts and a two-person invoice edit.
+
+### Upgrade
+
+Back up first. Apply migration `0065` before starting the matching API, worker and web builds. Review accounting and reminder permissions. See [Operations](https://github.com/thekingchild/crm--studio/blob/v1.11.2/docs/OPERATIONS.md) for verification and recovery steps.
+
 ## [1.11.1] — 2026-12-16
 
 ### Team member limits and demo reminders

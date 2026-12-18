@@ -496,3 +496,16 @@
     flex-basis: 100%;
   }
 }
+
+.rem-hook {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  margin: 10px 0;
+  cursor: pointer;
+}
+.rem-hook input {
+  accent-color: var(--accent);
+}

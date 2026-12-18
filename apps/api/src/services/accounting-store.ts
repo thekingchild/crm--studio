@@ -59,6 +59,7 @@ export interface AccountingState {
   bankLedger?: AccountingLedgerDto;
   statements: Map<string, StatementRecord>;
   accountUsage?: Map<string, boolean>;
+  documentAccountIds?: Set<string>;
 }
 
 export interface AccountBalance {
@@ -92,6 +93,13 @@ export interface AccountingStore {
 export class DrizzleAccountingStore implements AccountingStore {
   constructor(private readonly db: DbClient) {}
 
+  private documentAccountQuery(workspaceId: string) {
+    return sql`
+    select posting_account_id as id from invoices where workspace_id=${workspaceId} and posting_account_id is not null
+    union select posting_account_id from credit_notes where workspace_id=${workspaceId} and posting_account_id is not null
+    union select posting_account_id from recurring_invoices where workspace_id=${workspaceId} and posting_account_id is not null
+    union select posting_account_id from expenses where workspace_id=${workspaceId} and posting_account_id is not null`;
+  }
   async taxAccountIds(workspaceId: string) {
     const rows = await this.db.execute<{ id: string }>(sql`
       select distinct mapping.id from invoices i
@@ -260,6 +268,11 @@ export class DrizzleAccountingStore implements AccountingStore {
       if (!workspace) throw new Error('Workspace not found');
       const previous = await this.load(tx, workspaceId, mode);
       const state = copyState(previous);
+      if (mode === 'accountUsage') {
+        // Read after acquiring the same workspace lock as the document selection trigger.
+        const ids = await tx.execute<{ id: string }>(this.documentAccountQuery(workspaceId));
+        state.documentAccountIds = new Set(ids.map(row => row.id));
+      }
       const result = mutate(state);
       for (const event of state.assetEvents?.slice(previous.assetEvents?.length ?? 0) ?? []) {
         await tx.insert(accountingAssetEvents).values({ workspaceId, assetId: event.assetId, revision: event.revision, requestId: event.requestId, event });
@@ -567,6 +580,7 @@ function copyState(state: AccountingState): AccountingState {
 }
 
 export class MemoryAccountingStore implements AccountingStore {
+  documentAccountIds = async (_workspaceId: string): Promise<Set<string>> => new Set<string>();
   constructor(private readonly paymentRepo?: Pick<PaymentRepository, 'listPayments'>) {}
   clientBook(ws: string) {
     return this.states.get(ws)?.brokerage?.book;
@@ -616,8 +630,10 @@ export class MemoryAccountingStore implements AccountingStore {
     const period = typeof mode === 'object' && 'period' in mode ? mode : null;
     // Resolve external inputs before reading and swapping the current state synchronously.
     const payments = period?.through ? ((await this.paymentRepo?.listPayments(workspaceId)) ?? []) : [];
+    const selected = mode === 'accountUsage' ? await this.documentAccountIds(workspaceId) : undefined;
     const current = this.states.get(workspaceId) ?? { statements: new Map(), accounts: new Map(), journals: new Map(), events: new Map(), settings: null };
     const state = copyState(current);
+    state.documentAccountIds = selected;
     const records = state.periodRecords ?? [];
     if (period) state.periodReview = memoryPeriod(state, period, records, payments);
     const result = mutate(state);

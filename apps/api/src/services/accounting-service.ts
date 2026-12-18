@@ -1,3 +1,4 @@
+import { validDocumentAccount } from './document-posting.js';
 import { isBrokerageControl, mappedRole, type PaymentRoutes } from '@crm-studio/shared';
 import { routing, setRouting, bankAccount } from './payment-mapping.js';
 import type { PaymentRepository } from './payment-repo.js';
@@ -237,6 +238,12 @@ export class AccountingService {
       const accountId = effect.ledgerId ?? (effect.account.startsWith('tax:') ? effect.account.slice(4) : mappings.get(effect.account));
       if (
         effect.ledgerId &&
+        !(
+          ((effect.account === 'revenue' && event.sourceType === 'invoice') ||
+            (effect.account === 'return' && event.sourceType === 'credit_note') ||
+            (effect.account === 'expense' && event.sourceType === 'expense')) &&
+          validDocumentAccount(state, effect.ledgerId, effect.account === 'expense' ? 'expense' : 'income')
+        ) &&
         mappedRole(state.settings?.channelMap, effect.ledgerId) !== effect.account &&
         state.accounts.get(effect.ledgerId)?.systemKey !== effect.account
       )
@@ -319,6 +326,8 @@ export class AccountingService {
       ws.id,
       state => {
         initialize(state, ws.id, ws.defaultCurrency);
+        if ([input.routes.paystack.feeId, input.routes.flutterwave.feeId].some(id => state.documentAccountIds?.has(id)))
+          throw new AccountingError(409, 'Choose a fee account that is not used on a document.');
         return setRouting(state, input, methods, actor, mappedAssetAccount);
       },
       'accountUsage',
@@ -468,6 +477,11 @@ export class AccountingService {
           throw new AccountingError(409, 'Account number already exists');
         if (input.isGroup && input.currency) throw new AccountingError(400, 'Group accounts use the workspace currency');
         if (existing) {
+          if (
+            state.documentAccountIds?.has(existing.id) &&
+            (input.archived || input.isGroup || input.accountClass !== existing.accountClass || input.currency !== existing.currency)
+          )
+            throw new AccountingError(409, 'Preserve accounts selected on financial documents.');
           if (isBrokerageControl(existing.systemKey)) throw new AccountingError(409, 'Brokerage controls cannot be edited directly.');
           if (
             mappedAssetAccount(state, existing.id) &&
@@ -524,6 +538,7 @@ export class AccountingService {
     return this.store.change(
       workspace.id,
       state => {
+        if (state.documentAccountIds?.has(id)) throw new AccountingError(409, 'This account is selected on financial documents.');
         const account = state.accounts.get(id);
         if (!account) throw new AccountingError(404, 'Account not found');
         if (

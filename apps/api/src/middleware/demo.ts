@@ -12,6 +12,7 @@ import { SESSION_COOKIE_NAME } from './auth.js';
 
 // Only forward explicitly supported local actions. The nested app also applies normal RBAC.
 const reads = [
+  /^document-activity\/(invoices|expenses|estimates|credit-notes|contracts|proposals)\/[a-f0-9-]+$/,
   /^(auth\/(me|profile|sessions)|record-access\/me|workspace\/bootstrap|members|search|finance-approvals)$/,
   /^(dashboard\/(layouts|summary|records|goals)|notifications\/(unread-count|inbox))$/,
   /^(sales\/[a-z-]+|leads\/pipeline|customer-groups|custom-fields|customers(\/[a-f0-9-]+)?)$/,

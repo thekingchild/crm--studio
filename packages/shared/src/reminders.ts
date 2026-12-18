@@ -17,6 +17,8 @@ export const reminderCategories = [
   'Renewals',
 ] as const;
 export const reminderFields = {
+  subscriptionId: z.uuid().optional().describe('Follow this subscription’s next scheduled bill. Personal reminders only.'),
+  webhook: z.boolean().optional().describe('Opt in to signed reminder webhooks. Never includes notes or title.'),
   title: z
     .string()
     .trim()
@@ -56,6 +58,7 @@ export const reminderFields = {
 export const reminderSchema = z.strictObject(reminderFields).superRefine((d, ctx) => {
   const issue = (message: string) => ctx.addIssue({ code: 'custom', message });
   if ((d.audience === 'team' || d.audience === 'user') !== !!d.targetId) issue('Choose a valid recipient.');
+  if (d.subscriptionId && (d.audience !== 'personal' || d.repeat !== 'once')) issue('Renewal reminders use the billing schedule and must be personal.');
   if (d.until && (d.repeat === 'once' || d.until < d.start.slice(0, 10))) issue('Choose an end date on or after the first occurrence.');
   if (new Set(d.leads).size !== d.leads.length) issue('Choose distinct alert times.');
   try {
@@ -67,6 +70,7 @@ export const reminderSchema = z.strictObject(reminderFields).superRefine((d, ctx
 });
 export type ReminderInput = z.infer<typeof reminderSchema>;
 export interface ReminderDto extends ReminderInput {
+  onHold?: boolean;
   id: string;
   revision: number;
   authorId: string | null;

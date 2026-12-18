@@ -1,5 +1,5 @@
 import { verifyWebhookSignature } from './services/webhook-dispatcher.js';
-import { SUBSCRIPTION_EVENTS, type WebhookDeliveryDto } from '@crm-studio/shared';
+import { REMINDER_EVENTS, SUBSCRIPTION_EVENTS, type WebhookDeliveryDto } from '@crm-studio/shared';
 import { randomUUID, createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -121,6 +121,26 @@ async function verify(db?: DbClient) {
     expect(JSON.parse(body)).toEqual(activation!.payloadJson);
     expect(verifyWebhookSignature(signingSecret, headers.get('x-crm-timestamp')!, body, headers.get('x-crm-signature-256')!)).toBe(true);
   }
+  const hook = await call(endpoints, { name: 'Reminder delivery', url: 'https://hooks.example.test/alerts', events: REMINDER_EVENTS }, 201);
+  const alerts = async (): Promise<WebhookDeliveryDto[]> => (await call('webhooks/deliveries?endpointId=' + hook.endpoint.id)).deliveries;
+  const reminder = {
+    title: 'Private renewal',
+    notes: 'Private instructions',
+    start: '2030-01-01T10:00',
+    timezone: 'UTC',
+    subscriptionId: scheduleId,
+    webhook: true,
+  };
+  const linkedAlert = await call('reminders', reminder, 201);
+  await call('reminders', reminder, 409);
+  await call('reminders', { ...reminder, audience: 'workspace' }, 400);
+  await call('reminders', { ...reminder, subscriptionId: randomUUID() }, 400);
+  const follow = async () => (await call('reminders')).reminders.find((r: { id: string }) => r.id === linkedAlert.id);
+  expect(await follow()).toMatchObject({ onHold: false, start: '2028-01-31T10:00' });
+  const events = await alerts();
+  expect(events).toHaveLength(1);
+  expect(JSON.stringify(events)).toContain('reminder.created');
+  for (const secret of ['Private', scheduleId, customerId]) expect(JSON.stringify(events)).not.toContain(secret);
   const schedule = recurring + '/' + scheduleId;
   await call(schedule, { nextRunDate: '2028-01-25' }, 404, 'PATCH');
   await call(schedule, undefined, 404, 'DELETE');
@@ -136,6 +156,7 @@ async function verify(db?: DbClient) {
   const scan = async (asOfDate: string) => (await call(recurring + '/run-due', { asOfDate })).generated;
   expect(await scan('2028-01-30')).toHaveLength(0);
   expect((await Promise.all([scan('2028-01-31'), scan('2028-01-31')])).flat()).toMatchObject([{ issueDate: '2028-01-31', totalMinor: 12455, status: 'draft' }]);
+  expect(await follow()).toMatchObject({ start: '2028-02-29T10:00' });
   if (db) {
     const { processRecurringScanJob } = await import('../../worker/src/index.js');
     const worker = () => processRecurringScanJob(db, 'http://localhost', '2028-02-29');
@@ -225,7 +246,9 @@ async function verify(db?: DbClient) {
   const competing = await Promise.all([request(changes + '/accept', pause), request(changes + '/accept', { ...pause, requestId: randomUUID() })]);
   expect(competing.map(r => r.status).sort()).toEqual([200, 409]);
   expect((await call(schedule + '/invoices')).schedule.status).toBe('paused');
+  expect(await follow()).toMatchObject({ onHold: true, nextAt: null });
   await accept(await prepare({ action: 'resume', timing: 'now' }));
+  expect(await follow()).toMatchObject({ onHold: false });
   date.mockReturnValue('2028-04-29');
   const tiny = await newPrice('Almost Plus', 10000);
   const zero = await accept(await prepare({ ...lower, targetPriceId: tiny.id }));
@@ -236,6 +259,7 @@ async function verify(db?: DbClient) {
   const cancel = await prepare({ action: 'cancel', timing: 'renewal' });
   const canceled = await accept(cancel);
   expect(canceled).toMatchObject({ effectiveDate: '2028-04-30', nextBillDate: null, adjustment: null });
+  expect(await follow()).toMatchObject({ onHold: true, nextAt: null });
   await review({ action: 'pause', timing: 'now' }, 409);
   expect((await call(changes)).changes).toHaveLength(6);
   expect((await deliveries()).filter(d => d.eventType === 'subscription.canceled')).toHaveLength(0);

@@ -1,3 +1,4 @@
+import { HelpCenter } from './features/help/HelpCenter.js';
 import './components/branding.css';
 import { SafeHtml } from './components/SafeHtml.js';
 import type { PublicBranding } from '@crm-studio/shared';
@@ -740,6 +741,7 @@ function WorkspaceShell({
             )}
           </nav>
           <span className="sp" />
+          <HelpCenter current={nav.route} />
           <button type="button" className="topsearch" onClick={() => setPaletteOpen(true)} aria-label={t('Search and commands')}>
             <Search size={14} />
             <span className="lbltxt">{t('Search or jump to…')}</span>

@@ -68,6 +68,7 @@ export const editorDataSchema = z
       notes: z.string().max(50000),
       discountType: z.enum(DISCOUNT_TYPES),
       discountInput: input,
+      postingAccountId: z.uuid().nullable().optional(),
       discountTiming: z.enum(DISCOUNT_TIMINGS),
       adjustmentMajor: input,
       selectedTimeIds: ids,

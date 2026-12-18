@@ -1,3 +1,4 @@
+import { PostingAccount, DocumentActivity } from '../billing/DocumentActivity.js';
 import { usePaymentBanks } from '../payments/PaymentMapping.js';
 import { useLayoutEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -119,6 +120,8 @@ function ExpenseSummary({ expense: e, data, categoryNames, customerNames, projec
             <strong>{money(e.taxAmountMinor)}</strong>
           </div>
         </div>
+        <PostingAccount kind="expense" value={e.postingAccountId} />
+        <DocumentActivity kind="expenses" id={e.id} />
         <dl>
           <div>
             <dt>Expense date</dt>

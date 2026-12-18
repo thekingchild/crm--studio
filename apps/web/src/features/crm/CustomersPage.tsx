@@ -1,3 +1,4 @@
+import { HelpCenter } from '../help/HelpCenter.js';
 import { Connections } from '../profile/Connections.js';
 import { RemindersPage } from '../reminders/RemindersPage.js';
 import { reminderScopes } from '@crm-studio/shared';
@@ -1871,6 +1872,11 @@ export function CrmWorkspace({ rule }: { rule: RoleAccess }) {
       <header className="panel" style={{ padding: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <strong>{session?.workspace.name} · CRM</strong>
         <span>{session?.user.name}</span>
+        <HelpCenter
+          current={
+            window.location.pathname.startsWith('/reminders') ? 'reminders' : window.location.pathname === '/profile/connections' ? 'profile' : 'customers'
+          }
+        />
         <a href="/customers">Customers</a>
         <a href="/profile/connections">API keys &amp; MCP</a>
         {Object.values(reminderScopes).some(can) && <a href="/reminders">Reminders</a>}

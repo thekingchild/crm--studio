@@ -255,6 +255,7 @@ export const createExpenseCategorySchema = z.object({
 });
 
 export const createExpenseSchema = z.object({
+  postingAccountId: z.uuid().nullable().optional(),
   categoryId: z.string().uuid().nullable().optional(),
   customerId: z.string().uuid().nullable().optional(),
   projectId: z.string().uuid().nullable().optional(),
@@ -492,6 +493,7 @@ export interface ExpenseCategoryDto {
 }
 
 export interface ExpenseDto {
+  postingAccountId?: string | null;
   historicalImport?: boolean;
   bookedExchangeRateMicros?: number | null;
   purchase?: import('./procurement.js').PurchaseLink | null;

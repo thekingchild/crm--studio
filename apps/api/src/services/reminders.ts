@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, lte, reminders, type DbClient } from '@crm-studio/db';
+import type { BillingStore } from './billing-store.js';
+import type { WebhookDispatcher } from './webhook-dispatcher.js';
+import { readRecordPolicy, subscriptionRows } from '@crm-studio/shared';
+import { and, eq, lte, or, sql, reminders, type DbClient } from '@crm-studio/db';
 import {
   lastOccurrence,
   nextNotice,
@@ -27,9 +30,14 @@ interface ReminderStore {
 export class MemoryReminderStore implements ReminderStore {
   private rows = new Map<string, Row>();
   async list(ws: string, due?: Date) {
-    return [...this.rows.values()].filter(r => r.workspaceId === ws && (!due || (r.nextAlert && r.nextAlert <= due)));
+    return [...this.rows.values()].filter(r => r.workspaceId === ws && (!due || r.subscriptionId || (r.nextAlert && r.nextAlert <= due)));
   }
   async insert(row: Row) {
+    if (
+      row.subscriptionId &&
+      [...this.rows.values()].some(r => r.workspaceId === row.workspaceId && r.authorId === row.authorId && r.subscriptionId === row.subscriptionId)
+    )
+      throw duplicateLink();
     this.rows.set(row.id, row);
   }
   async change(row: Row, next: Row | null) {
@@ -48,17 +56,17 @@ export class DrizzleReminderStore implements ReminderStore {
     return this.db
       .select()
       .from(reminders)
-      .where(and(eq(reminders.workspaceId, ws), due ? lte(reminders.nextAlert, due) : undefined));
+      .where(and(eq(reminders.workspaceId, ws), due ? or(lte(reminders.nextAlert, due), sql`${reminders.subscriptionId} is not null`) : undefined));
   }
   async insert(row: Row) {
-    await this.db.insert(reminders).values(row);
+    if (!(await this.db.insert(reminders).values(row).onConflictDoNothing().returning({ id: reminders.id })).length) throw duplicateLink();
   }
   private match(row: Row) {
     return and(eq(reminders.workspaceId, row.workspaceId), eq(reminders.id, row.id), eq(reminders.revision, row.revision));
   }
   async change(row: Row, next: Row | null) {
     const query = next
-      ? this.db.update(reminders).set({ data: next.data, revision: next.revision, voided: next.voided, nextAlert: next.nextAlert })
+      ? this.db.update(reminders).set({ onHold: next.onHold, data: next.data, revision: next.revision, voided: next.voided, nextAlert: next.nextAlert })
       : this.db.delete(reminders);
     return !!(await query.where(this.match(row)).returning()).length;
   }
@@ -81,6 +89,8 @@ export class ReminderError extends Error {
     super(message);
   }
 }
+const duplicateLink = () => new ReminderError('You already follow this subscription. Edit the linked reminder instead.', 409);
+const canFollow = (actor: ReminderActor) => ['invoices:read', 'reports:read', 'reminders:personal'].every(p => actor.permissions.includes(p));
 export type ReminderActor = { workspaceId: string; id: string; permissions: readonly string[] };
 export function reminderActor(user: AuthUserSummary): ReminderActor {
   return { workspaceId: user.workspaceId, id: user.id, permissions: user.role.permissions };
@@ -102,7 +112,65 @@ export class Reminders {
     private pm: PmStore,
     private mail: NotificationService,
     private base: string,
+    private billing: BillingStore,
+    private hooks: WebhookDispatcher,
   ) {}
+
+  private async emit(row: Row, action: string, occurrence?: number) {
+    if (!row.data.webhook) return;
+    try {
+      // Explicit opt-in. A workspace endpoint must never receive the private title, notes or recipients.
+      await this.hooks.emit(row.workspaceId, 'reminder.' + action, {
+        reminderId: row.id,
+        revision: row.revision,
+        kind: row.data.kind,
+        audience: row.data.audience,
+        linkedToSubscription: !!row.subscriptionId,
+        onHold: row.onHold,
+        voided: row.voided,
+        ...(occurrence !== undefined
+          ? { occurrence: new Date(occurrence).toISOString(), scheduledAlert: row.nextAlert?.toISOString() }
+          : { nextAlert: row.nextAlert?.toISOString() ?? null }),
+      });
+    } catch {
+      writeStructuredLog('error', 'reminder_webhook_failed', { workspaceId: row.workspaceId, reminderId: row.id });
+    }
+  }
+
+  private async bills(ws: string) {
+    return new Map(subscriptionRows(await this.billing.listRecurringInvoices(ws)).map(r => [r.id, r.nextBill]));
+  }
+
+  private async restricted(ws: string) {
+    return readRecordPolicy((await this.auth.getWorkspaceRaw(ws))?.settingsJson ?? {}).rules;
+  }
+
+  private async reconcile(ws: string, rows: Row[], members: AuthUserSummary[], now: number, viewer?: ReminderActor) {
+    if (!rows.some(r => r.subscriptionId && (!viewer || r.authorId === viewer.id))) return rows;
+    const [bills, rules] = await Promise.all([this.bills(ws), this.restricted(ws)]);
+    const result: Row[] = [];
+    for (const row of rows) {
+      if (!row.subscriptionId) {
+        result.push(row);
+        continue;
+      }
+      const author = members.find(m => m.id === row.authorId);
+      if (!author || !canFollow(reminderActor(author)) || rules[author.role.id] || (viewer && (viewer.id !== author.id || !canFollow(viewer)))) continue;
+      const date = bills.get(row.subscriptionId);
+      const start = date ? date + row.data.start.slice(10) : row.data.start;
+      if (row.voided || (start === row.data.start && row.onHold === !date)) {
+        result.push(row);
+        continue;
+      }
+      const data = { ...row.data, start };
+      const updated = { ...row, data, revision: row.revision + 1, onHold: !date, nextAlert: date ? asDate(nextNotice(data, now)?.at) : null };
+      if (await this.store.change(row, updated)) {
+        result.push(updated);
+        await this.emit(updated, 'updated');
+      }
+    }
+    return result;
+  }
 
   private async directory(actor: ReminderActor) {
     if (!allowed(actor)) throw new ReminderError('Reminder access required.', 403);
@@ -115,7 +183,7 @@ export class Reminders {
     const name = (id: string | null) => members.find(m => m.id === id)?.name ?? 'Former member';
     const ownerId = members.find(m => m.role.key === 'owner')?.id;
     const items: ReminderDto[] = [];
-    for (const r of await this.store.list(actor.workspaceId)) {
+    for (const r of await this.reconcile(actor.workspaceId, await this.store.list(actor.workspaceId), members, now, actor)) {
       const d = r.data;
       const team = teams.find(t => t.id === d.targetId);
       const mine = r.authorId === actor.id;
@@ -123,7 +191,7 @@ export class Reminders {
       if (!(mine && can(actor, d.audience)) && !recipient) continue;
       const audienceName =
         d.audience === 'team' ? (team?.name ?? 'Former team') : d.audience === 'user' ? name(d.targetId) : d.audience === 'workspace' ? 'Everyone' : 'Just me';
-      const nextAt = asDate(occurrences(d, now, Infinity, 1)[0])?.toISOString() ?? null;
+      const nextAt = r.onHold ? null : (asDate(occurrences(d, now, Infinity, 1)[0])?.toISOString() ?? null);
       items.push({
         ...d,
         id: r.id,
@@ -132,6 +200,7 @@ export class Reminders {
         authorName: !mine && ownerId === r.authorId ? 'Workspace administrator' : name(r.authorId),
         audienceName,
         canManage: mine && can(actor, d.audience),
+        onHold: r.onHold,
         voided: r.voided,
         nextAt,
         lastAt: nextAt ? null : (asDate(lastOccurrence(d))?.toISOString() ?? null),
@@ -152,11 +221,14 @@ export class Reminders {
     const row = id ? (await this.store.list(actor.workspaceId)).find(r => r.id === id) : undefined;
     if (action !== 'create') {
       if (!row || row.authorId !== actor.id || !can(actor, row.data.audience)) throw new ReminderError('Reminder not found.', 404);
+      if (row.subscriptionId && (!canFollow(actor) || (await this.restricted(actor.workspaceId))[members.find(m => m.id === actor.id)?.role.id ?? '']))
+        throw new ReminderError('Reminder not found.', 404);
       if (row.revision !== revision) throw new ReminderError('This reminder changed. Refresh and try again.', 409);
     }
     const conflict = () => new ReminderError('This reminder changed. Refresh and try again.', 409);
     if (action === 'delete') {
       if (!(await this.store.change(row!, null))) throw conflict();
+      await this.emit(row!, 'deleted');
       return { id: row!.id };
     }
     const parsed = reminderSchema.safeParse(
@@ -173,9 +245,23 @@ export class Reminders {
       if (data.audience === 'user' && !members.some(m => m.id !== actor.id && m.role.key !== 'owner' && m.id === data.targetId && allowed(reminderActor(m))))
         throw new ReminderError('Choose an active staff member with reminder access.', 403);
     }
-    const notice = voided ? null : nextNotice(data, now);
-    if (!voided && !notice && action !== 'unvoid') throw new ReminderError('Choose at least one alert in the future.');
+    if (action === 'duplicate') delete data.subscriptionId;
+    if (!fresh && (data.subscriptionId ?? null) !== row!.subscriptionId) throw new ReminderError('A linked reminder must keep its subscription.');
+    let onHold = false;
+    if (data.subscriptionId) {
+      const member = members.find(m => m.id === actor.id);
+      if (!canFollow(actor) || !member || (await this.restricted(actor.workspaceId))[member.role.id])
+        throw new ReminderError('Subscription report access is required.', 403);
+      const date = (await this.bills(actor.workspaceId)).get(data.subscriptionId);
+      if (!date && fresh) throw new ReminderError('Choose a subscription with a scheduled next bill.');
+      onHold = !date;
+      if (date) data.start = date + data.start.slice(10);
+    }
+    const notice = voided || onHold ? null : nextNotice(data, now);
+    if (!voided && !notice && !data.subscriptionId && action !== 'unvoid') throw new ReminderError('Choose at least one alert in the future.');
     const next: Row = {
+      onHold,
+      subscriptionId: data.subscriptionId ?? null,
       workspaceId: actor.workspaceId,
       id: fresh ? randomUUID() : row!.id,
       authorId: actor.id,
@@ -187,6 +273,7 @@ export class Reminders {
     };
     if (fresh) await this.store.insert(next);
     else if (!(await this.store.change(row!, next))) throw conflict();
+    await this.emit(next, fresh ? 'created' : action === 'void' ? 'voided' : action === 'unvoid' ? 'restored' : 'updated');
     return { id: next.id, revision: next.revision, nextAlert: next.nextAlert };
   }
 
@@ -196,8 +283,8 @@ export class Reminders {
     const members = (await this.auth.listMembers(ws)).filter(m => m.status === 'active' && allowed(reminderActor(m)));
     const emailReady = (await this.mail.getEmailConfig(ws)).enabled;
     let processed = 0;
-    for (const row of due) {
-      if (row.voided || !row.nextAlert) continue;
+    for (const row of await this.reconcile(ws, due, members, now)) {
+      if (row.onHold || row.voided || !row.nextAlert || +row.nextAlert > now) continue;
       const d = row.data;
       const author = members.find(m => m.id === row.authorId);
       const team = d.audience === 'team' ? await this.pm.teamMemberIds(ws, d.targetId!) : [];
@@ -211,6 +298,7 @@ export class Reminders {
       // Compare and advance before fan-out. Concurrent workers cannot send the same batch twice.
       if (!(await this.store.claim(row, asDate(next?.at))) || !valid || !notice || notice.at > now) continue;
       for (const event of notice.events) {
+        await this.emit(row, 'due', event);
         const when = new Date(event).toLocaleString('en-GB', { timeZone: d.timezone, dateStyle: 'medium', timeStyle: 'short' }) + ' ' + d.timezone;
         for (const m of recipients) {
           try {

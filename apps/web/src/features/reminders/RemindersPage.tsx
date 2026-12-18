@@ -114,6 +114,10 @@ export function RemindersPage({ id = '', create = false, report = false }: { id?
           email: false,
           ...preset,
         };
+    if (mode === 'duplicate') {
+      delete initial.subscriptionId;
+      initial.webhook = false;
+    }
     if (mode === 'duplicate') initial.title = (initial.title + ' (copy)').slice(0, 150);
     return { mode, source, initial, key: Date.now() };
   };
@@ -175,7 +179,7 @@ export function RemindersPage({ id = '', create = false, report = false }: { id?
           ({ at }) => !day || localDay(new Date(at), zone) === day,
         )
       : filtered
-          .filter(r => (tab === 'Voided' ? r.voided : !r.voided && (tab === 'Past' ? !r.nextAt : !!r.nextAt)))
+          .filter(r => (tab === 'Voided' ? r.voided : !r.voided && (tab === 'On hold' ? r.onHold : !r.onHold && (tab === 'Past' ? !r.nextAt : !!r.nextAt))))
           .map(r => ({ r, at: Date.parse(r.nextAt ?? r.lastAt!) }))
           .sort((a, b) => a.at - b.at);
   if (reverse) rows.reverse();
@@ -226,7 +230,7 @@ export function RemindersPage({ id = '', create = false, report = false }: { id?
       </div>
       {!report && (
         <div className="tabs rem-tabs">
-          {['Upcoming', 'Past', 'Voided', 'Report'].map(t => (
+          {['Upcoming', ...(all.some(r => r.onHold) ? ['On hold'] : []), 'Past', 'Voided', 'Report'].map(t => (
             <button key={t} className={'tab ' + (tab === t ? 'on' : '')} onClick={() => view(t)}>
               {t}
               {t === 'Upcoming' && <span className="badge">{coming.length}</span>}
@@ -327,6 +331,7 @@ export function RemindersPage({ id = '', create = false, report = false }: { id?
                             <Repeat2 size={12} /> {r.repeat}
                           </>
                         )}{' '}
+                        {r.subscriptionId && <span>Renewal</span>}
                         {r.email && <Mail size={13} />}
                       </small>
                     </div>
@@ -406,6 +411,7 @@ export function RemindersPage({ id = '', create = false, report = false }: { id?
             <div className="rem-body">
               <h2>{selected.title}</h2>
               <p>
+                {selected.subscriptionId && (selected.onHold ? 'Renewal on hold · ' : 'Follows renewal · ')}
                 {selected.voided ? 'Voided · ' : ''}
                 {when(selected.nextAt ?? selected.lastAt!, zone) + ' ' + zone} · {selected.repeat}
                 {selected.until ? ' until ' + selected.until : ''}
@@ -415,6 +421,7 @@ export function RemindersPage({ id = '', create = false, report = false }: { id?
               </p>
               <p className="row">
                 <Bell size={15} /> {selected.leads.map(offset).join(' · ')} {selected.email ? ' · Inbox and email' : ' · Inbox'}
+                {selected.webhook && ' · Webhook'}
               </p>
               {selected.notes && <p style={{ whiteSpace: 'pre-wrap' }}>{selected.notes}</p>}
               {selected.nextAlert && <strong>Next alert · {when(selected.nextAlert, zone)}</strong>}

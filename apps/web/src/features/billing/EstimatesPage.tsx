@@ -1,3 +1,4 @@
+import { DocumentActivity } from '../billing/DocumentActivity.js';
 import { ArrowRight, CheckCircle2, Clock, Copy, Download, ExternalLink, Eye, FileSpreadsheet, Layers, Pencil, Plus, Printer, Send, X } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
@@ -851,6 +852,7 @@ function EstimatesList({ data, onOpenInvoices, initialEstimateId }: EstimatesPro
                 </div>
               </div>
 
+              <DocumentActivity kind="estimates" id={detailQuery.data.estimate.id} />
               {detailQuery.data.estimate.acceptedAt && (
                 <div className="panel" style={{ padding: 12, background: 'var(--surface-2)', borderLeft: '3px solid var(--green)' }}>
                   <div className="row" style={{ gap: 6 }}>

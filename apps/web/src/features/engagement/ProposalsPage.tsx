@@ -1,3 +1,4 @@
+import { ActivityButton } from '../billing/DocumentActivity.js';
 import { useEditorDraft } from '../../components/EditorDraft.js';
 import {
   ArrowDown,
@@ -1102,6 +1103,7 @@ export function ProposalsPage({
                           {p.convertedContractId && ' · Contracted'}
                           {p.convertedProjectId && ' · Project'}
                         </div>
+                        <ActivityButton kind="proposals" id={p.id} name={p.proposalNumber} />
                       </td>
                       <td data-label="Customer" role="cell">
                         {p.customerName}

@@ -1,3 +1,5 @@
+import { activityRoutes, MemoryActivityStore, DrizzleActivityStore } from './services/document-activity.js';
+import { documentPostingGuard } from './services/document-posting.js';
 import { DrizzleGrantStore, MemoryGrantStore, resolveGrant } from './services/mcp-grants.js';
 import { connectionRoutes } from './routes/connections.js';
 import { reminderRoutes } from './routes/reminders.js';
@@ -58,7 +60,7 @@ import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { Redis } from 'ioredis';
-import { reminders as reminderTable, lte, checkDbHealth, createDb, workspaces, type DbClient } from '@crm-studio/db';
+import { reminders as reminderTable, or, sql, lte, checkDbHealth, createDb, workspaces, type DbClient } from '@crm-studio/db';
 import { checkGotenbergHealth } from '@crm-studio/pdf-templates';
 import { boundedCheck, systemHealth } from './services/system-health.js';
 import { recordAccessMiddleware } from './services/record-access.js';
@@ -595,6 +597,16 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
   const onAutomationEvent = (workspaceId: string, trigger: string, payload: Record<string, unknown>) => {
     return automationService.dispatch(workspaceId, trigger, payload).then(() => undefined);
   };
+  if (accountingStore instanceof MemoryAccountingStore)
+    accountingStore.documentAccountIds = async ws => {
+      const documents = await Promise.all([
+        billingStore.listInvoices(ws),
+        billingStore.listCreditNotes(ws),
+        billingStore.listRecurringInvoices(ws),
+        crmStore.listExpenses(ws),
+      ]);
+      return new Set(documents.flat().flatMap(row => (row.postingAccountId ? [row.postingAccountId] : [])));
+    };
   const accountingService = new AccountingService(accountingStore, billingStore, crmStore, paymentRepo, deps.env.ENCRYPTION_KEY);
   if (crmStore instanceof MemoryCrmStore && accountingStore instanceof MemoryAccountingStore)
     crmStore.fx = { store: accountingStore, currencies: ws => billingStore.listCurrencies(ws) };
@@ -720,6 +732,7 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
     deps.securityAudit ??
     new SecurityAudit(deps.db ? new DrizzleAuditStore(deps.db) : new MemoryAuditStore(), deps.env.AUDIT_SIGNING_KEY ?? deps.env.ENCRYPTION_KEY);
   const ownerAlerts = new OwnerAlerts(authStore, pmStore, deps.db);
+  app.use('/api/v1/*', documentPostingGuard(accountingStore));
   app.use('/api/v1/*', captureAudit(securityAudit, ownerAlerts));
   const privacyStore = deps.db
     ? new DrizzlePrivacyStore(deps.db)
@@ -769,6 +782,10 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
     communicationAssistantRoutes(authService, { inbox, helpdesk: helpdeskStore, engagement: engagementStore }, connector),
   );
   app.route('/api/v1/assistant/customers', customerAssistantRoutes(salesDeps, webhookDispatcher, connector));
+  app.route(
+    '/api/v1',
+    activityRoutes(authService, deps.db ? new DrizzleActivityStore(deps.db) : new MemoryActivityStore(), billingStore, crmStore, engagementStore),
+  );
   app.route('/api/v1/assistant', assistantRoutes(authService, pmStore, connector, deps.assistantProvider));
   app.route('/api/v1/auth/sign-in-policy', signInRoutes(authService, authStore, deps.env.AUDIT_SIGNING_KEY ?? deps.env.ENCRYPTION_KEY));
   app.route('/api/v1/record-access', recordAccessRoutes(authService, pmStore, crmStore));
@@ -779,15 +796,20 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
     pmStore,
     notificationService,
     deps.env.APP_URL,
+    billingStore,
+    webhookDispatcher,
   );
   app.route('/api/v1/reminders', reminderRoutes(authService, reminders));
   app.route(
     '/api/v1/auth',
     internalTickRoutes('reminder', reminders, deps.env.ENCRYPTION_KEY, async () => {
       if (deps.db)
-        return (await deps.db.selectDistinct({ id: reminderTable.workspaceId }).from(reminderTable).where(lte(reminderTable.nextAlert, new Date()))).map(
-          r => r.id,
-        );
+        return (
+          await deps.db
+            .selectDistinct({ id: reminderTable.workspaceId })
+            .from(reminderTable)
+            .where(or(lte(reminderTable.nextAlert, new Date()), sql`${reminderTable.subscriptionId} is not null and not ${reminderTable.voided}`))
+        ).map(r => r.id);
       const ws = await authStore.getFirstWorkspace();
       return ws ? [ws.id] : [];
     }),

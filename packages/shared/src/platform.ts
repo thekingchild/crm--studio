@@ -9,7 +9,9 @@ import { PERMISSIONS, type Permission } from './constants.js';
 export const EMAIL_TICKET_CREATED_EVENT_PREFIX = 'evt_email_ticket_created_';
 export const REALTIME_REDIS_CHANNEL_PREFIX = 'crm:realtime:';
 
+export const REMINDER_EVENTS = ['reminder.created', 'reminder.updated', 'reminder.voided', 'reminder.restored', 'reminder.deleted', 'reminder.due'] as const;
 export const WEBHOOK_EVENT_TYPES = [
+  ...REMINDER_EVENTS,
   'customer.created',
   'customer.updated',
   'customer.deleted',
@@ -78,6 +80,7 @@ export const WEBHOOK_EVENT_GROUPS: Array<{ group: string; events: WebhookEventTy
     group: 'Leads Pipeline',
     events: ['lead.created', 'lead.updated', 'lead.converted'],
   },
+  { group: 'Reminders', events: [...REMINDER_EVENTS] },
   {
     group: 'Subscriptions',
     events: [...SUBSCRIPTION_EVENTS],

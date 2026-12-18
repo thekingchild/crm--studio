@@ -51,6 +51,7 @@ function portalDocument<T extends { id: string; publicToken: string }>(doc: T): 
 export function portalCreditNote(note: CreditNoteDto, allowInvoices: boolean): CreditNoteDto {
   return {
     ...portalDocument(note),
+    postingAccountId: undefined,
     liveTax: undefined,
     sourceInvoiceId: allowInvoices ? note.sourceInvoiceId : null,
     allocations: allowInvoices ? note.allocations.map(a => ({ ...a, notes: '' })) : [],
@@ -979,7 +980,9 @@ export class PortalService {
       this.billingStore.listInvoices(session.workspace.id, { customerId: session.customer.id }),
       session.contact.permissions.credit_notes ? this.listCreditNotes(session) : Promise.resolve([]),
     ]);
-    const invoices = all.filter(i => i.status !== 'draft').map(i => portalDocument({ ...i, internalNotes: '', liveTax: undefined }));
+    const invoices = all
+      .filter(i => i.status !== 'draft')
+      .map(i => portalDocument({ ...i, postingAccountId: undefined, internalNotes: '', liveTax: undefined }));
     const payments = await this.paymentService.listCustomerPayments(session.workspace.id, session.customer.id, invoices);
     const invoiceIds = new Set(invoices.map(i => i.id));
     const appliedCredits = credits.flatMap(c =>

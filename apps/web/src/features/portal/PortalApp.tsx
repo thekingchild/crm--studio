@@ -1,3 +1,4 @@
+import { HelpCenter } from '../help/HelpCenter.js';
 import { useQuery } from '@tanstack/react-query';
 import type { ClientPolicyDocument } from '@crm-studio/shared';
 import { htmlToPlainText as plainText } from '../../components/ticket-text.js';
@@ -914,6 +915,7 @@ export function PortalApp({
             </span>
           </nav>
           <span className="sp" />
+          <HelpCenter portal current={route} />
           <button type="button" className="ibtn" onClick={onToggleTheme} aria-label="Toggle theme">
             {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
           </button>

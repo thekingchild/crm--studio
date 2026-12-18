@@ -4,6 +4,14 @@ This runbook covers production installation, upgrades, automated/manual backups,
 
 ---
 
+## Upgrading from v1.11.1 to v1.11.2
+
+1. Pause writes and workers. Verify the database dump, uploaded files and portable archive. Retain encryption and signing keys. Run migration `0065` once with the API startup migrator or `pnpm db:migrate`. It adds nullable document routing, linked reminders and the document activity table. Existing postings stay intact.
+2. Deploy matching API, worker and web builds. Check `/health/ready` and version `1.11.2` at `/api/v1/meta`. Prior to reopening writes, check a draft invoice, expense and chart in a test workspace. Verify that a default and custom posting reach the intended general ledger accounts, leaving tax and cash movements separate.
+3. Review accounting rights. Choosing a posting account requires the normal document write access, `accounting:read` and either `accounting:post` or `accounting:accounts`. Only active, unreserved posting accounts of the appropriate class in the base currency qualify. Make corrections through the existing revision or reversal process.
+4. Check **Reports → Subscriptions** and the reminder worker. Confirm the selected webhook events and test redacted payloads on an internal endpoint. Existing reminders have webhook delivery disabled. Refresh both demos before checking their new sample records.
+5. For rollback, stop writes and workers, preserve post-upgrade activity for reconciliation, and restore the verified pre-upgrade backup and matching application version together. Older workers cannot safely process new posting overrides or linked reminders.
+
 ## Upgrading from v1.11.0 to v1.11.1
 
 1. Verify backups and deploy the matching web, API and worker versions. This patch adds no database migrations. Confirm readiness at `/health/ready` and version `1.11.1` at `/api/v1/meta`.

@@ -146,7 +146,11 @@ export class MemoryBillingStore implements BillingStore {
     const balance = (d?: DocumentRecord) => (d ? ('invoiceNumber' in d ? d.balanceDueMinor : -d.remainingMinor) : 0);
     const effects = [
       balanceEffect(invoice ? 'receivable' : 'customerCredit', balance(prior), balance(current)),
-      { account: invoice ? 'revenue' : (doc.fundingAccount ?? 'return'), amount: String(invoice ? tax - total : total - tax) },
+      {
+        ...(doc.postingAccountId ? { ledgerId: doc.postingAccountId } : {}),
+        account: invoice ? 'revenue' : (doc.fundingAccount ?? 'return'),
+        amount: String(invoice ? tax - total : total - tax),
+      },
       { account: taxAccount, amount: String(invoice ? -tax : tax) },
     ];
     if (invoice && doc.liveTax) effects.push({ account: 'tax:' + doc.liveTax.rules.whtAccountId, amount: '0' });
@@ -736,6 +740,7 @@ export class MemoryBillingStore implements BillingStore {
       customerId: customer.id,
       customerName: customer.companyName,
       projectId: input.projectId ?? null,
+      postingAccountId: input.postingAccountId ?? null,
       invoiceNumber,
       publicToken: generateOpaqueToken(24),
       status,
@@ -791,6 +796,8 @@ export class MemoryBillingStore implements BillingStore {
     if (!found) return null;
     if (found.liveTax) throw new BillingError(409, 'TAX_DOCUMENT_FIXED', 'Posted tax documents are immutable. Use a credit or void and reissue.');
     if (found.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Voided invoices cannot be edited');
+    if (found.status !== 'draft' && patch.postingAccountId !== undefined && patch.postingAccountId !== (found.postingAccountId ?? null))
+      throw new BillingError(409, 'POSTING_ACCOUNT_FIXED', 'The posting account is locked after issue.');
 
     const version = found.pdfVersion;
     const taxes = await this.ensureTaxDefaults(workspaceId);
@@ -864,6 +871,7 @@ export class MemoryBillingStore implements BillingStore {
 
     const priorDocument = { ...found };
     Object.assign(found, {
+      postingAccountId: patch.postingAccountId === undefined ? found.postingAccountId : patch.postingAccountId,
       projectId: patch.projectId !== undefined ? patch.projectId : found.projectId,
       issueDate: patch.issueDate ?? found.issueDate,
       dueDate,
@@ -1173,6 +1181,7 @@ export class MemoryBillingStore implements BillingStore {
       customerId: customer.id,
       customerName: customer.companyName,
       projectId: input.projectId ?? null,
+      postingAccountId: input.postingAccountId ?? null,
       title: input.title,
       frequency: input.frequency,
       intervalCount: input.intervalCount ?? 1,
@@ -1352,6 +1361,7 @@ export class MemoryBillingStore implements BillingStore {
             templateKey: rec.templateKey,
             items: expandedItems,
             status: rec.autoSend ? 'sent' : 'draft',
+            postingAccountId: rec.postingAccountId,
             recurringScheduleId: rec.id,
           },
           rec,
@@ -1965,6 +1975,7 @@ export class MemoryBillingStore implements BillingStore {
       customerId: customer.id,
       customerName: customer.companyName,
       sourceInvoiceId: input.sourceInvoiceId ?? null,
+      postingAccountId: input.postingAccountId ?? null,
       fundingAccount: input.fundingAccount ?? null,
       creditNoteNumber,
       publicToken: generateOpaqueToken(24),
@@ -2018,6 +2029,8 @@ export class MemoryBillingStore implements BillingStore {
     if (!cn) return null;
     if (cn.liveTax) throw new BillingError(409, 'TAX_DOCUMENT_FIXED', 'Posted tax documents are immutable. Use a credit or void and reissue.');
     if (cn.fundingAccount) throw new BillingError(409, 'FUNDED_CREDIT_FIXED', 'A credit funded by a payment can only be allocated or refunded.');
+    if (cn.status !== 'draft' && input.postingAccountId !== undefined && input.postingAccountId !== (cn.postingAccountId ?? null))
+      throw new BillingError(409, 'POSTING_ACCOUNT_FIXED', 'The posting account is locked after issue.');
     if (cn.creditsAppliedMinor > 0 || cn.refundedMinor > 0 || cn.status === 'void' || cn.status === 'closed') {
       throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot edit a credit note that is void, closed, or already has allocations/refunds');
     }
@@ -2074,6 +2087,7 @@ export class MemoryBillingStore implements BillingStore {
     if (cn.pdfVersion !== version) throw new BillingError(409, 'CREDIT_NOTE_CHANGED', 'Credit note changed during this operation. Refresh it and retry.');
     const now = new Date().toISOString();
     const priorDocument = { ...cn };
+    if (input.postingAccountId !== undefined) cn.postingAccountId = input.postingAccountId;
     cn.issueDate = input.issueDate ?? cn.issueDate;
     cn.currency = currency;
     cn.exchangeRateMicros = exchangeRateMicros;
@@ -2317,7 +2331,7 @@ export class MemoryBillingStore implements BillingStore {
     const base = appUrl.replace(/\/$/, '');
     return {
       documentType: 'invoice',
-      invoice: { ...dto, customerName: customer.companyName },
+      invoice: { ...dto, postingAccountId: undefined, customerName: customer.companyName },
       workspace,
       customer,
       allocations: allocs,
@@ -2377,7 +2391,7 @@ export class MemoryBillingStore implements BillingStore {
     const base = appUrl.replace(/\/$/, '');
     return {
       documentType: 'credit_note',
-      creditNote: this.attachCreditNoteRelations(cn, customer.companyName),
+      creditNote: { ...this.attachCreditNoteRelations(cn, customer.companyName), postingAccountId: undefined },
       workspace,
       customer,
       comments: docComments,

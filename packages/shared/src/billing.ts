@@ -288,6 +288,7 @@ export type PaymentScheduleItemDto = z.infer<typeof paymentScheduleItemSchema>;
 // --- 3.3 Invoices & Recurring Billing ---
 
 export const createInvoiceSchema = z.object({
+  postingAccountId: z.uuid().nullable().optional(),
   customerId: z.string().uuid(),
   projectId: z.string().uuid().nullable().optional(),
   issueDate: z.string().min(8).max(32).optional(),
@@ -311,6 +312,7 @@ export const createInvoiceSchema = z.object({
 });
 
 export const updateInvoiceSchema = z.object({
+  postingAccountId: z.uuid().nullable().optional(),
   projectId: z.string().uuid().nullable().optional(),
   issueDate: z.string().min(8).max(32).optional(),
   dueDate: z.string().min(8).max(32).optional(),
@@ -330,6 +332,7 @@ export const updateInvoiceSchema = z.object({
 });
 
 export interface InvoiceDto {
+  postingAccountId?: string | null;
   liveTax?: import('./live-tax.js').LiveTax | null;
   id: string;
   customerId: string;
@@ -376,6 +379,7 @@ export interface InvoiceDto {
 }
 
 export const createRecurringInvoiceSchema = z.object({
+  postingAccountId: z.uuid().nullable().optional(),
   customerId: z.string().uuid(),
   projectId: z.string().uuid().nullable().optional(),
   title: z.string().trim().min(1, 'Recurring title is required').max(160),
@@ -402,6 +406,7 @@ export const updateRecurringInvoiceSchema = partialSchema(createRecurringInvoice
 });
 
 export interface RecurringInvoiceDto {
+  postingAccountId?: string | null;
   recovery?: ReturnType<typeof import('./subscriptions.js').renewalRecovery>;
   subscriptionState?: import('./subscriptions.js').SubscriptionState | null;
   subscriptionPriceId?: string | null;
@@ -561,6 +566,7 @@ export interface EstimateDto {
 // --- 3.5 Credit Notes ---
 
 export const createCreditNoteSchema = z.object({
+  postingAccountId: z.uuid().nullable().optional(),
   customerId: z.string().uuid(),
   sourceInvoiceId: z.string().uuid().nullable().optional(),
   issueDate: z.string().min(8).max(32).optional(),
@@ -619,6 +625,7 @@ export interface CreditRefundDto {
 }
 
 export interface CreditNoteDto {
+  postingAccountId?: string | null;
   liveTax?: import('./live-tax.js').LiveTax | null;
   fundingAccount?: 'cash' | 'bank' | null;
   id: string;
@@ -924,4 +931,17 @@ export interface CustomerStatementDto {
   aging: CustomerStatementAgingDto;
   entries: CustomerStatementEntryDto[];
   generatedAt: string;
+}
+
+export interface DocumentChange {
+  label: string;
+  from?: string;
+  to?: string;
+}
+export interface DocumentActivityDto {
+  id: string;
+  actor: string;
+  action: string;
+  changes: DocumentChange[];
+  createdAt: string;
 }

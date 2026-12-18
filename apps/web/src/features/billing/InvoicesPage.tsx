@@ -1,3 +1,4 @@
+import { PostingAccount, DocumentActivity, ActivityButton } from '../billing/DocumentActivity.js';
 import { localDay } from '@crm-studio/shared';
 import { issuePeriod, issuePeriods } from './issue-period.js';
 import { useLocale } from '../../components/Localization.js';
@@ -110,6 +111,8 @@ export function InvoicesPage({
   initialCreate?: boolean;
 }) {
   const { can, session } = useAuth();
+  const [postingAccountId, setPostingAccountId] = useState('');
+  const postingChoice = can('accounting:read') && (can('accounting:post') || can('accounting:accounts')) ? { postingAccountId: postingAccountId || null } : {};
   const { toast } = useToast();
   const [tab, setTab] = useState<'invoices' | 'recurring' | 'credits' | 'catalog'>(initialRecurringId ? 'recurring' : 'invoices');
   const [recurringFilter, setRecurringFilter] = useState(initialRecurringId);
@@ -287,6 +290,7 @@ export function InvoicesPage({
   }) {
     const defTaxes = taxes.filter(t => t.isDefault).map(t => t.id);
     const cur = prefill?.currency ?? data.workspace.defaultCurrency ?? 'NGN';
+    setPostingAccountId('');
     setEditingInvoice(null);
     setEditingRecurring(null);
     setEditingCreditNote(null);
@@ -346,6 +350,7 @@ export function InvoicesPage({
     setProjectId(sc.projectId ?? '');
     setCurrency(sc.currency);
     setTemplateKey(sc.templateKey);
+    setPostingAccountId(sc.postingAccountId ?? '');
     setRecTitle(sc.title);
     setRecFreq(sc.frequency);
     setRecIntervalCount(sc.intervalCount || 1);
@@ -394,6 +399,7 @@ export function InvoicesPage({
     setCurrency(cn.currency);
     setIssueDate(cn.issueDate);
     setTemplateKey(cn.templateKey);
+    setPostingAccountId(cn.postingAccountId ?? '');
     setReason(cn.reason ?? '');
     setNotes(cn.notes ?? '');
     setItems(fromLineItemDtos(cn.items, cn.currency));
@@ -418,6 +424,7 @@ export function InvoicesPage({
     setIssueDate(inv.issueDate);
     setDueDate(inv.dueDate);
     setTemplateKey(inv.templateKey);
+    setPostingAccountId(inv.postingAccountId ?? '');
     setAllowedPaymentMethods(inv.allowedPaymentMethods ?? ['paystack', 'flutterwave', 'offline']);
     setItems(fromLineItemDtos(inv.items, inv.currency));
     setDiscountType(inv.discountType);
@@ -443,6 +450,7 @@ export function InvoicesPage({
       kind: 'invoice',
       version: 1,
       sourceUpdatedAt: editingInvoice?.updatedAt ?? null,
+      ...postingChoice,
       customerId,
       projectId,
       currency,
@@ -466,6 +474,7 @@ export function InvoicesPage({
       setIssueDate(d.issueDate);
       setDueDate(d.dueDate);
       setTemplateKey(d.templateKey);
+      if (d.postingAccountId !== undefined && (!editingInvoice || editingInvoice.status === 'draft')) setPostingAccountId(d.postingAccountId ?? '');
       setAllowedPaymentMethods(d.allowedPaymentMethods);
       setNotes(d.notes);
       setItems(d.items);
@@ -510,6 +519,7 @@ export function InvoicesPage({
             allowedPaymentMethods,
             discountType,
             discountValue,
+            ...postingChoice,
             discountTiming,
             adjustmentMinor: toMinorUnits(Number(adjustmentMajor) || 0, currency),
             notes,
@@ -540,6 +550,7 @@ export function InvoicesPage({
         allowedPaymentMethods,
         discountType,
         discountValue,
+        ...postingChoice,
         discountTiming,
         adjustmentMinor: toMinorUnits(Number(adjustmentMajor) || 0, currency),
         notes,
@@ -583,6 +594,7 @@ export function InvoicesPage({
       templateKey,
       discountType,
       discountValue,
+      ...postingChoice,
       discountTiming,
       adjustmentMinor: toMinorUnits(Number(adjustmentMajor) || 0, currency),
       notes,
@@ -624,6 +636,7 @@ export function InvoicesPage({
             templateKey,
             discountType,
             discountValue,
+            ...postingChoice,
             discountTiming,
             adjustmentMinor: toMinorUnits(Number(adjustmentMajor) || 0, currency),
             reason,
@@ -649,6 +662,7 @@ export function InvoicesPage({
         templateKey,
         discountType,
         discountValue,
+        ...postingChoice,
         discountTiming,
         adjustmentMinor: toMinorUnits(Number(adjustmentMajor) || 0, currency),
         reason,
@@ -1519,6 +1533,7 @@ export function InvoicesPage({
                       <tr role="row" key={cn.id}>
                         <td className="record-table-title" role="cell" style={{ textAlign: 'left', paddingLeft: 14 }}>
                           <strong style={{ fontFamily: 'var(--font-mono)' }}>{cn.creditNoteNumber}</strong>
+                          <ActivityButton kind="credit-notes" id={cn.id} name={cn.creditNoteNumber} account={cn.postingAccountId} />
                         </td>
                         <td data-label="Customer" role="cell" style={{ textAlign: 'left' }}>
                           {cn.customerName}
@@ -1889,6 +1904,8 @@ export function InvoicesPage({
                 </div>
               </div>
 
+              <PostingAccount kind="income" value={detailQuery.data.invoice.postingAccountId} />
+              <DocumentActivity kind="invoices" id={detailQuery.data.invoice.id} />
               {(detailQuery.data.customerAvailableCreditMinor ?? 0) > 0 &&
                 detailQuery.data.invoice.balanceDueMinor > 0 &&
                 detailQuery.data.invoice.status !== 'void' &&
@@ -2266,6 +2283,12 @@ export function InvoicesPage({
                   </div>
                 )}
 
+                <PostingAccount
+                  kind="income"
+                  value={postingAccountId}
+                  onChange={setPostingAccountId}
+                  locked={!!editingInvoice && editingInvoice.status !== 'draft'}
+                />
                 <LineItemsEditor
                   items={items}
                   onChange={setItems}
@@ -2544,6 +2567,7 @@ export function InvoicesPage({
                 )}
               </div>
 
+              <PostingAccount kind="income" value={postingAccountId} onChange={setPostingAccountId} />
               <LineItemsEditor
                 items={items}
                 onChange={setItems}
@@ -2726,6 +2750,12 @@ export function InvoicesPage({
                   </select>
                 </div>
               </div>
+              <PostingAccount
+                kind="return"
+                value={postingAccountId}
+                onChange={setPostingAccountId}
+                locked={!!editingCreditNote && editingCreditNote.status !== 'draft'}
+              />
               <LineItemsEditor
                 items={items}
                 onChange={setItems}

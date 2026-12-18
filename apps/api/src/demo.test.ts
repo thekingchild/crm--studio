@@ -79,7 +79,9 @@ async function exercise(scenario: DemoSetup['scenario'], db?: DbClient) {
     const bootstrap = await read('workspace/bootstrap', visitor);
     const reminders = async () => ((await read('reminders', visitor)) as ReminderList).reminders;
     const sample = await reminders();
-    expect(sample.map(r => r.audience).sort()).toEqual(['personal', 'team', 'workspace', 'workspace']);
+    expect(sample.map(r => r.audience).sort()).toEqual(['personal', 'personal', 'team', 'workspace', 'workspace']);
+    expect(sample.find(r => r.subscriptionId)).toMatchObject({ category: 'Renewals', webhook: true });
+    expect((await read('reports/subscriptions', visitor)).rows[0].id).toBe(sample.find(r => r.subscriptionId)?.subscriptionId);
     expect(sample.find(r => r.audience === 'team')).toMatchObject({ canManage: true, kind: 'meeting', repeat: 'weekly' });
     expect(sample.find(r => r.kind === 'countdown')?.title).toContain(scenario === 'insurance' ? 'Coastline' : 'Palm Court');
     expect(sample.every(r => r.nextAt && !r.email)).toBe(true);

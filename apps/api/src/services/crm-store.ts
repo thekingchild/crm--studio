@@ -357,6 +357,7 @@ export interface CrmStore {
       currency: string;
       expenseDate: string;
       dueOn?: string | null;
+      postingAccountId?: string | null;
       bankAccountId?: string | null;
       paymentMode: string;
       reference: string;
@@ -388,6 +389,7 @@ export interface CrmStore {
       currency: string;
       expenseDate: string;
       dueOn?: string | null;
+      postingAccountId?: string | null;
       bankAccountId?: string | null;
       paymentMode: string;
       reference: string;
@@ -2228,6 +2230,7 @@ export class DrizzleCrmStore implements CrmStore {
       taxInclusive: e.taxInclusive,
       currency: e.currency,
       expenseDate: e.expenseDate,
+      postingAccountId: e.postingAccountId,
       bankAccountId: e.bankAccountId,
       paymentMode: e.paymentMode,
       reference: e.reference,
@@ -2340,6 +2343,7 @@ export class DrizzleCrmStore implements CrmStore {
       currency: string;
       expenseDate: string;
       dueOn?: string | null;
+      postingAccountId?: string | null;
       bankAccountId?: string | null;
       paymentMode: string;
       reference: string;
@@ -2383,6 +2387,7 @@ export class DrizzleCrmStore implements CrmStore {
         currency: input.currency.toUpperCase(),
         expenseDate: input.expenseDate,
         dueOn: input.paymentMode === 'accounts_payable' ? input.dueOn : null,
+        postingAccountId: input.postingAccountId ?? null,
         bankAccountId: input.bankAccountId ?? null,
         paymentMode: input.paymentMode,
         reference: input.reference,
@@ -2419,6 +2424,7 @@ export class DrizzleCrmStore implements CrmStore {
       currency: string;
       expenseDate: string;
       dueOn?: string | null;
+      postingAccountId?: string | null;
       bankAccountId?: string | null;
       paymentMode: string;
       reference: string;
@@ -2712,7 +2718,7 @@ export class MemoryCrmStore implements CrmStore {
             { account: cash, amount: String(-e.amountMinor) },
           ]
         : [
-            { account: 'expense', amount: String(e.amountMinor - e.taxAmountMinor) },
+            { account: 'expense', ...(e.postingAccountId ? { ledgerId: e.postingAccountId } : {}), amount: String(e.amountMinor - e.taxAmountMinor) },
             { account: 'taxReceivable', amount: String(e.taxAmountMinor) },
             { account: e.reimbursable ? 'reimbursement' : e.paymentMode === 'accounts_payable' ? 'payable' : cash, amount: String(-e.amountMinor) },
           ];
@@ -3724,6 +3730,7 @@ export class MemoryCrmStore implements CrmStore {
       currency: string;
       expenseDate: string;
       dueOn?: string | null;
+      postingAccountId?: string | null;
       bankAccountId?: string | null;
       paymentMode: string;
       reference: string;
@@ -3764,6 +3771,7 @@ export class MemoryCrmStore implements CrmStore {
       expenseDate: input.expenseDate,
       dueOn: input.paymentMode === 'accounts_payable' ? input.dueOn : null,
       vendorPayments: [],
+      postingAccountId: input.postingAccountId ?? null,
       bankAccountId: input.bankAccountId ?? null,
       paymentMode: input.paymentMode,
       reference: input.reference,
@@ -3812,6 +3820,7 @@ export class MemoryCrmStore implements CrmStore {
       currency: string;
       expenseDate: string;
       dueOn?: string | null;
+      postingAccountId?: string | null;
       bankAccountId?: string | null;
       paymentMode: string;
       reference: string;

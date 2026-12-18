@@ -146,11 +146,42 @@ try {
   await page.getByText('2 subscriptions', { exact: true }).waitFor();
   await button('Customer').click();
   assert.match(await page.locator('tbody tr').first().innerText(), /Cedar/);
+  await button('Workspace help').click();
+  await page.getByLabel('Search help').fill('follow a subscription');
+  await page.getByRole('heading', { name: 'Follow a subscription renewal', exact: true }).waitFor();
+  await button('Close help').click();
   await capture('subscriptions-report');
   await page.getByPlaceholder('Search…').fill('Maple');
   assert.equal(await page.locator('tbody tr').count(), 1);
+  await button('Remind me').click();
+  assert.ok(await page.getByLabel('Date', { exact: true }).isDisabled());
+  await page.getByLabel('Send timing and status to workspace webhooks').check();
+  await button('Save').click();
+  await page.getByRole('link', { name: 'Following' }).click();
+  await page.getByText(/Follows renewal/).waitFor();
+  await button('Edit').click();
+  assert.ok(await page.getByLabel('Send timing and status to workspace webhooks').isChecked());
+  const income = await post('accounting/accounts', { number: '4199', name: 'Consulting', accountClass: 'income' });
+  const expense = await post('accounting/accounts', { number: '5199', name: 'Software', accountClass: 'expense' });
+  for (const [path, action, kind, valid, invalid] of [
+    ['/invoices', 'New Invoice', 'Income', income.account.id, expense.account.id],
+    ['/expenses', 'Record Expense', 'Expense', expense.account.id, income.account.id],
+  ]) {
+    await page.goto(path);
+    await button(action).click();
+    const field = page.getByRole('combobox', { name: new RegExp(kind + ' posting account') });
+    await field.locator('option[value="' + valid + '"]').waitFor({ state: 'attached' });
+    assert.equal(await field.inputValue(), '');
+    assert.equal(await field.locator('option[value="' + invalid + '"]').count(), 0);
+    await field.selectOption(valid);
+    assert.equal(await field.inputValue(), valid);
+    await button('Help with Choose a posting account').click();
+    await page.getByRole('heading', { name: 'Choose a posting account', exact: true }).waitFor();
+    await button('Close help').click();
+    assert.equal(await field.inputValue(), valid);
+  }
   assert.deepEqual(errors, []);
-  console.log('Reminder, calendar, OAuth consent, key lifecycle and subscription browser checks passed.');
+  console.log('Reminder, calendar, OAuth consent, key lifecycle, subscription, help and posting account browser checks passed.');
 } finally {
   await browser?.close();
   server.closeAllConnections();

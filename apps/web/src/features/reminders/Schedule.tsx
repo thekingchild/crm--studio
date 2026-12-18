@@ -60,7 +60,7 @@ export function useSchedule(enabled = true) {
   return { ...query, visible, zone: session?.user.timezone || 'UTC' };
 }
 export function inRange(rows: ReminderDto[], from: number, to: number) {
-  return rows.flatMap(r => (r.voided ? [] : occurrences(r, from, to).map(at => ({ r, at })))).sort((a, b) => a.at - b.at);
+  return rows.flatMap(r => (r.voided || r.onHold ? [] : occurrences(r, from, to).map(at => ({ r, at })))).sort((a, b) => a.at - b.at);
 }
 export function useCalendarReminders(first: Date, enabled: boolean) {
   const { data, zone } = useSchedule(enabled);

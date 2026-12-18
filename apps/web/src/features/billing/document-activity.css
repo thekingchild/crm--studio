@@ -1,0 +1,126 @@
+.doc-dialog {
+  margin: auto;
+  width: min(560px, 94vw);
+  max-height: 85dvh;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 22px;
+  white-space: normal;
+  text-align: left;
+}
+.doc-dialog::backdrop {
+  background: #11182766;
+  backdrop-filter: blur(4px);
+}
+.doc-activity {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin: 12px 0;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.doc-activity-head,
+.doc-changes,
+.doc-changes span,
+.doc-activity-button,
+.posting-caption,
+.posting-select > span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.doc-activity-head time,
+.doc-activity-head button {
+  margin-left: auto;
+  font-size: 11.5px;
+}
+.doc-activity-head time,
+.doc-changes,
+.posting-select small,
+.posting-caption,
+.doc-activity small {
+  color: var(--text-3);
+  font-weight: 400;
+}
+.doc-activity ol {
+  list-style: none;
+  margin: 14px 0 0 6px;
+  padding: 0;
+}
+.doc-activity li {
+  border-left: 1px solid var(--border);
+  position: relative;
+  padding: 0 0 14px 17px;
+}
+.doc-activity li:last-child {
+  border-color: transparent;
+  padding-bottom: 0;
+}
+.doc-activity li:before {
+  position: absolute;
+  left: -5px;
+  top: 5px;
+  content: '';
+  width: 9px;
+  height: 9px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--surface);
+  border-radius: 50%;
+}
+.doc-changes {
+  font-size: 12px;
+  margin-top: 4px;
+}
+.doc-changes span {
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+.doc-changes b {
+  color: var(--text);
+  font-weight: 550;
+}
+.doc-activity-button {
+  margin-top: 4px;
+  font-size: 12px;
+}
+.posting-select {
+  display: grid;
+  gap: 6px;
+  margin-block: 12px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 550;
+}
+.posting-select select {
+  width: 100%;
+  min-width: 0;
+}
+.posting-caption {
+  font-size: 12px;
+  margin-block: 10px;
+}
+@media (max-width: 560px) {
+  .doc-activity-head time {
+    width: 100%;
+  }
+}
+
+.posting-field {
+  position: relative;
+}
+.posting-field > .guide-open {
+  position: absolute;
+  right: 0;
+  top: 0;
+}
+.doc-activity-head .guide-open {
+  margin: 0;
+}

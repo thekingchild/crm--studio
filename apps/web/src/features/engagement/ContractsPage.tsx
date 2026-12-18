@@ -1,3 +1,4 @@
+import { ActivityButton } from '../billing/DocumentActivity.js';
 import {
   AlertTriangle,
   Award,
@@ -464,6 +465,7 @@ export function ContractsPage({ data, initialId }: { data: WorkspaceBootstrapPay
                         <div className="muted" style={{ fontSize: 11.5, fontFamily: 'var(--mono)' }}>
                           {c.contractNumber} · {c.contractType}
                         </div>
+                        <ActivityButton kind="contracts" id={c.id} name={c.contractNumber} />
                       </td>
                       <td data-label="Customer" role="cell">
                         {c.customerName}

@@ -49,6 +49,18 @@ async function exercise(db?: DbClient) {
   await req('reports/subscriptions', undefined, key, 403);
   expect((await (await req(base + 'mine')).json()).keys).toHaveLength(0);
   await req(base + 'keys/' + apiKey.id, undefined, owner, 404, 'DELETE');
+  const { endpoint } = await (
+    await req(
+      'webhooks/endpoints',
+      {
+        name: 'Alert events',
+        url: 'https://hooks.example.test/reminders',
+        events: ['reminder.due', 'reminder.voided', 'reminder.restored', 'reminder.deleted'],
+      },
+      owner,
+      201,
+    )
+  ).json();
   const schedule = { title: 'Check in', kind: 'meeting', start: '2032-01-01T12:00', timezone: 'UTC', leads: [0, 1440], email: true };
   await req('reminders', { ...schedule, audience: 'workspace' }, staff, 403);
   await req('reminders', { ...schedule, audience: 'team', targetId: randomUUID() }, owner, 403);
@@ -57,7 +69,7 @@ async function exercise(db?: DbClient) {
   await updateTeam([ownerId, member.id]);
   await req('reminders', { ...schedule, title: 'Team', audience: 'team', targetId: team.id }, owner, 201);
   await req('reminders', { ...schedule, title: 'Direct', audience: 'user', targetId: member.id }, owner, 201);
-  const privateOne = await (await req('reminders', schedule, key, 201)).json();
+  const privateOne = await (await req('reminders', { ...schedule, webhook: true }, key, 201)).json();
   const visible = async (token: string) => (await (await req('reminders', undefined, token)).json()).reminders;
   expect(await visible(staff)).toHaveLength(3);
   expect((await visible(staff)).find((r: { title: string }) => r.title === 'Direct')).toMatchObject({ authorName: 'Workspace administrator', authorId: null });
@@ -70,7 +82,7 @@ async function exercise(db?: DbClient) {
   await req(url + '/void?revision=1', {}, staff);
   await req(url + '/unvoid?revision=1', {}, staff, 409);
   await req(url + '/unvoid?revision=2', {}, staff);
-  await req(url + '?revision=3', { ...schedule, title: 'Personal' }, staff, 200, 'PUT');
+  await req(url + '?revision=3', { ...schedule, webhook: true, title: 'Personal' }, staff, 200, 'PUT');
   const copy = await (await req(url + '/duplicate?revision=4', {}, staff)).json();
   await req('reminders/' + copy.id + '?revision=1', undefined, staff, 200, 'DELETE');
   await req('auth/internal/reminders/tick', {}, '', 401);
@@ -103,6 +115,10 @@ async function exercise(db?: DbClient) {
   expect((await (await req('notifications/inbox', undefined, staff)).json()).notifications.filter((n: { type: string }) => n.type === 'reminder')).toHaveLength(
     2,
   );
+  const { deliveries } = await (await req('webhooks/deliveries?endpointId=' + endpoint.id)).json();
+  expect(deliveries).toHaveLength(4);
+  for (const event of ['reminder.due', 'reminder.voided', 'reminder.restored', 'reminder.deleted']) expect(JSON.stringify(deliveries)).toContain(event);
+  expect(JSON.stringify(deliveries)).not.toContain('Personal');
   const mcp = origin + '/mcp';
   const challenge = await app.request('/mcp');
   expect(challenge.headers.get('www-authenticate')).toContain('/.well-known/oauth-protected-resource/mcp');

@@ -370,6 +370,7 @@ export const expenses = pgTable(
     dueOn: date('due_on'),
     purchase: jsonb('purchase_json').$type<PurchaseLink>(),
     vendorPayments: jsonb('vendor_payments_json').$type<ExpenseVendorPaymentDto[]>().notNull().default([]),
+    postingAccountId: uuid('posting_account_id'),
     bankAccountId: uuid('bank_account_id'),
     paymentMode: text('payment_mode').default('bank_transfer').notNull(),
     reference: text('reference').default('').notNull(),

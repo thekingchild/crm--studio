@@ -288,11 +288,13 @@ export const reminders = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     data: jsonb('data').$type<import('@crm-studio/shared').ReminderInput>().notNull(),
     revision: integer('revision').notNull().default(1),
+    subscriptionId: uuid('subscription_id'),
+    onHold: boolean('on_hold').notNull().default(false),
     voided: boolean('voided').notNull().default(false),
     nextAlert: timestamp('next_alert', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  t => [index('reminders_due_idx').on(t.workspaceId, t.nextAlert)],
+  t => [uniqueIndex('reminder_subscription_idx').on(t.workspaceId, t.authorId, t.subscriptionId), index('reminders_due_idx').on(t.workspaceId, t.nextAlert)],
 );
 
 // Live credentials are deliberately excluded from portable backups, like sessions.
@@ -317,4 +319,21 @@ export const mcpGrants = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   },
   t => [index('mcp_grants_user_idx').on(t.workspaceId, t.userId)],
+);
+
+export const documentActivity = pgTable(
+  'document_activity',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    documentId: uuid('document_id').notNull(),
+    actorId: uuid('actor_id'),
+    action: text('action').notNull(),
+    changes: jsonb('changes').$type<import('@crm-studio/shared').DocumentChange[]>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  t => [index('document_activity_lookup').on(t.workspaceId, t.kind, t.documentId, t.createdAt)],
 );

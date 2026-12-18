@@ -42,6 +42,7 @@ export class BillingError extends Error {
 }
 
 export interface CreateInvoiceInput {
+  postingAccountId?: string | null;
   liveTax?: import('@crm-studio/shared').LiveTax;
   conversionSource?: { id: string; pdfVersion: number };
   customerId: string;
@@ -73,6 +74,7 @@ export interface CreateInvoiceInput {
 }
 
 export interface UpdateInvoiceInput {
+  postingAccountId?: string | null;
   projectId?: string | null;
   issueDate?: string;
   dueDate?: string;
@@ -120,6 +122,7 @@ export interface CreateEstimateInput {
 }
 
 export interface CreateCreditNoteInput {
+  postingAccountId?: string | null;
   liveTax?: import('@crm-studio/shared').LiveTax;
   customerId: string;
   fundingAccount?: 'cash' | 'bank';
@@ -146,6 +149,7 @@ export interface CreateCreditNoteInput {
 }
 
 export interface UpdateCreditNoteInput {
+  postingAccountId?: string | null;
   issueDate?: string;
   currency?: string;
   exchangeRateMicros?: number;
@@ -162,6 +166,7 @@ export interface UpdateCreditNoteInput {
 }
 
 export interface CreateRecurringInvoiceInput {
+  postingAccountId?: string | null;
   customerId: string;
   projectId?: string | null;
   title: string;

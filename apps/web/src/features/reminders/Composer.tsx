@@ -42,7 +42,7 @@ export function Composer({
     setValidation('');
     setDraft({ ...draft, ...patch });
   };
-  const suggest = suggestion(draft.title, draft.timezone);
+  const suggest = draft.subscriptionId ? null : suggestion(draft.title, draft.timezone);
   const title = mode === 'edit' ? 'Edit reminder' : mode === 'duplicate' ? 'Duplicate reminder' : 'New reminder';
   const [date, time] = draft.start.split('T');
   const choices = draft.audience === 'team' ? data.teams : data.users;
@@ -101,7 +101,15 @@ export function Composer({
               <span>
                 <CalendarDays /> Date
               </span>
-              <input className="input" aria-label="Date" required type="date" value={date} onChange={e => update({ start: e.target.value + 'T' + time })} />
+              <input
+                className="input"
+                aria-label="Date"
+                required
+                disabled={!!draft.subscriptionId}
+                type="date"
+                value={date}
+                onChange={e => update({ start: e.target.value + 'T' + time })}
+              />
             </label>
             <label>
               <span>
@@ -116,6 +124,7 @@ export function Composer({
               <select
                 className="input"
                 aria-label="Repeat"
+                disabled={!!draft.subscriptionId}
                 value={draft.repeat}
                 onChange={e => update({ repeat: e.target.value as ReminderInput['repeat'], until: null })}
               >
@@ -135,6 +144,7 @@ export function Composer({
               <select
                 className="input"
                 aria-label="Who"
+                disabled={!!draft.subscriptionId}
                 value={draft.audience}
                 onChange={e => update({ audience: e.target.value as ReminderInput['audience'], targetId: null })}
               >
@@ -167,6 +177,12 @@ export function Composer({
               </label>
             )}
           </div>
+          {draft.subscriptionId && (
+            <p className="muted">
+              Personal renewal alert · The date follows the next scheduled bill automatically. If billing pauses, alerts pause too. Choose the local time and
+              how much notice you need.
+            </p>
+          )}
           <div className="rem-caption">
             <span>
               <BellRing /> Notify before
@@ -176,6 +192,10 @@ export function Composer({
               <Mail /> Email too
             </label>
           </div>
+          <label className="rem-hook">
+            <input type="checkbox" checked={draft.webhook ?? false} onChange={e => update({ webhook: e.target.checked })} /> Send timing and status to workspace
+            webhooks
+          </label>
           <div className="rem-leads" role="group" aria-label="Alert times">
             {[...new Set([0, 15, 60, ...[1, 3, 7, 15, 30, 60, 90].map(n => n * 1440), ...draft.leads])]
               .sort((a, b) => a - b)
@@ -240,7 +260,7 @@ export function Composer({
           <button type="button" className="btn btn-secondary" onClick={close}>
             Cancel
           </button>
-          {mode === 'create' && (
+          {!draft.subscriptionId && mode === 'create' && (
             <button className="btn btn-secondary" type="button" disabled={busy} onClick={() => send(true)}>
               Save &amp; new
             </button>

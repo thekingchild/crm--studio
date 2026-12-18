@@ -141,6 +141,7 @@ export const subscriptionPrices = pgTable(
 export const recurringInvoices = pgTable(
   'recurring_invoices',
   {
+    postingAccountId: uuid('posting_account_id'),
     id: uuid('id').defaultRandom().primaryKey(),
     workspaceId: uuid('workspace_id')
       .notNull()
@@ -210,6 +211,7 @@ export const subscriptionChanges = pgTable(
 export const invoices = pgTable(
   'invoices',
   {
+    postingAccountId: uuid('posting_account_id'),
     id: uuid('id').defaultRandom().primaryKey(),
     workspaceId: uuid('workspace_id')
       .notNull()
@@ -339,6 +341,7 @@ export const estimates = pgTable(
 export const creditNotes = pgTable(
   'credit_notes',
   {
+    postingAccountId: uuid('posting_account_id'),
     id: uuid('id').defaultRandom().primaryKey(),
     workspaceId: uuid('workspace_id')
       .notNull()

@@ -26,9 +26,19 @@ Owners and admins have all four permissions by default. Members start with perso
 
 The worker checks for due reminders every minute. It checks active membership, the author's permissions and team membership at delivery time. Email also requires an enabled workspace provider and the recipient's **Profile → Notifications → Scheduled reminders** preference. Workspace delivery policy applies. If the worker was offline, it skips alerts more than a day old and coalesces missed alerts for a series. Workers claim each batch before sending to prevent duplicates. A crash during delivery can leave a partially delivered batch. Check worker health and API logs for `reminder_delivery_failed` if delivery is interrupted.
 
+## Send a reminder webhook
+
+Select events in the workspace webhook settings and enable **Send timing and status to workspace webhooks** on the reminder. Both choices are required. The events are `reminder.created`, `reminder.updated`, `reminder.due`, `reminder.voided`, `reminder.restored` and `reminder.deleted`. Disabling delivery stops further events, including the disabling edit.
+
+Verify signatures against the original body and timestamp using the endpoint secret. Deduplicate replays by delivery event ID. A due payload carries the occurrence and scheduled alert times in UTC. Other events include the next alert when available. Routing metadata includes the reminder ID, revision, kind, audience type and state flags. The title, notes, recipient identifiers and subscription ID are omitted.
+
 ## Review upcoming subscriptions
 
 Open **Reports → Subscriptions** with both `reports:read` and `invoices:read`. Start with the next 30 days, choose a different window, or clear the dates to include paused, suspended and ended subscriptions. Search by customer or plan, filter by status or currency, and click a column heading to change the sort order. **Export CSV** uses the visible rows and expresses amounts in integer minor units.
+
+With personal reminder access, choose **Remind me** on a scheduled bill. Select the local time and alerts, then save. This creates one personal reminder per member and subscription. **Following** opens the linked reminder. The workspace checks the current billing date when reading the schedule and during the minute worker scan. Changing the time or advance notices preserves the link. Pausing or ending billing puts the reminder on hold. Voiding keeps it off until restored, and deleting stops following. Duplicates are independent reminders.
+
+When using the reminder API or MCP, provide `subscriptionId` with personal audience and `repeat` set to `once`. Billing controls the date and the supplied local time stays in effect. Include the same subscription ID on edits. Set `webhook` to true only when the workspace endpoints should receive event metadata. Access to renewal alerts follows the current role and record restrictions.
 
 Each row projects the next scheduled bill for one subscription, including a scheduled change effective by that date. It excludes independent recurring invoice schedules. Totals stay separate by currency and represent scheduled billing, not collected revenue.
 

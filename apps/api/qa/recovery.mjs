@@ -153,6 +153,8 @@ try {
     authorId: session.user.id,
     revision: 1,
     createdAt: new Date(),
+    subscriptionId: null,
+    onHold: false,
     voided: false,
     nextAlert: new Date('2038-01-02T12:00:00Z'),
     data: reminderSchema.parse({ title: 'Recovery rehearsal', start: '2038-01-02T12:00', timezone: 'UTC', repeat: 'yearly' }),

@@ -945,6 +945,7 @@ export class DrizzleBillingStore implements BillingStore {
       customerId: r.customerId,
       customerName,
       projectId: r.projectId,
+      postingAccountId: r.postingAccountId,
       invoiceNumber: r.invoiceNumber,
       publicToken: r.publicToken,
       status: r.status as InvoiceStatus,
@@ -1150,6 +1151,7 @@ export class DrizzleBillingStore implements BillingStore {
           workspaceId,
           customerId: customer.id,
           projectId: input.projectId ?? null,
+          postingAccountId: input.postingAccountId ?? null,
           invoiceNumber,
           publicToken: generateOpaqueToken(24),
           status,
@@ -1273,6 +1275,8 @@ export class DrizzleBillingStore implements BillingStore {
     if (!existing) return null;
     if (existing.liveTax) throw new BillingError(409, 'TAX_DOCUMENT_FIXED', 'Posted tax documents are immutable. Use a credit or void and reissue.');
     if (existing.status === 'void') throw new BillingError(400, 'INVOICE_VOID', 'Voided invoices cannot be edited');
+    if (existing.status !== 'draft' && patch.postingAccountId !== undefined && patch.postingAccountId !== (existing.postingAccountId ?? null))
+      throw new BillingError(409, 'POSTING_ACCOUNT_FIXED', 'The posting account is locked after issue.');
 
     const taxes = await this.listTaxRates(workspaceId);
     const nextCurrency = patch.currency ? patch.currency.toUpperCase() : existing.currency;
@@ -1344,6 +1348,7 @@ export class DrizzleBillingStore implements BillingStore {
       const [updated] = await tx
         .update(invoices)
         .set({
+          postingAccountId: patch.postingAccountId === undefined ? existing.postingAccountId : patch.postingAccountId,
           projectId: patch.projectId !== undefined ? patch.projectId : existing.projectId,
           issueDate: patch.issueDate ?? existing.issueDate,
           dueDate,
@@ -1804,6 +1809,7 @@ export class DrizzleBillingStore implements BillingStore {
       customerId: r.customerId,
       customerName: nameMap.get(r.customerId),
       projectId: r.projectId,
+      postingAccountId: r.postingAccountId,
       title: r.title,
       frequency: r.frequency as RecurringFrequency,
       intervalCount: r.intervalCount,
@@ -1839,6 +1845,7 @@ export class DrizzleBillingStore implements BillingStore {
         workspaceId,
         customerId: customer.id,
         projectId: input.projectId ?? null,
+        postingAccountId: input.postingAccountId ?? null,
         title: input.title,
         frequency: input.frequency,
         intervalCount: input.intervalCount ?? 1,
@@ -1866,6 +1873,7 @@ export class DrizzleBillingStore implements BillingStore {
       customerId: r.customerId,
       customerName: customer.companyName,
       projectId: r.projectId,
+      postingAccountId: r.postingAccountId,
       title: r.title,
       frequency: r.frequency as RecurringFrequency,
       intervalCount: r.intervalCount,
@@ -1905,6 +1913,7 @@ export class DrizzleBillingStore implements BillingStore {
         editedById: actorId,
         ...(patch.customerId !== undefined ? { customerId: patch.customerId } : {}),
         ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
+        postingAccountId: patch.postingAccountId,
         ...(patch.title !== undefined ? { title: patch.title } : {}),
         ...(patch.frequency !== undefined ? { frequency: patch.frequency } : {}),
         ...(patch.intervalCount !== undefined ? { intervalCount: patch.intervalCount } : {}),
@@ -1941,6 +1950,7 @@ export class DrizzleBillingStore implements BillingStore {
       customerId: r.customerId,
       customerName: cust?.companyName,
       projectId: r.projectId,
+      postingAccountId: r.postingAccountId,
       title: r.title,
       frequency: r.frequency as RecurringFrequency,
       intervalCount: r.intervalCount,
@@ -2101,6 +2111,7 @@ export class DrizzleBillingStore implements BillingStore {
               templateKey: rec.templateKey as PdfTemplateKey,
               items: expandedItems,
               status: rec.autoSend ? 'sent' : 'draft',
+              postingAccountId: rec.postingAccountId,
               recurringScheduleId: rec.id,
             },
             rec,
@@ -2790,6 +2801,7 @@ export class DrizzleBillingStore implements BillingStore {
       sourceInvoiceId: r.sourceInvoiceId,
       liveTax: r.liveTax,
       creditNoteNumber: r.creditNoteNumber,
+      postingAccountId: r.postingAccountId,
       fundingAccount: r.fundingAccount,
       publicToken: r.publicToken,
       status: r.status as CreditNoteStatus,
@@ -2922,6 +2934,7 @@ export class DrizzleBillingStore implements BillingStore {
           workspaceId,
           customerId: customer.id,
           sourceInvoiceId: input.sourceInvoiceId ?? null,
+          postingAccountId: input.postingAccountId ?? null,
           fundingAccount: input.fundingAccount,
           fundingOfflineMethodId: input.overpayment?.input.offlineMethodId,
           creditNoteNumber,
@@ -2976,6 +2989,8 @@ export class DrizzleBillingStore implements BillingStore {
     if (!existing) return null;
     if (existing.liveTax) throw new BillingError(409, 'TAX_DOCUMENT_FIXED', 'Posted tax documents are immutable. Use a credit or void and reissue.');
     if (existing.fundingAccount) throw new BillingError(409, 'FUNDED_CREDIT_FIXED', 'A credit funded by a payment can only be allocated or refunded.');
+    if (existing.status !== 'draft' && input.postingAccountId !== undefined && input.postingAccountId !== (existing.postingAccountId ?? null))
+      throw new BillingError(409, 'POSTING_ACCOUNT_FIXED', 'The posting account is locked after issue.');
     if (existing.creditsAppliedMinor > 0 || existing.refundedMinor > 0 || existing.status === 'void' || existing.status === 'closed') {
       throw new BillingError(400, 'CREDIT_IN_USE', 'Cannot edit a credit note that is void, closed, or already has allocations/refunds');
     }
@@ -3036,6 +3051,7 @@ export class DrizzleBillingStore implements BillingStore {
       const [updated] = await tx
         .update(creditNotes)
         .set({
+          postingAccountId: input.postingAccountId,
           issueDate: input.issueDate ?? existing.issueDate,
           currency,
           exchangeRateMicros,
@@ -3345,7 +3361,7 @@ export class DrizzleBillingStore implements BillingStore {
     const base = appUrl.replace(/\/$/, '');
     return {
       documentType: 'invoice',
-      invoice,
+      invoice: { ...invoice, postingAccountId: undefined },
       workspace,
       customer,
       allocations: allocs,
@@ -3427,7 +3443,7 @@ export class DrizzleBillingStore implements BillingStore {
     const base = appUrl.replace(/\/$/, '');
     return {
       documentType: 'credit_note',
-      creditNote,
+      creditNote: { ...creditNote, postingAccountId: undefined },
       workspace,
       customer,
       comments: docComments,

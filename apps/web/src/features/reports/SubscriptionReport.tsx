@@ -1,3 +1,4 @@
+import { HelpCenter } from '../help/HelpCenter.js';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, ArrowUpDown, Download } from 'lucide-react';
@@ -5,7 +6,8 @@ import { formatMoney, type SubscriptionRow } from '@crm-studio/shared';
 import { useAuth } from '../auth/AuthContext.js';
 import { apiFetch } from '../../lib/api.js';
 import { downloadCsv } from '../reminders/RemindersPage.js';
-import { shiftDay } from '../reminders/Composer.js';
+import { useSchedule } from '../reminders/Schedule.js';
+import { Composer, shiftDay } from '../reminders/Composer.js';
 import { billingInterval } from '../billing/Subscriptions.js';
 
 const columns = {
@@ -20,7 +22,40 @@ const columns = {
 };
 type Sort = keyof typeof columns;
 export function SubscriptionReport() {
-  const { session } = useAuth();
+  const { session, can } = useAuth();
+  const allowed = can('reminders:personal');
+  const schedule = useSchedule(allowed);
+  const [following, follow] = useState<SubscriptionRow>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const followButton = (row: SubscriptionRow) => {
+    const linked = schedule.data?.reminders.find(r => r.subscriptionId === row.id);
+    if (linked)
+      return (
+        <a className="link" href={'/reminders?id=' + linked.id}>
+          {linked.voided ? 'Voided' : linked.onHold ? 'On hold' : 'Following'}
+        </a>
+      );
+    if (!row.nextBill) return '—';
+    if (schedule.error)
+      return (
+        <button className="link" onClick={() => void schedule.refetch()}>
+          Retry
+        </button>
+      );
+    return (
+      <button
+        className="btn btn-sm btn-secondary"
+        disabled={!schedule.data}
+        onClick={() => {
+          setError('');
+          follow(row);
+        }}
+      >
+        Remind me
+      </button>
+    );
+  };
   const result = useQuery({
     queryKey: ['reports', 'subscriptions', session?.workspace.id, session?.user.id],
     queryFn: () => apiFetch<{ rows: SubscriptionRow[] }>('/api/v1/reports/subscriptions'),
@@ -58,7 +93,10 @@ export function SubscriptionReport() {
   return (
     <section className="panel" style={{ padding: 18, minWidth: 0 }}>
       <div className="row" style={{ justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-        <h2 style={{ fontSize: 17 }}>Subscription schedule</h2>
+        <h2 style={{ fontSize: 17 }}>
+          Subscription schedule
+          <HelpCenter current="subscriptions" inline />
+        </h2>
         <button
           className="btn btn-secondary"
           disabled={!rows.length}
@@ -161,6 +199,7 @@ export function SubscriptionReport() {
                   </th>
                 );
               })}
+              {allowed && <th>Renewal alerts</th>}
             </tr>
           </thead>
           <tbody>
@@ -176,12 +215,50 @@ export function SubscriptionReport() {
                 </td>
                 <td>{r.change || '—'}</td>
                 <td>{r.amountMinor === null ? '—' : r.currency + ' ' + formatMoney(r.amountMinor, r.currency)}</td>
+                {allowed && <td>{followButton(r)}</td>}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
       {!rows.length && <p>No subscriptions match these filters.</p>}
+      {following && schedule.data && (
+        <Composer
+          mode="create"
+          data={schedule.data}
+          initial={{
+            title: ('Renew ' + following.plan + ' · ' + following.customer).replace(/[\r\n]+/g, ' ').slice(0, 150),
+            subscriptionId: following.id,
+            start: following.nextBill + 'T09:00',
+            timezone: schedule.zone,
+            repeat: 'once',
+            leads: [43200, 10080, 1440, 0],
+            notes: '',
+            category: 'Renewals',
+            kind: 'reminder',
+            audience: 'personal',
+            targetId: null,
+            until: null,
+            email: false,
+          }}
+          busy={busy}
+          error={error}
+          close={() => follow(undefined)}
+          submit={async data => {
+            setBusy(true);
+            setError('');
+            try {
+              await apiFetch('/api/v1/reminders', { method: 'POST', body: JSON.stringify(data) });
+              await schedule.refetch();
+              follow(undefined);
+            } catch (e) {
+              setError(e instanceof Error ? e.message : 'Could not follow renewal.');
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+      )}
     </section>
   );
 }
