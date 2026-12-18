@@ -24,7 +24,8 @@ FROM alpine:3.25 AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 
-RUN apk add --no-cache ca-certificates libstdc++ poppler-utils tesseract-ocr tesseract-ocr-data-eng \
+# Require the patched SQLite runtime pulled in by the document tools (CVE-2026-119586).
+RUN apk add --no-cache ca-certificates libstdc++ poppler-utils tesseract-ocr tesseract-ocr-data-eng 'sqlite-libs>=3.54.1-r1' \
   && addgroup -S -g 1000 node \
   && adduser -S -D -u 1000 -G node node \
   && mkdir -p /app/uploads \
