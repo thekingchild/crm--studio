@@ -24,8 +24,9 @@ FROM alpine:3.25 AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 
-# Require the patched SQLite runtime pulled in by the document tools (CVE-2026-119586).
+# Require patched BusyBox (CVE-2026-124747) and SQLite (CVE-2026-119586) even on older base images.
 RUN apk add --no-cache ca-certificates libstdc++ poppler-utils tesseract-ocr tesseract-ocr-data-eng 'sqlite-libs>=3.54.1-r1' \
+    'busybox>=1.38.0-r12' 'busybox-binsh>=1.38.0-r12' 'ssl_client>=1.38.0-r12' \
   && addgroup -S -g 1000 node \
   && adduser -S -D -u 1000 -G node node \
   && mkdir -p /app/uploads \

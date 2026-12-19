@@ -16,6 +16,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Open client-facing views, preview and print sample invoices, estimates, credit notes, receipts, proposals and contracts in the same demo browser. Save a PDF through the browser print dialog. Each visitor's links expire with the sample workspace.
 - Both sample businesses include a posted cash transfer and customer and supplier drafts to review. Staff and demo administrators can create, post and reverse manual entries.
 
+### Security
+
+- The API and worker images now require patched BusyBox packages for CVE-2026-124747. Rebuild both images when upgrading.
+
 ### Upgrade
 
 Back up the workspace before applying migration `0066`. Deploy the matching API, worker and web builds. Existing vouchers keep their numbers. See [Operations](https://github.com/thekingchild/crm--studio/blob/v1.11.3/docs/OPERATIONS.md) for verification and recovery steps.
