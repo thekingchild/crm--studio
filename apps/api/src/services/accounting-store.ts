@@ -1,3 +1,5 @@
+import { databaseParties, resolveJournalParties, type PartyLookup } from './journal-parties.js';
+import { allocateJournalNumber, defaultJournalSeries, journalNumbers, type JournalSeries } from './journal-series.js';
 import { routeEvent } from './payment-mapping.js';
 import { databasePeriod, memoryPeriod, type PeriodLoad, type PeriodReview, type PeriodWrite } from './period-close.js';
 import type { PaymentRepository } from './payment-repo.js';
@@ -21,11 +23,21 @@ import {
   workspaces,
   type DbClient,
 } from '@crm-studio/db';
-import type { AssetEvent, FxQuery, AccountingLedgerDto, AccountingLedgerFilter, AccountingLedgerRow, StatementSummary } from '@crm-studio/shared';
+import type {
+  AccountingLineDto,
+  AssetEvent,
+  FxQuery,
+  AccountingLedgerDto,
+  AccountingLedgerFilter,
+  AccountingLedgerRow,
+  StatementSummary,
+} from '@crm-studio/shared';
 
 export type AccountRecord = typeof accountingAccounts.$inferSelect;
 export type AccountingEvent = typeof accountingEvents.$inferSelect;
-export type JournalRecord = typeof accountingJournals.$inferSelect;
+type StoredJournal = typeof accountingJournals.$inferSelect;
+type ManualFields = 'entryType' | 'referenceNumber' | 'referenceDate' | 'clearanceDate';
+export type JournalRecord = Omit<StoredJournal, ManualFields> & Partial<Pick<StoredJournal, ManualFields>>;
 export type AccountingSettings = typeof accountingSettings.$inferSelect;
 export class AccountingPeriodPendingError extends Error {}
 export class AccountingLedgerQueryError extends Error {}
@@ -43,10 +55,21 @@ export type AccountingLoad =
   | 'configuration'
   | 'posting'
   | 'accountUsage'
-  | { requestId: string }
-  | { journalId: string; includeReversal?: boolean };
+  | { requestId: string; postingDate: string; lines: AccountingLineDto[] }
+  | { journalId: string; includeReversal?: boolean; post?: boolean };
+
+function manualLines(mode: AccountingLoad, journals: Map<string, JournalRecord> | undefined) {
+  if (typeof mode !== 'object') return;
+  if ('requestId' in mode) return mode.lines;
+  if ('journalId' in mode && mode.post) {
+    const draft = journals?.get(mode.journalId);
+    if (draft?.status === 'draft') return draft.lines;
+  }
+}
 
 export interface AccountingState {
+  nextVoucher?: string;
+  partyNames?: Map<string, string>;
   brokerage?: import('./brokerage-store.js').BookRecords;
   assetEvents?: AssetEvent[];
   periodReview?: PeriodReview;
@@ -79,6 +102,7 @@ interface AgingBalance {
 }
 
 export interface AccountingStore {
+  journalParties: PartyLookup;
   taxAccountIds(workspaceId: string): Promise<Set<string>>;
   statements(workspaceId: string, page: number): Promise<StatementSummary[]>;
   read(workspaceId: string, mode?: AccountingLoad): Promise<AccountingState>;
@@ -91,7 +115,10 @@ export interface AccountingStore {
 }
 
 export class DrizzleAccountingStore implements AccountingStore {
-  constructor(private readonly db: DbClient) {}
+  readonly journalParties: PartyLookup;
+  constructor(private readonly db: DbClient) {
+    this.journalParties = databaseParties(db);
+  }
 
   private documentAccountQuery(workspaceId: string) {
     return sql`
@@ -268,6 +295,11 @@ export class DrizzleAccountingStore implements AccountingStore {
       if (!workspace) throw new Error('Workspace not found');
       const previous = await this.load(tx, workspaceId, mode);
       const state = copyState(previous);
+      const lines = manualLines(mode, previous.journals);
+      if (lines) state.partyNames = await resolveJournalParties(workspaceId, lines, databaseParties(tx));
+      if (typeof mode === 'object' && 'requestId' in mode && !previous.journals.size) {
+        state.nextVoucher = await allocateJournalNumber(tx, workspaceId, mode.postingDate);
+      }
       if (mode === 'accountUsage') {
         // Read after acquiring the same workspace lock as the document selection trigger.
         const ids = await tx.execute<{ id: string }>(this.documentAccountQuery(workspaceId));
@@ -580,6 +612,12 @@ function copyState(state: AccountingState): AccountingState {
 }
 
 export class MemoryAccountingStore implements AccountingStore {
+  journalParties: PartyLookup = async () => [];
+  private readonly series = new Map<string, JournalSeries>();
+  journalSeries = (ws: string): JournalSeries => {
+    if (!this.series.has(ws)) this.series.set(ws, defaultJournalSeries());
+    return this.series.get(ws)!;
+  };
   documentAccountIds = async (_workspaceId: string): Promise<Set<string>> => new Set<string>();
   constructor(private readonly paymentRepo?: Pick<PaymentRepository, 'listPayments'>) {}
   clientBook(ws: string) {
@@ -631,13 +669,30 @@ export class MemoryAccountingStore implements AccountingStore {
     // Resolve external inputs before reading and swapping the current state synchronously.
     const payments = period?.through ? ((await this.paymentRepo?.listPayments(workspaceId)) ?? []) : [];
     const selected = mode === 'accountUsage' ? await this.documentAccountIds(workspaceId) : undefined;
+    const lines = manualLines(mode, this.states.get(workspaceId)?.journals);
+    const names = lines ? await resolveJournalParties(workspaceId, lines, this.journalParties) : undefined;
     const current = this.states.get(workspaceId) ?? { statements: new Map(), accounts: new Map(), journals: new Map(), events: new Map(), settings: null };
     const state = copyState(current);
     state.documentAccountIds = selected;
+    state.partyNames = names;
+    let commitNumber: (() => void) | undefined;
+    if (typeof mode === 'object' && 'requestId' in mode && ![...state.journals.values()].some(j => j.requestId === mode.requestId)) {
+      const config = this.journalSeries(workspaceId);
+      const used = new Set([...state.journals.values()].filter(j => j.sourceType === 'journal').map(j => j.voucher));
+      for (const { voucher, nextSequence, lastResetPeriod } of journalNumbers(config, mode.postingDate)) {
+        if (used.has(voucher)) continue;
+        state.nextVoucher = voucher;
+        commitNumber = () => Object.assign(config, { nextSequence, lastResetPeriod, updatedAt: new Date().toISOString() });
+        break;
+      }
+    }
     const records = state.periodRecords ?? [];
     if (period) state.periodReview = memoryPeriod(state, period, records, payments);
     const result = mutate(state);
     if (state.periodWrite) state.periodRecords = [structuredClone(state.periodWrite), ...records];
+    commitNumber?.();
+    delete state.partyNames;
+    delete state.nextVoucher;
     delete state.periodReview;
     delete state.periodWrite;
     this.states.set(workspaceId, state);

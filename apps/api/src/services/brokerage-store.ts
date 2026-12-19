@@ -88,7 +88,7 @@ export interface BookTransaction {
   batches: ClientBatch[];
   batchWrite?: ClientBatch;
   officeStatements: (typeof bankStatements.$inferSelect)[];
-  journals: (typeof accountingJournals.$inferSelect)[];
+  journals: import('./accounting-store.js').JournalRecord[];
   transfers: TransferRecord[];
   appendTransfer?: TransferRecord;
   posts?: { event: ClientEvent; delivery?: Delivery }[];

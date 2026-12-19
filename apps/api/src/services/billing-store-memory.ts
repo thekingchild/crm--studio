@@ -222,6 +222,11 @@ export class MemoryBillingStore implements BillingStore {
     this.offlineMethodsProvider = fn;
   }
 
+  journalSeries(workspaceId: string) {
+    this.ensureNumberingDefaults(workspaceId);
+    return this.numbering.get(workspaceId + ':journal')!;
+  }
+
   private ensureNumberingDefaults(workspaceId: string) {
     for (const docType of DOCUMENT_TYPES) {
       const key = `${workspaceId}:${docType}`;

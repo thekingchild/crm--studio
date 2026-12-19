@@ -178,6 +178,14 @@ export const teamGuides: Guide[] = [
     'Selection requires accounting read plus posting or chart management rights. Group, reserved, archived and incompatible accounts cannot be selected.',
   ],
   [
+    'journals',
+    'Create and check a journal entry',
+    'Open Accounting → Journals → New journal. Choose the entry type and posting date. The series preview uses your document numbering settings.',
+    'Select a posting account on each line. Choose the customer for receivables and customer credits, or the supplier for payables. Enter each amount in the displayed currency.',
+    'Check the difference, fill the offset on the intended line and review the reference. Saving a draft reserves a voucher. Posting updates the ledger.',
+    'Use payments or credit notes to settle invoices. A manual journal records a ledger adjustment only.',
+  ],
+  [
     'ledger',
     'Check the general ledger',
     'Choose the account and posting period. Check the opening balance and debits and credits.',

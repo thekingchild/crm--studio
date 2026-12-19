@@ -493,7 +493,9 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
     ? undefined
     : new MemoryBrokerageStore(authStore, accountingStore, paymentRepo, crmStore instanceof MemoryCrmStore ? crmStore : undefined);
   const brokerageStore = deps.db ? new DrizzleBrokerageStore(deps.db) : memoryBrokerage!;
-  const renderBrokerage: PdfRendererFn = deps.pdfRenderer ?? (opts => renderHtmlToPdf({ ...opts, gotenbergUrl: deps.env.GOTENBERG_URL }));
+  const renderBrokerage: PdfRendererFn = sample
+    ? async ({ html }) => new TextEncoder().encode(html)
+    : (deps.pdfRenderer ?? (opts => renderHtmlToPdf({ ...opts, gotenbergUrl: deps.env.GOTENBERG_URL })));
   const clientStatements = new ClientStatementService(brokerageStore, deps.env.ENCRYPTION_KEY);
   const brokerage = new BrokerageService(brokerageStore, deps.env.ENCRYPTION_KEY, renderBrokerage);
   const collections = new CollectionService(brokerageStore, deps.env.ENCRYPTION_KEY, renderBrokerage);
@@ -597,7 +599,15 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
   const onAutomationEvent = (workspaceId: string, trigger: string, payload: Record<string, unknown>) => {
     return automationService.dispatch(workspaceId, trigger, payload).then(() => undefined);
   };
-  if (accountingStore instanceof MemoryAccountingStore)
+  if (accountingStore instanceof MemoryAccountingStore) {
+    if (billingStore instanceof MemoryBillingStore) accountingStore.journalSeries = ws => billingStore.journalSeries(ws);
+    accountingStore.journalParties = async (ws, type, ids) => {
+      const rows =
+        type === 'customer'
+          ? (await crmStore.listCustomers(ws)).filter(c => c.status === 'active').map(c => ({ id: c.id, name: c.companyName }))
+          : (await crmStore.procurementData(ws)).suppliers.map(({ id, name }) => ({ id, name }));
+      return rows.filter(row => !ids || ids.includes(row.id)).sort((a, b) => a.name.localeCompare(b.name));
+    };
     accountingStore.documentAccountIds = async ws => {
       const documents = await Promise.all([
         billingStore.listInvoices(ws),
@@ -607,6 +617,7 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
       ]);
       return new Set(documents.flat().flatMap(row => (row.postingAccountId ? [row.postingAccountId] : [])));
     };
+  }
   const accountingService = new AccountingService(accountingStore, billingStore, crmStore, paymentRepo, deps.env.ENCRYPTION_KEY);
   if (crmStore instanceof MemoryCrmStore && accountingStore instanceof MemoryAccountingStore)
     crmStore.fx = { store: accountingStore, currencies: ws => billingStore.listCurrencies(ws) };

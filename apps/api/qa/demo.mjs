@@ -176,6 +176,64 @@ try {
   await screenshot('demo-desktop');
   await button(visitor, 'Insurance Brokerage').click();
   await visitor.getByText('Coastline Logistics', { exact: false }).first().waitFor();
+  const { invoices } = await request(visitor, 'invoices', undefined, 'GET');
+  const invoice = invoices.find(row => row.status === 'paid');
+  await visitor.goto('/p/invoice/' + invoice.publicToken);
+  const link = visitor.getByRole('link', { name: 'Full Print View' });
+  await link.waitFor();
+  await visitor.goto(await link.getAttribute('href'));
+  await visitor.locator('[data-print-trigger]').first().waitFor();
+  await visitor.evaluate(() => {
+    window.print = () => {
+      document.title = 'Print opened';
+    };
+  });
+  await visitor.locator('[data-print-trigger]').first().click();
+  assert.equal(await visitor.title(), 'Print opened');
+  await visitor.goto('/accounting?tab=journals');
+  await button(visitor, 'New journal').click();
+  const editor = visitor.locator('.journal-editor');
+  const account = async (row, number) => {
+    const select = editor.locator('.journal-account select').nth(row - 1);
+    const value = await select
+      .locator('option')
+      .filter({ hasText: number + ' ·' })
+      .first()
+      .getAttribute('value');
+    await select.selectOption(value);
+  };
+  await editor.getByLabel('Entry type').selectOption('bank');
+  await account(1, '1300');
+  await editor.getByLabel('Customer 1').selectOption({ label: 'Palm Court Hotels' });
+  await account(2, '1201');
+  await editor.getByLabel('Debit 1').fill('1,240.25');
+  assert.ok(await button(editor, 'Save draft').isDisabled());
+  await editor.getByRole('button', { name: /Fill credit/ }).click();
+  await editor.getByText('Balanced', { exact: true }).waitFor();
+  await editor.getByLabel('Reference number').fill('BANK-TEST');
+  await editor.getByLabel('Reference date').fill(await editor.getByLabel('Posting date').inputValue());
+  await screenshot('journal-desktop');
+  await visitor.setViewportSize({ width: 390, height: 900 });
+  await visitor.waitForFunction(() => document.querySelector('.side').getBoundingClientRect().right <= 0);
+  await editor.evaluate(el => el.scrollIntoView({ block: 'start' }));
+  await screenshot('journal-mobile');
+  assert.ok(await editor.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await visitor.setViewportSize({ width: 1280, height: 840 });
+  await account(1, '2110');
+  await editor.getByLabel('Supplier 1').selectOption({ index: 1 });
+  await account(1, '1300');
+  assert.equal(await editor.getByLabel('Customer 1').inputValue(), '');
+  await editor.getByLabel('Customer 1').selectOption({ label: 'Palm Court Hotels' });
+  const voucher = await editor.getByLabel('Series preview').inputValue();
+  assert.match(voucher, /^ACC-JV-\d{4}-\d{5}$/);
+  await button(editor, 'Save draft').click();
+  const modal = visitor.getByRole('dialog', { name: 'Journal entry' });
+  await modal.getByText('Customer · Palm Court Hotels').waitFor();
+  await modal.getByText(voucher, { exact: false }).waitFor();
+  await button(modal, 'Post journal').click();
+  await button(modal, 'Reverse journal').waitFor();
+  await button(modal, 'View in ledger').click();
+  await visitor.locator('.accounting-ledger').getByText('customer · Palm Court Hotels').waitFor();
   await visitor.goto('/reminders');
   await visitor.getByText('Fleet renewal review', { exact: true }).first().waitFor();
   await visitor.getByText('Coastline fleet renewal deadline', { exact: true }).first().waitFor();
@@ -190,6 +248,8 @@ try {
     'expenses',
     'procurement',
     'estimates',
+    'contracts',
+    'proposals',
     'accounting',
     'reports',
     'settings/appearance',
@@ -212,7 +272,7 @@ try {
   await appearance(owner, 'violet', 'light');
   assert.deepEqual(errors, []);
   console.log(
-    'PASS: owner setup, team member limits, sample reminders, demo interval, global and personal accents, device changes, portal, mobile entry, countdown, account switching, expenses, brokerage, deactivation.',
+    'PASS: owner setup, team member limits, sample reminders, demo interval, global and personal accents, device changes, portal, mobile entry, countdown, account switching, expenses, brokerage, public printing, journal parties, posting, ledger and deactivation.',
   );
 } finally {
   if (errors.length) console.error(errors);

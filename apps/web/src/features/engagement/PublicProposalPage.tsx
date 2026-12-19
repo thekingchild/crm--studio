@@ -7,7 +7,7 @@ import { SignaturePad } from '../../components/SignaturePad.js';
 import { apiFetch } from '../../lib/api.js';
 import { toSameOriginApiUrl, workspaceMonogram } from '../../lib/publicUrl.js';
 
-export function PublicProposalPage({ token }: { token: string }) {
+export function PublicProposalPage({ token, demo = false }: { demo?: boolean; token: string }) {
   const [payload, setPayload] = useState<PublicProposalPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -193,7 +193,7 @@ export function PublicProposalPage({ token }: { token: string }) {
   const htmlUrl = toSameOriginApiUrl(payload.htmlUrl ?? `/api/v1/public/proposal/${token}/html`);
   const logoSrc = toSameOriginApiUrl(workspace.logoUrl);
   const locked =
-    payload.portalAccess?.approvals === false || proposal.status === 'accepted' || proposal.status === 'converted' || proposal.status === 'declined';
+    demo || payload.portalAccess?.approvals === false || proposal.status === 'accepted' || proposal.status === 'converted' || proposal.status === 'declined';
   const totals = liveTotals ?? {
     subtotalMinor: proposal.subtotalMinor,
     discountMinor: proposal.discountMinor,
@@ -593,6 +593,8 @@ export function PublicProposalPage({ token }: { token: string }) {
                   </p>
                 )}
               </div>
+            ) : demo ? (
+              <p className="muted">Demo preview · View and print only</p>
             ) : payload.portalAccess?.approvals === false ? (
               <p className="muted">Your contact has view-only access to this document.</p>
             ) : (
@@ -661,25 +663,27 @@ export function PublicProposalPage({ token }: { token: string }) {
                 </div>
               ))}
             </div>
-            <form onSubmit={handleAddComment} className="col" style={{ gap: 8 }}>
-              <div className="row" style={{ gap: 8 }}>
-                <input className="input grow" placeholder="Your name" value={cName} onChange={e => setCName(e.target.value)} required />
-                <input className="input grow" type="email" placeholder="Your email" value={cEmail} onChange={e => setCEmail(e.target.value)} />
-              </div>
-              <textarea
-                className="input"
-                rows={2}
-                placeholder="Ask a question about scope or pricing…"
-                value={cBody}
-                onChange={e => setCBody(e.target.value)}
-                required
-              />
-              <div>
-                <button type="submit" className="btn btn-secondary btn-sm" disabled={busy}>
-                  Post comment
-                </button>
-              </div>
-            </form>
+            {!demo && (
+              <form onSubmit={handleAddComment} className="col" style={{ gap: 8 }}>
+                <div className="row" style={{ gap: 8 }}>
+                  <input className="input grow" placeholder="Your name" value={cName} onChange={e => setCName(e.target.value)} required />
+                  <input className="input grow" type="email" placeholder="Your email" value={cEmail} onChange={e => setCEmail(e.target.value)} />
+                </div>
+                <textarea
+                  className="input"
+                  rows={2}
+                  placeholder="Ask a question about scope or pricing…"
+                  value={cBody}
+                  onChange={e => setCBody(e.target.value)}
+                  required
+                />
+                <div>
+                  <button type="submit" className="btn btn-secondary btn-sm" disabled={busy}>
+                    Post comment
+                  </button>
+                </div>
+              </form>
+            )}
           </section>
         </div>
       </div>

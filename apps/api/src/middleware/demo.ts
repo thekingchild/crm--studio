@@ -12,6 +12,17 @@ import { SESSION_COOKIE_NAME } from './auth.js';
 
 // Only forward explicitly supported local actions. The nested app also applies normal RBAC.
 const reads = [
+  /^public\/print-toolbar\.js$/,
+  /^public\/(invoice|estimate|credit-note|proposal|contract)\/[A-Za-z0-9_-]{32}(\/(html|pdf))?$/,
+  /^public\/invoice\/[A-Za-z0-9_-]{32}\/payments\/[a-f0-9-]+\/receipt(\/(html|pdf))?$/,
+  /^billing\/documents\/(invoice|estimate|credit[_-]note)\/[a-f0-9-]+\/(html|pdf)$/,
+  /^billing\/recurring\/[a-f0-9-]+\/invoices$/,
+  /^payments\/[a-f0-9-]+\/receipt\/(html|pdf)$/,
+  /^customers\/[a-f0-9-]+\/statement(\/(html|pdf))?$/,
+  /^(proposal-templates|contract-templates|(proposals|contracts)(\/[a-f0-9-]+(\/pdf)?)?)$/,
+  /^reports\/[a-z-]+\/export\.(html|pdf)$/,
+  /^brokerage\/(debit-notes\/[A-Z0-9-]{1,32}|collections\/[a-f0-9-]+\/(receipt|notice)\.pdf|transfers\/[a-f0-9-]+\/advice\.pdf)$/,
+  /^accounting\/journal-parties\/(customer|supplier)$/,
   /^document-activity\/(invoices|expenses|estimates|credit-notes|contracts|proposals)\/[a-f0-9-]+$/,
   /^(auth\/(me|profile|sessions)|record-access\/me|workspace\/bootstrap|members|search|finance-approvals)$/,
   /^(dashboard\/(layouts|summary|records|goals)|notifications\/(unread-count|inbox))$/,
@@ -27,6 +38,7 @@ const reads = [
   /^accounting\/(payment-banks|journals\/[a-f0-9-]+|payment-postings\/[a-f0-9-]+|statements\/presets|settlements(\/totals)?)$/,
 ];
 const creates = [
+  /^accounting\/journals(\/[a-f0-9-]+\/(post|reverse))?$/,
   /^(customers(\/[a-f0-9-]+\/contacts)?|projects|tasks(\/[a-f0-9-]+\/(comments|subtasks))?)$/,
   /^(leads|time-entries|invoices|estimates|brokerage\/(policies|collections)|sales\/(deals|activities))$/,
   /^(teams|expenses|expense-categories|expenses\/[a-f0-9-]+\/status|procurement\/(suppliers|orders))$/,
@@ -153,12 +165,46 @@ export function demoMiddleware(auth: AuthService, secure: boolean, build: (deps:
       account = input.data.account;
     }
     const selectAccount = enter || switching;
+    const publicRead = path.startsWith('public/');
+    if (publicRead && path !== 'public/print-toolbar.js') {
+      const rights = instance.permissions[account];
+      const kind = path.split('/')[1];
+      const required =
+        kind === 'credit-note'
+          ? 'credit_notes:read'
+          : kind === 'proposal'
+            ? 'proposals:read'
+            : kind === 'contract'
+              ? 'contracts:read'
+              : kind === 'estimate'
+                ? 'estimates:read'
+                : 'invoices:read';
+      if (!rights.includes(required) || (path.includes('/payments/') && !rights.includes('payments:read'))) return blocked();
+    }
+    // Keep rendering local. PDF links open the same print layout with the browser's Save as PDF option.
+    const search = new URL(c.req.url).searchParams;
+    const engagement = /^(proposals|contracts)\//.test(path);
+    if (method === 'GET' && (path.endsWith('/pdf') || path.endsWith('/export.pdf')) && !(engagement && search.get('format') === 'html')) {
+      search.set('autoprint', '1');
+      if (engagement) search.set('format', 'html');
+      return c.redirect('/api/v1/' + (engagement ? path : path.slice(0, -3) + 'html') + '?' + search.toString());
+    }
     const route = selectAccount ? 'auth/me' : path + new URL(c.req.url).search;
     const result = await instance.app.request('/api/v1/' + route, {
       method: selectAccount ? 'GET' : method,
       body: selectAccount ? undefined : body,
-      headers: { authorization: 'Bearer ' + instance.tokens[account], 'content-type': 'application/json' },
+      // A public token is its own credential. A bearer header here would trigger portal authorization.
+      headers: publicRead ? {} : { authorization: 'Bearer ' + instance.tokens[account], 'content-type': 'application/json' },
     });
+    if (result.ok && path.startsWith('brokerage/') && result.headers.get('content-type') === 'application/pdf') {
+      // The sample brokerage renderer returns the authorized print template, without contacting Gotenberg.
+      return new Response(result.body, {
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; sandbox allow-modals",
+        },
+      });
+    }
     if (!result.ok || !(me || selectAccount || path === 'auth/profile')) return result;
     const session = (await result.json()) as AuthSessionPayload;
     if (copies.get(key) !== copy) return expired();

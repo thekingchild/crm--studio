@@ -169,7 +169,8 @@ export async function seedBusiness(insurance: boolean, visitor: DemoMember, admi
   const income = await child('4110', 'Consulting services', 'income', '4000');
   const expense = await child('5150', 'Software and cloud services', 'expense', '5100');
   await seedBilling(insurance, admin, projects, customers, calendar, income, manager, visitor.call);
-  await seedExpenses(insurance, visitor.call, manager, projects, calendar, expense);
+  const supplierId = await seedExpenses(insurance, visitor.call, manager, projects, calendar, expense);
+  await seedJournals(visitor.call, accounts, customers[0]!, supplierId, calendar.day);
   // Drain the sample's own automatic accounting events before serving the dashboard.
   await admin('accounting/accounts');
   return { customers, teamId };
@@ -190,6 +191,36 @@ async function seedBilling(
   const fees = insurance
     ? ['Fleet safety workshop', 'Property risk survey', 'Inventory valuation', 'Incident response training', 'Building safety review', 'Warehouse inspection']
     : ['Booking portal discovery', 'Identity design and signage', 'Operations dashboard', 'Wayfinding design', 'Property website', 'Catalogue photography'];
+  const title = insurance ? 'Warehouse safety assessment' : 'Warehouse inventory portal';
+  const scope = insurance
+    ? 'Inspect loading areas, review staff procedures and deliver a risk register.'
+    : 'Design stock intake and dispatch screens and train the warehouse team.';
+  await call('proposals', {
+    customerId: customers[5],
+    title,
+    issueDate: day(-2),
+    expiryDate: day(21),
+    status: 'sent',
+    blocks: [
+      { id: randomUUID(), type: 'cover', title },
+      { id: randomUUID(), type: 'rich_text', heading: 'Scope of work', html: '<p>' + scope + '</p>' },
+      {
+        id: randomUUID(),
+        type: 'pricing_table',
+        description: 'Includes one review meeting.',
+        items: [{ id: randomUUID(), name: title, unitPriceMinor: 36000000 }],
+      },
+    ],
+  });
+  await call('contracts', {
+    customerId: customers[5],
+    title: title + ' agreement',
+    status: 'sent',
+    startDate: day(5),
+    endDate: day(35),
+    valueMinor: 36000000,
+    bodyHtml: '<h2>Scope of work</h2><p>' + scope + '</p><h2>Payment terms</h2><p>Half is due at kickoff and the balance on delivery.</p>',
+  });
   let receipt = 0;
   async function invoice(customerId: string, name: string, price: number, issueDate: string, dueDate: string, projectId?: string) {
     const illustrate = issueDate === day(0);
@@ -316,5 +347,44 @@ async function seedExpenses(insurance: boolean, call: DemoCall, admin: DemoCall,
     orderDate: day(-2),
     expectedOn: day(5),
     lines: [{ name: insurance ? 'On-site vehicle surveys' : 'Sample signage boards', quantity: 4, unitPriceMinor: 1800000 }],
+  });
+  return supplier.id;
+}
+
+async function seedJournals(call: DemoCall, accounts: (Id & { number: string })[], customerId: string, supplierId: string, day: Calendar['day']) {
+  const id = (number: string) => accounts.find(a => a.number === number)!.id;
+  const { journal } = await call<{ journal: Id }>('accounting/journals', {
+    requestId: randomUUID(),
+    postingDate: day(-1),
+    entryType: 'contra',
+    memo: 'Replenish petty cash from the operating bank',
+    lines: [
+      { accountId: id('1110'), debitMinor: 5000000 },
+      { accountId: id('1201'), creditMinor: 5000000 },
+    ],
+  });
+  await call('accounting/journals/' + journal.id + '/post', {});
+  await call('accounting/journals', {
+    requestId: randomUUID(),
+    postingDate: day(0),
+    entryType: 'bank',
+    memo: 'Customer deposit awaiting review',
+    referenceNumber: 'BANK-49281',
+    referenceDate: day(-1),
+    clearanceDate: day(0),
+    lines: [
+      { accountId: id('1201'), debitMinor: 8250000 },
+      { accountId: id('2130'), creditMinor: 8250000, partyType: 'customer', partyId: customerId },
+    ],
+  });
+  await call('accounting/journals', {
+    requestId: randomUUID(),
+    postingDate: day(0),
+    entryType: 'journal',
+    memo: 'Accrue supplier services pending the final bill',
+    lines: [
+      { accountId: id('5110'), debitMinor: 3750000 },
+      { accountId: id('2110'), creditMinor: 3750000, partyType: 'supplier', partyId: supplierId },
+    ],
   });
 }

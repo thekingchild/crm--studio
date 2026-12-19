@@ -21,7 +21,7 @@ import { DocumentPreviewModal } from '../../components/DocumentPreviewModal.js';
 import { apiFetch } from '../../lib/api.js';
 import { toSameOriginApiUrl, workspaceMonogram } from '../../lib/publicUrl.js';
 
-export function PublicDocumentPage({ docType, token }: { docType: BillingDocType; token: string }) {
+export function PublicDocumentPage({ docType, token, demo = false }: { demo?: boolean; docType: BillingDocType; token: string }) {
   const [payload, setPayload] = useState<PublicDocumentPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -330,6 +330,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
 
   // Live recalculated totals for estimates if optional add-ons are toggled before acceptance
   const estimateCanAct =
+    !demo &&
     payload.portalAccess?.approvals !== false &&
     payload.documentType === 'estimate' &&
     !['accepted', 'invoiced', 'declined', 'expired'].includes(payload.estimate.status);
@@ -452,7 +453,8 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
             </div>
           </div>
           <div className="pub-bar-actions">
-            {payload.documentType === 'invoice' && payload.invoice.balanceDueMinor > 0 && payload.invoice.status !== 'void' && (
+            {demo && <span className="hint">Demo preview · View and print only</span>}
+            {!demo && payload.documentType === 'invoice' && payload.invoice.balanceDueMinor > 0 && payload.invoice.status !== 'void' && (
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
@@ -471,7 +473,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                   <ExternalLink size={14} /> Full Print View
                 </a>
                 <a href={pdfUrl} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
-                  <Download size={14} /> PDF
+                  <Download size={14} /> {demo ? 'Save as PDF' : 'PDF'}
                 </a>
               </>
             )}
@@ -996,7 +998,8 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
             )}
 
             {/* Online & Offline Payment Panel for Open Invoices */}
-            {payload.documentType === 'invoice' &&
+            {!demo &&
+              payload.documentType === 'invoice' &&
               payload.invoice.balanceDueMinor > 0 &&
               payload.invoice.status !== 'void' &&
               (payload.paymentOptions.gateways.length > 0 || payload.paymentOptions.allowOfflineProof) && (
@@ -1172,7 +1175,7 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
                       )}
                       {payload.portalAccess?.documents !== false && p.receiptPdfUrl && (
                         <a href={toSameOriginApiUrl(p.receiptPdfUrl)} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm pub-no-print">
-                          <Download size={12} /> PDF
+                          <Download size={12} /> {demo ? 'Save as PDF' : 'PDF'}
                         </a>
                       )}
                     </div>
@@ -1285,18 +1288,20 @@ export function PublicDocumentPage({ docType, token }: { docType: BillingDocType
             )}
           </div>
 
-          <form onSubmit={submitComment} className="col" style={{ gap: 8 }}>
-            <div className="grid2" style={{ gap: 8 }}>
-              <input className="input" placeholder="Your name" value={cName} onChange={e => setCName(e.target.value)} required />
-              <input type="email" className="input" placeholder="Email (optional)" value={cEmail} onChange={e => setCEmail(e.target.value)} />
-            </div>
-            <textarea className="input" rows={2} placeholder="Write a comment or question…" value={cBody} onChange={e => setCBody(e.target.value)} required />
-            <div>
-              <button type="submit" className="btn btn-secondary btn-sm">
-                Post Comment
-              </button>
-            </div>
-          </form>
+          {!demo && (
+            <form onSubmit={submitComment} className="col" style={{ gap: 8 }}>
+              <div className="grid2" style={{ gap: 8 }}>
+                <input className="input" placeholder="Your name" value={cName} onChange={e => setCName(e.target.value)} required />
+                <input type="email" className="input" placeholder="Email (optional)" value={cEmail} onChange={e => setCEmail(e.target.value)} />
+              </div>
+              <textarea className="input" rows={2} placeholder="Write a comment or question…" value={cBody} onChange={e => setCBody(e.target.value)} required />
+              <div>
+                <button type="submit" className="btn btn-secondary btn-sm">
+                  Post Comment
+                </button>
+              </div>
+            </form>
+          )}
         </section>
       </div>
 

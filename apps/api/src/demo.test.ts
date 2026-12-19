@@ -110,7 +110,52 @@ async function exercise(scenario: DemoSetup['scenario'], db?: DbClient) {
     expect(expenses.filter((e: { recurringFrequency: string }) => e.recurringFrequency === 'monthly')).toHaveLength(6);
     expect(expenses.filter((e: { status: string }) => e.status === 'approved')).toHaveLength(14);
     expect((await read('procurement', visitor)).orders).toHaveLength(1);
-    expect((await read('accounting/journals', visitor)).total).toBeGreaterThan(40);
+    const { journals, total } = await read('accounting/journals', visitor);
+    expect(total).toBeGreaterThan(40);
+    expect(journals).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ entryType: 'contra', status: 'posted' }),
+        expect.objectContaining({ entryType: 'bank', status: 'draft', referenceNumber: 'BANK-49281' }),
+        expect.objectContaining({ entryType: 'journal', status: 'draft' }),
+      ]),
+    );
+    const invoice = invoices.find((row: { status: string }) => row.status === 'paid');
+    const publicPath = 'public/invoice/' + invoice.publicToken;
+    const checkPrint = async (path: string) => {
+      const response = await call(path, visitor);
+      expect(response.status, path).toBe(200);
+      expect(response.headers.get('content-type')).toContain('text/html');
+      expect(response.headers.get('cache-control')).toContain('no-store');
+      expect(await response.text()).toContain('print-toolbar');
+    };
+    for (const [kind, collection, field] of [
+      ['invoice', 'invoices', 'invoices'],
+      ['estimate', 'estimates', 'estimates'],
+      ['credit-note', 'credit-notes', 'creditNotes'],
+      ['proposal', 'proposals', 'proposals'],
+      ['contract', 'contracts', 'contracts'],
+    ] as const) {
+      const item = (await read(collection, visitor))[field][0];
+      const link = 'public/' + kind + '/' + item.publicToken;
+      await read(link, visitor);
+      await checkPrint(link + '/html');
+      await checkPrint(
+        kind === 'proposal' || kind === 'contract' ? collection + '/' + item.id + '/pdf?format=html' : 'billing/documents/' + kind + '/' + item.id + '/html',
+      );
+      const pdf = await call(link + '/pdf', visitor);
+      expect(pdf.headers.get('location')).toBe('/api/v1/' + link + '/html?autoprint=1');
+      expect((await call(link + '/comments', visitor, {})).status).toBe(403);
+    }
+    const payment = (await read(publicPath, visitor)).payments[0];
+    const receipt = publicPath + '/payments/' + payment.id + '/receipt';
+    await read(receipt, visitor);
+    await checkPrint(receipt + '/html');
+    await checkPrint('payments/' + payment.id + '/receipt/html');
+    await checkPrint('customers/' + invoice.customerId + '/statement/html');
+    expect((await call('public/print-toolbar.js', visitor)).status).toBe(200);
+    expect((await call(publicPath + '/pay/initialize', visitor, {})).status).toBe(403);
+    expect((await call('public/invoice/portal-' + invoice.id, visitor)).status).toBe(403);
+    expect((await call(publicPath, owner)).status).toBe(404);
     expect((await read('accounting/postings/pending', visitor)).postings).toEqual([]);
     const today = localDay(new Date(), 'Africa/Lagos');
     const from = localDay(new Date(Date.now() - 220 * 86400000), 'Africa/Lagos');
@@ -125,7 +170,13 @@ async function exercise(scenario: DemoSetup['scenario'], db?: DbClient) {
       expect(register.policies).toHaveLength(5);
       expect(register.policies.some((p: { renewedFrom?: string }) => p.renewedFrom)).toBe(true);
       expect(register.collections).toHaveLength(2);
-      expect(register.policies.flatMap((p: { notes: unknown[] }) => p.notes)).toHaveLength(3);
+      const notes = register.policies.flatMap((p: { notes: { number: string }[] }) => p.notes);
+      expect(notes).toHaveLength(3);
+      const note = await call('brokerage/debit-notes/' + notes[0].number, visitor);
+      expect(note.status).toBe(200);
+      expect(note.headers.get('content-type')).toContain('text/html');
+      expect(note.headers.get('content-security-policy')).toContain('sandbox');
+      expect(await note.text()).toContain(notes[0].number);
       const report = await read('brokerage/reports?from=' + from + '&through=' + today, visitor);
       expect(report.finance.activity).toMatchObject({ earnedMinor: 5000000, transferredMinor: 5000000, remittedMinor: 95000000 });
       const reconciliation = await read('brokerage/reconciliation?through=' + today, visitor);
@@ -184,6 +235,9 @@ async function exercise(scenario: DemoSetup['scenario'], db?: DbClient) {
     expect((await reminders()).find(r => r.audience === 'team')).toMatchObject({ canManage: false });
     expect((await reminders()).find(r => r.audience === 'personal')?.authorId).toBe(operations.user.id);
     expect((await call('invoices', visitor)).status).toBe(403);
+    expect((await call(publicPath, visitor)).status).toBe(403);
+    expect((await call('billing/documents/invoice/' + invoice.id + '/html', visitor)).status).toBe(403);
+    expect((await call('accounting/journals', visitor, {})).status).toBe(403);
     const { expense } = await read('expenses', visitor, { title: 'Test cab fare', amountMinor: 1250000, expenseDate: today, paymentMode: 'cash' });
     const decision = 'expenses/' + expense.id + '/status';
     expect((await call(decision, visitor, { status: 'approved' })).status).toBe(403);
@@ -204,6 +258,8 @@ async function exercise(scenario: DemoSetup['scenario'], db?: DbClient) {
     expect((await call('auth/workspace-accent', visitor, { accent: 'blue' }, 'PUT')).status).toBe(403);
     const second = cookieOf(await call('auth/demo', '', { account: 'finance' }));
     expect((await read('auth/me', second)).demoVisitor.account).toBe('finance');
+    expect((await call(publicPath, second)).status).toBe(404);
+    expect((await call('accounting/journal-parties/customer', second)).status).toBe(403);
     expect((await call(switchPath, second, switchInput)).status).toBe(403);
     expect((await read('expenses', second)).expenses).toHaveLength(15);
     expect(await names(second)).not.toContain('Visitor edit');

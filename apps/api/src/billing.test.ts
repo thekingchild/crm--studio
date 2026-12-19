@@ -137,7 +137,7 @@ describe('CRM Studio Phase 3 APIs (Numbering, Catalog/Taxes, Invoicing, Recurrin
       const numList = await app.request('/api/v1/billing/numbering', { headers: { cookie } });
       expect(numList.status).toBe(200);
       const numData = (await numList.json()) as { configs: Array<{ documentType: string }> };
-      expect(numData.configs).toHaveLength(7);
+      expect(numData.configs).toHaveLength(8);
 
       const updNum = await app.request('/api/v1/billing/numbering/invoice', {
         method: 'PATCH',

@@ -4,6 +4,13 @@ This runbook covers production installation, upgrades, automated/manual backups,
 
 ---
 
+## Upgrading from v1.11.2 to v1.11.3
+
+1. Pause writes and workers. Verify the workspace backup, PostgreSQL dump and uploads, and retain encryption and signing keys. Apply migration `0066` with the API startup migrator or `pnpm db:migrate`. It adds optional journal fields and a unique index for manual vouchers within a workspace. Existing drafts retain their previous posting rules.
+2. Deploy matching API, worker and web builds. Verify `/health/ready` and version `1.11.3` at `/api/v1/meta`. Review **Settings → Numbering & PDF → Document Numbering → Journal Entries**. The default series uses the posting year and resets yearly. Backdated entries do not rewind the active counter.
+3. Check `accounting:read`, `accounting:draft` and `accounting:post` separately. Selecting a customer also requires `customers:read`. Selecting a supplier requires `expenses:read`. Ledger readers can see the selected party name and ID. In a test workspace, save a balanced draft, post it, check the ledger and reverse it. Confirm that both lines reverse under the same party where applicable. Manual adjustments do not allocate payments, change invoice balances or update bill aging.
+4. Start a new demo session to load the refreshed records. Test the client view and full print view in the same browser. For rollback, preserve any new postings for reconciliation and restore the verified backup with the matching previous application version.
+
 ## Upgrading from v1.11.1 to v1.11.2
 
 1. Pause writes and workers. Verify the database dump, uploaded files and portable archive. Retain encryption and signing keys. Run migration `0065` once with the API startup migrator or `pnpm db:migrate`. It adds nullable document routing, linked reminders and the document activity table. Existing postings stay intact.

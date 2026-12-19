@@ -71,6 +71,15 @@ export const DEFAULT_NUMBERING_CONFIGS: Record<
     customPattern: '{PREFIX}{YYYY}-{SEQ:6}{SUFFIX}',
     resetCycle: 'never',
   },
+  journal: {
+    mode: 'custom',
+    prefix: 'ACC-JV-',
+    suffix: '',
+    padding: 5,
+    randomLength: 6,
+    customPattern: '{PREFIX}{YYYY}-{SEQ}{SUFFIX}',
+    resetCycle: 'yearly',
+  },
   ticket: {
     mode: 'date_serial',
     prefix: 'TKT-',
@@ -153,7 +162,7 @@ export function formatDocumentNumber(config: NumberingConfig, ctx: NumberingCont
     .replaceAll('{MM}', mm)
     .replaceAll('{DD}', dd)
     .replaceAll('{CLIENT_CODE}', clientCode)
-    .replace(/\{SEQ(?::(\d+))?\}/g, (_, n?: string) => String(seq).padStart(n ? Number(n) : pad, '0'))
-    .replace(/\{RAND(?::(\d+))?\}/g, (_, n?: string) => rand(n ? Number(n) : randLen, ALNUM_ALPHABET))
-    .replace(/\{RAND_NUM(?::(\d+))?\}/g, (_, n?: string) => rand(n ? Number(n) : randLen, NUMERIC_ALPHABET));
+    .replace(/\{SEQ(?::(\d+))?\}/g, (_, n?: string) => String(seq).padStart(n ? Math.min(12, Number(n)) : pad, '0'))
+    .replace(/\{RAND(?::(\d+))?\}/g, (_, n?: string) => rand(n ? Math.min(16, Number(n)) : randLen, ALNUM_ALPHABET))
+    .replace(/\{RAND_NUM(?::(\d+))?\}/g, (_, n?: string) => rand(n ? Math.min(16, Number(n)) : randLen, NUMERIC_ALPHABET));
 }

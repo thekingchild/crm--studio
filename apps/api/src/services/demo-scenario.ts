@@ -37,6 +37,9 @@ const permissions: Permission[] = [
   'reports:read',
   'accounting:read',
   'accounting:post',
+  'accounting:draft',
+  'proposals:read',
+  'contracts:read',
   'payments:read',
   'expenses:read',
   'expenses:write',
@@ -92,7 +95,7 @@ export async function createScenario(build: (deps: AppDependencies) => Hono, sce
       if (!result.ok) throw new Error('Sample ' + path + ' returned ' + result.status + ' ' + (await result.text()).slice(0, 120));
       return result.json() as Promise<T>;
     };
-    return { userId, roleId, call, token };
+    return { userId, roleId, call, token, permissions };
   }
   const profiles = demoAccounts(scenario);
   const profile = (account: DemoAccount, rights: Permission[]) =>
@@ -104,6 +107,8 @@ export async function createScenario(build: (deps: AppDependencies) => Hono, sce
     'projects:read',
     'invoices:read',
     'estimates:read',
+    'proposals:read',
+    'contracts:read',
     'credit_notes:read',
     'payments:read',
     'expenses:read',
@@ -153,7 +158,12 @@ export async function createScenario(build: (deps: AppDependencies) => Hono, sce
   }
   await auth.deleteAllUserSessions(owner.userId);
   const tokens: Record<DemoAccount, string> = { staff: visitor.token, operations: colleague.token, finance: reviewer.token, admin: manager.token };
-  return { app, workspaceId, tokens };
+  return {
+    app,
+    workspaceId,
+    tokens,
+    permissions: { staff: visitor.permissions, operations: colleague.permissions, finance: reviewer.permissions, admin: manager.permissions },
+  };
 }
 
 async function seedReminders(

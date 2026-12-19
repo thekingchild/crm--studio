@@ -1,5 +1,5 @@
 import { validDocumentAccount } from './document-posting.js';
-import { isBrokerageControl, mappedRole, type PaymentRoutes } from '@crm-studio/shared';
+import { journalPartyType, journalTypeIssue, type JournalPartyType, isBrokerageControl, mappedRole, type PaymentRoutes } from '@crm-studio/shared';
 import { routing, setRouting, bankAccount } from './payment-mapping.js';
 import type { PaymentRepository } from './payment-repo.js';
 import { assetRegister, linkedAcquisition, mappedAssetAccount, previewAsset, recordAsset } from './fixed-assets.js';
@@ -159,6 +159,34 @@ export function validateLines(state: AccountingState, lines: AccountingLineDto[]
   }
   const { debitMinor, creditMinor } = journalTotals(lines);
   if (debitMinor <= 0 || debitMinor !== creditMinor) throw new AccountingError(400, 'Journal debits must equal journal credits');
+}
+
+function manualJournalLines(
+  state: AccountingState,
+  input: Pick<AccountingJournalDto, 'entryType' | 'referenceNumber' | 'referenceDate' | 'clearanceDate' | 'lines'>,
+  currency: string,
+) {
+  validateLines(state, input.lines, currency);
+  if (input.entryType === 'bank' && (!input.referenceDate || !input.referenceNumber))
+    throw new AccountingError(400, 'Enter the bank reference number and date.');
+  if (input.clearanceDate && (input.entryType !== 'bank' || !input.referenceDate || input.clearanceDate < input.referenceDate))
+    throw new AccountingError(400, 'Bank clearance cannot precede the reference date.');
+  const rows = input.lines.map(line => {
+    const account = state.accounts.get(line.accountId)!;
+    return { ...account, channelRole: mappedRole(state.settings?.channelMap, account.id), debitMinor: line.debitMinor, creditMinor: line.creditMinor };
+  });
+  const issue = journalTypeIssue(input.entryType ?? 'journal', rows);
+  if (issue) throw new AccountingError(400, issue);
+  return input.lines.map((line, i) => {
+    const type = journalPartyType(rows[i]!.systemKey);
+    if (!type) {
+      if (line.partyType || line.partyId) throw new AccountingError(400, 'Line ' + (i + 1) + ' cannot have a party.');
+      return line;
+    }
+    const name = state.partyNames?.get(type + ':' + line.partyId);
+    if (line.partyType !== type || !line.partyId || !name) throw new AccountingError(400, 'Choose an active ' + type + ' for line ' + (i + 1) + '.');
+    return { ...line, partyName: name };
+  });
 }
 
 export function assertOpen(state: AccountingState, postingDate: string) {
@@ -574,7 +602,15 @@ export class AccountingService {
     return journalDto(journal);
   }
 
-  draft(workspace: AccountingWorkspace, actorId: string, input: AccountingJournalInput) {
+  journalParties(workspace: AccountingWorkspace, type: JournalPartyType) {
+    return this.store.journalParties(workspace.id, type);
+  }
+
+  async draft(workspace: AccountingWorkspace, actorId: string, input: AccountingJournalInput, permissions: readonly string[] = []) {
+    for (const { partyType } of input.lines) {
+      if (partyType && !permissions.includes(partyType === 'customer' ? 'customers:read' : 'expenses:read'))
+        throw new AccountingError(403, 'You do not have access to this party type.');
+    }
     return this.store.change(
       workspace.id,
       state => {
@@ -586,11 +622,17 @@ export class AccountingService {
             prior.createdById === actorId &&
             prior.postingDate === input.postingDate &&
             prior.memo === input.memo &&
+            (prior.entryType ?? 'journal') === (input.entryType ?? 'journal') &&
+            (prior.referenceNumber ?? undefined) === input.referenceNumber &&
+            (prior.referenceDate ?? undefined) === input.referenceDate &&
+            (prior.clearanceDate ?? undefined) === input.clearanceDate &&
             prior.lines.every((line, i) => {
               const next = input.lines[i];
               return (
                 next &&
                 line.accountId === next.accountId &&
+                line.partyType === next.partyType &&
+                line.partyId === next.partyId &&
                 line.debitMinor === next.debitMinor &&
                 line.creditMinor === next.creditMinor &&
                 line.transactionCurrency === next.transactionCurrency &&
@@ -602,7 +644,8 @@ export class AccountingService {
           return journalDto(prior);
         }
         assertOpen(state, input.postingDate);
-        validateLines(state, input.lines, settings.currency);
+        const lines = manualJournalLines(state, input, settings.currency);
+        if (!state.nextVoucher) throw new AccountingError(409, 'Journal number unavailable.');
         const id = randomUUID();
         const journal: JournalRecord = {
           ...input,
@@ -610,7 +653,9 @@ export class AccountingService {
           workspaceId: workspace.id,
           currency: settings.currency,
           status: 'draft',
-          voucher: `JE-${id.toUpperCase()}`,
+          voucher: state.nextVoucher,
+          entryType: input.entryType ?? 'journal',
+          lines,
           sourceType: 'journal',
           sourceId: null,
           reversalOfId: null,
@@ -622,7 +667,7 @@ export class AccountingService {
         state.journals.set(id, journal);
         return journalDto(journal);
       },
-      { requestId: input.requestId },
+      { requestId: input.requestId, postingDate: input.postingDate, lines: input.lines },
     );
   }
 
@@ -634,12 +679,14 @@ export class AccountingService {
         if (!existing) throw new AccountingError(404, 'Journal not found');
         if (existing.status === 'posted') return journalDto(existing);
         assertOpen(state, existing.postingDate);
-        validateLines(state, existing.lines, existing.currency);
+        // Existing pre-upgrade drafts have no entry type or party fields.
+        if (existing.entryType) manualJournalLines(state, existing, existing.currency);
+        else validateLines(state, existing.lines, existing.currency);
         const journal: JournalRecord = { ...existing, status: 'posted', postedAt: new Date().toISOString(), postedById: actorId };
         state.journals.set(journal.id, journal);
         return journalDto(journal);
       },
-      { journalId: id },
+      { journalId: id, post: true },
     );
   }
 

@@ -1,3 +1,4 @@
+import { JournalSeriesError } from '../services/journal-series.js';
 import { MappingError } from '../services/payment-mapping.js';
 import { savePaymentRoutesSchema } from '@crm-studio/shared';
 import { AssetError } from '../services/fixed-assets.js';
@@ -73,6 +74,7 @@ export function createAccountingRoutes(
   router.onError((err, c) => {
     if (err instanceof AccountingError) return c.json({ error: err.message }, err.status);
     if (
+      err instanceof JournalSeriesError ||
       err instanceof MappingError ||
       err instanceof AssetError ||
       err instanceof PlanningRangeError ||
@@ -293,6 +295,13 @@ export function createAccountingRoutes(
     return c.json({ ok: true });
   });
 
+  for (const type of ['customer', 'supplier'] as const) {
+    router.get('/accounting/journal-parties/' + type, draft, requirePermission(type === 'customer' ? 'customers:read' : 'expenses:read'), async c => {
+      c.header('Cache-Control', 'no-store');
+      return c.json({ parties: await accounting.journalParties(c.get('auth').workspace, type) });
+    });
+  }
+
   router.get('/accounting/journals', read, async c => {
     const page = z.coerce
       .number()
@@ -309,7 +318,7 @@ export function createAccountingRoutes(
 
   router.post('/accounting/journals', draft, async c => {
     const { workspace, user } = c.get('auth');
-    const journal = await accounting.draft(workspace, user.id, accountingJournalSchema.parse(await c.req.json()));
+    const journal = await accounting.draft(workspace, user.id, accountingJournalSchema.parse(await c.req.json()), user.role.permissions);
     return c.json({ journal }, 201);
   });
 
@@ -427,6 +436,9 @@ export function createAccountingRoutes(
         'Transaction minor',
         'Offset accounts',
         'Memo',
+        'Party type',
+        'Party',
+        'Party ID',
       ],
       ['', '', 'Opening', '', '', '', '', ledger.openingMinor, ledger.currency],
       ...ledger.rows.map(row => [
@@ -443,6 +455,9 @@ export function createAccountingRoutes(
         row.transactionMinor,
         row.offsetAccounts.join(', '),
         row.memo,
+        row.partyType,
+        row.partyName,
+        row.partyId,
       ]),
       ['', '', 'Filtered totals', '', '', ledger.filteredDebitMinor, ledger.filteredCreditMinor, '', ledger.currency],
       ['', '', 'Period totals', '', '', ledger.debitMinor, ledger.creditMinor, '', ledger.currency],

@@ -38,6 +38,10 @@ export const accountingJournals = pgTable(
     status: text('status').notNull().$type<'draft' | 'posted'>(),
     currency: text('currency').notNull(),
     voucher: text('voucher').notNull(),
+    entryType: text('entry_type').$type<import('@crm-studio/shared').JournalType>(),
+    referenceNumber: text('reference_number'),
+    referenceDate: date('reference_date'),
+    clearanceDate: date('clearance_date'),
     sourceType: text('source_type').notNull(),
     sourceId: uuid('source_id'),
     reversalOfId: uuid('reversal_of_id'),
@@ -48,6 +52,9 @@ export const accountingJournals = pgTable(
     lines: jsonb('lines').notNull().$type<AccountingLineDto[]>(),
   },
   table => [
+    uniqueIndex('accounting_manual_voucher_uidx')
+      .on(table.workspaceId, table.voucher)
+      .where(sql`${table.sourceType} = 'journal'`),
     uniqueIndex('accounting_journal_request_uidx').on(table.workspaceId, table.requestId),
     uniqueIndex('accounting_journal_reversal_uidx').on(table.workspaceId, table.reversalOfId),
     index('accounting_journal_date_idx').on(table.workspaceId, table.postingDate),

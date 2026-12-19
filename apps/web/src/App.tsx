@@ -1102,7 +1102,7 @@ function AppRouter() {
     };
   }, [isStandalonePublic]);
 
-  useWorkspaceCustomCode('public', isStandalonePublic);
+  useWorkspaceCustomCode('public', isStandalonePublic && !loading && !session?.demoVisitor);
   const brand = useSiteBranding();
   const standalone = !!publicRoute || !session || enroll || (checkAccess && !!access.data?.rule);
   useEffect(() => {
@@ -1143,14 +1143,14 @@ function AppRouter() {
   if (publicRoute?.kind === 'proposal') {
     return (
       <Suspense fallback={<PageLoader />}>
-        <PublicProposalPage token={publicRoute.token} />
+        <PublicProposalPage demo={!!session?.demoVisitor} token={publicRoute.token} />
       </Suspense>
     );
   }
   if (publicRoute?.kind === 'contract') {
     return (
       <Suspense fallback={<PageLoader />}>
-        <PublicContractPage token={publicRoute.token} />
+        <PublicContractPage demo={!!session?.demoVisitor} token={publicRoute.token} />
       </Suspense>
     );
   }
@@ -1164,7 +1164,7 @@ function AppRouter() {
   if (publicRoute?.kind === 'billing') {
     return (
       <Suspense fallback={<PageLoader />}>
-        <PublicDocumentPage docType={publicRoute.docType} token={publicRoute.token} />
+        <PublicDocumentPage demo={!!session?.demoVisitor} docType={publicRoute.docType} token={publicRoute.token} />
       </Suspense>
     );
   }

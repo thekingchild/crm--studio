@@ -1,8 +1,8 @@
 export const APP_NAME = 'CRM Studio';
-export const APP_VERSION = '1.11.2';
+export const APP_VERSION = '1.11.3';
 export const APP_DESCRIPTION = 'A calm, structured CRM, Project Management, and Invoicing workspace.';
 
-export const DOCUMENT_TYPES = ['invoice', 'estimate', 'proposal', 'credit_note', 'contract', 'payment_receipt', 'ticket'] as const;
+export const DOCUMENT_TYPES = ['invoice', 'estimate', 'proposal', 'credit_note', 'contract', 'payment_receipt', 'ticket', 'journal'] as const;
 export type DocumentType = (typeof DOCUMENT_TYPES)[number];
 
 export const NUMBERING_MODES = ['serial', 'random_alnum', 'random_numeric', 'date_serial', 'custom'] as const;

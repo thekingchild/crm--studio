@@ -3,6 +3,23 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.3] — 2026-12-19
+
+### Journals
+
+- Choose from ten manual entry types, including bank, cash, contra, opening and write-off entries. Enter amounts in the displayed currency, review totals and fill the difference on a line you choose. Foreign accounts also show their own currency amount.
+- Link receivables and customer credits to customers and payables to suppliers. Review the party on the journal, reversal and general ledger, including the CSV export. A bank entry requires a reference number and date.
+- Set the journal series in **Settings → Numbering & PDF → Document Numbering → Journal Entries**. The default starts at `ACC-JV-2026-00001` for 2026. Saving a draft reserves its number. Posting updates the ledger. Use payments and credit notes for invoice settlement.
+
+### Prospect demos
+
+- Open client-facing views, preview and print sample invoices, estimates, credit notes, receipts, proposals and contracts in the same demo browser. Save a PDF through the browser print dialog. Each visitor's links expire with the sample workspace.
+- Both sample businesses include a posted cash transfer and customer and supplier drafts to review. Staff and demo administrators can create, post and reverse manual entries.
+
+### Upgrade
+
+Back up the workspace before applying migration `0066`. Deploy the matching API, worker and web builds. Existing vouchers keep their numbers. See [Operations](https://github.com/thekingchild/crm--studio/blob/v1.11.3/docs/OPERATIONS.md) for verification and recovery steps.
+
 ## [1.11.2] — 2026-12-18
 
 ### Renewal alerts and reminder integrations

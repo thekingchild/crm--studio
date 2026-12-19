@@ -7,7 +7,7 @@ import { SignaturePad } from '../../components/SignaturePad.js';
 import { apiFetch } from '../../lib/api.js';
 import { toSameOriginApiUrl, workspaceMonogram } from '../../lib/publicUrl.js';
 
-export function PublicContractPage({ token }: { token: string }) {
+export function PublicContractPage({ token, demo = false }: { demo?: boolean; token: string }) {
   const [payload, setPayload] = useState<PublicContractPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -375,6 +375,8 @@ export function PublicContractPage({ token }: { token: string }) {
               </div>
             ) : ['expired', 'terminated'].includes(contract.status) ? (
               <p>Closed for signature</p>
+            ) : demo ? (
+              <p className="muted">Demo preview · View and print only</p>
             ) : payload.portalAccess?.approvals === false ? (
               <p className="muted">Your contact has view-only access to this document.</p>
             ) : (
@@ -436,25 +438,27 @@ export function PublicContractPage({ token }: { token: string }) {
                 </div>
               ))}
             </div>
-            <form onSubmit={handleAddComment} className="col" style={{ gap: 8 }}>
-              <div className="row" style={{ gap: 8 }}>
-                <input className="input grow" placeholder="Your name" value={cName} onChange={e => setCName(e.target.value)} required />
-                <input className="input grow" type="email" placeholder="Your email" value={cEmail} onChange={e => setCEmail(e.target.value)} />
-              </div>
-              <textarea
-                className="input"
-                rows={2}
-                placeholder="Leave a question or redline note…"
-                value={cBody}
-                onChange={e => setCBody(e.target.value)}
-                required
-              />
-              <div>
-                <button type="submit" className="btn btn-secondary btn-sm" disabled={busy}>
-                  Post note
-                </button>
-              </div>
-            </form>
+            {!demo && (
+              <form onSubmit={handleAddComment} className="col" style={{ gap: 8 }}>
+                <div className="row" style={{ gap: 8 }}>
+                  <input className="input grow" placeholder="Your name" value={cName} onChange={e => setCName(e.target.value)} required />
+                  <input className="input grow" type="email" placeholder="Your email" value={cEmail} onChange={e => setCEmail(e.target.value)} />
+                </div>
+                <textarea
+                  className="input"
+                  rows={2}
+                  placeholder="Leave a question or redline note…"
+                  value={cBody}
+                  onChange={e => setCBody(e.target.value)}
+                  required
+                />
+                <div>
+                  <button type="submit" className="btn btn-secondary btn-sm" disabled={busy}>
+                    Post note
+                  </button>
+                </div>
+              </form>
+            )}
           </section>
         </div>
       </div>

@@ -746,6 +746,7 @@ export const DOCUMENT_TYPE_LABELS: Record<DocumentType, string> = {
   credit_note: 'Credit Notes',
   contract: 'Contracts',
   payment_receipt: 'Payment Receipts',
+  journal: 'Journal Entries',
   ticket: 'Support Tickets',
 };
 

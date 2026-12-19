@@ -29,6 +29,12 @@ Choose **Demo account** above the staff sign-in form and press **Try the profess
 
 Policy access follows the assigned broker. Choose **Insurance broker** to inspect the sample policies and reconciliation. The demo administrator cannot sign in to the host, change the reset interval, deactivate the demo, invite members or change access rights. The installation owner signs in separately using the staff form. Use a separate browser profile for a simultaneous owner session.
 
+### Document previews and journals
+
+Open a sample invoice, estimate, credit note, receipt, proposal or contract in the account that can read it. Public links open a client view within your current browser session. They stop working after a reset or when opened in another visitor’s session. Choose **Full Print View** where available, then print or choose **Save as PDF** in your browser. Customer statements, report print layouts and authorized insurance documents also support browser printing.
+
+Use the staff or administrator account for **Accounting → Journals**. Review the bank deposit and supplier accrual drafts or open the posted petty cash transfer. Create a journal and choose Accounts Receivable to select a customer, or Accounts Payable to select a supplier. Review the difference, save the draft and post it to see the change in the general ledger. These are fictional ledger adjustments. Use the invoice workflow for customer payments.
+
 ### Sample records
 
 Both scenarios cover six full calendar months plus the current month. They include six customers and contacts, six leads, five opportunities, two teams, four projects, twelve tasks and ten time entries. Explore 17 service invoices, 14 manual payments, three estimates, two credit notes, 15 expenses and a purchase order. Compare paid, partially paid, overdue and upcoming invoices. Find the monthly software costs and the submitted courier expense.
@@ -39,7 +45,7 @@ In the insurance broker account, follow the ₦1,000,000 fleet premium to the �
 
 ### What resets
 
-The server creates a separate in-memory application for each visitor session. Tabs sharing one browser session see the same edits. Other browsers start with their own data. Staff continue using the real database. Visitors have limited staff permissions and an allowlist of local actions. Account security, uploads, message delivery, external integrations, payment processing, backup and PDF generation are outside the demo. Some actions in shared screens can show an unavailable message.
+The server creates a separate in-memory application for each visitor session. Tabs sharing one browser session see the same edits. Other browsers start with their own data. Staff continue using the real database. Visitors have limited staff permissions and an allowlist of local actions. Account security, uploads, message delivery, external integrations, payment processing, backup and server-side PDF generation are outside the demo. Some actions in shared screens can show an unavailable message.
 
 At the deadline the server rejects requests to the expired copy. An open tab requests a fresh copy with the same selected role. A visitor returning after the 90-second refresh window can start again from sign-in. **Exit demo** discards the copy. An API restart also clears visitor sessions. The owner, staff, stored settings and host records survive all demo resets. A portable archive carries the workspace color but excludes demo access. An in-place restore retains the destination’s demo setting. A raw database dump includes it, so check access before exposing a restored server.
 

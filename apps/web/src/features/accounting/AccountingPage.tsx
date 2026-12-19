@@ -1,3 +1,4 @@
+import { JournalEditor } from './JournalEditor.js';
 import { PaymentMappingPanel } from '../payments/PaymentMapping.js';
 import { useOfflinePaymentMethods } from '../payments/usePayments.js';
 import { FixedAssets } from './FixedAssets.js';
@@ -9,7 +10,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, ChevronDown, ChevronRight, Download, Folder, Plus } from 'lucide-react';
 import {
   ACCOUNT_CLASSES,
-  isBrokerageControl,
+  JOURNAL_TYPES,
   financialYearEnd,
   type FinancialYear,
   formatMoney,
@@ -399,6 +400,11 @@ function Ledger({ chart, params, go, can }: { chart: Chart; params: Record<strin
                     <td>{row.postingDate}</td>
                     <td>
                       {row.accountNumber} {row.accountName}
+                      {row.partyName && (
+                        <small>
+                          {row.partyType} · {row.partyName}
+                        </small>
+                      )}
                     </td>
                     <td className="accounting-amount">{formatMoney(row.debitMinor, currency)}</td>
                     <td className="accounting-amount">{formatMoney(row.creditMinor, currency)}</td>
@@ -487,110 +493,50 @@ function Ledger({ chart, params, go, can }: { chart: Chart; params: Record<strin
   );
 }
 
-function Journals({ chart, go, canDraft }: { chart: Chart; go: Navigate; canDraft: boolean }) {
-  const [lines, setLines] = useState(2);
+function journalLabel(j: AccountingJournalDto) {
+  if (j.sourceType === 'reversal') return 'Reversal';
+  if (j.entryType) return JOURNAL_TYPES[j.entryType];
+  return j.sourceType === 'journal' ? 'Journal entry' : j.sourceType.replaceAll('_', ' ');
+}
+
+function Journals({ chart, go, can }: { chart: Chart; go: Navigate; can: (permission: Permission) => boolean }) {
   const [page, setPage] = useState(1);
   const [adding, setAdding] = useState(false);
-  const [requestId, setRequestId] = useState(() => crypto.randomUUID());
-  const client = useQueryClient();
   const query = useQuery({
     queryKey: ['accounting', 'journals', page],
     queryFn: () => apiFetch<{ journals: AccountingJournalDto[]; total: number }>(`/api/v1/accounting/journals?page=${page}`),
   });
-  const draft = useMutation({
-    mutationFn: (body: unknown) => apiFetch<{ journal: AccountingJournalDto }>('/api/v1/accounting/journals', { method: 'POST', body: JSON.stringify(body) }),
-    onSuccess: ({ journal }) => {
-      void client.invalidateQueries({ queryKey: ['accounting'] });
-      setRequestId(crypto.randomUUID());
-      setAdding(false);
-      go('accounting', { tab: 'journals', journal: journal.id });
-    },
-  });
-  function create(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    draft.mutate({
-      postingDate: data.get('date'),
-      memo: data.get('memo'),
-      requestId,
-      lines: Array.from({ length: lines }, (_, index) => ({
-        accountId: data.get(`account${index}`),
-        debitMinor: Number(data.get(`debit${index}`)),
-        creditMinor: Number(data.get(`credit${index}`)),
-      })),
-    });
-  }
   return (
     <>
-      {canDraft && !adding && (
-        <button className="btn btn-primary" onClick={() => setAdding(true)}>
-          <Plus size={15} /> New journal
-        </button>
-      )}
-      {adding && (
-        <form className="accounting-editor col" onSubmit={create}>
-          <label className="field">
-            <span className="label">Posting date</span>
-            <input className="input" name="date" type="date" defaultValue={localDate()} required />
-          </label>
-          <label className="field">
-            <span className="label">Memo</span>
-            <input className="input" name="memo" maxLength={500} />
-          </label>
-          {Array.from({ length: lines }, (_, index) => (
-            <div className="accounting-filters" key={index}>
-              <label className="field">
-                <span className="label">Account {index + 1}</span>
-                <select className="input" name={`account${index}`} required>
-                  <option value="">Select account</option>
-                  {chart.accounts
-                    .filter(row => !row.isGroup && !row.archived && !isBrokerageControl(row.systemKey) && (!row.currency || row.currency === chart.currency))
-                    .map(row => (
-                      <option key={row.id} value={row.id}>
-                        {row.number} {row.name}
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <label className="field">
-                <span className="label">Debit (minor units)</span>
-                <input className="input" name={`debit${index}`} type="number" min={0} step={1} />
-              </label>
-              <label className="field">
-                <span className="label">Credit (minor units)</span>
-                <input className="input" name={`credit${index}`} type="number" min={0} step={1} />
-              </label>
-            </div>
-          ))}
-          <div className="accounting-actions">
-            <button type="button" className="btn btn-secondary" disabled={lines >= 200} onClick={() => setLines(lines + 1)}>
-              Add line
-            </button>
-            {lines > 2 && (
-              <button type="button" className="btn btn-secondary" onClick={() => setLines(lines - 1)}>
-                Remove last line
-              </button>
-            )}
-            <button type="button" className="btn btn-secondary" onClick={() => setAdding(false)}>
-              Cancel
-            </button>
-            <button className="btn btn-primary" disabled={draft.isPending}>
-              Save draft
-            </button>
-          </div>
-          {draft.isError && <p role="alert">{draft.error.message}</p>}
-        </form>
-      )}
+      {can('accounting:draft') &&
+        (!adding ? (
+          <button className="btn btn-primary" onClick={() => setAdding(true)}>
+            <Plus size={15} /> New journal
+          </button>
+        ) : (
+          <JournalEditor
+            chart={chart}
+            can={can}
+            cancel={() => setAdding(false)}
+            saved={journal => {
+              setAdding(false);
+              setPage(1);
+              go('accounting', { tab: 'journals', journal });
+            }}
+          />
+        ))}
       {query.isError && <p role="alert">{query.error.message}</p>}
       {query.isPending && <p role="status">Loading journals…</p>}
       {query.data && (
-        <div className="accounting-grid">
+        <div className="accounting-grid journal-list">
           <table>
             <thead>
               <tr>
                 <th>Posting date</th>
                 <th>Voucher</th>
+                <th>Entry type</th>
                 <th>Memo</th>
+                <th className="accounting-amount">Amount</th>
                 <th>Status</th>
               </tr>
             </thead>
@@ -603,13 +549,23 @@ function Journals({ chart, go, canDraft }: { chart: Chart; go: Navigate; canDraf
                       {row.voucher}
                     </button>
                   </td>
-                  <td>{row.memo}</td>
+                  <td>{journalLabel(row)}</td>
+                  <td>
+                    {row.memo}
+                    <small>{row.referenceNumber}</small>
+                  </td>
+                  <td className="accounting-amount">
+                    {formatMoney(
+                      row.lines.reduce((total, l) => total + l.debitMinor, 0),
+                      row.currency,
+                    )}
+                  </td>
                   <td>{row.status}</td>
                 </tr>
               ))}
               {query.data.journals.length === 0 && (
                 <tr>
-                  <td colSpan={4}>No journal entries.</td>
+                  <td colSpan={6}>No journal entries.</td>
                 </tr>
               )}
             </tbody>
@@ -630,7 +586,7 @@ function Journals({ chart, go, canDraft }: { chart: Chart; go: Navigate; canDraf
   );
 }
 
-function JournalDetail({ id, chart, canPost, onClose }: { id: string; chart: Chart; canPost: boolean; onClose: () => void }) {
+function JournalDetail({ id, chart, canPost, go, onClose }: { go: Navigate; id: string; chart: Chart; canPost: boolean; onClose: () => void }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [reverse, setReverse] = useState(false);
@@ -654,9 +610,9 @@ function JournalDetail({ id, chart, canPost, onClose }: { id: string; chart: Cha
   return (
     <div className="modal-wrap">
       <div className="scrim" onClick={onClose} />
-      <section aria-modal="true" role="dialog" aria-label="Journal entry" className="modal">
+      <section aria-modal="true" role="dialog" aria-label="Journal entry" className="modal journal-detail">
         <div className="modal-h">
-          <h2>Journal entry</h2>
+          <h2>{journal ? journalLabel(journal) : 'Journal entry'}</h2>
         </div>
         <div className="modal-b col">
           {result.isError && <p role="alert">{result.error.message}</p>}
@@ -667,6 +623,12 @@ function JournalDetail({ id, chart, canPost, onClose }: { id: string; chart: Cha
                 {journal.voucher} · {journal.postingDate} · {journal.status}
               </p>
               <p>{journal.memo}</p>
+              {(journal.referenceNumber || journal.referenceDate) && (
+                <div>
+                  Reference {journal.referenceNumber} {journal.referenceDate}
+                  {journal.clearanceDate && <small>Cleared {journal.clearanceDate}</small>}
+                </div>
+              )}
               <div className="accounting-grid">
                 <table>
                   <thead>
@@ -683,6 +645,11 @@ function JournalDetail({ id, chart, canPost, onClose }: { id: string; chart: Cha
                         <tr key={index}>
                           <td>
                             {account?.number} {account?.name}
+                            {line.partyName && (
+                              <small>
+                                {line.partyType === 'supplier' ? 'Supplier' : 'Customer'} · {line.partyName}
+                              </small>
+                            )}
                             {line.transactionCurrency && line.transactionMinor !== undefined && (
                               <small>
                                 {' '}
@@ -703,6 +670,23 @@ function JournalDetail({ id, chart, canPost, onClose }: { id: string; chart: Cha
                       );
                     })}
                   </tbody>
+                  <tfoot>
+                    <tr className="accounting-total">
+                      <th>Total</th>
+                      <td>
+                        {formatMoney(
+                          journal.lines.reduce((n, l) => n + l.debitMinor, 0),
+                          journal.currency,
+                        )}
+                      </td>
+                      <td>
+                        {formatMoney(
+                          journal.lines.reduce((n, l) => n + l.creditMinor, 0),
+                          journal.currency,
+                        )}
+                      </td>
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
               {canPost && journal.status === 'draft' && (
@@ -742,6 +726,22 @@ function JournalDetail({ id, chart, canPost, onClose }: { id: string; chart: Cha
           )}
         </div>
         <div className="modal-f">
+          {journal?.status === 'posted' && (
+            <button
+              className="btn btn-secondary"
+              onClick={() =>
+                go('accounting', {
+                  tab: 'ledger',
+                  from: journal.postingDate,
+                  to: journal.postingDate,
+                  voucher: journal.voucher,
+                  sourceType: journal.sourceType,
+                })
+              }
+            >
+              View in ledger
+            </button>
+          )}
           <button className="btn btn-secondary" onClick={onClose}>
             Close
           </button>
@@ -1072,7 +1072,7 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
             />
           )}
           {tab === 'ledger' && <Ledger chart={chart.data} params={params} go={go} can={can} />}
-          {tab === 'journals' && <Journals chart={chart.data} go={go} canDraft={can('accounting:draft')} />}
+          {tab === 'journals' && <Journals chart={chart.data} go={go} can={can} />}
           {tab === 'assets' && (
             <FixedAssets accounts={chart.data.accounts} canPost={can('accounting:post')} view={id => go('accounting', { tab, journal: id })} />
           )}
@@ -1101,6 +1101,7 @@ export function AccountingPage({ params, go, can }: { params: Record<string, str
           {form && <AccountForm settings={chart.data} data={form} onClose={() => setForm(null)} />}
           {params.journal && (
             <JournalDetail
+              go={go}
               id={params.journal!}
               chart={chart.data}
               canPost={can('accounting:post')}

@@ -1,3 +1,4 @@
+import { JournalSeriesError } from './journal-series.js';
 import { visibleProjects } from './visible-projects.js';
 import { ReminderError, type Reminders } from './reminders.js';
 import { recordAccess, deniedFields } from './record-access.js';
@@ -184,7 +185,7 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       try {
         return jsonText(await run(await workspaceForAccounting()));
       } catch (err) {
-        if (err instanceof AccountingError || err instanceof AccountingLedgerQueryError) return errorText(err.message);
+        if (err instanceof AccountingError || err instanceof JournalSeriesError || err instanceof AccountingLedgerQueryError) return errorText(err.message);
         throw err;
       }
     };
@@ -249,7 +250,7 @@ function createScopedMcpServer(deps: McpRouteDeps, actor: McpActorContext): McpS
       { description: 'Validate and save a balanced journal draft. Reuse requestId for a retry.', inputSchema: accountingJournalSchema.shape },
       args =>
         runAccounting('accounting:draft', async workspace => {
-          const journal = await accounting.draft(workspace, actor.actorId, args);
+          const journal = await accounting.draft(workspace, actor.actorId, args, actor.scopes);
           await audit('mcp:draft_journal_entry', 'journal', journal.id);
           return journal;
         }),

@@ -102,6 +102,10 @@ export function DocumentPreviewModal({ open, title, subtitle, htmlUrl, postBody,
         }
         throw new Error(payload.error || t('PDF download failed (HTTP {status})', { status: res.status }));
       }
+      if (res.headers.get('content-type')?.startsWith('text/html')) {
+        handlePrint();
+        return;
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
