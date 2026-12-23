@@ -1,3 +1,4 @@
+import { RichTextEditor } from '../../components/RichTextEditor.js';
 import { ApprovalPolicies, ApprovalGate } from './WorkflowApprovals.js';
 import { TimingControls, ExecutionReview } from './WorkflowTiming.js';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -606,28 +607,8 @@ export function AutomationsSettingsSection() {
                 )}
 
                 {act.type === 'send_email' && (
-                  <div className="grid3" style={{ gap: 8 }}>
-                    <input
-                      className="input"
-                      placeholder="Recipient email (or {{email}})"
-                      value={String(act.config.to ?? '')}
-                      onChange={e => updateActionConfig(idx, 'to', e.target.value)}
-                    />
-                    <input
-                      className="input"
-                      placeholder="Email subject"
-                      value={String(act.config.subject ?? '')}
-                      onChange={e => updateActionConfig(idx, 'subject', e.target.value)}
-                    />
-                    <input
-                      className="input"
-                      placeholder="Email message body"
-                      value={String(act.config.body ?? '')}
-                      onChange={e => updateActionConfig(idx, 'body', e.target.value)}
-                    />
-                  </div>
+                  <AutomationEmail trigger={trigger} config={act.config} update={(key, value) => updateActionConfig(idx, key, value)} />
                 )}
-
                 {act.type === 'send_whatsapp' && (
                   <div className="grid2" style={{ gap: 8 }}>
                     <input
@@ -993,5 +974,68 @@ function Simulation({ workflow, label = 'Simulate unsaved changes' }: { workflow
         )}
       </div>
     </details>
+  );
+}
+
+function AutomationEmail({
+  trigger,
+  config,
+  update,
+}: {
+  trigger: AutomationTrigger;
+  config: Record<string, unknown>;
+  update: (key: string, value: string) => void;
+}) {
+  const tokens = [
+    ...new Set([
+      ...AUTOMATION_TRIGGER_FIELDS[trigger].map(field => field.field),
+      ...(trigger.startsWith('ticket.')
+        ? ['ticketNumber', 'ticketId', 'subject', 'customerName', 'email', 'department', 'status', 'priority']
+        : ['email', 'customerName']),
+    ]),
+  ];
+  const plain = String(config.body ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('\n', '<br/>');
+  return (
+    <div className="col" style={{ gap: 10 }}>
+      <label className="field">
+        <span className="label">Recipient</span>
+        <div className="row">
+          <input className="input" placeholder="{{email}}" value={String(config.to ?? '')} onChange={e => update('to', e.target.value)} />
+          <button className="btn btn-secondary btn-sm" type="button" onClick={() => update('to', '{{email}}')}>
+            Use sender email
+          </button>
+        </div>
+      </label>
+      <label className="field">
+        <span className="label">Subject</span>
+        <div className="row">
+          <input className="input" placeholder="Email subject" value={String(config.subject ?? '')} onChange={e => update('subject', e.target.value)} />
+          <select
+            className="input"
+            style={{ maxWidth: 165 }}
+            value=""
+            aria-label="Add subject placeholder"
+            onChange={e => update('subject', String(config.subject ?? '') + '{{' + e.target.value + '}}')}
+          >
+            <option value="" disabled>
+              + Placeholder
+            </option>
+            {tokens.map(key => (
+              <option key={key} value={key}>
+                {key}
+              </option>
+            ))}
+          </select>
+        </div>
+      </label>
+      <div className="field">
+        <span className="label">Branded email body</span>
+        <RichTextEditor value={String(config.bodyHtml ?? plain)} onChange={value => update('bodyHtml', value)} tokens={tokens} />
+      </div>
+    </div>
   );
 }

@@ -56,6 +56,7 @@ export function createHelpdeskWebhookRoutes(
   notificationService?: NotificationService,
   webhookDispatcher?: WebhookDispatcher,
   realtimeBus?: RealtimeEventBus,
+  onAutomationEvent?: (ws: string, trigger: string, payload: Record<string, unknown>) => Promise<void>,
 ) {
   const router = new Hono();
 
@@ -96,9 +97,37 @@ export function createHelpdeskWebhookRoutes(
           priority,
           status,
           source: 'email',
+          viaImap: false,
           slaTierName: slaTierName || 'Standard',
           slaCoverage: slaCoverage || 'none',
         });
+      }
+      if (result.action === 'replied') {
+        const ticket = result.ticket;
+        const reply = ticket.replies
+          .slice()
+          .reverse()
+          .find(
+            r => r.authorType === 'client' && !r.isInternal && r.source === 'email' && (!parsed.data.messageId || r.emailMessageId === parsed.data.messageId),
+          );
+        if (reply)
+          await onAutomationEvent?.(workspaceId, 'ticket.replied', {
+            ticketId: ticket.id,
+            ticketNumber: ticket.ticketNumber,
+            subject: ticket.subject,
+            department: ticket.department,
+            status: ticket.status,
+            priority: ticket.priority,
+            customerId: ticket.customerId,
+            customerName: ticket.customerName,
+            email: parsed.data.fromEmail,
+            replyId: reply.id,
+            source: 'email',
+            viaImap: false,
+            authorType: 'client',
+            isInternal: false,
+            emailMessageId: parsed.data.messageId,
+          });
       }
       return c.json(result, result.action === 'created' ? 201 : 200);
     } catch (err) {
@@ -557,6 +586,9 @@ export function createHelpdeskRoutes(
       customerName: ticket.customerName,
       department: ticket.department,
       priority: ticket.priority,
+      source: 'staff',
+      viaImap: false,
+      status: ticket.status,
       slaTierName: ticket.slaTierName || 'Standard',
       slaCoverage: ticket.slaCoverage || 'none',
     });
@@ -694,6 +726,8 @@ export function createHelpdeskRoutes(
       priority: ticketAfterReply?.priority,
       replyId: reply.id,
       replyBody: finalBodyText,
+      source: 'staff',
+      viaImap: false,
       authorType: reply.authorType,
       isInternal: parsed.data.isInternal,
     });

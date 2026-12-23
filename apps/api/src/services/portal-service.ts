@@ -70,6 +70,7 @@ export class PortalService {
     private readonly notificationService?: NotificationService,
     private readonly fileStore?: FileStore,
     private readonly revokeInsurance?: (ws: string, contactId: string) => Promise<void>,
+    private readonly onAutomationEvent?: (ws: string, trigger: string, payload: Record<string, unknown>) => Promise<void>,
   ) {}
 
   private async buildSessionPayload(
@@ -1097,6 +1098,24 @@ export class PortalService {
         source: 'portal',
       });
       if (!reply) throw new EngagementError(404, 'TICKET_NOT_FOUND', 'Ticket not found');
+      if (!session.impersonation)
+        await this.onAutomationEvent?.(session.workspace.id, 'ticket.replied', {
+          ticketId,
+          ticketNumber: ticket.ticketNumber,
+          subject: ticket.subject,
+          department: ticket.department,
+          status: ticket.status,
+          priority: ticket.priority,
+          customerId: ticket.customerId,
+          customerName: session.customer.companyName,
+          contactId: session.contact.id,
+          email: session.contact.email,
+          replyId: reply.id,
+          source: 'portal',
+          viaImap: false,
+          authorType: 'client',
+          isInternal: false,
+        });
       return reply;
     }
     const ticket = await this.engagementStore.getPortalTicket(session.workspace.id, ticketId);

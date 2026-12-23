@@ -74,6 +74,7 @@ const SANITIZE_OPTIONS: sanitizeHtmlLib.IOptions = {
   allowedSchemesAppliedToAttributes: ['href', 'src'],
   allowProtocolRelative: false,
   allowedStyles: {
+    img: { width: SAFE_SIZE_RE, 'max-width': SAFE_SIZE_RE, height: [...SAFE_SIZE_RE, /^auto$/] },
     '*': {
       color: SAFE_COLOR_RE,
       'background-color': SAFE_COLOR_RE,

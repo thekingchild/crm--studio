@@ -3,6 +3,8 @@ import { BarChart3, Copy, FileText, Mail, Megaphone, MousePointerClick, Pause, P
 import { useState, type FormEvent } from 'react';
 import {
   CAMPAIGN_STATUSES,
+  ALL_GROUP,
+  type CampaignListDto,
   type CampaignOverviewStatsDto,
   type CampaignSenderProfileDto,
   type CampaignTemplateDto,
@@ -32,12 +34,20 @@ export function CampaignsPage({ initialTab, initialCampaignId }: { initialTab?: 
   const { toast } = useToast();
   const qc = useQueryClient();
 
-  const [tab, setTab] = useState<'campaigns' | 'templates' | 'senders' | 'suppressions'>(
-    initialTab === 'senders' || initialTab === 'templates' || initialTab === 'suppressions' ? initialTab : 'campaigns',
+  const [tab, setTab] = useState<'campaigns' | 'lists' | 'templates' | 'senders' | 'suppressions'>(
+    initialTab === 'lists' || initialTab === 'senders' || initialTab === 'templates' || initialTab === 'suppressions' ? initialTab : 'campaigns',
   );
   const [statusFilter, setStatusFilter] = useState('');
   const [search, setSearch] = useState('');
 
+  const [listOnly, setListOnly] = useState(false);
+  const [starterList, setStarterList] = useState<CampaignListDto | null>(null);
+  const lists = useQuery({ queryKey: ['campaigns', 'lists'], queryFn: () => apiFetch<{ lists: CampaignListDto[] }>('/api/v1/campaigns/lists') });
+  const removeList = useMutation({
+    mutationFn: (id: string) => apiFetch('/api/v1/campaigns/lists/' + id, { method: 'DELETE' }),
+    onSuccess: () => lists.refetch(),
+    onError: (error: Error) => toast(error.message),
+  });
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editingCampaign, setEditingCampaign] = useState<EmailCampaignDto | null>(null);
   const [starterTemplate, setStarterTemplate] = useState<CampaignTemplateDto | null>(null);
@@ -210,6 +220,9 @@ export function CampaignsPage({ initialTab, initialCampaignId }: { initialTab?: 
       <div className="tabs" style={{ marginBottom: 14 }}>
         <button type="button" className={`tab ${tab === 'campaigns' ? 'on' : ''}`} onClick={() => setTab('campaigns')}>
           <Megaphone size={14} /> Campaigns ({campaigns.length})
+        </button>
+        <button type="button" className={`tab ${tab === 'lists' ? 'on' : ''}`} onClick={() => setTab('lists')}>
+          Campaign lists
         </button>
         <button type="button" className={`tab ${tab === 'templates' ? 'on' : ''}`} onClick={() => setTab('templates')}>
           <FileText size={14} /> Templates ({templates.length})
@@ -417,6 +430,65 @@ export function CampaignsPage({ initialTab, initialCampaignId }: { initialTab?: 
         </div>
       )}
 
+      {tab === 'lists' && (
+        <section className="panel">
+          <div className="panel-h">
+            <h3>Campaign lists</h3>
+            <span className="sp" />
+            {canWrite && (
+              <button
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  setListOnly(true);
+                  setBuilderOpen(true);
+                }}
+              >
+                New list
+              </button>
+            )}
+          </div>
+          <div className="panel-b">
+            <p className="muted">
+              Lists save audience filters and email addresses. Campaigns copy these settings and check current membership and suppressions before sending.
+            </p>
+            {lists.error && <p role="alert">{lists.error.message}</p>}
+            {lists.data?.lists.map(list => (
+              <div className="row" key={list.id} style={{ padding: '14px 0', borderBottom: '1px solid var(--border)', flexWrap: 'wrap', gap: 10 }}>
+                <strong>{list.name}</strong>
+                {list.id === ALL_GROUP.id && <span className="badge">Default</span>}
+                <span className="muted">
+                  {list.audience.source.replaceAll('_', ' ')} · {list.audience.customerGroupIds.length || 'all'} groups · {list.audience.manualEmails.length}{' '}
+                  manual addresses
+                </span>
+                <span className="sp" />
+                {canWrite && (
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setStarterList(list);
+                      setBuilderOpen(true);
+                    }}
+                  >
+                    Use list
+                  </button>
+                )}
+                {canDelete && list.id !== ALL_GROUP.id && (
+                  <button
+                    className="ibtn"
+                    aria-label={'Delete ' + list.name}
+                    disabled={removeList.isPending}
+                    onClick={() => {
+                      if (window.confirm('Delete ' + list.name + '? Existing campaigns will keep their settings.')) removeList.mutate(list.id);
+                    }}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
       {tab === 'templates' && (
         <div className="grid2" style={{ gap: 12 }}>
           {templates.map(tpl => (
@@ -527,12 +599,17 @@ export function CampaignsPage({ initialTab, initialCampaignId }: { initialTab?: 
 
       {builderOpen && (
         <CampaignBuilderModal
+          lists={lists.data?.lists ?? []}
+          listOnly={listOnly}
+          initialList={starterList}
           initialCampaign={editingCampaign}
           initialTemplate={starterTemplate}
           senders={senders}
           templates={templates}
           onClose={() => {
             setBuilderOpen(false);
+            setListOnly(false);
+            setStarterList(null);
             setEditingCampaign(null);
             setStarterTemplate(null);
           }}

@@ -51,7 +51,7 @@ export interface UnbilledItemsPayload {
   expenses: UnbilledExpenseDto[];
 }
 
-export const PDF_TEMPLATES = ['studio_minimal', 'executive_classic', 'bold_brand', 'compact'] as const;
+export const PDF_TEMPLATES = ['studio_minimal', 'executive_classic', 'bold_brand', 'compact', 'folio', 'slate_ledger'] as const;
 export type PdfTemplateKey = (typeof PDF_TEMPLATES)[number];
 
 export const PAPER_SIZES = ['A4', 'Letter'] as const;

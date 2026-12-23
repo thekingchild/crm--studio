@@ -76,8 +76,16 @@ export const addressSchema = z
   .default({ street: '', city: '', state: '', postalCode: '', country: '' });
 export type AddressDto = z.infer<typeof addressSchema>;
 
+// A virtual membership covers imports, existing records and future customers alike.
+export const ALL_GROUP = { id: '00000000-0000-4000-8000-000000000000', name: 'All Group', color: '#64748b', description: 'Every customer' } as const;
+export const audienceNameSchema = z
+  .string()
+  .trim()
+  .min(1, 'Name is required')
+  .max(80)
+  .refine(name => name.toLowerCase() !== 'all group', 'All Group is reserved');
 export const createCustomerGroupSchema = z.object({
-  name: z.string().trim().min(1, 'Group name is required').max(80),
+  name: audienceNameSchema,
   color: z.string().max(24).optional().default('#5A67D8'),
   description: z.string().max(300).optional().default(''),
 });
@@ -108,6 +116,7 @@ export const createCustomerSchema = z.object({
   website: z.string().trim().max(200).optional().default(''),
   taxId: z.string().trim().max(60).optional().default(''),
   currency: z.string().trim().length(3).optional().default('NGN'),
+  groupIds: z.array(z.string().uuid()).max(101).optional(),
   groupId: z.string().uuid().nullable().optional(),
   billingAddress: addressSchema.optional(),
   shippingAddress: addressSchema.optional(),
@@ -386,6 +395,7 @@ export interface CustomerDto {
   taxId: string;
   currency: string;
   groupId: string | null;
+  groupIds?: string[];
   billingAddress: AddressDto;
   shippingAddress: AddressDto;
   notes: string;

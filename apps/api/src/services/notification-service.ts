@@ -706,6 +706,7 @@ export class NotificationService {
       customerId?: string | null;
       contactId?: string | null;
       enforcePolicy?: boolean;
+      autoReply?: boolean;
       deliveryId?: string;
       documentId?: string | null;
       documentType?: string | null;
@@ -743,6 +744,7 @@ export class NotificationService {
     const privateAuthEmail = PRIVATE_AUTH_EMAIL_EVENTS.has(input.eventType);
     const transient = input.authorizeTransientSend;
     const payload = {
+      autoReply: input.autoReply,
       inReplyTo: input.inReplyTo,
       replyToOverride: input.replyToOverride,
       to: input.to.trim(),
@@ -1367,6 +1369,7 @@ export class NotificationService {
         text: string;
         fromNameOverride?: string | null;
         replyToOverride?: string | null;
+        autoReply?: boolean;
         inReplyTo?: string | null;
         attachmentFilename?: string | null;
         attachmentBase64?: string | null;
@@ -1408,6 +1411,7 @@ export class NotificationService {
           replyTo: payload.replyToOverride || cfg.replyTo || undefined,
           cc: payload.cc,
           bcc: payload.bcc,
+          headers: payload.autoReply ? { 'Auto-Submitted': 'auto-replied', 'X-Auto-Response-Suppress': 'All' } : undefined,
           inReplyTo: payload.inReplyTo || undefined,
           references: payload.inReplyTo || undefined,
           to: payload.to,

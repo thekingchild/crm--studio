@@ -39,6 +39,7 @@ export interface PipelineResponse {
 
 export function useCustomers(opts?: {
   search?: string;
+  groupId?: string;
   status?: string;
   sortBy?: string;
   sortDir?: 'asc' | 'desc';
@@ -48,6 +49,7 @@ export function useCustomers(opts?: {
 }) {
   const qs = new URLSearchParams();
   if (opts?.search) qs.set('search', opts.search);
+  if (opts?.groupId) qs.set('groupId', opts.groupId);
   if (opts?.status) qs.set('status', opts.status);
   if (opts?.sortBy) qs.set('sortBy', opts.sortBy);
   if (opts?.sortDir) qs.set('sortDir', opts.sortDir);
@@ -60,7 +62,15 @@ export function useCustomers(opts?: {
   }>({
     queryKey: [
       'crm-customers',
-      { search: opts?.search, status: opts?.status, sortBy: opts?.sortBy, sortDir: opts?.sortDir, page: opts?.page, pageSize: opts?.pageSize },
+      {
+        search: opts?.search,
+        groupId: opts?.groupId,
+        status: opts?.status,
+        sortBy: opts?.sortBy,
+        sortDir: opts?.sortDir,
+        page: opts?.page,
+        pageSize: opts?.pageSize,
+      },
     ],
     queryFn: () => apiFetch(`/api/v1/customers${query ? `?${query}` : ''}`),
     enabled: opts?.enabled ?? true,

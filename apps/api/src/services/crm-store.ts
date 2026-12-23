@@ -51,6 +51,7 @@ import {
   type ClientPortalPreferencesDto,
   contactPortalPreferences,
   type CustomerDto,
+  ALL_GROUP,
   type CustomerGroupDto,
   type CustomerStatus,
   type CustomerType,
@@ -167,6 +168,14 @@ interface PurchaseTransaction {
   store: CrmStore;
   saveOrder: (order: PurchaseOrder) => Promise<void>;
   saveSupplier: (supplier: Supplier) => Promise<void>;
+}
+async function memberships(store: CrmStore, workspaceId: string, input: Partial<CustomerDto>) {
+  const ids = [...new Set(input.groupIds ?? (input.groupId ? [input.groupId] : []))].filter(id => id !== ALL_GROUP.id);
+  if (ids.length) {
+    const allowed = new Set((await store.listCustomerGroups(workspaceId)).map(group => group.id));
+    ensure(ids.length <= 100 && ids.every(id => allowed.has(id)), 'Invalid customer group');
+  }
+  return { groupId: ids[0] ?? null, groupIds: [ALL_GROUP.id, ...ids] };
 }
 export interface CrmStore {
   procurementData(ws: string): Promise<ProcurementData>;
@@ -708,7 +717,7 @@ export class DrizzleCrmStore implements CrmStore {
 
   async listCustomerGroups(workspaceId: string): Promise<CustomerGroupDto[]> {
     const rows = await this.db.select().from(customerGroups).where(eq(customerGroups.workspaceId, workspaceId)).orderBy(asc(customerGroups.name));
-    return rows.map(r => ({ id: r.id, name: r.name, color: r.color, description: r.description }));
+    return [ALL_GROUP, ...rows.map(r => ({ id: r.id, name: r.name, color: r.color, description: r.description }))];
   }
 
   async createCustomerGroup(workspaceId: string, input: { name: string; color: string; description: string }): Promise<CustomerGroupDto> {
@@ -846,6 +855,7 @@ export class DrizzleCrmStore implements CrmStore {
       taxId: c.taxId,
       currency: c.currency,
       groupId: c.groupId,
+      groupIds: [ALL_GROUP.id, ...(c.groupId ? [c.groupId] : []), ...c.additionalGroupIds],
       billingAddress: c.billingAddressJson as AddressDto,
       shippingAddress: c.shippingAddressJson as AddressDto,
       notes: c.notes,
@@ -952,6 +962,7 @@ export class DrizzleCrmStore implements CrmStore {
   }
 
   async createCustomer(workspaceId: string, actorId: string, input: Partial<CustomerDto> & { companyName: string }): Promise<CustomerDto> {
+    const groups = await memberships(this, workspaceId, input);
     const joinedDateVal = typeof input.joinedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.joinedDate) ? input.joinedDate : null;
     const cleanCf: Record<string, unknown> = { ...(input.customFields ?? {}) };
     delete cleanCf.__joinedDate;
@@ -970,7 +981,8 @@ export class DrizzleCrmStore implements CrmStore {
         website: input.website ?? '',
         taxId: input.taxId ?? '',
         currency: (input.currency ?? 'NGN').toUpperCase(),
-        groupId: input.groupId ?? null,
+        groupId: groups.groupId,
+        additionalGroupIds: groups.groupIds.slice(2),
         billingAddressJson: (input.billingAddress ?? {}) as Record<string, string>,
         shippingAddressJson: (input.shippingAddress ?? {}) as Record<string, string>,
         notes: input.notes ?? '',
@@ -996,6 +1008,7 @@ export class DrizzleCrmStore implements CrmStore {
 
   async updateCustomer(workspaceId: string, customerId: string, patch: Partial<CustomerDto>): Promise<CustomerDto | null> {
     if (deniedFields(patch)) return null;
+    const groups = patch.groupIds !== undefined || patch.groupId !== undefined ? await memberships(this, workspaceId, patch) : null;
     let nextCustomFields: Record<string, unknown> | undefined;
     if (patch.customFields !== undefined) {
       const [existing] = await this.db
@@ -1031,7 +1044,7 @@ export class DrizzleCrmStore implements CrmStore {
         ...(patch.website !== undefined ? { website: patch.website } : {}),
         ...(patch.taxId !== undefined ? { taxId: patch.taxId } : {}),
         ...(patch.currency !== undefined ? { currency: patch.currency.toUpperCase() } : {}),
-        ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
+        ...(groups ? { groupId: groups.groupId, additionalGroupIds: groups.groupIds.slice(2) } : {}),
         ...(patch.billingAddress !== undefined ? { billingAddressJson: patch.billingAddress as Record<string, string> } : {}),
         ...(patch.shippingAddress !== undefined ? { shippingAddressJson: patch.shippingAddress as Record<string, string> } : {}),
         ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
@@ -2943,7 +2956,7 @@ export class MemoryCrmStore implements CrmStore {
   }
 
   async listCustomerGroups(workspaceId: string) {
-    return this.groups.filter(g => g.workspaceId === workspaceId).map(({ workspaceId: _w, ...g }) => g);
+    return [ALL_GROUP, ...this.groups.filter(g => g.workspaceId === workspaceId).map(({ workspaceId: _w, ...g }) => g)];
   }
 
   async createCustomerGroup(workspaceId: string, input: { name: string; color: string; description: string }) {
@@ -3051,7 +3064,7 @@ export class MemoryCrmStore implements CrmStore {
       website: input.website ?? '',
       taxId: input.taxId ?? '',
       currency: (input.currency ?? 'NGN').toUpperCase(),
-      groupId: input.groupId ?? null,
+      ...(await memberships(this, workspaceId, input)),
       billingAddress: input.billingAddress ?? { street: '', city: '', state: '', postalCode: '', country: '' },
       shippingAddress: input.shippingAddress ?? { street: '', city: '', state: '', postalCode: '', country: '' },
       notes: input.notes ?? '',
@@ -3070,7 +3083,8 @@ export class MemoryCrmStore implements CrmStore {
   async updateCustomer(workspaceId: string, customerId: string, patch: Partial<CustomerDto>) {
     const c = this.custs.find(x => x.id === customerId && x.workspaceId === workspaceId);
     if (!c || deniedFields(patch) || !allowsOwner(recordAccess(workspaceId)?.customerOwners, c.ownerId)) return null;
-    Object.assign(c, patch);
+    const groups = patch.groupIds !== undefined || patch.groupId !== undefined ? await memberships(this, workspaceId, patch) : {};
+    Object.assign(c, patch, groups);
     const { workspaceId: _w, ...dto } = c;
     return maskCustomer(dto);
   }

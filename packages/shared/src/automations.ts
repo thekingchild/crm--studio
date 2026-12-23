@@ -285,6 +285,16 @@ export const AUTOMATION_TRIGGER_FIELDS: Record<AutomationTrigger, AutomationTrig
     { field: 'projectName', label: 'Project Name', type: 'string', example: 'Website Redesign' },
   ],
   'ticket.created': [
+    {
+      field: 'viaImap',
+      label: 'Fetched via IMAP',
+      type: 'boolean',
+      options: [
+        { value: 'true', label: 'Yes' },
+        { value: 'false', label: 'No' },
+      ],
+      example: 'true',
+    },
     { field: 'priority', label: 'Priority', type: 'enum', options: PRIORITY_OPTIONS, example: 'urgent' },
     { field: 'department', label: 'Department Name', type: 'string', example: 'Technical Support' },
     { field: 'source', label: 'Ticket Source', type: 'enum', options: TICKET_SOURCE_OPTIONS, example: 'email' },
@@ -294,6 +304,17 @@ export const AUTOMATION_TRIGGER_FIELDS: Record<AutomationTrigger, AutomationTrig
     { field: 'slaTierName', label: 'SLA Tier Name', type: 'string', example: 'Enterprise 24x7' },
   ],
   'ticket.replied': [
+    { field: 'source', label: 'Reply Source', type: 'enum', options: TICKET_SOURCE_OPTIONS, example: 'email' },
+    {
+      field: 'viaImap',
+      label: 'Fetched via IMAP',
+      type: 'boolean',
+      options: [
+        { value: 'true', label: 'Yes' },
+        { value: 'false', label: 'No' },
+      ],
+      example: 'true',
+    },
     { field: 'priority', label: 'Priority', type: 'enum', options: PRIORITY_OPTIONS, example: 'high' },
     { field: 'department', label: 'Department Name', type: 'string', example: 'General Support' },
     {
@@ -370,6 +391,13 @@ export function getSamplePayloadForTrigger(trigger: AutomationTrigger): Record<s
     else if (spec.type === 'boolean') sample[spec.field] = spec.example === 'true';
     else sample[spec.field] = spec.example;
   }
+  if (trigger === 'ticket.created' || trigger === 'ticket.replied')
+    Object.assign(sample, {
+      ticketNumber: 'TKT-00001',
+      ticketId: '00000000-0000-4000-8000-000000000001',
+      email: 'customer@example.test',
+      subject: 'Account help',
+    });
   return sample;
 }
 
@@ -555,6 +583,45 @@ export const AUTOMATION_PRESETS: Array<{
   conditions: AutomationCondition[];
   actions: AutomationAction[];
 }> = [
+  {
+    key: 'acknowledge_imap_ticket',
+    name: 'Acknowledge new IMAP tickets',
+    description: 'Email the sender when a new support ticket arrives by IMAP.',
+    trigger: 'ticket.created',
+    conditions: [{ field: 'viaImap', operator: 'equals', value: 'true' }],
+    actions: [
+      {
+        type: 'send_email',
+        config: {
+          to: '{{email}}',
+          subject: '[{{ticketNumber}}] We received your request',
+          bodyHtml:
+            '<p>Hello {{customerName}},</p><p>We received <strong>{{subject}}</strong>. Your reference is <strong>{{ticketNumber}}</strong>.</p><p>Reply to this email to add details.</p>',
+        },
+      },
+    ],
+  },
+  {
+    key: 'acknowledge_customer_reply',
+    name: 'Acknowledge customer replies',
+    description: 'Confirm receipt of public customer replies by email or through the portal.',
+    trigger: 'ticket.replied',
+    conditions: [
+      { field: 'authorType', operator: 'equals', value: 'client' },
+      { field: 'isInternal', operator: 'equals', value: 'false' },
+    ],
+    actions: [
+      {
+        type: 'send_email',
+        config: {
+          to: '{{email}}',
+          subject: '[{{ticketNumber}}] We received your reply',
+          bodyHtml:
+            '<p>Hello {{customerName}},</p><p>We added your reply to <strong>{{ticketNumber}}</strong>. Our team will review it and get back to you.</p>',
+        },
+      },
+    ],
+  },
   {
     key: 'urgent_ticket_escalation',
     name: 'Escalate Urgent Support Tickets',

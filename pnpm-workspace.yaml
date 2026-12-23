@@ -7,3 +7,5 @@ overrides:
   '@esbuild-kit/core-utils@3.3.2>esbuild': 0.25.12
   # BullMQ pins 7.8.5. Use the patched release for GHSA-rfgr-cjwv-66j6.
   'bullmq@5.81.6>semver': 7.8.6
+  # Keep the inbound mail parser on the patched DOM utilities already used by sanitize-html.
+  'htmlparser2@10.1.0>domutils': 4.1.2

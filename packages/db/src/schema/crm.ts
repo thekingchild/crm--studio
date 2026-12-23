@@ -45,6 +45,7 @@ export const customers = pgTable(
     website: text('website').default('').notNull(),
     taxId: text('tax_id').default('').notNull(),
     currency: text('currency').default('NGN').notNull(),
+    additionalGroupIds: jsonb('additional_group_ids').$type<string[]>().default([]).notNull(),
     groupId: uuid('group_id').references(() => customerGroups.id, { onDelete: 'set null' }),
     billingAddressJson: jsonb('billing_address_json').$type<Record<string, string>>().default({}).notNull(),
     shippingAddressJson: jsonb('shipping_address_json').$type<Record<string, string>>().default({}).notNull(),

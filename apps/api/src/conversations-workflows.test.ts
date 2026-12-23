@@ -2,7 +2,7 @@ import { MemoryPlatformStore } from './services/platform-store.js';
 import { WebhookDispatcher } from './services/webhook-dispatcher.js';
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
-import { type ConversationThread, type AutomationRuleDto, type Workflow } from '@crm-studio/shared';
+import { AUTOMATION_PRESETS, ALL_GROUP, type ConversationThread, type AutomationRuleDto, type Workflow } from '@crm-studio/shared';
 import { createApp } from './app.js';
 import { loadEnv } from './config/env.js';
 import { MemoryNotificationStore } from './services/notification-store.js';
@@ -384,4 +384,78 @@ it('restores a private reply without sending mail, scheduling, or exposing it to
   expect(list[0].scheduled ?? []).toEqual([]);
   expect(JSON.stringify(list)).not.toContain(data.body);
   expect(send).not.toHaveBeenCalled();
+});
+
+it('preserves default membership and resolves saved list filters against current workspace memberships', async () => {
+  const { call, reader, customer } = await setup();
+  expect(customer.groupIds).toEqual([ALL_GROUP.id]);
+  await call('customer-groups', { name: 'all group' }, 400);
+  const first = (await call('customer-groups', { name: 'Agency' }, 201)).data.group.id;
+  const second = (await call('customer-groups', { name: 'Renewals' }, 201)).data.group.id;
+  const patch = (groupIds: string[], status = 200) => call('customers/' + customer.id, { groupIds, email: 'member@example.test' }, status, undefined, 'PATCH');
+  await patch([randomUUID()], 409);
+  expect((await patch([first, second, first])).data.customer).toMatchObject({ groupIds: [ALL_GROUP.id, first, second], groupId: first });
+  await call('customers', { companyName: 'Other', email: 'other@example.test' }, 201);
+  expect((await call('customers?groupId=' + second)).data.customers).toHaveLength(1);
+  expect((await call('customers?groupId=' + ALL_GROUP.id)).data.customers).toHaveLength(2);
+  const path = 'campaigns/lists';
+  await call(path, undefined, 403, reader);
+  await call(path, { name: 'All Group', audience: {} }, 400);
+  await call(path, { name: 'Other workspace', audience: { customerGroupIds: [randomUUID()] } }, 400);
+  const list = (await call(path, { name: 'Renewal reminders', audience: { customerGroupIds: [second] } }, 201)).data.list;
+  await call(path, { name: 'Another', audience: { customerGroupIds: [first, second] } }, 201);
+  const { lists } = (await call(path)).data;
+  expect(lists).toHaveLength(3);
+  expect(lists[0].name).toBe('All Group');
+  const preview = async (index: number) => (await call('campaigns/audience/preview', lists[index].audience)).data.preview.deliverableCount;
+  expect(await preview(0)).toBe(2);
+  expect(await preview(1)).toBe(1);
+  expect(await preview(2)).toBe(1);
+  await patch([]);
+  expect(await preview(1)).toBe(0);
+  expect(await preview(0)).toBe(2);
+  await call(path + '/' + ALL_GROUP.id, undefined, 404, undefined, 'DELETE');
+  await call(path + '/' + list.id, undefined, 200, undefined, 'DELETE');
+  expect((await call(path)).data.lists).toHaveLength(2);
+});
+
+it('acknowledges public portal replies using the actual sender, branded content and automatic response headers', async () => {
+  const { call, logs, workspace, send, customer, password } = await setup();
+  await logs.upsertEmailConfig(workspace.id, {
+    provider: 'smtp',
+    enabled: true,
+    authMailApproved: false,
+    fromName: 'Studio',
+    fromEmail: 'support@example.test',
+    replyTo: '',
+    smtpHost: '93.184.216.34',
+    smtpPort: 465,
+    smtpSecure: true,
+    smtpUser: '',
+    smtpPassEnc: null,
+    apiKeyEnc: null,
+    sesRegion: '',
+    sesAccessKeyId: '',
+    sesSecretAccessKeyEnc: null,
+  });
+
+  const email = 'portal@example.test';
+  const { contact } = (await call('customers/' + customer.id + '/contacts', { firstName: 'Portal', email }, 201)).data;
+  await call('contacts/' + contact.id + '/portal', { portalEnabled: true, password, permissions: { tickets: true } }, 200, undefined, 'PUT');
+  const portal = (await call('portal/auth/login', { email, password })).cookie;
+  const { ticket } = (await call('tickets', { customerId: customer.id, subject: 'Support inquiry', description: 'Help please' }, 201)).data;
+  for (const preset of AUTOMATION_PRESETS.filter(p => p.key.startsWith('acknowledge_'))) await call('automations', preset, 201);
+  send.mockClear();
+  const path = 'tickets/' + ticket.id + '/replies';
+  await call(path, { body: 'Internal note', isInternal: true }, 201);
+  expect(send).not.toHaveBeenCalled();
+  await call('portal/' + path, { body: 'Another detail' }, 201, portal);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]![1]).toMatchObject({
+    to: email,
+    subject: '[' + ticket.ticketNumber + '] We received your reply',
+    headers: { 'Auto-Submitted': 'auto-replied' },
+  });
+  expect(send.mock.calls[0]![1].html).toContain('<strong>' + ticket.ticketNumber + '</strong>');
+  expect(send.mock.calls[0]![1].html).toContain('Studio');
 });

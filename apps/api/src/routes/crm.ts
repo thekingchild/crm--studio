@@ -179,6 +179,8 @@ export function createCrmRoutes(
     try {
       const { workspace } = c.get('auth');
       const body = createCustomerGroupSchema.parse(await c.req.json());
+      if ((await crmStore.listCustomerGroups(workspace.id)).some(g => g.name.toLowerCase() === body.name.toLowerCase()))
+        return c.json({ error: 'Group already exists' }, 409);
       return c.json({ group: await crmStore.createCustomerGroup(workspace.id, body) }, 201);
     } catch (err) {
       return handleCrmError(c, err);
@@ -188,11 +190,14 @@ export function createCrmRoutes(
   // Customers & Customer 360
   router.get('/customers', requirePermission('customers:read'), async c => {
     const { workspace } = c.get('auth');
+    const groupId = c.req.query('groupId');
+    const groupNames = new Map((await crmStore.listCustomerGroups(workspace.id)).map(g => [g.id, g.name]));
     const statusFilter = c.req.query('status');
     const emailFilter = (c.req.query('email') ?? '').trim().toLowerCase();
     const aliases = (await crmStore.allSalesEntries(workspace.id)).filter(r => r.kind === 'merge');
     const all = (await crmStore.listCustomers(workspace.id))
       .filter(r => !aliases.some(a => a.duplicateId === r.id))
+      .filter(r => !groupId || r.groupIds?.includes(groupId))
       .filter(r => !statusFilter || r.status === statusFilter)
       .filter(r => (!emailFilter ? true : customerMatchesEmail(r, emailFilter)));
     const { items, meta } = applyListQuery(all, parseListQuery(c), {
@@ -211,6 +216,11 @@ export function createCrmRoutes(
         r.notes,
       ],
       sortAccessors: {
+        groups: r =>
+          r.groupIds
+            ?.map(id => groupNames.get(id))
+            .sort()
+            .join(', ') ?? '',
         companyName: r => r.companyName,
         code: r => r.code,
         currency: r => r.currency,

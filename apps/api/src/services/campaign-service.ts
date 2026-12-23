@@ -2,6 +2,8 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   DEFAULT_CAMPAIGN_AUDIENCE,
+  ALL_GROUP,
+  type CampaignListInput,
   hasCampaignContent,
   renderBrandedEmailHtml,
   renderCampaignTokens,
@@ -423,6 +425,20 @@ export class CampaignService {
 
   // ---- Templates & Unsubscribes ----
 
+  async lists(ws: string) {
+    return [{ id: ALL_GROUP.id, name: ALL_GROUP.name, audience: DEFAULT_CAMPAIGN_AUDIENCE }, ...(await this.store.lists(ws))];
+  }
+  async addList(ws: string, input: CampaignListInput) {
+    const groups = new Set((await this.deps.crmStore.listCustomerGroups(ws)).map(g => g.id));
+    if (input.audience.customerGroupIds.some(id => !groups.has(id))) throw new CampaignError(400, 'INVALID_GROUP', 'Unknown customer group');
+    if (input.audience.source === 'manual' && !input.audience.manualEmails.length) throw new CampaignError(400, 'EMPTY_LIST', 'Add at least one address');
+    const list = await this.store.addList(ws, input);
+    if (!list) throw new CampaignError(409, 'DUPLICATE_LIST', 'List name already exists');
+    return list;
+  }
+  deleteList(ws: string, id: string) {
+    return this.store.deleteList(ws, id);
+  }
   listTemplates(workspaceId: string): Promise<CampaignTemplateDto[]> {
     return this.store.listTemplates(workspaceId);
   }
@@ -566,7 +582,7 @@ export class CampaignService {
       const matchedCusts = customers.filter(c => {
         if (typeFilter.size > 0 && !typeFilter.has(c.type)) return false;
         if (statusFilter.size > 0 && !statusFilter.has(c.status)) return false;
-        if (groupFilter.size > 0 && (!c.groupId || !groupFilter.has(c.groupId))) return false;
+        if (groupFilter.size > 0 && !(c.groupIds ?? [ALL_GROUP.id, c.groupId]).some(id => id && groupFilter.has(id))) return false;
         return true;
       });
 

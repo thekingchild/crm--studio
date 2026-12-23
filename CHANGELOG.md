@@ -3,6 +3,23 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0] — 2026-12-23
+
+### Customers and campaigns
+
+- Create and assign multiple groups in the customer editor. Sort or filter the customer table by group. Every customer belongs to **All Group** automatically.
+- Save audiences under **Campaigns → Campaign lists**. New campaigns start with All Group and the existing active-customer and email consent filters. Preview recipients before dispatch.
+- Compose messages with reorderable rich text, headline, image, linked video, button, callout and divider blocks. Use HTTPS links for hosted media.
+
+### Helpdesk and documents
+
+- Enable the **Acknowledge new IMAP tickets** and **Acknowledge customer replies** presets in Automations. Customize the recipient, subject and rich text with placeholders such as `{{email}}`, `{{ticketNumber}}`, `{{ticketId}}` and `{{subject}}`. Automatic responses use workspace branding.
+- Choose **Folio** or **Slate Ledger** in the PDF print settings. Both designs use muted colors and retain your logo.
+
+### Upgrade
+
+Back up the workspace, apply migration `0067` and deploy matching API, worker and web builds. Review active ticket rules before resuming the worker. The worker uses a patched version of domutils for inbound email parsing. See [Operations](https://github.com/thekingchild/crm--studio/blob/v1.12.0/docs/OPERATIONS.md).
+
 ## [1.11.3] — 2026-12-19
 
 ### Journals

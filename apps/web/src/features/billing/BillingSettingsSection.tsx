@@ -30,6 +30,8 @@ const TEMPLATE_META: Record<PdfTemplateKey, { label: string; desc: string }> = {
   studio_minimal: { label: 'Studio Minimal', desc: 'Calm warm-stone aesthetic with refined typography' },
   executive_classic: { label: 'Executive Classic', desc: 'Traditional serif header with structured metadata boxes' },
   bold_brand: { label: 'Bold Brand', desc: 'Full-bleed accent banner and high-contrast total bar' },
+  folio: { label: 'Folio', desc: 'Serif headings, double rules and a warm paper palette' },
+  slate_ledger: { label: 'Slate Ledger', desc: 'Structured number columns, shaded rows and a slate balance panel' },
   compact: { label: 'Compact', desc: 'High-density line item table for itemized timesheet billing' },
 };
 

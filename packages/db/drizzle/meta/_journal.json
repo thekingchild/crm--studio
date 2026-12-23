@@ -470,6 +470,13 @@
       "when": 1797691072008,
       "tag": "0066_aspiring_lady_vermin",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1798036916827,
+      "tag": "0067_jittery_lord_hawal",
+      "breakpoints": true
     }
   ]
 }

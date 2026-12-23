@@ -55,7 +55,7 @@ interface ExecutionStore {
   count(ws: string, rule: string, version: number): Promise<number>;
   replied(ws: string, ids: string[]): Promise<boolean>;
   pending(ws: string): Promise<MailReceipt[]>;
-  acknowledge(ws: string, id: string): Promise<void>;
+  acknowledge(ws: string, id: string): Promise<boolean>;
 }
 function wake(run: FlowExecution) {
   return run.state === 'approval' || run.state === 'waiting' || run.state === 'running' ? new Date(run.dueAt) : null;
@@ -143,10 +143,12 @@ export class DrizzleExecutionStore implements ExecutionStore {
       .limit(100);
   }
   async acknowledge(ws: string, id: string) {
-    await this.db
+    const claimed = await this.db
       .update(mailReceipts)
       .set({ processedAt: new Date() })
-      .where(and(eq(mailReceipts.workspaceId, ws), eq(mailReceipts.id, id)));
+      .where(and(eq(mailReceipts.workspaceId, ws), eq(mailReceipts.id, id), isNull(mailReceipts.processedAt)))
+      .returning({ id: mailReceipts.id });
+    return claimed.length === 1;
   }
 }
 
@@ -203,7 +205,9 @@ export class MemoryExecutionStore implements ExecutionStore {
     return this.mail.filter(r => r.workspaceId === ws && !!r.ticketId && r.event.startsWith('ticket.')).slice(0, 100);
   }
   async acknowledge(ws: string, id: string) {
+    const before = this.mail.length;
     this.mail = this.mail.filter(r => r.workspaceId !== ws || r.id !== id);
+    return this.mail.length < before;
   }
 }
 
@@ -225,6 +229,7 @@ export function localWindow(now: Date, t: WorkflowTiming) {
 }
 type Plan = { recipients: string[]; skip?: string; preview: Record<string, unknown>; execute?: () => Promise<unknown> };
 interface Dependencies {
+  immediate?: (ws: string, rule: AutomationRuleDto, payload: Record<string, unknown>) => Promise<unknown>;
   auth: Pick<AuthService, 'listMembers'>;
   crm: Pick<CrmStore, 'listInboxContacts'>;
   helpdesk: Pick<HelpdeskStore, 'getTicket'>;
@@ -349,34 +354,39 @@ export class WorkflowExecutions {
     );
   }
   async tick(ws: string, now = new Date()) {
-    const active = (await this.rules.listRules(ws)).filter(r => r.isActive && r.version && r.timing);
+    const published = (await this.rules.listRules(ws)).filter(r => r.isActive && r.version);
+    const active = published.filter(r => r.timing);
     for (const mail of await this.runs.pending(ws)) {
-      if (mail.ticketId) {
-        const ticket = await this.deps.helpdesk.getTicket(ws, mail.ticketId);
-        if (ticket && !ticket.deletedAt)
-          for (const rule of active) {
-            if (rule.trigger !== mail.event || rule.timing?.recurringAt || Date.parse(rule.publishedAt!) > mail.receivedAt.getTime()) continue;
-            await this.start(
-              ws,
-              rule,
-              {
-                ticketId: ticket.id,
-                ticketNumber: ticket.ticketNumber,
-                subject: ticket.subject,
-                customerName: ticket.customerName,
-                customerId: ticket.customerId,
-                priority: ticket.priority,
-                email: mail.sender,
-                source: 'email',
-                authorType: 'client',
-                replyId: ticket.replies.find(r => r.emailMessageId === mail.messageId)?.id,
-              },
-              mail.receivedAt,
-              mail.id,
-            );
-          }
+      const ticket = mail.ticketId ? await this.deps.helpdesk.getTicket(ws, mail.ticketId) : null;
+      const reply = ticket?.replies.find(r => r.emailMessageId === mail.messageId);
+      if (!ticket || ticket.deletedAt || (mail.event === 'ticket.replied' && (!reply || reply.isInternal || reply.authorType !== 'client'))) {
+        await this.runs.acknowledge(ws, mail.id);
+        continue;
       }
-      await this.runs.acknowledge(ws, mail.id);
+      const payload = normalizePayloadTokens({
+        ticketId: ticket.id,
+        ticketNumber: ticket.ticketNumber,
+        subject: ticket.subject,
+        customerName: ticket.customerName,
+        customerId: ticket.customerId,
+        priority: ticket.priority,
+        department: ticket.department,
+        status: ticket.status,
+        email: mail.sender,
+        source: 'email',
+        viaImap: true,
+        authorType: 'client',
+        isInternal: false,
+        replyId: reply?.id,
+        emailMessageId: mail.messageId,
+        slaTierName: ticket.slaTierName ?? 'Standard',
+      });
+      const matching = published.filter(r => r.trigger === mail.event && !r.timing?.recurringAt && Date.parse(r.publishedAt!) <= mail.receivedAt.getTime());
+      for (const rule of matching) if (rule.timing) await this.start(ws, rule, payload, mail.receivedAt, mail.id);
+      // Timed runs have unique identities. Claim immediate actions once before any external side effects.
+      if (await this.runs.acknowledge(ws, mail.id)) {
+        for (const rule of matching) if (!rule.timing) await this.deps.immediate?.(ws, rule, payload);
+      }
     }
     for (const rule of active) {
       const timing = rule.timing!;

@@ -1,9 +1,10 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { hashKey, keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, Monitor, Send, Smartphone, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
   CAMPAIGN_LAYOUT_STYLES,
-  CAMPAIGN_MERGE_VARIABLES,
+  ALL_GROUP,
+  type CampaignListDto,
   DEFAULT_CAMPAIGN_AUDIENCE,
   hasCampaignContent,
   MAX_MANUAL_CAMPAIGN_EMAILS,
@@ -17,7 +18,7 @@ import {
   type LeadStageDto,
 } from '@crm-studio/shared';
 import { DatePicker } from '../../components/DatePicker.js';
-import { RichTextEditor } from '../../components/RichTextEditor.js';
+import { CampaignBlocks, readBlocks, writeBlocks, validBlocks } from './CampaignBlocks.js';
 import { useToast } from '../../components/ui.js';
 import { apiFetch } from '../../lib/api.js';
 import { useAuth } from '../auth/AuthContext.js';
@@ -57,11 +58,17 @@ function localScheduleFields(iso?: string | null) {
 
 export function CampaignBuilderModal({
   initialCampaign,
+  lists,
+  listOnly,
+  initialList,
   initialTemplate,
   senders,
   templates,
   onClose,
 }: {
+  lists: CampaignListDto[];
+  listOnly: boolean;
+  initialList: CampaignListDto | null;
   initialCampaign: EmailCampaignDto | null;
   initialTemplate: CampaignTemplateDto | null;
   senders: CampaignSenderProfileDto[];
@@ -81,9 +88,10 @@ export function CampaignBuilderModal({
   const [senderProfileId, setSenderProfileId] = useState(initialCampaign?.senderProfileId ?? defaultSender?.id ?? '');
   const [templateId, setTemplateId] = useState(initialCampaign?.templateId ?? initialTemplate?.id ?? '');
   const [layoutStyle, setLayoutStyle] = useState<CampaignLayoutStyle>(initialCampaign?.layoutStyle ?? initialTemplate?.layoutStyle ?? 'simple');
-  const [bodyHtml, setBodyHtml] = useState(initialCampaign?.bodyHtml ?? initialTemplate?.bodyHtml ?? '');
-  const [segment, setSegment] = useState<CampaignAudienceFilterDto>(initialCampaign?.audience ?? { ...DEFAULT_CAMPAIGN_AUDIENCE, source: 'manual' });
-  const [manualInput, setManualInput] = useState(initialCampaign?.audience.manualEmails.join(', ') ?? '');
+  const [blocks, setBlocks] = useState(() => readBlocks(initialCampaign?.bodyHtml ?? initialTemplate?.bodyHtml ?? ''));
+  const bodyHtml = useMemo(() => writeBlocks(blocks), [blocks]);
+  const [segment, setSegment] = useState<CampaignAudienceFilterDto>(initialCampaign?.audience ?? initialList?.audience ?? DEFAULT_CAMPAIGN_AUDIENCE);
+  const [manualInput, setManualInput] = useState(segment.manualEmails.join(', '));
   const [trackOpens, setTrackOpens] = useState(initialCampaign?.trackOpens ?? defaultSender?.trackOpensDefault ?? true);
   const [trackClicks, setTrackClicks] = useState(initialCampaign?.trackClicks ?? defaultSender?.trackClicksDefault ?? true);
   const [previewDevice, setPreviewDevice] = useState<'desktop' | 'mobile'>('desktop');
@@ -155,7 +163,7 @@ export function CampaignBuilderModal({
   });
 
   const contentValid = Boolean(name.trim() && subject.trim() && hasCampaignContent(bodyHtml));
-  const canSave = contentValid && validManual;
+  const canSave = contentValid && validManual && validBlocks(blocks);
   const localTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const scheduledTime = schedule.day && schedule.time ? new Date(`${schedule.day}T${schedule.time}:00`) : null;
   const scheduleValid = Boolean(scheduledTime && scheduledTime.getTime() > Date.now());
@@ -235,7 +243,7 @@ export function CampaignBuilderModal({
     if (!template) return;
     setSubject(template.subject);
     setPreviewText(template.previewText);
-    setBodyHtml(template.bodyHtml);
+    setBlocks(readBlocks(template.bodyHtml));
     setLayoutStyle(template.layoutStyle);
   }
 
@@ -248,7 +256,17 @@ export function CampaignBuilderModal({
   const ready = readinessQuery.isSuccess && !readinessQuery.isFetching;
   const reviewed = Boolean(audiencePreview?.reviewToken && audiencePreview.deliverableCount > 0 && !audienceQuery.isFetching);
   const canDispatch = canSave && ready && reviewed && (delivery === 'now' || scheduleValid);
-  const blocked = action.isPending;
+  const [listName, setListName] = useState('');
+  const saveList = useMutation({
+    mutationFn: () => apiFetch('/api/v1/campaigns/lists', { method: 'POST', body: JSON.stringify({ name: listName, audience }) }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['campaigns', 'lists'] });
+      toast('List saved');
+      onClose();
+    },
+    onError: (err: Error) => setActionError(err.message),
+  });
+  const blocked = action.isPending || saveList.isPending;
   const eligible = audiencePreview?.deliverableCount ?? 0;
 
   return (
@@ -261,30 +279,63 @@ export function CampaignBuilderModal({
       />
       <section className="modal fx-modal campaign-builder" role="dialog" aria-modal="true" aria-labelledby="campaign-builder-title">
         <div className="modal-h">
-          <h2 id="campaign-builder-title">{savedCampaign ? 'Edit campaign' : 'Create email campaign'}</h2>
+          <h2 id="campaign-builder-title">{listOnly ? 'Create campaign list' : savedCampaign ? 'Edit campaign' : 'Create email campaign'}</h2>
           <button type="button" className="ibtn" onClick={onClose} disabled={blocked} aria-label="Close campaign builder">
             <X size={16} />
           </button>
         </div>
-        <nav className="tabs campaign-steps" aria-label="Campaign creation steps">
-          {STEPS.map(item => (
-            <button
-              key={item}
-              type="button"
-              className={`tab ${step === item ? 'on' : ''}`}
-              aria-current={step === item ? 'step' : undefined}
-              disabled={blocked}
-              onClick={() => goToStep(item)}
-            >
-              {item}
-            </button>
-          ))}
-        </nav>
+        {!listOnly && (
+          <nav className="tabs campaign-steps" aria-label="Campaign creation steps">
+            {STEPS.map(item => (
+              <button
+                key={item}
+                type="button"
+                className={`tab ${step === item ? 'on' : ''}`}
+                aria-current={step === item ? 'step' : undefined}
+                disabled={blocked}
+                onClick={() => goToStep(item)}
+              >
+                {item}
+              </button>
+            ))}
+          </nav>
+        )}
 
         <div className={`modal-b campaign-builder-body ${step !== 'Audience' ? 'campaign-with-preview' : ''}`}>
           <div className="col" style={{ gap: 14 }}>
             {step === 'Audience' && (
               <>
+                {listOnly ? (
+                  <label className="field">
+                    <span className="label">List name</span>
+                    <input className="input" maxLength={80} value={listName} onChange={e => setListName(e.target.value)} />
+                  </label>
+                ) : (
+                  <label className="field">
+                    <span className="label">Campaign list</span>
+                    <select
+                      className="input"
+                      disabled={blocked}
+                      value={lists.find(list => hashKey([list.audience]) === hashKey([audience]))?.id ?? ''}
+                      onChange={e => {
+                        const list = lists.find(item => item.id === e.target.value);
+                        if (list) {
+                          setSegment(list.audience);
+                          setManualInput(list.audience.manualEmails.join(', '));
+                        }
+                      }}
+                    >
+                      <option value="" disabled>
+                        Custom audience
+                      </option>
+                      {lists.map(list => (
+                        <option key={list.id} value={list.id}>
+                          {list.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <label className="field">
                   <span className="label">Audience source</span>
                   <select
@@ -318,21 +369,37 @@ export function CampaignBuilderModal({
                         </select>
                       </label>
                       {can('customers:read') && (
-                        <label className="field">
-                          <span className="label">Customer group</span>
-                          <select
-                            className="input"
-                            value={audience.customerGroupIds[0] ?? ''}
-                            onChange={e => setSegment(previous => ({ ...previous, customerGroupIds: e.target.value ? [e.target.value] : [] }))}
-                          >
-                            <option value="">All groups</option>
-                            {groupsQuery.data?.groups.map(group => (
-                              <option key={group.id} value={group.id}>
-                                {group.name}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
+                        <div className="field">
+                          <span className="label">Match any group</span>
+                          <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                            <button
+                              type="button"
+                              className={'btn btn-sm ' + (!audience.customerGroupIds.length ? 'btn-primary' : 'btn-secondary')}
+                              onClick={() => setSegment({ ...segment, customerGroupIds: [] })}
+                            >
+                              All Group
+                            </button>
+                            {groupsQuery.data?.groups
+                              .filter(g => g.id !== ALL_GROUP.id)
+                              .map(group => (
+                                <label className="row" key={group.id}>
+                                  <input
+                                    type="checkbox"
+                                    checked={audience.customerGroupIds.includes(group.id)}
+                                    onChange={e =>
+                                      setSegment({
+                                        ...segment,
+                                        customerGroupIds: e.target.checked
+                                          ? [...segment.customerGroupIds, group.id]
+                                          : segment.customerGroupIds.filter(id => id !== group.id),
+                                      })
+                                    }
+                                  />
+                                  {group.name}
+                                </label>
+                              ))}
+                          </div>
+                        </div>
                       )}
                     </div>
                     <div className="row" style={{ flexWrap: 'wrap', gap: 12 }}>
@@ -480,20 +547,8 @@ export function CampaignBuilderModal({
                 <div className="field">
                   <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
                     <span className="label">Message body</span>
-                    <span className="sp" />
-                    {CAMPAIGN_MERGE_VARIABLES.map(variable => (
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        key={variable}
-                        aria-label={`Insert ${variable}`}
-                        onClick={() => setBodyHtml(previous => `${previous}<p>{{${variable}}}</p>`)}
-                      >
-                        {`{{${variable}}}`}
-                      </button>
-                    ))}
                   </div>
-                  <RichTextEditor value={bodyHtml} onChange={setBodyHtml} minHeight={230} showMergeFields={false} />
+                  <CampaignBlocks blocks={blocks} change={setBlocks} />
                 </div>
                 <div className="row" style={{ flexWrap: 'wrap', gap: 12 }}>
                   <label className="row">
@@ -673,38 +728,51 @@ export function CampaignBuilderModal({
         )}
         {!canSave && step === 'Review' && (
           <div className="campaign-action-feedback" role="status">
-            Add a campaign name, subject, message and valid addresses before dispatching.
+            Check the campaign name, subject, content blocks, links and recipient addresses.
           </div>
         )}
         {savedCampaign?.status === 'scheduled' && <div className="campaign-action-feedback">Saving edits returns this scheduled campaign to Draft.</div>}
-        <div className="modal-f" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" className="btn btn-secondary btn-sm" disabled={!canSave || blocked} onClick={() => action.mutate('save')}>
-            {blocked && action.variables === 'save' ? 'Saving…' : 'Save draft'}
-          </button>
-          <span className="sp" />
-          {step !== 'Audience' && (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => goToStep(step === 'Review' ? 'Message' : 'Audience')} disabled={blocked}>
-              Back
+        {listOnly ? (
+          <div className="modal-f">
+            <button className="btn btn-primary" disabled={blocked || !listName.trim() || !validManual} onClick={() => saveList.mutate()}>
+              Save list
             </button>
-          )}
-          {step !== 'Review' ? (
-            <button type="button" className="btn btn-primary btn-sm" disabled={blocked} onClick={() => goToStep(step === 'Audience' ? 'Message' : 'Review')}>
-              Continue to {step === 'Audience' ? 'message' : 'review'}
+          </div>
+        ) : (
+          <div className="modal-f" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-secondary btn-sm" disabled={!canSave || blocked} onClick={() => action.mutate('save')}>
+              {blocked && action.variables === 'save' ? 'Saving…' : 'Save draft'}
             </button>
-          ) : (
-            canSend && (
+            <span className="sp" />
+            {step !== 'Audience' && (
               <button
                 type="button"
-                className="btn btn-primary btn-sm"
-                disabled={blocked || !canDispatch}
-                onClick={() => action.mutate(delivery === 'now' ? 'send' : 'schedule')}
+                className="btn btn-secondary btn-sm"
+                onClick={() => goToStep(step === 'Review' ? 'Message' : 'Audience')}
+                disabled={blocked}
               >
-                {delivery === 'now' ? <Send size={13} /> : <CalendarClock size={13} />}
-                {blocked ? 'Working…' : `${delivery === 'now' ? 'Send to' : 'Schedule for'} ${eligible} ${eligible === 1 ? 'recipient' : 'recipients'}`}
+                Back
               </button>
-            )
-          )}
-        </div>
+            )}
+            {step !== 'Review' ? (
+              <button type="button" className="btn btn-primary btn-sm" disabled={blocked} onClick={() => goToStep(step === 'Audience' ? 'Message' : 'Review')}>
+                Continue to {step === 'Audience' ? 'message' : 'review'}
+              </button>
+            ) : (
+              canSend && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={blocked || !canDispatch}
+                  onClick={() => action.mutate(delivery === 'now' ? 'send' : 'schedule')}
+                >
+                  {delivery === 'now' ? <Send size={13} /> : <CalendarClock size={13} />}
+                  {blocked ? 'Working…' : `${delivery === 'now' ? 'Send to' : 'Schedule for'} ${eligible} ${eligible === 1 ? 'recipient' : 'recipients'}`}
+                </button>
+              )
+            )}
+          </div>
+        )}
       </section>
     </div>
   );

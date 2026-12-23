@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import { workflowSchema, type AutomationAction, type MailReceipt } from '@crm-studio/shared';
-import { MemoryAutomationStore } from './services/automation-service.js';
+import { AUTOMATION_PRESETS, workflowSchema, type AutomationAction, type MailReceipt } from '@crm-studio/shared';
+import { AutomationService, MemoryAutomationStore } from './services/automation-service.js';
 import { MemoryExecutionStore, WorkflowExecutions, localWindow } from './services/workflow-executions.js';
 
 const timing = { timezone: 'UTC', days: [0, 1, 2, 3, 4, 5, 6], opens: 0, closes: 24, stopOnReply: true, stopOnClose: true, holidays: [] as string[], limit: 2 };
@@ -197,4 +197,58 @@ it.each(['cancel', 'skip'] as const)('applies the pinned rejection outcome %s', 
   await f.engine().tick('w', later(15));
   expect(f.execute).not.toHaveBeenCalled();
   expect(await f.current()).toMatchObject({ state: mode === 'skip' ? 'completed' : 'cancelled', completed: [], reviews: [{ decision: 'reject' }] });
+});
+
+it('runs each IMAP acknowledgement once, escapes ticket fields and rejects invalid recipients', async () => {
+  const f = await fixture([email]);
+  const send = vi.fn(async () => ({ status: 'sent' }));
+  const service = new AutomationService(f.rules, { pmStore: {} as never, notificationService: { sendTransactionalEmail: send } as never });
+  const ticket = {
+    ...f.ticket,
+    ticketNumber: 'TKT-0001',
+    customerName: '<b>Client</b>',
+    subject: 'A & B',
+    replies: [{ id: 'reply', isInternal: false, authorType: 'client', emailMessageId: '<reply@test>' }],
+  };
+  const engine = new WorkflowExecutions(f.store, f.rules, {
+    auth: {} as never,
+    pm: {} as never,
+    crm: {} as never,
+    helpdesk: { getTicket: async () => ticket as never },
+    plan: async () => ({ recipients: [], preview: {} }),
+    immediate: (ws, rule, payload) => service.executeRule(ws, rule, payload, false),
+  });
+  for (const preset of AUTOMATION_PRESETS.filter(p => p.key.startsWith('acknowledge_'))) await service.createRule('w', preset);
+  await service.dispatch('w', 'ticket.created', { viaImap: false, email: f.contact.email });
+  expect(send).not.toHaveBeenCalled();
+  const receivedAt = new Date(Date.now() + 500);
+  for (const event of ['ticket.created', 'ticket.replied'] as const) {
+    f.mail.push({
+      event,
+      id: event,
+      workspaceId: 'w',
+      ticketId: ticket.id,
+      logId: null,
+      messageId: event === 'ticket.created' ? '<new@test>' : '<reply@test>',
+      sender: f.contact.email,
+      receivedAt,
+      body: '',
+      subject: 'Test',
+      files: [],
+    });
+  }
+  await Promise.all([engine.tick('w', receivedAt), engine.tick('w', receivedAt)]);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenCalledWith(
+    'w',
+    expect.objectContaining({
+      to: f.contact.email,
+      inReplyTo: '<new@test>',
+      html: expect.stringContaining('&lt;b&gt;Client&lt;/b&gt;'),
+      subject: '[TKT-0001] We received your request',
+    }),
+  );
+  expect(send).toHaveBeenCalledWith('w', expect.objectContaining({ to: f.contact.email, inReplyTo: '<reply@test>', autoReply: true }));
+  await service.dispatch('w', 'ticket.created', { viaImap: true, email: 'a@example.test\r\nBcc:b@example.test' });
+  expect(send).toHaveBeenCalledTimes(2);
 });

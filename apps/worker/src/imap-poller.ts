@@ -380,7 +380,7 @@ function isAutomatedOrSelfEmail(fromEmail: string, autoSubmitted: string | null 
   if (!lower || !lower.includes('@')) return true;
   if (ownAddresses.has(lower)) return true;
   if (lower.startsWith('mailer-daemon@') || lower.startsWith('postmaster@')) return true;
-  if (autoSubmitted && (autoSubmitted.startsWith('auto-replied') || autoSubmitted.startsWith('auto-generated'))) {
+  if (autoSubmitted && autoSubmitted.split(';')[0]?.trim().toLowerCase() !== 'no') {
     return true;
   }
   return false;

@@ -591,6 +591,7 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
     auth: authService,
     crm: crmStore,
     helpdesk: helpdeskStore,
+    immediate: (ws, rule, payload) => automationService.executeRule(ws, rule, payload, false),
     plan: (ws, run, action) => automationService.prepareAction(ws, { ...run.definition, id: run.ruleId, publisherId: run.publisherId }, action, run.payload),
   });
   webhookDispatcher.onEvent(async (workspaceId, eventType, data) => {
@@ -640,8 +641,17 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
   const reviews = new ProjectReviews(pmStore, crmStore, storageService);
   const portalService =
     deps.portalService ??
-    new PortalService(engagementStore, crmStore, pmStore, billingStore, paymentService, helpdeskStore, notificationService, fileStore, (ws, id) =>
-      insuranceDelivery.revokeContact(ws, id),
+    new PortalService(
+      engagementStore,
+      crmStore,
+      pmStore,
+      billingStore,
+      paymentService,
+      helpdeskStore,
+      notificationService,
+      fileStore,
+      (ws, id) => insuranceDelivery.revokeContact(ws, id),
+      onAutomationEvent,
     );
   const backupService =
     deps.backupService ??
@@ -859,7 +869,7 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
 
   // Specific webhook paths mounted BEFORE wildcard /:provider payment webhooks
   app.route('/api/v1/webhooks', createNotificationWebhookRoutes(notificationService));
-  app.route('/api/v1/webhooks', createHelpdeskWebhookRoutes(helpdeskStore, notificationService, webhookDispatcher, realtimeBus));
+  app.route('/api/v1/webhooks', createHelpdeskWebhookRoutes(helpdeskStore, notificationService, webhookDispatcher, realtimeBus, onAutomationEvent));
   app.route('/api/v1/webhooks', createPaymentWebhookRoutes(paymentService, deps.env, webhookDispatcher));
   // Never resolve a document, track a view or publish the requested URL to link crawlers.
   const readBranding = async () => {

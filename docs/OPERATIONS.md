@@ -4,6 +4,13 @@ This runbook covers production installation, upgrades, automated/manual backups,
 
 ---
 
+## Upgrading from v1.11.3 to v1.12.0
+
+1. Pause writes and workers. Verify the database dump, uploads and portable archive and keep your encryption keys. Apply migration `0067` with the API startup migrator or `pnpm db:migrate`. It preserves existing customer group links and adds additional memberships and campaign lists.
+2. Deploy the matching API, worker and web builds. Verify readiness and version `1.12.0` at `/api/v1/meta`. Check the group filter and campaign audience preview in a test workspace. Saved lists copy their filters into the campaign, so deleting a list leaves existing drafts intact.
+3. Review existing ticket automations before restarting workers. Immediate rules now receive IMAP events and public customer replies. To restrict creation acknowledgements to IMAP, set **Fetched via IMAP** to **Yes**. The two new presets are opt-in. Check for duplicate rules, use simulation, then test with a controlled mailbox. Verify sender and department reply-to settings. Backfills skip acknowledgements.
+4. For rollback, preserve new records for reconciliation and restore the verified backup and previous application versions together.
+
 ## Upgrading from v1.11.2 to v1.11.3
 
 1. Pause writes and workers. Verify the workspace backup, PostgreSQL dump and uploads, and retain encryption and signing keys. Apply migration `0066` with the API startup migrator or `pnpm db:migrate`. It adds optional journal fields and a unique index for manual vouchers within a workspace. Existing drafts retain their previous posting rules.

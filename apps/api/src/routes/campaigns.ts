@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   addUnsubscribeSchema,
   campaignAudienceSchema,
+  campaignListSchema,
   createCampaignSchema,
   createCampaignSenderSchema,
   createCampaignTemplateSchema,
@@ -196,6 +197,20 @@ export function createCampaignRoutes(authService: AuthService, campaignService: 
   });
 
   // Templates
+  router.get('/campaigns/lists', requirePermission('campaigns:read'), async c => c.json({ lists: await campaignService.lists(c.get('auth').workspace.id) }));
+  router.post('/campaigns/lists', requirePermission('campaigns:write'), async c => {
+    try {
+      const input = campaignListSchema.parse(await c.req.json());
+      return c.json({ list: await campaignService.addList(c.get('auth').workspace.id, input) }, 201);
+    } catch (err) {
+      return handleCampaignError(c, err);
+    }
+  });
+  router.delete('/campaigns/lists/:id', requirePermission('campaigns:delete'), async c => {
+    const id = c.req.param('id');
+    if (!UUID_RE.test(id) || !(await campaignService.deleteList(c.get('auth').workspace.id, id))) return c.json({ error: 'List not found' }, 404);
+    return c.json({ ok: true });
+  });
   router.get('/campaigns/templates', requirePermission('campaigns:read'), async c => {
     const { workspace } = c.get('auth');
     return c.json({ templates: await campaignService.listTemplates(workspace.id) });

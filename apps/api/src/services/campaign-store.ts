@@ -3,6 +3,7 @@ import {
   and,
   campaignRecipients,
   campaignSenderProfiles,
+  campaignLists,
   campaignTemplates,
   campaignUnsubscribes,
   desc,
@@ -17,6 +18,8 @@ import {
 import {
   DEFAULT_CAMPAIGN_AUDIENCE,
   DEFAULT_CAMPAIGN_TEMPLATES,
+  type CampaignListDto,
+  type CampaignListInput,
   type CampaignAudienceFilterDto,
   type CampaignLayoutStyle,
   type CampaignRecipientDto,
@@ -122,6 +125,9 @@ export interface CampaignStore {
   getWorkspaceSentVolumes(workspaceId: string): Promise<{ sentToday: number; sentLastHour: number }>;
 
   // Templates
+  lists(ws: string): Promise<CampaignListDto[]>;
+  addList(ws: string, input: CampaignListInput): Promise<CampaignListDto | null>;
+  deleteList(ws: string, id: string): Promise<boolean>;
   listTemplates(workspaceId: string): Promise<CampaignTemplateDto[]>;
   getTemplate(workspaceId: string, templateId: string): Promise<CampaignTemplateDto | null>;
   createTemplate(
@@ -239,6 +245,24 @@ interface MemUnsubRow extends CampaignUnsubscribeDto {
 }
 
 export class MemoryCampaignStore implements CampaignStore {
+  private savedLists = new Map<string, CampaignListDto[]>();
+  async lists(ws: string) {
+    return structuredClone(this.savedLists.get(ws) ?? []);
+  }
+  async addList(ws: string, input: CampaignListInput) {
+    const rows = this.savedLists.get(ws) ?? [];
+    if (rows.some(r => r.name === input.name)) return null;
+    const list = { id: randomUUID(), ...input };
+    this.savedLists.set(ws, [...rows, structuredClone(list)]);
+    return list;
+  }
+  async deleteList(ws: string, id: string) {
+    const rows = this.savedLists.get(ws) ?? [];
+    const remaining = rows.filter(r => r.id !== id);
+    this.savedLists.set(ws, remaining);
+    return rows.length !== remaining.length;
+  }
+
   // Internal, live records for the synchronous memory rotation transaction.
   rotationRows(ws: string) {
     return { sender: this.senders.filter(r => r.workspaceId === ws) };
@@ -747,6 +771,27 @@ export class MemoryCampaignStore implements CampaignStore {
 // ============================================================================
 
 export class DrizzleCampaignStore implements CampaignStore {
+  async lists(ws: string) {
+    const { id, name, audience } = campaignLists;
+    return this.db.select({ id, name, audience }).from(campaignLists).where(eq(campaignLists.workspaceId, ws)).orderBy(name);
+  }
+  async addList(workspaceId: string, input: CampaignListInput) {
+    const { id, name, audience } = campaignLists;
+    const [row] = await this.db
+      .insert(campaignLists)
+      .values({ ...input, workspaceId })
+      .onConflictDoNothing()
+      .returning({ id, name, audience });
+    return row ?? null;
+  }
+  async deleteList(ws: string, id: string) {
+    const rows = await this.db
+      .delete(campaignLists)
+      .where(and(eq(campaignLists.workspaceId, ws), eq(campaignLists.id, id)))
+      .returning({ id: campaignLists.id });
+    return rows.length === 1;
+  }
+
   constructor(private readonly db: DbClient) {}
 
   private toSenderDto(row: typeof campaignSenderProfiles.$inferSelect, volumes?: { sentToday: number; sentLastHour: number }): CampaignSenderProfileDto {

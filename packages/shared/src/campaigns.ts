@@ -1,3 +1,4 @@
+import { audienceNameSchema } from './crm.js';
 import { z } from 'zod';
 import type { EmailLayoutStyle } from './email-layout.js';
 import { EMAIL_PROVIDERS, type EmailProviderType } from './operations.js';
@@ -51,6 +52,10 @@ export const DEFAULT_CAMPAIGN_AUDIENCE: CampaignAudienceFilterDto = {
   leadStatuses: ['open'],
   manualEmails: [],
 };
+
+export const campaignListSchema = z.object({ name: audienceNameSchema, audience: campaignAudienceSchema });
+export type CampaignListInput = z.infer<typeof campaignListSchema>;
+export type CampaignListDto = CampaignListInput & { id: string };
 
 export const createCampaignSenderSchema = z.object({
   name: z.string().trim().min(1, 'Profile name is required').max(120),

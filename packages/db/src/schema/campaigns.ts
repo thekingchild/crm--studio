@@ -44,6 +44,19 @@ export const campaignSenderProfiles = pgTable(
   table => [index('campaign_senders_workspace_idx').on(table.workspaceId)],
 );
 
+export const campaignLists = pgTable(
+  'campaign_lists',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    audience: jsonb('audience').$type<CampaignAudienceFilterDto>().notNull(),
+  },
+  t => [uniqueIndex('campaign_list_name_idx').on(t.workspaceId, t.name)],
+);
+
 export const campaignTemplates = pgTable(
   'campaign_templates',
   {

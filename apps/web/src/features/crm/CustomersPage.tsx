@@ -1,7 +1,7 @@
 import { HelpCenter } from '../help/HelpCenter.js';
 import { Connections } from '../profile/Connections.js';
 import { RemindersPage } from '../reminders/RemindersPage.js';
-import { reminderScopes } from '@crm-studio/shared';
+import { reminderScopes, ALL_GROUP, type CustomerGroupDto } from '@crm-studio/shared';
 import { ModalSurface } from '../../components/ModalSurface.js';
 import { RecordTable, TableControls } from '../../components/RecordTable.js';
 import { useTableLayout, type TableSpec } from '../../components/tableLayout.js';
@@ -12,7 +12,7 @@ import { useRealtimeSync } from '../../lib/realtime.js';
 import { Activities, CustomerTimeline } from './Activities.js';
 import { Opportunities } from './Opportunities.js';
 import { SalesList, DuplicateHint, MergeReviewPanel } from './SalesLists.js';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useMutation } from '@tanstack/react-query';
 import {
   ArrowLeft,
   Building2,
@@ -69,7 +69,7 @@ import { ContactPortalAccess } from './ContactPortalAccess.js';
 import { useContracts, useProposals } from '../engagement/useEngagement.js';
 import { PaymentDetailModal, paymentStatusBadge } from '../payments/PaymentsPage.js';
 import { usePaymentMutations, usePayments } from '../payments/usePayments.js';
-import { useCrmMutations, useCustomer360, useCustomers, useCustomFields } from './useCrm.js';
+import { useCrmMutations, useCustomerGroups, useCustomer360, useCustomers, useCustomFields } from './useCrm.js';
 
 function CustomerFormModal({
   initial,
@@ -89,6 +89,17 @@ function CustomerFormModal({
   onSubmit: (body: Record<string, unknown>) => void;
 }) {
   const [type, setType] = useState<CustomerType>(initial?.type ?? 'company');
+  const groups = useCustomerGroups();
+  const [groupIds, setGroupIds] = useState<string[]>(initial?.groupIds?.filter(id => id !== ALL_GROUP.id) ?? (initial?.groupId ? [initial.groupId] : []));
+  const [newGroup, setNewGroup] = useState('');
+  const addGroup = useMutation({
+    mutationFn: () => apiFetch<{ group: CustomerGroupDto }>('/api/v1/customer-groups', { method: 'POST', body: JSON.stringify({ name: newGroup }) }),
+    onSuccess: ({ group }) => {
+      setGroupIds(prev => [...prev, group.id]);
+      setNewGroup('');
+      void groups.refetch();
+    },
+  });
   const [companyName, setCompanyName] = useState(initial?.companyName ?? '');
   const [code, setCode] = useState(initial?.code ?? '');
   const [email, setEmail] = useState(initial?.email ?? '');
@@ -118,6 +129,7 @@ function CustomerFormModal({
     const body: Record<string, unknown> = {
       type,
       companyName: companyName.trim(),
+      groupIds,
       ...(code.trim() ? { code: code.trim() } : {}),
       email: email.trim(),
       phone: phone.trim(),
@@ -152,6 +164,46 @@ function CustomerFormModal({
         </div>
         <div className="modal-b col" style={{ gap: 12, maxHeight: '72vh', overflowY: 'auto' }}>
           {rule && <div className="muted">Only editable fields are shown.</div>}
+          <div className="field">
+            <span className="label">Customer groups</span>
+            <div className="row" style={{ flexWrap: 'wrap', gap: 12 }}>
+              <span className="badge">All Group · automatic</span>
+              {groups.data?.groups
+                .filter(g => g.id !== ALL_GROUP.id)
+                .map(g => (
+                  <label key={g.id} className="row">
+                    <input
+                      type="checkbox"
+                      checked={groupIds.includes(g.id)}
+                      onChange={e => setGroupIds(e.target.checked ? [...groupIds, g.id] : groupIds.filter(id => id !== g.id))}
+                    />
+                    {g.name}
+                  </label>
+                ))}
+            </div>
+            {!rule && (
+              <div className="row">
+                <input
+                  className="input"
+                  placeholder="New group name"
+                  aria-label="New group name"
+                  maxLength={80}
+                  value={newGroup}
+                  onChange={e => setNewGroup(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (newGroup.trim() && !addGroup.isPending) addGroup.mutate();
+                    }
+                  }}
+                />
+                <button className="btn btn-secondary" type="button" disabled={!newGroup.trim() || addGroup.isPending} onClick={() => addGroup.mutate()}>
+                  Add group
+                </button>
+              </div>
+            )}
+            {addGroup.error && <span role="alert">{addGroup.error.message}</span>}
+          </div>
           {!rule && !initial && <DuplicateHint identity={{ companyName, email, phone, taxId }} />}
           <div className="grid2" style={{ gap: 10 }}>
             <div className="field">
@@ -336,7 +388,7 @@ function CustomerFormModal({
           <button type="button" className="btn btn-secondary" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={busy || !companyName.trim()}>
+          <button type="submit" className="btn btn-primary" disabled={busy || addGroup.isPending || !companyName.trim()}>
             {busy ? 'Saving…' : initial ? 'Save Changes' : 'Create Customer'}
           </button>
         </div>
@@ -352,6 +404,7 @@ export function customerTable(rule?: RoleAccess): TableSpec {
     label: 'customers',
     primary: { id: 'companyName', label: 'Customer', width: 195, sortable: true },
     columns: [
+      { id: 'groups', label: 'Groups', width: 155, sortable: true },
       { id: 'code', label: 'Code', width: 110, sortable: true },
       ...(email || whatsapp ? [{ id: 'contact', label: email && whatsapp ? 'Email & WhatsApp' : email ? 'Email' : 'WhatsApp', width: 205 }] : []),
       { id: 'currency', label: 'Currency', width: 104, sortable: true },
@@ -379,6 +432,8 @@ export function CustomersPage(props: Parameters<typeof CustomerList>[0]) {
 function CustomerList({ defaultCurrency, onSelectCustomer, rule }: { rule?: RoleAccess; defaultCurrency: string; onSelectCustomer: (id: string) => void }) {
   const { can } = useAuth();
   const [q, setQ] = useState('');
+  const groups = useCustomerGroups().data?.groups ?? [];
+  const [groupFilter, setGroupFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<'' | 'active' | 'inactive'>('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -389,6 +444,7 @@ function CustomerList({ defaultCurrency, onSelectCustomer, rule }: { rule?: Role
   const customersQuery = useCustomers({
     enabled: !savedViews,
     search: q.trim() || undefined,
+    groupId: groupFilter || undefined,
     status: statusFilter || undefined,
     sortBy,
     sortDir,
@@ -490,6 +546,25 @@ function CustomerList({ defaultCurrency, onSelectCustomer, rule }: { rule?: Role
               </button>
             ))}
             <span className="sp" />
+            <select
+              className="input"
+              style={{ maxWidth: 180 }}
+              aria-label="Filter by customer group"
+              value={groupFilter}
+              onChange={e => {
+                setGroupFilter(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">All Group</option>
+              {groups
+                .filter(g => g.id !== ALL_GROUP.id)
+                .map(g => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+            </select>
             <TableControls table={table} />
           </div>
 
@@ -504,8 +579,12 @@ function CustomerList({ defaultCurrency, onSelectCustomer, rule }: { rule?: Role
             <section className="panel">
               <EmptyState
                 icon={<Building2 size={20} />}
-                title={q.trim() || statusFilter ? 'No matching customers' : 'No customers yet'}
-                text={q.trim() || statusFilter ? 'Try a different search or status.' : 'Add a client company or convert a lead from the Sales Pipeline.'}
+                title={q.trim() || statusFilter || groupFilter ? 'No matching customers' : 'No customers yet'}
+                text={
+                  q.trim() || statusFilter || groupFilter
+                    ? 'Try a different search, group or status.'
+                    : 'Add a client company or convert a lead from the Sales Pipeline.'
+                }
                 action={
                   can('customers:write') && (
                     <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowNew(true)}>
@@ -522,6 +601,14 @@ function CustomerList({ defaultCurrency, onSelectCustomer, rule }: { rule?: Role
                 rows={customers}
                 onOpen={c => onSelectCustomer(c.id)}
                 cells={{
+                  groups: c =>
+                    groups
+                      .filter(g => c.groupIds?.includes(g.id))
+                      .map(g => (
+                        <span key={g.id} className="badge">
+                          {g.name}
+                        </span>
+                      )),
                   companyName: c => (
                     <div className="col">
                       <strong style={{ fontWeight: 500 }}>{c.companyName}</strong>

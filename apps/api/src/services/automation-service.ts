@@ -1,5 +1,6 @@
 import type { WorkflowExecutions } from './workflow-executions.js';
-import { escapeHtmlText } from '../lib/sanitize.js';
+import { z } from 'zod';
+import { sanitizeHtml, escapeHtmlText } from '../lib/sanitize.js';
 import { randomUUID } from 'node:crypto';
 import { and, automationRules, automationRuns, sql, desc, eq, type AutomationRuleRecord, type AutomationRunRecord, type DbClient } from '@crm-studio/db';
 import {
@@ -415,10 +416,12 @@ export function normalizePayloadTokens(payload: Record<string, unknown>): Record
   return out;
 }
 
-function interpolateTemplate(template: string, payload: Record<string, unknown>): string {
+function interpolateTemplate(template: string, payload: Record<string, unknown>, html = false): string {
   return template.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_m, key: string) => {
-    const val = key.split('.').reduce<unknown>((cur, seg) => (cur && typeof cur === 'object' ? (cur as Record<string, unknown>)[seg] : undefined), payload);
-    return val === undefined || val === null ? '' : String(val);
+    const val = key
+      .split('.')
+      .reduce<unknown>((cur, seg) => (cur && typeof cur === 'object' && Object.hasOwn(cur, seg) ? (cur as Record<string, unknown>)[seg] : undefined), payload);
+    return val === undefined || val === null ? '' : html ? escapeHtmlText(String(val)) : String(val);
   });
 }
 
@@ -506,7 +509,7 @@ export class AutomationService {
     return { run, conditionEvaluation };
   }
 
-  private async executeRule(workspaceId: string, rule: AutomationRuleDto, payload: Record<string, unknown>, forceRun: boolean): Promise<AutomationRunDto> {
+  async executeRule(workspaceId: string, rule: AutomationRuleDto, payload: Record<string, unknown>, forceRun: boolean): Promise<AutomationRunDto> {
     const summary: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(payload).slice(0, 12)) {
       if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') summary[k] = v;
@@ -528,6 +531,7 @@ export class AutomationService {
     try {
       for (const action of rule.actions) {
         const plan = await this.prepareAction(workspaceId, rule, action, payload);
+        if (action.type === 'send_email' && plan.skip) throw new Error(plan.skip);
         await plan.execute?.();
         executed += 1;
       }
@@ -619,35 +623,71 @@ export class AutomationService {
       }
       case 'send_email': {
         const deliveryId = rule.timing ? randomUUID() : undefined;
-        const to = render(cfg.to || payload.email || payload.contactEmail || '').trim();
-        const subject = render(cfg.subject || `Notification: ${rule.name}`);
-        const body = render(cfg.body || `Automated update for ${rule.trigger}.`);
-        const skip = !to.includes('@') ? 'Missing recipient email' : !notificationService ? 'Email unavailable' : undefined;
+        const to = cfg.to ? render(cfg.to).trim() : String(payload.email || payload.contactEmail || '').trim();
+        const subject = render(cfg.subject || `Notification: ${rule.name}`)
+          .replace(/[\r\n]+/g, ' ')
+          .slice(0, 300);
+        const rich = typeof cfg.bodyHtml === 'string';
+        const plain = render(cfg.body || `Automated update for ${rule.trigger}.`);
+        const html = rich ? sanitizeHtml(interpolateTemplate(String(cfg.bodyHtml), payload, true)) : `<p>${escapeHtmlText(plain).replace(/\n/g, '<br />')}</p>`;
+        const body = rich
+          ? html
+              .replace(/<[^>]*>/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .replaceAll('&lt;', '<')
+              .replaceAll('&gt;', '>')
+              .replaceAll('&quot;', '"')
+              .replaceAll('&#39;', "'")
+              .replaceAll('&amp;', '&')
+          : plain;
+        const ticket = rule.trigger.startsWith('ticket.') && typeof payload.ticketId === 'string';
+        const response = ticket && payload.authorType === 'client' && payload.isInternal === false;
+        const skip = !z.string().email().max(254).safeParse(to).success
+          ? 'Missing or invalid recipient email'
+          : !body.trim()
+            ? 'Empty email body'
+            : !notificationService
+              ? 'Email unavailable'
+              : undefined;
         return {
           recipients: to ? [to] : [],
-          preview: { subject, body },
+          preview: { subject, body, ...(rich ? { html } : {}) },
           skip,
           execute: skip
             ? undefined
-            : () =>
-                notificationService!.sendTransactionalEmail(workspaceId, {
+            : async () => {
+                let replyToOverride: string | undefined;
+                if (response && helpdeskStore) {
+                  const dept = (await helpdeskStore.listDepartments(workspaceId)).find(d => d.name === payload.department);
+                  replyToOverride = dept?.replyToEmail || dept?.email || (await helpdeskStore.getEmailPipingConfig(workspaceId))?.inboundAddress || undefined;
+                }
+                return notificationService!.sendTransactionalEmail(workspaceId, {
                   eventType: 'custom',
                   enforcePolicy: true,
                   to,
                   deliveryId,
                   subject: deliveryId ? subject + ' [crm:' + deliveryId + ']' : subject,
-                  ...(rule.timing
+                  ...(rule.timing ? { inline: true } : {}),
+                  ...(rule.timing || ticket
                     ? {
-                        inline: true,
-                        contactId: String(payload.contactId),
-                        customerId: String(payload.customerId),
-                        documentType: payload.ticketId ? 'ticket' : null,
-                        documentId: typeof payload.ticketId === 'string' ? payload.ticketId : null,
+                        contactId: typeof payload.contactId === 'string' ? payload.contactId : null,
+                        customerId: typeof payload.customerId === 'string' ? payload.customerId : null,
+                        documentType: ticket ? 'ticket' : null,
+                        documentId: ticket ? String(payload.ticketId) : null,
                       }
                     : {}),
-                  html: `<p style="margin:0 0 12px;">${(rule.timing ? escapeHtmlText(body) : body).replace(/\n/g, '<br />')}</p>`,
+                  ...(response
+                    ? {
+                        autoReply: true,
+                        replyToOverride,
+                        inReplyTo: typeof payload.emailMessageId === 'string' && !/[\r\n]/.test(payload.emailMessageId) ? payload.emailMessageId : undefined,
+                      }
+                    : {}),
+                  html,
                   text: body,
-                }),
+                });
+              },
         };
       }
       case 'send_whatsapp': {

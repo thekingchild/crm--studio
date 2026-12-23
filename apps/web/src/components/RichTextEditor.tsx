@@ -10,10 +10,11 @@ interface RichTextEditorProps {
   placeholder?: string;
   minHeight?: number;
   showMergeFields?: boolean;
+  tokens?: readonly string[];
   mergeCategories?: Array<'Customer' | 'Workspace' | 'Document' | 'Contract'>;
 }
 
-export function RichTextEditor({ value, onChange, minHeight = 160, showMergeFields = true, mergeCategories }: RichTextEditorProps) {
+export function RichTextEditor({ value, onChange, minHeight = 160, showMergeFields = true, tokens, mergeCategories }: RichTextEditorProps) {
   const editor = useEditor({
     extensions: [StarterKit],
     content: value || '<p></p>',
@@ -30,7 +31,11 @@ export function RichTextEditor({ value, onChange, minHeight = 160, showMergeFiel
     }
   }, [value, editor]);
 
-  const fields = mergeCategories ? MERGE_FIELD_DEFINITIONS.filter(f => mergeCategories.includes(f.category)) : MERGE_FIELD_DEFINITIONS;
+  const fields = tokens
+    ? tokens.map(label => ({ label, token: '{{' + label + '}}' }))
+    : mergeCategories
+      ? MERGE_FIELD_DEFINITIONS.filter(f => mergeCategories.includes(f.category))
+      : MERGE_FIELD_DEFINITIONS;
 
   if (!editor) {
     return <textarea className="input" style={{ minHeight, width: '100%', fontFamily: 'inherit' }} value={value} onChange={e => onChange(e.target.value)} />;
@@ -122,6 +127,7 @@ export function RichTextEditor({ value, onChange, minHeight = 160, showMergeFiel
         {showMergeFields && (
           <select
             className="input"
+            aria-label="Insert placeholder"
             style={{ marginLeft: 'auto', height: 26, fontSize: 11.5, padding: '0 8px', width: 185 }}
             value=""
             onChange={e => {

@@ -1053,6 +1053,7 @@ export type WorkerSmtpSender = (opts: {
   html: string;
   text: string;
   replyTo?: string;
+  headers?: Record<string, string>;
   inReplyTo?: string;
   references?: string;
   attachments?: Array<{ filename: string; content: Buffer; contentType: string }>;
@@ -1072,6 +1073,7 @@ const defaultSmtpSender: WorkerSmtpSender = async opts => {
   const info = await transporter.sendMail({
     from: opts.from,
     replyTo: opts.replyTo,
+    headers: opts.headers,
     inReplyTo: opts.inReplyTo,
     references: opts.references,
     to: opts.to,
@@ -1146,6 +1148,7 @@ export async function processEmailNotificationJob(
     text?: string;
     fromNameOverride?: string | null;
     replyToOverride?: string | null;
+    autoReply?: boolean;
     inReplyTo?: string | null;
     attachmentFilename?: string | null;
     attachmentBase64?: string | null;
@@ -1223,6 +1226,11 @@ export async function processEmailNotificationJob(
     const fromHeader = `${effectiveFromName} <${cleanStrip(cfg.fromEmail)}>`;
     const replyToHeader = payload.replyToOverride || cfg.replyTo ? cleanStrip(payload.replyToOverride || cfg.replyTo || '') : undefined;
 
+    const autoHeaders = payload.autoReply ? { 'Auto-Submitted': 'auto-replied', 'X-Auto-Response-Suppress': 'All' } : undefined;
+    const headers = {
+      ...autoHeaders,
+      ...(payload.inReplyTo ? { 'In-Reply-To': cleanStrip(payload.inReplyTo), References: cleanStrip(payload.inReplyTo) } : {}),
+    };
     if (cfg.provider === 'resend') {
       const apiKey = decryptSecretWorker(cfg.apiKeyEnc, encryptionKey);
       const res = await fetchImpl('https://api.resend.com/emails', {
@@ -1234,7 +1242,7 @@ export async function processEmailNotificationJob(
           ...(ccList.length ? { cc: ccList } : {}),
           ...(bccList.length ? { bcc: bccList } : {}),
           ...(replyToHeader ? { reply_to: replyToHeader } : {}),
-          ...(payload.inReplyTo ? { headers: { 'In-Reply-To': cleanStrip(payload.inReplyTo), References: cleanStrip(payload.inReplyTo) } } : {}),
+          ...(Object.keys(headers).length ? { headers } : {}),
           subject,
           html,
           text,
@@ -1259,7 +1267,7 @@ export async function processEmailNotificationJob(
           ...(ccList.length ? { Cc: ccList.join(', ') } : {}),
           ...(bccList.length ? { Bcc: bccList.join(', ') } : {}),
           ...(replyToHeader ? { ReplyTo: replyToHeader } : {}),
-          ...(payload.inReplyTo ? { Headers: ['In-Reply-To', 'References'].map(Name => ({ Name, Value: cleanStrip(payload.inReplyTo!) })) } : {}),
+          ...(Object.keys(headers).length ? { Headers: Object.entries(headers).map(([Name, Value]) => ({ Name, Value })) } : {}),
           Subject: subject,
           HtmlBody: html,
           TextBody: text,
@@ -1281,6 +1289,7 @@ export async function processEmailNotificationJob(
         port: cfg.smtpPort || 587,
         secure: Boolean(cfg.smtpSecure),
         requireTls: isAuthEmail,
+        headers: autoHeaders,
         replyTo: replyToHeader || undefined,
         user: cfg.smtpUser || '',
         pass: smtpPass,
@@ -1318,6 +1327,7 @@ export async function processEmailNotificationJob(
       });
       const mimeTransporter = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' });
       const compiled = await mimeTransporter.sendMail({
+        headers: autoHeaders,
         from: fromHeader,
         ...(payload.inReplyTo ? { inReplyTo: cleanStrip(payload.inReplyTo), references: cleanStrip(payload.inReplyTo) } : {}),
         to: recipient,
