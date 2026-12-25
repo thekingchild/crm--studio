@@ -175,6 +175,9 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, Permission[]> = {
   owner: [...PERMISSIONS],
   admin: PERMISSIONS.filter(p => p !== 'workspace:manage'),
   member: [
+    'media:read',
+    'media:write',
+    'media:publish',
     'reminders:personal',
     'projects:read',
     'projects:write',

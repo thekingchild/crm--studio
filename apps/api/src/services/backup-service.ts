@@ -87,6 +87,8 @@ import {
   expenseCategories,
   expenses,
   files,
+  mediaFiles,
+  mediaLimits,
   inArray,
   sql,
   invoices,
@@ -276,6 +278,8 @@ const BACKUP_TABLES: TableDescriptor[] = [
   { name: 'document_activity', table: documentActivity, scope: 'workspace_id' },
   { name: 'reminders', table: reminders, scope: 'workspace_id' },
   { name: 'report_schedules', table: reportSchedules, scope: 'workspace_id' },
+  { name: 'media_limits', table: mediaLimits, scope: 'workspace_id' },
+  { name: 'media_files', table: mediaFiles, scope: 'workspace_id' },
   { name: 'files', table: files, scope: 'workspace_id' },
   { name: 'leads', table: leads, scope: 'workspace_id' },
   { name: 'sales_activities', table: salesActivities, scope: 'workspace_id' },
@@ -534,6 +538,7 @@ function computeArchiveChecksum(archive: BackupArchivePayload): string {
 }
 
 const ARCHIVE_FILE_COLUMNS = [
+  { table: 'media_files', key: 'storageKey', mime: 'mimeType' },
   { table: 'files', key: 'storageKey', mime: 'mimeType' },
   { table: 'project_review_versions', key: 'storageKey', mime: 'mimeType' },
   { table: 'payments', key: 'proofFileKey', mime: 'proofFileMime' },
@@ -552,7 +557,7 @@ function listArchiveObjects(tables: BackupArchivePayload['tables'], workspaceId:
       const original = row[descriptor.key];
       if (typeof original !== 'string' || !original) continue;
       if (
-        descriptor.table === 'files' &&
+        (descriptor.table === 'files' || descriptor.table === 'media_files') &&
         original.startsWith(missingPrefix) &&
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(original.slice(missingPrefix.length))
       )
@@ -1065,6 +1070,7 @@ export class BackupService {
               const encCols = ENCRYPTED_COLUMNS[descTable.name] ?? [];
               const processed = rows.map(rawRow => {
                 const row = serializeRow(rawRow);
+                if (descTable.name === 'media_files') row.publicToken = null;
                 if (descTable.name === 'report_schedules') Object.assign(row, { fileEnc: null, expiresAt: null, runId: null });
                 if (descTable.name === 'workspaces') {
                   row.settingsJson = transformArchiveWorkspaceSettings(
@@ -1480,6 +1486,19 @@ export class BackupService {
       }
     }
 
+    const mediaPrefix = `workspaces/${sourceId}/media/`;
+    for (const row of archive.tables.media_files ?? []) {
+      const key = row.storageKey;
+      if (
+        typeof key !== 'string' ||
+        ![mediaPrefix, missingFilePrefix(sourceId)].some(prefix => key.startsWith(prefix) && /^[a-f0-9-]{36}$/.test(key.slice(prefix.length))) ||
+        !Number.isSafeInteger(row.sizeBytes) ||
+        Number(row.sizeBytes) <= 0 ||
+        Number(row.sizeBytes) > MAX_SINGLE_FILE_BYTES
+      )
+        throw new Error('Invalid media reference in backup.');
+    }
+
     const priceIds = new Set((archive.tables.subscription_prices ?? []).map(price => price.id));
     for (const schedule of archive.tables.recurring_invoices ?? []) {
       if (schedule.subscriptionPriceId != null && (!priceIds.has(schedule.subscriptionPriceId) || !schedule.firstBillDate || !schedule.subscriptionStartDate)) {
@@ -1618,6 +1637,10 @@ export class BackupService {
         if (bytes.byteLength !== entry.sizeBytes || bytes.byteLength > MAX_SINGLE_FILE_BYTES) throw new Error('Invalid archive file size');
         const proofPrefix = `workspaces/${sourceId}/payment-proofs/`;
         let key = `workspaces/${sourceId}/restored/${randomUUID()}`;
+        if (entry.storageKey.startsWith(mediaPrefix)) {
+          if (reference.rows.some(({ row }) => row.sizeBytes !== bytes.length)) throw new Error('Incorrect media size in backup.');
+          key = mediaPrefix + randomUUID();
+        }
         if (entry.storageKey.startsWith(`workspaces/${sourceId}/reviews/`)) key = `workspaces/${sourceId}/reviews/${randomUUID()}`;
         if (entry.storageKey.startsWith(proofPrefix)) {
           const invoiceId = entry.storageKey.slice(proofPrefix.length).split('/')[0];
@@ -1663,7 +1686,7 @@ export class BackupService {
             references.get(key)!.rows.some(reference => reference.row === row && reference.field === descriptor.key)
           )
             continue;
-          row[descriptor.key] = descriptor.table === 'files' ? `${missingFilePrefix(sourceId)}${randomUUID()}` : null;
+          row[descriptor.key] = descriptor.table === 'files' || descriptor.table === 'media_files' ? `${missingFilePrefix(sourceId)}${randomUUID()}` : null;
           unavailable++;
         }
       }
@@ -1723,6 +1746,8 @@ export class BackupService {
                       row.settingsJson = merged;
                       for (const id of erasedIds(readPrivacy(merged))) replay.add(id);
                     }
+                    // Never revive a public URL that may have been revoked since this snapshot.
+                    if (descTable.name === 'media_files') row.publicToken = null;
                     if (descTable.name === 'recurring_invoices') {
                       row.lastGeneratedInvoiceId = null;
                       // A restored snapshot must never re-enable a withdrawn authorization.

@@ -1,3 +1,6 @@
+import { mediaRoutes } from './routes/media.js';
+import { MediaLibrary } from './services/media.js';
+import { DrizzleMediaStore, MemoryMediaStore } from './services/media-store.js';
 import { activityRoutes, MemoryActivityStore, DrizzleActivityStore } from './services/document-activity.js';
 import { documentPostingGuard } from './services/document-posting.js';
 import { DrizzleGrantStore, MemoryGrantStore, resolveGrant } from './services/mcp-grants.js';
@@ -304,6 +307,7 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
     }
     if (
       p === '/api/v1/brokerage/delivery' ||
+      p === '/api/v1/media' ||
       p === '/api/v1/files' ||
       p.startsWith('/api/v1/files/') ||
       p === '/api/v1/billing/branding/logo' ||
@@ -384,6 +388,7 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
         perfexMigration: true,
         openApiDocs: '/api/docs',
         reminders: true,
+        mediaLibrary: true,
         mcpOAuth: true,
         personalApiKeys: true,
         subscriptionReport: true,
@@ -835,10 +840,13 @@ function buildApp(deps: AppDependencies, sample: boolean): Hono {
       return ws ? [ws.id] : [];
     }),
   );
+  const media = new MediaLibrary(deps.db ? new DrizzleMediaStore(deps.db) : new MemoryMediaStore(), storageService, pmStore, deps.env);
+  app.route('/api/v1', mediaRoutes(authService, media, platformStore));
   // Native Streamable HTTP MCP Server (/mcp)
   app.route(
     '/mcp',
     createMcpRoutes({
+      media,
       reminders,
       securityAudit,
       env: deps.env,

@@ -73,7 +73,7 @@ export async function scopedSales(store: CrmStore, ws: string, entries: SalesEnt
 
 // Mixed-resource routes cannot safely return their workspace-wide projections to a pilot role.
 function supported(path: string, method: string) {
-  if (/^\/api\/v1\/(reminders|auth\/connections)(\/|$)/.test(path)) return true;
+  if (/^\/api\/v1\/(media|reminders|auth\/connections)(\/|$)/.test(path)) return true;
   if (path === '/mcp' || path === '/mcp/') return true;
   const route = path.slice('/api/v1/'.length);
   if (/^auth\/(me|profile|login|logout|status|change-password|sessions|2fa)(\/|$)/.test(route)) return true;

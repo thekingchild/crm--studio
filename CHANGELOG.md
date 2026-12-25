@@ -3,6 +3,15 @@
 All notable changes to **CRM Studio** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.0] — 2026-12-25
+
+### Media library
+
+- Upload images and documents privately, share with a team, or publish a revocable URL. Browse previews in grid and list views with search, filters, file sizes and sorting.
+- Track personal and workspace usage. Owners can set a workspace storage cap or pause uploads.
+- Access media through REST and five scoped MCP tools. Portable backups include media and quota settings. Restores make public files private.
+- Apply migration `0068` and review publishing permissions for system roles. See the [upgrade steps](docs/OPERATIONS.md#upgrading-from-v1120-to-v1130) and [media guide](docs/MEDIA.md).
+
 ## [1.12.0] — 2026-12-23
 
 ### Customers and campaigns

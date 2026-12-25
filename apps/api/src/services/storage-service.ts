@@ -15,10 +15,15 @@ export interface StoredObjectMeta {
   publicUrl: string | null;
 }
 
+interface ObjectRange {
+  offset: number;
+  length: number;
+}
+
 export interface StorageService {
   readonly driver: 'local' | 's3';
   putObject(key: string, bytes: Uint8Array, contentType?: string): Promise<StoredObjectMeta>;
-  getObject(key: string): Promise<Uint8Array | null>;
+  getObject(key: string, range?: ObjectRange): Promise<Uint8Array | null>;
   deleteObject(key: string): Promise<boolean>;
   getPresignedDownloadUrl?(key: string, expiresInSec?: number): Promise<string | null>;
   getPresignedUploadUrl?(key: string, contentType?: string, expiresInSec?: number): Promise<string | null>;
@@ -68,9 +73,19 @@ export class LocalStorageService implements StorageService {
     };
   }
 
-  async getObject(key: string): Promise<Uint8Array | null> {
+  async getObject(key: string, range?: ObjectRange): Promise<Uint8Array | null> {
     try {
       const target = this.resolveSafePath(key);
+      if (range) {
+        const handle = await fs.open(target, 'r');
+        try {
+          const buf = Buffer.alloc(range.length);
+          const { bytesRead } = await handle.read(buf, 0, range.length, range.offset);
+          return buf.subarray(0, bytesRead);
+        } finally {
+          await handle.close();
+        }
+      }
       const buf = await fs.readFile(target);
       return new Uint8Array(buf);
     } catch {
@@ -195,11 +210,12 @@ export class S3StorageService implements StorageService {
     };
   }
 
-  async getObject(key: string): Promise<Uint8Array | null> {
+  async getObject(key: string, range?: ObjectRange): Promise<Uint8Array | null> {
     const cleanKey = sanitizeStorageKey(key);
     try {
       const res = await this.client.send(
         new GetObjectCommand({
+          ...(range ? { Range: 'bytes=' + range.offset + '-' + (range.offset + range.length - 1) } : {}),
           Bucket: this.cfg.bucket,
           Key: cleanKey,
         }),

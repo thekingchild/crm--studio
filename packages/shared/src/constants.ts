@@ -1,5 +1,5 @@
 export const APP_NAME = 'CRM Studio';
-export const APP_VERSION = '1.12.0';
+export const APP_VERSION = '1.13.0';
 export const APP_DESCRIPTION = 'A calm, structured CRM, Project Management, and Invoicing workspace.';
 
 export const DOCUMENT_TYPES = ['invoice', 'estimate', 'proposal', 'credit_note', 'contract', 'payment_receipt', 'ticket', 'journal'] as const;
@@ -24,6 +24,9 @@ export const PERMISSIONS = [
   'projects:read',
   'projects:write',
   'projects:delete',
+  'media:read',
+  'media:write',
+  'media:publish',
   'reminders:personal',
   'reminders:team',
   'reminders:assign',
@@ -175,6 +178,20 @@ export const PERMISSION_CATALOG: PermissionCatalogEntry[] = [
     group: 'Workspace & Administration',
     label: 'Manage Backups & Restore',
     description: 'Create full backups, configure retention schedules, and restore archives',
+    risk: 'elevated',
+  },
+  { key: 'media:read', group: 'Media library', label: 'Browse media', description: 'Read your uploads, team files and public media' },
+  {
+    key: 'media:write',
+    group: 'Media library',
+    label: 'Manage own media',
+    description: 'Upload, share with your teams and delete your files. Requires Browse media.',
+  },
+  {
+    key: 'media:publish',
+    group: 'Media library',
+    label: 'Publish media',
+    description: 'Share your uploads with anyone via a public URL. Requires both other media permissions.',
     risk: 'elevated',
   },
   { key: 'reminders:personal', group: 'Reminders', label: 'Personal reminders', description: 'Create and manage your own private reminders' },

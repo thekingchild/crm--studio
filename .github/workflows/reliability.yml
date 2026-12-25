@@ -39,6 +39,9 @@ jobs:
       - name: Verify reminders, personal access and subscription reports
         if: matrix.check == 'browser'
         run: node apps/api/qa/reminders.mjs
+      - name: Verify media library on desktop and mobile
+        if: matrix.check == 'browser'
+        run: node apps/api/qa/media.mjs
       - uses: actions/upload-artifact@v4
         if: failure() && matrix.check == 'browser'
         with:

@@ -4,6 +4,13 @@ This runbook covers production installation, upgrades, automated/manual backups,
 
 ---
 
+## Upgrading from v1.12.0 to v1.13.0
+
+1. Verify the database and uploads backup. Apply migration `0068` with the startup migrator or `pnpm db:migrate`. It creates the media tables and grants media read, write and publish permissions to owner, admin and member system roles. Review those grants before opening access.
+2. Deploy matching web, worker and API builds. Verify version `1.13.0` at `/api/v1/meta`, configure the public HTTPS origin and keep storage private. Set the workspace cap under **Media library → Storage limit**.
+3. Test a private image, a team document and a public URL. Revoke the URL and verify it returns 404. Follow the [media backup guidance](MEDIA.md#administration) for recovery and storage sizing. Portable restore removes public links.
+4. For rollback, retain newly uploaded objects and restore the verified database, uploads and matching previous builds together.
+
 ## Upgrading from v1.11.3 to v1.12.0
 
 1. Pause writes and workers. Verify the database dump, uploads and portable archive and keep your encryption keys. Apply migration `0067` with the API startup migrator or `pnpm db:migrate`. It preserves existing customer group links and adds additional memberships and campaign lists.

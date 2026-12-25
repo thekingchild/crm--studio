@@ -28,6 +28,7 @@ import {
   FolderKanban,
   House,
   Inbox,
+  Images,
   LayoutDashboard,
   LifeBuoy,
   List,
@@ -94,6 +95,7 @@ import { buildWorkspacePath, parseWorkspacePath, type RouteState } from './lib/r
 
 const DashboardRecordsPage = lazy(() => import('./features/dashboard/DashboardRecordsPage.js').then(m => ({ default: m.DashboardRecordsPage })));
 const StaffDashboardPage = lazy(() => import('./features/dashboard/StaffDashboardPage.js').then(m => ({ default: m.StaffDashboardPage })));
+const MediaPage = lazy(() => import('./features/media/MediaPage.js'));
 const RemindersPage = lazy(() => import('./features/reminders/RemindersPage.js').then(m => ({ default: m.RemindersPage })));
 const McpConsent = lazy(() => import('./features/profile/Connections.js').then(m => ({ default: m.McpConsent })));
 const UserProfilePage = lazy(() => import('./features/profile/UserProfilePage.js').then(m => ({ default: m.UserProfilePage })));
@@ -142,6 +144,7 @@ const ROUTE_TITLES: Record<string, string> = {
   overview: 'Overview',
   projects: 'Projects',
   tasks: 'Tasks',
+  media: 'Media library',
   reminders: 'Reminders',
   calendar: 'Calendar',
   timeline: 'Timeline',
@@ -534,6 +537,12 @@ function WorkspaceShell({
                 {t('Tasks')}
               </span>
             </button>
+            {can('media:read') && (
+              <button type="button" className={'sitem ' + (nav.route === 'media' ? 'on' : '')} onClick={() => go('media')}>
+                <Images size={16} />
+                <span className="trunc">Media library</span>
+              </button>
+            )}
             {Object.values(reminderScopes).some(can) && (
               <button type="button" className={'sitem ' + (nav.route === 'reminders' ? 'on' : '')} onClick={() => go('reminders')}>
                 <Bell size={16} />
@@ -835,6 +844,7 @@ function WorkspaceShell({
               {nav.route === 'tasks' && (
                 <AllTasksPage data={data} onOpenTask={openTask} onOpenModal={setModal} filters={taskFilters} onFiltersChange={setTaskFilters} />
               )}
+              {nav.route === 'media' && <MediaPage />}
               {nav.route === 'reminders' && <RemindersPage key={JSON.stringify(nav.params)} id={nav.params.id} create={nav.params.new === '1'} />}
               {nav.route === 'calendar' && (
                 <div className="page flush">

@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  mediaQuery,
   reminderSchema,
   reportQuestionSchema,
   runQuestionSchema,
@@ -51,6 +52,20 @@ import {
 import type { Env } from '../config/env.js';
 
 export function buildOpenApiSpec(appUrl: string) {
+  const mediaOperation = (summary: string) => ({
+    summary,
+    tags: ['Media library'],
+    security: [{ sessionCookie: [] }, { bearerApiKey: [] }, { apiKeyHeader: [] }],
+    responses: {
+      '200': { description: summary },
+      '403': { description: 'Insufficient media access' },
+      '404': { description: 'File unavailable' },
+      '409': { description: 'Revision conflict or storage limit reached' },
+    },
+  });
+  const mediaId = { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } };
+  const sharing = { visibility: { type: 'string', enum: ['private', 'team', 'public'] }, teamId: { type: 'string', format: 'uuid' } };
+  const revision = { type: 'integer', minimum: 1 };
   const reminderOperation = (summary: string, versioned = false, body = false) => ({
     summary,
     tags: ['Reminders'],
@@ -1319,6 +1334,59 @@ export function buildOpenApiSpec(appUrl: string) {
           responses: { '200': { description: 'Subscription rows by currency' } },
         },
       },
+      '/api/v1/media': {
+        get: {
+          ...mediaOperation('List accessible media, team choices and usage'),
+          parameters: Object.entries(mediaQuery.shape).map(([name, field]) => ({ name, in: 'query', schema: z.toJSONSchema(field) })),
+        },
+        post: {
+          ...mediaOperation('Upload one file, private by default'),
+          requestBody: {
+            required: true,
+            content: {
+              'multipart/form-data': { schema: { type: 'object', required: ['file'], properties: { ...sharing, file: { type: 'string', format: 'binary' } } } },
+            },
+          },
+          responses: {
+            '201': { description: 'Uploaded media item' },
+            '409': { description: 'Storage limit reached' },
+            '413': { description: 'File too large' },
+          },
+        },
+      },
+      '/api/v1/media/{id}': {
+        patch: {
+          ...mediaOperation('Change access or replace the public link for your file'),
+          parameters: [mediaId],
+          requestBody: {
+            required: true,
+            content: { 'application/json': { schema: { type: 'object', required: ['visibility', 'revision'], properties: { ...sharing, revision } } } },
+          },
+        },
+        delete: { ...mediaOperation('Delete your file'), parameters: [mediaId, { name: 'revision', in: 'query', required: true, schema: revision }] },
+      },
+      '/api/v1/media/limit': {
+        put: {
+          ...mediaOperation('Set the workspace cap in bytes, or null for unlimited'),
+          security: [{ sessionCookie: [] }],
+          description: 'Workspace owner session only.',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { type: 'object', required: ['limitBytes'], properties: { limitBytes: { type: ['integer', 'null'], minimum: 0 } } },
+              },
+            },
+          },
+        },
+      },
+      '/api/v1/media/{id}/content': {
+        get: {
+          ...mediaOperation('Download an accessible file or image thumbnail'),
+          parameters: [mediaId, { name: 'preview', in: 'query', schema: { type: 'integer', enum: [1] } }],
+        },
+      },
+      '/api/v1/public/media/{token}': { get: { ...mediaOperation('Open a published file'), security: [], parameters: [{ ...mediaId, name: 'token' }] } },
       '/api/v1/reminders': { get: reminderOperation('List visible reminders and recipients'), post: reminderOperation('Schedule a reminder', false, true) },
       '/api/v1/reminders/{id}': { put: reminderOperation('Replace a series', true, true), delete: reminderOperation('Delete a series', true) },
       '/api/v1/reminders/{id}/void': { post: reminderOperation('Void a series', true) },

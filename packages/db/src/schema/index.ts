@@ -12,3 +12,4 @@ export * from './finance-approvals.js';
 export * from './communications.js';
 export * from './security-audit.js';
 export * from './brokerage.js';
+export * from './media.js';
